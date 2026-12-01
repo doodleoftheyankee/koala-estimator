@@ -22,6 +22,16 @@ describe('estimate links', () => {
     expect(openFromSearch(params(href))).toEqual({ step: 'areas', areaId: area });
   });
 
+  it('Measure by hand on the Roof lookup page opens the Measure sheet of the Attic it made (P1-C)', () => {
+    const href = estimateHref(id, { step: 'areas', areaId: area, open: 'measure' });
+    expect(href).toBe(`/field?e=${id}&step=areas&area=${area}&open=measure`);
+    expect(params(href).get('e')).toBe(id);
+    expect(openFromSearch(params(href))).toEqual({ step: 'areas', areaId: area, open: 'measure' });
+    // Only Measure, and only with an area: anything else opens the area (or the step) as before.
+    expect(openFromSearch(params(`/field?e=${id}&step=areas&area=${area}&open=size`))).toEqual({ step: 'areas', areaId: area });
+    expect(openFromSearch(params(`/field?e=${id}&step=areas&open=measure`))).toEqual({ step: 'areas' });
+  });
+
   it('anything else in the link is ignored', () => {
     expect(openFromSearch(params(`/field?e=${id}&step=send`))).toBeNull();
     expect(openFromSearch(params(`/field?e=${id}&area=${area}`))).toBeNull();

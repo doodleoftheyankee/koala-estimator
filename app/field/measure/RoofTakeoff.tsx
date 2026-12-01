@@ -4,8 +4,9 @@
 // parts in order; each part is in ./roof and takes just what it shows. Top to bottom:
 //
 //   1. The lookup running (roof/LookupSkeleton: the photo's stand-in, the seconds, one line), or
-//      failed (roof/LookupError: what happened, the next steps). A running lookup hides the
-//      earlier result, so no stale number (or enabled Use) is ever on screen.
+//      failed (roof/LookupError: what happened, the next steps, among them Use my location: the
+//      roof where the phone is, looked up for this house as a tapped roof is). A running lookup
+//      hides the earlier result, so no stale number (or enabled Use) is ever on screen.
 //   2. The aerial photo with the outline and each face's square feet (Faces), or the roof edges
 //      (Edges); tapping a face counts it or leaves it out, with Undo in a toast (roof/RoofMap).
 //   3. How far to trust it, with the house check in place: "Right house" / "Tap the right roof"
@@ -22,13 +23,14 @@
 // each comes from lib/roof. The house's lookup comes from roof/useTakeoff (lib/offline/roofLookup).
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { confirmHouse, restoreLookupChoices } from '@/lib/offline/roofLookup';
-import { faceGroup, JOB_WORDS, roofFigures, whenText } from '@/lib/roof/lookup';
+import { faceGroup, JOB_WORDS, roofFigures, whenText, type LatLng } from '@/lib/roof/lookup';
 import { facesWithRole, ROLE_WORDS, type StructureRole } from '@/lib/roof/structures';
 import { Button, cx, Satellite, useToast } from '@/components/daymark';
 import { RoofReport } from './RoofReport';
 import { faceTap, HAZARD_ROOM, QUESTION_ROOM, statusText, type FailedSteps, type HouseRef, type Takeoff } from './roof/useTakeoff';
 import { LookupSkeleton } from './roof/LookupSkeleton';
 import { LookupError } from './roof/LookupError';
+import { useFindMe } from './roof/useFindMe';
 import { RoofMap, type MapLayer } from './roof/RoofMap';
 import { ConfidenceRow, goTo, onSiteItems, TARGETS } from './roof/ConfidenceRow';
 import { SourceLine } from './roof/ReadoutDock';
@@ -91,6 +93,23 @@ export function TakeoffBody({
   }, [lookupId, running, state.error]);
 
   const newLookup = () => t.start({ pin: last?.pin ?? null, fresh: true });
+  // Use my location, after a failed lookup: the roof where the phone is, for this house (as a roof
+  // tapped on the photo is). Offered only where the browser can say where the phone is.
+  const me = useFindMe();
+  const [located, setLocated] = useState<LatLng | null>(null);
+  const lookUpHere = async () => {
+    const pin = await me.find();
+    if (!pin) return;
+    setLocated(pin);
+    t.start({ pin });
+  };
+  const failedSteps: FailedSteps = { ...steps, onUseLocation: steps.onUseLocation ?? (me.available ? () => void lookUpHere() : undefined) };
+  // A new lookup leaves "Location is off…" behind.
+  const clearLocation = me.clear;
+  useEffect(() => {
+    if (running) clearLocation();
+  }, [running, clearLocation]);
+  const failedPin = state.failed?.pin ?? null;
   const shown = !running && result && f && choices && last && t.confidence;
   /** What the face choices and answers were, for Undo. */
   const was = () => ({ faces: state.faces, roles: state.roles });
@@ -152,7 +171,18 @@ export function TakeoffBody({
 
       {running ? <LookupSkeleton house={house} label={label} /> : null}
       {!running && state.error ? (
-        <LookupError error={state.error} failed={state.failed} label={label} steps={steps} hasPhoto={Boolean(result)} onRetry={(o) => t.start(o)} onTapRoof={() => t.setPicking('tap')} />
+        <LookupError
+          error={state.error}
+          failed={state.failed}
+          label={label}
+          steps={failedSteps}
+          hasPhoto={Boolean(result)}
+          located={Boolean(failedPin && located && failedPin.lat === located.lat && failedPin.lng === located.lng)}
+          locating={me.busy}
+          locationError={me.error}
+          onRetry={(o) => t.start(o)}
+          onTapRoof={() => t.setPicking('tap')}
+        />
       ) : null}
       {!running && !state.error && !result ? (
         <div className="plate space-y-3 p-4">

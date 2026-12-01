@@ -70,7 +70,8 @@ describe('fetchTakeoff', () => {
     const { svc } = service(() => json(404, { error: 'Google has no roof data for this spot. Tap the right roof on the image, or measure it from photos.' }));
     const e = await failure(fetchTakeoff('12 Elkton Rd', svc));
     expect(e.message).toBe('Google has no roof data for this house. Measure it by hand.');
-    expect([e.status, e.code]).toEqual([404, 'not_found']);
+    // Its own code (P1-C): the phone offers Measure by hand for it, and never Try again.
+    expect([e.status, e.code]).toEqual([404, 'no_roof_data']);
   });
 
   it('looks up a spot on the map by lat and lng', async () => {

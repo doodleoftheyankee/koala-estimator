@@ -249,10 +249,15 @@ export function statusText(state: Pick<HouseLookup, 'running' | 'last'>, label: 
   return state.last ? `Found the roof${state.last.reused ? ': a saved lookup' : ''}.` : '';
 }
 
-/** The next steps a failed lookup offers besides Try again (each screen has its own). */
+/**
+ * The next steps a failed lookup can offer besides Try again (each screen has its own; which of
+ * them a failure shows is lib/roof/failure's).
+ */
 export interface FailedSteps {
-  /** The area sheet: measure the area by hand instead. */
+  /** Measure by hand instead: the sheet opens Measure for its area; the page starts an estimate at the address and opens Measure on its Attic. */
   onMeasure?: () => void;
   /** The page: put the cursor back in the address box. */
   onEditAddress?: () => void;
+  /** Look up the roof where the phone is (only where the browser can say where it is). */
+  onUseLocation?: () => void;
 }

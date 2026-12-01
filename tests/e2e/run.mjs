@@ -1266,7 +1266,13 @@ roofNotFoundStep = true;
 await lookUpAddress('1 Nowhere Ln');
 await roof.getByRole('alert').waitFor({ timeout: 30000 });
 check((await roof.getByRole('alert').innerText()).includes("Google couldn't find that address. Check the spelling, or add the town and state."), "Google's not-found message reaches the estimator");
-check((await roof.getByRole('button', { name: 'Try again' }).count()) === 1 && (await roof.getByRole('button', { name: 'Measure by hand' }).count()) === 1, 'with two next steps: Measure by hand, and Try again');
+// P1-C: not found is not fixed by asking again (was: Measure by hand and Try again).
+check(
+  (await roof.getByRole('button', { name: 'Try again' }).count()) === 0 &&
+    (await roof.getByRole('button', { name: 'Measure by hand' }).count()) === 1 &&
+    (await roof.getByRole('button', { name: 'Use my location' }).count()) === 1,
+  'with its next steps: Use my location and Measure by hand, and no Try again (asking again finds nothing)',
+);
 check((await roof.locator('[role=status] [role=alert], [role=alert] [role=status]').count()) === 0, 'the alert is not inside the status line');
 await page.screenshot({ path: SHOTS + '03j-roof-not-found.png' });
 await roof.getByRole('button', { name: 'Close' }).click();
@@ -1274,6 +1280,10 @@ await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}
 await lookUpAddress('5 No Roof Ln');
 await roof.getByRole('alert').waitFor({ timeout: 30000 });
 check((await roof.getByRole('alert').innerText()).trim() === 'Google has no roof data for this house. Measure it by hand.', "no roof data, in this app's words (no image to tap, no photo steps)");
+check(
+  (await roof.locator('[data-lookup-error]').getByRole('button').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Measure by hand',
+  'and its one next step is Measure by hand (no Try again)',
+);
 await roof.getByRole('button', { name: 'Close' }).click();
 roofNotFoundStep = false;
 await lookUpAddress('7 Old Rd');
@@ -1338,18 +1348,72 @@ check((await page.getByText(/paid Google request|no new charge/).count()) === 0,
 await page.setViewportSize({ width: 375, height: 812 });
 await page.screenshot({ path: SHOTS + '03p-roof-page-prefilled-375.png' });
 
+step('Roof lookup page: what to add, said under the box, with no lookup (P1-C)');
+const addressBox = page.getByRole('combobox', { name: /^Address/ });
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+await page.getByText('Add the town or ZIP.', { exact: true }).waitFor({ timeout: 5000 });
+check(
+  (await addressBox.getAttribute('aria-invalid')) === 'true' && (await page.getByRole('button', { name: 'Stop' }).count()) === 0 && roofCalls().length === paidBeforePage,
+  'a street with no town or ZIP says "Add the town or ZIP." (not the hint in red), and looks nothing up',
+);
+check((await page.getByText('The street and town, or the whole address with the ZIP.').count()) === 0, 'the message takes the hint\'s place');
+await page.screenshot({ path: SHOTS + '03p0-roof-page-add-town-375.png' });
+
+step('Roof lookup page: the box suggests houses this phone knows as the estimator types, with no lookup (P1-C)');
+await addressBox.fill('');
+await addressBox.pressSequentially('12 E', { delay: 40 });
+const suggestionList = page.getByRole('listbox', { name: 'Suggestions' });
+const elktonSuggestion = suggestionList.getByRole('option').filter({ hasText: '12 Elkton Rd, Newark, DE 19711' });
+await elktonSuggestion.first().waitFor({ timeout: 10000 });
+check(
+  (await elktonSuggestion.count()) === 1 && (await elktonSuggestion.innerText()).includes('Estimate · Pat Lee') && (await addressBox.getAttribute('aria-expanded')) === 'true',
+  "typing '12 E' lists 12 Elkton Rd, Newark, DE 19711 from the estimate on this phone (once, though it was looked up too)",
+);
+check(roofCalls().length === paidBeforePage, 'with no roof lookup while typing');
+check(
+  await suggestionList.getByRole('option').evaluateAll((els) => els.every((el) => el.getBoundingClientRect().height >= 44)) && (await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)),
+  'each suggestion is at least 44 px tall, and the page fits 375 px',
+);
+await page.screenshot({ path: SHOTS + '03p1-roof-page-suggestions-375.png' });
+await addressBox.press('ArrowDown');
+{
+  const first = suggestionList.getByRole('option').first();
+  check(
+    (await addressBox.getAttribute('aria-activedescendant')) === (await first.getAttribute('id')) && (await first.getAttribute('aria-selected')) === 'true' && (await page.evaluate(() => document.activeElement?.getAttribute('role'))) === 'combobox',
+    'ArrowDown points at the first suggestion (aria-activedescendant); the cursor stays in the box',
+  );
+}
+await addressBox.press('Escape');
+check((await addressBox.getAttribute('aria-expanded')) === 'false' && !(await suggestionList.isVisible()), 'Escape closes the list');
+await addressBox.press('ArrowDown');
+check((await addressBox.getAttribute('aria-expanded')) === 'true', 'ArrowDown opens it again');
+await addressBox.press('Enter');
+check(
+  (await addressBox.inputValue()) === '12 Elkton Rd, Newark, DE 19711' && (await addressBox.getAttribute('aria-expanded')) === 'false' && roofCalls().length === paidBeforePage,
+  'Enter fills the box with the house and closes the list: still no lookup',
+);
+await addressBox.fill('');
+await addressBox.pressSequentially('12 E', { delay: 40 });
+await elktonSuggestion.click();
+check((await addressBox.inputValue()) === '12 Elkton Rd, Newark, DE 19711' && roofCalls().length === paidBeforePage, 'a tap on a suggestion fills the box too, with no lookup');
+// The street from the link, now with its town: the business profile's state is added (Newark, DE in the settings).
+await addressBox.fill('3 Cross Gable Ct, Newark');
+
 step('Roof lookup page: Look up');
 await page.getByRole('button', { name: 'Look up', exact: true }).click();
 // P0-A: the address box folds into a bar; the dock holds only Stop, above the tab bar.
 await page.getByRole('button', { name: 'Stop' }).waitFor();
 check((await hitAtCentre(page.getByRole('button', { name: 'Stop' }))) === 'Stop', 'the page: a tap on the middle of Stop reaches Stop (not the tab bar under it)');
 check(await nothingStale(page.locator('body')), 'the page: while the lookup runs there are no numbers and no enabled Start');
-check((await page.getByTestId('roof-address').innerText()) === '3 Cross Gable Ct' && (await page.getByLabel('Address', { exact: true }).count()) === 0, 'the address box folds into a bar with the address');
+check((await page.getByTestId('roof-address').innerText()) === '3 Cross Gable Ct, Newark, DE' && (await page.getByLabel('Address', { exact: true }).count()) === 0, 'the address box folds into a bar with the address (the state added)');
 await page.screenshot({ path: SHOTS + '03p2-roof-page-running-375.png' });
 await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
 await page.waitForFunction(() => { const i = document.querySelector('main img'); return i && i.complete && i.naturalWidth === 1280; });
-check(roofCalls().length === paidBeforePage + 1 && JSON.parse(execSync(`cat ${process.env.E2E_STORAGE}/roof-last.json`).toString()).address === '3 Cross Gable Ct', 'Look up pays for one lookup of what was typed');
-await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and estimate_id is null and area_id is null and address = '3 Cross Gable Ct' and matched_key = '3 cross gable ct newark de 19711'`, '1', 'logged with no estimate, and with the key of the address Google matched');
+check(
+  roofCalls().length === paidBeforePage + 1 && JSON.parse(execSync(`cat ${process.env.E2E_STORAGE}/roof-last.json`).toString()).address === '3 Cross Gable Ct, Newark, DE',
+  "Look up pays for one lookup of what was typed, with the business profile's state added (no state or ZIP was typed)",
+);
+await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and estimate_id is null and area_id is null and address = '3 Cross Gable Ct, Newark, DE' and matched_key = '3 cross gable ct newark de 19711'`, '1', 'logged with no estimate, and with the key of the address Google matched');
 check(await page.evaluate(() => document.activeElement?.id === 'roof-result-head'), 'after the lookup, focus is on the result heading');
 check((await page.getByRole('button', { name: /^More details/ }).count()) === 0, 'no More details on the page either (P0-F)');
 const pageText = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
@@ -1679,6 +1743,98 @@ await page.evaluate(() => {
 await page.getByRole('button', { name: 'More actions' }).click();
 await page.getByRole('menuitem', { name: 'Print or save PDF' }).click();
 check((await page.evaluate(() => window.__printedAs)) === 'Roof takeoff - 24 Many Faces Ln, Newark, DE 19711, USA', 'Print names the PDF after the house on the page too');
+
+step('Roof lookup page: Use my location looks up the roof where the phone is (P1-C)');
+// A spot a few hundred metres from the earlier pins, so the server has no saved lookup within 2 m of it.
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write', 'geolocation'], { origin: BASE });
+await ctx.setGeolocation({ latitude: 39.6855, longitude: -75.748 });
+await page.goto(BASE + '/field/roof');
+await page.getByRole('heading', { name: 'Recent lookups' }).waitFor();
+const paidBeforeHere = roofCalls().length;
+await page.getByRole('button', { name: 'Use my location' }).click();
+await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+{
+  const hereLast = JSON.parse(execSync(`cat ${process.env.E2E_STORAGE}/roof-last.json`).toString());
+  check(
+    roofCalls().length === paidBeforeHere + 1 && !hereLast.address && hereLast.pin?.lat === 39.6855 && hereLast.pin?.lng === -75.748,
+    `Use my location makes one pin lookup at the phone's spot: ${JSON.stringify(hereLast.pin)}`,
+  );
+}
+check((await page.getByTestId('roof-address').innerText()) === 'your location (39.68550, -75.74800)', 'the bar says it is your location');
+check((await page.getByText('Is the white outline on the roof you tapped?').count()) === 1, 'and asks to check the roof, as for any spot');
+await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address is null and abs(pin_lat - 39.6855) < 1e-9 and abs(pin_lng + 75.748) < 1e-9`, '1', 'logged as a pin lookup');
+{
+  // Location turned off for the site: a plain message, and no lookup (the browser's answer stood in for).
+  const offPage = await ctx.newPage();
+  await offPage.addInitScript(() => {
+    navigator.geolocation.getCurrentPosition = (_ok, err) => err({ code: 1, message: 'User denied Geolocation', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 });
+  });
+  await offPage.goto(BASE + '/field/roof');
+  const paidBeforeOff = roofCalls().length;
+  await offPage.getByRole('button', { name: 'Use my location' }).click();
+  await offPage.getByRole('alert').filter({ hasText: "Location is off for this site. Turn it on in the browser's settings, or type the address." }).waitFor({ timeout: 10000 });
+  check(roofCalls().length === paidBeforeOff && (await offPage.getByRole('combobox', { name: /^Address/ }).count()) === 1, 'location turned off: a plain message, the address box still there, and no lookup');
+  await offPage.setViewportSize({ width: 375, height: 812 });
+  await offPage.screenshot({ path: SHOTS + '03x0-roof-page-location-off-375.png' });
+  await offPage.close();
+}
+
+step('Roof lookup page: not found offers Edit address, Use my location and Measure by hand, never Try again (P1-C)');
+roofNotFoundStep = true;
+await page.goto(BASE + '/field/roof');
+await page.getByLabel('Address').fill('1 Nowhere Ln, Newark');
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+const pageFail = page.locator('[data-lookup-error]');
+await pageFail.waitFor({ timeout: 30000 });
+check((await pageFail.getByRole('alert').innerText()).includes("Google couldn't find that address."), "Google's not-found message reaches the page");
+check(
+  (await pageFail.getByRole('button').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Edit address | Use my location | Measure by hand',
+  'with Edit address first, then Use my location and Measure by hand, and no Try again',
+);
+check(!/paid|no new charge|cost/i.test(await page.locator('main').innerText()), 'an estimator is not told about Google costs here either');
+check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'the page fits the phone');
+await page.screenshot({ path: SHOTS + '03x1-roof-page-not-found.png' });
+await pageFail.getByRole('button', { name: 'Edit address' }).click();
+await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'combobox');
+check((await page.getByRole('combobox', { name: /^Address/ }).inputValue()) === '1 Nowhere Ln, Newark, DE', 'Edit address opens the box on what was looked up (the state added), with the cursor in it');
+const paidBeforeByHand = roofCalls().length;
+await pageFail.getByRole('button', { name: 'Measure by hand' }).click();
+await page.waitForURL(/\/field\?e=[0-9a-f-]{36}(&step=areas&area=[0-9a-f-]{36}&open=measure)?$/, { timeout: 30000 });
+const byHandSheet = page.getByRole('dialog', { name: /^Measure/ });
+await byHandSheet.waitFor({ timeout: 15000 });
+check((await byHandSheet.getAttribute('aria-label')) === 'Measure Attic' && roofCalls().length === paidBeforeByHand, 'Measure by hand starts an estimate and opens Measure on its Attic, with no new lookup');
+await page.screenshot({ path: SHOTS + '03x2-roof-page-measure-by-hand.png' });
+await byHandSheet.getByRole('button', { name: 'Done', exact: true }).click();
+await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Customer' }).click();
+await page.getByLabel('Street address').waitFor();
+check(
+  (await page.getByLabel('Street address').inputValue()) === '1 Nowhere Ln' && (await page.getByLabel('City').inputValue()) === 'Newark' && (await page.getByLabel('State').inputValue()) === 'DE',
+  'the new estimate is at the address that was looked up',
+);
+
+step('Roof lookup page: no roof data offers Measure by hand on the page too (P1-C)');
+await page.goto(BASE + '/field/roof');
+await page.getByLabel('Address').fill('5 No Roof Ln, Newark, DE 19711');
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+await pageFail.waitFor({ timeout: 30000 });
+check((await pageFail.getByRole('alert').innerText()).trim() === 'Google has no roof data for this house. Measure it by hand.', "no roof data, in this app's words");
+{
+  const buttons = pageFail.getByRole('button');
+  check(
+    (await buttons.allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Measure by hand | Edit address' && /bg-hivis/.test((await buttons.first().getAttribute('class')) ?? ''),
+    'Measure by hand is the main step (Edit address beside it), and there is no Try again',
+  );
+}
+await page.screenshot({ path: SHOTS + '03x3-roof-page-no-roof-data.png' });
+await pageFail.getByRole('button', { name: 'Measure by hand' }).click();
+await byHandSheet.waitFor({ timeout: 30000 });
+await byHandSheet.getByRole('button', { name: 'Done', exact: true }).click();
+await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Customer' }).click();
+check(
+  (await page.getByLabel('Street address').inputValue()) === '5 No Roof Ln' && (await page.getByLabel('ZIP').inputValue()) === '19711',
+  'and the estimate it starts is at that house, its Attic to measure by hand',
+);
+roofNotFoundStep = false;
 
 step('offline estimate');
 await page.goto(BASE + '/field');
