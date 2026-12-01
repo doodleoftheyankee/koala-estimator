@@ -4,6 +4,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import type { CrewAppointment } from '@/lib/appointments/wire';
 import type { CrewJob, ScopeLine } from '@/lib/jobs/crew';
 import { alwaysBringLines, dayLoadList, type Ticks } from '@/lib/jobs/loadList';
 import type { LocalJob } from '@/lib/offline/crewDb';
@@ -136,5 +137,83 @@ describe('crew Load list: a material set to 0 on the estimate is not loaded (rev
     const html = words(renderDay([withScope([[], [unknown]])], {}));
     expect(html).toContain('63 bags');
     expect(html).toContain('Plus an amount not on the estimate');
+  });
+});
+
+/** A booked install from the booking system's download, as the crew phone keeps it. */
+function booked(over: Partial<CrewAppointment> = {}): CrewAppointment {
+  return {
+    id: 'a7000000-0000-4000-8000-000000000001',
+    startsAt: '2026-11-20T14:00:00.000Z', // 9:00 AM Eastern
+    localDay: TODAY,
+    durationMinutes: 240,
+    durationText: '4 hours',
+    timeframe: null,
+    service: 'Residential Retrofit',
+    customer: { name: 'Robin Sample', phone: '(555) 010-0144' },
+    address: { street: '18 Pretend Ave', street2: '', city: 'Testville', state: 'PA', zip: '19001', lat: null, lng: null },
+    parts: [
+      { name: 'Closed Cell 2" LP', count: 3 },
+      { name: 'Blown cellulose', count: 1 },
+    ],
+    notes: null,
+    flashMessage: null,
+    customFields: [],
+    ...over,
+  };
+}
+
+describe('crew Load list: booked installs', () => {
+  const renderWith = (jobs: LocalJob[], appointments: CrewAppointment[]) =>
+    renderToStaticMarkup(createElement(LoadList, { ownerId: 'u1', jobs, appointments, today: TODAY, online: false, onOpen: () => {} }));
+
+  it("lists the day's booked installs with their parts by name, never added to the materials", () => {
+    const html = renderWith([localJob({})], [booked()]);
+    const text = words(html);
+    expect(text).toContain('1 job starts · 1 booked install');
+    expect(text).toContain('Booked installs');
+    expect(text).toContain('Robin Sample');
+    expect(text).toContain('9:00 AM · 4 hours · 18 Pretend Ave · Testville');
+    expect(text).toMatch(/Closed Cell 2&quot; LP ×3 , listed 3 times/);
+    // The job's material is still the estimate's sum: the booking's part of the same name adds nothing.
+    expect(text).toContain('63 bags');
+    expect(text).toContain('0 of 1 loaded');
+    // Parts are not boxes to tick.
+    expect(boxOf(html, 'Closed Cell')).toBe('');
+    expect(html).not.toMatch(/\$\s?\d/);
+  });
+
+  it('only that day: an install tomorrow is not on today\'s list', () => {
+    const text = words(renderWith([localJob({})], [booked({ localDay: '2026-11-21', startsAt: '2026-11-21T14:00:00.000Z' })]));
+    expect(text).toContain('1 job starts');
+    expect(text).not.toContain('booked install');
+    expect(text).not.toContain('Robin Sample');
+  });
+
+  it('a day with only a booked install has something to load: no "Nothing to load", and the always-bring list counts', () => {
+    const html = renderToStaticMarkup(
+      createElement(DayBody, {
+        day: dayLoadList([], TODAY),
+        booked: [booked({ parts: [] })],
+        equipment: alwaysBringLines(['Ladders']),
+        ticks: {},
+        onToggle: () => {},
+        onOpen: () => {},
+        when: 'today',
+      }),
+    );
+    const text = words(html);
+    expect(text).not.toContain('Nothing to load');
+    expect(text).toContain('Booked installs');
+    expect(text).toContain('No parts on the booking.');
+    expect(boxOf(html, 'Ladders')).toContain('aria-checked="false"');
+    expect(renderWith([], [booked()])).toContain('1 booked install');
+  });
+
+  it('with neither a job nor a booked install it still says there is nothing to load', () => {
+    const text = words(renderWith([], []));
+    expect(text).toContain('no job starts today');
+    expect(text).toContain('Nothing to load for today.');
+    expect(text).not.toContain('Booked installs');
   });
 });

@@ -1,9 +1,10 @@
 'use client';
 // Network side of offline sync: pushes pending estimates, pulls the pricing bundle and
 // remote estimates. Safe to call often; only one run is in flight at a time.
+import { fieldAppointmentsResponseSchema } from '@/lib/appointments/wire';
 import type { PricingBundle } from '@/lib/pricing';
 import type { RemoteEstimate, SyncResponse } from '@/lib/sync/protocol';
-import { db, getCachedBundle, META, setMeta, type LocalEstimate } from './db';
+import { appointmentsKey, db, getCachedBundle, META, setMeta, type CachedAppointments, type LocalEstimate } from './db';
 import { applySyncResult, mergeRemote } from './syncCore';
 import { syncPhotos } from './photos';
 import { refreshBlowerDoorSettings, syncBlowerDoor } from './blowerDoor';
@@ -139,6 +140,30 @@ export async function pullEstimates(ownerId: string): Promise<void> {
   emit();
 }
 
+/**
+ * Downloads the signed-in person's booked visits (today and the next 7 days) into the phone's copy
+ * (meta appointmentsKey(ownerId)), replacing it whole, so a visit the office moved away or that
+ * left the booking system disappears too. Offline, a failed request or an answer that does not
+ * read keeps the copy the phone has; the next cycle tries again. Only a sign-out throws.
+ */
+export async function refreshAppointments(ownerId: string): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch('/api/field/appointments', { cache: 'no-store' });
+  } catch {
+    noteFailure();
+    return;
+  }
+  noteResponse(res);
+  if (res.status === 401) throw new AuthRequiredError('Signed out');
+  if (!res.ok) return;
+  const parsed = fieldAppointmentsResponseSchema.safeParse(await res.json().catch(() => null));
+  if (!parsed.success) return;
+  const copy: CachedAppointments = { items: parsed.data.appointments, fetchedAt: parsed.data.fetchedAt };
+  await setMeta(appointmentsKey(ownerId), copy);
+  emit();
+}
+
 /** Loads one estimate from the server (office opening someone's estimate from the list). */
 export async function fetchEstimate(id: string, ownerId: string): Promise<LocalEstimate | null> {
   const local = await db().estimates.get(id);
@@ -157,9 +182,10 @@ export async function fetchEstimate(id: string, ownerId: string): Promise<LocalE
 }
 
 /**
- * Full cycle: push local edits, then refresh bundle and pull. The blower door tool's programs are
- * cached and its saved readings sent here too, so they are on the phone and sent without the tool
- * being opened (neither ever throws).
+ * Full cycle: push local edits, then refresh bundle and pull. The booked visits are downloaded
+ * first (the day's list matters most at the door). The blower door tool's programs are cached and
+ * its saved readings sent here too, so they are on the phone and sent without the tool being
+ * opened (neither ever throws).
  */
 export function syncAll(ownerId: string): Promise<void> {
   if (running) return running;
@@ -168,6 +194,7 @@ export function syncAll(ownerId: string): Promise<void> {
     await refreshBundle();
     // Koala not answering (L36): nothing to push to; the next cycle tries again.
     if (!reachable) return;
+    await refreshAppointments(ownerId);
     await pushAll();
     await syncPhotos();
     await refreshBlowerDoorSettings();

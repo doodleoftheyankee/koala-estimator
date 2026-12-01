@@ -83,6 +83,19 @@ describe('crewViewRowSchema', () => {
     expect(withoutPrices('Cellulose bag (25 lb)')).toBe('Cellulose bag (25 lb)');
     expect(withoutPrices('Fiberglass batt R-30 (10 in)')).toBe('Fiberglass batt R-30 (10 in)');
   });
+  it('leaves no "$ 450" behind when it joins the spaces after a $ (two spaces, or no-break spaces pasted from a page)', () => {
+    expect(withoutPrices('Balance due $  450 on completion')).toBe('Balance due on completion');
+    expect(withoutPrices('Deposit $  500 paid')).toBe('Deposit paid');
+    expect(withoutPrices('Collect $1,200 balance, $  99 trip')).toBe('Collect balance, trip');
+    expect(withoutPrices('Owes $\t\t200')).toBe('Owes');
+    expect(notesWithoutPrices('Line one, $  40 left\nDeposit $  500 paid')).toBe('Line one, left\nDeposit paid');
+    // One pass is enough: the output never changes when stripped again.
+    for (const t of ['Balance due $  450 on completion', 'Deposit $  500 paid', 'a $ $  5 b', 'x $$5 0 y']) {
+      const once = withoutPrices(t);
+      expect(withoutPrices(once), t).toBe(once);
+      expect(once, t).not.toMatch(/\$\s*\d/);
+    }
+  });
   it('treats a missing scope as empty and rejects garbage numbers', () => {
     expect(crewViewRowSchema.parse(viewRow({ scope: null })).scope).toEqual([]);
     expect(crewViewRowSchema.safeParse(viewRow({ sqft: 'lots' })).success).toBe(false);

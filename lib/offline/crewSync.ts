@@ -2,7 +2,9 @@
 // Network side of the crew app: pulls assigned jobs, pushes actuals drafts through an outbox,
 // and changes job status (online only). Safe to call often; one full sync runs at a time.
 import { z } from 'zod';
+import { crewAppointmentsResponseSchema } from '@/lib/appointments/wire';
 import { crewJobsResponseSchema, savedActualSchema, serverActualSchema, type ActualsSyncResponse } from '@/lib/jobs/crew';
+import { crewAppointmentsCopy, crewAppointmentsKey } from '@/lib/jobs/crewAppointments';
 import type { JobStatus } from '@/lib/jobs/status';
 import { ALWAYS_BRING_KEY, crewDb, type LocalActuals } from './crewDb';
 import { applyActualsResult, buildActualsBody, mergeServerJobs, withStatus } from './crewSyncCore';
@@ -124,9 +126,33 @@ export async function pullJobs(ownerId: string): Promise<boolean> {
 }
 
 /**
- * Full cycle: push edits, pull jobs, and push again if a conflict or merge left rows to send. The
- * blower door tool's programs are cached and its saved readings (test-outs) sent here too, so a
- * reading taken with no signal goes out on the crew app's next sync (neither ever throws).
+ * Downloads the crew's booked installs (today and the next 7 days, GET /api/crew/appointments)
+ * into the phone's copy (meta crewAppointmentsKey(ownerId)), replacing it whole, so an install
+ * the office moved to another crew or that left the booking system disappears too. Offline, a
+ * failed request or an answer that does not read keeps the copy the phone has; the next cycle
+ * tries again. Only a sign-out throws. The answer is read through crewAppointmentsResponseSchema,
+ * which puts every text through the price stripper once more.
+ */
+export async function pullAppointments(ownerId: string): Promise<boolean> {
+  let res: Response;
+  try {
+    res = await fetch('/api/crew/appointments', { cache: 'no-store' });
+  } catch {
+    return false; // offline or flaky signal; the next cycle retries
+  }
+  if (res.status === 401) throw new CrewAuthRequiredError('Signed out');
+  if (!res.ok) return false;
+  const parsed = crewAppointmentsResponseSchema.safeParse(await res.json().catch(() => null));
+  if (!parsed.success) return false;
+  await crewDb().meta.put({ key: crewAppointmentsKey(ownerId), value: crewAppointmentsCopy(parsed.data) });
+  return true;
+}
+
+/**
+ * Full cycle: push edits, pull jobs and the booked installs, and push again if a conflict or merge
+ * left rows to send. The blower door tool's programs are cached and its saved readings (test-outs)
+ * sent here too, so a reading taken with no signal goes out on the crew app's next sync (neither
+ * ever throws).
  */
 export function crewSyncAll(ownerId: string): Promise<void> {
   if (running) return running;
@@ -136,6 +162,7 @@ export function crewSyncAll(ownerId: string): Promise<void> {
     await refreshBlowerDoorSettings();
     await syncBlowerDoor(ownerId);
     await pullJobs(ownerId);
+    await pullAppointments(ownerId);
     if (again) await pushAll(ownerId);
   })().finally(() => {
     running = null;

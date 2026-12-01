@@ -9,7 +9,9 @@ const pw = createRequire(import.meta.url)('playwright');
 import { sign } from './jwt.mjs';
 import { drawGable, turn } from './gable.mjs';
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const BASE = process.env.APP_URL ?? 'http://localhost:3000';
 const SHOTS = (process.env.E2E_SHOTS ?? new URL('./shots', import.meta.url).pathname).replace(/\/?$/, '/');
@@ -2603,6 +2605,570 @@ step('load list: the owner edits the always-bring list on Pricing; the crew gets
   await cpg.getByTestId('load-list').getByRole('checkbox', { name: 'Extension cords', exact: true }).waitFor({ timeout: 20000 });
   check(true, 'the crew gets it on their next sync');
   check(!/\$/.test(await cpg.locator('body').innerText()), 'still no $ on the crew home');
+}
+
+// ---------------------------------------------------------------- Booked appointments (CSV import)
+// The owner imports the booking system's appointment download (the synthetic fixture, its days
+// moved to today and the next six days, its crew person renamed to this run's crew member) through
+// /appointments/import: the preview's counts, one person matched by hand, Save. The office imports
+// the same file again: nothing changes. The office then imports a shorter file covering fewer days:
+// the one appointment missing on those days is marked removed, the days the file does not cover are
+// left alone. The estimator sees their estimate visits on the field app (online, then with no
+// signal), starts an estimate from one with no signal (customer and address filled in) and, once it
+// syncs, the visit is linked to it. Crew A sees its installs with the parts and notes and no price,
+// with no signal too; a crew B member sees none. Console errors on these screens fail the run here
+// (the list at the end only prints them).
+const SOURCE_LABEL = 'ServiceMinder'; // lib/appointments/serviceminder.ts SOURCE_LABEL
+const apptErrors = [];
+const watchErrors = (p, who) => {
+  p.on('console', (m) => m.type() === 'error' && !expected(m) && apptErrors.push(`${who} ${m.text()} (${m.location().url})`));
+  p.on('pageerror', (e) => apptErrors.push(`${who} PAGEERROR ${e.message}`));
+};
+const noConsoleErrors = (where) => {
+  const errs = apptErrors.splice(0);
+  check(errs.length === 0, `no console errors on ${where}${errs.length ? `: ${errs.join(' | ')}` : ''}`);
+};
+const plusDays = (ymd, n) => new Date(Date.parse(`${ymd}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const mdy = (ymd) => {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return `${m}/${d}/${y}`;
+};
+// The fixture's December rows, on today and the next days (the field and crew apps show today and
+// the next 7 days); its two time-zone rows (March and November) are for the unit tests only.
+const BOOKING_DAY = { 90001: 0, 90002: 0, 90003: 1, 90004: 2, 90005: 3, 90006: 6 };
+const ALL_BOOKINGS = Object.keys(BOOKING_DAY);
+const fixtureCsv = readFileSync(new URL('../../lib/appointments/__fixtures__/serviceminder-sample.csv', import.meta.url), 'utf8');
+const [csvHeader, ...csvRecords] = fixtureCsv.split(/\r?\n(?=\d{5},C\d{3},)/);
+const bookingCsv = (ids) =>
+  Buffer.from(
+    [
+      csvHeader,
+      ...csvRecords
+        .filter((r) => ids.includes(r.slice(0, 5)))
+        .map((r) =>
+          r
+            .trimEnd()
+            .replace(/\d{1,2}\/\d{1,2}\/\d{4}(?= \d{1,2}:\d{2}:\d{2} [AP]M)/, mdy(plusDays(today, BOOKING_DAY[r.slice(0, 5)])))
+            .replaceAll('Kendall Crewman', 'Carl Crew'),
+        ),
+    ].join('\r\n') + '\r\n',
+  );
+const apptId = (externalId) => psql(`select id from appointments where source = 'serviceminder' and external_id = '${externalId}'`);
+const fileInput = (p) => p.locator('input[type=file][accept=".csv,text/csv"]');
+// A row of the /appointments table: its customer sits in a <details> (opens to the detail), which a
+// row's accessible name leaves out, so rows are found by their text.
+const tableRow = (p, customer) => p.locator('tr', { hasText: customer });
+const saveLine = (p, added, updated, unchanged, removed) => p.getByText(`Saving adds ${added}, updates ${updated}, leaves ${unchanged} as they are and marks ${removed} removed.`);
+const mappingAudits = () => psql("select count(*) from audit_log where table_name in ('appointment_people', 'appointment_service_kinds', 'appointment_hidden_parts')");
+const listIds = (scope) => scope.locator('li[data-appointment]').evaluateAll((els) => [...new Set(els.map((e) => e.getAttribute('data-appointment')))].sort());
+// Labels and tags are drawn in capitals (innerText follows the CSS), so card text is compared without case.
+const has = (text, parts) => parts.every((t) => text.toLowerCase().includes(t.toLowerCase()));
+const sameIds = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+const smallTargets = (scope) =>
+  scope.evaluate((el) =>
+    [...el.querySelectorAll('button, a[href]')]
+      .map((b) => ({ b, r: b.getBoundingClientRect() }))
+      .filter(({ r }) => r.width > 0 && (r.width < 44 || r.height < 44))
+      .map(({ b, r }) => `${b.textContent.trim().slice(0, 30)} ${Math.round(r.width)}x${Math.round(r.height)}`),
+  );
+const apx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+await apx.addCookies([sessionCookie(OWNER)]);
+const ap = await apx.newPage();
+ap.on('console', (m) => m.type() === 'error' && !expected(m) && logs.push(`APPOINTMENTS ${m.text()} (${m.location().url})`));
+ap.on('pageerror', (e) => logs.push('APPOINTMENTS PAGEERROR ' + e.message));
+watchErrors(ap, 'OWNER');
+watchErrors(page, 'FIELD');
+watchErrors(cpg, 'CREW');
+let visitId; // 90001: Pat Example's estimate visit today, assigned to the estimator by the owner's choice
+let draftId; // the estimate the estimator starts from it
+
+step('appointments: the owner imports the booking download: the preview counts, one person matched by hand, Save');
+{
+  await ap.goto(BASE + '/appointments');
+  await ap.getByRole('heading', { name: 'Appointments', level: 1 }).waitFor();
+  check((await ap.getByText('No appointments in the next 30 days').count()) === 1 && (await ap.getByText('No import yet.').count()) === 1, 'before any import, /appointments says there is none, and no import yet');
+  check((await ap.getByText('All times are Eastern.').count()) === 1, 'and that the times are Eastern');
+  await ap.getByRole('link', { name: `Import from ${SOURCE_LABEL}` }).first().click();
+  await ap.waitForURL(BASE + '/appointments/import');
+  await fileInput(ap).setInputFiles({ name: 'appointments-e2e.csv', mimeType: 'text/csv', buffer: bookingCsv(ALL_BOOKINGS) });
+  await ap.getByRole('heading', { name: '2. Check the preview' }).waitFor({ timeout: 20000 });
+  await saveLine(ap, 6, 0, 0, 0).waitFor({ timeout: 20000 });
+  check((await ap.locator('main').innerText()).includes('appointments-e2e.csv: 6 appointments read.'), 'the preview reads the 6 appointments of the file, with no problem');
+  const kpis = (await ap.getByRole('region', { name: 'What saving would do' }).locator('dd.gauge').allInnerTexts()).map((t) => t.trim());
+  check(JSON.stringify(kpis) === JSON.stringify(['6', '0', '0', '0']), `and counts 6 added, 0 updated, 0 unchanged, 0 removed (${kpis.join(' / ')})`);
+  check((await ap.getByLabel('First day').inputValue()) === today && (await ap.getByLabel('Last day').inputValue()) === plusDays(today, 6), 'the days it covers are suggested from its first and last appointment');
+  check(
+    (await ap.getByRole('combobox', { name: 'Kind of Evaluation' }).inputValue()) === 'estimate' && (await ap.getByRole('combobox', { name: 'Kind of Residential Retrofit' }).inputValue()) === 'install',
+    'the services are guessed: Evaluation an estimate visit, Residential Retrofit an install',
+  );
+  const carl = psql(`select id from profiles where full_name = 'Carl Crew'`);
+  check((await ap.getByRole('combobox', { name: 'Team member for Carl Crew' }).inputValue()) === carl, 'Carl Crew is matched to the team member of that name');
+  check((await ap.getByRole('combobox', { name: 'Team member for Riley Tester' }).inputValue()) === '', 'Riley Tester matches nobody on the team');
+  const shown = async (name) => ap.getByRole('checkbox', { name: new RegExp(`^${escapeRe(name)}`) }).isChecked();
+  check((await shown('Closed Cell 2" LP')) && (await shown('Air Sealing')) && !(await shown('Sales')) && !(await shown('Fall Rebate')) && !(await shown('Tax Credit Paperwork')), 'parts about money (Sales, a rebate, tax paperwork) start hidden from the crews, the materials shown');
+  await ap.screenshot({ path: SHOTS + '40-appointments-import-preview.png', fullPage: true });
+  // The one choice made by hand: Riley Tester is the estimator.
+  await ap.getByRole('combobox', { name: 'Team member for Riley Tester' }).selectOption({ label: 'Eddie Estimator · Estimator' });
+  await ap.getByRole('row', { name: /Pat Example/ }).getByText('Eddie Estimator', { exact: true }).waitFor({ timeout: 20000 });
+  await saveLine(ap, 6, 0, 0, 0).waitFor({ timeout: 20000 });
+  check(true, "with Riley Tester chosen as Eddie Estimator, the preview gives Pat Example's visit to Eddie; still 6 to add");
+  await ap.getByRole('button', { name: 'Save import' }).click();
+  await ap.getByText('Imported 6 appointments: 6 added · 0 updated · 0 unchanged · 0 removed.').waitFor({ timeout: 30000 });
+  check((await ap.getByText('Saved', { exact: true }).count()) === 1, 'Save import: "Saved. Imported 6 appointments: 6 added · 0 updated · 0 unchanged · 0 removed."');
+  visitId = apptId('90001');
+  check(
+    psql("select count(*) || ':' || count(*) filter (where status = 'scheduled') || ':' || count(*) filter (where kind = 'estimate') || ':' || count(*) filter (where kind = 'install') from appointments") === '6:6:3:3',
+    'the database has the 6 appointments, scheduled: 3 estimate visits and 3 installs',
+  );
+  check(psql(`select assigned_profile_id from appointments where id = '${visitId}'`) === EST.id, "Pat Example's visit is the estimator's");
+  check(
+    psql("select count(*) from appointments a join crews c on c.id = a.crew_id where a.kind = 'install' and c.name = 'Crew A'") === '3',
+    "the 3 installs are Crew A's (the crew of Carl Crew, named on each)",
+  );
+  check(psql("select array_to_string(crew_parts, '|') from appointments where external_id = '90003'") === 'Closed Cell 2" LP ×3|Air Sealing', 'the crew sees "Closed Cell 2" LP ×3" and "Air Sealing" on Alex Sample\'s install, not the sales or rebate lines');
+  check(
+    psql(`select count(*) || ':' || min(added) || ':' || min(imported_by::text) || ':' || min(window_start::text) || ':' || min(window_end::text) from appointment_imports`) === `1:6:${OWNER.id}:${today}:${plusDays(today, 6)}`,
+    'the import is recorded: 6 added, by the owner, over the days of the file',
+  );
+  check(psql(`select profile_id from appointment_people where name = 'Riley Tester'`) === EST.id, 'the choice is kept for the next file');
+  check(psql(`select count(*) from audit_log where table_name = 'appointment_people' and actor_id = '${OWNER.id}'`) !== '0', 'and audited with who made it');
+  await ap.getByRole('link', { name: 'See the appointments' }).click();
+  await ap.waitForURL(BASE + '/appointments');
+  await tableRow(ap, 'Pat Example').waitFor();
+  const head = await ap.locator('main').innerText();
+  check(/Last import: .+ by Olivia Owner \(appointments-e2e\.csv\): 6 added · 0 updated · 0 unchanged · 0 removed\./.test(head), 'the list says when the last import was, by whom, from which file, and what it did');
+  check(['Pat Example', 'Sam Placeholder', 'Alex Sample', 'Jordan Placeholder', 'Casey Example', 'Drew Sample'].every((n) => head.includes(n)), 'and lists the 6 appointments by day');
+  const patRow = tableRow(ap, 'Pat Example');
+  check(has(await patRow.innerText(), ['Eddie Estimator', 'Estimate visit']), "Pat Example's row: an estimate visit, Eddie Estimator goes");
+  check(has(await tableRow(ap, 'Alex Sample').innerText(), ['Crew A']), "Alex Sample's row: an install, Crew A goes");
+  await patRow.locator('summary').click();
+  check((await patRow.locator('a[href^="tel:"]').count()) === 1, 'a row opens to the phone, address and notes');
+  await ap.screenshot({ path: SHOTS + '41-appointments-list.png', fullPage: true });
+  noConsoleErrors('/appointments and /appointments/import');
+}
+
+const OFFICE = { id: psql("select id from profiles where full_name = 'Oren Office'"), email: psql("select u.email from auth.users u join profiles p on p.id = u.id where p.full_name = 'Oren Office'") };
+const ofx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+await ofx.addCookies([sessionCookie(OFFICE)]);
+const of = await ofx.newPage();
+of.on('console', (m) => m.type() === 'error' && !expected(m) && logs.push(`OFFICE APPOINTMENTS ${m.text()} (${m.location().url})`));
+of.on('pageerror', (e) => logs.push('OFFICE APPOINTMENTS PAGEERROR ' + e.message));
+watchErrors(of, 'OFFICE');
+
+step('appointments: the office imports the same file again: nothing changes');
+{
+  const before = psql("select count(*) || ':' || max(updated_at)::text || ':' || string_agg(content_hash, ',' order by external_id) from appointments");
+  const auditsBefore = mappingAudits();
+  await of.goto(BASE + '/appointments/import');
+  await fileInput(of).setInputFiles({ name: 'appointments-e2e.csv', mimeType: 'text/csv', buffer: bookingCsv(ALL_BOOKINGS) });
+  await saveLine(of, 0, 0, 6, 0).waitFor({ timeout: 20000 });
+  check(true, 'the preview of the same file: 0 added, 0 updated, 6 unchanged, 0 removed');
+  check((await of.getByRole('combobox', { name: 'Team member for Riley Tester' }).inputValue()) === EST.id, "the owner's choice for Riley Tester is used again");
+  await of.getByRole('button', { name: 'Save import' }).click();
+  await of.getByText('Imported 6 appointments: 0 added · 0 updated · 6 unchanged · 0 removed.').waitFor({ timeout: 30000 });
+  check(true, 'Save: "Imported 6 appointments: 0 added · 0 updated · 6 unchanged · 0 removed."');
+  check(psql("select count(*) || ':' || max(updated_at)::text || ':' || string_agg(content_hash, ',' order by external_id) from appointments") === before, 'the appointments are as they were: same rows, same content, not even their updated time changed');
+  check(psql(`select count(*) || ':' || count(*) filter (where imported_by = '${OFFICE.id}' and unchanged = 6 and added = 0 and updated = 0 and removed = 0) from appointment_imports`) === '2:1', 'the second import is recorded, by the office: 6 unchanged');
+  check(mappingAudits() === auditsBefore, 'and saves no choice again (nothing new in the audit log)');
+  await of.goto(BASE + '/appointments');
+  check(/Last import: .+ by Oren Office \(appointments-e2e\.csv\): 0 added · 0 updated · 6 unchanged · 0 removed\./.test(await of.locator('main').innerText()), 'the list names the office as the last import');
+  noConsoleErrors('the office import');
+}
+
+step('appointments: the estimator sees their own estimate visits on the field app');
+{
+  const later = apptId('90005');
+  await page.goto(BASE + '/field');
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  const section = page.locator('section[aria-labelledby="booked-visits"]');
+  const card = page.locator(`li[data-appointment="${visitId}"]`);
+  await card.waitFor({ timeout: 20000 });
+  await page.locator(`li[data-appointment="${later}"]`).waitFor({ timeout: 20000 });
+  check(sameIds(await listIds(section), [visitId, later]), "the home shows the estimator's two estimate visits (Pat Example today, Casey Example later this week): no install, nobody else's visit");
+  check((await page.getByRole('list', { name: 'Booked visits today' }).locator(`li[data-appointment="${visitId}"]`).count()) === 1, 'Pat Example is under Today');
+  const cardText = await card.innerText();
+  const cardOk = has(cardText, ['Pat Example', '12 Sample Street', 'Testville', 'Evaluation', 'Booking notes', 'Ask for "Pat Jr." at the door, ring twice', 'Neighbor']);
+  check(cardOk, `the card: the customer, street and town, the service, the booking notes and answer${cardOk ? '' : ` (${cardText.replace(/\s+/g, ' ')})`}`);
+  check(((await card.getByRole('link', { name: 'Call Pat' }).getAttribute('href')) ?? '').startsWith('tel:') && (await card.getByRole('link', { name: 'Directions' }).count()) === 1, 'with Call Pat and Directions');
+  check((await card.getByRole('button', { name: 'Start estimate' }).count()) === 1, 'and Start estimate');
+  check((await page.getByText(/^Booked visits as of /).count()) === 0, 'online and just synced, no "as of" line');
+  const small = await smallTargets(section);
+  check(small.length === 0, `every button and link on the booked visits is at least 44 px${small.length ? `: ${small.join(', ')}` : ''}`);
+  check((await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'and nothing runs off the side of a 390 px phone');
+  await section.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: SHOTS + '42-field-booked-visits.png', fullPage: true });
+  noConsoleErrors('the field app with booked visits');
+}
+
+step('appointments: with no signal the visits are still there; Start estimate fills in the customer and the address');
+{
+  await ctx.setOffline(true);
+  offlineStep = true;
+  await page.reload();
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor({ timeout: 15000 });
+  const card = page.locator(`li[data-appointment="${visitId}"]`);
+  await card.waitFor({ timeout: 20000 });
+  await page.getByText(/^Booked visits as of /).waitFor({ timeout: 15000 });
+  check(true, 'offline, the booked visits open from the phone, with "Booked visits as of …"');
+  await page.screenshot({ path: SHOTS + '43-field-booked-visits-offline.png', fullPage: true });
+  await card.getByRole('button', { name: 'Start estimate' }).click();
+  await page.getByLabel('First name').waitFor();
+  await page.waitForURL(/\/field\?e=[0-9a-f-]{36}$/);
+  draftId = new URL(page.url()).searchParams.get('e');
+  const val = (label) => page.getByLabel(label).inputValue();
+  const got = { first: await val('First name'), last: await val('Last name'), email: await val('Email'), street: await val('Street address'), city: await val('City'), state: await val('State'), zip: await val('ZIP') };
+  check(
+    JSON.stringify(got) === JSON.stringify({ first: 'Pat', last: 'Example', email: 'pat.example@example.com', street: '12 Sample Street', city: 'Testville', state: 'PA', zip: '19001' }),
+    `Start estimate fills in the first and last name, email, street, town, state and ZIP from the booking: ${Object.values(got).join(', ')}`,
+  );
+  check((await page.getByLabel('Mobile phone').inputValue()).includes('010-0101'), 'and the phone');
+  check((await page.getByLabel('Notes for the quote').inputValue()) === '' && (await page.getByLabel('Notes for the crew').inputValue()) === '', "the booking's notes go into neither the quote's notes nor the crew's");
+  await page.screenshot({ path: SHOTS + '44-field-start-from-visit.png', fullPage: true });
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('button', { name: '+ Attic' }).click();
+  await page.getByLabel('Square feet').fill('1000');
+  await page.waitForTimeout(800); // the editor saves 400 ms after typing
+  await page.getByRole('button', { name: 'Back to estimates' }).click();
+  await card.waitFor();
+  check((await card.getByRole('button', { name: 'Open estimate' }).count()) === 1, 'back on the list, the visit offers Open estimate');
+  await ctx.setOffline(false);
+  offlineStep = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await waitForDb(`select count(*) from estimates where id = '${draftId}'`, '1', 'back online, the estimate syncs', 45000);
+  await waitForDb(`select estimate_id from appointments where id = '${visitId}'`, draftId, 'and the visit is linked to it', 30000);
+  check(
+    psql(`select c.first_name || ' ' || c.last_name || '|' || coalesce(c.email::text, '') || '|' || p.street || '|' || p.city || '|' || p.state || '|' || p.zip from estimates e join customers c on c.id = e.customer_id join properties p on p.id = e.property_id where e.id = '${draftId}'`) ===
+      'Pat Example|pat.example@example.com|12 Sample Street|Testville|PA|19001',
+    "the synced estimate has the booking's customer and address",
+  );
+  check(psql(`select count(*) from audit_log where action = 'appointments.link_estimate' and row_id = '${visitId}' and actor_id = '${EST.id}'`) === '1', 'the link is audited with who made it');
+  await card.getByRole('button', { name: 'Open estimate' }).click();
+  await page.waitForURL(BASE + `/field?e=${draftId}`);
+  check((await page.getByLabel('First name').inputValue()) === 'Pat', 'Open estimate opens the same estimate');
+  check(psql("select count(*) from estimates e join customers c on c.id = e.customer_id where c.first_name = 'Pat' and c.last_name = 'Example'") === '1', 'never a second one');
+  await page.getByRole('button', { name: 'Back to estimates' }).click();
+  await card.waitFor();
+  noConsoleErrors('the field app: start an estimate from a visit, offline then online');
+}
+
+step('appointments: the office imports a shorter file over fewer days: the one missing appointment is marked removed');
+{
+  await of.goto(BASE + '/appointments/import');
+  // Sam Placeholder (today) and Drew Sample (in six days) are not in this file, which covers today to the 3rd day.
+  await fileInput(of).setInputFiles({ name: 'appointments-e2e-short.csv', mimeType: 'text/csv', buffer: bookingCsv(['90001', '90003', '90004', '90005']) });
+  await saveLine(of, 0, 0, 4, 1).waitFor({ timeout: 20000 });
+  check((await of.getByLabel('First day').inputValue()) === today && (await of.getByLabel('Last day').inputValue()) === plusDays(today, 3), 'the days suggested are the shorter file\'s: today to the 3rd day');
+  const removed = of.getByRole('list', { name: 'Marked removed' });
+  check(has(await removed.innerText(), ['Sam Placeholder']) && !/Drew Sample/i.test(await removed.innerText()), 'Sam Placeholder (today, not in the file) would be marked removed; Drew Sample, on a day the file does not cover, would not');
+  await of.getByLabel('Last day').fill(plusDays(today, 6));
+  await saveLine(of, 0, 0, 4, 2).waitFor({ timeout: 20000 });
+  check(has(await removed.innerText(), ['Drew Sample']), 'over the wider days the preview would mark Drew Sample removed too');
+  await of.getByLabel('Last day').fill(plusDays(today, 3));
+  await saveLine(of, 0, 0, 4, 1).waitFor({ timeout: 20000 });
+  check(true, 'back to the narrower days: 1 removed');
+  await of.screenshot({ path: SHOTS + '45-appointments-import-removed.png', fullPage: true });
+  await of.getByRole('button', { name: 'Save import' }).click();
+  await of.getByText('Imported 4 appointments: 0 added · 0 updated · 4 unchanged · 1 removed.').waitFor({ timeout: 30000 });
+  check(true, 'Save: "Imported 4 appointments: 0 added · 0 updated · 4 unchanged · 1 removed."');
+  check(psql("select string_agg(external_id || ':' || status, ',' order by external_id) from appointments") === '90001:scheduled,90002:removed,90003:scheduled,90004:scheduled,90005:scheduled,90006:scheduled', 'only Sam Placeholder is removed; Drew Sample, outside the days, stays booked');
+  check(psql(`select estimate_id from appointments where id = '${visitId}'`) === draftId, 'the import leaves the link to the estimate alone');
+  await of.goto(BASE + '/appointments');
+  const sam = tableRow(of, 'Sam Placeholder');
+  check(has(await sam.innerText(), [`Removed from ${SOURCE_LABEL}`]), `the list keeps Sam Placeholder, marked "Removed from ${SOURCE_LABEL}"`);
+  const pat = tableRow(of, 'Pat Example');
+  await pat.locator('summary').click();
+  check((await pat.getByRole('link', { name: 'Open the estimate started from this visit' }).getAttribute('href')) === `/field?e=${draftId}`, "Pat Example's row links to the estimate started from the visit");
+  await of.screenshot({ path: SHOTS + '46-appointments-list-removed.png', fullPage: true });
+  noConsoleErrors('the office import of a shorter file');
+}
+
+step('appointments: crew A sees its booked installs with the parts and notes, never a price');
+{
+  const alexId = apptId('90003');
+  const installs = [alexId, apptId('90004'), apptId('90006')];
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  const booked = cpg.getByTestId('crew-appointments');
+  const alex = booked.locator(`li[data-appointment="${alexId}"]`);
+  await alex.waitFor({ timeout: 20000 });
+  for (const id of installs) await booked.locator(`li[data-appointment="${id}"]`).waitFor({ timeout: 20000 });
+  check(sameIds(await listIds(booked), installs), "the crew home lists Crew A's 3 installs (tomorrow, in 2 days, in 6 days), no estimate visit");
+  const alexText = await alex.innerText();
+  check(has(alexText, ['Alex Sample', '56 Imaginary Rd', 'Testville', 'Residential Retrofit', 'Directions', 'Call Alex']), "Alex Sample's install: the customer, street and town, the service, Directions and Call");
+  const parts = (await alex.getByRole('list', { name: 'Parts' }).getByRole('listitem').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+  check(parts.length === 2 && parts[0].startsWith('Closed Cell 2" LP') && parts[0].includes('×3') && parts[1] === 'Air Sealing', `the parts the crew sees, with how many: ${parts.join(' / ')}`);
+  check(
+    has(alexText, ['Heads up', 'Dog in yard - use the side gate', 'Booking notes', 'Customer paid a deposit.', 'Total 450.00 due at the end, bring the invoice.', 'Attic access', 'Pull-down stairs']),
+    'the flash message, the booking notes (the $ amounts taken out) and the answers, as notes for the crew',
+  );
+  check(!/Sales|Rebate|Mornings only|@example\.com/i.test(alexText), 'no sales or rebate line, no constraint, no email');
+  const body = await cpg.locator('body').innerText();
+  check(!/\$/.test(body), 'no $ anywhere on the crew home');
+  const apiText = await cpg.evaluate(async () => (await fetch('/api/crew/appointments')).text());
+  check(!/\$\s?\d/.test(apiText) && !/price|revenue|cost|margin/i.test(apiText), 'nor in what the crew app downloads (no $ amount, no price, cost, revenue or margin)');
+  const api = JSON.parse(apiText);
+  const keys = new Set();
+  const walk = (v) => (Array.isArray(v) ? v.forEach(walk) : v && typeof v === 'object' ? Object.entries(v).forEach(([k, x]) => (keys.add(k), walk(x))) : null);
+  walk(api);
+  check(![...keys].some((k) => /price|cost|revenue|margin|financ|crew_?id|email/i.test(k)), `no key about money, the crew or an email: ${[...keys].sort().join(', ')}`);
+  check(sameIds(api.appointments.map((a) => a.id), installs), 'the download has the same 3 installs');
+  const small = await smallTargets(booked);
+  check(small.length === 0, `every button and link on the booked installs is at least 44 px${small.length ? `: ${small.join(', ')}` : ''}`);
+  check((await cpg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'and nothing runs off the side of a 390 px phone');
+  await booked.scrollIntoViewIfNeeded();
+  await cpg.screenshot({ path: SHOTS + '47-crew-booked-installs.png', fullPage: true });
+  const list = cpg.getByTestId('load-list');
+  await list.getByRole('tab', { name: 'Tomorrow' }).click();
+  const loadBooked = list.getByTestId('load-booked');
+  await loadBooked.waitFor({ timeout: 15000 });
+  const loadText = await loadBooked.innerText();
+  check(has(loadText, ['Alex Sample', 'Closed Cell 2" LP', 'Air Sealing']) && !/Sales/i.test(loadText), "the Load list's Tomorrow has Alex Sample's booked install with its parts");
+  await list.getByRole('tab', { name: 'Today' }).click();
+  noConsoleErrors('the crew home with booked installs');
+}
+
+step('appointments: with no signal the crew still has its booked installs');
+{
+  await cctx.setOffline(true);
+  offlineStep = true;
+  await cpg.reload();
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor({ timeout: 15000 });
+  const booked = cpg.getByTestId('crew-appointments');
+  await booked.locator(`li[data-appointment="${apptId('90003')}"]`).waitFor({ timeout: 20000 });
+  await cpg.getByTestId('crew-appointments-as-of').waitFor({ timeout: 15000 });
+  check((await cpg.getByTestId('crew-appointments-as-of').innerText()).startsWith('Booked installs as of '), 'offline, the booked installs open from the phone, with "Booked installs as of …"');
+  check(has(await booked.innerText(), ['Closed Cell 2" LP']) && !/\$/.test(await cpg.locator('body').innerText()), 'with their parts, and still no $');
+  await cpg.screenshot({ path: SHOTS + '48-crew-booked-installs-offline.png', fullPage: true });
+  await cctx.setOffline(false);
+  offlineStep = false;
+  await cpg.evaluate(() => window.dispatchEvent(new Event('online')));
+  noConsoleErrors('the crew home with no signal');
+}
+
+step('appointments: a member of another crew sees none of them');
+{
+  const BEA = { id: '44444444-4444-4444-8444-444444444444', email: 'crew-b@koala.test' };
+  const made = await fetch(`http://localhost:${process.env.MOCK_PORT}/auth/v1/admin/users`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${sign({ role: 'service_role' })}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ id: BEA.id, email: BEA.email, password: 'e2e-crew-b-password' }),
+  });
+  check(made.ok, 'a crew B member is made (Bea Builder)');
+  psql(
+    `insert into profiles (id, role, full_name, email) values ('${BEA.id}', 'crew', 'Bea Builder', '${BEA.email}'); insert into crews (name, size, blended_hourly_cost) values ('Crew B', 2, 38); insert into crew_members (crew_id, profile_id, is_lead) select id, '${BEA.id}', true from crews where name = 'Crew B'`,
+  );
+  const bctx = await browser.newContext(phone);
+  await bctx.addCookies([sessionCookie(BEA)]);
+  const bp = await bctx.newPage();
+  bp.on('console', (m) => m.type() === 'error' && !expected(m) && logs.push(`CREW B ${m.text()} (${m.location().url})`));
+  bp.on('pageerror', (e) => logs.push('CREW B PAGEERROR ' + e.message));
+  watchErrors(bp, 'CREW B');
+  await bp.goto(BASE + '/crew');
+  await bp.getByRole('heading', { name: 'Jobs' }).waitFor();
+  // The phone's own copy of her booked installs, once the first sync stored it.
+  const copy = () =>
+    bp.evaluate(async (key) => {
+      const db = await new Promise((res, rej) => {
+        const r = indexedDB.open('koala-crew');
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      try {
+        if (!db.objectStoreNames.contains('meta')) return null;
+        const row = await new Promise((res, rej) => {
+          const r = db.transaction('meta').objectStore('meta').get(key);
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+        return row?.value ?? null;
+      } finally {
+        db.close();
+      }
+    }, `appointments:${BEA.id}`);
+  let stored = null;
+  for (let i = 0; i < 40 && !stored; i++) {
+    stored = await copy();
+    if (!stored) await bp.waitForTimeout(500);
+  }
+  check(stored !== null && Array.isArray(stored.items) && stored.items.length === 0, "her phone synced its booked installs: none (Crew A's are not hers)");
+  const bApi = JSON.parse(await bp.evaluate(async () => (await fetch('/api/crew/appointments')).text()));
+  check(Array.isArray(bApi.appointments) && bApi.appointments.length === 0, 'the download has none');
+  await bp.getByText('No jobs for your crew right now').waitFor({ timeout: 15000 });
+  const bBody = await bp.locator('body').innerText();
+  check((await bp.getByTestId('crew-appointments').count()) === 0 && !/Alex Sample|Jordan Placeholder|Drew Sample/.test(bBody), 'and her crew home shows no booked install');
+  await bp.screenshot({ path: SHOTS + '49-crew-b-no-installs.png', fullPage: true });
+  noConsoleErrors("crew B's home");
+  await bctx.close();
+}
+
+// The booked-appointment review fixes, on the real screens: a visit linked to someone else's estimate,
+// a long link in the booking notes on a phone, a dropped connection on the import page, and the
+// copies of booked appointments on a shared phone.
+// The booked-appointment copies (meta 'appointments:<id>') in one of the phone's databases.
+const apptCopies = (p, dbName) =>
+  p.evaluate(async (name) => {
+    if (!(await indexedDB.databases()).some((d) => d.name === name)) return [];
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open(name);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      if (!db.objectStoreNames.contains('meta')) return [];
+      const keys = await new Promise((res, rej) => {
+        const r = db.transaction('meta').objectStore('meta').getAllKeys();
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      return keys.filter((k) => String(k).startsWith('appointments:'));
+    } finally {
+      db.close();
+    }
+  }, dbName);
+
+step("appointments: a visit linked to someone else's estimate offers Start estimate, never an Open estimate that cannot open");
+{
+  // Casey Example's visit (the estimator's) linked to an estimate of the owner's, as when a visit
+  // moves from one estimator to another after the first started an estimate from it.
+  const later = apptId('90005');
+  const ELSEWHERE = '7a000000-0000-4000-8000-0000000000e1';
+  psql(
+    `insert into customers (id, first_name, last_name) values ('7a000000-0000-4000-8000-0000000000c1', 'Robin', 'Elsewhere'); ` +
+      `insert into properties (id, customer_id, street, city, zip) values ('7a000000-0000-4000-8000-0000000000d1', '7a000000-0000-4000-8000-0000000000c1', '9 Fake Lane', 'Testville', '19001'); ` +
+      `insert into estimates (id, customer_id, property_id, estimator_id, status, coefficient_set_id, pricing_snapshot, pricing_snapshot_hash) ` +
+      `select '${ELSEWHERE}', '7a000000-0000-4000-8000-0000000000c1', '7a000000-0000-4000-8000-0000000000d1', '${OWNER.id}', 'draft', id, '{}', 'e2e-elsewhere' from coefficient_sets where status = 'active'; ` +
+      `update appointments set estimate_id = '${ELSEWHERE}' where id = '${later}'`,
+  );
+  const api = JSON.parse(await page.evaluate(async () => (await fetch('/api/field/appointments')).text()));
+  check(api.appointments.find((a) => a.id === later)?.estimateId === null, "the estimator's download has the visit with no estimate (the owner's is not his to open)");
+  check(api.appointments.find((a) => a.id === visitId)?.estimateId === draftId, 'his own visit still has his own estimate');
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/field/appointments') && r.ok()), page.goto(BASE + '/field')]);
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  const card = page.locator(`li[data-appointment="${later}"]`);
+  await card.waitFor({ timeout: 20000 });
+  await page.waitForTimeout(800); // the downloaded copy is stored, then the list redraws
+  check((await card.getByRole('button', { name: 'Start estimate' }).count()) === 1 && (await card.getByRole('button', { name: 'Open estimate' }).count()) === 0, "the card offers Start estimate, not an Open estimate for the owner's estimate");
+  await page.goto(BASE + '/appointments');
+  const row = page.locator('li', { hasText: 'Casey Example' }).first();
+  await row.locator('summary').click();
+  const rowText = await row.innerText();
+  check(rowText.includes('Someone else started the estimate for this visit.') && (await row.locator('a[href^="/field?e="]').count()) === 0, "/appointments says someone else started its estimate, with no link he cannot open");
+  await page.screenshot({ path: SHOTS + '50-appointments-estimate-elsewhere.png', fullPage: true });
+  psql(`delete from estimates where id = '${ELSEWHERE}'; delete from customers where id = '7a000000-0000-4000-8000-0000000000c1'`);
+  check(psql(`select estimate_id is null from appointments where id = '${later}'`) === 't', 'the visit is free again once that estimate is gone');
+  await page.goto(BASE + '/field');
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  noConsoleErrors('a visit linked to someone else\'s estimate');
+}
+
+step('appointments: a long link in the booking notes wraps on a 390 px phone (the field card and the list), never off the side');
+{
+  const LINK = 'https://example.test/bookings/attachments/0123456789abcdef0123456789abcdef/photo-front-of-house.jpg';
+  const tail = `chr(10) || 'Photos: ${LINK}'`;
+  psql(`update appointments set notes = notes || ${tail} where id = '${visitId}'`);
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/field/appointments') && r.ok()), page.goto(BASE + '/field')]);
+  const card = page.locator(`li[data-appointment="${visitId}"]`);
+  await card.getByText(LINK, { exact: false }).waitFor({ timeout: 20000 });
+  const clipped = await card.evaluate((el) =>
+    [...el.querySelectorAll('p, dd')].filter((e) => e.textContent.includes('photo-front-of-house') && e.scrollWidth > e.clientWidth + 1).map((e) => `${e.tagName} ${e.scrollWidth}>${e.clientWidth}`),
+  );
+  check(clipped.length === 0, `the field card wraps the link inside the card, nothing cut off${clipped.length ? `: ${clipped.join(', ')}` : ''}`);
+  check((await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'and the field app does not get wider than the phone');
+  await card.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: SHOTS + '51-field-long-link.png', fullPage: true });
+  const opx = await browser.newContext(phone);
+  await opx.addCookies([sessionCookie(OWNER)]);
+  const op = await opx.newPage();
+  watchErrors(op, 'OWNER PHONE');
+  await op.goto(BASE + '/appointments');
+  await op.getByRole('heading', { name: 'Appointments', level: 1 }).waitFor();
+  await op.evaluate(() => document.querySelectorAll('details').forEach((d) => (d.open = true)));
+  await op.getByText(LINK, { exact: false }).first().waitFor();
+  const wide = await op.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check(wide <= 0, `/appointments with every row opened stays 390 px wide on a phone (${wide} px over)`);
+  await op.screenshot({ path: SHOTS + '52-appointments-long-link-390.png', fullPage: true });
+  noConsoleErrors('the long link on the field card and /appointments at 390 px');
+  await opx.close();
+  psql(`update appointments set notes = left(notes, length(notes) - length(${tail})) where id = '${visitId}'`);
+  check(psql(`select notes from appointments where id = '${visitId}'`) === 'Ask for "Pat Jr." at the door, ring twice', 'the notes are as imported again');
+}
+
+step('appointments: a dropped connection on the import page says "Not checked", and choosing the same file again works');
+{
+  const dir = mkdtempSync(join(tmpdir(), 'koala-e2e-'));
+  const csvPath = join(dir, 'appointments-e2e-short.csv');
+  writeFileSync(csvPath, bookingCsv(['90001', '90003', '90004', '90005']));
+  // The real file chooser: Chrome gives no change event when the same file is chosen again in the same picker.
+  const pick = async () => {
+    const [chooser] = await Promise.all([of.waitForEvent('filechooser'), fileInput(of).click()]);
+    await chooser.setFiles(csvPath);
+  };
+  await of.goto(BASE + '/appointments/import');
+  await of.getByRole('heading', { name: '1. Choose the file' }).waitFor();
+  offlineStep = true; // the preview's request fails on purpose
+  const drop = (r) => (r.request().method() === 'POST' ? r.abort('internetdisconnected') : r.continue());
+  await of.route('**/appointments/import', drop);
+  await pick();
+  await of.getByText("Can't reach Koala right now. Check the signal and choose the file again.").waitFor({ timeout: 20000 });
+  check((await of.getByText('Not checked', { exact: true }).count()) === 1 && (await of.getByText('This file cannot be imported').count()) === 0, 'with the connection dropped: "Not checked", not that the file cannot be imported');
+  await of.screenshot({ path: SHOTS + '53-appointments-import-no-connection.png', fullPage: true });
+  await of.unroute('**/appointments/import', drop);
+  offlineStep = false;
+  await pick();
+  await of.getByRole('heading', { name: '2. Check the preview' }).waitFor({ timeout: 20000 });
+  await saveLine(of, 0, 0, 4, 0).waitFor({ timeout: 20000 });
+  check((await of.getByText("Can't reach Koala right now.", { exact: false }).count()) === 0, 'back online, choosing the same file again previews it: 4 unchanged, none removed (nothing saved)');
+  rmSync(dir, { recursive: true, force: true });
+  noConsoleErrors('the import page with a dropped connection');
+}
+
+step('appointments: on a shared phone, a crew member opening the crew app drops the estimator\'s booked visits, and signing out drops the crew\'s');
+{
+  const sx = await browser.newContext(phone);
+  await sx.addCookies([sessionCookie(EST)]);
+  const sp = await sx.newPage();
+  watchErrors(sp, 'SHARED PHONE');
+  await sp.goto(BASE + '/field');
+  await sp.getByRole('heading', { name: 'Estimates' }).waitFor();
+  await sp.locator(`li[data-appointment="${visitId}"]`).waitFor({ timeout: 20000 });
+  check(JSON.stringify(await apptCopies(sp, 'koala-estimator')) === JSON.stringify([`appointments:${EST.id}`]), "the estimator's phone keeps his booked visits (customers' names, phones and notes)");
+  // His session ends without Sign out; a crew member signs in on the same phone and opens the crew app.
+  await sx.clearCookies();
+  await sx.addCookies([sessionCookie(CREW)]);
+  await sp.goto(BASE + '/crew');
+  await sp.getByRole('heading', { name: 'Jobs' }).waitFor();
+  await sp.getByTestId('crew-appointments').waitFor({ timeout: 20000 });
+  check((await apptCopies(sp, 'koala-estimator')).length === 0, "opening the crew app drops the estimator's booked visits from the field app's copy");
+  check(JSON.stringify(await apptCopies(sp, 'koala-crew')) === JSON.stringify([`appointments:${CREW.id}`]), "the crew's own booked installs are on the phone");
+  await sp.getByRole('button', { name: 'Me', exact: true }).click();
+  await sp.getByRole('dialog', { name: 'Menu' }).getByRole('button', { name: 'Sign out' }).click();
+  await sp.waitForURL(BASE + '/login');
+  check((await apptCopies(sp, 'koala-crew')).length === 0 && (await apptCopies(sp, 'koala-estimator')).length === 0, 'signing out leaves no booked appointment on the phone');
+  noConsoleErrors('the shared phone');
+  await sx.close();
+}
+
+step('appointments: an estimator sees only their own visits on /appointments and cannot import; a crew cannot open it');
+{
+  await page.goto(BASE + '/appointments');
+  await page.getByRole('heading', { name: 'Appointments', level: 1 }).waitFor();
+  const text = await page.locator('main').innerText();
+  check(text.includes('Pat Example') && text.includes('Casey Example') && !/Alex Sample|Jordan Placeholder|Drew Sample|Sam Placeholder/.test(text), "the estimator's /appointments lists only their estimate visits");
+  check((await page.getByRole('link', { name: `Import from ${SOURCE_LABEL}` }).count()) === 0, 'with no Import button');
+  await page.goto(BASE + '/appointments/import');
+  await page.getByRole('heading', { name: 'This page is for the owner and the office' }).waitFor();
+  check(new URL(page.url()).pathname === '/no-access', 'and the import page tells them whose page it is');
+  await cpg.goto(BASE + '/appointments');
+  await cpg.getByRole('heading', { name: 'This page is for the owner, the office and estimators' }).waitFor();
+  check(new URL(cpg.url()).pathname === '/no-access', 'a crew on /appointments is told whose page it is');
+  await page.goto(BASE + '/field');
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
+  noConsoleErrors('/appointments as the estimator and the crew');
+  await apx.close();
+  await ofx.close();
 }
 
 console.log('console errors:', logs.length ? logs : 'none');

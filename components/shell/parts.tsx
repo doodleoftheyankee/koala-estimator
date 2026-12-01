@@ -5,7 +5,7 @@ import { useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import type { Role } from '@/lib/pricing';
 import { initials, type NavIcon, type NavItem } from '@/lib/nav';
 import { useToast } from '../daymark/Toast';
-import { Briefcase, ChartColumn, FileText, Files, Hammer, ListChecks, Palette, Satellite, Settings, Smartphone, Users, Wind, type LucideIcon } from '../daymark/icons';
+import { Briefcase, CalendarCheck, ChartColumn, FileText, Files, Hammer, ListChecks, Palette, Satellite, Settings, Smartphone, Users, Wind, type LucideIcon } from '../daymark/icons';
 
 export interface ShellProfile {
   fullName: string;
@@ -28,6 +28,7 @@ export const NAV_ICONS: Record<NavIcon, LucideIcon> = {
   roof: Satellite,
   blowerDoor: Wind,
   jobs: Hammer,
+  appointments: CalendarCheck,
   pricing: Settings,
   rebates: ListChecks,
   business: Briefcase,
