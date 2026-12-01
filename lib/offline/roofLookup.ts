@@ -1,29 +1,52 @@
 'use client';
-// Asks the server for a satellite roof lookup (app/api/roof). Needs a connection; nothing here is
-// queued or saved with the estimate.
+// Asks the server for a satellite roof lookup (app/api/roof). A new lookup needs a connection; the
+// estimate keeps where its number came from (lib/roof/apply), and the phone keeps the lookup.
 //
 // Lookups live here, one per house (estimate + address; the Roof lookup page uses no estimate), so
 // every area of the estimate shares the result, the overhang, the face choices, the answers about
 // the roof's parts (what is under each lower roof) and the roofing waste for this visit, and the sheet can close and open again: a lookup in flight keeps going (only Stop
 // cancels it). Reopening the sheet, or opening it on another area of the same estimate, doesn't pay
-// for another lookup; after a reload the server sends back its saved lookup of the same house
-// instead of paying again. Which number an attic area uses (attic floor or roof deck) is kept per
+// for another lookup. Which number an attic area uses (attic floor or roof deck) is kept per
 // area. "Start an estimate here" on the Roof lookup page hands its lookup to the new estimate
 // (seedHouse), across the page change, so opening the new area's lookup doesn't ask again.
-import { useSyncExternalStore } from 'react';
+//
+// The house check ("Right house") and the choices (the overhang, the answers about the roof's parts,
+// the faces, the waste) are saved with the lookup on the server (PATCH /api/roof/[id], P1-A) and
+// come back with it: after a reload, from a saved lookup, and on Start an estimate here, nothing is
+// asked again. New lookup tells the server which lookup it replaces, and the same house (its outline
+// overlapping by 90% or more) keeps the check. A roof tapped instead ("Wrong house?") takes the check
+// off the lookup it replaces. A save that can't be sent (no signal) waits for one.
+//
+// Saved lookups open with no signal (P1-B): every house's lookup is also kept on the phone
+// (lib/offline/savedLookups, IndexedDB), with its check and choices as they are now and any save
+// still waiting, for the person signed in (setLookupViewer) and only for them. An estimate's own
+// copy opens without asking the server (after a reload too: no new charge a day later); with no
+// signal the same house saved for another estimate or on the Roof lookup page will do. The Roof
+// lookup page asks the server first when there is signal (it has the newest lookup of any house),
+// and lists the lookups on the phone when there is none. Start an estimate here hands its lookup
+// over through the phone (it was sessionStorage). Only a new lookup (New lookup, a roof tapped on
+// the photo, a house never looked up) needs a connection; the check, the answers, Use and Start
+// work offline, and their saves go out once there is signal, after a reload too.
+import { useEffect, useSyncExternalStore } from 'react';
 import { addressKey, DEFAULT_OVERHANG_IN, isRoofResult, type FaceGroup, type LatLng, type RoofChoices, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
+import { asCheck, choicesFrom, firstName, hasChoices, readChoices, type LookupCheck, type LookupChoices } from '@/lib/roof/choices';
 import type { RecentLookup } from '@/lib/roof/recent';
 import type { StructureRole } from '@/lib/roof/structures';
+import { clearUnsent, fromRow, getSaved, houseOf, ownRows, pruneSaved, putSaved, recentFromRows, sameHouseSaved, savedRow, savedWithLookup, type SavedRoofLookup, type UnsentSave } from './savedLookups';
 
 export interface RoofLookup {
   lookupId: string;
   result: RoofResult;
-  /** The server sent back a saved lookup of the same house (no new charge). */
+  /** A saved lookup of the same house, the server's or this phone's (no new charge). */
   reused: boolean;
   /** When the lookup was made (ISO time). */
   lookedUpAt: string;
   /** The spot the estimator tapped on the photo, or null for the address. */
   pin: LatLng | null;
+  /** The house check saved with this lookup (who said it is the right house, and when); missing or null: none. */
+  check?: LookupCheck | null;
+  /** The estimator's choices saved with this lookup; missing or null: none saved. */
+  choices?: LookupChoices | null;
 }
 
 export class LookupFailed extends Error {
@@ -57,6 +80,8 @@ export interface HouseLookup {
   roles: StructureAnswers;
   /** The estimator said the outline is on the right house (for `last`). */
   confirmed: boolean;
+  /** Who said so and when ("Confirmed today 7:30 AM by Pat"), while `confirmed`; else null. */
+  check: LookupCheck | null;
   /** Roofing waste percent chosen for this house; null = the default. */
   wastePct: number | null;
   /**
@@ -80,23 +105,38 @@ export interface LookupRequest {
   fresh?: boolean;
 }
 
-const EMPTY: HouseLookup = { running: null, last: null, error: null, failed: null, overhangIn: null, faces: {}, roles: {}, confirmed: false, wastePct: null, matchedAddress: null, stopped: false };
+const EMPTY: HouseLookup = { running: null, last: null, error: null, failed: null, overhangIn: null, faces: {}, roles: {}, confirmed: false, check: null, wastePct: null, matchedAddress: null, stopped: false };
 /** A new result's address, or the one kept from the house's earlier address lookup. */
 const matchedFor = (key: string, lookup: RoofLookup) => lookup.result.address ?? houses.get(key)?.matchedAddress ?? null;
 const houses = new Map<string, HouseLookup>();
+/** Each house's estimate and address as the screen gave them (the phone's copy is saved under both). */
+const places = new Map<string, { estimateId: string | null; address: string }>();
 const picks = new Map<string, RoofPick>();
 const listeners = new Set<() => void>();
 
 /** One house: the estimate (none on the Roof lookup page) and its address however it was typed. */
 export const houseKey = (estimateId: string | null, address: string) => `${estimateId ?? 'page'}|${addressKey(address)}`;
 
+/** A house's key, remembering its estimate and address for the phone's copy. */
+function track(estimateId: string | null, address: string): string {
+  const key = houseKey(estimateId, address);
+  if (!places.has(key)) places.set(key, { estimateId, address });
+  return key;
+}
+
 function notify() {
   listeners.forEach((fn) => fn());
 }
 
+/** What the phone keeps of a house: a change to any of these is saved on the phone. */
+const KEPT = ['last', 'overhangIn', 'faces', 'roles', 'confirmed', 'check', 'wastePct', 'matchedAddress'] as const;
+
 /** Changes a house; any change but the stop itself ends "Lookup stopped." (the estimator moved on). */
 function patch(key: string, change: Partial<HouseLookup>) {
-  houses.set(key, { ...(houses.get(key) ?? EMPTY), stopped: false, ...change });
+  const was = houses.get(key) ?? EMPTY;
+  const next = { ...was, stopped: false, ...change };
+  houses.set(key, next);
+  if (next.last && KEPT.some((k) => was[k] !== next[k])) keepOnPhone(key);
   notify();
 }
 
@@ -133,6 +173,8 @@ export const selectRunning = (h: HouseLookup) => h.running;
 export const selectOverhang = (h: HouseLookup) => h.overhangIn ?? DEFAULT_OVERHANG_IN;
 /** The answers about a house's roof parts (for useHouseSelect). */
 export const selectRoles = (h: HouseLookup) => h.roles;
+/** Who checked the house and when, or null (for useHouseSelect). */
+export const selectCheck = (h: HouseLookup) => h.check;
 
 /** The lookup state of a house right now (outside React). */
 export function houseLookup(estimateId: string | null, address: string): HouseLookup {
@@ -174,18 +216,43 @@ export function roofLookupService(): Promise<RoofService> {
   return service;
 }
 
-/** Starts a lookup for a house (does nothing while one is running for it). */
+/**
+ * Starts a lookup for a house (does nothing while one is running for it). A lookup of the address
+ * (not New lookup, not a roof tapped on the photo) opens the phone's copy when there is one to
+ * open (phoneCopy); only then is the server asked.
+ */
 export function startRoofLookup(req: LookupRequest): void {
-  const key = houseKey(req.estimateId, req.address);
-  if (houses.get(key)?.running) return;
+  const key = track(req.estimateId, req.address);
+  const was = houses.get(key);
+  if (was?.running) return;
   const controller = new AbortController();
   const pin = req.pin ?? null;
   const fresh = req.fresh ?? false;
+  // New lookup replaces the lookup on screen: the server keeps its check when it finds the same house.
+  const before = was?.last ?? null;
+  const replaces = fresh && before?.lookupId ? before.lookupId : null;
+  const wasConfirmed = Boolean(was?.confirmed);
   patch(key, { running: { startedAt: Date.now(), pin, controller }, error: null, failed: null });
-  requestLookup(req, controller.signal).then(
-    // A new result: the overhang stays (same house), the face numbers (and so the roof's parts) may
-    // differ, so the faces and the answers about the parts start over.
-    (lookup) => patch(key, { running: null, last: lookup, faces: {}, roles: {}, confirmed: false, matchedAddress: matchedFor(key, lookup) }),
+  // The address looked up again (not New lookup, not a roof tapped on the photo): the phone's copy
+  // first. Stopped meanwhile: stopped, nothing asked.
+  const lookedUp =
+    fresh || pin
+      ? requestLookup(req, controller.signal, replaces)
+      : phoneCopy(req.estimateId, req.address).then((saved) => {
+          if (controller.signal.aborted) throw new LookupFailed('Stopped.', 'aborted');
+          if (!saved) return requestLookup(req, controller.signal, replaces);
+          // A roof tapped on the photo has no address of its own: the house's comes back with it.
+          if (saved.matchedAddress && !saved.lookup.result.address) patch(key, { matchedAddress: saved.matchedAddress });
+          requeue(saved);
+          return saved.lookup;
+        });
+  lookedUp.then(
+    (lookup) => {
+      adoptResult(key, lookup);
+      // A roof tapped instead of the lookup on screen ("Wrong house? Tap the right roof"): that one
+      // is not the house, so it no longer comes back checked.
+      if (pin && !fresh && before && wasConfirmed && before.lookupId !== lookup.lookupId) queueSave(before.lookupId, { confirmed: false }, 0);
+    },
     (e: unknown) => {
       const error = e instanceof LookupFailed ? e : new LookupFailed('The lookup failed. Try again.', 'failed');
       if (error.code === 'not_configured') service = null;
@@ -200,14 +267,48 @@ export function stopRoofLookup(estimateId: string | null, address: string): void
   houses.get(houseKey(estimateId, address))?.running?.controller.abort();
 }
 
+/**
+ * A house's lookup as it comes back: its result, and the check and the choices saved with it put
+ * back (none saved: the faces and the answers about the parts start over, as the face numbers may
+ * differ; the overhang and the waste stay, the same house). Choices the house has that the lookup
+ * doesn't (the overhang kept from the last result) are saved with it.
+ */
+function adoptResult(key: string, lookup: RoofLookup) {
+  const h = houses.get(key) ?? EMPTY;
+  const saved = lookup.choices ?? null;
+  const check = lookup.check ?? null;
+  patch(key, {
+    running: null,
+    last: lookup,
+    error: null,
+    failed: null,
+    faces: saved?.faces ?? {},
+    roles: saved?.roles ?? {},
+    overhangIn: saved ? saved.overhangIn : h.overhangIn,
+    wastePct: saved ? saved.wastePct : h.wastePct,
+    confirmed: check !== null,
+    check,
+    matchedAddress: matchedFor(key, lookup),
+  });
+  const now = choicesFrom(houses.get(key)!);
+  if (hasChoices(now) && !sameChoices(now, saved)) queueSave(lookup.lookupId, { choices: now });
+}
+
+/** Changes a house's choices and saves them with its lookup (once the estimator stops changing them). */
+function patchChoices(key: string, change: Partial<Pick<HouseLookup, 'overhangIn' | 'wastePct' | 'faces' | 'roles'>>) {
+  patch(key, change);
+  const h = houses.get(key);
+  if (h?.last) queueSave(h.last.lookupId, { choices: choicesFrom(h) });
+}
+
 /** Remembers the overhang chosen for a house (every area of the estimate uses it). */
 export function setLookupOverhang(estimateId: string | null, address: string, overhangIn: number): void {
-  patch(houseKey(estimateId, address), { overhangIn });
+  patchChoices(track(estimateId, address), { overhangIn });
 }
 
 /** Remembers the roofing waste chosen for a house. */
 export function setLookupWaste(estimateId: string | null, address: string, wastePct: number): void {
-  patch(houseKey(estimateId, address), { wastePct });
+  patchChoices(track(estimateId, address), { wastePct });
 }
 
 /**
@@ -215,9 +316,9 @@ export function setLookupWaste(estimateId: string | null, address: string, waste
  * answers about the roof's parts that came with them (one change, so the numbers move once).
  */
 export function setLookupFaces(estimateId: string | null, address: string, group: FaceGroup, faces: FaceChoices, roles?: StructureAnswers): void {
-  const key = houseKey(estimateId, address);
+  const key = track(estimateId, address);
   const h = houses.get(key) ?? EMPTY;
-  patch(key, { faces: { ...h.faces, [group]: faces }, ...(roles ? { roles: { ...h.roles, ...roles } } : {}) });
+  patchChoices(key, { faces: { ...h.faces, [group]: faces }, ...(roles ? { roles: { ...h.roles, ...roles } } : {}) });
 }
 
 /**
@@ -226,32 +327,308 @@ export function setLookupFaces(estimateId: string | null, address: string, group
  * named keeps its choices; one with none saved keeps following the answers).
  */
 export function setLookupRoles(estimateId: string | null, address: string, roles: StructureAnswers, faces: Partial<Record<FaceGroup, FaceChoices>> = {}): void {
-  const key = houseKey(estimateId, address);
+  const key = track(estimateId, address);
   const h = houses.get(key) ?? EMPTY;
-  patch(key, { roles: { ...h.roles, ...roles }, faces: { ...h.faces, ...faces } });
+  patchChoices(key, { roles: { ...h.roles, ...roles }, faces: { ...h.faces, ...faces } });
 }
 
 /** Puts back a house's face choices and answers as they were (Undo). */
 export function restoreLookupChoices(estimateId: string | null, address: string, was: Pick<HouseLookup, 'faces' | 'roles'>): void {
-  patch(houseKey(estimateId, address), { faces: was.faces, roles: was.roles });
+  patchChoices(track(estimateId, address), { faces: was.faces, roles: was.roles });
 }
 
-/** The estimator says the outline is on the right house. */
+/** Who is using the app: the house check is theirs ("Confirmed today 7:30 AM by Pat"). */
+let viewer: { id: string; name: string | null } | null = null;
+/**
+ * Who is using the app. The phone's copies are theirs: once known, the houses on screen are kept,
+ * saves left waiting by an earlier visit (no signal, then a reload) are sent when there is signal,
+ * and their oldest copies over the limit go.
+ */
+export function setLookupViewer(profile: { userId: string; fullName: string } | null): void {
+  const was = viewer?.id ?? null;
+  viewer = profile ? { id: profile.userId, name: firstName(profile.fullName) } : null;
+  if (!viewer || viewer.id === was) return;
+  if (dirty.size) scheduleWrite();
+  void resumeWaitingSaves(viewer.id);
+}
+
+/** The estimator says the outline is on the right house: kept with the lookup, so it isn't asked again. */
 export function confirmHouse(estimateId: string | null, address: string): void {
-  patch(houseKey(estimateId, address), { confirmed: true });
+  const key = track(estimateId, address);
+  const check: LookupCheck = { at: new Date().toISOString(), by: viewer?.id ?? null, byName: viewer?.name ?? null };
+  patch(key, { confirmed: true, check });
+  const last = houses.get(key)?.last;
+  if (last) queueSave(last.lookupId, { confirmed: true }, 0);
 }
 
-/** Shows a lookup that is already saved (a recent lookup) for a house, without asking Google again. */
-export function showLookup(estimateId: string | null, address: string, lookup: RoofLookup): void {
-  const key = houseKey(estimateId, address);
+/**
+ * Shows a lookup that is already saved (a recent lookup) for a house, without asking Google again.
+ * `listed`: the recent list's row it came from (its title and who looked it up), kept with the phone's copy.
+ */
+export function showLookup(estimateId: string | null, address: string, lookup: RoofLookup, listed: Pick<RecentLookup, 'label' | 'tapped' | 'by'> | null = null): void {
+  const key = track(estimateId, address);
   if (houses.get(key)?.running) return;
-  patch(key, { last: lookup, error: null, failed: null, faces: {}, roles: {}, confirmed: false, matchedAddress: matchedFor(key, lookup) });
+  if (listed) listedFor.set(key, { lookupId: lookup.lookupId, label: listed.label, tapped: listed.tapped, by: listed.by });
+  adoptResult(key, lookup);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Saving the check and the choices with the lookup (PATCH /api/roof/[id])
+// ---------------------------------------------------------------------------------------------
+
+/** Choices are saved this long after the last change (taps come in runs). */
+const SAVE_DELAY_MS = 800;
+type PendingSave = { confirmed?: boolean; choices?: LookupChoices; timer: ReturnType<typeof setTimeout> | null };
+const pending = new Map<string, PendingSave>();
+/** Saves on their way to the server (kept on the phone until the server answers). */
+const sending = new Map<string, PendingSave>();
+
+/** The same choices, whatever order their keys came in. */
+function sameChoices(a: LookupChoices, b: LookupChoices | null): boolean {
+  if (!b) return false;
+  const canon = (v: unknown): unknown =>
+    Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])])) : v;
+  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
+
+/** Saves a change with a lookup after `delay` ms; a later change to the same lookup joins it. */
+function queueSave(lookupId: string, change: { confirmed?: boolean; choices?: LookupChoices }, delay = SAVE_DELAY_MS) {
+  if (!lookupId) return;
+  const was = pending.get(lookupId);
+  if (was?.timer) clearTimeout(was.timer);
+  const next: PendingSave = { ...was, ...change, timer: null };
+  next.timer = setTimeout(() => void flushSave(lookupId), delay);
+  pending.set(lookupId, next);
+  // Kept on the phone with the lookup, so a reload before there is signal doesn't lose it.
+  keepLookupOnPhone(lookupId);
+}
+
+/** Sends what is waiting for a lookup. With no connection it waits for one (a newer change joins it). */
+async function flushSave(lookupId: string, keepalive = false) {
+  const p = pending.get(lookupId);
+  if (!p) return;
+  if (p.timer) clearTimeout(p.timer);
+  pending.delete(lookupId);
+  const wait = () => {
+    sending.delete(lookupId);
+    // A newer change joins it (the newer values win).
+    const newer = pending.get(lookupId);
+    pending.set(lookupId, { ...p, ...newer, timer: newer?.timer ?? null });
+  };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return wait();
+  const body = { ...(p.confirmed !== undefined ? { confirmed: p.confirmed } : {}), ...(p.choices ? { choices: p.choices } : {}) };
+  sending.set(lookupId, p);
+  let res: Response;
+  try {
+    res = await fetch(`/api/roof/${encodeURIComponent(lookupId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive });
+  } catch {
+    return wait();
+  }
+  sending.delete(lookupId);
+  // Saved, or not theirs to change (another estimator's saved lookup) or gone: either way nothing
+  // waits on the phone any more (this visit keeps its own copy).
+  if (!pending.has(lookupId)) void clearUnsent(lookupId).catch(() => undefined);
+  keepLookupOnPhone(lookupId);
+  if (!res.ok) return;
+  const answer = (await res.json().catch(() => null)) as { check?: unknown } | null;
+  const check = asCheck(answer?.check);
+  if (!p.confirmed || !check) return;
+  // Who checked it, as the server has it.
+  let changed = false;
+  for (const [key, h] of houses) {
+    if (h.last?.lookupId === lookupId && h.confirmed) {
+      houses.set(key, { ...h, check });
+      keepOnPhone(key);
+      changed = true;
+    }
+  }
+  if (changed) notify();
+}
+
+/** Puts a save the phone kept back in line (it goes once there is signal), unless one is already waiting. */
+function requeue(saved: { lookupId: string; unsent: UnsentSave | null }) {
+  if (!saved.unsent || pending.has(saved.lookupId) || sending.has(saved.lookupId)) return;
+  queueSave(saved.lookupId, saved.unsent);
+}
+
+/** The saves an earlier visit left waiting on the phone (no signal, then a reload or a closed app), back in line; and the oldest copies over the limit go. */
+async function resumeWaitingSaves(ownerId: string) {
+  if (!phoneStorage()) return;
+  try {
+    for (const row of await ownRows(ownerId)) {
+      const got = row.unsent ? fromRow(row) : null;
+      if (got) requeue(got);
+    }
+    await pruneSaved(ownerId);
+  } catch {
+    // No storage here (a private window): nothing was kept.
+  }
+}
+
+/** Sends every save waiting (back online; the page closing or going to the background). */
+function flushAll(keepalive = false) {
+  for (const id of [...pending.keys()]) void flushSave(id, keepalive);
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => flushAll());
+  window.addEventListener('pagehide', () => flushAll(true));
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && flushAll(true));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The phone's copies (P1-B, lib/offline/savedLookups)
+// ---------------------------------------------------------------------------------------------
+
+/** Whether this browser can keep anything (IndexedDB; not in a test without it). */
+const phoneStorage = () => typeof indexedDB !== 'undefined';
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
+/** Houses changed since they were last kept on the phone. */
+const dirty = new Set<string>();
+/** The recent list's title for a house the Roof lookup page opened from it. */
+const listedFor = new Map<string, { lookupId: string } & Pick<RecentLookup, 'label' | 'tapped' | 'by'>>();
+let writeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Keeps a house on the phone soon (changes that come together are kept once). */
+function keepOnPhone(key: string) {
+  dirty.add(key);
+  scheduleWrite();
+}
+
+/** Keeps every house on screen that shows this lookup (its waiting save changed). */
+function keepLookupOnPhone(lookupId: string) {
+  for (const [key, h] of houses) if (h.last?.lookupId === lookupId) keepOnPhone(key);
+}
+
+function scheduleWrite() {
+  writeTimer ??= setTimeout(() => {
+    writeTimer = null;
+    // Not known yet who is signed in: kept until setLookupViewer says.
+    if (!viewer) return;
+    const keys = [...dirty];
+    dirty.clear();
+    for (const key of keys) void writeHouse(key);
+  }, 0);
+}
+
+/** The change waiting (or on its way) for a lookup, as the phone keeps it. */
+function unsentFor(lookupId: string): UnsentSave | null {
+  const a = sending.get(lookupId);
+  const b = pending.get(lookupId);
+  if (!a && !b) return null;
+  const merged = { ...a, ...b };
+  return { ...(merged.confirmed !== undefined ? { confirmed: merged.confirmed } : {}), ...(merged.choices ? { choices: merged.choices } : {}) };
+}
+
+/** Writes a house's copy now. Never throws: without storage the visit keeps its own copy. */
+async function writeHouse(key: string): Promise<void> {
+  const h = houses.get(key);
+  const place = places.get(key);
+  if (!viewer || !h?.last || !place || !phoneStorage()) return;
+  // The recent list's title only while the house still shows the lookup it came with.
+  const listed = listedFor.get(key);
+  const row = savedRow({ key, ownerId: viewer.id, estimateId: place.estimateId, address: place.address, house: h, unsent: unsentFor(h.last.lookupId), listed: listed?.lookupId === h.last.lookupId ? listed : null });
+  if (!row) return;
+  try {
+    await putSaved(row);
+  } catch {
+    // No storage (a private window, or full): the server still has the lookup.
+  }
+}
+
+/**
+ * The phone's copy of a house's lookup, to open instead of asking the server: the estimate's own
+ * copy (with signal too: it is this estimate's lookup, no new charge), and with no signal any copy
+ * of the same house (another estimate's, or the Roof lookup page's). The Roof lookup page asks the
+ * server when there is signal. Null when there is none, or nobody is signed in.
+ */
+async function phoneCopy(estimateId: string | null, address: string): Promise<{ lookupId: string; lookup: RoofLookup; matchedAddress: string | null; unsent: UnsentSave | null } | null> {
+  const owner = viewer?.id;
+  if (!owner || !phoneStorage()) return null;
+  const offline = isOffline();
+  if (estimateId === null && !offline) return null;
+  try {
+    const own = await getSaved(houseKey(estimateId, address), owner);
+    const row: SavedRoofLookup | null = own ?? (offline ? await sameHouseSaved(address, owner) : null);
+    return row ? fromRow(row) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Puts back an estimate's house from the phone (its own copy; with no signal, the same house's from
+ * elsewhere), unless this visit already has it: the area's button then opens it with no signal
+ * ("Open saved lookup").
+ */
+export async function loadSavedHouse(estimateId: string, address: string): Promise<void> {
+  const key = track(estimateId, address);
+  if (houses.get(key)?.last || houses.get(key)?.running) return;
+  const saved = await phoneCopy(estimateId, address);
+  const now = houses.get(key);
+  if (!saved || now?.last || now?.running) return;
+  adoptResult(key, saved.lookup);
+  if (saved.matchedAddress && !saved.lookup.result.address) patch(key, { matchedAddress: saved.matchedAddress });
+  requeue(saved);
+}
+
+/** loadSavedHouse for an area's button: again when the signal comes or goes (no signal finds more). */
+export function useSavedHouse(estimateId: string, address: string | null, online: boolean): void {
+  useEffect(() => {
+    if (address) void loadSavedHouse(estimateId, address);
+  }, [estimateId, address, online]);
+}
+
+/** The Roof lookup page's recent list from the phone (no signal): this person's saved lookups, each with the lookup to open. */
+export async function recentOnPhone(ownerId: string): Promise<Array<{ item: RecentLookup; lookup: RoofLookup }>> {
+  if (!phoneStorage()) return [];
+  try {
+    return recentFromRows(await ownRows(ownerId));
+  } catch {
+    return [];
+  }
+}
+
+/** A lookup saved on the phone, by its id (a recent lookup opened with no signal), or null. */
+export async function savedLookupOnPhone(lookupId: string, ownerId: string): Promise<RoofLookup | null> {
+  if (!phoneStorage()) return null;
+  try {
+    return fromRow(await savedWithLookup(lookupId, ownerId))?.lookup ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Keeps the recent list's lookups on the phone (free: the saved lookup, no Google call), so they
+ * open with no signal later. Each once; a lookup this app can't open (no numbers) is skipped, and
+ * the first that fails ends it (no signal any more).
+ */
+export async function keepRecentOnPhone(items: readonly RecentLookup[], ownerId: string): Promise<void> {
+  if (!phoneStorage()) return;
+  for (const r of items) {
+    if (r.atticFloorSqft === null) continue;
+    try {
+      if (await savedWithLookup(r.id, ownerId)) continue;
+      // Under the key the page opens it by (RoofLookupPage), so opening it later finds it; never
+      // over a copy there with a save still waiting for signal.
+      const address = r.tapped ? `${r.label} ${r.id}` : r.label;
+      const key = houseKey(null, address);
+      if ((await getSaved(key, ownerId))?.unsent) continue;
+      const lookup = await fetchSavedLookup(r.id);
+      const row = savedRow({ key, ownerId, estimateId: null, address, house: houseOf(lookup), unsent: null, listed: r });
+      if (row) await putSaved(row);
+    } catch {
+      return;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Handing a lookup to a new estimate ("Start an estimate here")
 // ---------------------------------------------------------------------------------------------
 
+/** Where an older copy of the app handed lookups over (this tab only); read once, then gone. */
 const SEEDS_KEY = 'koala.roofLookup.seeds';
 
 export interface HouseSeed {
@@ -264,39 +641,43 @@ export interface HouseSeed {
   /** The answers about the roof's parts (missing in a seed from an older copy of the app). */
   roles?: StructureAnswers;
   confirmed: boolean;
+  /** Who checked the house and when (missing in a seed from an older copy of the app). */
+  check?: LookupCheck | null;
   wastePct: number | null;
 }
 
-function adopt(seed: HouseSeed) {
-  const key = houseKey(seed.estimateId, seed.address);
-  if (houses.get(key)?.last) return;
+function adopt(seed: HouseSeed): string | null {
+  const key = track(seed.estimateId, seed.address);
+  if (houses.get(key)?.last) return null;
   const roles = seed.roles && typeof seed.roles === 'object' ? seed.roles : {};
-  houses.set(key, { ...EMPTY, last: seed.lookup, overhangIn: seed.overhangIn, faces: seed.faces, roles, confirmed: seed.confirmed, wastePct: seed.wastePct, matchedAddress: seed.lookup.result.address });
+  const check = seed.confirmed ? (asCheck(seed.check) ?? null) : null;
+  houses.set(key, { ...EMPTY, last: seed.lookup, overhangIn: seed.overhangIn, faces: seed.faces, roles, confirmed: seed.confirmed, check, wastePct: seed.wastePct, matchedAddress: seed.lookup.result.address });
+  return key;
 }
 
 /**
  * Gives a new estimate's house the lookup the Roof lookup page showed (with its overhang, faces,
- * the answers about its parts, the check and the waste). Kept for this tab until the field app opens, so it survives the page change.
+ * the answers about its parts, the check and the waste), kept on the phone so it survives the page
+ * change and opens with no signal. Wait for it before leaving the page.
  */
-export function seedHouse(seed: HouseSeed): void {
-  adopt(seed);
+export async function seedHouse(seed: HouseSeed): Promise<void> {
+  const key = adopt(seed) ?? track(seed.estimateId, seed.address);
   notify();
-  try {
-    const seeds = JSON.parse(sessionStorage.getItem(SEEDS_KEY) ?? '[]') as HouseSeed[];
-    sessionStorage.setItem(SEEDS_KEY, JSON.stringify([...seeds.filter((x) => x.estimateId !== seed.estimateId), seed].slice(-5)));
-  } catch {
-    // No storage (private mode): the server still finds its saved lookup of the house.
-  }
+  dirty.delete(key);
+  await writeHouse(key);
 }
 
-/** Takes the lookups handed over by the Roof lookup page in this tab (once). */
+/** Takes the lookups an older copy of the app handed over in this tab (once), and keeps them on the phone. */
 function adoptSeeds() {
   try {
     const raw = sessionStorage.getItem(SEEDS_KEY);
     if (!raw) return;
     sessionStorage.removeItem(SEEDS_KEY);
     for (const seed of JSON.parse(raw) as HouseSeed[]) {
-      if (seed && typeof seed.estimateId === 'string' && typeof seed.address === 'string' && isRoofResult(seed.lookup?.result)) adopt(seed);
+      if (seed && typeof seed.estimateId === 'string' && typeof seed.address === 'string' && isRoofResult(seed.lookup?.result)) {
+        const key = adopt(seed);
+        if (key) keepOnPhone(key);
+      }
     }
   } catch {
     // Nothing usable: the server's saved lookup covers it.
@@ -326,21 +707,26 @@ export async function fetchRecentLookups(): Promise<RecentLookup[]> {
   return Array.isArray(body.lookups) ? body.lookups : [];
 }
 
-/** One saved lookup, as it was looked up (no new Google call). */
+/** One saved lookup, as it was looked up (no new Google call), with the check and the choices saved with it. */
 export async function fetchSavedLookup(lookupId: string): Promise<RoofLookup> {
-  const body = await getJson<{ lookupId?: string; result?: RoofResult; lookedUpAt?: string; pin?: LatLng | null }>(`/api/roof?id=${encodeURIComponent(lookupId)}`);
+  const body = await getJson<{ lookupId?: string; result?: RoofResult; lookedUpAt?: string; pin?: LatLng | null; check?: unknown; choices?: unknown }>(`/api/roof?id=${encodeURIComponent(lookupId)}`);
   if (!isRoofResult(body.result)) throw new LookupFailed('This lookup was saved by an older version of the app. Look the address up again.', 'old');
-  return { lookupId: body.lookupId ?? lookupId, result: body.result, reused: true, lookedUpAt: body.lookedUpAt ?? new Date().toISOString(), pin: body.pin ?? null };
+  return { lookupId: body.lookupId ?? lookupId, result: body.result, reused: true, lookedUpAt: body.lookedUpAt ?? new Date().toISOString(), pin: body.pin ?? null, check: asCheck(body.check), choices: readChoices(body.choices) };
 }
 
-/** Asks the server to look the address (or the tapped spot) up: usually 10–30 seconds, or at once for a saved lookup. */
-async function requestLookup(req: LookupRequest, signal: AbortSignal): Promise<RoofLookup> {
+/**
+ * Asks the server to look the address (or the tapped spot) up: usually 10–30 seconds, or at once for
+ * a saved lookup. `replaces`: the lookup a New lookup replaces on screen (it keeps its check when
+ * the server finds the same house).
+ */
+async function requestLookup(req: LookupRequest, signal: AbortSignal, replaces: string | null = null): Promise<RoofLookup> {
   const pin = req.pin ?? null;
   const body = {
     ...(req.estimateId ? { estimateId: req.estimateId } : {}),
     ...(req.areaId ? { areaId: req.areaId } : {}),
     ...(pin ? { lat: pin.lat, lng: pin.lng } : { address: req.address }),
     ...(req.fresh ? { fresh: true } : {}),
+    ...(replaces ? { replaces } : {}),
   };
   let res: Response;
   try {
@@ -349,10 +735,18 @@ async function requestLookup(req: LookupRequest, signal: AbortSignal): Promise<R
     if ((e as Error).name === 'AbortError') throw new LookupFailed('Stopped.', 'aborted');
     throw new LookupFailed(navigator.onLine ? "Couldn't reach the server. Try again." : 'No signal. The satellite lookup needs a connection.', 'unreachable');
   }
-  const answer = (await res.json().catch(() => ({}))) as { lookupId?: string; result?: RoofResult; reused?: boolean; lookedUpAt?: string; error?: string; code?: string };
+  const answer = (await res.json().catch(() => ({}))) as { lookupId?: string; result?: RoofResult; reused?: boolean; lookedUpAt?: string; check?: unknown; choices?: unknown; error?: string; code?: string };
   if (!res.ok || !answer.result) {
     const timedOut = res.status === 504 && !answer.error;
     throw new LookupFailed(answer.error ?? (timedOut ? 'The lookup took too long. Try again, or measure by hand.' : `The lookup failed (${res.status}). Try again.`), answer.code ?? 'failed');
   }
-  return { lookupId: answer.lookupId ?? '', result: answer.result, reused: answer.reused === true, lookedUpAt: answer.lookedUpAt ?? new Date().toISOString(), pin };
+  return {
+    lookupId: answer.lookupId ?? '',
+    result: answer.result,
+    reused: answer.reused === true,
+    lookedUpAt: answer.lookedUpAt ?? new Date().toISOString(),
+    pin,
+    check: asCheck(answer.check),
+    choices: readChoices(answer.choices),
+  };
 }

@@ -4,7 +4,9 @@
 # Covers: offline-capable estimate (Measure, with the pitch read from a gable photo) -> sync -> quote PDF
 # -> customer e-sign -> DB/audit checks,
 # satellite roof lookups (attic floor or roof deck, walls, a garage, a saved lookup used again after a
-# reload, a wrong house fixed by tapping the right roof, and an older Roof Takeoff answer), an
+# reload with its house check and choices, where each number came from, a wrong house fixed by
+# tapping the right roof, an older Roof Takeoff answer, and House from above filling the attic, garage
+# and rim joist from one lookup), an
 # estimate created fully offline that syncs on reconnect, owner/estimator access, and Phase 2:
 # crew actuals on a phone, office verification, the nightly learning cron and the dashboard.
 #
@@ -31,8 +33,12 @@ for f in supabase/migrations/*.sql; do D -f "$f"; done
 D -f tests/sql/01_grants.sql
 # The grants are production's (review B database-B5): signed-in users cannot take quote numbers,
 # read the counters or write price requests themselves, nor write appointments (directly or through
-# the crew view) or call the server's appointment import; the public reads no appointment.
+# the crew view) or call the server's appointment import; the public reads no appointment. Satellite
+# lookups: the public has nothing, and signed-in users never insert or delete one and update only the
+# house check and the choices (20261202000001_roof_lookup_choices.sql).
 GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_number(int)', 'execute') or has_table_privilege('authenticated', 'quote_number_counters', 'select') or has_table_privilege('authenticated', 'price_approvals', 'insert')
+  or has_table_privilege('anon', 'roof_lookups', 'select') or has_any_column_privilege('anon', 'roof_lookups', 'update') or has_table_privilege('authenticated', 'roof_lookups', 'insert')
+  or has_table_privilege('authenticated', 'roof_lookups', 'delete') or has_column_privilege('authenticated', 'roof_lookups', 'result', 'update') or has_column_privilege('authenticated', 'roof_lookups', 'status', 'update')
   or has_function_privilege('authenticated', 'appointments_apply_import(jsonb, jsonb)', 'execute') or has_table_privilege('authenticated', 'appointments', 'insert')
   or has_table_privilege('authenticated', 'appointments', 'update') or has_table_privilege('authenticated', 'appointments', 'delete')
   or has_table_privilege('authenticated', 'crew_appointment_view', 'update') or has_table_privilege('anon', 'appointments', 'select')

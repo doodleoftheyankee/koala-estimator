@@ -19,7 +19,11 @@ import { EXISTING_MATERIALS, type StoredPhotoRead, type Suggestion } from '@/lib
 import { currentRFromDepth, withExistingChange } from '@/lib/pricing/rPerInch';
 import { lookupAddress, ROOF_LOOKUP_JOBS } from '@/lib/roof/lookup';
 import { applyLookup, applyRefusal, appliedToast, areaParts, undoApply } from '@/lib/roof/apply';
+import { ADD_JOBS, addedToast, addToEstimate, undoAdd, type MaterialInfo } from '@/lib/roof/checklist';
 import { RoofLookupButton, RoofLookupSheet, type RoofUse } from './measure/RoofLookup';
+import { HouseCard, HouseSheet, type HouseAdd } from './measure/HouseFromAbove';
+import { SourceTag } from './measure/roof/SourceTag';
+import { sourceCurrent } from '@/lib/roof/sources';
 
 const EXISTING = EXISTING_MATERIALS;
 const CAVITY_DEPTHS = [
@@ -61,6 +65,10 @@ export function AreasStep({
   // "Finish measuring" opens the sheet with the cursor in the part to finish (review B flow-B12).
   const [measureField, setMeasureField] = useState<MeasureField | null>(focusArea?.open === 'measure' ? (focusArea.field ?? null) : null);
   const [lookingUp, setLookingUp] = useState<string | null>(null);
+  // House from above (P1-D): its sheet open, what its last pass could not do, and the area to bring into view after it.
+  const [house, setHouse] = useState(false);
+  const [houseDone, setHouseDone] = useState<string | null>(null);
+  const [landOn, setLandOn] = useState<string | null>(null);
   // What the last Use did to an area (or why it did nothing), under its Look up button.
   const [roofDone, setRoofDone] = useState<{ areaId: string; text: string; ok: boolean } | null>(null);
   const toast = useToast();
@@ -71,6 +79,8 @@ export function AreasStep({
   }, [stored]);
   const address = lookupAddress(draft.property);
   const roofRefusal = applyRefusal(stored ?? draft, stored?.syncState);
+  // What will be installed (the option picked, the option recipes): a spray-foam attic starts on the roof deck.
+  const material: MaterialInfo | null = bundle ? { selectedTier: draft.selectedTier, templates: bundle.snapshot.tierTemplates } : null;
 
   const add = (jobType: AreaDraft['jobType']) => {
     const a = newArea(jobType);
@@ -82,7 +92,13 @@ export function AreasStep({
   const remove = (id: string) => {
     void removeAreaPhotos(id);
     update((d) => {
-      return { ...d, areas: d.areas.filter((a) => a.id !== id), measurements: without(d.measurements, id), photoReads: without(d.photoReads, id) };
+      return {
+        ...d,
+        areas: d.areas.filter((a) => a.id !== id),
+        measurements: without(d.measurements, id),
+        photoReads: without(d.photoReads, id),
+        roofSources: without(d.roofSources ?? {}, id),
+      };
     });
   };
 
@@ -117,12 +133,14 @@ export function AreasStep({
   };
   /**
    * Uses a satellite lookup (lib/roof/apply, the one path the Roof lookup page's Start takes too):
-   * the area's square feet, or the wall run in its measurement, plus a prep-note line. The area
-   * comes into view with what was set, and a toast offers Undo (the square feet, the note and the
-   * measurement as they were). A quote that is out or signed takes nothing and says why.
+   * the area's square feet, or the wall run in its measurement, and where it came from (its source
+   * tag; the prep notes stay the estimator's own). The area comes into view with what was set, and a
+   * toast offers Undo (the square feet, the measurement and the source as they were). A quote that
+   * is out or signed takes nothing and says why.
    */
   const applyRoof = (id: string, u: RoofUse) => {
-    const lock = () => ({ syncState: storedNow.current?.syncState ?? null, stored: storedNow.current ?? null });
+    const now = new Date();
+    const lock = () => ({ syncState: storedNow.current?.syncState ?? null, stored: storedNow.current ?? null, source: u.source, now });
     const targets = [{ areaId: id, pick: u.pick }];
     const res = applyLookup(draft, u.result, u.choices, targets, lock());
     setLookingUp(null);
@@ -143,6 +161,50 @@ export function AreasStep({
       },
     });
   };
+  /**
+   * House from above's "Fill": the ticked areas filled (or made) from the one lookup, in one pass
+   * through lib/roof/apply (lib/roof/checklist addToEstimate; never into a quote that is out or
+   * signed). The first area filled opens and comes into view, and one toast offers Undo (the areas
+   * made go, the others get back what they had). Areas made get the same ids in both passes.
+   */
+  const addHouse = (u: HouseAdd) => {
+    const now = new Date();
+    const pool = ADD_JOBS.map(() => crypto.randomUUID());
+    const ids = () => {
+      let i = 0;
+      return () => pool[i++] ?? crypto.randomUUID();
+    };
+    const lock = () => ({ syncState: storedNow.current?.syncState ?? null, stored: storedNow.current ?? null });
+    const res = addToEstimate(draft, u.result, u.choices, u.rows, u.ticked, { ...lock(), source: u.source, now, uuid: ids() });
+    setHouse(false);
+    if (!res.applied.length) {
+      setHouseDone(res.message);
+      return;
+    }
+    update((d) => addToEstimate(d, u.result, u.choices, u.rows, u.ticked, { ...lock(), source: u.source, now, uuid: ids() }).draft);
+    setHouseDone(res.skipped.length ? res.skipped.map((x) => x.reason).join(' ') : null);
+    setRoofDone(null);
+    if (res.open) {
+      setOpen(res.open);
+      setLandOn(res.open);
+    }
+    const before = draft;
+    toast.show({ message: addedToast(res.applied, res.draft), undo: () => update((d) => undoAdd(d, before, res.draft, res.applied, lock())) });
+  };
+  // After House from above's pass, the area it opened comes into view under the header, its header focused.
+  useEffect(() => {
+    if (!landOn) return;
+    const frame = requestAnimationFrame(() => {
+      const el = document.getElementById(`area-${landOn}`);
+      if (!el) return;
+      // Under the editor's sticky header (its name and steps).
+      const top = document.querySelector('header.sticky')?.getBoundingClientRect().bottom ?? 0;
+      window.scrollBy(0, el.getBoundingClientRect().top - top - 12);
+      el.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+      setLandOn(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [landOn]);
   // After Use (each one sets a new line), that line comes into view, with Look up above it and Square feet below.
   useEffect(() => {
     if (!roofDone) return;
@@ -154,6 +216,13 @@ export function AreasStep({
 
   return (
     <>
+      <HouseCard estimateId={draft.id} address={address} refusal={roofRefusal} onOpen={() => setHouse(true)} />
+      {houseDone ? (
+        // The toast announces a pass; one that left something out says why here.
+        <div role="status">
+          <Alert tone="amber">{houseDone}</Alert>
+        </div>
+      ) : null}
       {draft.areas.map((a) => {
         const valid = areaSchema.safeParse(a).success;
         const codeR = bundle ? codeMinimumR(bundle.snapshot, a.jobType) : null;
@@ -205,6 +274,11 @@ export function AreasStep({
                     <Alert tone={roofDone.ok ? 'green' : 'amber'}>{roofDone.text}</Alert>
                   </div>
                 ) : null}
+                {(() => {
+                  // Where the number came from, while the area still has it (a number typed over it isn't the satellite's).
+                  const source = draft.roofSources?.[a.id];
+                  return source && sourceCurrent(source, a, draft.measurements[a.id]) ? <SourceTag source={source} jobType={a.jobType} /> : null;
+                })()}
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="Square feet">
                     <NumberInput id={`area-${a.id}-sqft`} value={a.sqft || null} onValue={(v) => set(a.id, { sqft: v ?? 0 })} placeholder="0" />
@@ -337,6 +411,7 @@ export function AreasStep({
           estimateId={draft.id}
           address={address}
           refusal={roofRefusal}
+          material={material}
           onApply={(u) => applyRoof(lookingUpArea.id, u)}
           onClose={() => setLookingUp(null)}
           // "Measure by hand" after a failed lookup opens Measure for this area straight away.
@@ -348,6 +423,8 @@ export function AreasStep({
           }}
         />
       ) : null}
+
+      {house && address ? <HouseSheet draft={draft} address={address} refusal={roofRefusal} material={material} onAdd={addHouse} onClose={() => setHouse(false)} /> : null}
 
       <Card id="add-area">
         <h2 className="mb-2 font-semibold">Add an area</h2>

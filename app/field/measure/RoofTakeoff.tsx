@@ -12,7 +12,8 @@
 //      (roof/ConfidenceRow). Its heading is the result's: focus goes there after a lookup.
 //   4. The lower-roof question, while a lower roof has no answer ("what is under it?": Garage,
 //      Living space, Leave out; roof/StructuresList).
-//   5. Adjust: the eaves overhang, the roof's parts and faces, what to check on site, Insulation
+//   5. What the screen adds there (House from above's "Add to estimate" checklist, P1-D).
+//   6. Adjust: the eaves overhang, the roof's parts and faces, what to check on site, Insulation
 //      details and where the numbers come from, with New lookup (roof/AdjustPlate).
 //
 // The numbers and the one action are in the dock at the bottom of the screen (roof/ReadoutDock),
@@ -22,7 +23,7 @@
 // each comes from lib/roof. The house's lookup comes from roof/useTakeoff (lib/offline/roofLookup).
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { confirmHouse, restoreLookupChoices } from '@/lib/offline/roofLookup';
-import { faceGroup, JOB_WORDS, roofFigures, whenText } from '@/lib/roof/lookup';
+import { faceGroup, JOB_WORDS, roofFigures, usesWallRun, whenText } from '@/lib/roof/lookup';
 import { facesWithRole, ROLE_WORDS, type StructureRole } from '@/lib/roof/structures';
 import { Button, cx, Satellite, useToast } from '@/components/daymark';
 import { RoofReport } from './RoofReport';
@@ -34,6 +35,7 @@ import { ConfidenceRow, goTo, onSiteItems, TARGETS } from './roof/ConfidenceRow'
 import { SourceLine } from './roof/ReadoutDock';
 import { AdjustPlate } from './roof/AdjustPlate';
 import { LowerRoofQuestion, numberWords, StructuresList } from './roof/StructuresList';
+import { useOnline } from '../hooks';
 
 // What the area sheet, the Roof lookup page and Measure's pitch photo use from here.
 export { sqftValue, statusText, useTakeoff, type FailedSteps, type Picking, type Takeoff } from './roof/useTakeoff';
@@ -46,7 +48,9 @@ export { TARGETS } from './roof/ConfidenceRow';
  * Everything about the house on screen: the lookup running or failed, the photo, how far to trust
  * it with the house check, the lower-roof question, Adjust, and the print report. The dock with
  * the numbers is the screen's own (TakeoffDock). `layout="split"` puts the photo beside the rest
- * on wide screens (the page on a desktop).
+ * on wide screens (the page on a desktop). `mode`: an area's sheet, the Roof lookup page, or the
+ * whole house in an estimate (House from above, whose areas share the overhang); `extra` goes
+ * between the question and Adjust (its checklist).
  */
 export function TakeoffBody({
   t,
@@ -54,12 +58,14 @@ export function TakeoffBody({
   label,
   layout = 'column',
   steps = {},
+  extra = null,
 }: {
   t: Takeoff;
-  mode: 'area' | 'page';
+  mode: 'area' | 'page' | 'house';
   label: string;
   layout?: 'column' | 'split';
   steps?: FailedSteps;
+  extra?: ReactNode;
 }) {
   const { state, last, result, choices, f, job } = t;
   const house: HouseRef = { estimateId: t.estimateId, address: t.address };
@@ -76,6 +82,8 @@ export function TakeoffBody({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const wide = useWide(layout === 'split');
   const running = Boolean(state.running);
+  // No signal: the lookup on screen works as ever (saved on the phone, P1-B); only a new one waits.
+  const online = useOnline();
 
   // After a lookup (or Stop, which takes its own button away), focus goes to the result's heading,
   // or to Look up when there is no result; also when another saved lookup is opened. Not when a
@@ -195,6 +203,7 @@ export function TakeoffBody({
               job={job}
               confidence={t.confidence!}
               confirmed={state.confirmed}
+              check={state.check}
               picking={t.picking}
               busy={running}
               heading={heading}
@@ -203,6 +212,7 @@ export function TakeoffBody({
             />
           }
           question={t.picking === 'off' ? <LowerRoofQuestion open={t.open} result={result} choices={choices} f={f} job={job} onAnswer={answer} /> : null}
+          extra={t.picking === 'off' ? extra : null}
           adjust={
             <AdjustPlate
               house={house}
@@ -210,7 +220,7 @@ export function TakeoffBody({
               f={f}
               choices={choices}
               structures={t.structures}
-              number={job === 'walls' ? null : JOB_WORDS[job].number}
+              number={usesWallRun(job) ? null : JOB_WORDS[job].number}
               faces={
                 result.segments.length ? (
                   <StructuresList
@@ -239,9 +249,9 @@ export function TakeoffBody({
                   />
                 ) : null
               }
-              onSite={onSiteItems(result, f, mode === 'page' ? 'attic' : job)}
-              everyArea={mode === 'area'}
-              source={<SourceLine result={result} last={last} busy={running} onNewLookup={newLookup} />}
+              onSite={onSiteItems(result, f, mode === 'area' ? job : 'attic')}
+              everyArea={mode !== 'page'}
+              source={<SourceLine result={result} last={last} busy={running} offline={!online} onNewLookup={newLookup} />}
             />
           }
         />
@@ -275,7 +285,23 @@ function subscribeWide(cb: () => void) {
  * the first thing under the photo, the reasons after it. Wide: the photo (its map key is in it) in
  * a column that stays in view, beside the rest.
  */
-function Arranged({ wide, questionFirst, photo, confidence, question, adjust }: { wide: boolean; questionFirst: boolean; photo: ReactNode; confidence: ReactNode; question: ReactNode; adjust: ReactNode }) {
+function Arranged({
+  wide,
+  questionFirst,
+  photo,
+  confidence,
+  question,
+  extra,
+  adjust,
+}: {
+  wide: boolean;
+  questionFirst: boolean;
+  photo: ReactNode;
+  confidence: ReactNode;
+  question: ReactNode;
+  extra: ReactNode;
+  adjust: ReactNode;
+}) {
   const [first, second] = questionFirst ? [question, confidence] : [confidence, question];
   if (wide) {
     return (
@@ -284,6 +310,7 @@ function Arranged({ wide, questionFirst, photo, confidence, question, adjust }: 
         <div className="space-y-5">
           {first}
           {second}
+          {extra}
           {adjust}
         </div>
       </div>
@@ -296,6 +323,7 @@ function Arranged({ wide, questionFirst, photo, confidence, question, adjust }: 
         {first}
       </div>
       {second}
+      {extra}
       {adjust}
     </div>
   );

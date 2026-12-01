@@ -414,6 +414,7 @@ export function sampleDraft(args: { id: string; input: EstimateInput; selectedTi
     notes: '',
     crewNotes: '',
     appointmentId: null,
+    roofSources: {},
     rowVersion: null,
     bundleHash: null,
     lastQuote: null,

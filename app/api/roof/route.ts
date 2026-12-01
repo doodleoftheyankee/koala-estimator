@@ -5,7 +5,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { serverEnv } from '@/lib/env';
 import { addressKey, isRoofResult, LOOKUPS_PER_HOUR, parseLatLng, RESULT_FORMAT, roofRequestSchema } from '@/lib/roof/lookup';
-import { finishLookup, savedLookup } from '@/lib/roof/log';
+import { finishLookup, inheritCheck, lookupExtras, profileNames, savedLookup } from '@/lib/roof/log';
 import { recentLookups, RECENT_LIMIT, type RecentRow } from '@/lib/roof/recent';
 import { fetchTakeoff, NOT_CONFIGURED, RoofLookupError } from '@/lib/roof/takeoff';
 
@@ -16,10 +16,13 @@ import { fetchTakeoff, NOT_CONFIGURED, RoofLookupError } from '@/lib/roof/takeof
 // back instead of paying Google again, unless the estimator asked to look it up again (fresh): the
 // same address as typed (or written the way an estimate sends it), the address Google matched for it
 // (an estimate started from a lookup), or a pin within about 2 m (lib/roof/log). Every paid lookup
-// is logged in roof_lookups, written with the service role only, after the checks here.
+// is logged in roof_lookups, written with the service role only, after the checks here. Every answer
+// carries the house check and the choices saved with the lookup (check, choices; P1-A), so the phone
+// doesn't ask again; a New lookup (fresh) of the same house as the lookup it replaces keeps that
+// lookup's check (lib/roof/log inheritCheck). PATCH /api/roof/[id] saves them.
 // GET: whether the lookup is switched on; ?recent=1 the caller's recent finished lookups (the
-// owner's: everyone's); ?id= one of them as it was looked up. Both read through the person's own
-// client, so row-level security decides what they see.
+// owner's and the office's: everyone's); ?id= one of them as it was looked up. Both read through the
+// person's own client, so row-level security decides what they see.
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -44,18 +47,22 @@ export async function POST(request: NextRequest) {
     console.warn('[roof] ROOF_TAKEOFF_KEY is not set, so the satellite lookup is off');
     return fail(NOT_CONFIGURED, 501, 'not_configured');
   }
-  const { estimateId, areaId, fresh } = body.data;
+  const { estimateId, areaId, fresh, replaces } = body.data;
   // An address that is only "lat,lng" (an old Roof Takeoff map-pin link) is looked up as that spot.
   const typedPin = 'address' in body.data ? parseLatLng(body.data.address) : null;
   const address = 'address' in body.data && !typedPin ? body.data.address : null;
   const pin = 'lat' in body.data ? { lat: body.data.lat, lng: body.data.lng } : typedPin;
   const admin = createAdminClient();
+  const names = profileNames(admin);
 
   // The same house looked up in the last day: use it again (no Google calls, no new row, not
   // counted toward the cap) unless the estimator pressed "Look up again".
   if (!fresh) {
     const saved = await savedLookup(admin, address, pin);
-    if (saved) return NextResponse.json({ lookupId: saved.id, result: saved.result, reused: true, lookedUpAt: saved.created_at });
+    if (saved) {
+      const { check, choices } = await lookupExtras(admin, saved.id, names);
+      return NextResponse.json({ lookupId: saved.id, result: saved.result, reused: true, lookedUpAt: saved.created_at, check, choices });
+    }
   }
 
   // Reserve the lookup before calling Roof Takeoff, then check the hourly cap including it:
@@ -101,7 +108,10 @@ export async function POST(request: NextRequest) {
   }
 
   await finishLookup(admin, lookupId, result);
-  return NextResponse.json({ lookupId, result, reused: false, lookedUpAt: reserved.created_at as string });
+  // A New lookup of the house on screen: the same outline keeps its house check (read as the person,
+  // so only a lookup they may see; copied as the server, with who checked it and when).
+  const check = fresh && replaces ? await inheritCheck(await createClient(), admin, replaces, lookupId, result, names) : null;
+  return NextResponse.json({ lookupId, result, reused: false, lookedUpAt: reserved.created_at as string, check, choices: null });
 }
 
 /** The rows the recent list needs, with the stored result: its numbers are worked out here as the lookup opens (lib/roof/recent); the phone gets only those. */
@@ -110,7 +120,8 @@ const RECENT_COLUMNS = 'id, created_at, created_by, address, pin_lat, pin_lng, m
 /**
  * GET → whether the lookup is switched on, so the app can say so before anyone waits.
  * ?recent=1 → { lookups }: recent finished lookups the caller may see, one per house.
- * ?id=<lookup id> → { lookupId, result, lookedUpAt, pin }: one finished lookup, without a new Google call.
+ * ?id=<lookup id> → { lookupId, result, lookedUpAt, pin, check, choices }: one finished lookup,
+ * without a new Google call, with the house check and the choices saved with it.
  */
 export async function GET(request: NextRequest) {
   const { profile, error } = await authorize(...ROLES);
@@ -147,7 +158,9 @@ export async function GET(request: NextRequest) {
     if (!data) return fail('That lookup could not be found.', 404, 'not_found');
     if (!isRoofResult(data.result)) return fail('This lookup was saved by an older version of the app. Look the address up again.', 410, 'old');
     const pin = data.pin_lat !== null && data.pin_lng !== null ? { lat: data.pin_lat as number, lng: data.pin_lng as number } : null;
-    return NextResponse.json({ lookupId: data.id, result: data.result, lookedUpAt: data.created_at, pin }, { headers: { 'Cache-Control': 'no-store' } });
+    // Read as the person too (RLS); the checker's name as the server.
+    const { check, choices } = await lookupExtras(supabase, data.id as string, profileNames(createAdminClient()));
+    return NextResponse.json({ lookupId: data.id, result: data.result, lookedUpAt: data.created_at, pin, check, choices }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
   return NextResponse.json({ configured: serverEnv.roofTakeoffKey() !== null });

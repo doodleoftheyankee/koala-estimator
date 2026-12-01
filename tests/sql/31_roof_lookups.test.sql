@@ -157,7 +157,9 @@ do $$ begin
   assert (select count(*) from roof_lookups where status = 'done') = 6, 'every finished lookup, by anyone (the owner''s recent lookups)';
 end $$;
 
--- Direct writes are refused or change nothing: lookups come only from the server.
+-- Direct writes are refused or change nothing: lookups come only from the server. (Since
+-- migration 20261202000001 a signed-in user may save only the house check and the choices, so
+-- these are refused outright: tests/sql/32_roof_lookup_choices.test.sql.)
 select set_config('request.jwt.claim.sub', :'est1', false);
 do $$
 begin
@@ -166,13 +168,28 @@ begin
     raise exception 'a direct insert into roof_lookups should be refused';
   exception when insufficient_privilege then null;
   end;
+  begin
+    update roof_lookups set status = 'done', result = '{"footprintM2": 1}' where id = 'f4000000-0000-0000-0000-000000000002';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    delete from roof_lookups where id = 'f4000000-0000-0000-0000-000000000001';
+  exception when insufficient_privilege then null;
+  end;
 end $$;
-update roof_lookups set status = 'done', result = '{"footprintM2": 1}' where id = 'f4000000-0000-0000-0000-000000000002';
-delete from roof_lookups where id = 'f4000000-0000-0000-0000-000000000001';
 
 select set_config('request.jwt.claim.sub', :'owner', false);
-update roof_lookups set error = 'edited' where id = 'f4000000-0000-0000-0000-000000000001';
-delete from roof_lookups where id = 'f4000000-0000-0000-0000-000000000002';
+do $$
+begin
+  begin
+    update roof_lookups set error = 'edited' where id = 'f4000000-0000-0000-0000-000000000001';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    delete from roof_lookups where id = 'f4000000-0000-0000-0000-000000000002';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
 
 reset role;
 select set_config('request.jwt.claim.sub', '', false);

@@ -76,6 +76,16 @@ AP_FN=$(q $A "select has_function_privilege('authenticated', 'appointments_apply
                   or not has_function_privilege('service_role', 'appointments_apply_import(jsonb, jsonb)', 'execute')")
 if [ "$AP_FN" != f ]; then echo "  APPOINTMENT FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
 echo "  appointments_apply_import: the service role only; import_appointments and link_appointment_estimate: signed-in users only"
+# Satellite lookups (20261202000001_roof_lookup_choices.sql): the public has nothing; signed-in users
+# read (RLS decides which) and update only the house check and the choices; only the server writes the rest.
+echo "  roof_lookups grants (anon must not be listed; authenticated reads, and updates only confirmed_at, confirmed_by, choices):"
+grep -E ' roof_lookups ' "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
+if grep -qE '^anon roof_lookups ' "$OUT/2-second.grants.txt"; then echo "  ROOF LOOKUPS GRANTED TO THE PUBLIC"; exit 1; fi
+if grep -qE '^authenticated roof_lookups .*(INSERT|UPDATE|DELETE|TRUNCATE)' "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS CAN WRITE WHOLE ROOF LOOKUPS"; exit 1; fi
+RL_COLS=$(q $A "select string_agg(column_name, ',' order by column_name) from information_schema.column_privileges
+                 where table_schema = 'public' and table_name = 'roof_lookups' and grantee = 'authenticated' and privilege_type = 'UPDATE'")
+if [ "$RL_COLS" != "choices,confirmed_at,confirmed_by" ]; then echo "  SIGNED-IN USERS UPDATE OTHER ROOF LOOKUP COLUMNS: $RL_COLS"; exit 1; fi
+echo "  roof_lookups: signed-in users update $RL_COLS only"
 echo "  what the first run changed in the schema (pg_dump lines added or removed, first 60):"
 diff <(sort "$OUT/0-main.schema.sql") <(sort "$OUT/1-first.schema.sql") | grep '^[<>]' | grep -v '^[<>] *$' | grep -v '^[<>] *--' | cut -c1-160 | sed 's/^/    /' | head -60 || true
 

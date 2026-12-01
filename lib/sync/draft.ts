@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { ACCESS_LEVELS, JOB_TYPES, TIERS, type EstimateInput } from '@/lib/pricing';
 import { measurementSchema } from '@/lib/measure/measure';
 import { storedPhotoReadSchema } from '@/lib/ai/photoRead';
+import { roofSourceSchema } from '@/lib/roof/sources';
 
 export const ESTIMATE_STATUSES = ['draft', 'ready', 'sent', 'viewed', 'signed', 'lost', 'expired', 'void'] as const;
 
@@ -104,6 +105,14 @@ export const draftSchema = z.object({
    * drafts have none. Any uuid the database makes (z.guid, not only RFC 4122 v4).
    */
   appointmentId: z.guid().nullable().default(null),
+  /**
+   * Where each area's satellite number came from (lib/roof/sources), keyed by area id: the lookup,
+   * the number, the overhang, the roof's parts and their answers, the photo, the confidence, who
+   * checked the house and when. Written by Use and Start an estimate here (lib/roof/apply), never
+   * into a quote that is out or signed. Information only: it is not priced and never re-prices the
+   * estimate. Added with P1-A (it replaced the line Use wrote into the prep notes); older drafts have none.
+   */
+  roofSources: z.record(z.string(), roofSourceSchema).default({}),
   rowVersion: z.number().int().positive().nullable(),
   bundleHash: z.string().nullable(),
   lastQuote: z
@@ -148,6 +157,7 @@ export function newDraft(now = new Date(), uuid: () => string = () => crypto.ran
     notes: '',
     crewNotes: '',
     appointmentId: null,
+    roofSources: {},
     rowVersion: null,
     bundleHash: null,
     lastQuote: null,

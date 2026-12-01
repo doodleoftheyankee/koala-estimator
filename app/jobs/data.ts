@@ -9,6 +9,7 @@ import { parseAlwaysBring } from '@/lib/jobs/loadList';
 import type { OfficeActual } from '@/lib/jobs/office';
 import { fetchRows, isHistoryGroup, officeListQueries, uniqueById, type HistoryGroup, type ListQuery } from '@/lib/jobs/officeList';
 import { JOB_STATUSES } from '@/lib/jobs/status';
+import { readSources, type RoofSource } from '@/lib/roof/sources';
 import type { createClient } from '@/lib/supabase/server';
 
 type Db = Awaited<ReturnType<typeof createClient>>;
@@ -170,6 +171,7 @@ const detailRow = z.object({
       id: z.guid(),
       drive_minutes_est: numOrNull,
       crew_notes: z.string().nullable().optional(),
+      roof_sources: z.unknown().optional(),
       estimator: name,
       customer,
       property,
@@ -222,7 +224,8 @@ export interface JobDetail {
   estimator: string | null;
   customer: { name: string; phone: string | null; email: string | null };
   address: string;
-  areas: Array<{ id: string; name: string; jobType: string; sqft: number | null }>;
+  /** `source`: where a satellite number came from (client_doc roofSources, lib/roof/sources), or null. */
+  areas: Array<{ id: string; name: string; jobType: string; sqft: number | null; source: RoofSource | null }>;
   actuals: OfficeActual[];
 }
 
@@ -233,7 +236,7 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
       .select(
         `id, status, scheduled_start, scheduled_days, started_at, completed_at, revenue, crew_id, crew_notes,
          quote:quotes(id, version, signed_tier, signed_price, signed_at, snapshot),
-         estimate:estimates(id, drive_minutes_est, crew_notes:client_doc->>crewNotes,
+         estimate:estimates(id, drive_minutes_est, crew_notes:client_doc->>crewNotes, roof_sources:client_doc->roofSources,
            estimator:profiles!estimates_estimator_id_fkey(full_name),
            customer:customers(first_name, last_name, phone, email),
            property:properties(street, city, zip),
@@ -264,6 +267,7 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
   }
   const r = j.data;
   const est = r.estimate;
+  const sources = readSources(est?.roof_sources);
   return {
     error: null,
     job: {
@@ -287,7 +291,7 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
       address: addressOf(est?.property),
       areas: [...(est?.areas ?? [])]
         .sort((x, y) => (x.sort_order ?? 0) - (y.sort_order ?? 0))
-        .map((x) => ({ id: x.id, name: x.name, jobType: x.job_type, sqft: x.sqft })),
+        .map((x) => ({ id: x.id, name: x.name, jobType: x.job_type, sqft: x.sqft, source: sources[x.id] ?? null })),
       actuals: a.data.map((x) => ({
         id: x.id,
         areaId: x.area_id,

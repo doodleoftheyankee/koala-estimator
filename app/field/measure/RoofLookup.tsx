@@ -7,30 +7,58 @@
 // the chosen one hi-vis), one reading for a crawlspace floor, a garage ceiling or a wall run, and
 // Use, repeating the chosen value ("Use 1,970 sq ft"); when Use has to wait, why, as a link to what
 // is open. The ⋯ menu in the header has Print or save PDF, Copy summary and New lookup. Nothing
-// changes in the estimate until Use, which hands the area the lookup and the choices: the area puts
-// the number in through lib/roof/apply (the one path, which never changes a sent or signed quote).
-// The button's number and the one put in both come from apply's lookupNumber.
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+// changes in the estimate until Use, which hands the area the lookup, the choices and where the
+// number comes from (the lookup, how far to trust it, who checked the house, the roof's parts): the
+// area puts the number in through lib/roof/apply (the one path, which never changes a sent or signed
+// quote) and keeps its source (lib/roof/sources). The button's number and the one put in both come
+// from apply's lookupNumber. With no signal, a house whose lookup is saved on the phone still opens
+// ("Open saved lookup", P1-B): the check, the lower-roof question and Use all work offline; only a
+// new lookup needs a connection.
+//
+// P1-D: a rim joist takes the band length (the wall run × floors) at 1 ft high, and exterior walls
+// can take their height and stories here (the steppers under the number: "Wall area ≈ run ×
+// height"); both go into Measure as before. The attic starts on the roof deck for spray foam (the
+// job and its material). When the area already has square feet that Use would change, it asks
+// first ("Replace" or "Keep").
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { AreaDraft } from '@/lib/sync/draft';
 import type { Measurement } from '@/lib/measure/measure';
-import { JOB_WORDS, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, startPick, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
-import { lookupNumber, type ApplyChoices } from '@/lib/roof/apply';
-import { roofLookupService, setAreaPick, useAreaPick, useHouseLookup } from '@/lib/offline/roofLookup';
+import { JOB_WORDS, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, usesWallRun, whenText, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
+import { lookupNumber, replacesSqft, sqftAfter, type ApplyChoices, type LookupNumber } from '@/lib/roof/apply';
+import { defaultPick, type MaterialInfo } from '@/lib/roof/checklist';
+import type { SourceInfo } from '@/lib/roof/sources';
+import type { WallSetup } from '@/lib/roof/walls';
+import { roofLookupService, setAreaPick, useAreaPick, useHouseLookup, useSavedHouse } from '@/lib/offline/roofLookup';
+import { setWallSetup, useWallSetup } from '@/lib/offline/wallSetup';
 import { num } from '@/lib/format';
 import { Button, cx, Icon, IconButton, LiveNumber, ReadoutTiles, Satellite, SignLabel, TriangleAlert, X } from '@/components/daymark';
 import { useOnline } from '../hooks';
 import { BlockedLink, ShareMenu, sqftValue, TakeoffBody, TakeoffDock, TARGETS, useTakeoff, type Takeoff } from './RoofTakeoff';
 import { rangeText, shownSqft } from './roof/ReadoutDock';
 import { lowerRoofBlock } from './roof/StructuresList';
+import { WallSteppers } from './roof/WallSteppers';
 
 /**
  * What Use hands the area: the lookup, the house's (and a garage's) face choices with the overhang,
- * and the number chosen. The area applies it with lib/roof/apply's applyLookup.
+ * the number chosen, and what the area keeps about where it came from. The area applies it with
+ * lib/roof/apply's applyLookup.
  */
 export interface RoofUse {
   result: RoofResult;
   choices: ApplyChoices;
   pick: RoofPick;
+  source: SourceInfo;
+}
+
+/** What the area keeps about the lookup on screen (lib/roof/sources): who checked the house only when someone did. */
+export function sourceInfo(t: Pick<Takeoff, 'last' | 'confidence' | 'state' | 'structures' | 'roles'>): SourceInfo {
+  return {
+    lookupId: t.last?.lookupId ?? '',
+    confidence: t.confidence?.level ?? 'check',
+    confirmedBy: t.state.confirmed ? (t.state.check?.byName ?? null) : null,
+    structures: t.structures,
+    roles: t.roles,
+  };
 }
 
 /** Whether the lookup is switched on on the server (asked only when it could be used). */
@@ -48,48 +76,84 @@ export function useRoofConfigured(ask: boolean): boolean {
   return configured;
 }
 
+const LOOK_UP = 'Look up from the address';
+
+/**
+ * The area's lookup button: its words, whether it can be used, and the line under it (why not, in
+ * bold). With no signal only a lookup saved on the phone opens ("Open saved lookup"); a new lookup
+ * needs a connection. With the lookup switched off on the server, a saved one still opens.
+ */
+export function lookupButton(o: { online: boolean; address: string | null; configured: boolean; saved: boolean; running: boolean; street: string; lookedUpAt: string | null; now?: Date }): {
+  label: string;
+  disabled: boolean;
+  text: string;
+  why: boolean;
+} {
+  const street = o.street.trim();
+  const when = o.lookedUpAt ? whenText(new Date(o.lookedUpAt), o.now) : null;
+  if (!o.online) {
+    return o.saved
+      ? { label: 'Open saved lookup', disabled: false, text: `No signal. Opens the lookup of ${street} saved on this phone${when ? ` (${when})` : ''}.`, why: false }
+      : { label: LOOK_UP, disabled: true, text: 'No signal. The satellite lookup needs a connection.', why: true };
+  }
+  if (!o.address) return { label: LOOK_UP, disabled: true, text: 'Fill in the street, city, state and ZIP first (Customer step).', why: true };
+  if (!o.configured && !o.saved) return { label: LOOK_UP, disabled: true, text: NOT_CONFIGURED_MESSAGE, why: true };
+  const text = o.running
+    ? `Looking up ${street}…`
+    : o.saved
+      ? `Looked up ${street}${when ? ` ${when}` : ''}. Tap to see it again.`
+      : `Measures ${street} from Google's aerial photo: attic floor, roof deck and wall run.`;
+  return { label: LOOK_UP, disabled: false, text, why: false };
+}
+
 /** The button under Measure on an area, with why it can't be used yet. */
 export function RoofLookupButton({ estimateId, address, street, onOpen }: { estimateId: string; address: string | null; street: string; onOpen: () => void }) {
   const online = useOnline();
   const state = useHouseLookup(estimateId, address);
+  // The house's lookup saved on the phone (with no signal, the same house's from elsewhere): it opens offline.
+  useSavedHouse(estimateId, address, online);
   // Ask the server whether the lookup is on only when it could be used (signal and an address).
   const configured = useRoofConfigured(online && Boolean(address));
-  const reason = !online
-    ? 'No signal. The satellite lookup needs a connection.'
-    : !address
-      ? 'Fill in the street, city, state and ZIP first (Customer step).'
-      : !configured
-        ? NOT_CONFIGURED_MESSAGE
-        : null;
-  const hint = state.running
-    ? `Looking up ${street.trim()}…`
-    : state.last
-      ? `Looked up ${street.trim()} on this visit. Tap to see it again.`
-      : `Measures ${street.trim()} from Google's aerial photo: attic floor, roof deck and wall run.`;
+  const b = lookupButton({ online, address, configured, saved: Boolean(state.last), running: Boolean(state.running), street, lookedUpAt: state.last?.lookedUpAt ?? null });
   return (
     <div className="space-y-1.5">
-      <Button size="lg" block icon={Satellite} disabled={Boolean(reason)} onClick={onOpen}>
-        Look up from the address
+      <Button size="lg" block icon={Satellite} disabled={b.disabled} onClick={onOpen}>
+        {b.label}
       </Button>
-      <p className={cx('text-[15px] leading-snug', reason ? 'font-bold text-ink-2' : 'font-medium text-ink-2')}>{reason ?? hint}</p>
+      <p className={cx('text-[15px] leading-snug', b.why ? 'font-bold text-ink-2' : 'font-medium text-ink-2')}>{b.text}</p>
     </div>
   );
 }
 
 /**
  * What Use would put into this area, or why it can't yet (apply's lookupNumber, so the button's
- * number is the one the area gets). `parts` is the button's words around the number.
+ * number is the one the area gets). `parts` is the button's words around the number: the square
+ * feet, or for a wall run with no height yet the run ("Use 184 ft as the wall run"). `got`: the
+ * number itself, for what it would replace.
  */
-function usableFor(result: RoofResult, choices: RoofChoices, houseChoices: RoofChoices, job: RoofJob, pick: RoofPick): { use: RoofUse; parts: [string, string, string] } | { reason: string } {
+function usableFor(
+  result: RoofResult,
+  choices: RoofChoices,
+  houseChoices: RoofChoices,
+  job: RoofJob,
+  pick: RoofPick,
+  source: SourceInfo,
+  area: { sqft: number; measurement: Measurement | undefined },
+  setup: WallSetup,
+): { use: RoofUse; parts: [string, string, string]; got: Extract<LookupNumber, { ok: true }> } | { reason: string } {
   const faces = (c: RoofChoices) => ({ excluded: c.excluded, unmatchedOut: c.unmatchedOut });
-  // The garage has faces of its own; every other area takes the house's.
-  const apply: ApplyChoices = { overhangIn: choices.overhangIn, house: faces(job === 'garage' ? houseChoices : choices), garage: job === 'garage' ? faces(choices) : null };
+  // The garage has faces of its own; every other area takes the house's (the wall run its own, as this sheet's).
+  const apply: ApplyChoices = {
+    overhangIn: choices.overhangIn,
+    house: faces(job === 'garage' ? houseChoices : choices),
+    garage: job === 'garage' ? faces(choices) : null,
+    ...(usesWallRun(job) ? { wallSetup: setup } : {}),
+  };
   const got = lookupNumber(result, apply, job, pick);
   if (!got.ok) return { reason: got.reason };
-  return {
-    use: { result, choices: apply, pick },
-    parts: 'wallRunFt' in got ? ['Use', num(got.wallRunFt), 'ft as the wall run'] : ['Use', num(got.sqft), 'sq ft'],
-  };
+  const parts: [string, string, string] =
+    'wallRunFt' in got && got.heightFt === null ? ['Use', num(got.wallRunFt), 'ft as the wall run'] : ['Use', num(sqftAfter(got, { sqft: area.sqft }, area.measurement)), 'sq ft'];
+  return { use: { result, choices: apply, pick, source }, parts, got };
 }
 
 /** "Use 1,970 sq ft", the number in gauge numerals; one text run, so it is also the button's name. */
@@ -112,48 +176,13 @@ export function tabOrder(sheet: HTMLElement): HTMLElement[] {
   return [...sheet.querySelectorAll<HTMLElement>(FOCUSABLE), ...toast].filter((el) => el.tabIndex >= 0 && !el.closest('[role=menu]') && (el.offsetParent !== null || el.getClientRects().length > 0));
 }
 
-export function RoofLookupSheet({
-  area,
-  measurement,
-  estimateId,
-  address,
-  refusal = null,
-  onApply,
-  onClose,
-  onMeasure,
-}: {
-  area: AreaDraft;
-  measurement: Measurement | undefined;
-  estimateId: string;
-  /** The address to look up (complete; see lookupAddress). */
-  address: string;
-  /** Why this estimate takes no numbers (its quote is out, or it is signed): Use waits and says so. */
-  refusal?: string | null;
-  onApply: (u: RoofUse) => void;
-  onClose: () => void;
-  /**
-   * "Measure by hand" after a failed lookup: open Measure for this area. Without it the button
-   * closes the sheet, back to the area and its Measure button.
-   */
-  onMeasure?: () => void;
-}) {
-  const job: RoofJob = roofJob(area.jobType) ?? 'attic';
-  const t = useTakeoff({ estimateId, areaId: area.id, address, job });
-  const { state, result, f, choices } = t;
-  const chosen = useAreaPick(area.id);
-  const pick: RoofPick = job === 'attic' ? (chosen ?? startPick(measurement)) : 'floor';
-
-  // Opening the sheet looks the house up, unless this visit already did (or is doing) it, on any
-  // area, or it just failed (then the error shows with Try again, rather than paying again unasked).
-  useEffect(() => {
-    if (!state.running && !state.last && !state.error) t.start();
-    // Only on opening.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Focus moves into the sheet when it opens and back to what opened it when it closes; the page
-  // behind it doesn't scroll; Escape closes it on a keyboard.
-  const dialog = useRef<HTMLDivElement>(null);
+/**
+ * A full-screen sheet's modal behaviour (the area's Roof lookup, House from above): focus moves in
+ * when it opens and back to what opened it when it closes; the page behind it doesn't scroll;
+ * Escape closes it; Tab stays inside it and reaches a toast's Undo too (toasts sit above the
+ * sheet's dock but outside the sheet, components/daymark/Toast, so the order is kept here).
+ */
+export function useModalSheet(dialog: RefObject<HTMLDivElement | null>, onClose: () => void): void {
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.current?.focus();
@@ -163,14 +192,14 @@ export function RoofLookupSheet({
       document.body.style.overflow = prev;
       if (opener?.isConnected) opener.focus();
     };
+    // Only on opening.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  // Tab stays inside the sheet (it is modal), and reaches a toast's Undo too: toasts sit above the
-  // sheet's dock but outside the sheet (components/daymark/Toast), so the order is kept here.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const box = dialog.current;
@@ -188,9 +217,86 @@ export function RoofLookupSheet({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
+  }, [dialog]);
+}
+
+/**
+ * The dock's question before Use replaces square feet the area has (P1-D): the area's size now and
+ * the new one, with Keep and Replace. Its words: "Attic has 1,530 sq ft. Replace it with 1,370?"
+ */
+export function replaceQuestion(name: string, had: number, next: number | null): string {
+  return `${name.trim() || 'This area'} has ${num(had)} sq ft. Replace it${next === null || next <= 0 ? '' : ` with ${num(next)}`}?`;
+}
+
+/** Keep and Replace, side by side in the dock (both full tap targets). */
+export function ReplaceButtons({ had, onKeep, onReplace }: { had: number; onKeep: () => void; onReplace: () => void }) {
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      <Button size="lg" onClick={onKeep}>
+        Keep {num(had)}
+      </Button>
+      <Button variant="primary" size="lg" onClick={onReplace}>
+        Replace
+      </Button>
+    </div>
+  );
+}
+
+export function RoofLookupSheet({
+  area,
+  measurement,
+  estimateId,
+  address,
+  refusal = null,
+  material = null,
+  onApply,
+  onClose,
+  onMeasure,
+}: {
+  area: AreaDraft;
+  measurement: Measurement | undefined;
+  estimateId: string;
+  /** The address to look up (complete; see lookupAddress). */
+  address: string;
+  /** Why this estimate takes no numbers (its quote is out, or it is signed): Use waits and says so. */
+  refusal?: string | null;
+  /** The option picked and the option recipes: a spray-foam attic starts on the roof deck. */
+  material?: MaterialInfo | null;
+  onApply: (u: RoofUse) => void;
+  onClose: () => void;
+  /**
+   * "Measure by hand" after a failed lookup: open Measure for this area. Without it the button
+   * closes the sheet, back to the area and its Measure button.
+   */
+  onMeasure?: () => void;
+}) {
+  const job: RoofJob = roofJob(area.jobType) ?? 'attic';
+  const t = useTakeoff({ estimateId, areaId: area.id, address, job });
+  const online = useOnline();
+  const { state, result, f, choices } = t;
+  const chosen = useAreaPick(area.id);
+  // The job and its material decide (spray foam: the roof deck) until the estimator picks.
+  const pick: RoofPick = job === 'attic' ? (chosen ?? defaultPick(area, measurement, material)) : 'floor';
+  // The house's wall height, stories and rim-joist floors (every area of the estimate shares them).
+  const setup = useWallSetup(estimateId, address);
+
+  // Opening the sheet looks the house up, unless this visit already did (or is doing) it, on any
+  // area, or it just failed (then the error shows with Try again, rather than paying again unasked).
+  useEffect(() => {
+    if (!state.running && !state.last && !state.error) t.start();
+    // Only on opening.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const use = result && choices && t.houseChoices ? usableFor(result, choices, t.houseChoices, job, pick) : null;
+  const dialog = useRef<HTMLDivElement>(null);
+  useModalSheet(dialog, onClose);
+
+  const use = result && choices && t.houseChoices ? usableFor(result, choices, t.houseChoices, job, pick, sourceInfo(t), { sqft: area.sqft, measurement }, setup) : null;
+  // Square feet the area has that Use would change: asked first (P1-D). Asked for this number only.
+  const replaces = use && 'use' in use ? replacesSqft(use.got, area, measurement) : null;
+  const useKey = use && 'use' in use ? use.parts.join(' ') : null;
+  const [askedFor, setAskedFor] = useState<string | null>(null);
+  const asking = replaces !== null && askedFor !== null && askedFor === useKey;
   // A quote that is out or signed first (nothing on screen changes that), then the house, then a
   // lower roof nobody has answered ("+520 sq ft lower roof?"), then the area's own reason.
   const blocked = refusal
@@ -198,6 +304,15 @@ export function RoofLookupSheet({
     : t.needsConfirm
       ? { text: 'Check the house first: tap Right house.', target: TARGETS.house }
       : (lowerRoofBlock(t) ?? (use && 'reason' in use ? { text: use.reason, target: /roof face/.test(use.reason) ? TARGETS.faces : null } : null));
+  const ready = !blocked && use && 'use' in use ? use : null;
+  const note =
+    job === 'rim_joist'
+      ? 'Fills the band length in Measure, at 1 ft high.'
+      : job === 'walls'
+        ? setup.heightFt === null
+          ? 'Fills the wall run in Measure; you add the wall height.'
+          : 'Fills the wall run and height in Measure.'
+        : 'Fills Square feet and keeps where it came from.';
 
   return (
     <div
@@ -218,7 +333,8 @@ export function RoofLookupSheet({
             </h2>
             <p className="truncate text-[15px] font-semibold text-ink-2">{area.name}</p>
           </div>
-          <ShareMenu data={t.data} busy={Boolean(state.running)} onNewLookup={result ? () => t.start({ pin: t.last?.pin ?? null, fresh: true }) : null} />
+          {/* New lookup needs a connection; the lookup on screen (saved on the phone) works without one. */}
+          <ShareMenu data={t.data} busy={Boolean(state.running)} onNewLookup={result && online ? () => t.start({ pin: t.last?.pin ?? null, fresh: true }) : null} />
         </div>
       </div>
 
@@ -229,14 +345,37 @@ export function RoofLookupSheet({
       <TakeoffDock
         t={t}
         position="sticky"
-        readout={f ? <Numbers t={t} f={f} job={job} pick={pick} onPick={(p) => setAreaPick(area.id, p)} /> : null}
-        blocked={blocked ? <BlockedLink text={blocked.text} target={blocked.target} /> : null}
-        note={job === 'walls' ? 'Fills the wall run in Measure; you add the wall height.' : 'Fills Square feet and notes the source.'}
+        readout={
+          f ? (
+            <div className="space-y-3">
+              <Numbers t={t} f={f} job={job} pick={pick} setup={setup} onPick={(p) => setAreaPick(area.id, p)} />
+              {usesWallRun(job) ? (
+                <WallSteppers job={job} setup={setup} runFt={f.wallRunFt === null ? null : roundFt(f.wallRunFt)} onChange={(c) => setWallSetup(estimateId, address, c)} />
+              ) : null}
+            </div>
+          ) : null
+        }
+        blocked={blocked ? <BlockedLink text={blocked.text} target={blocked.target} /> : asking && ready ? replaceQuestion(area.name, replaces!, sqftAfter(ready.got, area, measurement)) : null}
+        note={note}
       >
-        {/* Never a bare "Use": the button says what it would put in, or that there is nothing yet. */}
-        <Button variant="primary" size="lg" block disabled={Boolean(blocked) || !use || !('use' in use)} onClick={() => use && 'use' in use && !blocked && onApply(use.use)}>
-          {use && 'use' in use ? <UseLabel parts={use.parts} /> : 'Nothing to use yet'}
-        </Button>
+        {asking && ready ? (
+          <ReplaceButtons had={replaces!} onKeep={() => setAskedFor(null)} onReplace={() => onApply(ready.use)} />
+        ) : (
+          // Never a bare "Use": the button says what it would put in, or that there is nothing yet.
+          <Button
+            variant="primary"
+            size="lg"
+            block
+            disabled={!ready}
+            onClick={() => {
+              if (!ready) return;
+              if (replaces !== null) setAskedFor(useKey);
+              else onApply(ready.use);
+            }}
+          >
+            {use && 'use' in use ? <UseLabel parts={use.parts} /> : 'Nothing to use yet'}
+          </Button>
+        )}
       </TakeoffDock>
     </div>
   );
@@ -252,7 +391,7 @@ export function numbersSpoken(f: Pick<RoofFigures, 'floorSqft' | 'deckSqft'>): s
  * to use", the chosen one hi-vis); a crawlspace, garage or wall run has one reading. Live: a change flashes and screen readers hear it. At Low confidence a tile shows the
  * range the number may be in (Use keeps the number itself).
  */
-function Numbers({ t, f, job, pick, onPick }: { t: Pick<Takeoff, 'confidence'>; f: RoofFigures; job: RoofJob; pick: RoofPick; onPick: (p: RoofPick) => void }) {
+function Numbers({ t, f, job, pick, setup, onPick }: { t: Pick<Takeoff, 'confidence'>; f: RoofFigures; job: RoofJob; pick: RoofPick; setup: WallSetup; onPick: (p: RoofPick) => void }) {
   if (job === 'attic') {
     const floor = sqftValue(f.floorSqft);
     const deck = sqftValue(f.deckSqft);
@@ -292,8 +431,10 @@ function Numbers({ t, f, job, pick, onPick }: { t: Pick<Takeoff, 'confidence'>; 
     );
   }
   const garageEmpty = job === 'garage' && f.facesKept === 0 && f.floorSqft === 0;
-  const walls = job === 'walls';
-  const value = walls ? (f.wallRunFt === null ? '—' : num(roundFt(f.wallRunFt))) : garageEmpty ? '—' : sqftValue(f.floorSqft);
+  // Along the walls: the wall run, or a rim joist's band (the run × floors with one).
+  const walls = usesWallRun(job);
+  const feet = f.wallRunFt === null ? null : roundFt(f.wallRunFt) * (job === 'rim_joist' ? setup.rimFloors : 1);
+  const value = walls ? (feet === null ? '—' : num(feet)) : garageEmpty ? '—' : sqftValue(f.floorSqft);
   // A garage with no faces on says why once, in the dock's blocked line (a link to the faces), not here too.
   const hint: ReactNode =
     job === 'crawlspace'
@@ -302,7 +443,9 @@ function Numbers({ t, f, job, pick, onPick }: { t: Pick<Takeoff, 'confidence'>; 
         ? garageEmpty
           ? null
           : 'From the roof faces turned on below.'
-        : 'Porch and garage walls count unless their faces are off.';
+        : job === 'rim_joist'
+          ? 'The wall run × floors. A garage or porch on a slab has none.'
+          : 'Porch and garage walls count unless their faces are off.';
   return (
     <div data-readout aria-live="polite" aria-atomic="true" className="flex items-end justify-between gap-3">
       <div className="min-w-0 space-y-1">
@@ -317,7 +460,7 @@ function Numbers({ t, f, job, pick, onPick }: { t: Pick<Takeoff, 'confidence'>; 
       </div>
       <span className="flex shrink-0 items-baseline gap-1.5">
         <span className="gauge-m text-[34px] leading-none text-ink">
-          <LiveNumber value={walls ? (f.wallRunFt === null ? null : roundFt(f.wallRunFt)) : shownSqft(f.floorSqft)} text={value} />
+          <LiveNumber value={walls ? feet : shownSqft(f.floorSqft)} text={value} />
         </span>
         {value === '—' ? null : <SignLabel tone="ink">{walls ? 'feet' : 'square feet'}</SignLabel>}
       </span>

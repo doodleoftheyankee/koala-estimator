@@ -36,8 +36,11 @@ export const MEDIUM_PHOTO = 'Medium-detail photo: check the pitch on site.';
 /** The estimator measures by hand instead: the "Measure by hand" step beside the message. */
 export const NO_ROOF_MESSAGE = 'Google has no roof data for this house. Measure it by hand.';
 
-/** Job types the lookup gives a number for: floor area (attic floor or roof deck) or wall run. */
-export const ROOF_LOOKUP_JOBS: ReadonlySet<JobType> = new Set<JobType>(['attic', 'crawlspace', 'garage', 'commercial', 'walls']);
+/**
+ * Job types the lookup gives a number for: floor area (attic floor or roof deck), the wall run
+ * (exterior walls) or the band length, the wall run × floors (a rim joist, P1-D).
+ */
+export const ROOF_LOOKUP_JOBS: ReadonlySet<JobType> = new Set<JobType>(['attic', 'crawlspace', 'garage', 'commercial', 'walls', 'rim_joist']);
 
 // ---------------------------------------------------------------------------------------------
 // The takeoff response (the parts used here)
@@ -474,7 +477,9 @@ export function whenText(at: Date, now: Date = new Date()): string {
 // ---------------------------------------------------------------------------------------------
 
 /** The kind of number an area takes from a lookup. Attic and commercial areas choose floor or deck. */
-export type RoofJob = 'attic' | 'crawlspace' | 'garage' | 'walls';
+export type RoofJob = 'attic' | 'crawlspace' | 'garage' | 'walls' | 'rim_joist';
+/** The jobs whose number is along the walls (the wall run; a rim joist's band length), not a floor. */
+export const usesWallRun = (job: RoofJob): job is 'walls' | 'rim_joist' => job === 'walls' || job === 'rim_joist';
 /** For attic and commercial areas: the attic floor (blown-in) or the roof deck (spray foam under the roof). */
 export type RoofPick = 'floor' | 'deck';
 /**
@@ -496,7 +501,8 @@ export function startPick(measurement: Pick<Measurement, 'mode'> | undefined): R
   return measurement?.mode === 'roofline' ? 'deck' : 'floor';
 }
 
-export const faceGroup = (job: RoofJob): FaceGroup => (job === 'garage' ? 'garage' : job === 'walls' ? 'walls' : 'house');
+/** The faces an area counts: the house's, the garage's, or the wall run's (walls and a rim joist, which goes round the walls). */
+export const faceGroup = (job: RoofJob): FaceGroup => (job === 'garage' ? 'garage' : usesWallRun(job) ? 'walls' : 'house');
 
 /**
  * The starting face choices. For the house: the faces Roof Takeoff leaves out (attic.excluded), and
@@ -522,6 +528,7 @@ export const JOB_WORDS: Record<RoofJob, { number: string; space: string; facesHi
   crawlspace: { number: 'Crawlspace floor', space: 'crawlspace', facesHint: 'Answer what is under a lower roof (a garage has no crawlspace), and turn off the porch.' },
   garage: { number: 'Garage ceiling', space: 'garage', facesHint: "Turn on the garage's roof faces." },
   walls: { number: 'Wall run', space: 'house', facesHint: 'Porch and garage walls count unless their faces are off.' },
+  rim_joist: { number: 'Band length', space: 'house', facesHint: 'A garage or porch on a slab has no rim joist: leave its faces off.' },
 };
 
 /** The two numbers an attic or commercial area can use. */
@@ -554,9 +561,9 @@ export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirm
   }
   if (r.quality === 'LOW') out.push('Blurry photo: check the sizes and the pitch on site.');
   if (r.perimeterSource === 'none') out.push("No outline was found, so the overhang can't be taken off. Check the size on site.");
-  if (job === 'walls' && f.wallRunRough) out.push("No outline was traced, so the wall run is rough: from the building's size. Measure it on site.");
+  if (usesWallRun(job) && f.wallRunRough) out.push("No outline was traced, so the wall run is rough: from the building's size. Measure it on site.");
   if (!r.segments.length) out.push('Google has no roof faces for this house, so no faces can be left out.');
-  if (showUnmatched(r) && job !== 'walls') {
+  if (showUnmatched(r) && !usesWallRun(job)) {
     const what = `${comma(roundSqft(f.unmatchedSqft))} sq ft of the outline has no roof data (a carport or flat part?).`;
     const space = JOB_WORDS[job].space;
     const turn =
@@ -577,8 +584,8 @@ export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirm
   return [...out, ...theirs];
 }
 
-/** Whether the "Parts with no roof data" switch matters for this kind of area (the wall run doesn't use it). */
-export const offersUnmatched = (r: Pick<RoofResult, 'unmatchedM2' | 'footprintM2' | 'segments'>, job: RoofJob) => job !== 'walls' && showUnmatched(r);
+/** Whether the "Parts with no roof data" switch matters for this kind of area (the wall run and the band don't use it). */
+export const offersUnmatched = (r: Pick<RoofResult, 'unmatchedM2' | 'footprintM2' | 'segments'>, job: RoofJob) => !usesWallRun(job) && showUnmatched(r);
 
 // ---------------------------------------------------------------------------------------------
 // Applying a result to an area
@@ -637,60 +644,6 @@ export function pickSaved(rows: readonly SavedLookup[], pin: LatLng | null): (Sa
   return null;
 }
 
-export const NOTES_HEADER = 'From satellite lookup:';
-const LINE_START = '• Satellite (';
-
-/** "face 5", "faces 3 and 4", "faces 3, 4 and 5" (the numbers on the photo), or ''. */
-const faceWords = (r: RoofResult, ns: readonly number[]) => {
-  const items = r.segments.filter((s) => ns.includes(s.n)).map((s) => String(s.n));
-  if (!items.length) return '';
-  const list = items.length === 1 ? items[0] : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
-  return `${items.length === 1 ? 'face' : 'faces'} ${list}`;
-};
-
-/**
- * The prep-note line for what was applied, one short line: the number, the eaves taken off and what
- * was left out (or, for a garage, the faces it came from), e.g. "• Satellite (Google imagery Jun
- * 2023): attic floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site." The
- * whole roof, the pitches and the neighbour wall are on the lookup itself (P1-A keeps the rest of
- * where a number came from with the estimate).
- */
-export function noteLine(r: RoofResult, f: RoofFigures, choices: Pick<RoofChoices, 'excluded' | 'unmatchedOut'>, job: RoofJob, pick: RoofPick = 'floor'): string {
-  const when = imageryText(r);
-  const head = `${LINE_START}Google imagery${when ? ` ${when}` : ''}):`;
-  const showsUnmatched = offersUnmatched(r, job);
-  const noData = `${comma(roundSqft(f.unmatchedSqft))} sq ft with no roof data`;
-  let number: string;
-  if (job === 'walls') number = `wall run about ${comma(roundFt(f.wallRunFt ?? 0))} ft${f.wallRunRough ? ' (rough)' : ''}`;
-  else if (job === 'attic' && pick === 'deck') number = `roof deck about ${comma(roundSqft(f.deckSqft ?? 0))} sq ft`;
-  else number = `${JOB_WORDS[job].number.toLowerCase()} about ${comma(roundSqft(f.floorSqft))} sq ft`;
-  const parts = [number, f.overhangIn > 0 ? `${f.overhangIn}-inch eaves off` : 'no eaves taken off'];
-  if (job === 'garage') {
-    const kept = r.segments.filter((s) => !choices.excluded.includes(s.n)).map((s) => s.n);
-    parts.push(`from ${[faceWords(r, kept) || 'no faces', showsUnmatched && !choices.unmatchedOut ? noData : ''].filter(Boolean).join(' and ')}`);
-  } else {
-    const leftOut = [faceWords(r, choices.excluded), showsUnmatched && choices.unmatchedOut ? noData : ''].filter(Boolean);
-    if (leftOut.length) parts.push(`${leftOut.join(' and ')} left out`);
-  }
-  return `${head} ${parts.join(', ')}. Check on site.`;
-}
-
-/**
- * Prep notes with a satellite line merged in under "From satellite lookup:". An earlier satellite
- * line is replaced (the notes should match the number applied last), the header appears once,
- * the estimator's own lines are kept, and the result stays within the notes' 2,000 characters.
- */
-export function mergeNotes(existing: string | null, line: string): string {
-  const lines = (existing ?? '').split('\n').filter((l) => !l.trim().startsWith(LINE_START));
-  const at = lines.findIndex((l) => l.trim() === NOTES_HEADER);
-  if (at >= 0) lines.splice(at + 1, 0, line);
-  else {
-    while (lines.length && !lines.at(-1)!.trim()) lines.pop();
-    lines.push(NOTES_HEADER, line);
-  }
-  return lines.join('\n').trim().slice(0, 2000);
-}
-
 // ---------------------------------------------------------------------------------------------
 // The map: Web Mercator, as Google's static maps draw it
 // ---------------------------------------------------------------------------------------------
@@ -736,12 +689,14 @@ export function mapFrame(center: LatLng, zoom: number) {
 // Requests to the app's own routes
 // ---------------------------------------------------------------------------------------------
 
-const lookupIds = { estimateId: z.uuid().optional(), areaId: z.uuid().optional(), fresh: z.boolean().optional() };
+const lookupIds = { estimateId: z.uuid().optional(), areaId: z.uuid().optional(), fresh: z.boolean().optional(), replaces: z.uuid().optional() };
 
 /**
  * POST /api/roof: an address, or a spot on the map (the estimator tapped the right roof).
  * estimateId and areaId say which area it is for; both are left out on the Roof lookup page.
- * `fresh` skips a saved lookup of the same house and pays for a new one ("Look up again").
+ * `fresh` skips a saved lookup of the same house and pays for a new one ("Look up again", New
+ * lookup); `replaces` is the lookup it replaces on screen, whose house check the new one keeps when
+ * both found the same house (lib/roof/log inheritCheck).
  */
 export const roofRequestSchema = z.union([
   z.strictObject({ ...lookupIds, address: z.string().trim().min(5).max(200) }),
