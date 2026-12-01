@@ -142,7 +142,7 @@ under Project → Settings → Environment Variables.
 | `APP_URL` | links in quote emails |
 | `RESEND_API_KEY`, `QUOTE_FROM_EMAIL`, `OFFICE_NOTIFY_EMAIL` | email. Without these, quotes still work: the estimator gets a link to share by hand. |
 | `GOOGLE_MAPS_API_KEY` | the drive-time lookup button (optional) |
-| `ROOF_TAKEOFF_KEY`, `ROOF_TAKEOFF_URL` | the satellite roof takeoff (optional), on each area ("Look up from the address": attic floor or roof deck, crawlspace floor, garage ceiling or wall run) and on the Roof lookup page (`/field/roof`: any address, with roofing squares, waste, bundles, roof edges, materials, a one-page print and recent lookups). Only Roof Takeoff's `/api` is used, server to server (contract v1.2; older answers still work); its own page is retired. A finished lookup of the same house is used again for a day instead of paying Google again. The key is Roof Takeoff's `PARTNER_KEY`; the URL defaults to `https://roof-takeoff-ten.vercel.app`. Without the key the button and the page say the lookup isn't set up. |
+| `ROOF_TAKEOFF_KEY`, `ROOF_TAKEOFF_URL` | the satellite roof takeoff (optional), on each area ("Look up from the address": attic floor or roof deck, crawlspace floor, garage ceiling or wall run) and on the Roof lookup page (`/field/roof`: any address, with roofing squares, waste, bundles, roof edges, materials, a one-page print and recent lookups). Only Roof Takeoff's `/api` is used, server to server (contract 1.3: Google's own photo of the house as the map's base photo, other buildings on the lot, eave and ridge heights, warning codes; v1.2 and older answers still work, on the map photo); its own page is retired. A finished lookup of the same house is used again for a day instead of paying Google again. The key is Roof Takeoff's `PARTNER_KEY`; the URL defaults to `https://roof-takeoff-ten.vercel.app`. Without the key the button and the page say the lookup isn't set up. |
 | `CRON_SECRET` | the nightly learning run. Vercel Cron sends it automatically; without it the run is disabled. Any long random string. |
 | `OWNER_REPORT_EMAIL` | where the nightly run sends "a new pricing candidate is waiting" (optional) |
 | `PIN_SECRET` | signing in with a name and a 4-digit PIN, for staff with no work email (server only; a long random string, e.g. `openssl rand -base64 32`). Each PIN person's Supabase password is derived from their PIN with it, so nobody can try PINs against Supabase directly. Without it the sign-in page says PIN sign-in is off and only the email code works. Changing it stops every PIN until the owner resets each one on Team. Keep Supabase's **Password requirements** (Authentication → Providers → Email) at the default or "letters and digits": the derived passwords are 43 letters, digits, `-` and `_`. |
@@ -177,7 +177,9 @@ Import the repository in Vercel (framework: Next.js) and set the environment var
 `vercel.json` schedules the nightly learning run; the Hobby plan allows one run a day.
 Vercel deploys `main` as soon as it changes, but migrations are applied by hand: apply any new
 migration in Supabase **before** merging the code that uses it (each one is safe for the code
-already running). The roof takeoff on the Roof lookup page needs `20261118000001_roof_lookups_matched.sql`.
+already running). The roof takeoff on the Roof lookup page needs `20261118000001_roof_lookups_matched.sql`;
+keeping Google's own photo with a saved lookup needs `20261201000005_roof_lookup_photo.sql` (without it the
+lookup is still saved, and opens again on the map photo).
 Then on your phone, open `/field` (estimators) or `/crew` (crews) once with signal and use
 **Add to Home Screen**.
 

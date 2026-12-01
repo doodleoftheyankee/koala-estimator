@@ -27,13 +27,25 @@ const useMounted = () =>
     () => false,
   );
 
-/** The aerial photo with the outline, edges and face numbers, as an image; null until it is painted. */
+/** An image loaded from `src`, or null when it doesn't load. */
+const loadImage = (src: string) =>
+  new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+
+/**
+ * The aerial photo with the outline, edges and face numbers, as an image; null until it is painted.
+ * Google's own photo (contract 1.3) is painted where it sits, over the map photo, under the lines.
+ */
 function useReportPhoto(result: RoofResult, excluded: readonly number[]): string | null {
   const [photo, setPhoto] = useState<{ key: string; url: string } | null>(null);
-  const key = `${satelliteUrl(result)}|${result.edges.length}|${excluded.join(',')}`;
+  const key = `${satelliteUrl(result)}|${result.photo ? `${result.photo.src.length}:${result.photo.src.slice(-24)}` : ''}|${result.edges.length}|${excluded.join(',')}`;
   useEffect(() => {
     let live = true;
-    const paint = async (img: HTMLImageElement | null) => {
+    const paint = async (img: HTMLImageElement | null, own: HTMLImageElement | null) => {
       // The face numbers in the app's number face (Archivo), once it has loaded.
       await document.fonts?.ready;
       if (!live) return;
@@ -42,17 +54,14 @@ function useReportPhoto(result: RoofResult, excluded: readonly number[]): string
       const g = canvas.getContext('2d');
       if (!g) return;
       const font = getComputedStyle(document.body).getPropertyValue('--f-num').trim() || undefined;
-      paintRoofMap(g, PHOTO_PX, mapShapes(result, excluded), img, { font });
+      paintRoofMap(g, PHOTO_PX, mapShapes(result, excluded), img, { font, photo: own });
       try {
         setPhoto({ key, url: canvas.toDataURL('image/jpeg', 0.86) });
       } catch {
         // A photo the browser won't let us copy: the report goes without it.
       }
     };
-    const img = new Image();
-    img.onload = () => void paint(img);
-    img.onerror = () => void paint(null);
-    img.src = satelliteUrl(result);
+    void Promise.all([loadImage(satelliteUrl(result)), result.photo ? loadImage(result.photo.src) : Promise.resolve(null)]).then(([img, own]) => paint(img, own));
     return () => {
       live = false;
     };

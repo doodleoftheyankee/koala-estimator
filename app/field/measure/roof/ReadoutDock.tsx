@@ -10,7 +10,7 @@
 import type { ReactNode } from 'react';
 import { pitchText, roundSqft, whenText, type LatLng, type RoofResult } from '@/lib/roof/lookup';
 import { bandRange } from '@/lib/roof/confidence';
-import { sourceLine } from '@/lib/roof/photo';
+import { photoShown, sourceLine, type PhotoShown } from '@/lib/roof/photo';
 import { stopRoofLookup, type RoofLookup } from '@/lib/offline/roofLookup';
 import { num } from '@/lib/format';
 import { Button, cx, Dock, Icon, ReadoutStrip, RefreshCw, Satellite, X, type ReadoutCell } from '@/components/daymark';
@@ -134,15 +134,15 @@ export function TakeoffDock({
 }
 
 /**
- * Where the numbers come from, at the end of the takeoff: "Aerial photo · Jun 2023", when it was
- * looked up ("Saved lookup from today 7:30 AM" for one the server had), and New lookup (a fresh,
- * paid lookup of the same house).
+ * Where the numbers come from, at the end of the takeoff: "Aerial photo · Jun 2023" (the date of the
+ * photo on screen: `shown`, from the photo), when it was looked up ("Saved lookup from today 7:30
+ * AM" for one the server had), and New lookup (a fresh, paid lookup of the same house).
  */
-export function SourceLine({ result, last, busy, onNewLookup }: { result: RoofResult; last: RoofLookup; busy: boolean; onNewLookup: () => void }) {
+export function SourceLine({ result, last, busy, onNewLookup, shown }: { result: RoofResult; last: RoofLookup; busy: boolean; onNewLookup: () => void; shown?: PhotoShown }) {
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-solid border-line pt-3 text-[15px] font-semibold text-ink-2">
       <Icon icon={Satellite} size="s" />
-      <span>{sourceLine(result)}</span>
+      <span data-source-photo={shown ?? photoShown(result)}>{sourceLine(result, shown)}</span>
       <span aria-hidden>·</span>
       <span>{last.reused ? `Saved lookup from ${whenText(new Date(last.lookedUpAt))}` : `Looked up ${whenText(new Date(last.lookedUpAt))}`}</span>
       <span aria-hidden>·</span>

@@ -1,5 +1,5 @@
 // Satellite roof lookup: what the field app takes from the Roof Takeoff service's GET /api/takeoff
-// (its CONTRACT.md, v1 with the v1.1 and v1.2 additions), the contract's formulas (attic floor, roof
+// (its CONTRACT.md, v1 with the v1.1, v1.2 and contract 1.3 additions), the contract's formulas (attic floor, roof
 // deck, wall run) recomputed for the estimator's own overhang and roof faces, and the map math for
 // drawing the roof on the aerial photo. Pure (no network, no DOM): app/api/roof calls Roof Takeoff,
 // app/field/measure/RoofLookup and app/field/roof show the result (lib/roof/roofing has the roofing
@@ -8,7 +8,7 @@
 import { z } from 'zod';
 import type { JobType } from '@/lib/pricing';
 import type { Measurement } from '@/lib/measure/measure';
-import { koalaWording, warningCode } from './warnings';
+import { codedWarnings, koalaWording, type WarningCode } from './warnings';
 
 export const FT_PER_M = 3.28084;
 export const SQFT_PER_M2 = 10.7639;
@@ -22,6 +22,12 @@ export const REUSE_HOURS = 24;
 export const SAME_PIN_M = 2;
 /** Give up on Roof Takeoff a little before the route's 60 s limit, so the phone gets a clear answer. */
 export const LOOKUP_TIMEOUT_MS = 55_000;
+/**
+ * How far around the building (meters) Google's files should reach (contract 1.3 aroundM, 12 to
+ * 60): far enough to see a detached garage or a shed on the lot (otherBuildings), in the same one
+ * paid call. A v1.2 server ignores it.
+ */
+export const TAKEOFF_AROUND_M = 30;
 /** Roof overhang choices in inches: the attic floor and wall run come in from the roof edge by this. */
 export const OVERHANG_CHOICES = [0, 6, 12, 18, 24] as const;
 export const DEFAULT_OVERHANG_IN = 12;
@@ -52,6 +58,36 @@ const areasSchema = z.object({ areaM2: nonNegative, groundM2: nonNegative });
 /** For the parts that only help (map, dates, labels): a broken one is dropped, not fatal. */
 const extra = <T extends z.ZodType>(s: T) => s.nullish().catch(null);
 
+/** Google's own colour photo as Roof Takeoff sends it (contract 1.3 photo.image): a picture a browser draws, inline. */
+export const MAX_PHOTO_CHARS = 2_100_000;
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+const base64 = z.string().min(16).max(MAX_PHOTO_CHARS).regex(/^[A-Za-z0-9+/]+={0,2}$/);
+/** A box on the earth around a house lot: north of its south side, east of its west side, under about a kilometer. */
+const lotBoxSchema = boxSchema.refine((b) => b.ne.lat > b.sw.lat && b.ne.lng > b.sw.lng && b.ne.lat - b.sw.lat < 0.01 && b.ne.lng - b.sw.lng < 0.02);
+const photoImageSchema = z.object({
+  mime: z.enum(PHOTO_TYPES),
+  data: base64,
+  width: z.number().int().min(8).max(4000),
+  height: z.number().int().min(8).max(4000),
+  bounds: lotBoxSchema,
+  metersPerPixel: finite.gt(0).max(2),
+});
+const otherBuildingSchema = z.object({
+  center: latLngSchema,
+  areaM2: nonNegative,
+  polys: z.array(z.array(latLngSchema).min(3)).min(1).max(8),
+  distanceM: nonNegative.nullish(),
+  partial: z.boolean().nullish(),
+  heightM: finite.nullish(),
+});
+const faceHeightSchema = z.object({ eaveM: finite, ridgeM: finite });
+const heightsSchema = z.object({
+  faces: z.record(z.string().regex(/^\d{1,4}$/), faceHeightSchema),
+  structures: z
+    .array(z.object({ faces: z.array(z.number().int().min(1)).max(200), eaveM: finite, ridgeM: finite, headroomM: finite, stories: z.number().int().min(1).max(30) }).nullable().catch(null))
+    .max(200),
+});
+
 /** Roof edge types, in the order the contract lists them. */
 export const EDGE_TYPES = ['ridge', 'hip', 'valley', 'eave', 'rake', 'step', 'headwall', 'break'] as const;
 export type EdgeType = (typeof EDGE_TYPES)[number];
@@ -63,6 +99,9 @@ const edgeSchema = z.object({
   lengthM: nonNegative,
   planM: nonNegative.nullish().catch(null),
   path: z.array(latLngSchema).min(2),
+  /** Contract 1.3: the edge is on the outline (the drip edge), and its plan length along it. */
+  onOutline: z.boolean().nullish().catch(null),
+  outlineM: nonNegative.nullish().catch(null),
 });
 /** A total that is missing or broken counts as 0. */
 const edgeTotal = nonNegative.nullish().catch(null);
@@ -73,16 +112,25 @@ const edgeTotalsSchema = z.object(Object.fromEntries(EDGE_TYPES.map((k) => [k, e
  * Roof Takeoff can add to its answer freely; the numbers the attic floor is worked out from are
  * required and checked, so a changed or broken answer fails here instead of giving a wrong number.
  * The v1.1 additions (lower, sharedWallM, unmatchedM2, perimeterByFaceM, deckM2) are optional, so a
- * v1 answer still works; when they are sent they are checked like the rest.
+ * v1 answer still works; when they are sent they are checked like the rest. So are contract 1.3's
+ * (December 2026: Google's own photo, other buildings, heights, warning codes, the outline length
+ * of each edge, how Google matched the address): each only helps, so a broken one is dropped, and
+ * a v1.2 answer reads exactly as before.
  */
+export const placeSchema = z.object({
+  address: z.string().max(300).nullable(),
+  lat: latLngSchema.shape.lat,
+  lng: latLngSchema.shape.lng,
+  precision: z.string().max(40),
+  partialMatch: extra(z.boolean()),
+  types: extra(z.array(z.string().max(60)).max(20)),
+  roofDistanceM: extra(nonNegative),
+});
 export const takeoffSchema = z.object({
   version: z.literal(1),
-  place: z.object({
-    address: z.string().max(300).nullable(),
-    lat: latLngSchema.shape.lat,
-    lng: latLngSchema.shape.lng,
-    precision: z.string().max(40),
-  }),
+  /** "1.3" from a contract 1.3 server; not sent before. */
+  contract: extra(z.string().max(20)),
+  place: placeSchema,
   building: z.object({
     center: extra(latLngSchema),
     box: extra(boxSchema),
@@ -106,7 +154,7 @@ export const takeoffSchema = z.object({
       }),
     )
     .max(200),
-  photo: extra(z.object({ imageryDate: extra(monthSchema) })),
+  photo: extra(z.object({ imageryDate: extra(monthSchema), image: extra(photoImageSchema) })),
   outline: extra(z.object({ polys: z.array(z.array(latLngSchema)), areaM2: nonNegative, perimeterM: nonNegative })),
   faces: z
     .array(z.object({ n: z.number().int().min(1), poly: z.array(latLngSchema) }))
@@ -130,6 +178,10 @@ export const takeoffSchema = z.object({
   edges: z.array(edgeSchema.nullable().catch(null)).max(2000).nullish().catch(null),
   edgeTotalsM: extra(edgeTotalsSchema),
   warnings: z.array(z.string()).nullish().catch(null),
+  /** Contract 1.3: one code per warning, in order (lib/roof/warnings). */
+  warningCodes: extra(z.array(z.string().max(60)).max(50)),
+  otherBuildings: extra(z.array(otherBuildingSchema.nullable().catch(null)).max(50)),
+  heights: extra(heightsSchema),
 });
 export type Takeoff = z.infer<typeof takeoffSchema>;
 
@@ -162,6 +214,70 @@ export interface RoofEdge {
   /** Length seen from above; null when not sent. */
   planM: number | null;
   path: LatLng[];
+  /** Contract 1.3 (absent before): the edge runs along the outline, the drip edge seen from above. */
+  onOutline?: boolean;
+  /** Contract 1.3: its plan length along the outline (0 between two faces), so the outline splits exactly into eaves and rakes. */
+  outlineM?: number;
+}
+
+/**
+ * Google's own colour photo of the house (contract 1.3), the one the outline, faces and edges were
+ * measured on: north up, linear in latitude and longitude, placed on the map by its outer edges.
+ */
+export interface OrthoPhoto {
+  /** The picture, as a data: URL (Roof Takeoff draws it during the lookup: Google's file ids last an hour). */
+  src: string;
+  width: number;
+  height: number;
+  /** Its outer edges (not pixel centres). */
+  bounds: Box;
+  metersPerPixel: number;
+  /** When Google took it: the same capture as the measurements. */
+  imagery: { year: number; month: number } | null;
+}
+
+/** Another building in Google's files (contract 1.3): a detached garage, a shed, the house next door. */
+export interface OtherBuilding {
+  /** Its middle: a lookup of this spot measures it. */
+  center: LatLng;
+  /** Seen from above. */
+  areaM2: number;
+  /** Its outline (one outer ring), to the drip edge. */
+  polys: LatLng[][];
+  /** Plan gap from this house's outline (0: touching); null when this house has no outline. */
+  distanceM: number | null;
+  /** The edge of Google's files cuts it: it is bigger than shown. */
+  partial: boolean;
+  /** Its roof's height above the ground; null without surface heights. */
+  heightM: number | null;
+}
+
+/** Eave and ridge heights above the ground, from Google's surface heights (contract 1.3). */
+export interface RoofHeights {
+  /** Each traced face's lowest and highest corner on its plane, by face number. */
+  faces: Record<string, { eaveM: number; ridgeM: number }>;
+  /** Roof Takeoff's own parts of the roof (faces joined by a ridge, hip, valley or break), biggest first. */
+  structures: Array<{ faces: number[]; eaveM: number; ridgeM: number; headroomM: number; stories: number }>;
+}
+
+/** How Google matched the address (contract 1.3). */
+export interface PlaceMatch {
+  /** Google matched only part of the address. */
+  partial: boolean;
+  /** Google's result types: street_address, premise, route, ... ([] for a pin). */
+  types: string[];
+  /** Plan distance from Google's point to the traced outline (0 on the roof); null without an outline. */
+  roofDistanceM: number | null;
+}
+
+/**
+ * Where Google put the address (or the pin) when it has no roof data there (contract 1.3, a 404
+ * NO_ROOF_DATA): kept so a later step can show the photo at that spot and offer tracing it.
+ */
+export interface FoundPlace {
+  address: string | null;
+  point: LatLng;
+  precision: string;
 }
 
 /** Bumped whenever RoofResult changes shape, so a saved lookup in the old shape isn't used again. */
@@ -210,6 +326,19 @@ export interface RoofResult {
   warnings: string[];
   /** Roof Takeoff's own figures at its overhang, kept for the record. */
   takeoff: { overhangM: number; floorM2: number; wallRunM: number; deckM2: number | null };
+  // Contract 1.3 (each absent from a v1.2 answer and from a lookup saved before; lib/roof/extras reads them).
+  /** The contract version that answered ("1.3"). */
+  contract?: string;
+  /** One code per warning, in order: Roof Takeoff's, or read from the wording where it sent one this app doesn't know. */
+  warningCodes?: WarningCode[];
+  /** Google's own photo the roof was measured on: the map's base photo when there. */
+  photo?: OrthoPhoto;
+  /** Other buildings in Google's files, nearest first. */
+  otherBuildings?: OtherBuilding[];
+  /** Eave and ridge heights; null when Google's surface heights didn't give them. */
+  heights?: RoofHeights | null;
+  /** How Google matched the address. */
+  match?: PlaceMatch;
 }
 
 const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;
@@ -264,7 +393,23 @@ export function compactTakeoff(t: Takeoff): RoofResult {
   const edges: RoofEdge[] = (t.edges ?? [])
     .filter((e) => e !== null)
     .slice(0, MAX_EDGES)
-    .map((e) => ({ type: e.type, faces: e.faces, lengthM: e.lengthM, planM: e.planM ?? null, path: thin(e.path, 100) }));
+    .map((e) => ({
+      type: e.type,
+      faces: e.faces,
+      lengthM: e.lengthM,
+      planM: e.planM ?? null,
+      path: thin(e.path, 100),
+      ...(typeof e.onOutline === 'boolean' ? { onOutline: e.onOutline } : {}),
+      ...(typeof e.outlineM === 'number' ? { outlineM: e.outlineM } : {}),
+    }));
+  // Each warning with its code, kept together through the clean-up so they stay in step.
+  const warnings = codedWarnings(
+    (t.warnings ?? []).map((w) => w.replace(/\s+/g, ' ').trim()),
+    t.warningCodes,
+  )
+    .map((w) => ({ code: w.code, text: koalaWording(w.text).slice(0, 300) }))
+    .filter((w) => w.text)
+    .slice(0, 10);
   return {
     format: RESULT_FORMAT,
     address: t.place.address,
@@ -287,12 +432,88 @@ export function compactTakeoff(t: Takeoff): RoofResult {
     faces: (t.faces ?? []).filter((f) => known.has(f.n) && f.poly.length >= 3).map((f) => ({ n: f.n, poly: thin(f.poly, 200) })),
     edges,
     edgeTotalsM: edgeTotals(t, edges),
-    warnings: (t.warnings ?? [])
-      .map((w) => koalaWording(w.replace(/\s+/g, ' ').trim()).slice(0, 300))
-      .filter(Boolean)
-      .slice(0, 10),
+    warnings: warnings.map((w) => w.text),
     takeoff: { overhangM: t.attic.overhangM, floorM2: t.attic.floorM2, wallRunM: t.attic.wallRunM, deckM2: t.attic.deckM2 ?? null },
+    ...contractExtras(t, known, warnings.map((w) => w.code)),
   };
+}
+
+const MAX_OTHER_BUILDINGS = 12;
+
+/** Contract 1.3's additions to the result, each only when Roof Takeoff sent it (a v1.2 answer adds nothing). */
+function contractExtras(t: Takeoff, known: ReadonlySet<number>, codes: WarningCode[]): Partial<RoofResult> {
+  const out: Partial<RoofResult> = {};
+  if (t.contract) out.contract = t.contract;
+  if (t.warningCodes) out.warningCodes = codes;
+  const img = t.photo?.image;
+  if (img) {
+    const date = t.photo?.imageryDate ?? null;
+    out.photo = {
+      src: `data:${img.mime};base64,${img.data}`,
+      width: img.width,
+      height: img.height,
+      bounds: { sw: point(img.bounds.sw), ne: point(img.bounds.ne) },
+      metersPerPixel: img.metersPerPixel,
+      imagery: date ? { year: date.year, month: date.month } : null,
+    };
+  }
+  if (t.otherBuildings) {
+    out.otherBuildings = t.otherBuildings
+      .filter((o) => o !== null)
+      .slice(0, MAX_OTHER_BUILDINGS)
+      .map((o) => ({
+        center: point(o.center),
+        areaM2: o.areaM2,
+        polys: o.polys.slice(0, 1).map((ring) => thin(ring, 200)),
+        distanceM: o.distanceM ?? null,
+        partial: o.partial ?? false,
+        heightM: o.heightM ?? null,
+      }));
+  }
+  if (t.heights !== undefined) {
+    const h = t.heights;
+    out.heights = h
+      ? {
+          faces: Object.fromEntries(Object.entries(h.faces).filter(([n]) => known.has(Number(n)))),
+          structures: h.structures.filter((x) => x !== null).map((x) => ({ ...x, faces: x.faces.filter((n) => known.has(n)) })).filter((x) => x.faces.length),
+        }
+      : null;
+  }
+  const p = t.place;
+  if (typeof p.partialMatch === 'boolean' || p.types) out.match = { partial: p.partialMatch ?? false, types: p.types ?? [], roofDistanceM: p.roofDistanceM ?? null };
+  return out;
+}
+
+/** Each of a result's warnings with its code: the codes it kept (contract 1.3), else read from the wording (a v1.2 answer, or a lookup saved before). */
+export const resultWarnings = (r: Pick<RoofResult, 'warnings' | 'warningCodes'>) => codedWarnings(r.warnings, r.warningCodes);
+
+/** A photo kept with a saved lookup, as compactTakeoff made it. */
+const orthoPhotoSchema = z.object({
+  src: z
+    .string()
+    .max(MAX_PHOTO_CHARS + 40)
+    .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/),
+  width: photoImageSchema.shape.width,
+  height: photoImageSchema.shape.height,
+  bounds: lotBoxSchema,
+  metersPerPixel: photoImageSchema.shape.metersPerPixel,
+  imagery: monthSchema.nullable(),
+});
+
+/** Whether a photo kept with a saved lookup is one this app can show (a picture inline, placed on a lot). */
+export const isOrthoPhoto = (v: unknown): v is OrthoPhoto => orthoPhotoSchema.safeParse(v).success;
+
+const foundPlaceSchema = z.object({ address: placeSchema.shape.address, point: latLngSchema, precision: placeSchema.shape.precision });
+/** A FoundPlace as this app's route sends it to the phone, or null. */
+export function asFoundPlace(v: unknown): FoundPlace | null {
+  const p = foundPlaceSchema.safeParse(v);
+  return p.success ? { address: p.data.address, point: point(p.data.point), precision: p.data.precision } : null;
+}
+
+/** The place in a no-roof-data answer (contract 1.3), or null when none was sent or it is broken. */
+export function readFoundPlace(v: unknown): FoundPlace | null {
+  const p = placeSchema.safeParse(v);
+  return p.success ? { address: p.data.address, point: point({ lat: p.data.lat, lng: p.data.lng }), precision: p.data.precision } : null;
 }
 
 /** Whether a saved roof_lookups result is one this version of the app can show (used before reusing it). */
@@ -571,9 +792,9 @@ export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirm
   }
   // Roof Takeoff says "Lower-detail imagery. Check the pitch on site." for a blurry photo (said
   // above, once is enough) and for a medium-detail one, which this app calls that (lib/roof/confidence).
-  const theirs = r.warnings
-    .filter((w) => !(r.quality === 'LOW' && warningCode(w) === 'LOW_IMAGERY'))
-    .map((w) => (r.quality === 'MEDIUM' && warningCode(w) === 'LOW_IMAGERY' ? MEDIUM_PHOTO : w));
+  const theirs = resultWarnings(r)
+    .filter((w) => !(r.quality === 'LOW' && w.code === 'LOW_IMAGERY'))
+    .map((w) => (r.quality === 'MEDIUM' && w.code === 'LOW_IMAGERY' ? MEDIUM_PHOTO : w.text));
   return [...out, ...theirs];
 }
 

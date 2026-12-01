@@ -33,6 +33,12 @@ export interface MapShapes {
   magnify: number;
   /** The box around everything drawn for the roof (not the address point); null with nothing to draw. */
   box: FrameBox | null;
+  /**
+   * Where Google's own photo (contract 1.3, the one the roof was measured on) sits on the frame: by
+   * its outer edges, as the map photo is drawn (Web Mercator is linear in latitude to well under a
+   * millimeter over a house lot). Null without one (a v1.2 answer: the map photo is the base).
+   */
+  photo: FrameBox | null;
 }
 
 /** A box in the 640 frame. */
@@ -122,7 +128,14 @@ export function mapShapes(r: RoofResult, excluded: readonly number[]): MapShapes
   const xs = drawn.map((p) => p.x);
   const ys = drawn.map((p) => p.y);
   const box = drawn.length ? { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } : null;
-  return { zoom, faces, outline, edges, labels, point: view.toPx(r.point), magnify, box };
+  return { zoom, faces, outline, edges, labels, point: view.toPx(r.point), magnify, box, photo: r.photo ? photoBox(r.photo.bounds, view.toPx) : null };
+}
+
+/** A photo's outer edges (south-west and north-east corners) as a box on the frame. */
+function photoBox(b: NonNullable<RoofResult['photo']>['bounds'], toPx: (p: { lat: number; lng: number }) => Pt): FrameBox {
+  const nw = toPx({ lat: b.ne.lat, lng: b.sw.lng });
+  const se = toPx({ lat: b.sw.lat, lng: b.ne.lng });
+  return { x0: nw.x, y0: nw.y, x1: se.x, y1: se.y };
 }
 
 /** How far a point is from a shape's sides (0 on a side). */
@@ -170,10 +183,17 @@ export const svgPoints = (pts: readonly Pt[]) => pts.map((p) => `${p.x.toFixed(1
 
 /**
  * Paints the photo and the shapes onto a square canvas `size` pixels wide (the printed report).
- * Without a photo, a dark square stands in. `font` is the family for the face numbers (the
- * report passes the app's number face, Archivo, once it has loaded).
+ * Without a photo, a dark square stands in. `opts.photo` is Google's own photo (contract 1.3),
+ * painted where it sits (s.photo) over the map photo, under the lines. `font` is the family for the
+ * face numbers (the report passes the app's number face, Archivo, once it has loaded).
  */
-export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapShapes, img: CanvasImageSource | null, opts: { edges?: boolean; font?: string } = {}): void {
+export function paintRoofMap(
+  g: CanvasRenderingContext2D,
+  size: number,
+  s: MapShapes,
+  img: CanvasImageSource | null,
+  opts: { edges?: boolean; font?: string; photo?: CanvasImageSource | null } = {},
+): void {
   const k = size / MAP_SIZE;
   const C = MAP_COLORS;
   const PRINT = MAP_LINES.print;
@@ -188,6 +208,7 @@ export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapSh
   g.translate((MAP_SIZE / 2) * (1 - m), (MAP_SIZE / 2) * (1 - m));
   g.scale(m, m);
   if (img) g.drawImage(img, 0, 0, MAP_SIZE, MAP_SIZE);
+  if (opts.photo && s.photo) g.drawImage(opts.photo, s.photo.x0, s.photo.y0, s.photo.x1 - s.photo.x0, s.photo.y1 - s.photo.y0);
   const path = (pts: readonly Pt[], close: boolean) => {
     g.beginPath();
     pts.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));

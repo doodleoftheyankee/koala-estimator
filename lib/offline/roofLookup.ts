@@ -11,7 +11,7 @@
 // area. "Start an estimate here" on the Roof lookup page hands its lookup to the new estimate
 // (seedHouse), across the page change, so opening the new area's lookup doesn't ask again.
 import { useSyncExternalStore } from 'react';
-import { addressKey, DEFAULT_OVERHANG_IN, isRoofResult, type FaceGroup, type LatLng, type RoofChoices, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
+import { addressKey, asFoundPlace, DEFAULT_OVERHANG_IN, isRoofResult, type FaceGroup, type FoundPlace, type LatLng, type RoofChoices, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
 import type { RecentLookup } from '@/lib/roof/recent';
 import type { StructureRole } from '@/lib/roof/structures';
 
@@ -30,6 +30,8 @@ export class LookupFailed extends Error {
   constructor(
     message: string,
     readonly code: string,
+    /** No roof data there: where Google put the address or pin (contract 1.3), to show the photo there and offer tracing. */
+    readonly place: FoundPlace | null = null,
   ) {
     super(message);
   }
@@ -349,10 +351,14 @@ async function requestLookup(req: LookupRequest, signal: AbortSignal): Promise<R
     if ((e as Error).name === 'AbortError') throw new LookupFailed('Stopped.', 'aborted');
     throw new LookupFailed(navigator.onLine ? "Couldn't reach the server. Try again." : 'No signal. The satellite lookup needs a connection.', 'unreachable');
   }
-  const answer = (await res.json().catch(() => ({}))) as { lookupId?: string; result?: RoofResult; reused?: boolean; lookedUpAt?: string; error?: string; code?: string };
+  const answer = (await res.json().catch(() => ({}))) as { lookupId?: string; result?: RoofResult; reused?: boolean; lookedUpAt?: string; error?: string; code?: string; place?: unknown };
   if (!res.ok || !answer.result) {
     const timedOut = res.status === 504 && !answer.error;
-    throw new LookupFailed(answer.error ?? (timedOut ? 'The lookup took too long. Try again, or measure by hand.' : `The lookup failed (${res.status}). Try again.`), answer.code ?? 'failed');
+    throw new LookupFailed(
+      answer.error ?? (timedOut ? 'The lookup took too long. Try again, or measure by hand.' : `The lookup failed (${res.status}). Try again.`),
+      answer.code ?? 'failed',
+      asFoundPlace(answer.place),
+    );
   }
   return { lookupId: answer.lookupId ?? '', result: answer.result, reused: answer.reused === true, lookedUpAt: answer.lookedUpAt ?? new Date().toISOString(), pin };
 }

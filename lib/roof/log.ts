@@ -1,9 +1,12 @@
 // The roof_lookups rows the satellite lookup route (app/api/roof) reads and writes with the service
 // role: finding a finished lookup of the same house to use again, and marking a paid lookup done.
-// No server-only import, so the tests can hand it a stand-in client.
+// Google's own photo of the house (contract 1.3, up to a few hundred KB) is kept in its own column,
+// not in the result, so the recent list and the reuse checks, which read many results, stay light;
+// it is put back on the one result sent to the phone. No server-only import, so the tests can hand
+// it a stand-in client.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { matchedKey } from './address';
-import { addressKey, pickSaved, pinBox, REUSE_HOURS, type LatLng, type RoofResult, type SavedLookup } from './lookup';
+import { addressKey, isOrthoPhoto, pickSaved, pinBox, REUSE_HOURS, type LatLng, type OrthoPhoto, type RoofResult, type SavedLookup } from './lookup';
 
 export type LookupDb = Pick<SupabaseClient, 'from'>;
 
@@ -40,20 +43,48 @@ export async function savedLookup(db: LookupDb, address: string | null, pin: Lat
       continue;
     }
     const saved = pickSaved((data ?? []) as SavedLookup[], pin);
-    if (saved) return saved;
+    if (saved) return { ...saved, result: await withPhoto(db, saved.id, saved.result) };
   }
   return null;
 }
 
 /**
- * Marks a paid lookup done with its result, then adds the key of the address Google matched on its
- * own, so the lookup is still saved (and used again) if that column isn't there yet.
+ * The photo kept with a finished lookup, or null: none (a v1.2 answer, or a lookup from before),
+ * one this app can't show, or the column isn't there yet. `db` decides who may read it: the service
+ * role for a lookup used again (its result is sent too), the person's own client for a saved one.
+ */
+export async function lookupPhoto(db: LookupDb, lookupId: string): Promise<OrthoPhoto | null> {
+  const { data, error } = await db.from('roof_lookups').select('photo').eq('id', lookupId).limit(1);
+  if (error) {
+    console.error('[roof] could not read the photo of a saved lookup', error.message);
+    return null;
+  }
+  const photo = (data as Array<{ photo?: unknown }> | null)?.[0]?.photo;
+  return isOrthoPhoto(photo) ? photo : null;
+}
+
+/** A saved result with its photo put back, when it has one. */
+export async function withPhoto(db: LookupDb, lookupId: string, result: RoofResult): Promise<RoofResult> {
+  const photo = await lookupPhoto(db, lookupId);
+  return photo ? { ...result, photo } : result;
+}
+
+/**
+ * Marks a paid lookup done with its result, then adds Google's own photo and the key of the address
+ * Google matched, each on its own, so the lookup is still saved (and used again) if that column
+ * isn't there yet.
  */
 export async function finishLookup(db: LookupDb, lookupId: string, result: RoofResult): Promise<void> {
-  const { error } = await db.from('roof_lookups').update({ status: 'done', result }).eq('id', lookupId);
+  const { photo, ...kept } = result;
+  const { error } = await db.from('roof_lookups').update({ status: 'done', result: kept }).eq('id', lookupId);
   if (error) {
     console.error('[roof] could not log the lookup', error.message);
     return;
+  }
+  // On its own, so the lookup is still saved (without its photo) if that column isn't there yet.
+  if (photo) {
+    const { error: photoError } = await db.from('roof_lookups').update({ photo }).eq('id', lookupId);
+    if (photoError) console.error('[roof] could not save the photo (is migration 20261201000005 applied?)', photoError.message);
   }
   const key = matchedKey(result);
   if (key === null) return;

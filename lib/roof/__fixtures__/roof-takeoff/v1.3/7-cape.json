@@ -1,0 +1,1057 @@
+{
+  "version": 1,
+  "place": {
+    "address": "7 Cape Dormer Way, Newark, DE 19711, USA",
+    "lat": 39.678482,
+    "lng": -75.7459942,
+    "precision": "ROOFTOP",
+    "partialMatch": false,
+    "types": [
+      "street_address"
+    ],
+    "roofDistanceM": 0
+  },
+  "building": {
+    "center": {
+      "lat": 39.6784927,
+      "lng": -75.7459633
+    },
+    "box": {
+      "sw": {
+        "lat": 39.6784375,
+        "lng": -75.7460729
+      },
+      "ne": {
+        "lat": 39.6785479,
+        "lng": -75.7458536
+      }
+    },
+    "quality": "HIGH",
+    "imageryDate": {
+      "year": 2024,
+      "month": 5,
+      "day": 14
+    },
+    "faces": {
+      "areaM2": 175.63,
+      "groundM2": 146.42
+    },
+    "whole": {
+      "areaM2": 175.63,
+      "groundM2": 146.42
+    }
+  },
+  "segments": [
+    {
+      "n": 1,
+      "pitchDeg": 45,
+      "azimuthDeg": 192,
+      "areaM2": 66.22,
+      "groundM2": 46.82,
+      "center": {
+        "lat": 39.6784812,
+        "lng": -75.7460052
+      },
+      "box": {
+        "sw": {
+          "lat": 39.6784521,
+          "lng": -75.7460729
+        },
+        "ne": {
+          "lat": 39.6785103,
+          "lng": -75.7459374
+        }
+      },
+      "heightM": 5.034,
+      "rise": 12,
+      "lowSlope": false,
+      "lower": false
+    },
+    {
+      "n": 2,
+      "pitchDeg": 7.13,
+      "azimuthDeg": 12,
+      "areaM2": 26.96,
+      "groundM2": 26.76,
+      "center": {
+        "lat": 39.6785161,
+        "lng": -75.7459956
+      },
+      "box": {
+        "sw": {
+          "lat": 39.6784932,
+          "lng": -75.7460417
+        },
+        "ne": {
+          "lat": 39.6785391,
+          "lng": -75.7459494
+        }
+      },
+      "heightM": 6.939,
+      "rise": 1.5,
+      "lowSlope": true,
+      "lower": false
+    },
+    {
+      "n": 3,
+      "pitchDeg": 14.04,
+      "azimuthDeg": 12,
+      "areaM2": 21.07,
+      "groundM2": 20.44,
+      "center": {
+        "lat": 39.6784969,
+        "lng": -75.7458955
+      },
+      "box": {
+        "sw": {
+          "lat": 39.6784772,
+          "lng": -75.7459374
+        },
+        "ne": {
+          "lat": 39.6785166,
+          "lng": -75.7458536
+        }
+      },
+      "heightM": 2.781,
+      "rise": 3,
+      "lowSlope": false,
+      "lower": true
+    },
+    {
+      "n": 4,
+      "pitchDeg": 14.04,
+      "azimuthDeg": 192,
+      "areaM2": 21.07,
+      "groundM2": 20.44,
+      "center": {
+        "lat": 39.67847,
+        "lng": -75.7459029
+      },
+      "box": {
+        "sw": {
+          "lat": 39.6784503,
+          "lng": -75.7459448
+        },
+        "ne": {
+          "lat": 39.6784897,
+          "lng": -75.745861
+        }
+      },
+      "heightM": 2.781,
+      "rise": 3,
+      "lowSlope": false,
+      "lower": true
+    },
+    {
+      "n": 5,
+      "pitchDeg": 45,
+      "azimuthDeg": 12,
+      "areaM2": 28.38,
+      "groundM2": 20.07,
+      "center": {
+        "lat": 39.6785224,
+        "lng": -75.7459938
+      },
+      "box": {
+        "sw": {
+          "lat": 39.6784897,
+          "lng": -75.7460626
+        },
+        "ne": {
+          "lat": 39.6785479,
+          "lng": -75.7459271
+        }
+      },
+      "heightM": 4.627,
+      "rise": 12,
+      "lowSlope": false,
+      "lower": false
+    },
+    {
+      "n": 6,
+      "pitchDeg": 4.76,
+      "azimuthDeg": 192,
+      "areaM2": 11.93,
+      "groundM2": 11.89,
+      "center": {
+        "lat": 39.6784528,
+        "lng": -75.7460202
+      },
+      "box": {
+        "sw": {
+          "lat": 39.6784375,
+          "lng": -75.746051
+        },
+        "ne": {
+          "lat": 39.6784681,
+          "lng": -75.7459895
+        }
+      },
+      "heightM": 2.198,
+      "rise": 1,
+      "lowSlope": true,
+      "lower": true
+    }
+  ],
+  "photo": {
+    "rgb": "eyJsYXQiOjM5LjY3ODQ5MjcsImxuZyI6LTc1Ljc0NTk2MzMsInIiOjMwLCJwIjowLjEsImwiOiJyZ2IifQ",
+    "imageryDate": {
+      "year": 2024,
+      "month": 5,
+      "day": 14
+    },
+    "pixel": 0.1,
+    "quality": "HIGH",
+    "image": {
+      "mime": "image/jpeg",
+      "data": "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",
+      "width": 288,
+      "height": 288,
+      "bounds": {
+        "sw": {
+          "lat": 39.6783628,
+          "lng": -75.7461315
+        },
+        "ne": {
+          "lat": 39.6786226,
+          "lng": -75.7457953
+        }
+      },
+      "metersPerPixel": 0.1
+    }
+  },
+  "outline": {
+    "polys": [
+      [
+        {
+          "lat": 39.6785476,
+          "lng": -75.7460528
+        },
+        {
+          "lat": 39.6785275,
+          "lng": -75.7459267
+        },
+        {
+          "lat": 39.6785158,
+          "lng": -75.7459278
+        },
+        {
+          "lat": 39.6785046,
+          "lng": -75.7458553
+        },
+        {
+          "lat": 39.6784504,
+          "lng": -75.7458677
+        },
+        {
+          "lat": 39.6784626,
+          "lng": -75.7459437
+        },
+        {
+          "lat": 39.6784527,
+          "lng": -75.7459471
+        },
+        {
+          "lat": 39.6784587,
+          "lng": -75.7459891
+        },
+        {
+          "lat": 39.6784379,
+          "lng": -75.7459947
+        },
+        {
+          "lat": 39.6784468,
+          "lng": -75.7460508
+        },
+        {
+          "lat": 39.6784675,
+          "lng": -75.7460452
+        },
+        {
+          "lat": 39.6784728,
+          "lng": -75.7460732
+        }
+      ]
+    ],
+    "areaM2": 146.31,
+    "perimeterM": 56.823
+  },
+  "faces": [
+    {
+      "n": 1,
+      "poly": [
+        {
+          "lat": 39.6784727,
+          "lng": -75.7460729
+        },
+        {
+          "lat": 39.6784521,
+          "lng": -75.7459475
+        },
+        {
+          "lat": 39.6784902,
+          "lng": -75.7459377
+        },
+        {
+          "lat": 39.6785109,
+          "lng": -75.7460624
+        }
+      ],
+      "planM2": 47.34
+    },
+    {
+      "n": 2,
+      "poly": [
+        {
+          "lat": 39.6785255,
+          "lng": -75.7459495
+        },
+        {
+          "lat": 39.678539,
+          "lng": -75.7460325
+        },
+        {
+          "lat": 39.6785076,
+          "lng": -75.7460421
+        },
+        {
+          "lat": 39.6784935,
+          "lng": -75.7459578
+        }
+      ],
+      "planM2": 26.41
+    },
+    {
+      "n": 3,
+      "poly": [
+        {
+          "lat": 39.6784899,
+          "lng": -75.7459381
+        },
+        {
+          "lat": 39.6784772,
+          "lng": -75.7458609
+        },
+        {
+          "lat": 39.678504,
+          "lng": -75.7458537
+        },
+        {
+          "lat": 39.6785166,
+          "lng": -75.7459298
+        }
+      ],
+      "planM2": 20.39
+    },
+    {
+      "n": 4,
+      "poly": [
+        {
+          "lat": 39.6784628,
+          "lng": -75.7459446
+        },
+        {
+          "lat": 39.6784503,
+          "lng": -75.7458683
+        },
+        {
+          "lat": 39.6784773,
+          "lng": -75.7458611
+        },
+        {
+          "lat": 39.6784899,
+          "lng": -75.7459379
+        }
+      ],
+      "planM2": 20.56
+    },
+    {
+      "n": 5,
+      "poly": [
+        {
+          "lat": 39.6785105,
+          "lng": -75.7460625
+        },
+        {
+          "lat": 39.6785069,
+          "lng": -75.7460422
+        },
+        {
+          "lat": 39.678539,
+          "lng": -75.7460326
+        },
+        {
+          "lat": 39.6785255,
+          "lng": -75.7459497
+        },
+        {
+          "lat": 39.6784935,
+          "lng": -75.7459576
+        },
+        {
+          "lat": 39.6784896,
+          "lng": -75.7459378
+        },
+        {
+          "lat": 39.6785273,
+          "lng": -75.7459269
+        },
+        {
+          "lat": 39.6785479,
+          "lng": -75.7460521
+        }
+      ],
+      "planM2": 19.74
+    },
+    {
+      "n": 6,
+      "poly": [
+        {
+          "lat": 39.6784589,
+          "lng": -75.7459894
+        },
+        {
+          "lat": 39.6784681,
+          "lng": -75.746045
+        },
+        {
+          "lat": 39.6784466,
+          "lng": -75.7460512
+        },
+        {
+          "lat": 39.6784376,
+          "lng": -75.7459954
+        }
+      ],
+      "planM2": 11.87
+    }
+  ],
+  "edges": [
+    {
+      "type": "ridge",
+      "faces": [
+        1,
+        2
+      ],
+      "lengthM": 7.711,
+      "planM": 7.711,
+      "path": [
+        {
+          "lat": 39.6784934,
+          "lng": -75.745956
+        },
+        {
+          "lat": 39.6785078,
+          "lng": -75.746044
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "ridge",
+      "faces": [
+        3,
+        4
+      ],
+      "lengthM": 6.802,
+      "planM": 6.802,
+      "path": [
+        {
+          "lat": 39.67849,
+          "lng": -75.7459388
+        },
+        {
+          "lat": 39.6784773,
+          "lng": -75.7458613
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "ridge",
+      "faces": [
+        1,
+        5
+      ],
+      "lengthM": 1.648,
+      "planM": 1.648,
+      "path": [
+        {
+          "lat": 39.6785074,
+          "lng": -75.7460436
+        },
+        {
+          "lat": 39.6785105,
+          "lng": -75.7460624
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "ridge",
+      "faces": [
+        1,
+        5
+      ],
+      "lengthM": 1.496,
+      "planM": 1.496,
+      "path": [
+        {
+          "lat": 39.6784903,
+          "lng": -75.7459393
+        },
+        {
+          "lat": 39.6784931,
+          "lng": -75.7459564
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "eave",
+      "faces": [
+        1
+      ],
+      "lengthM": 10.993,
+      "planM": 10.993,
+      "path": [
+        {
+          "lat": 39.6784727,
+          "lng": -75.7460729
+        },
+        {
+          "lat": 39.6784521,
+          "lng": -75.7459475
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 6.246
+    },
+    {
+      "type": "eave",
+      "faces": [
+        5
+      ],
+      "lengthM": 10.978,
+      "planM": 10.978,
+      "path": [
+        {
+          "lat": 39.6785273,
+          "lng": -75.7459269
+        },
+        {
+          "lat": 39.6785479,
+          "lng": -75.7460521
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 10.978
+    },
+    {
+      "type": "eave",
+      "faces": [
+        2
+      ],
+      "lengthM": 7.271,
+      "planM": 7.271,
+      "path": [
+        {
+          "lat": 39.6785255,
+          "lng": -75.7459495
+        },
+        {
+          "lat": 39.678539,
+          "lng": -75.7460325
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "eave",
+      "faces": [
+        4
+      ],
+      "lengthM": 6.692,
+      "planM": 6.692,
+      "path": [
+        {
+          "lat": 39.6784628,
+          "lng": -75.7459446
+        },
+        {
+          "lat": 39.6784503,
+          "lng": -75.7458683
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 6.692
+    },
+    {
+      "type": "eave",
+      "faces": [
+        3
+      ],
+      "lengthM": 6.676,
+      "planM": 6.676,
+      "path": [
+        {
+          "lat": 39.678504,
+          "lng": -75.7458537
+        },
+        {
+          "lat": 39.6785166,
+          "lng": -75.7459298
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 6.676
+    },
+    {
+      "type": "eave",
+      "faces": [
+        6
+      ],
+      "lengthM": 4.889,
+      "planM": 4.889,
+      "path": [
+        {
+          "lat": 39.6784466,
+          "lng": -75.7460512
+        },
+        {
+          "lat": 39.6784376,
+          "lng": -75.7459954
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 4.889
+    },
+    {
+      "type": "rake",
+      "faces": [
+        1
+      ],
+      "lengthM": 6.129,
+      "planM": 4.334,
+      "path": [
+        {
+          "lat": 39.6785109,
+          "lng": -75.7460624
+        },
+        {
+          "lat": 39.6784727,
+          "lng": -75.7460729
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 4.334
+    },
+    {
+      "type": "rake",
+      "faces": [
+        1
+      ],
+      "lengthM": 6.098,
+      "planM": 4.312,
+      "path": [
+        {
+          "lat": 39.6784521,
+          "lng": -75.7459475
+        },
+        {
+          "lat": 39.6784902,
+          "lng": -75.7459377
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 1.198
+    },
+    {
+      "type": "rake",
+      "faces": [
+        5
+      ],
+      "lengthM": 6.065,
+      "planM": 4.289,
+      "path": [
+        {
+          "lat": 39.6784896,
+          "lng": -75.7459378
+        },
+        {
+          "lat": 39.6785273,
+          "lng": -75.7459269
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 1.191
+    },
+    {
+      "type": "rake",
+      "faces": [
+        5
+      ],
+      "lengthM": 6,
+      "planM": 4.243,
+      "path": [
+        {
+          "lat": 39.6785479,
+          "lng": -75.7460521
+        },
+        {
+          "lat": 39.6785105,
+          "lng": -75.7460625
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 4.243
+    },
+    {
+      "type": "rake",
+      "faces": [
+        2
+      ],
+      "lengthM": 3.649,
+      "planM": 3.621,
+      "path": [
+        {
+          "lat": 39.6784935,
+          "lng": -75.7459578
+        },
+        {
+          "lat": 39.6785255,
+          "lng": -75.7459495
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "rake",
+      "faces": [
+        2
+      ],
+      "lengthM": 3.612,
+      "planM": 3.584,
+      "path": [
+        {
+          "lat": 39.678539,
+          "lng": -75.7460325
+        },
+        {
+          "lat": 39.6785076,
+          "lng": -75.7460421
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "rake",
+      "faces": [
+        4
+      ],
+      "lengthM": 3.156,
+      "planM": 3.061,
+      "path": [
+        {
+          "lat": 39.6784503,
+          "lng": -75.7458683
+        },
+        {
+          "lat": 39.6784773,
+          "lng": -75.7458611
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 3.061
+    },
+    {
+      "type": "rake",
+      "faces": [
+        3
+      ],
+      "lengthM": 3.127,
+      "planM": 3.033,
+      "path": [
+        {
+          "lat": 39.6784772,
+          "lng": -75.7458609
+        },
+        {
+          "lat": 39.678504,
+          "lng": -75.7458537
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 3.033
+    },
+    {
+      "type": "rake",
+      "faces": [
+        6
+      ],
+      "lengthM": 2.456,
+      "planM": 2.448,
+      "path": [
+        {
+          "lat": 39.6784681,
+          "lng": -75.746045
+        },
+        {
+          "lat": 39.6784466,
+          "lng": -75.7460512
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 2.448
+    },
+    {
+      "type": "rake",
+      "faces": [
+        6
+      ],
+      "lengthM": 2.438,
+      "planM": 2.43,
+      "path": [
+        {
+          "lat": 39.6784376,
+          "lng": -75.7459954
+        },
+        {
+          "lat": 39.6784589,
+          "lng": -75.7459894
+        }
+      ],
+      "onOutline": true,
+      "outlineM": 2.43
+    },
+    {
+      "type": "step",
+      "faces": [
+        2,
+        5
+      ],
+      "lengthM": 5.163,
+      "planM": 3.651,
+      "path": [
+        {
+          "lat": 39.6785069,
+          "lng": -75.7460422
+        },
+        {
+          "lat": 39.678539,
+          "lng": -75.7460326
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "step",
+      "faces": [
+        2,
+        5
+      ],
+      "lengthM": 5.106,
+      "planM": 3.611,
+      "path": [
+        {
+          "lat": 39.6785255,
+          "lng": -75.7459497
+        },
+        {
+          "lat": 39.6784935,
+          "lng": -75.7459576
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "step",
+      "faces": [
+        1,
+        4
+      ],
+      "lengthM": 3.156,
+      "planM": 3.062,
+      "path": [
+        {
+          "lat": 39.6784899,
+          "lng": -75.7459379
+        },
+        {
+          "lat": 39.6784628,
+          "lng": -75.7459446
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "step",
+      "faces": [
+        3,
+        5
+      ],
+      "lengthM": 3.137,
+      "planM": 3.043,
+      "path": [
+        {
+          "lat": 39.6785166,
+          "lng": -75.7459298
+        },
+        {
+          "lat": 39.6784899,
+          "lng": -75.7459381
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "headwall",
+      "faces": [
+        2,
+        5
+      ],
+      "lengthM": 7.262,
+      "planM": 7.262,
+      "path": [
+        {
+          "lat": 39.678539,
+          "lng": -75.7460326
+        },
+        {
+          "lat": 39.6785255,
+          "lng": -75.7459497
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    },
+    {
+      "type": "headwall",
+      "faces": [
+        1,
+        6
+      ],
+      "lengthM": 4.874,
+      "planM": 4.874,
+      "path": [
+        {
+          "lat": 39.6784589,
+          "lng": -75.7459894
+        },
+        {
+          "lat": 39.6784681,
+          "lng": -75.746045
+        }
+      ],
+      "onOutline": false,
+      "outlineM": 0
+    }
+  ],
+  "edgeTotalsM": {
+    "ridge": 17.657,
+    "hip": 0,
+    "valley": 0,
+    "eave": 47.499,
+    "rake": 42.73,
+    "step": 16.562,
+    "headwall": 12.136,
+    "break": 0
+  },
+  "attic": {
+    "overhangM": 0.3048,
+    "footprintM2": 146.42,
+    "perimeterM": 56.823,
+    "perimeterSource": "outline",
+    "sharedWallM": 0,
+    "unmatchedM2": 0,
+    "perimeterByFaceM": {
+      "1": 11.778,
+      "3": 9.709,
+      "4": 9.753,
+      "5": 16.412,
+      "6": 9.766
+    },
+    "excluded": [
+      6
+    ],
+    "excludedM2": 11.89,
+    "floorM2": 118.96,
+    "wallRunM": 44.619,
+    "deckM2": 144.75
+  },
+  "warnings": [],
+  "contract": "1.3",
+  "warningCodes": [],
+  "otherBuildings": [],
+  "heights": {
+    "faces": {
+      "1": {
+        "eaveM": 2.9,
+        "ridgeM": 7.24
+      },
+      "2": {
+        "eaveM": 6.71,
+        "ridgeM": 7.17
+      },
+      "3": {
+        "eaveM": 2.41,
+        "ridgeM": 3.17
+      },
+      "4": {
+        "eaveM": 2.41,
+        "ridgeM": 3.17
+      },
+      "5": {
+        "eaveM": 2.91,
+        "ridgeM": 7.2
+      },
+      "6": {
+        "eaveM": 2.11,
+        "ridgeM": 2.31
+      }
+    },
+    "structures": [
+      {
+        "faces": [
+          1,
+          2,
+          5
+        ],
+        "eaveM": 2.9,
+        "ridgeM": 7.24,
+        "headroomM": 4.34,
+        "stories": 1
+      },
+      {
+        "faces": [
+          3,
+          4
+        ],
+        "eaveM": 2.41,
+        "ridgeM": 3.17,
+        "headroomM": 0.76,
+        "stories": 1
+      },
+      {
+        "faces": [
+          6
+        ],
+        "eaveM": 2.11,
+        "ridgeM": 2.31,
+        "headroomM": 0.2,
+        "stories": 1
+      }
+    ]
+  }
+}
