@@ -175,7 +175,7 @@ export function recentFromRows(rows: readonly SavedRoofLookup[], limit = RECENT_
     seen.add(`id:${got.lookupId}`);
     const r = got.lookup.result;
     out.push({
-      item: { id: got.lookupId, lookedUpAt: got.lookup.lookedUpAt, label: row.label, tapped: row.tapped, by: row.by ?? null, ...openingNumbers(r), roofSqft: r.roofM2 * SQFT_PER_M2 },
+      item: { id: got.lookupId, lookedUpAt: got.lookup.lookedUpAt, label: row.label, tapped: row.tapped, by: row.by ?? null, ...openingNumbers(r, got.lookup.choices ?? null), roofSqft: r.roofM2 * SQFT_PER_M2 },
       lookup: got.lookup,
     });
     if (out.length >= limit) break;

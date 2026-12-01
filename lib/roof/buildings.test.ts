@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { compactTakeoff, defaultFaces, M_PER_IN, roofFigures, SQFT_PER_M2, takeoffSchema, atticFloorM2, type RoofResult } from './lookup';
 import { alreadyCounted, buildingFromLookup, buildingLines, buildingNumbers, candidateBuildings, nextBuildingName, readBuildings, withBuildings, type AddedBuilding } from './buildings';
-import { ringAreaM2, startRectangle } from './trace';
+import { ringAreaM2, startRectangle, withTrace } from './trace';
 
 const dir = join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3');
 const read = (f: string): RoofResult => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(dir, f), 'utf8'))));
@@ -36,6 +36,40 @@ describe('the other buildings on the lot', () => {
     const again = buildingFromLookup(garagePin, [b], { id: 'b2', lookupId: 'look-10' })!;
     expect(alreadyCounted(again.ring, house, [b])).toBe('Building 2');
     expect(candidateBuildings(house, [b]).length).toBeLessThanOrEqual(2);
+  });
+
+  // Review (wave 2): Google measured the detached garage (a pin on it); the estimator traced the
+  // house on the photo instead. The house is then the traced outline, so Google's file of it is not
+  // offered or counted again as "another building".
+  it('the house traced on the photo is the house: not offered again, and not counted twice', () => {
+    const others = garagePin.otherBuildings!.map((b, i) => ({ b, i })).sort((x, y) => y.b.areaM2 - x.b.areaM2);
+    const real = others[0]!;
+    const traced = real.b.polys[0]!;
+    const houseNow = withTrace(garagePin, { ring: traced, by: 'Eddie', checked: false });
+    expect(candidateBuildings(garagePin, [], houseNow.outline).some((c) => c.index === real.i)).toBe(false);
+    expect(alreadyCounted(traced, houseNow, [])).toBe('the house');
+    // The other ones are still offered.
+    expect(candidateBuildings(garagePin, [], houseNow.outline).length).toBe(garagePin.otherBuildings!.length - 1);
+  });
+
+  it('a building mostly inside the house outline (a trace drawn round it too) is the house, not another building', () => {
+    const near = candidateBuildings(house)[0]!;
+    // A trace round the house and that building together: the box round both.
+    const pts = [...house.outline[0]!, ...near.ring];
+    const lat = pts.map((p) => p.lat);
+    const lng = pts.map((p) => p.lng);
+    const box = [
+      { lat: Math.max(...lat), lng: Math.min(...lng) },
+      { lat: Math.max(...lat), lng: Math.max(...lng) },
+      { lat: Math.min(...lat), lng: Math.max(...lng) },
+      { lat: Math.min(...lat), lng: Math.min(...lng) },
+    ];
+    const houseNow = withTrace(house, { ring: box, by: 'Eddie', checked: false });
+    expect(alreadyCounted(near.ring, houseNow, [])).toBe('the house');
+    expect(candidateBuildings(house, [], houseNow.outline).some((c) => c.index === near.index)).toBe(false);
+    // And a kept building that takes in a smaller one: that one is already counted.
+    const big: AddedBuilding = { id: 'b9', name: 'Building 2', ring: box, role: 'garage', from: 'traced', lookupId: null };
+    expect(alreadyCounted(near.ring, { outline: [] }, [big])).toBe('Building 2');
   });
 });
 

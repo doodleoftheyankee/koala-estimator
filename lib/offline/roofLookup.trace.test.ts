@@ -75,6 +75,16 @@ describe('a traced outline', () => {
 });
 
 describe('another building', () => {
+  it('with the house traced on the photo (Google measured the garage), Google\'s file of the house is the house itself', () => {
+    server([garagePin]);
+    const a = addr();
+    showLookup(null, a, { lookupId: 'look-t-garage', result: garagePin, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });
+    const real = garagePin.otherBuildings!.map((b, i) => ({ b, i })).sort((x, y) => y.b.areaM2 - x.b.areaM2)[0]!;
+    setLookupTrace(null, a, { ring: real.b.polys[0]!, by: 'Eddie', at: '2026-12-01T12:30:00.000Z', checked: false });
+    expect(addGoogleBuilding(null, a, real.i)).toEqual({ ok: false, message: 'That is the house itself.' });
+    expect(houseLookup(null, a).buildings).toEqual([]);
+  });
+
   it("one of Google's other buildings is added to the house, once", () => {
     const a = addr();
     showLookup(null, a, { lookupId: 'look-g1', result: garageHouse, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });

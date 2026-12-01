@@ -95,3 +95,21 @@ describe('the fit on a short frame (review: the corner chips covered the lower r
     expect(fit(box, aspect, 0)).toEqual(plain);
   });
 });
+
+// Review (wave 2): the outline editor's size label sits over the top of the photo, so the view
+// starts with that much room above the outline: no corner or side label under it.
+describe('a view with room kept clear at the top', () => {
+  it('fits the box below the share kept clear, and as before with none', () => {
+    // A tall outline: it fills the frame from top to bottom unless room is kept.
+    const box = { x0: 300, y0: 200, x1: 340, y1: 440 };
+    for (const aspect of [1, 0.55]) {
+      expect(photoToFrame(fitView(box, aspect), aspect, { x: box.x0, y: box.y0 }).y).toBeLessThan(0.2);
+      const v = fitView(box, aspect, 0, 0.2);
+      const top = photoToFrame(v, aspect, { x: box.x0, y: box.y0 });
+      const bottom = photoToFrame(v, aspect, { x: box.x1, y: box.y1 });
+      expect(top.y).toBeGreaterThanOrEqual(0.2);
+      expect(bottom.y).toBeLessThanOrEqual(1);
+      expect(fitView(box, aspect, 0, 0)).toEqual(fitView(box, aspect));
+    }
+  });
+});

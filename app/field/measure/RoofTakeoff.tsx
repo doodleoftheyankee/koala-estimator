@@ -312,6 +312,8 @@ export function TakeoffBody({
               confidence={t.confidence!}
               confirmed={state.confirmed}
               check={state.check}
+              needsConfirm={t.needsConfirm}
+              tracing={Boolean(t.tracing)}
               picking={t.picking}
               busy={running}
               pitchInDock={mode === 'page'}
@@ -391,6 +393,7 @@ export function TakeoffBody({
               checklist={mode !== 'area' || job === 'attic'}
               everyArea={mode !== 'page'}
               source={<SourceLine result={result} last={last} busy={running} offline={!online} onNewLookup={newLookup} shown={shownPhoto} />}
+              tracing={t.tracing}
             />
           }
         />

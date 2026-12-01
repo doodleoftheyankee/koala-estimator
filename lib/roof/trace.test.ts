@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { solveShape } from '@/lib/measure/geometry';
 import { measuredSqft } from '@/lib/measure/measure';
-import { atticFloorM2, compactTakeoff, defaultFaces, FT_PER_M, M_PER_IN, mapFrame, roofFigures, SQFT_PER_M2, takeoffSchema, type RoofResult } from './lookup';
-import { fromMeters, insetMeters, photoOnly, photoOnlyResult, readTrace, ringAreaM2, ringPerimeterM, sideLengthsM, snapTarget, startRectangle, startRing, traceCrosses, traceMeasurement, traceSizeText, withTrace } from './trace';
+import { atticFloorM2, compactTakeoff, defaultFaces, FT_PER_M, M_PER_IN, mapFrame, roofFigures, SQFT_PER_M2, takeoffSchema, type LatLng, type RoofResult } from './lookup';
+import { lookupNumber } from './apply';
+import { roofConfidence } from './confidence';
+import { fromMeters, houseFaces, insetMeters, photoOnly, photoOnlyResult, readTrace, ringAreaM2, ringPerimeterM, sideLengthsM, snapTarget, startRectangle, startRing, toMeters, traceCrosses, traceMeasurement, traceSeedsMeasure, traceSizeText, withTrace } from './trace';
 
 const root = join(import.meta.dirname, '__fixtures__', 'roof-takeoff');
 const read = (file: string): RoofResult => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(file, 'utf8'))));
@@ -159,5 +161,119 @@ describe('the traced outline in Measure', () => {
     expect(m.pitch).toBe('6/12');
     expect(within(measuredSqft(m)!, 108 * SQFT_PER_M2 * Math.hypot(12, 6) / 12, 0.5)).toBe(true);
     expect(FT_PER_M).toBeGreaterThan(3);
+  });
+});
+
+// Review (wave 2): opening the outline editor and keeping Google's outline, or only nudging a
+// corner, must not move Use's numbers; a trace keeps what it doesn't change (a twin's shared wall, a
+// porch's outer sides left out of the wall run), and an addition drawn on purpose counts.
+describe('a trace keeps what it does not change', () => {
+  const v13 = houses.filter((h) => h.name.startsWith('v1.3/') && h.r.outline.length);
+  const numbers = (r: RoofResult, overhangIn: number) => {
+    const c = { overhangIn, house: defaultFaces(r, 'house'), wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    const v = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : NaN);
+    return { attic: v(lookupNumber(r, c, 'attic', 'floor')), deck: v(lookupNumber(r, c, 'attic', 'deck')), walls: v(lookupNumber(r, c, 'walls', 'floor')), rim: v(lookupNumber(r, c, 'rim_joist', 'floor')) };
+  };
+  const close = (got: Record<string, number>, want: Record<string, number>, pct: number) => Object.keys(want).filter((k) => !within(got[k]!, want[k]!, pct));
+  /** The ring with corner i moved `dx`, `dy` meters. */
+  const nudge = (ring: readonly LatLng[], i: number, dx: number, dy: number) => {
+    const xy = toMeters(ring, ring[0]!);
+    xy[i] = [xy[i]![0] + dx, xy[i]![1] + dy];
+    return fromMeters(xy, ring[0]!);
+  };
+
+  for (const { name, r } of v13) {
+    it(`${name}: Google's outline opened and kept as it was gives Use's attic floor, roof deck, wall run and rim joist exactly`, () => {
+      const t = withTrace(r, { ring: startRing(r), by: 'Eddie', checked: false });
+      expect(close(numbers(t, 12), numbers(r, 12), 0)).toEqual([]);
+      expect(t.traced).toEqual({ by: 'Eddie', checked: false });
+    });
+    it(`${name}: a corner nudged 15 cm keeps them within 2%`, () => {
+      const ring = startRing(r);
+      const exact = (x: RoofResult) => {
+        const f = roofFigures(x, { overhangIn: 12, ...defaultFaces(x, 'house') });
+        return { attic: f.floorSqft, deck: f.deckSqft ?? 0, walls: f.wallRunFt ?? 0 };
+      };
+      for (let i = 0; i < ring.length; i++) {
+        const t = withTrace(r, { ring: nudge(ring, i, 0.15, -0.1), by: null, checked: false });
+        expect(close(exact(t), exact(r), 2), `corner ${i}`).toEqual([]);
+      }
+    });
+  }
+
+  it("a twin with a side drawn 1 m further out: the shared wall stays a shared wall, and the neighbour's strip stays off", () => {
+    const twin = houses.find((h) => h.name === 'v1.3/5-twin.json')!.r;
+    const ring = startRing(twin);
+    const xy = toMeters(ring, ring[0]!);
+    const base = numbers(twin, 12);
+    const grownBy = (i: number, d: number) => {
+      const a = xy[i]!;
+      const b = xy[(i + 1) % xy.length]!;
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const n = [((b[1] - a[1]) / len) * d, (-(b[0] - a[0]) / len) * d];
+      return fromMeters(xy.map((p, k) => (k === i || k === (i + 1) % xy.length ? ([p[0] + n[0]!, p[1] + n[1]!] as [number, number]) : p)), ring[0]!);
+    };
+    let pushed = 0;
+    for (let i = 0; i < xy.length; i++) {
+      // Outward: the way that makes the outline bigger.
+      const grown = [grownBy(i, 1), grownBy(i, -1)].sort((a, b) => ringAreaM2(b) - ringAreaM2(a))[0]!;
+      const t = withTrace(twin, { ring: grown, by: null, checked: false });
+      if (t.sharedWallM < twin.sharedWallM * 0.9) continue; // the shared wall itself moved
+      pushed++;
+      const n = numbers(t, 12);
+      const side = sideLengthsM(ring)[i]! * FT_PER_M;
+      // The wall run grows by the two short sides' metre each (about 6.6 ft), not by the 36 ft shared wall.
+      expect(n.walls - base.walls).toBeGreaterThan(4);
+      expect(n.walls - base.walls).toBeLessThan(10);
+      // The attic floor by about the strip added (its side × 1 m), not the neighbour's strip too.
+      expect(n.attic - base.attic).toBeGreaterThan(side * 3.28 * 0.6);
+      expect(n.attic - base.attic).toBeLessThan(side * 3.28 * 1.3);
+    }
+    expect(pushed).toBeGreaterThanOrEqual(2);
+  });
+
+  it('an addition Google missed, drawn on the outline, counts in the attic floor (it is not "no roof data" left out)', () => {
+    const garage = houses.find((h) => h.name === 'v1.3/9-garage.json')!.r;
+    const ring = startRing(garage);
+    const xy = toMeters(ring, ring[0]!);
+    // The two corners farthest east move 3 m east: an addition along that side.
+    const east = xy.map((p, i) => ({ i, x: p[0] })).sort((a, b) => b.x - a.x).slice(0, 2).map((e) => e.i);
+    const grown = fromMeters(xy.map((p, i) => (east.includes(i) ? ([p[0] + 3, p[1]] as [number, number]) : p)), ring[0]!);
+    const added = (ringAreaM2(grown) - ringAreaM2(ring)) * SQFT_PER_M2;
+    const t = withTrace(garage, { ring: grown, by: 'Eddie', checked: false });
+    const c = { overhangIn: 12, ...defaultFaces(t, 'house') };
+    expect(c.unmatchedOut && t.unmatchedM2 > 5).toBe(false);
+    const gain = roofFigures(t, c).floorSqft - roofFigures(garage, { overhangIn: 12, ...defaultFaces(garage, 'house') }).floorSqft;
+    expect(gain).toBeGreaterThan(added * 0.8);
+    expect(gain).toBeLessThan(added * 1.05);
+    expect(roofConfidence(t, { confirmed: true, typed: null, overhangIn: 12 })?.reasons.map((x) => x.code)).not.toContain('unmatched');
+  });
+});
+
+// Review (wave 2): Measure starts on the traced outline only when the area counts all of it: with a
+// part left out (a garage answered Garage, a porch) or a wall shared with a neighbour, the outline
+// inside the walls is not the area's number, so Measure starts as usual.
+describe('when Measure starts on the traced outline', () => {
+  const cross = houses.find((h) => h.name === 'v1.3/3-cross-gable.json')!.r;
+  const twin = houses.find((h) => h.name === 'v1.3/5-twin.json')!.r;
+  const nudged = (r: RoofResult) => {
+    const ring = startRing(r);
+    const xy = toMeters(ring, ring[0]!);
+    xy[0] = [xy[0]![0] + 0.5, xy[0]![1]];
+    return withTrace(r, { ring: fromMeters(xy, ring[0]!), by: 'Eddie', checked: false });
+  };
+  it('a whole house traced, or a photo with no roof data: yes', () => {
+    const t = nudged(cross);
+    expect(traceSeedsMeasure(t, { excluded: [], unmatchedOut: false })).toBe(true);
+    const place = { address: '5 No Roof Ln, Newark, DE 19711, USA', point: { lat: 39.6841, lng: -75.7512 }, precision: 'GEOMETRIC_CENTER' };
+    const photo = withTrace(photoOnlyResult(place), { ring: startRectangle(place.point), by: 'Eddie', checked: false });
+    expect(traceSeedsMeasure(photo, houseFaces(photo, null, {}))).toBe(true);
+  });
+  it('a face left out (the porch, a garage answered Garage), or a shared wall: no', () => {
+    const t = nudged(cross);
+    // The cross gable leaves its porch face out to start.
+    expect(houseFaces(t, null, {}).excluded.length).toBeGreaterThan(0);
+    expect(traceSeedsMeasure(t, houseFaces(t, null, {}))).toBe(false);
+    expect(traceSeedsMeasure(nudged(twin), { excluded: [], unmatchedOut: false })).toBe(false);
   });
 });

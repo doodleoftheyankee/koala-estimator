@@ -1679,6 +1679,36 @@ step('no roof data: trace a rectangle on the photo, Use, and Square feet is fill
   const after = await sizeText();
   const sqftOf = (t) => Number(t.split(' sq ft')[0].replace(/,/g, ''));
   check(loupeSeen && sqftOf(after) > sqftOf(before) && (await editor.getAttribute('data-corners')) === '4', `dragging a corner moves it (a magnifier shows the photo under it), live: ${before} → ${after}`);
+  // Review (wave 2): the size label over the photo steps aside while a corner is dragged (the
+  // magnifier can sit in that corner), and at rest no corner is under it.
+  {
+    const c = await handle(2);
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await page.mouse.move(c.x + 6, c.y + 6, { steps: 3 });
+    await page.mouse.move(c.x + 10, c.y + 10, { steps: 3 });
+    const labelVisible = await editor.locator('[data-trace-size]').isVisible();
+    const loupeOn = (await roof.locator('[data-testid="trace-loupe"]').count()) === 1;
+    await page.mouse.up();
+    const label = await editor.locator('[data-trace-size]').boundingBox();
+    const corners = await Promise.all([0, 1, 2, 3].map(async (i) => editor.locator(`[data-trace-corner="${i}"] circle`).last().boundingBox()));
+    const under = corners.filter((b) => b && label && b.x < label.x + label.width && b.x + b.width > label.x && b.y < label.y + label.height && b.y + b.height > label.y).length;
+    check(loupeOn && !labelVisible && (await editor.locator('[data-trace-size]').isVisible()) && under === 0, `while a corner is dragged the size label steps aside for the magnifier, and back at rest no corner is under it (${under})`);
+  }
+  // While tracing, the house check waits (tracing is the check): Done is the only main action, and
+  // Adjust says the outline being traced (not "Footprint 0 sq ft").
+  {
+    const right = await roof.getByRole('button', { name: 'Right house', exact: true }).count();
+    const tapRoof = await roof.getByRole('button', { name: /Tap the right roof/ }).count();
+    // Adjust's closed line, or (open) its Insulation details line.
+    const adjustOpen = (await roof.getByRole('button', { name: /^Adjust/ }).getAttribute('aria-expanded')) === 'true';
+    const line = adjustOpen ? await roof.getByRole('button', { name: /^Insulation details/ }).innerText() : await roof.getByRole('button', { name: /^Adjust/ }).innerText();
+    const zero = /Footprint 0 sq ft/.test(await roof.innerText());
+    check(
+      right === 0 && tapRoof === 0 && /Outline [\d,]+ sq ft · [\d,]+ ft around/.test(line) && !zero,
+      `while tracing: no Right house or Tap the right roof beside Done (${right}, ${tapRoof}), and Adjust says the outline being traced ("${line.replace(/\s+/g, ' ')}"${zero ? ', "Footprint 0 sq ft" still shown' : ''})`,
+    );
+  }
   check(await page.evaluate(() => document.querySelector('[role=dialog]').scrollWidth <= window.innerWidth), 'nothing runs off the side while tracing');
   await page.screenshot({ path: SHOTS + '03t1-trace-no-roof-data.png' });
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -1705,6 +1735,31 @@ step('no roof data: trace a rectangle on the photo, Use, and Square feet is fill
     const said = ((await page.locator('[data-roof-source]').textContent()) ?? '').replace(/\s+/g, ' ');
     check(said.includes('Outline traced on the photo by Eddie.'), `and the area keeps that the outline was traced, by whom: ${said}`);
   }
+  // Review (wave 2): Measure on a new area starts on the traced outline, but nothing is the area's
+  // until Use: looked at and closed, the area is as it was; Use puts the outline's size in.
+  await noToast();
+  await page.getByRole('button', { name: '+ Crawlspace' }).click();
+  const crawl = page.locator('[id^="area-"]:not([id$="-roof"]):not([id$="-sqft"])').last();
+  await crawl.getByRole('button', { name: /Measure this area/ }).click();
+  const measure = page.getByRole('dialog', { name: /^Measure/ });
+  const useIt = measure.getByRole('button', { name: /^Use [\d,]+ sq ft$/ });
+  await useIt.waitFor({ timeout: 10000 });
+  const net = /^Use ([\d,]+) sq ft$/.exec((await useIt.innerText()).trim())?.[1]?.replace(/,/g, '');
+  check(
+    (await measure.getByRole('radiogroup', { name: 'Shape' }).getByRole('radio', { name: 'Custom' }).getAttribute('aria-checked')) === 'true' && (await measure.locator('[data-measure-seed]').count()) === 1,
+    `Measure starts on the traced outline (a custom outline, ${net} sq ft), and says nothing is put in until Use`,
+  );
+  await page.keyboard.press('Escape');
+  await measure.waitFor({ state: 'detached' });
+  check(
+    (await crawl.getByLabel('Square feet').inputValue()) !== net && !/, measured/.test(await crawl.locator('button[aria-expanded]').first().innerText()),
+    'closed without Use: the crawlspace has no size and no measurement from it',
+  );
+  await crawl.getByRole('button', { name: /Measure this area/ }).click();
+  await useIt.click();
+  await measure.waitFor({ state: 'detached' });
+  check((await crawl.getByLabel('Square feet').inputValue()) === net, `Use puts the outline's size in (${net} sq ft)`);
+  await crawl.getByRole('button', { name: 'Delete area' }).click();
 }
 // P1-G: Roof Takeoff ran out of its own time (its function stops at 60 s and the platform answers a
 // bare 504). This app waits longer than that (75 s), so it hears it, and says so as a timeout.
@@ -1787,9 +1842,10 @@ step('a detached garage: add a building Google found, say what it is, tap anothe
   const houseFloor = await atticFloor();
   check(
     (await plate.locator('[data-outline-source]').innerText()) === "Google's outline." &&
-      (await plate.locator('[data-building-candidate]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()).join(' | ') ===
-        'Google also found a building 6 ft away (about 530 sq ft). Add | Google also found a building 12 ft away (about 120 sq ft). Add',
-    "under Adjust, Outline and buildings: Google's outline, and the two buildings Google found on the lot (the garage and a shed) to add, each with how far and how big",
+      /^Google also found a building 6 ft away \(floor about 440 sq ft\)\. Add \| Google also found a building 12 ft away \(floor about [\d,]+ sq ft\)\. Add$/.test(
+        (await plate.locator('[data-building-candidate]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()).join(' | '),
+      ),
+    "under Adjust, Outline and buildings: Google's outline, and the two buildings Google found on the lot (the garage and a shed) to add, each with how far and the floor it adds (440, as its row says once added)",
   );
   await plate.getByRole('button', { name: 'Add the building 6 ft away' }).click();
   const garageRow = plate.locator('[data-building="Building 2"]');
@@ -1813,6 +1869,19 @@ step('a detached garage: add a building Google found, say what it is, tap anothe
     );
   }
   await page.screenshot({ path: SHOTS + '03o3-roof-building-added.png' });
+  // Copy summary says what the dock does: the building counted in the attic floor, and named.
+  {
+    await roof.getByRole('button', { name: 'More actions' }).click();
+    await roof.getByRole('menuitem', { name: 'Copy summary' }).click();
+    await page.getByText('Summary copied. Paste it into a note, text or email.').waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    await page.getByText('Summary copied. Paste it into a note, text or email.').waitFor({ state: 'detached', timeout: 15000 }).catch(() => undefined);
+    const dock = await atticFloor();
+    check(
+      copied.includes(`Attic floor: ${dock.toLocaleString('en-US')} sq ft`) && copied.includes(`Other buildings: house ${houseFloor.toLocaleString('en-US')} sq ft + Building 2 (living space) 440 sq ft = ${dock.toLocaleString('en-US')} sq ft`),
+      `Copy summary says the dock's attic floor (${dock}) with Building 2 in it, and names it (review wave 2)`,
+    );
+  }
   // A roof tapped on the photo is looked up and kept with the house (the stand-in answers any spot
   // with its 12 Elkton Rd house); the same building tapped again is not counted twice.
   /** Tap another building, a tap on the photo, Add it; whether the plate then says `said`. */
@@ -1839,6 +1908,25 @@ step('a detached garage: add a building Google found, say what it is, tap anothe
   // Correcting Google's outline on the photo: the traced outline gives the numbers, says who traced
   // it, keeps the level at Check until its size is checked on site, and Google's comes back in one tap.
   const before = await atticFloor();
+  // Opened and kept as it was (review wave 2): Done says "Keep Google's outline" and keeps it:
+  // nothing is traced, the numbers and the confidence stay as they were.
+  {
+    const level = await roof.getByText(/^Confidence: /).first().innerText();
+    await plate.getByRole('button', { name: 'Correct the outline on the photo' }).click();
+    const bar = roof.locator('[data-trace-bar]');
+    await bar.waitFor({ timeout: 10000 });
+    const keep = bar.getByRole('button', { name: "Keep Google's outline", exact: true });
+    check((await keep.count()) === 1 && (await bar.getByRole('button', { name: 'Done', exact: true }).count()) === 0, "with no corner moved, the dock's Done says what it does: Keep Google's outline");
+    await keep.click();
+    await roof.locator('[data-testid="outline-editor"]').waitFor({ state: 'detached', timeout: 5000 });
+    check(
+      (await plate.locator('[data-outline-source]').innerText()) === "Google's outline." &&
+        (await atticFloor()) === before &&
+        (await roof.getByText(/^Confidence: /).first().innerText()) === level &&
+        (await roof.getByText(/Outline traced on the photo/).count()) === 0,
+      `kept as it was: still Google's outline, the attic floor still ${before}, the confidence as it was (${level.replace('Confidence: ', '')}), nothing "traced"`,
+    );
+  }
   await plate.getByRole('button', { name: 'Correct the outline on the photo' }).click();
   const editor = roof.locator('[data-testid="outline-editor"]');
   await editor.waitFor({ timeout: 10000 });
@@ -1876,6 +1964,13 @@ step('a detached garage: add a building Google found, say what it is, tap anothe
       (await roof.locator('#roof-house-check').getByText('Outline traced on the photo by Eddie: check its size on site.').count()) === 1 &&
       (await roof.getByText(/^Confidence: (Check|Low)$/).count()) === 1,
     `Done: the traced outline gives the numbers (attic floor ${before} → ${traced}), says who traced it, and asks for its size to be checked on site`,
+  );
+  // Review (wave 2): the recent list's row says what the lookup opens on: its summary follows the
+  // trace (and the building counted) as they are saved.
+  await waitForDb(
+    `select round((summary->>'atticFloorSqft')::numeric / 10) * 10 from roof_lookups where status = 'done' and address ilike '9 Garage Ct%' and pin_lat is null order by created_at desc limit 1`,
+    String(traced),
+    `the recent list's row follows the traced outline as it is saved (attic floor ${traced}, as the dock)`,
   );
   await page.screenshot({ path: SHOTS + '03o4-roof-outline-corrected.png' });
   await plate.getByRole('button', { name: "Use Google's outline" }).click();
@@ -2133,7 +2228,7 @@ step('Roof lookup page: a recent lookup opens without a new lookup');
 await waitForDb(`select count(*) from roof_lookups where status = 'done' and summary is null`, '0', 'every finished lookup keeps the numbers the recent list shows (P1-G)');
 check(
   // The page looked it up as typed with the business profile's state added (P1-C): "3 Cross Gable Ct, Newark, DE".
-  psql(`select (summary->>'v')::int = 1 and (summary->>'atticFloorSqft')::numeric > 0 from roof_lookups where status = 'done' and address = '3 Cross Gable Ct, Newark, DE' and estimate_id is null order by created_at desc limit 1`) === 't',
+  psql(`select (summary->>'v')::int = 2 and (summary->>'atticFloorSqft')::numeric > 0 from roof_lookups where status = 'done' and address = '3 Cross Gable Ct, Newark, DE' and estimate_id is null order by created_at desc limit 1`) === 't',
   "the page's lookup of 3 Cross Gable Ct among them, with its attic floor",
 );
 check(
@@ -4893,8 +4988,13 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
   // P1-B: the Roof lookup page keeps his recent lookups on the phone, for no signal (customers' addresses too).
   await sp.goto(BASE + '/field/roof');
   await sp.getByRole('heading', { name: 'Recent lookups' }).waitFor();
-  const kept = await phoneRoofLookupsUntil(sp, (rows) => rows.length > 0, 15000);
-  check(kept.length > 0 && kept.every((r) => r.ownerId === EST.id), `the estimator's recent lookups are kept on the shared phone, as his own (${kept.length})`);
+  // Every listed lookup with numbers is kept (one at a time, in the background): wait for them all,
+  // so none is still being fetched when the next person's session takes over this page.
+  const listed = sp.locator('section', { has: sp.getByRole('heading', { name: 'Recent lookups' }) }).locator('li', { hasText: /attic floor/ });
+  await listed.first().waitFor({ timeout: 15000 });
+  const want = await listed.count();
+  const kept = await phoneRoofLookupsUntil(sp, (rows) => rows.length >= want, 30000);
+  check(kept.length >= want && want > 0 && kept.every((r) => r.ownerId === EST.id), `the estimator's recent lookups are kept on the shared phone, as his own (${kept.length} of ${want} listed)`);
   // His session ends without Sign out; a crew member signs in on the same phone and opens the crew app.
   await sx.clearCookies();
   await sx.addCookies([sessionCookie(CREW)]);

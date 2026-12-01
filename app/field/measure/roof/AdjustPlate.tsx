@@ -15,7 +15,8 @@
 // Roofing squares, bundles, waste, edges and materials are for roofers: they stay on the printed
 // report and in Copy summary, not here. Section and Tile are shared with Measure's pitch photo.
 import { useId, useMemo, useState, type ReactNode } from 'react';
-import { DEFAULT_OVERHANG_IN, facing, FT_PER_M, OVERHANG_CHOICES, pitchText, roofFigures, roundFt, roundSqft, SQFT_PER_M2, type RoofChoices, type RoofFigures, type RoofResult } from '@/lib/roof/lookup';
+import { DEFAULT_OVERHANG_IN, facing, FT_PER_M, OVERHANG_CHOICES, pitchText, roofFigures, roundFt, roundSqft, SQFT_PER_M2, type LatLng, type RoofChoices, type RoofFigures, type RoofResult } from '@/lib/roof/lookup';
+import { photoOnly, traceSizeText } from '@/lib/roof/trace';
 import { structureFigures, type RoofStructure } from '@/lib/roof/structures';
 import {
   ACCESS_WORDS,
@@ -72,6 +73,7 @@ export function AdjustPlate({
   checklist = false,
   everyArea,
   source,
+  tracing = null,
 }: {
   house: HouseRef;
   result: RoofResult;
@@ -85,6 +87,8 @@ export function AdjustPlate({
   checklist?: boolean;
   everyArea: boolean;
   source: ReactNode;
+  /** The outline being traced on the photo (P2-B): its size goes in the closed line as it changes. */
+  tracing?: readonly LatLng[] | null;
 }) {
   const open = useAdjustOpen();
   const id = useId();
@@ -101,7 +105,7 @@ export function AdjustPlate({
           >
             <span className="min-w-0">
               <span className="block text-[18px] font-extrabold text-ink">Adjust</span>
-              {open ? null : <span className="block text-[15px] font-semibold text-ink-2">{adjustSummary(result, f)}</span>}
+              {open ? null : <span className="block text-[15px] font-semibold text-ink-2">{adjustSummary(result, f, tracing)}</span>}
             </span>
             <Icon icon={ChevronDown} className={cx('shrink-0 text-ink-2 transition-transform duration-[var(--t-quick)]', open && 'rotate-180')} />
           </button>
@@ -111,7 +115,7 @@ export function AdjustPlate({
             <Overhang house={house} result={result} f={f} choices={choices} number={number} everyArea={everyArea} />
             {faces}
             <OnSite house={house} items={onSite} checklist={checklist} kneeWallPitch={kneeWallPitchOf(f.mainPitch)} />
-            <InsulationDetails house={house} result={result} f={f} choices={choices} structures={structures} />
+            <InsulationDetails house={house} result={result} f={f} choices={choices} structures={structures} tracing={tracing} />
           </div>
         ) : null}
       </div>
@@ -120,11 +124,26 @@ export function AdjustPlate({
   );
 }
 
-/** Adjust's closed line: what is set and the footprint, never cut off ('Eaves 12" · 4 of 5 faces · Footprint 2,340 sq ft · Around the house 184 ft'). */
-export function adjustSummary(result: Pick<RoofResult, 'segments'>, f: RoofFigures): string {
+/**
+ * Adjust's closed line: what is set and the footprint, never cut off ('Eaves 12" · 4 of 5 faces ·
+ * Footprint 2,340 sq ft · Around the house 184 ft'). While the outline is traced on the photo, its
+ * size as it changes; on a photo with no roof data and nothing traced, that there is no outline yet.
+ */
+export function adjustSummary(result: Pick<RoofResult, 'segments' | 'perimeterSource' | 'footprintM2'>, f: RoofFigures, tracing: readonly LatLng[] | null = null): string {
   const eaves = f.overhangIn ? `Eaves ${f.overhangIn}"` : 'No eaves overhang';
-  const faces = result.segments.length ? ` · ${f.facesKept} of ${result.segments.length} faces` : '';
-  return `${eaves}${faces} · Footprint ${sqftValue(f.footprintSqft)} sq ft · Around the house ${aroundText(f)}`;
+  const faces = result.segments.length && !(tracing && tracing.length >= 3) ? ` · ${f.facesKept} of ${result.segments.length} faces` : '';
+  return `${eaves}${faces} · ${footprintText(result, f, tracing)}`;
+}
+
+/**
+ * The footprint and the run around the house ("Footprint 2,340 sq ft · Around the house 184 ft");
+ * while the outline is traced on the photo, its size as it changes ("Outline 1,160 sq ft · 138 ft
+ * around"); on a photo with no roof data and nothing traced, "No outline yet" (never "Footprint 0").
+ */
+export function footprintText(result: Pick<RoofResult, 'segments' | 'perimeterSource' | 'footprintM2'>, f: RoofFigures, tracing: readonly LatLng[] | null = null): string {
+  if (tracing && tracing.length >= 3) return `Outline ${traceSizeText(tracing)}`;
+  if (photoOnly(result)) return 'No outline yet';
+  return `Footprint ${sqftValue(f.footprintSqft)} sq ft · Around the house ${aroundText(f)}`;
 }
 
 /** The eaves overhang: the house's, so changing it changes every number at once (no new lookup). */
@@ -293,7 +312,21 @@ const aroundText = (f: RoofFigures) => (f.wallRunFt === null ? '—' : `${num(ro
  * the roof deck by part of the roof, and each face's pitch and roof surface. The attic floor and
  * roof deck themselves are the dock's: not repeated here.
  */
-function InsulationDetails({ house, result, f, choices, structures }: { house: HouseRef; result: RoofResult; f: RoofFigures; choices: RoofChoices; structures: readonly RoofStructure[] }) {
+function InsulationDetails({
+  house,
+  result,
+  f,
+  choices,
+  structures,
+  tracing,
+}: {
+  house: HouseRef;
+  result: RoofResult;
+  f: RoofFigures;
+  choices: RoofChoices;
+  structures: readonly RoofStructure[];
+  tracing: readonly LatLng[] | null;
+}) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const checks = useHouseSelect(house.estimateId, house.address, selectChecks);
@@ -313,9 +346,7 @@ function InsulationDetails({ house, result, f, choices, structures }: { house: H
         >
           <span className="min-w-0">
             <span className="block text-[17px] font-extrabold text-ink">Insulation details</span>
-            <span className="block text-[15px] font-semibold text-ink-2">
-              Footprint {sqftValue(f.footprintSqft)} sq ft · Around the house {aroundText(f)}
-            </span>
+            <span className="block text-[15px] font-semibold text-ink-2">{footprintText(result, f, tracing)}</span>
           </span>
           <Icon icon={ChevronDown} className={cx('shrink-0 text-ink-2 transition-transform duration-[var(--t-quick)]', open && 'rotate-180')} />
         </button>

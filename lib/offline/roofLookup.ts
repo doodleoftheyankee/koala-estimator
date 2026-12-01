@@ -419,7 +419,8 @@ export type BuildingAdded = { ok: true; building: AddedBuilding } | { ok: false;
 function keepBuilding(key: string, b: AddedBuilding): BuildingAdded {
   const h = houses.get(key) ?? EMPTY;
   if (h.buildings.length >= MAX_BUILDINGS) return { ok: false, message: `A house keeps at most ${MAX_BUILDINGS} other buildings.` };
-  const same = alreadyCounted(b.ring, h.last ? h.last.result : { outline: [] }, h.buildings);
+  // The house as the numbers have it: the outline traced on the photo, when there is one.
+  const same = alreadyCounted(b.ring, { outline: h.trace ? [h.trace.ring] : (h.last?.result.outline ?? []) }, h.buildings);
   if (same === 'the house') return { ok: false, message: 'That is the house itself.' };
   if (same) return { ok: false, message: `${same} is already counted.` };
   patchChoices(key, { buildings: [...h.buildings, b] });
@@ -592,6 +593,13 @@ function queueSave(lookupId: string, change: { confirmed?: boolean; choices?: Lo
   keepLookupOnPhone(lookupId);
 }
 
+/**
+ * Whether a save the server answered with this status is worth sending again later: a server
+ * error, a lapsed sign-in (401), a timeout (408) or too many requests (429). Anything else (saved,
+ * or refused for good: 400 not valid, 403, 404 not theirs or gone) is done with.
+ */
+export const retryLater = (status: number) => status === 401 || status === 408 || status === 429 || status >= 500;
+
 /** Sends what is waiting for a lookup. With no connection it waits for one (a newer change joins it). */
 async function flushSave(lookupId: string, keepalive = false) {
   const p = pending.get(lookupId);
@@ -613,9 +621,12 @@ async function flushSave(lookupId: string, keepalive = false) {
   } catch {
     return wait();
   }
+  // A server error, a sign-in that lapsed, too slow or too many: the save stays on the phone and
+  // goes with the next chance (back online, the page going to the background, the next open).
+  if (retryLater(res.status)) return wait();
   sending.delete(lookupId);
-  // Saved, or not theirs to change (another estimator's saved lookup) or gone: either way nothing
-  // waits on the phone any more (this visit keeps its own copy).
+  // Saved, or not theirs to change (another estimator's saved lookup), gone or not valid: either
+  // way nothing waits on the phone any more (this visit keeps its own copy).
   if (!pending.has(lookupId)) void clearUnsent(lookupId).catch(() => undefined);
   keepLookupOnPhone(lookupId);
   if (!res.ok) return;

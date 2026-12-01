@@ -5,8 +5,9 @@
 //   has been checked on site, "Checked on site" (until then the confidence stays at Check).
 //   Other buildings: a detached garage or a workshop kept with the house, each with what it is
 //   (Garage, Living space, Leave out), its own number and the area's total; the buildings Google
-//   sent with the lookup (contract 1.3) to add with one tap, and "Tap another building" for a roof
-//   to look up and add (never the same building twice).
+//   sent with the lookup (contract 1.3) to add with one tap, each with the floor it would add, and
+//   "Tap another building" for a roof to look up and add (never the same building twice, nor the
+//   house itself as traced on the photo).
 import { useId } from 'react';
 import type { RoofJob, RoofResult } from '@/lib/roof/lookup';
 import { BUILDING_ROLE_WORDS, BUILDING_ROLES, buildingLines, candidateBuildings, type AddedBuilding, type BuildingRole } from '@/lib/roof/buildings';
@@ -53,7 +54,8 @@ export function OutlinePlate({
   onPickBuilding: () => void;
 }) {
   const head = useId();
-  const candidates = candidateBuildings(google, buildings);
+  // Not the house as the numbers have it (traced on the photo when it was), nor one already kept.
+  const candidates = candidateBuildings(google, buildings, trace ? [trace.ring] : google.outline, overhangIn);
   const { lines, total } = buildingLines(houseSqft, buildings, job, overhangIn);
   const counted = lines.filter((l) => l.counted);
   const googleHas = google.outline.length > 0;
@@ -110,11 +112,12 @@ export function OutlinePlate({
           </ul>
         ) : null}
         {candidates.map((c) => {
-          const away = c.building.distanceM !== null ? `${num(Math.round(c.building.distanceM * FT_PER_M))} ft away` : `of about ${sqft(c.sqft)}`;
+          // Its floor inside the walls at this overhang: the number it adds once added (as its row says then).
+          const away = c.building.distanceM !== null ? `${num(Math.round(c.building.distanceM * FT_PER_M))} ft away` : `with a floor of about ${sqft(c.floorSqft)}`;
           return (
             <div key={c.index} data-building-candidate className="flex items-center justify-between gap-3">
               <p className="text-[15px] leading-snug font-semibold text-ink-2">
-                Google also found a building{c.building.distanceM !== null ? ` ${away}` : ''} (about {sqft(c.sqft)}).
+                Google also found a building{c.building.distanceM !== null ? ` ${away}` : ''} (floor about {sqft(c.floorSqft)}).
               </p>
               {/* Its name starts with the word on it and says which building (there can be several). */}
               <Button size="sm" icon={HousePlus} onClick={() => addGoogleBuilding(house.estimateId, house.address, c.index)} aria-label={`Add the building ${away}`}>

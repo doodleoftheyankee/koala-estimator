@@ -5,13 +5,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { compactTakeoff, takeoffSchema, type RoofResult } from '@/lib/roof/lookup';
+import { compactTakeoff, roundSqft, takeoffSchema, type RoofResult } from '@/lib/roof/lookup';
 import { photoOnlyResult, startRectangle, type TracedOutline } from '@/lib/roof/trace';
-import type { AddedBuilding } from '@/lib/roof/buildings';
+import { buildingNumbers, candidateBuildings, type AddedBuilding } from '@/lib/roof/buildings';
 import { OutlineEditor } from './OutlineEditor';
 import { OutlinePlate } from './OutlinePlate';
 import { TakeoffDock } from './ReadoutDock';
-import type { Tracer } from './useTakeoff';
+import { nextPick, statusText, traceDone, traceStart, type Tracer } from './useTakeoff';
 
 const read = (f: string): RoofResult => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(process.cwd(), 'lib', 'roof', '__fixtures__', 'roof-takeoff', 'v1.3', f), 'utf8'))));
 const text = (html: string) =>
@@ -98,7 +98,9 @@ describe('the outline and buildings under Adjust', () => {
   it("Google's outline, to correct on the photo; Google's other buildings to add, and a tap for another", () => {
     const out = plate();
     expect(out).toContain("Google's outline. Correct the outline on the photo");
-    expect(out.match(/Google also found a building [\d,]+ ft away \(about [\d,]+ sq ft\)\. Add/g)?.length).toBe(2);
+    // Each with its floor inside the walls at the overhang: the number it adds once added (review wave 2).
+    const offered = [...out.matchAll(/Google also found a building [\d,]+ ft away \(floor about ([\d,]+) sq ft\)\. Add/g)].map((m) => Number(m[1]!.replace(/,/g, '')));
+    expect(offered).toEqual(candidateBuildings(garage).map((c) => roundSqft(buildingNumbers({ ring: c.ring }, 12).floorSqft)));
     expect(out).toContain('Tap another building');
   });
   it('traced: by whom, back to Google, and checked on site; a building kept with what it is and the total', () => {
@@ -123,5 +125,69 @@ describe('the outline and buildings under Adjust', () => {
   });
   it('no signal: a tap to add a building needs one', () => {
     expect(plate({ online: false })).toContain('No signal. Adding a building by a tap needs a connection.');
+  });
+});
+
+// Review (wave 2): opening the outline editor and keeping Google's outline is not a trace (nothing
+// saved, no "traced by", no house check), and while tracing the house check and the pick bar wait.
+describe('kept as it was, and the rest of the screen while tracing', () => {
+  const cross = read('3-cross-gable.json');
+  const from = traceStart(cross, null);
+  const base = { estimateId: null, address: 'x', state: { running: null } as never, result: cross, last: { lookupId: 'l', result: cross, reused: false, lookedUpAt: '2026-12-01T12:00:00Z', pin: null }, picking: 'off' as const, setPicking: () => undefined, start: () => undefined, tracer };
+  it("Done with no corner moved keeps Google's outline (nothing saved); a corner moved is saved; sides crossing wait", () => {
+    expect(from.keep).toBe("Keep Google's outline");
+    expect(traceDone(from.ring, from)).toBe('keep');
+    const moved = from.ring.map((p, i) => (i === 0 ? { lat: p.lat + 0.00002, lng: p.lng } : p));
+    expect(traceDone(moved, from)).toBe('save');
+    const [a, b, c, d] = startRectangle(cross.center);
+    expect(traceDone([a!, c!, b!, d!], from)).toBe('wait');
+    // An outline traced before, opened and kept: kept as it was. A photo with no outline: the outline drawn is saved.
+    const traced = { ring: moved, by: 'Eddie', at: '2026-12-01T12:00:00.000Z', checked: false };
+    expect(traceStart(cross, traced).keep).toBe('Keep the outline');
+    expect(traceDone(moved, traceStart(cross, traced))).toBe('keep');
+    const none = traceStart(photoOnlyResult(place), null);
+    expect(none.keep).toBeNull();
+    expect(traceDone(none.ring, none)).toBe('save');
+  });
+  it("the dock says what Done does: Keep Google's outline until a corner moves, then Done", () => {
+    const kept = text(renderToStaticMarkup(<TakeoffDock t={{ ...base, tracing: from.ring, tracingFrom: from }} position="sticky">Use</TakeoffDock>));
+    expect(kept).toMatch(/ Cancel Keep Google's outline$/);
+    const moved = from.ring.map((p, i) => (i === 0 ? { lat: p.lat + 0.00002, lng: p.lng } : p));
+    expect(text(renderToStaticMarkup(<TakeoffDock t={{ ...base, tracing: moved, tracingFrom: from }} position="sticky">Use</TakeoffDock>))).toMatch(/ Cancel Done$/);
+  });
+  it('while tracing, the house check waits (tracing is the check): no Right house, no Tap the right roof', async () => {
+    const { ConfidenceRow } = await import('./ConfidenceRow');
+    const { roofConfidence } = await import('@/lib/roof/confidence');
+    const { roofFigures } = await import('@/lib/roof/lookup');
+    const r = photoOnlyResult(place);
+    const confidence = roofConfidence(r, { confirmed: false, typed: '25 No Roof Ln', overhangIn: 12 });
+    const f = roofFigures(r, { overhangIn: 12, excluded: [], unmatchedOut: false });
+    const row = (tracing: boolean, needsConfirm: boolean) =>
+      text(renderToStaticMarkup(<ConfidenceRow result={r} f={f} job="attic" confidence={confidence} needsConfirm={needsConfirm} tracing={tracing} confirmed={false} picking="off" busy={false} onPick={() => undefined} onConfirm={() => undefined} />));
+    const tracing = row(true, true);
+    expect(tracing).not.toContain('Right house');
+    expect(tracing).not.toContain('Tap the right roof');
+    expect(tracing).not.toContain('Is this the right house?');
+    // No roof data, not tracing yet: the takeoff doesn't ask (tracing it is the check), though another roof can still be tapped.
+    const before = row(false, false);
+    expect(before).not.toContain('Right house');
+    expect(before).not.toContain('Is this the right house?');
+    expect(before).toContain('Wrong house? Tap the right roof');
+    expect(row(false, true)).toContain('Right house');
+  });
+  it('no roof data: the status says so (not "Found the roof"), and Adjust says the outline being traced, not "Footprint 0 sq ft"', async () => {
+    const { adjustSummary } = await import('./AdjustPlate');
+    const { roofFigures } = await import('@/lib/roof/lookup');
+    const r = photoOnlyResult(place);
+    expect(statusText({ running: null, last: { lookupId: '', result: r, reused: false, lookedUpAt: '2026-12-01T12:00:00Z', pin: null } }, 'the house')).toBe('No roof data here: trace the outline on the photo.');
+    const f = roofFigures(r, { overhangIn: 12, excluded: [], unmatchedOut: false });
+    expect(adjustSummary(r, f, startRectangle(place.point))).toBe('Eaves 12" · Outline 1,160 sq ft · 138 ft around');
+    expect(adjustSummary(r, f)).toBe('Eaves 12" · No outline yet');
+  });
+  it('picking the right roof waits while tracing', () => {
+    expect(nextPick(null, 'tap', undefined, 'l', true)).toBeNull();
+    expect(nextPick(null, 'tap', undefined, 'l', false)).toEqual({ lookupId: 'l', at: 'tap', mode: 'house' });
+    expect(nextPick({ lookupId: 'l', at: 'tap', mode: 'building' }, { lat: 1, lng: 2 }, undefined, 'l', false)).toEqual({ lookupId: 'l', at: { lat: 1, lng: 2 }, mode: 'building' });
+    expect(nextPick({ lookupId: 'l', at: 'tap', mode: 'house' }, 'off', undefined, 'l', false)).toBeNull();
   });
 });

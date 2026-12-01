@@ -123,6 +123,13 @@ describe('recentFromRows', () => {
     expect(list[1]!.lookup).toMatchObject({ lookupId: 'l-3', reused: true });
     expect(recentFromRows(rows, 1)).toHaveLength(1);
   });
+
+  it('with the choices kept with it (an overhang, a traced outline): the numbers it opens on, not Google\'s first ones (review wave 2)', () => {
+    const row = savedRow({ key: 'page|t', ownerId: EST, estimateId: null, address: '3 Cross Gable Ct, Newark, DE 19711, USA', house: house(lookup('l-t', cross), { overhangIn: 18 }) })!;
+    const [x] = recentFromRows([row]);
+    expect(x!.item.atticFloorSqft).toBe(openingNumbers(cross, x!.lookup.choices ?? null).atticFloorSqft);
+    expect(x!.item.atticFloorSqft).not.toBe(openingNumbers(cross).atticFloorSqft);
+  });
 });
 
 describe('the phone copies in IndexedDB', () => {

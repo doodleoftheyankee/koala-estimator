@@ -15,7 +15,8 @@ import { z } from 'zod';
 import type { Measurement } from '@/lib/measure/measure';
 import { newMeasurement } from '@/lib/measure/measure';
 import { formatFeet } from '@/lib/measure/units';
-import { EDGE_TYPES, FT_PER_M, M_PER_IN, project, RESULT_FORMAT, SQFT_PER_M2, type Box, type FoundPlace, type LatLng, type RoofResult } from './lookup';
+import { EDGE_TYPES, FT_PER_M, M_PER_IN, project, RESULT_FORMAT, SQFT_PER_M2, type Box, type FoundPlace, type LatLng, type RoofChoices, type RoofResult } from './lookup';
+import { roofStructures, startFaces, structureRoles } from './structures';
 
 const R = 6_371_008.8;
 const RAD = Math.PI / 180;
@@ -222,30 +223,127 @@ function boxOf(ring: readonly LatLng[]): Box {
   return { sw: { lat: Math.min(...lats), lng: Math.min(...lngs) }, ne: { lat: Math.max(...lats), lng: Math.max(...lngs) } };
 }
 
+/** How near (m) a traced side runs to one of Google's to be the same side (Google's outline is simplified by SIMPLIFY_M as tracing starts). */
+export const SAME_SIDE_M = 0.75;
+/** How far apart (m) the points are that say how much of a run of Google's outline is still on the traced one. */
+const SAMPLE_M = 0.5;
+/** Corners closer than this (m) are the same corner: an outline opened and kept with no corner moved. */
+const SAME_CORNER_M = 0.02;
+
+type XY = readonly [number, number];
+
+/** Points every SAMPLE_M along a line through `xy` (closed: back to the first corner too). */
+function samples(xy: readonly XY[], closed: boolean): XY[] {
+  const out: XY[] = [];
+  const n = closed ? xy.length : xy.length - 1;
+  for (let i = 0; i < n; i++) {
+    const [x1, y1] = xy[i]!;
+    const [x2, y2] = xy[(i + 1) % xy.length]!;
+    const steps = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / SAMPLE_M));
+    for (let k = 0; k < steps; k++) out.push([x1 + ((x2 - x1) * (k + 0.5)) / steps, y1 + ((y2 - y1) * (k + 0.5)) / steps]);
+  }
+  return out;
+}
+
+/** How far a point is from a closed outline (m). */
+function distToRing(p: XY, ring: readonly XY[]): number {
+  let best = Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const [ax, ay] = ring[i]!;
+    const [bx, by] = ring[(i + 1) % ring.length]!;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.max(0, Math.min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / len2)) : 0;
+    best = Math.min(best, Math.hypot(ax + t * dx - p[0], ay + t * dy - p[1]));
+  }
+  return best;
+}
+
+/** The share of these points (0–1) the traced outline still runs along; null with no points. */
+const keptShare = (pts: readonly XY[], ring: readonly XY[]) => (pts.length ? pts.filter((p) => distToRing(p, ring) <= SAME_SIDE_M).length / pts.length : null);
+
+/** Whether two outlines are the same: the same corners, none moved (an outline opened and kept as it was). */
+export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
+  if (a.length !== b.length || a.length < 3) return false;
+  const origin = a[0]!;
+  const xa = toMeters(a, origin);
+  const xb = toMeters(b, origin);
+  return xa.every(([x, y], i) => Math.hypot(x - xb[i]![0], y - xb[i]![1]) <= SAME_CORNER_M);
+}
+
 /**
- * The lookup with the traced outline in place of Google's: the footprint is its area, the perimeter
- * its length round (no shared wall, no outline per face), the outline drawn is it, and the part of
- * it Google has no roof faces over is the outline with no roof data (an addition Google's faces
- * don't cover). Google's faces, pitch and photo stay. The contract's formula then gives the attic
- * floor from the traced outline.
+ * The lookup with the traced outline in place of Google's. The footprint is its area and the
+ * perimeter its length round, and Google's faces, pitch and photo stay, so the contract's formula
+ * gives the attic floor from the traced outline. What the trace doesn't change stays as Google
+ * measured it:
+ *   - Google's own outline kept as it was (opened, no corner moved): Google's numbers, exactly.
+ *   - A neighbour's roof (a twin, a row house): the shared wall where the traced outline still runs
+ *     along Google's cut, so it is not counted as an outside wall or taken off for the overhang.
+ *   - Where Google's outline and its building differ (the outline takes in a strip of a neighbour's
+ *     roof at the cut; elsewhere a little either way), the difference, for the part kept.
+ *   - The outer sides of each face (the porch's, the garage's) where the traced outline still runs
+ *     along them, so a face left out still takes its sides off the wall run.
+ *   - The part of the outline with no roof data is at most Google's own (a carport, a flat part):
+ *     what the estimator added to the outline (an addition Google missed) counts, as it was drawn
+ *     on purpose; Google's own part still follows its switch.
+ * A side moved off Google's (by more than SAME_SIDE_M) is the estimator's: an outside wall.
  */
 export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'by' | 'checked'> | null): RoofResult {
   if (!traced || traced.ring.length < 3) return r;
-  const A = ringAreaM2(traced.ring);
-  const P = ringPerimeterM(traced.ring);
+  const mark = { by: traced.by, checked: traced.checked };
+  // Google's outline as tracing starts from it (none on a photo with no roof data).
+  const start = r.outline.some((o) => o.length >= 3) ? startRing(r) : null;
+  if (start && sameRing(start, traced.ring)) return { ...r, traced: mark };
+  const origin = traced.ring[0]!;
+  const T = toMeters(traced.ring, origin);
+  const G = start ? toMeters(start, origin) : null;
+  // Each face's outer sides (contract 1.3 marks the edges along the outline; before it, the sides
+  // of the face's shape along Google's outline).
+  const outer = new Map<string, XY[]>();
+  for (const n of Object.keys(r.perimeterByFaceM)) {
+    let pts = r.edges.filter((e) => e.onOutline && e.faces.includes(Number(n)) && e.path.length >= 2).flatMap((e) => samples(toMeters(e.path, origin), false));
+    if (!pts.length && G) {
+      const face = r.faces.find((f) => String(f.n) === n);
+      pts = face && face.poly.length >= 3 ? samples(toMeters(face.poly, origin), true).filter((p) => distToRing(p, G) <= SAME_SIDE_M) : [];
+    }
+    outer.set(n, pts);
+  }
+  const googlePts = G ? samples(G, true) : [];
+  // The share of Google's outline the trace still runs along: for anything with no shape of its own.
+  const keptAll = keptShare(googlePts, T) ?? 0;
+  const perimeterByFaceM = Object.fromEntries(Object.entries(r.perimeterByFaceM).map(([n, m]) => [n, m * (keptShare(outer.get(n) ?? [], T) ?? keptAll)]));
+  // The shared wall: Google's outline along no face's outer side (the cut at the neighbour's roof).
+  let sharedKept = 0;
+  if (r.sharedWallM > 0 && G) {
+    const faceSides = [...outer.values()].flat();
+    const cut = googlePts.filter((p) => !faceSides.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) <= SAME_SIDE_M));
+    sharedKept = keptShare(cut, T) ?? keptAll;
+  }
+  // Google's outline and Google's building differ a little (the outline is traced on the photo's
+  // pixels; at a neighbour's roof it is cut a little past the wall, and its length round is scaled to
+  // the building): the difference stays with the part of Google's outline the trace keeps, so a
+  // corner nudged moves the numbers only a little. At a twin's or a row house's cut, for the cut
+  // kept; elsewhere it is all round, for an outline that is mostly Google's still (none for one
+  // drawn afresh).
+  const kept = r.sharedWallM > 0 ? sharedKept : Math.max(0, Math.min(1, (keptAll - 0.5) / 0.5));
+  const overA = G && r.footprintM2 > 0 ? (Math.abs(signedArea(G)) - r.footprintM2) * kept : 0;
+  const overP = G && r.perimeterSource === 'outline' && r.perimeterM > 0 ? (ringPerimeterM(start!) - r.perimeterM) * kept : 0;
+  const footprintM2 = Math.max(0, Math.abs(signedArea(T)) - overA);
+  const perimeterM = Math.max(0, ringPerimeterM(traced.ring) - overP);
   const ground = r.segments.reduce((sum, s) => sum + s.groundM2, 0);
   const box = boxOf([...traced.ring, ...(r.box ? [r.box.sw, r.box.ne] : [])]);
   return {
     ...r,
-    footprintM2: A,
-    perimeterM: P,
+    footprintM2,
+    perimeterM,
     perimeterSource: 'outline',
-    sharedWallM: 0,
-    perimeterByFaceM: {},
-    unmatchedM2: Math.max(0, A - ground),
+    sharedWallM: Math.min(perimeterM, r.sharedWallM * sharedKept),
+    perimeterByFaceM,
+    unmatchedM2: Math.min(r.unmatchedM2, Math.max(0, footprintM2 - ground)),
     outline: [traced.ring.map((p) => ({ ...p }))],
     box,
-    traced: { by: traced.by, checked: traced.checked },
+    traced: mark,
   };
 }
 
@@ -319,6 +417,23 @@ export function insetMeters(xy: ReadonlyArray<readonly [number, number]>, d: num
     out.push([a.p[0] + t * a.v[0], a.p[1] + t * a.v[1]]);
   }
   return out;
+}
+
+/** The house areas' faces for a result: the ones saved, else as the answers start them (as the takeoff does). */
+export function houseFaces(r: RoofResult, saved: Pick<RoofChoices, 'excluded' | 'unmatchedOut'> | null | undefined, roles: unknown): Pick<RoofChoices, 'excluded' | 'unmatchedOut'> {
+  if (saved) return saved;
+  const structures = roofStructures(r);
+  return startFaces(r, structures, structureRoles(r, structures, roles), 'house');
+}
+
+/**
+ * Whether Measure can start on the traced outline (traceMeasurement) for a house area: only when the
+ * area counts all of it. With a face left out (a garage answered Garage, a porch) or a part with no
+ * roof data left out, the outline inside the walls is more than the area's number, and along a wall
+ * shared with a neighbour no overhang is taken off: Measure then starts as usual.
+ */
+export function traceSeedsMeasure(traced: Pick<RoofResult, 'traced' | 'sharedWallM' | 'unmatchedM2'>, faces: Pick<RoofChoices, 'excluded' | 'unmatchedOut'>): boolean {
+  return Boolean(traced.traced) && faces.excluded.length === 0 && !(faces.unmatchedOut && traced.unmatchedM2 > 0) && !(traced.sharedWallM > 0);
 }
 
 /** Measure's custom grid is this many feet across (lib/measure/sketch: 24 squares of 2 ft). */

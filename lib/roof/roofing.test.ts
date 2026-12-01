@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
-import { compactTakeoff, defaultFaces, EDGE_TYPES, FT_PER_M, takeoffSchema, type RoofChoices, type RoofResult } from './lookup';
+import { compactTakeoff, defaultFaces, EDGE_TYPES, FT_PER_M, roofFigures, roundSqft, takeoffSchema, type RoofChoices, type RoofResult } from './lookup';
+import { buildingNumbers, candidateBuildings, withBuildings, type AddedBuilding } from './buildings';
 import { EDGE_STYLE } from './mapStyle';
 import {
   atticFloorNote,
@@ -386,5 +387,38 @@ describe('the insulation numbers on paper (P1-F)', () => {
     expect(text).not.toContain('Baffles');
     expect(text).not.toContain('Rim joist');
     expect(text).toContain('Attic vents (net free area):');
+  });
+});
+
+// Review (wave 2): Copy summary and the printed report say the numbers the dock does: with the other
+// buildings kept with the house (P2-B) counted where they count, and each one named.
+describe('other buildings on paper', () => {
+  const garageLot = compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3', '9-garage.json'), 'utf8'))));
+  const [near, far] = candidateBuildings(garageLot);
+  const buildings: AddedBuilding[] = [
+    { id: 'b2', name: 'Building 2', ring: near!.ring, role: 'attic', from: 'google', lookupId: null },
+    { id: 'b3', name: 'Building 3', ring: far!.ring, role: 'garage', from: 'google', lookupId: null },
+  ];
+  const c: RoofChoices = { overhangIn: 12, ...defaultFaces(garageLot, 'house') };
+  const NOON = new Date(2026, 10, 17, 12, 5);
+  it('the attic floor, roof deck and wall run are the dock\'s (the living-space building in them), and each building is said', async () => {
+    const d = takeoffData(garageLot, c, 15, NOON, { buildings });
+    const house = roofFigures(garageLot, c);
+    const attic = withBuildings(house, buildings, 'attic', 12);
+    expect(d.atticFloorSqft).toBeCloseTo(attic.floorSqft, 6);
+    expect(d.deckSqft).toBeCloseTo(attic.deckSqft!, 6);
+    expect(d.wallRunFt).toBeCloseTo(withBuildings(house, buildings, 'walls', 12).wallRunFt!, 6);
+    expect(attic.floorSqft).toBeGreaterThan(house.floorSqft + 400);
+    const two = roundSqft(buildingNumbers(buildings[0]!, 12).floorSqft).toLocaleString('en-US');
+    const three = roundSqft(buildingNumbers(buildings[1]!, 12).floorSqft).toLocaleString('en-US');
+    const s = summaryText(d);
+    expect(s).toContain(`Attic floor: ${roundSqft(attic.floorSqft).toLocaleString('en-US')} sq ft`);
+    expect(s).toContain(
+      `Other buildings: house ${roundSqft(house.floorSqft).toLocaleString('en-US')} sq ft + Building 2 (living space) ${two} sq ft = ${roundSqft(attic.floorSqft).toLocaleString('en-US')} sq ft; Building 3 (garage) ${three} sq ft, for the Garage area`,
+    );
+    const { reportNote } = await import('@/app/field/measure/RoofReport');
+    expect(reportNote(d)).toContain(`Other buildings: house ${roundSqft(house.floorSqft).toLocaleString('en-US')} sq ft + Building 2 (living space) ${two} sq ft`);
+    // None kept: as before.
+    expect(summaryText(takeoffData(garageLot, c, 15, NOON))).not.toContain('Other buildings');
   });
 });

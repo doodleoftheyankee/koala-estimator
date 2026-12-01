@@ -2,7 +2,8 @@
 // The roof map's edit mode (P2-B): the outline on the aerial photo, to correct where Google got it
 // wrong (trees over the roof, a new addition, a garage it missed) or to trace a house Google has no
 // roof data for. Drag a corner to move it: it snaps to a corner of Google's outline within reach,
-// and a magnifier in the frame's far corner shows the photo under the finger. Tap a side to add a
+// and a magnifier in the frame's far corner shows the photo under the finger (the size label over
+// the photo steps aside meanwhile; the view starts with room for it above the outline). Tap a side to add a
 // corner there; hold a corner to take it away (an outline keeps at least 3). With a keyboard, a
 // corner takes the arrow keys and Delete. Each side's length is on it, and the area and the length
 // round go to the dock as they change: both from the photo's own scale (lib/roof/trace).
@@ -27,6 +28,8 @@ const LOUPE_PX = 56;
 const LOUPE_ZOOM = 3;
 /** Arrow keys move a corner this far (photo frame units, about 15 cm at the closest zoom). */
 const KEY_STEP = 1;
+/** The size label over the top of the photo: how far down it reaches (screen px), with a little room under it. */
+const SIZE_LABEL_PX = 54;
 
 type Pt = { x: number; y: number };
 
@@ -117,7 +120,10 @@ export function OutlineEditor({
     const pad = 24;
     return all.length ? { x0: Math.min(...xs) - pad, y0: Math.min(...ys) - pad, x1: Math.max(...xs) + pad, y1: Math.max(...ys) + pad } : null;
   });
-  const view = useMemo(() => fitView(fitBox, aspect), [fitBox, aspect]);
+  // Room above the outline for the size label over the top of the photo, so no corner or side length
+  // starts under it (a short phone's frame is under 200 px tall).
+  const labelRoom = size.h > 0 ? Math.min(0.4, SIZE_LABEL_PX / size.h) : 0;
+  const view = useMemo(() => fitView(fitBox, aspect, 0, labelRoom), [fitBox, aspect, labelRoom]);
   const vb = viewBox(view, aspect);
   /** Frame units per screen pixel. */
   const perPx = size.w > 0 ? vb.w / size.w : 1;
@@ -309,7 +315,8 @@ export function OutlineEditor({
             </g>
           ) : null}
         </svg>
-        <p aria-live="polite" data-trace-size className="pointer-events-none absolute top-2.5 left-2.5 z-[2] rounded-[8px] border-2 border-solid border-frame bg-on-frame px-2.5 py-1 text-[15px] font-extrabold text-frame">
+        {/* Out of the way while a corner is dragged (the magnifier can sit in that corner; the dock says the size as it changes). */}
+        <p aria-live="polite" data-trace-size className={`pointer-events-none absolute top-2.5 left-2.5 z-[2] rounded-[8px] border-2 border-solid border-frame bg-on-frame px-2.5 py-1 text-[15px] font-extrabold text-frame ${drag !== null ? 'invisible' : ''}`}>
           {traceSizeText(ring)}
         </p>
       </div>

@@ -35,7 +35,22 @@ function client() {
   };
 }
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => client() }));
-vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => ({ from: () => ({ select: () => ({ eq: () => ({ limit: async () => ({ data: [{ full_name: 'Olivia Owner' }], error: null }) }) }) }) }) }));
+const admin = vi.hoisted(() => ({ updates: [] as Array<{ change: Record<string, unknown>; filters: Array<[string, unknown]> }> }));
+vi.mock('@/lib/supabase/admin', () => ({
+  createAdminClient: () => ({
+    from: () => ({
+      select: () => ({ eq: () => ({ limit: async () => ({ data: [{ full_name: 'Olivia Owner' }], error: null }) }) }),
+      update: (change: Record<string, unknown>) => {
+        const filters: Array<[string, unknown]> = [];
+        const q = {
+          eq: (c: string, v: unknown) => (filters.push([c, v]), q),
+          then: (ok: (v: unknown) => unknown) => (admin.updates.push({ change, filters }), Promise.resolve({ error: null }).then(ok)),
+        };
+        return q;
+      },
+    }),
+  }),
+}));
 
 import { PATCH } from './route';
 
@@ -47,6 +62,7 @@ const choices = { overhangIn: 18, roles: { 'f3-4': 'garage' }, faces: { house: {
 describe('PATCH /api/roof/[id]: the house check and the choices', () => {
   beforeEach(() => {
     db.updates = [];
+    admin.updates = [];
     db.row = { id: ID, confirmed_at: null, confirmed_by: null, choices: null };
     db.error = null;
   });
@@ -103,5 +119,33 @@ describe('PATCH /api/roof/[id]: the house check and the choices', () => {
     const res = await patch({ choices });
     expect(res.status).toBe(500);
     expect((await res.json()).code).toBe('failed');
+  });
+});
+
+// Review (wave 2): the recent list's row says the numbers the lookup opens on, which follow the
+// choices saved with it (the outline traced on the photo, the buildings, the overhang): the server
+// writes its summary again as the choices are saved.
+describe("the recent list's numbers follow the choices saved", () => {
+  beforeEach(() => {
+    db.updates = [];
+    admin.updates = [];
+    db.error = null;
+  });
+  it('choices saved: the summary is worked out again from the lookup and them', async () => {
+    const { default: cross } = await import('@/lib/roof/__fixtures__/roof-takeoff/3-cross-gable.json');
+    const { compactTakeoff, takeoffSchema } = await import('@/lib/roof/lookup');
+    const { recentSummary } = await import('@/lib/roof/recent');
+    const { readChoices } = await import('@/lib/roof/choices');
+    const result = compactTakeoff(takeoffSchema.parse(structuredClone(cross)));
+    db.row = { id: ID, confirmed_at: null, confirmed_by: null, choices: null, result };
+    const res = await patch({ choices: { ...choices, faces: {}, roles: {} } });
+    expect(res.status).toBe(200);
+    expect(admin.updates).toEqual([{ change: { summary: recentSummary(result, readChoices({ ...choices, faces: {}, roles: {} })) }, filters: [['id', ID]] }]);
+    expect((admin.updates[0]!.change.summary as { atticFloorSqft: number }).atticFloorSqft).not.toBe(recentSummary(result).atticFloorSqft);
+  });
+  it('the check alone leaves the summary be', async () => {
+    db.row = { id: ID, confirmed_at: null, confirmed_by: null, choices: null };
+    await patch({ confirmed: true });
+    expect(admin.updates).toEqual([]);
   });
 });

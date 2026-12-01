@@ -19,6 +19,7 @@ import {
   type RoofResult,
 } from './lookup';
 import { checkedWords, insulationNumbers, kneeWallPrompt, NO_CHECKS, outlineSplit, rakeDiffers, type InsulationChecks, type InsulationNumbers } from './insulation';
+import { buildingNumbers, withBuildings, type AddedBuilding, type BuildingRole } from './buildings';
 
 // ---------------------------------------------------------------------------------------------
 // Edges
@@ -246,6 +247,10 @@ export interface TakeoffData {
   insulation: InsulationNumbers;
   /** What the estimator checked on site, with the floors and rafter spacing the numbers use. */
   checks: InsulationChecks;
+  /** The house's own attic floor, before the other buildings counted with it (the same as atticFloorSqft with none). */
+  houseFloorSqft: number;
+  /** Other buildings kept with the house (P2-B), each with what it is and its floor inside the walls. */
+  buildings: Array<{ name: string; role: BuildingRole; floorSqft: number }>;
 }
 
 const at = (p: LatLng) => `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;
@@ -280,10 +285,15 @@ export function takeoffData(
     near = null,
     unanswered = [],
     checks = NO_CHECKS,
-  }: { warnings?: readonly string[]; near?: string | null; unanswered?: readonly number[]; checks?: InsulationChecks } = {},
+    buildings = [],
+  }: { warnings?: readonly string[]; near?: string | null; unanswered?: readonly number[]; checks?: InsulationChecks; buildings?: readonly AddedBuilding[] } = {},
 ): TakeoffData {
-  const f = roofFigures(r, c);
-  const insulation = insulationNumbers(r, c, f, checks);
+  const house = roofFigures(r, c);
+  // With the other buildings kept with the house where they count, as the dock has them: living
+  // space in the attic floor, the roof deck and the wall run (so the vents and the rim joist too).
+  const f = withBuildings(house, buildings, 'attic', c.overhangIn);
+  const walls = withBuildings(house, buildings, 'walls', c.overhangIn);
+  const insulation = insulationNumbers(r, c, { floorSqft: f.floorSqft, wallRunFt: walls.wallRunFt, mainPitch: f.mainPitch }, checks);
   const knee = insulation.kneeWallPitch !== null && checks.kneeWalls === null ? [kneeWallPrompt(insulation.kneeWallPitch)] : [];
   const roofSqft = roofSurfaceSqft(r);
   const shingles = shingleSqft(r);
@@ -300,7 +310,7 @@ export function takeoffData(
     atticNote: atticFloorNote(r, c),
     deckSqft: f.deckSqft,
     footprintSqft: f.footprintSqft,
-    wallRunFt: f.wallRunFt,
+    wallRunFt: walls.wallRunFt,
     wallRunRough: f.wallRunRough,
     roofSqft,
     lowSlopeSqft: lowSlopeSqft(r),
@@ -323,7 +333,26 @@ export function takeoffData(
     warnings: [...warnings, ...knee],
     insulation,
     checks,
+    houseFloorSqft: house.floorSqft,
+    buildings: buildings.map((b) => ({ name: b.name, role: b.role, floorSqft: buildingNumbers(b, c.overhangIn).floorSqft })),
   };
+}
+
+const BUILDING_WORDS: Record<BuildingRole, string> = { attic: 'living space', garage: 'garage', out: 'left out' };
+
+/**
+ * The other buildings on paper, one line (empty with none): the house and the living-space buildings
+ * adding up to the attic floor, then each other one and where it counts ("Other buildings: house
+ * 1,970 sq ft + Building 2 (living space) 440 sq ft = 2,410 sq ft; Building 3 (garage) 120 sq ft,
+ * for the Garage area").
+ */
+export function buildingsText(d: Pick<TakeoffData, 'buildings' | 'houseFloorSqft' | 'atticFloorSqft'>): string | null {
+  if (!d.buildings.length) return null;
+  const living = d.buildings.filter((b) => b.role === 'attic');
+  const parts: string[] = [];
+  if (living.length) parts.push(`house ${sqftText(d.houseFloorSqft)}${living.map((b) => ` + ${b.name} (living space) ${sqftText(b.floorSqft)}`).join('')} = ${sqftText(d.atticFloorSqft)}`);
+  for (const b of d.buildings.filter((x) => x.role !== 'attic')) parts.push(b.role === 'garage' ? `${b.name} (garage) ${sqftText(b.floorSqft)}, for the Garage area` : `${b.name} (${BUILDING_WORDS[b.role]})`);
+  return `Other buildings: ${parts.join('; ')}`;
 }
 
 /** The overhang used, in words: 12", none, or 12" (rakes 6"). */
@@ -358,6 +387,8 @@ export function summaryText(d: TakeoffData): string {
   L.push(`${COMPANY}: roof takeoff`, d.title, `Looked up ${d.lookedUp}. ${d.photo}.`, '');
   L.push(`Attic floor: ${sqftText(d.atticFloorSqft)} (${d.atticNote.replace(/\.$/, '')})`);
   if (d.deckSqft !== null) L.push(`Roof deck over the attic (spray foam): ${sqftText(d.deckSqft)}`);
+  const others = buildingsText(d);
+  if (others) L.push(others);
   L.push(`Footprint: ${sqftText(d.footprintSqft)} (roof outline seen from above, to the drip edge)`);
   if (d.wallRunFt !== null) L.push(`Wall run: ${comma(roundFt(d.wallRunFt))} ft${d.wallRunRough ? " (rough: from the building's size)" : ''}`);
   L.push(...insulationLines(d));

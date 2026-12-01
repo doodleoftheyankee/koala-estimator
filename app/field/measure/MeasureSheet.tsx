@@ -103,6 +103,8 @@ export function MeasureSheet({
   onChange,
   onRemove,
   onClose,
+  onUse,
+  replaces = null,
   focusField = null,
   satellite = null,
 }: {
@@ -111,6 +113,14 @@ export function MeasureSheet({
   onChange: (m: Measurement) => void;
   onRemove: () => void;
   onClose: () => void;
+  /**
+   * A measurement the sheet opened on that isn't the area's yet (the outline traced on the photo):
+   * Use makes it the area's (its net becomes the square feet). A change in the sheet does too, as
+   * any change does; closed without either, the area is as it was.
+   */
+  onUse?: () => void;
+  /** The area's square feet now, which that measurement would replace (said before Use); null when none. */
+  replaces?: number | null;
   /** Opened by "Finish measuring": the part to finish, whose box gets the cursor (review B flow-B12). */
   focusField?: MeasureField | null;
   /** The estimate's satellite lookup, when it has one: its footprint and main pitch. */
@@ -150,6 +160,7 @@ export function MeasureSheet({
       requestAnimationFrame(() => errorsRef.current?.scrollIntoView({ block: 'nearest' }));
       return;
     }
+    if (onUse && r.net > 0 && !r.errors.length) onUse();
     onClose();
   };
 
@@ -205,6 +216,12 @@ export function MeasureSheet({
           <GaugeNumber label="Cutouts" value={r.cutouts ? `−${sq(r.cutouts)}` : '0'} size="m" />
           <GaugeNumber label="Net sq ft" value={sq(r.net)} size="l" className="rounded-control bg-hivis-wash px-3 py-1.5" />
         </div>
+        {onUse ? (
+          // Opened on the outline traced on the photo: nothing is the area's until Use (or a change here).
+          <p data-measure-seed className="mx-auto max-w-2xl px-4 pb-3 text-[15px] leading-snug font-semibold text-ink-2">
+            {replaces ? `${area.name.trim() || 'This area'} has ${sq(replaces)} sq ft. Use puts this outline's size in instead.` : "From the outline traced on the photo. Use puts its size in."}
+          </p>
+        ) : null}
       </div>
 
       <div className="mx-auto max-w-2xl space-y-4 px-4 py-4 pb-16">

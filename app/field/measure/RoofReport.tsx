@@ -13,7 +13,7 @@
 import { memo, useEffect, useRef, useState, type Ref } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { pitchText, roundFt, roundSqft, type EdgeType, type RoofResult } from '@/lib/roof/lookup';
-import { COMPANY, EDGES_NOT_MEASURED, oneDecimal, overhangUsed, REPORT_FOOTER, reportFaceColumns, squaresLabel, type TakeoffData, type TakeoffFace } from '@/lib/roof/roofing';
+import { buildingsText, COMPANY, EDGES_NOT_MEASURED, oneDecimal, overhangUsed, REPORT_FOOTER, reportFaceColumns, squaresLabel, type TakeoffData, type TakeoffFace } from '@/lib/roof/roofing';
 import { checkedWords } from '@/lib/roof/insulation';
 import { edgeColor, edgeLine, MAP_COLORS, mapShapes, paintRoofMap, satelliteUrl } from '@/lib/roof/draw';
 import { num } from '@/lib/format';
@@ -125,7 +125,8 @@ export function reportNumbers(data: TakeoffData): Array<[string, string, boolean
 /** The line under the numbers: how the attic floor was worked out, the attic vents, what is "about", and what was checked on site. */
 export function reportNote(data: TakeoffData): string {
   const n = data.insulation;
-  const parts = [`Attic floor: ${data.atticNote}`, 'Roof surface: every face along the slope, overhangs included.'];
+  const others = buildingsText(data);
+  const parts = [`Attic floor: ${data.atticNote}`, ...(others ? [`${others}.`] : []), 'Roof surface: every face along the slope, overhangs included.'];
   if (n.ventSqft) parts.push(`Attic vents (net free area): ${tenths(n.ventSqft.at150)} sq ft at 1/150, or ${tenths(n.ventSqft.at300)} sq ft at 1/300.`);
   if (n.gableEnds?.count || n.baffles) parts.push('Gable ends and baffles are about: from the roof edges.');
   const checked = checkedWords(data.checks);

@@ -192,6 +192,27 @@ do $$ begin
   assert (select choices->>'overhangIn' from roof_lookups where id = 'f3200000-0000-0000-0000-000000000002') = '6', 'the owner saved the choices';
 end $$;
 
+-- Who checked the house can't be erased while the check stays, and a check can't be backdated: the
+-- estimator checks their own lookup again, then tries both straight through the API.
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'est1', false);
+update roof_lookups set confirmed_at = '2019-01-01T00:00:00Z' where id = 'f3200000-0000-0000-0000-000000000001';
+reset role;
+do $$ begin
+  assert (select confirmed_at > now() - interval '1 minute' from roof_lookups where id = 'f3200000-0000-0000-0000-000000000001'),
+         'a check is dated when it is saved, not when the phone says';
+  assert (select confirmed_by from roof_lookups where id = 'f3200000-0000-0000-0000-000000000001') = '00000000-0000-0000-0000-0000000003a3', 'by who saved it';
+end $$;
+set role authenticated;
+update roof_lookups set confirmed_by = null where id = 'f3200000-0000-0000-0000-000000000001';
+update roof_lookups set confirmed_by = null, choices = '{"overhangIn": 12}' where id = 'f3200000-0000-0000-0000-000000000001';
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+do $$ begin
+  assert (select confirmed_at is not null and confirmed_by = '00000000-0000-0000-0000-0000000003a3' from roof_lookups where id = 'f3200000-0000-0000-0000-000000000001'),
+         'who checked the house stays while the check does (it is cleared only with the check, or when that user is deleted)';
+end $$;
+
 -- The server (service role, no signed-in user) copies a check as it was: a New lookup of the same
 -- outline keeps who checked the house and when.
 insert into roof_lookups (id, created_by, address, address_key, status, result) values

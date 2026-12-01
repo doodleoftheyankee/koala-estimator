@@ -4,8 +4,8 @@
 --
 --   * confirmed_at, confirmed_by: when and by whom the outline was said to be on the right house
 --     ("Right house"). Cleared when the estimator says it is not the house (Tap the right roof).
---     Who checked it is the person who saved the check: a signed-in user cannot name anyone else
---     (tg_roof_lookups_checked_by). The server (service role) copies a check as it was when a New
+--     Who checked it is the person who saved the check, and when is when it was saved: a signed-in
+--     user cannot name anyone else, erase the name or backdate it (tg_roof_lookups_checked_by). The server (service role) copies a check as it was when a New
 --     lookup of the same outline replaces a checked one (lib/roof/geometry outlineIoU >= 0.9).
 --   * choices: the estimator's choices for this lookup as the app keeps them (lib/roof/choices
 --     lookupChoicesSchema): the overhang, what is under each part of the roof by structure id, and
@@ -37,17 +37,24 @@ alter table roof_lookups add constraint roof_lookups_checked_when_done check ((c
 alter table roof_lookups drop constraint if exists roof_lookups_choices_object;
 alter table roof_lookups add constraint roof_lookups_choices_object check (choices is null or (jsonb_typeof(choices) = 'object' and octet_length(choices::text) <= 20000));
 
--- Who checked the house is whoever saved the check. For a signed-in user: a new check (or one
--- cleared) sets it to them (or clears it); any other change keeps it as it was (it may only be
--- cleared, when the user it names is deleted). The service role (no signed-in user) writes it as
--- given: the server copies a check to a New lookup of the same outline.
+-- Who checked the house is whoever saved the check, and when is when it was saved. For a signed-in
+-- user: a new check is dated now and is theirs (whatever time or name was sent), a check cleared
+-- clears who checked it, and any other change keeps both as they were, whatever was sent (who
+-- checked it may only be cleared with the check, or when the user it names is deleted). The service
+-- role (no signed-in user) writes them as given: the server copies a check to a New lookup of the
+-- same outline.
 create or replace function tg_roof_lookups_checked_by() returns trigger
 language plpgsql set search_path = public as $$
 begin
   if auth.uid() is not null then
     if new.confirmed_at is distinct from old.confirmed_at then
-      new.confirmed_by := case when new.confirmed_at is null then null else auth.uid() end;
-    elsif new.confirmed_by is not null then
+      if new.confirmed_at is null then
+        new.confirmed_by := null;
+      else
+        new.confirmed_at := now();
+        new.confirmed_by := auth.uid();
+      end if;
+    else
       new.confirmed_by := old.confirmed_by;
     end if;
   end if;

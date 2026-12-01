@@ -18,7 +18,7 @@ import { num } from '@/lib/format';
 import { Button, cx, Dock, Icon, ReadoutStrip, RefreshCw, Satellite, X, type ReadoutCell } from '@/components/daymark';
 import { useOnline } from '../../hooks';
 import { goTo } from './ConfidenceRow';
-import { sqftValue, type PickMode, type Picking, type Takeoff, type Tracer } from './useTakeoff';
+import { sqftValue, traceDone, type PickMode, type Picking, type Takeoff, type TraceStart, type Tracer } from './useTakeoff';
 import { traceCrosses, traceSizeText } from '@/lib/roof/trace';
 
 type DockAt = 'fixed' | 'sticky';
@@ -136,10 +136,12 @@ function PickBar({
 
 /**
  * The dock while the outline is traced on the photo (P2-B): its size as it changes, and Done (keep
- * it) or Cancel. Done waits while the sides cross.
+ * it) or Cancel. Done waits while the sides cross; until a corner has moved it says what it keeps
+ * ("Keep Google's outline": nothing is saved).
  */
-function TraceBar({ ring, tracer, position }: { ring: readonly LatLng[]; tracer: Tracer; position: DockAt }) {
+function TraceBar({ ring, from, tracer, position }: { ring: readonly LatLng[]; from: TraceStart | null; tracer: Tracer; position: DockAt }) {
   const crossed = traceCrosses(ring);
+  const done = traceDone(ring, from);
   return (
     <Dock position={position} label="Trace the outline">
       <div className="space-y-2.5" data-trace-bar>
@@ -149,8 +151,8 @@ function TraceBar({ ring, tracer, position }: { ring: readonly LatLng[]; tracer:
         {crossed ? <p className="text-[15px] leading-snug font-bold text-ink-2">The sides cross: move a corner first.</p> : null}
         <div className="grid grid-cols-2 gap-3">
           <Button onClick={tracer.cancel}>Cancel</Button>
-          <Button variant="primary" disabled={crossed || ring.length < 3} onClick={() => tracer.finish()}>
-            Done
+          <Button variant="primary" disabled={done === 'wait'} onClick={() => tracer.finish()}>
+            {done === 'keep' && from?.keep ? from.keep : 'Done'}
           </Button>
         </div>
       </div>
@@ -170,7 +172,7 @@ export function TakeoffDock({
   blocked,
   children,
 }: {
-  t: Pick<Takeoff, 'estimateId' | 'address' | 'state' | 'result' | 'last' | 'picking' | 'setPicking' | 'start'> & Partial<Pick<Takeoff, 'pickMode' | 'tracing' | 'tracer' | 'addBuilding'>>;
+  t: Pick<Takeoff, 'estimateId' | 'address' | 'state' | 'result' | 'last' | 'picking' | 'setPicking' | 'start'> & Partial<Pick<Takeoff, 'pickMode' | 'tracing' | 'tracingFrom' | 'tracer' | 'addBuilding'>>;
   position: DockAt;
   readout?: ReactNode;
   note?: ReactNode;
@@ -188,7 +190,7 @@ export function TakeoffDock({
     );
   }
   if (!t.result || !t.last) return null;
-  if (t.tracing && t.tracer) return <TraceBar ring={t.tracing} tracer={t.tracer} position={position} />;
+  if (t.tracing && t.tracer) return <TraceBar ring={t.tracing} from={t.tracingFrom ?? null} tracer={t.tracer} position={position} />;
   if (t.picking !== 'off') {
     const add = t.pickMode === 'building' && t.addBuilding ? t.addBuilding : null;
     return (

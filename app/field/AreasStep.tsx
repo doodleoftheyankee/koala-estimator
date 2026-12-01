@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { codeMinimumR, JOB_TYPES, ACCESS_LEVELS, type PricingBundle } from '@/lib/pricing';
 import { areaSchema, hasDepthField, newArea, withJobType, type AreaDraft, type EstimateDraft } from '@/lib/sync/draft';
 import { ACCESS_HINTS, ACCESS_LABELS, JOB_TYPE_LABELS, num } from '@/lib/format';
@@ -25,12 +25,14 @@ import { RoofLookupButton, RoofLookupSheet, type RoofUse } from './measure/RoofL
 import { HouseCard, HouseSheet, type HouseAdd } from './measure/HouseFromAbove';
 import { SourceTag } from './measure/roof/SourceTag';
 import { sourceCurrent } from '@/lib/roof/sources';
-import { areaPick, selectOverhang, selectTrace, useHouseSelect, type HouseLookup } from '@/lib/offline/roofLookup';
-import { traceMeasurement, withTrace } from '@/lib/roof/trace';
+import { areaPick, selectOverhang, selectRoles, selectTrace, useHouseSelect, type HouseLookup } from '@/lib/offline/roofLookup';
+import { houseFaces, traceMeasurement, traceSeedsMeasure, withTrace } from '@/lib/roof/trace';
 
 const EXISTING = EXISTING_MATERIALS;
 /** The house's last satellite lookup (for useHouseSelect: the object the store holds). */
 const selectLast = (h: HouseLookup) => h.last;
+/** The house areas' faces saved for it, or null (for useHouseSelect). */
+const selectHouseFaces = (h: HouseLookup) => h.faces.house ?? null;
 /** Areas whose Measure starts on an outline traced on the photo (the house's floor or roof). */
 const TRACED_JOBS: ReadonlySet<string> = new Set(['attic', 'crawlspace', 'commercial']);
 const CAVITY_DEPTHS = [
@@ -107,23 +109,33 @@ export function AreasStep({
   const lastLookup = useHouseSelect(draft.id, address, selectLast);
   // With the outline traced on the photo (P2-B) in place of Google's.
   const traced = useHouseSelect(draft.id, address, selectTrace);
-  const satellite = satelliteHint(lastLookup ? withTrace(lastLookup.result, traced) : undefined);
+  const satellite = useMemo(() => satelliteHint(lastLookup ? withTrace(lastLookup.result, traced) : undefined), [lastLookup, traced]);
   /**
    * A new measurement for an area: an attic on the roof deck starts on the Roofline (the number picked
    * in its lookup sheet, else spray foam: the existing material or the option's recipe, as the sheet's default).
    */
   // An outline traced on the photo (P2-B) starts Measure on it, as a custom outline: inside the walls
-  // for a floor, the whole roof with the pitch for the Roofline.
+  // for a floor, the whole roof with the pitch for the Roofline. Only when the area counts all of it
+  // (no part left out, no shared wall: traceSeedsMeasure); and it is only Measure's starting point
+  // (`seeded`): the area's size stays as it was until the estimator changes it in Measure or taps Use.
   const overhangIn = useHouseSelect(draft.id, address, selectOverhang);
-  const freshMeasurement = (id: string, jobType: AreaDraft['jobType']) => {
+  const savedHouseFaces = useHouseSelect(draft.id, address, selectHouseFaces);
+  const savedRoles = useHouseSelect(draft.id, address, selectRoles);
+  const freshMeasurement = (id: string, jobType: AreaDraft['jobType']): { m: Measurement; seeded: boolean } => {
     const area = draft.areas.find((a) => a.id === id) ?? null;
     const pick = areaPick(id) ?? defaultPick(area, undefined, material);
-    if (traced && TRACED_JOBS.has(jobType)) {
-      const pitch = lastLookup ? roofFigures(lastLookup.result, { overhangIn, excluded: [], unmatchedOut: false }).mainPitch : null;
-      return traceMeasurement(traced.ring, { jobType, overhangIn, mode: pick === 'deck' && pitch !== null ? 'roofline' : 'floor', pitch });
+    if (traced && lastLookup && TRACED_JOBS.has(jobType)) {
+      const house = withTrace(lastLookup.result, traced);
+      if (traceSeedsMeasure(house, houseFaces(house, savedHouseFaces, savedRoles))) {
+        const pitch = roofFigures(lastLookup.result, { overhangIn, excluded: [], unmatchedOut: false }).mainPitch;
+        return { m: traceMeasurement(traced.ring, { jobType, overhangIn, mode: pick === 'deck' && pitch !== null ? 'roofline' : 'floor', pitch }), seeded: true };
+      }
     }
-    return newMeasurementFor(jobType, pick);
+    return { m: newMeasurementFor(jobType, pick), seeded: false };
   };
+  // A measurement Measure opened on that isn't the area's yet (the traced outline): it becomes the
+  // area's with the first change in Measure, or Use; closed without either, the area is as it was.
+  const [seed, setSeed] = useState<{ areaId: string; m: Measurement } | null>(null);
 
   const add = (jobType: AreaDraft['jobType']) => {
     const a = newArea(jobType);
@@ -152,7 +164,11 @@ export function AreasStep({
   const setMeasurement = (id: string, m: Measurement) => update((d) => withMeasurement(d, id, m));
   const unfinished = new Map(measurementChecks(draft).map((c) => [c.areaId, c]));
   const openMeasure = (id: string, field: MeasureField | null = null) => {
-    if (!draft.measurements[id]) setMeasurement(id, freshMeasurement(id, draft.areas.find((a) => a.id === id)?.jobType ?? 'attic'));
+    if (!draft.measurements[id]) {
+      const fresh = freshMeasurement(id, draft.areas.find((a) => a.id === id)?.jobType ?? 'attic');
+      if (fresh.seeded) setSeed({ areaId: id, m: fresh.m });
+      else setMeasurement(id, fresh.m);
+    }
     setRoofDone(null);
     setMeasureField(field);
     setMeasuring(id);
@@ -162,6 +178,8 @@ export function AreasStep({
       return { ...d, measurements: without(d.measurements, id) };
     });
   const measuringArea = measuring ? draft.areas.find((a) => a.id === measuring) : undefined;
+  const measuringSeed = measuringArea && !draft.measurements[measuringArea.id] && seed?.areaId === measuringArea.id ? seed.m : null;
+  const measuringNow = measuringArea ? (draft.measurements[measuringArea.id] ?? measuringSeed) : null;
 
   const setPhotoRead = (id: string, r: StoredPhotoRead) => update((d) => ({ ...d, photoReads: { ...d.photoReads, [id]: r } }));
   const decide = (id: string, key: string, decision: 'applied' | 'dismissed') =>
@@ -441,18 +459,27 @@ export function AreasStep({
         );
       })}
 
-      {measuringArea && draft.measurements[measuringArea.id] ? (
+      {measuringArea && measuringNow ? (
         <MeasureSheet
           key={measuringArea.id}
           focusField={measureField}
           area={measuringArea}
-          measurement={draft.measurements[measuringArea.id]!}
-          onChange={(m) => setMeasurement(measuringArea.id, m)}
+          measurement={measuringNow}
+          onChange={(m) => {
+            setSeed(null);
+            setMeasurement(measuringArea.id, m);
+          }}
+          onUse={measuringSeed ? () => setMeasurement(measuringArea.id, measuringSeed) : undefined}
+          replaces={measuringSeed && measuringArea.sqft > 0 ? measuringArea.sqft : null}
           onRemove={() => {
+            setSeed(null);
             removeMeasurement(measuringArea.id);
             setMeasuring(null);
           }}
-          onClose={() => setMeasuring(null)}
+          onClose={() => {
+            setSeed(null);
+            setMeasuring(null);
+          }}
           satellite={satellite}
         />
       ) : null}
@@ -469,10 +496,8 @@ export function AreasStep({
           onClose={() => setLookingUp(null)}
           // "Measure by hand" after a failed lookup opens Measure for this area straight away.
           onMeasure={() => {
-            if (!draft.measurements[lookingUpArea.id]) setMeasurement(lookingUpArea.id, freshMeasurement(lookingUpArea.id, lookingUpArea.jobType));
             setLookingUp(null);
-            setMeasureField(null);
-            setMeasuring(lookingUpArea.id);
+            openMeasure(lookingUpArea.id);
           }}
         />
       ) : null}

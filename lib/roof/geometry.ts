@@ -106,6 +106,16 @@ export function outlineIoU(a: readonly (readonly LatLng[])[], b: readonly (reado
   return union > 0 && m.a > 0 && m.b > 0 ? Math.min(1, m.both / union) : 0;
 }
 
+/**
+ * How much of the smaller of two outlines lies inside the other (the area they share over the
+ * smaller one's area), from 0 to 1: a shed inside a bigger outline is 1, though their IoU is small.
+ */
+export function outlineInside(a: readonly (readonly LatLng[])[], b: readonly (readonly LatLng[])[]): number {
+  const m = measure(a, b);
+  const small = Math.min(m.a, m.b);
+  return small > 0 ? Math.min(1, m.both / small) : 0;
+}
+
 /** A lookup's house seen from above: its outline, or its faces' shapes when it has no outline. */
 export function houseShape(r: Pick<RoofResult, 'outline' | 'faces'>): LatLng[][] {
   return r.outline.length ? r.outline : r.faces.map((f) => f.poly);

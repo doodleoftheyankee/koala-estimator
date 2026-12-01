@@ -9,7 +9,7 @@ import { DEFAULT_WASTE, takeoffData, type TakeoffData } from '@/lib/roof/roofing
 import { paperChecks, roofConfidence, type Confidence } from '@/lib/roof/confidence';
 import { asksAbout, facesWithRole, openQuestions, roofStructures, startFaces, structureRoles, type RoofStructure, type StructureRole, type StructureRoles } from '@/lib/roof/structures';
 import { addBuildingByPin, confirmHouse, selectChecks, selectRake, setLookupRoles, setLookupTrace, startRoofLookup, useHouseLookup, viewerName, type FaceChoices, type HouseLookup, type RoofLookup } from '@/lib/offline/roofLookup';
-import { photoOnly, startRing, traceCrosses, withTrace, type TracedOutline } from '@/lib/roof/trace';
+import { photoOnly, sameRing, startRing, traceCrosses, withTrace, type TracedOutline } from '@/lib/roof/trace';
 import { withBuildings, type AddedBuilding } from '@/lib/roof/buildings';
 import { num } from '@/lib/format';
 
@@ -39,11 +39,52 @@ export type Picking = 'off' | 'tap' | LatLng;
 /** What a spot tapped on the photo is for: the right house instead (Wrong house), or another building to add (P2-B). */
 export type PickMode = 'house' | 'building';
 
+/**
+ * Where tracing started: the outline it started on, and what Done does while no corner has moved
+ * ("Keep Google's outline": nothing is saved), or null when there is nothing to keep (a photo with
+ * no outline: the outline drawn is saved as it is).
+ */
+export interface TraceStart {
+  ring: LatLng[];
+  keep: string | null;
+}
+
+/** Where tracing starts: the outline traced before, else Google's outline, else a rectangle at the house. */
+export function traceStart(google: Pick<RoofResult, 'outline' | 'center'>, trace: TracedOutline | null): TraceStart {
+  const keep = trace ? 'Keep the outline' : google.outline.some((o) => o.length >= 3) ? "Keep Google's outline" : null;
+  return { ring: startRing(google, trace), keep };
+}
+
+/**
+ * What Done does with the outline being traced: wait (fewer than 3 corners, or sides that cross),
+ * keep what was there (no corner moved from where tracing started: nothing saved, no "traced by",
+ * no house check, the numbers as they were), or save it.
+ */
+export function traceDone(ring: readonly LatLng[] | null, from: TraceStart | null): 'wait' | 'keep' | 'save' {
+  if (!ring || ring.length < 3 || traceCrosses(ring)) return 'wait';
+  return from?.keep && sameRing(ring, from.ring) ? 'keep' : 'save';
+}
+
+/** What the spot being picked becomes: nothing while tracing (the outline editor has the photo), else as asked. */
+export function nextPick(
+  prev: { lookupId: string; at: 'tap' | LatLng; mode: PickMode } | null,
+  at: Picking,
+  mode: PickMode | undefined,
+  lookupId: string | null,
+  tracing: boolean,
+): { lookupId: string; at: 'tap' | LatLng; mode: PickMode } | null {
+  if (tracing) return prev;
+  return at === 'off' || lookupId === null ? null : { lookupId, at, mode: mode ?? prev?.mode ?? 'house' };
+}
+
 /** Tracing the outline on the photo (P2-B): start (from the outline traced, else Google's), move, then Done or Cancel. */
 export interface Tracer {
   start: () => void;
   move: (ring: LatLng[]) => void;
-  /** Keeps the outline (and, the estimator having drawn it on the house, checks the house). False when it can't be kept yet. */
+  /**
+   * Keeps the outline (and, the estimator having drawn it on the house, checks the house). With no
+   * corner moved, keeps what was there instead (nothing saved). False when it can't be kept yet.
+   */
   finish: () => boolean;
   cancel: () => void;
   /** Back to Google's outline. */
@@ -100,6 +141,8 @@ export interface Takeoff {
   setPicking: (p: Picking, mode?: PickMode) => void;
   /** The outline being traced on the photo, while tracing (P2-B), else null. */
   tracing: LatLng[] | null;
+  /** Where that tracing started, and what Done keeps while no corner has moved; null when not tracing. */
+  tracingFrom: TraceStart | null;
   tracer: Tracer;
   /** Adds the roof at a spot tapped on the photo as another building (P2-B); says how it went. */
   addBuilding: (pin: LatLng) => void;
@@ -163,8 +206,9 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     // The report's "Check on site" is the house's, in its words for paper, and says first what the
     // screen still asks: another house than typed, and a lower roof nobody has answered.
     const warnings = paperChecks(result, houseChoices, { confirmed, mismatch: confidence?.mismatch ?? null, structures, open });
-    return takeoffData(result, houseChoices, wastePct, new Date(last.lookedUpAt), { warnings, near, unanswered: open.flatMap((s) => s.faces), checks });
-  }, [result, houseChoices, wastePct, last, confirmed, near, confidence, structures, open, checks]);
+    // With the other buildings kept with the house, as the dock counts them (Copy summary and the report say the same numbers).
+    return takeoffData(result, houseChoices, wastePct, new Date(last.lookedUpAt), { warnings, near, unanswered: open.flatMap((s) => s.faces), checks, buildings });
+  }, [result, houseChoices, wastePct, last, confirmed, near, confidence, structures, open, checks, buildings]);
   // Kept for the result it was started on, so a new result ends it.
   const [pickFor, setPickFor] = useState<{
     lookupId: string;
@@ -177,25 +221,33 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
   // The actions are kept the same while what they act on is (P1-G): a part that takes only these
   // and values a face toggle doesn't change (the house check, the source line) doesn't render again.
   const lookupId = last?.lookupId ?? null;
-  const setPicking = useCallback(
-    (at: Picking, mode?: PickMode) => setPickFor((prev) => (at === 'off' || lookupId === null ? null : { lookupId, at, mode: mode ?? prev?.mode ?? 'house' })),
-    [lookupId],
-  );
   // Tracing the outline on the photo (P2-B), for the lookup it was started on.
-  const [traceFor, setTraceFor] = useState<{ lookupId: string; ring: LatLng[] } | null>(null);
-  const tracing = traceFor && last && traceFor.lookupId === last.lookupId ? traceFor.ring : null;
+  const [traceFor, setTraceFor] = useState<{ lookupId: string; ring: LatLng[]; from: TraceStart } | null>(null);
+  const traced = traceFor && last && traceFor.lookupId === last.lookupId ? traceFor : null;
+  const tracing = traced?.ring ?? null;
+  const tracingFrom = traced?.from ?? null;
+  // While tracing, the photo is the outline editor's: "Tap the right roof" waits until Done or Cancel.
+  const tracingNow = tracing !== null;
+  const setPicking = useCallback((at: Picking, mode?: PickMode) => setPickFor((prev) => nextPick(prev, at, mode, lookupId, tracingNow)), [lookupId, tracingNow]);
   const confirmed0 = state.confirmed;
   const tracer: Tracer = useMemo(
     () => ({
       start: () => {
         if (!google || lookupId === null) return;
         setPickFor(null);
-        setTraceFor({ lookupId, ring: startRing(google, trace) });
+        const from = traceStart(google, trace);
+        setTraceFor({ lookupId, ring: from.ring, from });
       },
       move: (ring) => setTraceFor((t) => (t ? { ...t, ring } : t)),
       finish: () => {
         const ring = tracing;
-        if (!ring || ring.length < 3 || traceCrosses(ring)) return false;
+        const done = traceDone(ring, tracingFrom);
+        if (done === 'wait' || !ring) return false;
+        // Opened and kept as it was: what was there stays (nothing saved, no check, no "traced by").
+        if (done === 'keep') {
+          setTraceFor(null);
+          return true;
+        }
         setLookupTrace(estimateId, address, { ring, by: viewerName(), at: new Date().toISOString(), checked: false });
         // The estimator drew it on the house they mean: that is the house check.
         if (!confirmed0) confirmHouse(estimateId, address);
@@ -208,7 +260,7 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
         if (trace) setLookupTrace(estimateId, address, { ...trace, checked });
       },
     }),
-    [google, lookupId, trace, tracing, estimateId, address, confirmed0],
+    [google, lookupId, trace, tracing, tracingFrom, estimateId, address, confirmed0],
   );
   const [building, setBuilding] = useState<{ busy: boolean; note: string | null }>({ busy: false, note: null });
   const addBuilding = useCallback(
@@ -269,6 +321,7 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     pickMode,
     setPicking,
     tracing,
+    tracingFrom,
     tracer,
     addBuilding,
     building,
@@ -387,6 +440,7 @@ export function toastScope(t: { address: string; lookupId: string | null; runnin
 /** What screen readers hear about the lookup: its status only (not the seconds, not every number change). */
 export function statusText(state: Pick<HouseLookup, 'running' | 'last'>, label: string): string {
   if (state.running) return state.running.pin ? 'Looking up the roof you tapped.' : `Looking up ${label}.`;
+  if (state.last && photoOnly(state.last.result)) return 'No roof data here: trace the outline on the photo.';
   return state.last ? `Found the roof${state.last.reused ? ': a saved lookup' : ''}.` : '';
 }
 

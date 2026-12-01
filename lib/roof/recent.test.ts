@@ -4,6 +4,8 @@ import crossGable from './__fixtures__/roof-takeoff/3-cross-gable.json';
 import { nearestHouse, NEAR_M, openingNumbers, readRecentRows, RECENT_COLUMNS, recentLookups, RECENT_LIMIT, recentSummary, SUMMARY_VERSION, type RecentDb, type RecentRow } from './recent';
 import { compactTakeoff, RESULT_FORMAT, roofFigures, roundSqft, SQFT_PER_M2, takeoffSchema, type RoofResult } from './lookup';
 import { roofStructures, startFaces, structureRoles } from './structures';
+import { fromMeters, startRing, toMeters, withTrace } from './trace';
+import type { LookupChoices } from './choices';
 
 const read = (body: unknown): RoofResult => compactTakeoff(takeoffSchema.parse(structuredClone(body)));
 const ELKTON = read(fixture);
@@ -231,7 +233,7 @@ describe('readRecentRows (P1-G)', () => {
     const { db, queries } = fakeDb(table);
     const rows = await readRecentRows(db);
     expect(queries).toHaveLength(2);
-    expect(queries[1]).toEqual({ columns: 'id, result', filters: [['in', 'id', ['older', 'stale']]], order: null, limit: null });
+    expect(queries[1]).toEqual({ columns: 'id, result, choices', filters: [['in', 'id', ['older', 'stale']]], order: null, limit: null });
     const out = recentLookups(rows, ME);
     expect(out.map((r) => r.id)).toEqual(['new', 'older', 'stale']);
     expect(out[1]).toMatchObject({ atticFloorSqft: openingNumbers(CROSS).atticFloorSqft, deckSqft: openingNumbers(CROSS).deckSqft });
@@ -241,7 +243,7 @@ describe('readRecentRows (P1-G)', () => {
   it('still lists lookups before the summary column is there (its migration not run yet)', async () => {
     const { db, queries } = fakeDb([stored('a', 1, ELKTON), stored('b', 2, CROSS)], { summaryColumn: false });
     const out = recentLookups(await readRecentRows(db), ME);
-    expect(queries.map((q) => q.columns)).toEqual([RECENT_COLUMNS, RECENT_COLUMNS.replace(', summary', ''), 'id, result']);
+    expect(queries.map((q) => q.columns)).toEqual([RECENT_COLUMNS, RECENT_COLUMNS.replace(', summary', ''), 'id, result, choices']);
     expect(out.map((r) => r.atticFloorSqft)).toEqual([openingNumbers(ELKTON).atticFloorSqft, openingNumbers(CROSS).atticFloorSqft]);
   });
 
@@ -255,5 +257,44 @@ describe('readRecentRows (P1-G)', () => {
   it('fails plainly when the rows cannot be read', async () => {
     const { db } = fakeDb([stored('a', 1, ELKTON)], { refuse: 'permission denied for table roof_lookups' });
     await expect(readRecentRows(db)).rejects.toThrow('permission denied for table roof_lookups');
+  });
+});
+
+// Review (wave 2): a row says the numbers its lookup opens on, which follow the choices saved with
+// it (the outline traced on the photo, the other buildings, the overhang, the answers): the summary
+// is written again as they are saved, and an older row is worked out from its result and its choices.
+describe('the numbers follow the choices saved with the lookup', () => {
+  const CROSS = read(crossGable);
+  const ring = startRing(CROSS);
+  const xy = toMeters(ring, ring[0]!);
+  const east = xy.map((p, i) => ({ i, x: p[0] })).sort((a, b) => b.x - a.x).slice(0, 2).map((e) => e.i);
+  const grown = fromMeters(xy.map((p, i) => (east.includes(i) ? ([p[0] + 2, p[1]] as [number, number]) : p)), ring[0]!);
+  const choices: LookupChoices = {
+    overhangIn: 18,
+    roles: {},
+    faces: {},
+    wastePct: null,
+    trace: { ring: grown, by: 'Eddie', at: '2026-12-01T12:00:00.000Z', checked: false },
+  };
+  /** What the screen opens on with these choices (useTakeoff). */
+  const screen = (r: RoofResult, c: LookupChoices) => {
+    const t = withTrace(r, c.trace ?? null);
+    const structures = roofStructures(t);
+    const roles = structureRoles(t, structures, c.roles);
+    return roofFigures(t, { overhangIn: c.overhangIn ?? 12, ...(c.faces.house ?? startFaces(t, structures, roles, 'house')) });
+  };
+
+  it('openingNumbers with the choices is the screen with them; none is as before', () => {
+    const f = screen(CROSS, choices);
+    expect(openingNumbers(CROSS, choices)).toMatchObject({ atticFloorSqft: f.floorSqft, deckSqft: f.deckSqft });
+    expect(roundSqft(f.floorSqft)).not.toBe(roundSqft(openingNumbers(CROSS).atticFloorSqft!));
+    expect(openingNumbers(CROSS, null)).toEqual(openingNumbers(CROSS));
+    expect(recentSummary(CROSS, choices)).toEqual({ v: SUMMARY_VERSION, ...openingNumbers(CROSS, choices) });
+  });
+
+  it('a row read from its result uses the choices saved with it', async () => {
+    const { db } = fakeDb([stored('old', 1, CROSS, { summary: null, choices })]);
+    const [r] = recentLookups(await readRecentRows(db), ME);
+    expect(r!.atticFloorSqft).toBe(screen(CROSS, choices).floorSqft);
   });
 });

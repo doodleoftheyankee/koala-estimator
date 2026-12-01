@@ -2,15 +2,20 @@
 // owner's RLS shows everyone's) turned into short rows with the headline numbers. The numbers are
 // the ones the lookup opens on (the dock's): the attic floor and roof deck at the usual overhang,
 // with a lower roof nobody has answered left out and said as "+520 sq ft lower roof?" (never Roof
-// Takeoff's own attic floor, which counts the garage). They are worked out once, as the lookup
-// finishes (recentSummary, saved by lib/roof/log), so the list reads summary columns only, never
+// Takeoff's own attic floor, which counts the garage), and with the choices saved with the lookup (a
+// traced outline, other buildings, the overhang, the answers) once there are any. They are worked
+// out as the lookup finishes and again as its choices are saved (recentSummary, saved by lib/roof/log
+// and PATCH /api/roof/[id]), so the list reads summary columns only, never
 // the stored results with their faces, outlines and edges (P1-G); a lookup saved before that has
 // its result read alone. app/api/roof reads the rows with the person's own client (readRecentRows)
 // and maps them here.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { addressKey, DEFAULT_OVERHANG_IN, isRoofResult, mainPitch, metersBetween, RESULT_FORMAT, roofFigures, roundSqft, SQFT_PER_M2, type LatLng, type RoofResult, type RoofSegment } from './lookup';
 import { tappedTitle } from './roofing';
-import { defaultRoles, openQuestions, partFloorSqft, roofStructures, startFaces } from './structures';
+import { openQuestions, partFloorSqft, roofStructures, startFaces, structureRoles } from './structures';
+import { withTrace } from './trace';
+import { withBuildings } from './buildings';
+import { readChoices, type LookupChoices } from './choices';
 
 /** How many recent lookups the page lists. */
 export const RECENT_LIMIT = 10;
@@ -31,10 +36,11 @@ export const RECENT_COLUMNS = 'id, created_at, created_by, address, pin_lat, pin
 const BEFORE_SUMMARY = RECENT_COLUMNS.replace(', summary', '');
 
 /**
- * What the recent list shows of a lookup, worked out as it finishes. Raise SUMMARY_VERSION when
- * openingNumbers changes what it gives: an older summary is then worked out again from its result.
+ * What the recent list shows of a lookup, worked out as it finishes and again as its choices are
+ * saved (PATCH /api/roof/[id]). Raise SUMMARY_VERSION when openingNumbers changes what it gives: an
+ * older summary is then worked out again from its result and its choices (2: with the choices).
  */
-export const SUMMARY_VERSION = 1;
+export const SUMMARY_VERSION = 2;
 export interface RecentSummary {
   v: number;
   atticFloorSqft: number | null;
@@ -63,6 +69,8 @@ export interface RecentRow {
   summary?: unknown;
   /** The stored result, read only for a listed lookup without a summary: its numbers are worked out from it. */
   result?: unknown;
+  /** The choices saved with it, read with the result: the numbers follow them. */
+  choices?: unknown;
   /** result.segments (for the pitch when the result isn't one this app reads). */
   segments?: unknown;
   /** result.point: where Google placed the address (or the spot looked up). */
@@ -103,23 +111,28 @@ function pitchOf(segments: unknown): number | null {
 }
 
 /**
- * The numbers a lookup opens on, as the dock shows them: the attic floor and roof deck at the usual
- * overhang with the starting answers (a lower roof nobody answered is out), and those lower roofs by
+ * The numbers a lookup opens on, as the dock shows them: the attic floor and roof deck with the
+ * choices saved with it (the outline traced on the photo, the overhang, the answers about its parts,
+ * the faces, the other buildings counted as living space), else at the usual overhang with the
+ * starting answers (a lower roof nobody answered is out), and the lower roofs still unanswered by
  * the number the screen says them by (their floor inside the walls). No attic floor or roof deck when
  * the parts left out add up to more than the whole roof (never a bare 0).
  */
-export function openingNumbers(r: RoofResult): Pick<RecentLookup, 'atticFloorSqft' | 'deckSqft' | 'lowerRoofSqft' | 'mainPitch'> {
+export function openingNumbers(google: RoofResult, choices: LookupChoices | null = null): Pick<RecentLookup, 'atticFloorSqft' | 'deckSqft' | 'lowerRoofSqft' | 'mainPitch'> {
+  const r = withTrace(google, choices?.trace ?? null);
   const structures = roofStructures(r);
-  const roles = defaultRoles(r, structures);
-  const house = { overhangIn: DEFAULT_OVERHANG_IN, ...startFaces(r, structures, roles, 'house') };
-  const f = roofFigures(r, house);
-  const lower = roundSqft(openQuestions(structures, roles).reduce((sum, s) => sum + partFloorSqft(r, s, DEFAULT_OVERHANG_IN), 0));
-  return { atticFloorSqft: f.overLeftOut ? null : f.floorSqft, deckSqft: f.overLeftOut ? null : f.deckSqft, lowerRoofSqft: lower > 0 ? lower : null, mainPitch: f.mainPitch };
+  const roles = structureRoles(r, structures, choices?.roles ?? {});
+  const overhangIn = choices?.overhangIn ?? DEFAULT_OVERHANG_IN;
+  const house = { overhangIn, rakeIn: choices?.rakeIn ?? null, ...(choices?.faces.house ?? startFaces(r, structures, roles, 'house')) };
+  const own = roofFigures(r, house);
+  const f = withBuildings(own, choices?.buildings ?? [], 'attic', overhangIn);
+  const lower = roundSqft(openQuestions(structures, roles).reduce((sum, s) => sum + partFloorSqft(r, s, overhangIn), 0));
+  return { atticFloorSqft: own.overLeftOut ? null : f.floorSqft, deckSqft: own.overLeftOut ? null : f.deckSqft, lowerRoofSqft: lower > 0 ? lower : null, mainPitch: f.mainPitch };
 }
 
-/** The summary the recent list keeps of a lookup (saved with it as it finishes). */
-export function recentSummary(r: RoofResult): RecentSummary {
-  return { v: SUMMARY_VERSION, ...openingNumbers(r) };
+/** The summary the recent list keeps of a lookup: saved with it as it finishes, and again as its choices are saved. */
+export function recentSummary(r: RoofResult, choices: LookupChoices | null = null): RecentSummary {
+  return { v: SUMMARY_VERSION, ...openingNumbers(r, choices) };
 }
 
 const numberOrNull = (v: unknown) => v === null || (typeof v === 'number' && Number.isFinite(v));
@@ -149,11 +162,14 @@ export async function readRecentRows(db: RecentDb, limit = RECENT_LIMIT): Promis
     .filter((r) => !summaryNumbers(r.summary))
     .map((r) => r.id);
   if (!missing.length) return rows;
-  const { data: full, error: fullError } = await db.from('roof_lookups').select('id, result').in('id', missing);
+  const { data: full, error: fullError } = await db.from('roof_lookups').select('id, result, choices').in('id', missing);
   // Listed all the same, without the numbers.
   if (fullError) console.error('[roof] could not read the results of older recent lookups', fullError.message);
-  const results = new Map(((full ?? []) as unknown as Array<{ id: string; result: unknown }>).map((r) => [r.id, r.result]));
-  return rows.map((r) => (results.has(r.id) ? { ...r, result: results.get(r.id) } : r));
+  const results = new Map(((full ?? []) as unknown as Array<{ id: string; result: unknown; choices: unknown }>).map((r) => [r.id, r]));
+  return rows.map((r) => {
+    const got = results.get(r.id);
+    return got ? { ...r, result: got.result, choices: got.choices } : r;
+  });
 }
 
 /** The key of the house a lookup is of: the address Google matched, the address typed, or the spot. */
@@ -208,7 +224,7 @@ export function recentLookups(rows: readonly RecentRow[], me: string, names: Rea
     const roof = number(row.roof);
     const numbers =
       summaryNumbers(row.summary) ??
-      (isRoofResult(row.result) ? openingNumbers(row.result) : { atticFloorSqft: null, deckSqft: null, lowerRoofSqft: null, mainPitch: pitchOf(row.segments) });
+      (isRoofResult(row.result) ? openingNumbers(row.result, readChoices(row.choices)) : { atticFloorSqft: null, deckSqft: null, lowerRoofSqft: null, mainPitch: pitchOf(row.segments) });
     const spot = row.pin_lat !== null && row.pin_lng !== null ? { lat: row.pin_lat, lng: row.pin_lng } : null;
     const near = !matched && !row.address && spot ? nearestHouse(rows, spot) : null;
     return {

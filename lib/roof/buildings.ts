@@ -2,8 +2,9 @@
 // a workshop, an in-law suite. Google's lookup measures one building; Roof Takeoff's contract 1.3
 // also sends the other buildings in Google's files (otherBuildings, free), and any other roof can
 // be looked up by a tap on the photo (a pin lookup) that adds it here instead of replacing the house.
-// The same building is never counted twice: one that overlaps the house or a building already kept
-// by SAME_OUTLINE_IOU or more (lib/roof/geometry) is said to be there already.
+// The same building is never counted twice: one that overlaps the house (the outline the numbers
+// use: traced on the photo when it was) or a building already kept by SAME_OUTLINE_IOU or more, or
+// lies mostly inside it (MOSTLY_INSIDE), is said to be there already (lib/roof/geometry).
 //
 // Each building has a role, as a lower roof has (what is under it): a Garage (its ceiling counts in
 // the Garage area), living space (its floor counts with the attic floor and its walls with the wall
@@ -11,7 +12,7 @@
 // faces of its own): its footprint less the overhang all round. The dock and Use add the buildings
 // counted to the house's number, and the takeoff lists each with its subtotal. Pure.
 import { z } from 'zod';
-import { outlineIoU, SAME_OUTLINE_IOU } from './geometry';
+import { outlineInside, outlineIoU, SAME_OUTLINE_IOU } from './geometry';
 import { atticFloorM2, FT_PER_M, M_PER_IN, SQFT_PER_M2, usesWallRun, wallRunM, type LatLng, type OtherBuilding, type RoofFigures, type RoofJob, type RoofResult } from './lookup';
 import { ringAreaM2, ringPerimeterM } from './trace';
 
@@ -54,25 +55,42 @@ const biggest = (rings: readonly (readonly LatLng[])[]): LatLng[] | null => {
   return ring && ring.length >= 3 ? ring.map((p) => ({ ...p })) : null;
 };
 
-/** The other buildings Google sent that could be added, nearest first, with their size seen from above. */
-export function candidateBuildings(r: Pick<RoofResult, 'otherBuildings'>, kept: readonly AddedBuilding[] = []): Array<{ index: number; building: OtherBuilding; sqft: number; ring: LatLng[] }> {
-  const out: Array<{ index: number; building: OtherBuilding; sqft: number; ring: LatLng[] }> = [];
+/** A building that lies this much (or more) inside another outline is that one (a shed inside a house traced round it). */
+export const MOSTLY_INSIDE = 0.6;
+
+/** Whether two outlines are the same building: the same shape (IoU), or one mostly inside the other. */
+const sameBuilding = (a: readonly (readonly LatLng[])[], b: readonly (readonly LatLng[])[]) => outlineIoU(a, b) >= SAME_OUTLINE_IOU || outlineInside(a, b) >= MOSTLY_INSIDE;
+
+/**
+ * The other buildings Google sent that could be added, nearest first, with their size seen from
+ * above and their floor inside the walls at this overhang (what the building counts once added).
+ * Not one that is the house (`house`: the outline the numbers use, traced on the photo when it was)
+ * or a building already kept.
+ */
+export function candidateBuildings(
+  r: Pick<RoofResult, 'otherBuildings'>,
+  kept: readonly AddedBuilding[] = [],
+  house: readonly (readonly LatLng[])[] = [],
+  overhangIn = 0,
+): Array<{ index: number; building: OtherBuilding; sqft: number; floorSqft: number; ring: LatLng[] }> {
+  const out: Array<{ index: number; building: OtherBuilding; sqft: number; floorSqft: number; ring: LatLng[] }> = [];
   (r.otherBuildings ?? []).forEach((building, index) => {
     const ring = biggest(building.polys);
     if (!ring) return;
-    if (kept.some((b) => outlineIoU([b.ring], [ring]) >= SAME_OUTLINE_IOU)) return;
-    out.push({ index, building, sqft: building.areaM2 * SQFT_PER_M2, ring });
+    if (alreadyCounted(ring, { outline: house }, kept)) return;
+    out.push({ index, building, sqft: building.areaM2 * SQFT_PER_M2, floorSqft: buildingNumbers({ ring }, overhangIn).floorSqft, ring });
   });
   return out;
 }
 
 /**
- * Whether an outline is a building already counted: the house itself, or a building already kept.
- * The name of the one it is, or null.
+ * Whether an outline is a building already counted: the house itself (`house.outline`: the outline
+ * the numbers use, traced on the photo when it was), or a building already kept. The name of the one
+ * it is, or null.
  */
-export function alreadyCounted(ring: readonly LatLng[], house: Pick<RoofResult, 'outline'>, kept: readonly AddedBuilding[]): string | null {
-  if (house.outline.length && outlineIoU(house.outline, [ring]) >= SAME_OUTLINE_IOU) return 'the house';
-  const same = kept.find((b) => outlineIoU([b.ring], [ring]) >= SAME_OUTLINE_IOU);
+export function alreadyCounted(ring: readonly LatLng[], house: { outline: readonly (readonly LatLng[])[] }, kept: readonly AddedBuilding[]): string | null {
+  if (house.outline.length && sameBuilding(house.outline, [ring])) return 'the house';
+  const same = kept.find((b) => sameBuilding([b.ring], [ring]));
   return same ? same.name : null;
 }
 

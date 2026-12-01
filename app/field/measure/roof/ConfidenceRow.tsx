@@ -139,6 +139,8 @@ export const ConfidenceRow = memo(function ConfidenceRow({
   confidence,
   confirmed,
   check = null,
+  needsConfirm = confidence.needsConfirm,
+  tracing = false,
   picking,
   busy,
   pitchInDock = false,
@@ -154,6 +156,10 @@ export const ConfidenceRow = memo(function ConfidenceRow({
   confirmed: boolean;
   /** Who checked the house and when, once it is checked. */
   check?: LookupCheck | null;
+  /** Whether the house check is asked (the takeoff's: a photo with no roof data is checked by tracing it); default the confidence's. */
+  needsConfirm?: boolean;
+  /** The outline is being traced on the photo: that is the house check, so the row asks nothing and offers no other roof. */
+  tracing?: boolean;
   picking: Picking;
   /** A lookup is running for this house. */
   busy: boolean;
@@ -164,7 +170,7 @@ export const ConfidenceRow = memo(function ConfidenceRow({
   onConfirm: () => void;
 }) {
   const pin = result.precision === 'PIN';
-  const ask = confidence.needsConfirm && picking === 'off';
+  const ask = needsConfirm && picking === 'off' && !tracing;
   const site = checkOnSite(result, f, job, true);
   // A reason in the words for this area where it has them ("… Turn it on below if it is over the attic.").
   const words = (r: ConfidenceReason) => site.find((s) => s !== r.text && s.startsWith(r.text)) ?? r.text;
@@ -249,7 +255,7 @@ export const ConfidenceRow = memo(function ConfidenceRow({
           })}
         </ul>
       ) : null}
-      {!ask && picking === 'off' ? (
+      {!ask && picking === 'off' && !tracing ? (
         <Button variant="ghost" size="sm" icon={Pointer} onClick={() => onPick('tap')} disabled={busy} className="-ml-2 px-2 text-[15px]">
           Wrong house? Tap the right roof
         </Button>
