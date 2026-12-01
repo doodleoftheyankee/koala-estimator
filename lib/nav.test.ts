@@ -45,6 +45,7 @@ describe('the app menu', () => {
       'Roof lookup /field/roof',
       'Blower door /field/blower-door',
       'Jobs /jobs',
+      'Appointments /appointments',
       'Pricing /admin/pricing',
       'Rebate programs /admin/rebates',
       'Business profile /admin/business',
@@ -59,6 +60,7 @@ describe('the app menu', () => {
       'Roof lookup /field/roof',
       'Blower door /field/blower-door',
       'All my estimates /estimates',
+      'Appointments /appointments',
     ]);
     expect(allItems(menuFor('crew')).map((i) => `${i.label} ${i.href}`)).toEqual(['Jobs /crew', 'Blower door /field/blower-door']);
     for (const role of ROLES) expect(allItems(menuFor(role)).map((i) => i.label)).not.toContain('Learning');

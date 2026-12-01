@@ -30,8 +30,13 @@ D -f tests/sql/00_supabase_stub.sql
 for f in supabase/migrations/*.sql; do D -f "$f"; done
 D -f tests/sql/01_grants.sql
 # The grants are production's (review B database-B5): signed-in users cannot take quote numbers,
-# read the counters or write price requests themselves.
-GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_number(int)', 'execute') or has_table_privilege('authenticated', 'quote_number_counters', 'select') or has_table_privilege('authenticated', 'price_approvals', 'insert')")"
+# read the counters or write price requests themselves, nor write appointments (directly or through
+# the crew view) or call the server's appointment import; the public reads no appointment.
+GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_number(int)', 'execute') or has_table_privilege('authenticated', 'quote_number_counters', 'select') or has_table_privilege('authenticated', 'price_approvals', 'insert')
+  or has_function_privilege('authenticated', 'appointments_apply_import(jsonb, jsonb)', 'execute') or has_table_privilege('authenticated', 'appointments', 'insert')
+  or has_table_privilege('authenticated', 'appointments', 'update') or has_table_privilege('authenticated', 'appointments', 'delete')
+  or has_table_privilege('authenticated', 'crew_appointment_view', 'update') or has_table_privilege('anon', 'appointments', 'select')
+  or has_table_privilege('anon', 'crew_appointment_view', 'select') or has_table_privilege('anon', 'appointment_people', 'select')")"
 if [ "$GRANTS" != f ]; then echo "The test database grants signed-in users more than production does" >&2; exit 2; fi
 D -c "do \$\$ begin create role authenticator login noinherit; exception when duplicate_object then null; end \$\$" -c "grant anon, authenticated, service_role to authenticator"
 D -c "insert into auth.users (id, email) select (u->>'id')::uuid, u->>'email' from jsonb_array_elements('$(cat tests/e2e/users.json)'::jsonb) u"

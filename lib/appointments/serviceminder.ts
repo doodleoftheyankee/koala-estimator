@@ -1,0 +1,296 @@
+// Reads the scheduling system's appointment download (a CSV the office uploads on /appointments)
+// into appointments. The system's name is in one constant (SOURCE_LABEL), used for headings; the
+// services, people and parts in a file are the franchise's own data, never code. Header names match
+// whatever their case and spacing, columns may come in any order or be missing (only Id, Service and
+// ScheduledStart are required), and columns this file does not know are the franchise's custom
+// questions: kept as custom fields. A row that cannot be read becomes a problem and is left out;
+// nothing here throws. Pure.
+
+import { validTimeZone } from '@/lib/format';
+import { STATE_NAMES } from '@/lib/quotes/consent';
+import { parseCsvRecords } from './csv';
+import { parseDuration, parseServiceMinderDateTime } from './time';
+
+/** appointments.source for rows from this download. */
+export const SOURCE = 'serviceminder';
+/** The system's name, for headings ("Import from …", "Removed from …"). The only place it is written. */
+export const SOURCE_LABEL = 'ServiceMinder';
+
+/** The largest file and the most rows one import takes (a server action's body is at most 1 MB). */
+export const MAX_IMPORT_BYTES = 900 * 1024;
+export const MAX_IMPORT_ROWS = 5000;
+
+/** Something in the file that could not be used. `line` is the spreadsheet row (the header is row 1). */
+export interface ImportProblem {
+  line: number;
+  message: string;
+}
+
+/** One appointment as the file has it, cleaned up: no mapping to the app's people, crews or kinds yet. */
+export interface ParsedAppointment {
+  /** The spreadsheet row it came from (the header is row 1). */
+  line: number;
+  externalId: string;
+  externalContactId: string | null;
+  service: string;
+  /** ISO 8601 instant (UTC). */
+  startsAt: string;
+  /** The business day it is on (YYYY-MM-DD). */
+  localDay: string;
+  durationMinutes: number | null;
+  durationText: string | null;
+  timeframe: string | null;
+  customerName: string | null;
+  /** Lowercased. */
+  email: string | null;
+  phone: string | null;
+  street: string | null;
+  street2: string | null;
+  city: string | null;
+  /** Two capital letters (a state's full name is turned into its code), else null. */
+  state: string | null;
+  zip: string | null;
+  /** Trimmed, in file order, repeats kept ("Sales, Sales"). */
+  parts: string[];
+  agentName: string | null;
+  additionalAgents: string[];
+  notes: string | null;
+  flashMessage: string | null;
+  constraints: string | null;
+  /** Every column this file does not know, by its header, when the row has an answer. */
+  customFields: Record<string, string>;
+}
+
+export interface ServiceMinderParse {
+  rows: ParsedAppointment[];
+  problems: ImportProblem[];
+  /** Distinct services, people (agents and additional agents) and parts, in first-seen order. */
+  serviceNames: string[];
+  peopleNames: string[];
+  partNames: string[];
+  /** The first and last business day with an appointment (YYYY-MM-DD), null when there are none. */
+  firstDay: string | null;
+  lastDay: string | null;
+}
+
+/** The download's own columns, as it names them. Any other column is a custom field. */
+export const STANDARD_COLUMNS = [
+  'Id',
+  'ContactId',
+  'Service',
+  'Parts',
+  'ScheduledStart',
+  'Duration',
+  'Timeframe',
+  'ActualStart',
+  'ActualDuration',
+  'Name',
+  'Email',
+  'Phone',
+  'Address1',
+  'Address2',
+  'City',
+  'State',
+  'Zip',
+  'ServiceAgentName',
+  'AdditionalAgents',
+  'Notes',
+  'Constraints',
+  'FlashMessage',
+  'EnRouteDisplay',
+  'GeoZones',
+] as const;
+export type StandardColumn = (typeof STANDARD_COLUMNS)[number];
+
+export const REQUIRED_COLUMNS = ['Id', 'Service', 'ScheduledStart'] as const satisfies readonly StandardColumn[];
+
+/** A header as it is matched: case, spaces and punctuation do not count ("Scheduled Start" = "ScheduledStart"). */
+export function headerKey(header: string): string {
+  return header.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** A name as it is matched (people, services, parts): case and repeated spaces do not count. */
+export function nameKey(name: string): string {
+  return name.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+const STANDARD_BY_KEY = new Map<string, StandardColumn>(STANDARD_COLUMNS.map((c) => [headerKey(c), c]));
+const STATE_CODES = new Map<string, string>(Object.entries(STATE_NAMES).map(([code, name]) => [nameKey(name), code]));
+
+const oneLine = (v: string): string | null => {
+  const s = v.replace(/\s+/g, ' ').trim();
+  return s === '' ? null : s;
+};
+
+const multiLine = (v: string): string | null => {
+  const s = v
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/[ \t]+$/, ''))
+    .join('\n')
+    .trim();
+  return s === '' ? null : s;
+};
+
+const list = (v: string, separators: RegExp): string[] =>
+  v
+    .split(separators)
+    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+function stateCode(v: string): string | null {
+  const s = oneLine(v);
+  if (!s) return null;
+  if (/^[a-z]{2}$/i.test(s)) return s.toUpperCase();
+  return STATE_CODES.get(nameKey(s.replace(/\./g, ''))) ?? null;
+}
+
+function zipCode(v: string): string | null {
+  const s = oneLine(v);
+  if (!s) return null;
+  // A spreadsheet that saw a number dropped the leading zero ("7030" for 07030).
+  return /^\d{4}$/.test(s) ? `0${s}` : s;
+}
+
+/** Distinct values by nameKey, first spelling kept, in order. */
+function distinct(values: Iterable<string>): string[] {
+  const seen = new Map<string, string>();
+  for (const v of values) if (!seen.has(nameKey(v))) seen.set(nameKey(v), v);
+  return [...seen.values()];
+}
+
+function result(rows: ParsedAppointment[], problems: ImportProblem[]): ServiceMinderParse {
+  const days = rows.map((r) => r.localDay).sort();
+  return {
+    rows,
+    problems,
+    serviceNames: distinct(rows.map((r) => r.service)),
+    peopleNames: distinct(rows.flatMap((r) => [...(r.agentName ? [r.agentName] : []), ...r.additionalAgents])),
+    partNames: distinct(rows.flatMap((r) => r.parts)),
+    firstDay: days[0] ?? null,
+    lastDay: days.at(-1) ?? null,
+  };
+}
+
+/**
+ * The appointments in a download, read in `timeZone` (the business time zone), with a problem for
+ * each row left out. A file without the required columns gives no rows and one problem.
+ */
+export function parseServiceMinderExport(text: string, opts: { timeZone: string }): ServiceMinderParse {
+  const fatal = (message: string, line = 1) => result([], [{ line, message }]);
+  const timeZone = validTimeZone(opts.timeZone);
+  if (!timeZone) return fatal(`The business time zone "${opts.timeZone}" is not a time zone, so no time in the file can be read.`);
+
+  const records = parseCsvRecords(text);
+  const header = records[0];
+  if (!header) return fatal('The file is empty.');
+
+  // Where each column is: the first column with a standard name wins; the rest are custom fields.
+  const at = new Map<StandardColumn, number>();
+  const custom: Array<{ index: number; label: string }> = [];
+  const labels = new Set<string>();
+  header.fields.forEach((raw, index) => {
+    const name = raw.replace(/\s+/g, ' ').trim();
+    const std = STANDARD_BY_KEY.get(headerKey(name));
+    if (std && !at.has(std)) {
+      at.set(std, index);
+      return;
+    }
+    let label = name || `Column ${index + 1}`;
+    for (let n = 2; labels.has(nameKey(label)); n++) label = `${name || `Column ${index + 1}`} (${n})`;
+    labels.add(nameKey(label));
+    custom.push({ index, label });
+  });
+  const missing = REQUIRED_COLUMNS.filter((c) => !at.has(c));
+  if (missing.length > 0) {
+    const names = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}`;
+    return fatal(
+      `This is not a ${SOURCE_LABEL} appointment download: it has no ${names} column${missing.length === 1 ? '' : 's'}. Download the appointments from ${SOURCE_LABEL} again as a CSV file.`,
+      header.row,
+    );
+  }
+
+  const rows: ParsedAppointment[] = [];
+  const problems: ImportProblem[] = [];
+  const seenIds = new Map<string, number>();
+
+  for (const record of records.slice(1)) {
+    const { fields, row: line } = record;
+    if (fields.every((f) => f.trim() === '')) continue;
+    const cell = (c: StandardColumn): string => {
+      const i = at.get(c);
+      return i === undefined ? '' : (fields[i] ?? '');
+    };
+    const who = oneLine(cell('Name'));
+    const problem = (message: string) =>
+      problems.push({ line, message: who ? `${who}: ${message}` : `${message[0]!.toUpperCase()}${message.slice(1)}` });
+
+    if (fields.slice(header.fields.length).some((f) => f.trim() !== '')) {
+      problem(
+        `this row has ${fields.length} values but the header has ${header.fields.length} columns (a comma or quote out of place?). Left out.`,
+      );
+      continue;
+    }
+    const externalId = oneLine(cell('Id'));
+    if (!externalId) {
+      problem('no Id. Left out.');
+      continue;
+    }
+    const service = oneLine(cell('Service'));
+    if (!service) {
+      problem(`appointment ${externalId} has no Service. Left out.`);
+      continue;
+    }
+    const startText = oneLine(cell('ScheduledStart'));
+    const start = parseServiceMinderDateTime(startText, timeZone);
+    if (!start) {
+      problem(
+        startText
+          ? `appointment ${externalId} starts at "${startText}", which is not a date and time. Left out.`
+          : `appointment ${externalId} has no ScheduledStart. Left out.`,
+      );
+      continue;
+    }
+    const firstLine = seenIds.get(nameKey(externalId));
+    if (firstLine !== undefined) {
+      problem(`appointment ${externalId} is also on row ${firstLine}; only that row is used.`);
+      continue;
+    }
+    seenIds.set(nameKey(externalId), line);
+
+    const customFields: Record<string, string> = {};
+    for (const c of custom) {
+      const value = multiLine(fields[c.index] ?? '');
+      if (value !== null) customFields[c.label] = value;
+    }
+    const durationText = oneLine(cell('Duration'));
+
+    rows.push({
+      line,
+      externalId,
+      externalContactId: oneLine(cell('ContactId')),
+      service,
+      startsAt: start.startsAt,
+      localDay: start.localDay,
+      durationMinutes: parseDuration(durationText),
+      durationText,
+      timeframe: oneLine(cell('Timeframe')),
+      customerName: who,
+      email: oneLine(cell('Email'))?.toLowerCase() ?? null,
+      phone: oneLine(cell('Phone')),
+      street: oneLine(cell('Address1')),
+      street2: oneLine(cell('Address2')),
+      city: oneLine(cell('City')),
+      state: stateCode(cell('State')),
+      zip: zipCode(cell('Zip')),
+      parts: list(cell('Parts'), /,/),
+      agentName: oneLine(cell('ServiceAgentName')),
+      additionalAgents: list(cell('AdditionalAgents'), /[,;]/),
+      notes: multiLine(cell('Notes')),
+      flashMessage: multiLine(cell('FlashMessage')),
+      constraints: multiLine(cell('Constraints')),
+      customFields,
+    });
+  }
+  return result(rows, problems);
+}

@@ -48,7 +48,7 @@ describe('the app shell', () => {
 
   it('shows the owner every office page, and Design only in the account menu', () => {
     const html = shell('owner');
-    for (const href of ['/estimates', '/field', '/field/roof', '/field/blower-door', '/jobs', '/admin/pricing', '/admin/rebates', '/admin/learning', '/admin/team', '/design'])
+    for (const href of ['/estimates', '/field', '/field/roof', '/field/blower-door', '/jobs', '/appointments', '/admin/pricing', '/admin/rebates', '/admin/learning', '/admin/team', '/design'])
       expect(hrefs(html)).toContain(href);
     expect(html).toContain('>Insights<');
     expect(html).not.toContain('>Learning<');
@@ -58,6 +58,11 @@ describe('the app shell', () => {
 
   it('never offers an office user the Team page', () => {
     expect(hrefs(shell('office'))).not.toContain('/admin/team');
+  });
+
+  it('offers Appointments to the owner, the office and the estimator, never to a crew', () => {
+    for (const role of ['owner', 'office', 'estimator'] as Role[]) expect(hrefs(shell(role)), role).toContain('/appointments');
+    expect(hrefs(shell('crew'))).not.toContain('/appointments');
   });
 
   it('gives the estimator Estimates and Roof lookup tabs, and All my estimates under More', () => {
