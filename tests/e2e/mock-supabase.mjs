@@ -298,6 +298,9 @@ http.createServer(async (req, res) => {
       const answer = structuredClone(/cross gable/i.test(address) ? CROSS_GABLE : TAKEOFF);
       // A spot tapped on the photo: no address, the pin as Google's point.
       if (pin) answer.place = { address: null, lat: pin.lat, lng: pin.lng, precision: 'PIN' };
+      // A house number Google doesn't know, matched exactly (ROOFTOP) to another house on the street:
+      // the answer is 12 Elkton Rd, and only the typed-vs-matched check can catch it (P0-E).
+      if (/^878 elkton/i.test(address)) answer.place.precision = 'ROOFTOP';
       // The same house with a carport Google has no roof faces for (contract v1.1 unmatchedM2).
       if (/carport/i.test(address)) Object.assign(answer.attic, { footprintM2: 242, unmatchedM2: 25 });
       // A house with 24 roof faces (dormers, porches, a garage): the report still fits one page.

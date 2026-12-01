@@ -148,6 +148,23 @@ describe('squares, waste and the order', () => {
     expect(orderFor(sqft, 99)).toEqual(orderFor(sqft, 50));
   });
 
+  // These were e2e checks on the area sheet's waste control (tests/e2e/run.mjs), which left the field
+  // screens (P0-F): the same numbers stay on the printed report and in Copy summary.
+  it('the 12 Elkton house: hip 15% to start, cut-up 20%, a typed 0% and a typed 80% kept to 50%', () => {
+    const r = elkton();
+    const at = (waste: number) => takeoffData(r, choices(12, [5]), waste, noon);
+    const start = at(DEFAULT_WASTE);
+    expect(WASTE_CHOICES.find((w) => w.pct === start.wastePct)?.label).toBe('Hip 15%');
+    expect(roundSqftTo10(start.roofSqft!)).toBe(2560);
+    expect(oneDecimal(start.squares!)).toBe('24.0'); // without the 160 sq ft low-slope porch roof
+    expect(roundSqftTo10(start.lowSlopeSqft)).toBe(160);
+    expect(start.order).toMatchObject({ text: '27⅔', bundles: 83 });
+    expect(at(20).order).toMatchObject({ text: '29', bundles: 87 });
+    expect(at(0).order).toMatchObject({ text: '24', bundles: 72 });
+    expect(at(clampWaste(80)).wastePct).toBe(50);
+    expect(summaryText(at(15))).toContain('Order with 15% waste: 27⅔ squares (83 bundles)');
+  });
+
   it('an exact number of bundles is not rounded up again', () => {
     expect(orderFor(1000, 20)).toMatchObject({ bundles: 36, text: '12' }); // 10 × 1.2 × 3 = 36.000000000000004
     expect(orderFor(100, 0)).toMatchObject({ bundles: 3, text: '1' });

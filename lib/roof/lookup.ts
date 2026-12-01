@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import type { JobType } from '@/lib/pricing';
 import type { Measurement } from '@/lib/measure/measure';
+import { koalaWording, warningCode } from './warnings';
 
 export const FT_PER_M = 3.28084;
 export const SQFT_PER_M2 = 10.7639;
@@ -30,6 +31,8 @@ export const MIN_ZOOM = 16;
 export const MAX_ZOOM = 20;
 
 export const NOT_CONFIGURED_MESSAGE = "Satellite lookup isn't set up yet. Ask the office.";
+/** A medium-detail photo, in this app's words (Roof Takeoff calls it "lower-detail imagery"). */
+export const MEDIUM_PHOTO = 'Medium-detail photo: check the pitch on site.';
 /** The estimator measures by hand instead: the "Measure by hand" step beside the message. */
 export const NO_ROOF_MESSAGE = 'Google has no roof data for this house. Measure it by hand.';
 
@@ -227,15 +230,8 @@ const shownRise = (rise: number) => (rise >= 2 ? Math.round(rise) : Math.min(LOW
 /** Rise per 12 from a pitch in degrees. */
 export const riseFromDegrees = (deg: number) => 12 * Math.tan((deg * Math.PI) / 180);
 
-/**
- * Roof Takeoff's warnings are written for its own page (tap the image, measure from photos); this
- * says the same in terms of what this app has.
- */
-export function koalaWording(text: string): string {
-  return text
-    .replace(/Tap the right roof on the (?:image|photo)(?:, or measure it from photos)?\.?/gi, 'Wrong house? Tap the right roof under the photo.')
-    .replace(/measure (?:it|this one) from photos/gi, 'measure it by hand');
-}
+// Roof Takeoff's warnings are reworded for this app, and read as codes, in lib/roof/warnings.ts.
+export { koalaWording } from './warnings';
 
 /**
  * Each edge type's total in meters: the answer's own totals (a type it left out is 0), or, when it
@@ -481,8 +477,13 @@ export function whenText(at: Date, now: Date = new Date()): string {
 export type RoofJob = 'attic' | 'crawlspace' | 'garage' | 'walls';
 /** For attic and commercial areas: the attic floor (blown-in) or the roof deck (spray foam under the roof). */
 export type RoofPick = 'floor' | 'deck';
-/** Face choices are shared by the areas of an estimate, except a garage's (its faces start off). */
-export type FaceGroup = 'house' | 'garage';
+/**
+ * Face choices are shared by the areas of an estimate that count what is over the house (the attic
+ * floor, roof deck and crawlspace floor). A garage has its own (the garage's faces), and so has the
+ * wall run: a garage's walls may count in the wall run without the garage counting in the attic.
+ */
+export type FaceGroup = 'house' | 'garage' | 'walls';
+export const FACE_GROUPS: readonly FaceGroup[] = ['house', 'garage', 'walls'];
 
 export function roofJob(jobType: JobType): RoofJob | null {
   if (!ROOF_LOOKUP_JOBS.has(jobType)) return null;
@@ -495,7 +496,7 @@ export function startPick(measurement: Pick<Measurement, 'mode'> | undefined): R
   return measurement?.mode === 'roofline' ? 'deck' : 'floor';
 }
 
-export const faceGroup = (job: RoofJob): FaceGroup => (job === 'garage' ? 'garage' : 'house');
+export const faceGroup = (job: RoofJob): FaceGroup => (job === 'garage' ? 'garage' : job === 'walls' ? 'walls' : 'house');
 
 /**
  * The starting face choices. For the house: the faces Roof Takeoff leaves out (attic.excluded), and
@@ -516,9 +517,9 @@ export const JOB_WORDS: Record<RoofJob, { number: string; space: string; facesHi
   attic: {
     number: 'Attic floor',
     space: 'attic',
-    facesHint: 'Turn off faces with no attic under them, like a porch or a garage. The attic floor and roof deck count only the faces turned on.',
+    facesHint: 'A lower roof is answered by what is under it (Garage, Living space or Leave out). Turn off any other face with no attic under it, like a porch. Tap a face on the photo to do the same.',
   },
-  crawlspace: { number: 'Crawlspace floor', space: 'crawlspace', facesHint: 'Turn off the garage and porch: there is no crawlspace under them.' },
+  crawlspace: { number: 'Crawlspace floor', space: 'crawlspace', facesHint: 'Answer what is under a lower roof (a garage has no crawlspace), and turn off the porch.' },
   garage: { number: 'Garage ceiling', space: 'garage', facesHint: "Turn on the garage's roof faces." },
   walls: { number: 'Wall run', space: 'house', facesHint: 'Porch and garage walls count unless their faces are off.' },
 };
@@ -568,8 +569,11 @@ export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirm
           : `Turn it off below if it isn't over the ${space}.`;
     out.push(paper ? what : `${what} ${turn}`);
   }
-  // Roof Takeoff says "Lower-detail imagery. Check the pitch on site." for the same blurry photo: once is enough.
-  const theirs = r.quality === 'LOW' ? r.warnings.filter((w) => !/^lower-detail imagery\b/i.test(w)) : r.warnings;
+  // Roof Takeoff says "Lower-detail imagery. Check the pitch on site." for a blurry photo (said
+  // above, once is enough) and for a medium-detail one, which this app calls that (lib/roof/confidence).
+  const theirs = r.warnings
+    .filter((w) => !(r.quality === 'LOW' && warningCode(w) === 'LOW_IMAGERY'))
+    .map((w) => (r.quality === 'MEDIUM' && warningCode(w) === 'LOW_IMAGERY' ? MEDIUM_PHOTO : w));
   return [...out, ...theirs];
 }
 
@@ -636,42 +640,39 @@ export function pickSaved(rows: readonly SavedLookup[], pin: LatLng | null): (Sa
 export const NOTES_HEADER = 'From satellite lookup:';
 const LINE_START = '• Satellite (';
 
+/** "face 5", "faces 3 and 4", "faces 3, 4 and 5" (the numbers on the photo), or ''. */
 const faceWords = (r: RoofResult, ns: readonly number[]) => {
-  const items = r.segments.filter((s) => ns.includes(s.n)).map((s) => `${s.n} at ${pitchText(s.rise)}`);
+  const items = r.segments.filter((s) => ns.includes(s.n)).map((s) => String(s.n));
   if (!items.length) return '';
   const list = items.length === 1 ? items[0] : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
   return `${items.length === 1 ? 'face' : 'faces'} ${list}`;
 };
 
 /**
- * The prep-note line for what was applied: what the number is, what was taken off and left out,
- * and the whole roof for reference, e.g. "• Satellite (Google imagery Jun 2023): attic floor about
- * 1,970 sq ft inside the walls (12-inch eaves removed; left out face 5 at 1/12). Whole roof 2,560
- * sq ft incl. overhangs, main pitch 6/12. Check on site."
+ * The prep-note line for what was applied, one short line: the number, the eaves taken off and what
+ * was left out (or, for a garage, the faces it came from), e.g. "• Satellite (Google imagery Jun
+ * 2023): attic floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site." The
+ * whole roof, the pitches and the neighbour wall are on the lookup itself (P1-A keeps the rest of
+ * where a number came from with the estimate).
  */
 export function noteLine(r: RoofResult, f: RoofFigures, choices: Pick<RoofChoices, 'excluded' | 'unmatchedOut'>, job: RoofJob, pick: RoofPick = 'floor'): string {
   const when = imageryText(r);
   const head = `${LINE_START}Google imagery${when ? ` ${when}` : ''}):`;
   const showsUnmatched = offersUnmatched(r, job);
-  const what: string[] = [f.overhangIn > 0 ? `${f.overhangIn}-inch eaves removed` : 'no overhang removed'];
-  if (r.sharedWallM > 0) what.push('no overhang along the neighbour');
+  const noData = `${comma(roundSqft(f.unmatchedSqft))} sq ft with no roof data`;
+  let number: string;
+  if (job === 'walls') number = `wall run about ${comma(roundFt(f.wallRunFt ?? 0))} ft${f.wallRunRough ? ' (rough)' : ''}`;
+  else if (job === 'attic' && pick === 'deck') number = `roof deck about ${comma(roundSqft(f.deckSqft ?? 0))} sq ft`;
+  else number = `${JOB_WORDS[job].number.toLowerCase()} about ${comma(roundSqft(f.floorSqft))} sq ft`;
+  const parts = [number, f.overhangIn > 0 ? `${f.overhangIn}-inch eaves off` : 'no eaves taken off'];
   if (job === 'garage') {
     const kept = r.segments.filter((s) => !choices.excluded.includes(s.n)).map((s) => s.n);
-    what.push(`from ${faceWords(r, kept) || 'no faces'}${showsUnmatched && !choices.unmatchedOut ? ` plus ${comma(roundSqft(f.unmatchedSqft))} sq ft with no roof data` : ''}`);
+    parts.push(`from ${[faceWords(r, kept) || 'no faces', showsUnmatched && !choices.unmatchedOut ? noData : ''].filter(Boolean).join(' and ')}`);
   } else {
-    const leftOut = [faceWords(r, choices.excluded), showsUnmatched && choices.unmatchedOut ? `${comma(roundSqft(f.unmatchedSqft))} sq ft with no roof data` : ''].filter(Boolean);
-    if (leftOut.length) what.push(`left out ${leftOut.join(' and ')}`);
+    const leftOut = [faceWords(r, choices.excluded), showsUnmatched && choices.unmatchedOut ? noData : ''].filter(Boolean);
+    if (leftOut.length) parts.push(`${leftOut.join(' and ')} left out`);
   }
-  let number: string;
-  if (job === 'walls') {
-    number = `wall run about ${comma(roundFt(f.wallRunFt ?? 0))} ft${f.wallRunRough ? ", rough: from the building's size" : ''}`;
-  } else if (job === 'attic' && pick === 'deck') {
-    number = `roof deck about ${comma(roundSqft(f.deckSqft ?? 0))} sq ft over the attic floor`;
-  } else {
-    number = `${JOB_WORDS[job].number.toLowerCase()} about ${comma(roundSqft(f.floorSqft))} sq ft inside the walls`;
-  }
-  const whole = `Whole roof ${comma(roundSqft(f.wholeRoofSqft))} sq ft incl. overhangs${f.mainPitch !== null ? `, main pitch ${pitchText(f.mainPitch)}` : ''}.`;
-  return `${head} ${number} (${what.join('; ')}). ${whole} Check on site.`;
+  return `${head} ${parts.join(', ')}. Check on site.`;
 }
 
 /**

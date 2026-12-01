@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { nearestHouse, NEAR_M, recentLookups, RECENT_LIMIT, type RecentRow } from './recent';
-import { SQFT_PER_M2 } from './lookup';
+import fixture from './__fixtures__/takeoff.json';
+import crossGable from './__fixtures__/roof-takeoff/3-cross-gable.json';
+import { nearestHouse, NEAR_M, openingNumbers, recentLookups, RECENT_LIMIT, type RecentRow } from './recent';
+import { compactTakeoff, roofFigures, roundSqft, SQFT_PER_M2, takeoffSchema, type RoofResult } from './lookup';
+import { roofStructures, startFaces, structureRoles } from './structures';
+
+const read = (body: unknown): RoofResult => compactTakeoff(takeoffSchema.parse(structuredClone(body)));
+const ELKTON = read(fixture);
 
 const ME = 'u-me';
 const row = (id: string, minutesAgo: number, extra: Partial<RecentRow> = {}): RecentRow => ({
@@ -12,20 +18,33 @@ const row = (id: string, minutesAgo: number, extra: Partial<RecentRow> = {}): Re
   pin_lng: null,
   matched: '12 Elkton Rd, Newark, DE 19711, USA',
   roof: 237.5,
-  floor: 182.7,
-  segments: [
-    { rise: 6, groundM2: 74.3 },
-    { rise: 6, groundM2: 74.3 },
-    { rise: 4, groundM2: 26.8 },
-  ],
+  result: ELKTON,
   ...extra,
 });
 
 describe('recentLookups', () => {
-  it('maps a row to the address Google matched and the headline numbers', () => {
-    expect(recentLookups([row('a', 5)], ME)).toEqual([
-      { id: 'a', lookedUpAt: '2026-11-17T11:55:00.000Z', label: '12 Elkton Rd, Newark, DE 19711, USA', tapped: false, by: null, atticFloorSqft: 182.7 * SQFT_PER_M2, roofSqft: 237.5 * SQFT_PER_M2, mainPitch: 6 },
-    ]);
+  it('maps a row to the address Google matched and the numbers the lookup opens on', () => {
+    const [r] = recentLookups([row('a', 5)], ME);
+    expect(r).toMatchObject({ id: 'a', lookedUpAt: '2026-11-17T11:55:00.000Z', label: '12 Elkton Rd, Newark, DE 19711, USA', tapped: false, by: null, roofSqft: 237.5 * SQFT_PER_M2, mainPitch: 6 });
+    // Not Roof Takeoff's own attic floor (1,970 / 2,160, counting the garage): the dock's, with the
+    // lower roof nobody answered left out (1,450 / 1,620) and said as what it would add (+520).
+    expect([roundSqft(r!.atticFloorSqft!), roundSqft(r!.deckSqft!), r!.lowerRoofSqft]).toEqual([1450, 1620, 520]);
+  });
+
+  it('is exactly what the screen opens on, for every house', () => {
+    for (const result of [ELKTON, read(crossGable)]) {
+      const structures = roofStructures(result);
+      const roles = structureRoles(result, structures, {});
+      const f = roofFigures(result, { overhangIn: 12, ...startFaces(result, structures, roles, 'house') });
+      expect(openingNumbers(result)).toMatchObject({ atticFloorSqft: f.floorSqft, deckSqft: f.deckSqft, mainPitch: f.mainPitch });
+    }
+    // A house with no lower roof asks nothing.
+    expect(openingNumbers(read(crossGable)).lowerRoofSqft).toBeNull();
+  });
+
+  it('a row whose result this app cannot read has no numbers (never Roof Takeoff\'s attic floor)', () => {
+    const [r] = recentLookups([row('old', 5, { result: { format: 1 }, segments: [{ rise: 6, groundM2: 74.3 }] })], ME);
+    expect(r).toMatchObject({ atticFloorSqft: null, deckSqft: null, lowerRoofSqft: null, mainPitch: 6 });
   });
 
   it('lists each house once (its newest lookup), newest first', () => {
@@ -81,9 +100,9 @@ describe('recentLookups', () => {
   });
 
   it('keeps going when a number is missing or broken', () => {
-    const [r] = recentLookups([row('a', 1, { roof: null, floor: '182', segments: 'none', matched: 42 })], ME);
+    const [r] = recentLookups([row('a', 1, { roof: null, result: 'broken', matched: 42 })], ME);
     expect(r).toMatchObject({ label: '12 Elkton Rd, Newark, DE 19711', atticFloorSqft: null, roofSqft: null, mainPitch: null });
-    expect(recentLookups([row('a', 1, { segments: [{ rise: 'six' }, null, { rise: 8, groundM2: 10 }] })], ME)[0]!.mainPitch).toBe(8);
+    expect(recentLookups([row('a', 1, { result: null, segments: [{ rise: 'six' }, null, { rise: 8, groundM2: 10 }] })], ME)[0]!.mainPitch).toBe(8);
   });
 
   it(`shows at most ${RECENT_LIMIT}`, () => {

@@ -56,6 +56,7 @@ export function EstimateEditor({
   onBack,
   requestSync,
   fillPlace = false,
+  open = null,
 }: {
   id: string;
   profile: CachedProfile;
@@ -64,13 +65,18 @@ export function EstimateEditor({
   requestSync: () => void;
   /** A new estimate started before the phone's first bundle: its town and state come with the bundle (review B flow-B13). */
   fillPlace?: boolean;
+  /** Where the link that opened the estimate asked it to open (the Areas step with an area open); else Customer. */
+  open?: FixTarget | null;
 }) {
   const record = useLive(() => db().estimates.get(id), [id], undefined as LocalEstimate | undefined);
   const bundle = useLive(() => getCachedBundle(), [], null);
   const [draft, setDraft] = useState<EstimateDraft | null>(null);
-  const [step, setStep] = useState<Step>('customer');
+  const [step, setStep] = useState<Step>(open?.step ?? 'customer');
   // Where the last Fix button from the Send checklist pointed (the step opens there).
   const [focus, setFocus] = useState<FixTarget | null>(null);
+  // The area the link asked for: it is the one open when the Areas step first shows (at the top of
+  // the page, as the estimate opens; no scrolling, so its header with the size and Ready is in view).
+  const [linkArea, setLinkArea] = useState<string | null>(open?.step === 'areas' ? (open.areaId ?? null) : null);
 
   const latest = useRef<EstimateDraft | null>(null);
   const savedMutation = useRef<string | null>(null);
@@ -276,12 +282,14 @@ export function EstimateEditor({
   };
   const goTo = (k: Step) => {
     setFocus(null);
+    setLinkArea(null);
     setStep(k);
     window.scrollTo(0, 0);
   };
   /** A Fix button: open the step at the item to fix. */
   const fix = (t: FixTarget) => {
     setFocus(t);
+    setLinkArea(null);
     setStep(t.step);
     window.scrollTo(0, 0);
   };
@@ -364,7 +372,17 @@ export function EstimateEditor({
 
         <fieldset disabled={locked} className="m-0 min-w-0 space-y-3 border-0 p-0">
           {step === 'customer' ? <CustomerStep draft={draft} update={update} /> : null}
-          {step === 'areas' ? <AreasStep draft={draft} update={update} bundle={bundle} ownerId={profile.userId} focus={focus} /> : null}
+          {step === 'areas' ? (
+            <AreasStep
+              draft={draft}
+              update={update}
+              bundle={bundle}
+              ownerId={profile.userId}
+              focus={focus}
+              startOpen={linkArea}
+              stored={{ status: record.draft.status, syncState: record.syncState }}
+            />
+          ) : null}
           {step === 'options' ? (
             <OptionsStep
               draft={draft}

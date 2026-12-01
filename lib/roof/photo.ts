@@ -20,13 +20,15 @@ export interface ScaleBar {
  * feet across the photo come from the map frame itself. `magnify` is how much the screen enlarges
  * the middle of the photo (mapShapes().magnify; 1 while picking the right roof).
  */
-export function scaleBar(r: Pick<RoofResult, 'center' | 'box'>, magnify = 1): ScaleBar | null {
+export function scaleBar(r: Pick<RoofResult, 'center' | 'box'>, magnify = 1, maxShare = SCALE_SHARE): ScaleBar | null {
   const view = mapFrame(r.center, mapZoom(r.box));
   const left = view.toLatLng(0, MAP_SIZE / 2);
   const right = view.toLatLng(MAP_SIZE, MAP_SIZE / 2);
   const feetAcross = (metersBetween(left, right) * FT_PER_M) / Math.max(1, magnify);
   if (!Number.isFinite(feetAcross) || feetAcross <= 0) return null;
-  const fits = SCALE_STEPS.filter((ft) => ft / feetAcross <= SCALE_SHARE);
+  // `maxShare`: the most of the photo's width the bar may take (less in a small chip), so the bar
+  // is always exactly as long as it says.
+  const fits = SCALE_STEPS.filter((ft) => ft / feetAcross <= Math.min(SCALE_SHARE, maxShare));
   const feet = fits.at(-1);
   return feet ? { feet, share: feet / feetAcross } : null;
 }
@@ -49,17 +51,18 @@ export function sourceLine(r: Pick<RoofResult, 'imagery'>): string {
 }
 
 /**
- * Where the house check stands, for the chip on the photo and the question under it:
+ * Where the house check stands, for the house's tag under the photo:
  *   tap      picking the right roof on the photo
- *   check    Google placed the address roughly (or a roof was tapped): the estimator must say
+ *   check    Google placed the address roughly, a roof was tapped, or Google matched another house
+ *            than the one typed (`mismatch`): the estimator must say
  *   checked  the estimator said this is the house
- *   found    Google matched the house itself
+ *   found    Google matched the house itself (exactly, and the one typed)
  */
 export type HouseState = 'tap' | 'check' | 'checked' | 'found';
 
-export function houseState(r: Pick<RoofResult, 'precision'>, confirmed: boolean, picking: boolean): HouseState {
+export function houseState(r: Pick<RoofResult, 'precision'>, confirmed: boolean, picking: boolean, mismatch = false): HouseState {
   if (picking) return 'tap';
-  if (r.precision === 'ROOFTOP') return 'found';
+  if (r.precision === 'ROOFTOP' && !mismatch) return 'found';
   return confirmed ? 'checked' : 'check';
 }
 

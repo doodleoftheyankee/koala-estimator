@@ -16,6 +16,8 @@ export { Card, PlateList, Kpi } from './Card';
 export { Banner, HazardNote } from './Banner';
 export type { BannerProps, BannerTone } from './Banner';
 export { Dock, DockSpacer } from './Dock';
+export { LiveNumber, ReadoutCellView, ReadoutStrip, deltaText, flashClass, useReadingChange, useReducedMotion } from './Readout';
+export type { ReadoutCell } from './Readout';
 export { Sheet } from './Sheet';
 export { ToastProvider, ToastView, useToast } from './Toast';
 export type { ToastInput } from './Toast';

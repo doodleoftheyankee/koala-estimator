@@ -236,7 +236,7 @@ function FacesTable({ faces, compact }: { faces: readonly TakeoffFace[]; compact
             </td>
             <td className="px-1 py-0.5">{compact ? f.direction.replace(/^faces /, '') : f.direction}</td>
             <td className="px-1 py-0.5 text-right">{comma(roundSqft(f.sqft))}</td>
-            <td className="px-1 py-0.5">{f.overAttic ? 'Yes' : 'No'}</td>
+            <td className="px-1 py-0.5">{f.unanswered ? (compact ? '?' : 'Not answered') : f.overAttic ? 'Yes' : 'No'}</td>
           </tr>
         ))}
       </tbody>

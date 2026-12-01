@@ -46,3 +46,27 @@ export function fixElementId(t: FixTarget): string | null {
       return t.tier ? (t.edit === 'price' ? `option-${t.tier}-price` : `option-${t.tier}`) : null;
   }
 }
+
+/**
+ * The field app's link to an estimate: /field?e=<id>, plus the area to open on the Areas step
+ * (&step=areas&area=<id>) when there is one. The service worker serves the one /field shell for
+ * every query, and a copy of the app from before these params ignores them (it opens the estimate
+ * as it always did).
+ */
+export function estimateHref(id: string, open?: { step: 'areas'; areaId: string } | null): string {
+  const q = new URLSearchParams({ e: id });
+  if (open) {
+    q.set('step', open.step);
+    q.set('area', open.areaId);
+  }
+  return `/field?${q.toString()}`;
+}
+
+const AREA_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What an estimate link asks the editor to open (estimateHref), or null: anything else is ignored. */
+export function openFromSearch(params: URLSearchParams): FixTarget | null {
+  if (params.get('step') !== 'areas') return null;
+  const areaId = params.get('area');
+  return areaId && AREA_ID.test(areaId) ? { step: 'areas', areaId } : { step: 'areas' };
+}

@@ -1,11 +1,12 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { codeMinimumR, JOB_TYPES, ACCESS_LEVELS, type PricingBundle } from '@/lib/pricing';
 import { areaSchema, hasDepthField, newArea, withJobType, type AreaDraft, type EstimateDraft } from '@/lib/sync/draft';
 import { ACCESS_HINTS, ACCESS_LABELS, JOB_TYPE_LABELS, num } from '@/lib/format';
 import { Alert, Badge, Button, Card, Chips, Field, Input, Select, Textarea, Toggle } from '@/components/ui';
 import { NumberInput } from '@/components/NumberInput';
-import { Button as DmButton, Ruler } from '@/components/daymark';
+import { Button as DmButton, Ruler, useToast } from '@/components/daymark';
+import type { LocalEstimate } from '@/lib/offline/db';
 import type { Update } from './EstimateEditor';
 import type { FixTarget } from '@/lib/field/fix';
 import { measuredSqft, measurementSummary, newMeasurement, type MeasureField, type Measurement } from '@/lib/measure/measure';
@@ -16,8 +17,9 @@ import { removeAreaPhotos } from '@/lib/offline/photos';
 import { PhotoRead } from './measure/PhotoRead';
 import { EXISTING_MATERIALS, type StoredPhotoRead, type Suggestion } from '@/lib/ai/photoRead';
 import { currentRFromDepth, withExistingChange } from '@/lib/pricing/rPerInch';
-import { lookupAddress, mergeNotes, ROOF_LOOKUP_JOBS } from '@/lib/roof/lookup';
-import { RoofLookupButton, RoofLookupSheet, type RoofApply } from './measure/RoofLookup';
+import { lookupAddress, ROOF_LOOKUP_JOBS } from '@/lib/roof/lookup';
+import { applyLookup, applyRefusal, appliedToast, areaParts, undoApply } from '@/lib/roof/apply';
+import { RoofLookupButton, RoofLookupSheet, type RoofUse } from './measure/RoofLookup';
 
 const EXISTING = EXISTING_MATERIALS;
 const CAVITY_DEPTHS = [
@@ -33,6 +35,8 @@ export function AreasStep({
   bundle,
   ownerId,
   focus,
+  startOpen = null,
+  stored = null,
 }: {
   draft: EstimateDraft;
   update: Update;
@@ -40,16 +44,33 @@ export function AreasStep({
   ownerId: string;
   /** Where a Fix button from the Send checklist sent the estimator: this area opens (and its measuring sheet). */
   focus?: FixTarget | null;
+  /** The area to have open when the step first shows (the link "Start an estimate here" opens); else the last one. */
+  startOpen?: string | null;
+  /**
+   * The estimate as stored on the phone (its status and sync state). A satellite lookup never
+   * changes a quote that is out or signed (lib/roof/apply); the stored copy says so even when the
+   * form's copy lags a save (a sent quote edited by hand is stored as a new draft).
+   */
+  stored?: { status: EstimateDraft['status']; syncState: LocalEstimate['syncState'] } | null;
 }) {
   const remotePhotos = useRemotePhotos(draft.id);
   const focusArea = focus?.step === 'areas' && focus.areaId && draft.areas.some((a) => a.id === focus.areaId) ? focus : null;
-  const [open, setOpen] = useState<string | null>(focusArea?.areaId ?? draft.areas.at(-1)?.id ?? null);
+  const linked = startOpen && draft.areas.some((a) => a.id === startOpen) ? startOpen : null;
+  const [open, setOpen] = useState<string | null>(focusArea?.areaId ?? linked ?? draft.areas.at(-1)?.id ?? null);
   const [measuring, setMeasuring] = useState<string | null>(focusArea?.open === 'measure' && draft.measurements[focusArea.areaId!] ? focusArea.areaId! : null);
   // "Finish measuring" opens the sheet with the cursor in the part to finish (review B flow-B12).
   const [measureField, setMeasureField] = useState<MeasureField | null>(focusArea?.open === 'measure' ? (focusArea.field ?? null) : null);
   const [lookingUp, setLookingUp] = useState<string | null>(null);
-  const [roofDone, setRoofDone] = useState<{ areaId: string; text: string } | null>(null);
+  // What the last Use did to an area (or why it did nothing), under its Look up button.
+  const [roofDone, setRoofDone] = useState<{ areaId: string; text: string; ok: boolean } | null>(null);
+  const toast = useToast();
+  // The stored copy as it is when Undo is tapped (a toast outlives this render).
+  const storedNow = useRef(stored);
+  useEffect(() => {
+    storedNow.current = stored;
+  }, [stored]);
   const address = lookupAddress(draft.property);
+  const roofRefusal = applyRefusal(stored ?? draft, stored?.syncState);
 
   const add = (jobType: AreaDraft['jobType']) => {
     const a = newArea(jobType);
@@ -94,27 +115,40 @@ export function AreasStep({
     if (s.patch) set(id, s.patch);
     if (s.measurement) setMeasurement(id, s.measurement);
   };
-  /** Uses a satellite lookup: the area's square feet, or the wall run in its measurement; plus a prep-note line. */
-  const applyRoof = (id: string, a: RoofApply) => {
-    const wallsWith = (m: Measurement | undefined, runFt: number): Measurement => ({ ...(m ?? newMeasurement('walls')), mode: 'walls', perimeter: String(runFt) });
-    update((d) => {
-      const area = d.areas.find((x) => x.id === id);
-      if (!area) return d;
-      const prepNotes = mergeNotes(area.prepNotes, a.note);
-      if (a.use !== 'walls') return { ...d, areas: d.areas.map((x) => (x.id === id ? { ...x, sqft: a.sqft, prepNotes } : x)) };
-      const next = withMeasurement(d, id, wallsWith(d.measurements[id], a.wallRunFt));
-      return { ...next, areas: next.areas.map((x) => (x.id === id ? { ...x, prepNotes } : x)) };
-    });
-    const wallSqft = a.use === 'walls' ? measuredSqft(wallsWith(draft.measurements[id], a.wallRunFt)) : null;
-    const text =
-      a.use !== 'walls'
-        ? `Square feet set to ${num(a.sqft)} (${a.what}) from the satellite lookup, with a line in the prep notes.`
-        : wallSqft === null
-          ? `Wall run set to ${num(a.wallRunFt)} ft. Add the wall height in Measure to get the square feet.`
-          : `Wall run set to ${num(a.wallRunFt)} ft: ${num(wallSqft)} sq ft of wall.`;
+  /**
+   * Uses a satellite lookup (lib/roof/apply, the one path the Roof lookup page's Start takes too):
+   * the area's square feet, or the wall run in its measurement, plus a prep-note line. The area
+   * comes into view with what was set, and a toast offers Undo (the square feet, the note and the
+   * measurement as they were). A quote that is out or signed takes nothing and says why.
+   */
+  const applyRoof = (id: string, u: RoofUse) => {
+    const lock = () => ({ syncState: storedNow.current?.syncState ?? null, stored: storedNow.current ?? null });
+    const targets = [{ areaId: id, pick: u.pick }];
+    const res = applyLookup(draft, u.result, u.choices, targets, lock());
     setLookingUp(null);
-    setRoofDone({ areaId: id, text });
+    const done = res.applied[0];
+    const before = areaParts(draft, id);
+    const after = areaParts(res.draft, id);
+    if (!done || !before || !after) {
+      setRoofDone({ areaId: id, text: res.message, ok: false });
+      return;
+    }
+    update((d) => applyLookup(d, u.result, u.choices, targets, lock()).draft);
+    setRoofDone({ areaId: id, text: done.text, ok: true });
+    toast.show({
+      message: appliedToast(done),
+      undo: () => {
+        update((d) => undoApply(d, before, after, lock()));
+        setRoofDone((cur) => (cur?.areaId === id ? null : cur));
+      },
+    });
   };
+  // After Use (each one sets a new line), that line comes into view, with Look up above it and Square feet below.
+  useEffect(() => {
+    if (!roofDone) return;
+    const frame = requestAnimationFrame(() => document.getElementById(`area-${roofDone.areaId}-roof`)?.scrollIntoView({ block: 'center' }));
+    return () => cancelAnimationFrame(frame);
+  }, [roofDone]);
   const lookingUpArea = lookingUp ? draft.areas.find((a) => a.id === lookingUp) : undefined;
   const codeFor = (jobType: AreaDraft['jobType']) => (bundle ? codeMinimumR(bundle.snapshot, jobType) : null);
 
@@ -166,8 +200,9 @@ export function AreasStep({
                   />
                 ) : null}
                 {roofDone?.areaId === a.id ? (
-                  <div role="status">
-                    <Alert tone="green">{roofDone.text}</Alert>
+                  // The toast announces a Use; a lookup that put nothing in says why here.
+                  <div id={`area-${a.id}-roof`} role={roofDone.ok ? undefined : 'status'}>
+                    <Alert tone={roofDone.ok ? 'green' : 'amber'}>{roofDone.text}</Alert>
                   </div>
                 ) : null}
                 <div className="grid grid-cols-2 gap-3">
@@ -301,7 +336,8 @@ export function AreasStep({
           measurement={draft.measurements[lookingUpArea.id]}
           estimateId={draft.id}
           address={address}
-          onApply={(r) => applyRoof(lookingUpArea.id, r)}
+          refusal={roofRefusal}
+          onApply={(u) => applyRoof(lookingUpArea.id, u)}
           onClose={() => setLookingUp(null)}
           // "Measure by hand" after a failed lookup opens Measure for this area straight away.
           onMeasure={() => {

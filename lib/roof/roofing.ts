@@ -196,6 +196,8 @@ export interface TakeoffFace {
   /** Roof surface of the face. */
   sqft: number;
   overAttic: boolean;
+  /** A face of a lower roof nobody has said what is under yet (left out of the numbers until then). */
+  unanswered?: boolean;
 }
 
 /** Everything the printed report and the copied summary say about a lookup. */
@@ -245,14 +247,15 @@ export const reportFileTitle = (d: Pick<TakeoffData, 'title'>) => `Roof takeoff 
 /**
  * The takeoff for a result with the house's overhang, face choices and waste. `warnings` replaces
  * Roof Takeoff's own (the app's fuller "Check on site" list, in its words for paper); `near` is the
- * house a tapped roof belongs to (the address it was looked up by).
+ * house a tapped roof belongs to (the address it was looked up by); `unanswered` the faces of lower
+ * roofs nobody has answered yet (said as such, not as "not over the attic").
  */
 export function takeoffData(
   r: RoofResult,
   c: RoofChoices,
   wastePct: number,
   lookedUpAt: Date,
-  { warnings = r.warnings, near = null }: { warnings?: readonly string[]; near?: string | null } = {},
+  { warnings = r.warnings, near = null, unanswered = [] }: { warnings?: readonly string[]; near?: string | null; unanswered?: readonly number[] } = {},
 ): TakeoffData {
   const f = roofFigures(r, c);
   const roofSqft = roofSurfaceSqft(r);
@@ -284,6 +287,7 @@ export function takeoffData(
       direction: facing(s.azimuthDeg, s.rise),
       sqft: s.areaM2 * SQFT_PER_M2,
       overAttic: !c.excluded.includes(s.n),
+      ...(unanswered.includes(s.n) ? { unanswered: true } : {}),
     })),
     edgesMeasured: presentEdges(ft).length > 0,
     edges: presentEdges(ft).map((k) => ({ type: k, label: EDGE_INFO[k].label, ft: ft[k] })),
@@ -311,7 +315,7 @@ export function summaryText(d: TakeoffData): string {
   L.push(`Overhang used: ${d.overhangIn ? overhangText(d.overhangIn) : 'none'}`, '');
   if (d.faces.length) {
     L.push('Roof faces:');
-    for (const f of d.faces) L.push(`  ${f.n}. ${f.pitch}${f.lowSlope ? ' (low slope)' : ''}, ${f.direction}, ${sqftText(f.sqft)}, ${f.overAttic ? 'over the attic' : 'not over the attic'}`);
+    for (const f of d.faces) L.push(`  ${f.n}. ${f.pitch}${f.lowSlope ? ' (low slope)' : ''}, ${f.direction}, ${sqftText(f.sqft)}, ${f.unanswered ? 'not answered yet (lower roof)' : f.overAttic ? 'over the attic' : 'not over the attic'}`);
     L.push('');
   }
   if (d.edgesMeasured) {

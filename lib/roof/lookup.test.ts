@@ -476,7 +476,7 @@ describe('the parts with no roof data start switched off (L28, RF-15)', () => {
     expect(start.unmatchedOut).toBe(true);
     expect(roundSqft(start.excludedSqft - counted.excludedSqft)).toBe(270);
     // The prep note says it was left out.
-    expect(noteLine(r, start, defaultFaces(r, 'house'), 'attic')).toMatch(/left out face 5 at 1\/12 and 270 sq ft with no roof data\)/);
+    expect(noteLine(r, start, defaultFaces(r, 'house'), 'attic')).toMatch(/, face 5 and 270 sq ft with no roof data left out\. /);
   });
 
   it('a part too small to offer stays counted, as Roof Takeoff counts it; the wall run never uses it', () => {
@@ -510,7 +510,9 @@ describe('what each area uses', () => {
     const r = result();
     expect(faceGroup('garage')).toBe('garage');
     expect(faceGroup('attic')).toBe('house');
-    expect(faceGroup('walls')).toBe('house');
+    // The wall run has faces of its own: a garage's walls may count without the garage counting in the attic.
+    expect(faceGroup('walls')).toBe('walls');
+    expect(defaultFaces(r, 'walls')).toEqual(defaultFaces(r, 'house'));
     expect(faceGroup('crawlspace')).toBe('house');
     expect(defaultFaces(r, 'garage')).toEqual({ excluded: [1, 2, 3, 4, 5], unmatchedOut: true });
     expect(defaultFaces(r, 'house')).toEqual({ excluded: [5], unmatchedOut: false });
@@ -526,11 +528,13 @@ describe('check on site', () => {
   it('lists the rough placement until the house is confirmed, then the rest and Roof Takeoff’s warnings', () => {
     const r = result();
     const f = roofFigures(r, choices(12, [5]));
+    // Roof Takeoff's "Lower-detail imagery" for a medium-detail photo is said as the screen says it.
     expect(checkOnSite(r, f, 'attic', false)).toEqual([
       "Google placed this address roughly, so the outline may be on a neighbour's house. Check it on the photo below.",
-      'Lower-detail imagery. Check the pitch on site.',
+      'Medium-detail photo: check the pitch on site.',
     ]);
-    expect(checkOnSite(r, f, 'attic', true)).toEqual(['Lower-detail imagery. Check the pitch on site.']);
+    expect(checkOnSite(r, f, 'attic', true)).toEqual(['Medium-detail photo: check the pitch on site.']);
+    expect(checkOnSite({ ...r, quality: 'HIGH' }, f, 'attic', true)).toEqual(['Lower-detail imagery. Check the pitch on site.']);
     expect(checkOnSite({ ...r, precision: 'ROOFTOP', warnings: [] }, f, 'attic', false)).toEqual([]);
     expect(checkOnSite({ ...r, precision: 'PIN', warnings: [] }, f, 'attic', false)).toEqual(['Check the white outline is on the roof you tapped.']);
   });
@@ -566,7 +570,7 @@ describe('check on site', () => {
     const f = roofFigures(r, choices(12, [5]));
     expect(checkOnSite(r, f, 'attic', false, true)).toEqual([
       "Not confirmed: Google placed this address roughly, so the outline may be on a neighbour's house.",
-      'Lower-detail imagery. Check the pitch on site.',
+      'Medium-detail photo: check the pitch on site.',
     ]);
     expect(checkOnSite({ ...r, precision: 'PIN', warnings: [] }, f, 'attic', false, true)).toEqual(['Not confirmed: a roof picked on the photo, not checked as the house.']);
     expect(checkOnSite({ ...r, precision: 'PIN', warnings: [] }, f, 'attic', true, true)).toEqual([]);
@@ -651,46 +655,38 @@ describe('applying', () => {
     expect(lookupAddress({ street: 'x'.repeat(200), city: 'Newark', state: 'DE', zip: '19711' })).toBeNull();
   });
 
-  it('writes a prep-note line that says what the number is and what was left out', () => {
+  it('writes one short prep-note line: the number, the eaves taken off and what was left out', () => {
     const r = result();
     const at = (c: RoofChoices) => roofFigures(r, c);
     const c12 = choices(12, [5]);
-    expect(noteLine(r, at(c12), c12, 'attic', 'floor')).toBe(
-      '• Satellite (Google imagery Jun 2023): attic floor about 1,970 sq ft inside the walls (12-inch eaves removed; left out face 5 at 1/12). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.',
-    );
-    expect(noteLine(r, at(c12), c12, 'attic', 'deck')).toBe(
-      '• Satellite (Google imagery Jun 2023): roof deck about 2,170 sq ft over the attic floor (12-inch eaves removed; left out face 5 at 1/12). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.',
-    );
+    expect(noteLine(r, at(c12), c12, 'attic', 'floor')).toBe('• Satellite (Google imagery Jun 2023): attic floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
+    expect(noteLine(r, at(c12), c12, 'attic', 'deck')).toBe('• Satellite (Google imagery Jun 2023): roof deck about 2,170 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
     const c18 = choices(18, [3, 4, 5]);
-    expect(noteLine(r, at(c18), c18, 'attic', 'floor')).toBe(
-      '• Satellite (Google imagery Jun 2023): attic floor about 1,370 sq ft inside the walls (18-inch eaves removed; left out faces 3 at 4/12, 4 at 4/12 and 5 at 1/12). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.',
-    );
-    expect(noteLine(r, at(c12), c12, 'crawlspace')).toMatch(/: crawlspace floor about 1,970 sq ft inside the walls \(12-inch eaves removed; left out face 5 at 1\/12\)\./);
-    expect(noteLine(r, at(c12), c12, 'walls')).toBe(
-      '• Satellite (Google imagery Jun 2023): wall run about 184 ft (12-inch eaves removed; left out face 5 at 1/12). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.',
-    );
+    expect(noteLine(r, at(c18), c18, 'attic', 'floor')).toBe('• Satellite (Google imagery Jun 2023): attic floor about 1,370 sq ft, 18-inch eaves off, faces 3, 4 and 5 left out. Check on site.');
+    expect(noteLine(r, at(c12), c12, 'crawlspace')).toBe('• Satellite (Google imagery Jun 2023): crawlspace floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
+    expect(noteLine(r, at(c12), c12, 'walls')).toBe('• Satellite (Google imagery Jun 2023): wall run about 184 ft, 12-inch eaves off, face 5 left out. Check on site.');
     const garage = choices(12, [1, 2, 5], true);
-    expect(noteLine(r, at(garage), garage, 'garage')).toBe(
-      '• Satellite (Google imagery Jun 2023): garage ceiling about 520 sq ft inside the walls (12-inch eaves removed; from faces 3 at 4/12 and 4 at 4/12). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.',
-    );
+    expect(noteLine(r, at(garage), garage, 'garage')).toBe('• Satellite (Google imagery Jun 2023): garage ceiling about 520 sq ft, 12-inch eaves off, from faces 3 and 4. Check on site.');
     const none = choices(0, []);
-    expect(noteLine({ ...r, imagery: null }, at(none), none, 'attic')).toBe(
-      '• Satellite (Google imagery): attic floor about 2,340 sq ft inside the walls (no overhang removed). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.',
-    );
+    expect(noteLine({ ...r, imagery: null }, at(none), none, 'attic')).toBe('• Satellite (Google imagery): attic floor about 2,340 sq ft, no eaves taken off. Check on site.');
+    // One line, short enough to read in the prep notes box (it was 200+ characters, in three sentences).
+    for (const [c, job, pick] of [[c12, 'attic', 'floor'], [c12, 'attic', 'deck'], [c18, 'attic', 'floor'], [c12, 'walls', 'floor'], [garage, 'garage', 'floor']] as const) {
+      const line = noteLine(r, at(c), c, job, pick);
+      expect(line).not.toContain('\n');
+      expect(line.length).toBeLessThanOrEqual(130);
+    }
   });
 
-  it('says in the note when the wall run is rough, the neighbour wall and the parts with no roof data', () => {
+  it('says in the note when the wall run is rough and the parts with no roof data', () => {
     const box = { ...result(), perimeterSource: 'box' };
     const c = choices(12, [5]);
-    expect(noteLine(box, roofFigures(box, c), c, 'walls')).toMatch(/wall run about 184 ft, rough: from the building's size \(/);
-    const twin = { ...result(), sharedWallM: 10 };
-    expect(noteLine(twin, roofFigures(twin, c), c, 'attic')).toMatch(/\(12-inch eaves removed; no overhang along the neighbour; left out face 5 at 1\/12\)/);
+    expect(noteLine(box, roofFigures(box, c), c, 'walls')).toMatch(/: wall run about 184 ft \(rough\), 12-inch eaves off, /);
     const carport = withCarport();
     const out = choices(12, [5], true);
-    expect(noteLine(carport, roofFigures(carport, out), out, 'attic')).toMatch(/left out face 5 at 1\/12 and 270 sq ft with no roof data\)/);
-    expect(noteLine(carport, roofFigures(carport, out), out, 'walls')).toMatch(/left out face 5 at 1\/12\)/);
+    expect(noteLine(carport, roofFigures(carport, out), out, 'attic')).toMatch(/, face 5 and 270 sq ft with no roof data left out\. Check on site\.$/);
+    expect(noteLine(carport, roofFigures(carport, out), out, 'walls')).toMatch(/, face 5 left out\. Check on site\.$/);
     const garageWith = choices(12, [1, 2, 5], false);
-    expect(noteLine(carport, roofFigures(carport, garageWith), garageWith, 'garage')).toMatch(/from faces 3 at 4\/12 and 4 at 4\/12 plus 270 sq ft with no roof data\)/);
+    expect(noteLine(carport, roofFigures(carport, garageWith), garageWith, 'garage')).toMatch(/, from faces 3 and 4 and 270 sq ft with no roof data\. Check on site\.$/);
   });
 });
 

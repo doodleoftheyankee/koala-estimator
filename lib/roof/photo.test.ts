@@ -63,4 +63,10 @@ describe('houseState', () => {
     expect(houseState({ precision: 'ROOFTOP' }, true, true)).toBe('tap');
     expect(Object.values(HOUSE_CHIP)).toEqual(['Tap the right roof', 'Check the house', 'Right house', 'House found']);
   });
+
+  it('never says "House found" when Google matched another house than typed, even exactly (review)', () => {
+    expect(houseState({ precision: 'ROOFTOP' }, false, false, true)).toBe('check');
+    expect(houseState({ precision: 'ROOFTOP' }, true, false, true)).toBe('checked');
+    expect(houseState({ precision: 'RANGE_INTERPOLATED' }, false, false, true)).toBe('check');
+  });
 });
