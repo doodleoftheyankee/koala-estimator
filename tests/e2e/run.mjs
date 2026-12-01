@@ -1911,7 +1911,9 @@ step('a detached garage: add a building Google found, say what it is, tap anothe
   // Opened and kept as it was (review wave 2): Done says "Keep Google's outline" and keeps it:
   // nothing is traced, the numbers and the confidence stay as they were.
   {
-    const level = await roof.getByText(/^Confidence: /).first().innerText();
+    // The level pill's own text ("Confidence: High"; the words before the level are for screen readers).
+    const levelNow = async () => (await roof.getByText(/^Confidence: (High|Check|Low)$/).first().textContent())?.trim() ?? '';
+    const level = await levelNow();
     await plate.getByRole('button', { name: 'Correct the outline on the photo' }).click();
     const bar = roof.locator('[data-trace-bar]');
     await bar.waitFor({ timeout: 10000 });
@@ -1922,7 +1924,8 @@ step('a detached garage: add a building Google found, say what it is, tap anothe
     check(
       (await plate.locator('[data-outline-source]').innerText()) === "Google's outline." &&
         (await atticFloor()) === before &&
-        (await roof.getByText(/^Confidence: /).first().innerText()) === level &&
+        /^Confidence: (High|Check|Low)$/.test(level) &&
+        (await levelNow()) === level &&
         (await roof.getByText(/Outline traced on the photo/).count()) === 0,
       `kept as it was: still Google's outline, the attic floor still ${before}, the confidence as it was (${level.replace('Confidence: ', '')}), nothing "traced"`,
     );
@@ -1962,8 +1965,11 @@ step('a detached garage: add a building Google found, say what it is, tap anothe
     (await plate.locator('[data-outline-source]').innerText()) === 'Outline traced on the photo by Eddie.' &&
       traced > before &&
       (await roof.locator('#roof-house-check').getByText('Outline traced on the photo by Eddie: check its size on site.').count()) === 1 &&
-      (await roof.getByText(/^Confidence: (Check|Low)$/).count()) === 1,
-    `Done: the traced outline gives the numbers (attic floor ${before} → ${traced}), says who traced it, and asks for its size to be checked on site`,
+      // At Check for the size to check on site, not Low: the strip added to the outline counts
+      // (review wave 2), it is not "no roof data" left out.
+      (await roof.getByText(/^Confidence: Check$/).count()) === 1 &&
+      (await roof.getByText(/has no roof data/).count()) === 0,
+    `Done: the traced outline gives the numbers (attic floor ${before} → ${traced}, the strip added counted), says who traced it, and asks for its size to be checked on site (Check, not Low)`,
   );
   // Review (wave 2): the recent list's row says what the lookup opens on: its summary follows the
   // trace (and the building counted) as they are saved.

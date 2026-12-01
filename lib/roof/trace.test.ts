@@ -246,7 +246,11 @@ describe('a trace keeps what it does not change', () => {
     const gain = roofFigures(t, c).floorSqft - roofFigures(garage, { overhangIn: 12, ...defaultFaces(garage, 'house') }).floorSqft;
     expect(gain).toBeGreaterThan(added * 0.8);
     expect(gain).toBeLessThan(added * 1.05);
-    expect(roofConfidence(t, { confirmed: true, typed: null, overhangIn: 12 })?.reasons.map((x) => x.code)).not.toContain('unmatched');
+    const confidence = roofConfidence(t, { confirmed: true, typed: null, overhangIn: 12 });
+    expect(confidence?.reasons.map((x) => x.code)).not.toContain('unmatched');
+    // At Check because it was traced (its size to check on site), not Low.
+    expect(confidence?.level).toBe('check');
+    expect(confidence?.reasons.map((x) => x.code)).toContain('traced');
   });
 });
 

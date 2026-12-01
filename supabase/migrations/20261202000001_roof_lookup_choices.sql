@@ -5,8 +5,9 @@
 --   * confirmed_at, confirmed_by: when and by whom the outline was said to be on the right house
 --     ("Right house"). Cleared when the estimator says it is not the house (Tap the right roof).
 --     Who checked it is the person who saved the check, and when is when it was saved: a signed-in
---     user cannot name anyone else, erase the name or backdate it (tg_roof_lookups_checked_by). The server (service role) copies a check as it was when a New
---     lookup of the same outline replaces a checked one (lib/roof/geometry outlineIoU >= 0.9).
+--     user cannot name anyone else, erase the name or backdate it (tg_roof_lookups_checked_by).
+--     The server (service role) copies a check as it was when a New lookup of the same outline
+--     replaces a checked one (lib/roof/geometry outlineIoU >= 0.9).
 --   * choices: the estimator's choices for this lookup as the app keeps them (lib/roof/choices
 --     lookupChoicesSchema): the overhang, what is under each part of the roof by structure id, and
 --     the faces left out per group (house, garage, walls). A JSON object, at most 20,000 characters.
