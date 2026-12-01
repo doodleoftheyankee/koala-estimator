@@ -10,11 +10,15 @@ import { z } from 'zod';
 import type { JobType } from '@/lib/pricing';
 import type { Measurement } from '@/lib/measure/measure';
 import { CONFIDENCE_LABELS, type ConfidenceLevel } from './confidence';
-import { imageryText, JOB_WORDS, offersUnmatched, roofJob, roundFt, roundSqft, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from './lookup';
+import { imageryText, JOB_WORDS, offersUnmatched, roofJob, roundFt, roundSqft, usesWallRun, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from './lookup';
 import { STRUCTURE_ROLES, type RoofStructure, type StructureRoles } from './structures';
+import { RIM_HEIGHT_FT, wallSetup, type WallSetup } from './walls';
 
-/** Which number an area took: the floor (attic, crawlspace, garage ceiling), the roof deck, or the wall run. */
-export const SOURCE_PICKS = ['floor', 'deck', 'wall_run'] as const;
+/**
+ * Which number an area took: the floor (attic, crawlspace, garage ceiling), the roof deck, the wall
+ * run, or a rim joist's band length (the wall run × floors, P1-D).
+ */
+export const SOURCE_PICKS = ['floor', 'deck', 'wall_run', 'band'] as const;
 export type SourcePick = (typeof SOURCE_PICKS)[number];
 
 const faceNumbers = z.array(z.number().int().min(1).max(9999)).max(400);
@@ -24,10 +28,17 @@ export const roofSourceSchema = z.object({
   /** roof_lookups.id of the lookup the number came from ('' when the server sent none). */
   lookupId: z.string().trim().max(64),
   pick: z.enum(SOURCE_PICKS),
-  /** The number put in: square feet, or feet of wall run. */
+  /** The number put in: square feet, or feet of wall run or band. */
   value: z.number().finite().min(0).max(200_000),
   /** The wall run came from the building's size, not a traced outline. */
   rough: z.boolean(),
+  /**
+   * The height that went into Measure with the length (P1-D): a wall's per story, a rim joist's
+   * band. Missing: none (the wall run waits for its height in Measure).
+   */
+  heightFt: z.number().finite().positive().max(100).optional(),
+  /** Stories of wall, or floors with a rim joist, with that height. */
+  floors: z.number().int().min(1).max(10).optional(),
   overhangIn: z.number().finite().min(0).max(48),
   /** The faces left out of this number (for a garage: every face but its own). */
   excluded: faceNumbers,
@@ -54,6 +65,8 @@ export interface SourceNumber {
   pick: SourcePick;
   value: number;
   rough: boolean;
+  heightFt?: number;
+  floors?: number;
   overhangIn: number;
   excluded: number[];
   noRoofData: RoofSource['noRoofData'];
@@ -68,15 +81,30 @@ export interface SourceInfo {
   roles: StructureRoles;
 }
 
-/** The number an area takes and how it was worked out (the faces and choices it was worked out with). */
-export function sourceNumber(r: RoofResult, f: RoofFigures, faces: Pick<RoofChoices, 'excluded' | 'unmatchedOut'>, job: RoofJob, pick: RoofPick): SourceNumber {
-  const walls = job === 'walls';
+/**
+ * The number an area takes and how it was worked out (the faces and choices it was worked out
+ * with). `setup`: the wall height and stories, and a rim joist's floors (lib/roof/walls).
+ */
+export function sourceNumber(
+  r: RoofResult,
+  f: RoofFigures,
+  faces: Pick<RoofChoices, 'excluded' | 'unmatchedOut'>,
+  job: RoofJob,
+  pick: RoofPick,
+  setup?: Partial<WallSetup> | null,
+): SourceNumber {
+  const along = usesWallRun(job);
   const deck = job === 'attic' && pick === 'deck';
   const known = new Set(r.segments.map((s) => s.n));
+  const s = wallSetup(setup);
+  const run = roundFt(f.wallRunFt ?? 0);
+  // A rim joist: the band, round each floor with one, at its height; walls: their height when chosen.
+  const height = job === 'rim_joist' ? { heightFt: RIM_HEIGHT_FT, floors: s.rimFloors } : job === 'walls' && s.heightFt !== null ? { heightFt: s.heightFt, floors: s.stories } : {};
   return {
-    pick: walls ? 'wall_run' : deck ? 'deck' : 'floor',
-    value: walls ? roundFt(f.wallRunFt ?? 0) : roundSqft((deck ? f.deckSqft : f.floorSqft) ?? 0),
-    rough: walls && f.wallRunRough,
+    pick: job === 'rim_joist' ? 'band' : along ? 'wall_run' : deck ? 'deck' : 'floor',
+    value: job === 'rim_joist' ? run * s.rimFloors : along ? run : roundSqft((deck ? f.deckSqft : f.floorSqft) ?? 0),
+    rough: along && f.wallRunRough,
+    ...height,
     overhangIn: f.overhangIn,
     excluded: [...new Set(faces.excluded)].filter((n) => known.has(n)).sort((a, b) => a - b),
     noRoofData: offersUnmatched(r, job) ? { sqft: roundSqft(f.unmatchedSqft), counted: !faces.unmatchedOut } : null,
@@ -113,10 +141,13 @@ function facesWords(ns: readonly number[]): string {
 /** What the number is called for an area of this job type. */
 function numberName(s: Pick<RoofSource, 'pick'>, jobType: JobType | string): string {
   if (s.pick === 'wall_run') return 'Wall run';
+  if (s.pick === 'band') return 'Band length';
   if (s.pick === 'deck') return 'Roof deck';
   const job = roofJob(jobType as JobType);
-  return JOB_WORDS[job && job !== 'walls' ? job : 'attic'].number;
+  return JOB_WORDS[job && !usesWallRun(job) ? job : 'attic'].number;
 }
+
+const floorsWords = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /**
  * One line for the area and the office's job page: the number, the eaves taken off, what was left
@@ -124,8 +155,20 @@ function numberName(s: Pick<RoofSource, 'pick'>, jobType: JobType | string): str
  * ft, 18" eaves off, from faces 3 and 4. House checked by Pat."
  */
 export function sourceDetail(s: RoofSource, jobType: JobType | string): string {
-  const number = s.pick === 'wall_run' ? `Wall run ${comma(s.value)} ft${s.rough ? ' (rough)' : ''}` : `${numberName(s, jobType)} ${comma(s.value)} sq ft`;
-  const parts = [number, s.overhangIn > 0 ? `${s.overhangIn}" eaves off` : 'no eaves taken off'];
+  const rough = s.rough ? ' (rough)' : '';
+  const number =
+    s.pick === 'band'
+      ? `Band length ${comma(s.value)} ft${rough} (wall run × ${floorsWords(s.floors ?? 1, 'floor', 'floors')})`
+      : s.pick === 'wall_run'
+        ? `Wall run ${comma(s.value)} ft${rough}`
+        : `${numberName(s, jobType)} ${comma(s.value)} sq ft`;
+  const parts = [number];
+  // The height that went into Measure with it: "1 ft high", "8 ft walls", "2 stories of 9 ft walls".
+  if (s.heightFt !== undefined) {
+    if (s.pick === 'band') parts.push(`${comma(s.heightFt)} ft high`);
+    else parts.push(`${(s.floors ?? 1) > 1 ? `${floorsWords(s.floors!, 'story', 'stories')} of ` : ''}${comma(s.heightFt)} ft walls`);
+  }
+  parts.push(s.overhangIn > 0 ? `${s.overhangIn}" eaves off` : 'no eaves taken off');
   const noData = s.noRoofData ? `${comma(s.noRoofData.sqft)} sq ft with no roof data` : '';
   if (roofJob(jobType as JobType) === 'garage' && s.pick === 'floor') {
     const out = new Set(s.excluded);
@@ -144,7 +187,7 @@ export function sourceDetail(s: RoofSource, jobType: JobType | string): string {
  * describes the number and is not shown (it is kept with the estimate).
  */
 export function sourceCurrent(s: Pick<RoofSource, 'pick' | 'value'>, area: { sqft: number }, measurement: Pick<Measurement, 'mode' | 'perimeter'> | undefined): boolean {
-  if (s.pick === 'wall_run') return measurement?.mode === 'walls' && Number(measurement.perimeter.trim()) === s.value;
+  if (s.pick === 'wall_run' || s.pick === 'band') return measurement?.mode === 'walls' && Number(measurement.perimeter.trim()) === s.value;
   return area.sqft === s.value;
 }
 

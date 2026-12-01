@@ -32,6 +32,7 @@ import {
   roofJob,
   parseLatLng,
   roofRequestSchema,
+  ROOF_LOOKUP_JOBS,
   roundFt,
   roundSqft,
   satelliteQuerySchema,
@@ -40,6 +41,7 @@ import {
   startPick,
   takeoffSchema,
   unproject,
+  usesWallRun,
   wallRunM,
   whenText,
   type RoofChoices,
@@ -47,6 +49,7 @@ import {
   type RoofSegment,
 } from './lookup';
 import { roofSource, sourceDetail, sourceNumber, type SourceInfo } from './sources';
+import { JOB_TYPES } from '@/lib/pricing';
 
 /** A lookup nobody needed to check, with no parts answered (for the source line). */
 const NO_INFO: SourceInfo = { lookupId: '', confidence: 'high', confirmedBy: null, structures: [], roles: {} };
@@ -462,6 +465,8 @@ describe('the parts with no roof data', () => {
     expect(showUnmatched({ ...r, segments: [], unmatchedM2: 217 })).toBe(false);
     expect(offersUnmatched(withCarport(), 'attic')).toBe(true);
     expect(offersUnmatched(withCarport(), 'walls')).toBe(false);
+    // The rim joist runs along the walls (P1-D): no carport either.
+    expect(offersUnmatched(withCarport(), 'rim_joist')).toBe(false);
   });
 });
 
@@ -497,7 +502,10 @@ describe('what each area uses', () => {
     expect(roofJob('crawlspace')).toBe('crawlspace');
     expect(roofJob('garage')).toBe('garage');
     expect(roofJob('walls')).toBe('walls');
-    expect(roofJob('rim_joist')).toBeNull();
+    // P1-D: the rim joist takes the band length (wall run × floors); every job type has a number now.
+    expect(roofJob('rim_joist')).toBe('rim_joist');
+    expect(JOB_TYPES.every((j) => ROOF_LOOKUP_JOBS.has(j) && roofJob(j) !== null)).toBe(true);
+    expect(usesWallRun('walls') && usesWallRun('rim_joist') && !usesWallRun('attic') && !usesWallRun('garage')).toBe(true);
   });
 
   it('starts on the roof deck when the area is measured on the roofline, else the attic floor', () => {
@@ -515,6 +523,8 @@ describe('what each area uses', () => {
     expect(faceGroup('walls')).toBe('walls');
     expect(defaultFaces(r, 'walls')).toEqual(defaultFaces(r, 'house'));
     expect(faceGroup('crawlspace')).toBe('house');
+    // The rim joist goes round the walls: it shares the wall run's faces.
+    expect(faceGroup('rim_joist')).toBe('walls');
     expect(defaultFaces(r, 'garage')).toEqual({ excluded: [1, 2, 3, 4, 5], unmatchedOut: true });
     expect(defaultFaces(r, 'house')).toEqual({ excluded: [5], unmatchedOut: false });
     const none = roofFigures(r, { overhangIn: 12, ...defaultFaces(r, 'garage') });

@@ -12,14 +12,15 @@
 //                      to do what a tap on the photo does. Touching a face row picks the face out on
 //                      the photo, and a face tapped on the photo is picked out here.
 import { useId, type ReactNode } from 'react';
-import { facing, JOB_WORDS, offersUnmatched, pitchText, roofFigures, roundFt, roundSqft, SQFT_PER_M2, type RoofChoices, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
+import { facing, JOB_WORDS, offersUnmatched, pitchText, roofFigures, roundFt, roundSqft, SQFT_PER_M2, usesWallRun, type RoofChoices, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
 import { asksAbout, LOWER_ROOF_ANSWERS, lowerRoofQuestion, ROLE_WORDS, structureLine, type RoofStructure, type StructureRole, type StructureRoles } from '@/lib/roof/structures';
 import { feet, num } from '@/lib/format';
 import { Button, ChevronDown, cx, Icon, Segmented, SectionHead, SwitchTrack, Tag, type TagTone } from '@/components/daymark';
 import { TARGETS } from './ConfidenceRow';
 import { sqftValue } from './useTakeoff';
 
-const switchWord = (job: RoofJob) => (job === 'walls' ? 'Count its walls' : job === 'garage' ? 'Part of the garage' : `Over the ${JOB_WORDS[job].space}`);
+// A rim joist goes round the walls: its switches count a part's walls, as the wall run's do.
+const switchWord = (job: RoofJob) => (usesWallRun(job) ? 'Count its walls' : job === 'garage' ? 'Part of the garage' : `Over the ${JOB_WORDS[job].space}`);
 
 /** How a part's answer looks as a chip. */
 const ROLE_TONE: Record<StructureRole, TagTone> = { attic: 'line', living: 'line', garage: 'line', out: 'draft', unanswered: 'warn' };
@@ -43,7 +44,7 @@ export function partState(choices: FaceChoices, s: Pick<RoofStructure, 'kind' | 
 
 /** This area's number in words for a toast: "attic floor 1,710", "wall run 108 ft". */
 export function numberWords(job: RoofJob, f: RoofFigures): string {
-  if (job === 'walls') return `wall run ${f.wallRunFt === null ? '—' : feet(roundFt(f.wallRunFt))}`;
+  if (usesWallRun(job)) return `wall run ${f.wallRunFt === null ? '—' : feet(roundFt(f.wallRunFt))}`;
   return `${JOB_WORDS[job].number.toLowerCase()} ${sqftValue(f.floorSqft)}`;
 }
 
@@ -55,7 +56,7 @@ export function numberWords(job: RoofJob, f: RoofFigures): string {
 export function lowerRoofChip(result: RoofResult, choices: RoofChoices, f: RoofFigures, s: Pick<RoofStructure, 'kind' | 'faces'>, job: RoofJob): string {
   if (job === 'garage') return 'Lower roof: is it the garage?';
   const g = roofFigures(result, { ...choices, ...withPart(choices, s, true) });
-  if (job === 'walls') {
+  if (usesWallRun(job)) {
     const d = f.wallRunFt === null || g.wallRunFt === null ? 0 : roundFt(g.wallRunFt) - roundFt(f.wallRunFt);
     return d > 0 ? `+${num(d)} ft lower roof?` : 'Lower roof?';
   }

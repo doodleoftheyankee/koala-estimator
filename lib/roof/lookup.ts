@@ -36,8 +36,11 @@ export const MEDIUM_PHOTO = 'Medium-detail photo: check the pitch on site.';
 /** The estimator measures by hand instead: the "Measure by hand" step beside the message. */
 export const NO_ROOF_MESSAGE = 'Google has no roof data for this house. Measure it by hand.';
 
-/** Job types the lookup gives a number for: floor area (attic floor or roof deck) or wall run. */
-export const ROOF_LOOKUP_JOBS: ReadonlySet<JobType> = new Set<JobType>(['attic', 'crawlspace', 'garage', 'commercial', 'walls']);
+/**
+ * Job types the lookup gives a number for: floor area (attic floor or roof deck), the wall run
+ * (exterior walls) or the band length, the wall run × floors (a rim joist, P1-D).
+ */
+export const ROOF_LOOKUP_JOBS: ReadonlySet<JobType> = new Set<JobType>(['attic', 'crawlspace', 'garage', 'commercial', 'walls', 'rim_joist']);
 
 // ---------------------------------------------------------------------------------------------
 // The takeoff response (the parts used here)
@@ -474,7 +477,9 @@ export function whenText(at: Date, now: Date = new Date()): string {
 // ---------------------------------------------------------------------------------------------
 
 /** The kind of number an area takes from a lookup. Attic and commercial areas choose floor or deck. */
-export type RoofJob = 'attic' | 'crawlspace' | 'garage' | 'walls';
+export type RoofJob = 'attic' | 'crawlspace' | 'garage' | 'walls' | 'rim_joist';
+/** The jobs whose number is along the walls (the wall run; a rim joist's band length), not a floor. */
+export const usesWallRun = (job: RoofJob): job is 'walls' | 'rim_joist' => job === 'walls' || job === 'rim_joist';
 /** For attic and commercial areas: the attic floor (blown-in) or the roof deck (spray foam under the roof). */
 export type RoofPick = 'floor' | 'deck';
 /**
@@ -496,7 +501,8 @@ export function startPick(measurement: Pick<Measurement, 'mode'> | undefined): R
   return measurement?.mode === 'roofline' ? 'deck' : 'floor';
 }
 
-export const faceGroup = (job: RoofJob): FaceGroup => (job === 'garage' ? 'garage' : job === 'walls' ? 'walls' : 'house');
+/** The faces an area counts: the house's, the garage's, or the wall run's (walls and a rim joist, which goes round the walls). */
+export const faceGroup = (job: RoofJob): FaceGroup => (job === 'garage' ? 'garage' : usesWallRun(job) ? 'walls' : 'house');
 
 /**
  * The starting face choices. For the house: the faces Roof Takeoff leaves out (attic.excluded), and
@@ -522,6 +528,7 @@ export const JOB_WORDS: Record<RoofJob, { number: string; space: string; facesHi
   crawlspace: { number: 'Crawlspace floor', space: 'crawlspace', facesHint: 'Answer what is under a lower roof (a garage has no crawlspace), and turn off the porch.' },
   garage: { number: 'Garage ceiling', space: 'garage', facesHint: "Turn on the garage's roof faces." },
   walls: { number: 'Wall run', space: 'house', facesHint: 'Porch and garage walls count unless their faces are off.' },
+  rim_joist: { number: 'Band length', space: 'house', facesHint: 'A garage or porch on a slab has no rim joist: leave its faces off.' },
 };
 
 /** The two numbers an attic or commercial area can use. */
@@ -554,9 +561,9 @@ export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirm
   }
   if (r.quality === 'LOW') out.push('Blurry photo: check the sizes and the pitch on site.');
   if (r.perimeterSource === 'none') out.push("No outline was found, so the overhang can't be taken off. Check the size on site.");
-  if (job === 'walls' && f.wallRunRough) out.push("No outline was traced, so the wall run is rough: from the building's size. Measure it on site.");
+  if (usesWallRun(job) && f.wallRunRough) out.push("No outline was traced, so the wall run is rough: from the building's size. Measure it on site.");
   if (!r.segments.length) out.push('Google has no roof faces for this house, so no faces can be left out.');
-  if (showUnmatched(r) && job !== 'walls') {
+  if (showUnmatched(r) && !usesWallRun(job)) {
     const what = `${comma(roundSqft(f.unmatchedSqft))} sq ft of the outline has no roof data (a carport or flat part?).`;
     const space = JOB_WORDS[job].space;
     const turn =
@@ -577,8 +584,8 @@ export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirm
   return [...out, ...theirs];
 }
 
-/** Whether the "Parts with no roof data" switch matters for this kind of area (the wall run doesn't use it). */
-export const offersUnmatched = (r: Pick<RoofResult, 'unmatchedM2' | 'footprintM2' | 'segments'>, job: RoofJob) => job !== 'walls' && showUnmatched(r);
+/** Whether the "Parts with no roof data" switch matters for this kind of area (the wall run and the band don't use it). */
+export const offersUnmatched = (r: Pick<RoofResult, 'unmatchedM2' | 'footprintM2' | 'segments'>, job: RoofJob) => !usesWallRun(job) && showUnmatched(r);
 
 // ---------------------------------------------------------------------------------------------
 // Applying a result to an area

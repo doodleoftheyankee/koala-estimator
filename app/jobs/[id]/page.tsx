@@ -624,10 +624,11 @@ function ExcludeForm({ jobId, actual }: { jobId: string; actual: OfficeActual })
 /**
  * Where the estimate's satellite numbers came from (the estimate's roofSources, P1-A): each area
  * whose size is still the lookup's, with the same tag and line the estimator saw on the area. Shown
- * only when an area has one; a wall run is shown as kept (its wall height is the estimator's).
+ * only when an area has one; a wall run or a band length is shown as kept (its height is the estimator's).
  */
 function SatelliteSources({ areas }: { areas: JobDetail['areas'] }) {
-  const shown = areas.filter((a) => a.source && (a.source.pick === 'wall_run' || a.source.value === a.sqft));
+  // A wall run or a rim joist's band is a length in the area's Measure (its height is the estimator's to change).
+  const shown = areas.filter((a) => a.source && (a.source.pick === 'wall_run' || a.source.pick === 'band' || a.source.value === a.sqft));
   if (!shown.length) return null;
   return (
     <Card aria-labelledby="sources-title">

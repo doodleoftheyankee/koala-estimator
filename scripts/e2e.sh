@@ -5,7 +5,8 @@
 # -> customer e-sign -> DB/audit checks,
 # satellite roof lookups (attic floor or roof deck, walls, a garage, a saved lookup used again after a
 # reload with its house check and choices, where each number came from, a wrong house fixed by
-# tapping the right roof, and an older Roof Takeoff answer), an
+# tapping the right roof, an older Roof Takeoff answer, and House from above filling the attic, garage
+# and rim joist from one lookup), an
 # estimate created fully offline that syncs on reconnect, owner/estimator access, and Phase 2:
 # crew actuals on a phone, office verification, the nightly learning cron and the dashboard.
 #

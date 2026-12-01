@@ -3,7 +3,7 @@ import fixture from './__fixtures__/takeoff.json';
 import crossGable from './__fixtures__/roof-takeoff/3-cross-gable.json';
 import { measuredSqft, newMeasurement } from '@/lib/measure/measure';
 import { areaSchema, newArea, newDraft, type AreaDraft, type EstimateDraft } from '@/lib/sync/draft';
-import { appliedToast, applyLookup, applyRefusal, areaParts, estimateLocked, lookupNumber, SENT_MESSAGE, SIGNED_MESSAGE, startEstimate, undoApply, type ApplyChoices } from './apply';
+import { appliedToast, applyLookup, applyRefusal, areaParts, estimateLocked, lookupNumber, replacesSqft, SENT_MESSAGE, SIGNED_MESSAGE, sqftAfter, startEstimate, undoApply, type ApplyChoices } from './apply';
 import { compactTakeoff, defaultFaces, roofFigures, roofJob, takeoffSchema, type RoofPick, type RoofResult } from './lookup';
 import { defaultRoles, roofStructures, startFaces, structureRoles, type StructureRole } from './structures';
 import { roofSource, sourceDetail, type SourceInfo } from './sources';
@@ -122,6 +122,61 @@ describe('applyLookup: one path for Use and Start an estimate here', () => {
     expect(area(m.draft, 'walls').sqft).toBe(1472);
   });
 
+  it('a rim joist takes the band length (wall run × floors) in its measurement, at 1 ft high: its square feet follow (P1-D)', () => {
+    const d = estimate();
+    const rim = area(d, 'rim_joist');
+    const res = applyLookup(d, elkton(), startChoices(12), [{ areaId: rim.id }], withSource);
+    // The garage and porch walls are out with the house's faces: 112 ft of band, 112 sq ft at 1 ft.
+    expect(res.message).toBe('Band length set to 112 ft (1 ft high): 112 sq ft of rim joist.');
+    expect(res.applied[0]).toMatchObject({ what: 'band length', sqft: 112, wallRunFt: 112, created: false });
+    expect(res.draft.measurements[rim.id]).toEqual({ ...newMeasurement('rim_joist'), mode: 'walls', perimeter: '112', wallHeight: '1' });
+    expect(area(res.draft, 'rim_joist').sqft).toBe(112);
+    expect(res.draft.roofSources[rim.id]).toMatchObject({ pick: 'band', value: 112, heightFt: 1, floors: 1 });
+    // Two floors: the band twice round.
+    const two = applyLookup(d, elkton(), { ...startChoices(12), wallSetup: { rimFloors: 2 } }, [{ areaId: rim.id }]);
+    expect([area(two.draft, 'rim_joist').sqft, two.draft.measurements[rim.id]!.perimeter]).toEqual([224, '224']);
+    // The wall run's own faces when given (the garage's walls counted): 184 ft.
+    const allWalls = applyLookup(d, elkton(), { ...startChoices(12), wallFaces: { excluded: [5], unmatchedOut: false } }, [{ areaId: rim.id }]);
+    expect(area(allWalls.draft, 'rim_joist').sqft).toBe(184);
+    expect(appliedToast(res.applied[0]!)).toBe('Square feet 112 from satellite');
+    const noOutline = { ...elkton(), perimeterM: 0, perimeterSource: 'none' };
+    expect(applyLookup(d, noOutline, startChoices(12), [{ areaId: rim.id }]).message).toBe("No outline was found, so there's no band length. Measure the rim joist on site.");
+  });
+
+  it('walls with a height (and stories) take the wall area: run × height × stories, through Measure (P1-D)', () => {
+    const d = estimate();
+    const walls = area(d, 'walls');
+    const res = applyLookup(d, elkton(), { ...todayChoices(), wallSetup: { heightFt: 8, stories: 1 } }, [{ areaId: walls.id }], withSource);
+    expect(res.message).toBe('Wall run set to 184 ft: 1,472 sq ft of wall.');
+    expect(res.draft.measurements[walls.id]).toEqual({ ...newMeasurement('walls'), mode: 'walls', perimeter: '184', wallHeight: '8' });
+    expect(area(res.draft, 'walls').sqft).toBe(1472);
+    expect(appliedToast(res.applied[0]!)).toBe('Square feet 1,472 from satellite');
+    const two = applyLookup(d, elkton(), { ...todayChoices(), wallSetup: { heightFt: 9, stories: 2 } }, [{ areaId: walls.id }]);
+    expect([area(two.draft, 'walls').sqft, two.draft.measurements[walls.id]!.wallHeight]).toEqual([184 * 18, '18']);
+    // The cutouts already in Measure (windows) stay, and the square feet are the measurement's.
+    const window = { id: 'w1', label: 'Window', shape: { kind: 'rect' as const, dims: { A: '3', B: '4' } }, qty: '10' };
+    const withWindows = { ...d, measurements: { [walls.id]: { ...newMeasurement('walls'), cutouts: [window] } } };
+    const cut = applyLookup(withWindows, elkton(), { ...todayChoices(), wallSetup: { heightFt: 8 } }, [{ areaId: walls.id }]);
+    expect(area(cut.draft, 'walls').sqft).toBe(1472 - 120);
+    const got = lookupNumber(elkton(), { ...todayChoices(), wallSetup: { heightFt: 8 } }, 'walls', 'floor');
+    expect(got.ok && 'wallRunFt' in got ? [got.wallRunFt, got.heightFt] : null).toEqual([184, 8]);
+    expect(got.ok ? sqftAfter(got, area(withWindows, 'walls'), withWindows.measurements[walls.id]) : null).toBe(1352);
+  });
+
+  it('asks before replacing: the square feet an area would lose (null when it has none, or keeps them)', () => {
+    const d = estimate();
+    const attic = { ...area(d, 'attic'), sqft: 1200 };
+    const got = lookupNumber(elkton(), todayChoices(), 'attic', 'floor');
+    expect(got.ok ? replacesSqft(got, attic, undefined) : 'no').toBe(1200);
+    expect(got.ok ? replacesSqft(got, { ...attic, sqft: 1970 }, undefined) : 'no').toBeNull();
+    expect(got.ok ? replacesSqft(got, { ...attic, sqft: 0 }, undefined) : 'no').toBeNull();
+    // A wall run with no height keeps a size typed by hand: nothing is replaced.
+    const run = lookupNumber(elkton(), todayChoices(), 'walls', 'floor');
+    expect(run.ok ? replacesSqft(run, { ...area(d, 'walls'), sqft: 900 }, undefined) : 'no').toBeNull();
+    const eight = lookupNumber(elkton(), { ...todayChoices(), wallSetup: { heightFt: 8 } }, 'walls', 'floor');
+    expect(eight.ok ? replacesSqft(eight, { ...area(d, 'walls'), sqft: 900 }, undefined) : 'no').toBe(900);
+  });
+
   it('Start an estimate here: makes a filled Attic area, plus a Garage when a structure is marked Garage', () => {
     const d = estimate();
     const bare = { ...d, areas: [] };
@@ -132,10 +187,10 @@ describe('applyLookup: one path for Use and Start an estimate here', () => {
     ]);
     expect(res.applied.map((a) => a.created)).toEqual([true, true]);
     expect(res.draft.areas.every((a) => areaSchema.safeParse(a).success)).toBe(true);
-    // An area the lookup can't fill is not made.
-    const rim = applyLookup(bare, elkton(), startChoices(12), [{ create: 'rim_joist' }]);
-    expect(rim.draft).toBe(bare);
-    expect(rim.skipped).toEqual([{ areaId: null, reason: 'The satellite lookup has no number for this kind of area.' }]);
+    // An area the lookup can't fill is not made (a garage with no garage marked on the roof).
+    const noGarage = applyLookup(bare, elkton(), { ...startChoices(12), garage: null }, [{ create: 'garage' }]);
+    expect(noGarage.draft).toBe(bare);
+    expect(noGarage.skipped).toEqual([{ areaId: null, reason: 'Mark the garage on the roof first.' }]);
     // A name of its own.
     const named = applyLookup(bare, elkton(), startChoices(12), [{ create: 'attic', name: 'Main attic' }]);
     expect(named.draft.areas[0]!.name).toBe('Main attic');
@@ -172,7 +227,8 @@ describe('applyLookup: one path for Use and Start an estimate here', () => {
     expect(res.skipped).toEqual([
       { areaId: area(d, 'attic').id, reason: 'Turn on at least one roof face for the roof deck.' },
       { areaId: area(d, 'garage').id, reason: "Turn on the garage's roof faces." },
-      { areaId: area(d, 'rim_joist').id, reason: 'The satellite lookup has no number for this kind of area.' },
+      // P1-D: a rim joist has a number now (the band length), but not with every wall left out.
+      { areaId: area(d, 'rim_joist').id, reason: 'Nothing to use: turn on some roof faces.' },
       { areaId: 'not-an-area', reason: 'That area is no longer in the estimate.' },
     ]);
     expect(res.message).toBe('Turn on at least one roof face for the roof deck.');
@@ -182,8 +238,8 @@ describe('applyLookup: one path for Use and Start an estimate here', () => {
     expect(applyLookup(d, noOutline, todayChoices(), [{ areaId: area(d, 'walls').id }]).message).toBe("No outline was found, so there's no wall run. Measure the walls on site.");
     const huge = { ...r, footprintM2: r.footprintM2 * 1000, segments: r.segments.map((s) => ({ ...s, groundM2: s.groundM2 * 1000, areaM2: s.areaM2 * 1000 })) };
     expect(applyLookup(d, huge, todayChoices(), [{ areaId: area(d, 'attic').id }]).message).toBe('Too big for one area. Measure it by hand.');
-    // One filled, one skipped: the one filled is said.
-    const mixed = applyLookup(d, r, todayChoices(), [{ areaId: area(d, 'attic').id }, { areaId: area(d, 'rim_joist').id }]);
+    // One filled, one skipped: the one filled is said (today's garage has every face off).
+    const mixed = applyLookup(d, r, todayChoices(), [{ areaId: area(d, 'attic').id }, { areaId: area(d, 'garage').id }]);
     expect([mixed.applied.length, mixed.skipped.length, mixed.message]).toEqual([1, 1, 'Square feet set to 1,970 (attic floor) from the satellite lookup.']);
   });
 
@@ -305,7 +361,8 @@ describe('the area sheet shows the number Use puts in (one path)', () => {
         }
       }
     }
-    expect(checked).toBe(48);
+    // Five kinds of area (the rim joist too, P1-D), two picks, three overhangs, two houses.
+    expect(checked).toBe(60);
   });
 
   it('the number is the one on screen: the attic floor or roof deck of the faces turned on, to ten', () => {

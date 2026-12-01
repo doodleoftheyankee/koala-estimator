@@ -1184,6 +1184,32 @@ await page.screenshot({ path: SHOTS + '03i-roof-walls-applied.png', fullPage: tr
   await wallSheet.getByRole('button', { name: 'Use 1,440 sq ft' }).click();
   check((await page.getByLabel('Square feet').inputValue()) === '1440' && (await page.getByText(unfinishedText).count()) === 0, '"Finish measuring" opens Measure; 8 ft again is 1,440 sq ft');
 }
+// P1-D: the walls sheet has a wall height (8, 9 or 10 ft) and stories: 8 ft gives what typing 8 ft in
+// Measure gave, 1,440 sq ft, and goes into Measure the same way (no new lookup).
+{
+  await page.getByRole('button', { name: /Look up from the address/ }).click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 5000 });
+  check(
+    (await roof.getByRole('button', { name: 'Use 180 ft as the wall run' }).count()) === 1 && (await roof.getByRole('radiogroup', { name: 'Wall height' }).getByRole('radio', { checked: true }).count()) === 0,
+    'with no wall height picked, the walls sheet still offers the wall run (the path above)',
+  );
+  await roof.getByRole('radiogroup', { name: 'Wall height' }).getByRole('radio', { name: '8 ft', exact: true }).click();
+  check(
+    ((await roof.locator('[data-wall-setup]').innerText()).replace(/\s+/g, ' ')).includes('Wall area ≈ 180 ft × 8 ft = 1,440 sq ft') && (await roof.getByRole('button', { name: 'Use 1,440 sq ft' }).isEnabled()),
+    'the wall height at 8 ft: "Wall area ≈ 180 ft × 8 ft = 1,440 sq ft" and Use 1,440 sq ft, what typing 8 ft in Measure gave',
+  );
+  {
+    const steppers = await roof.locator('[data-wall-setup] [role=radio]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
+    check(steppers.length === 6 && steppers.every((h) => h >= 44), `the height and stories steppers are full tap targets (${steppers.map(Math.round).join(', ')} px)`);
+  }
+  await page.screenshot({ path: SHOTS + '03i4-roof-walls-height.png' });
+  await roof.getByRole('button', { name: 'Use 1,440 sq ft' }).click();
+  await roof.waitFor({ state: 'detached' });
+  check(
+    (await page.getByLabel('Square feet').inputValue()) === '1440' && (await page.getByText(/Walls: wall run, 8 high/).count()) === 1 && roofCalls().length === paidOnce,
+    'Use puts the run and the 8 ft height into Measure: 1,440 sq ft, with no new lookup',
+  );
+}
 
 // P0-C: the garage area starts on the part of the roof answered Garage (was: every face off, then
 // "Turn on the garage's roof faces" twice). Its readout and Use need no face switching.
@@ -1934,6 +1960,142 @@ step('a saved lookup opens with no signal (P1-B)');
     const rows = await phoneRoofLookupsUntil(page, (rs) => rs.some((r) => r.key === savedKey && r.unsent === null));
     check(rows.some((r) => r.key === savedKey && r.unsent === null), 'and nothing waits on the phone any more');
   }
+}
+
+step('House from above: one lookup fills the attic, garage and rim joist (P1-D)');
+{
+  await page.goto(BASE + '/field');
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  await page.getByRole('button', { name: 'New estimate', exact: true }).click();
+  await page.getByLabel('First name').fill('Alex');
+  await page.getByLabel('Last name').fill('Onepass');
+  await page.getByLabel('Street address').fill('20 Elkton Rd');
+  await page.getByLabel('ZIP').fill('19711');
+  await page.getByRole('button', { name: 'Next' }).click();
+  // The estimate has an Attic and a Rim joist, both with no size yet.
+  await page.getByRole('button', { name: '+ Attic' }).click();
+  await page.getByRole('button', { name: '+ Rim joist' }).click();
+  const houseCard = page.locator('[data-house-card]');
+  check(
+    (await houseCard.getByRole('heading', { name: 'House from above' }).count()) === 1 &&
+      (await houseCard.getByText('One lookup fills the attic, garage, walls and rim joist.').count()) === 1 &&
+      (await houseCard.evaluate((el) => { const first = el.parentElement?.querySelector('[id^="area-"], [data-house-card]'); return first === el; })),
+    'the Areas step starts with House from above, above the areas: one lookup for every area',
+  );
+  const paidBeforeHouse = roofCalls().length;
+  await houseCard.getByRole('button', { name: 'Look up the house' }).click();
+  const houseSheet = page.getByRole('dialog', { name: 'House from above' });
+  await houseSheet.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+  check(roofCalls().length === paidBeforeHouse + 1, 'opening it looks the house up: one paid lookup');
+  check(
+    (await houseSheet.getByRole('button', { name: /^Fill \d areas?$/ }).isDisabled()) && (await houseSheet.getByRole('button', { name: 'Check the house first: tap Right house.' }).count()) === 1,
+    'Fill waits for the house check, as Use does, and says so as a link',
+  );
+  await houseSheet.evaluate((d) => d.scrollTo(0, 0));
+  await firstScreen(houseSheet, 'House from above');
+  await page.screenshot({ path: SHOTS + '03z1-house-from-above-first.png' });
+  await houseSheet.getByRole('button', { name: 'Right house', exact: true }).click();
+  await houseSheet.locator('#roof-lower-question').getByRole('button', { name: 'Garage', exact: true }).click();
+  // The checklist is built from the roof's parts and ticked from the areas the estimate has.
+  const ticks = () => houseSheet.locator('[data-add-row] [role=checkbox]').evaluateAll((els) => els.map((e) => `${e.closest('[data-add-row]').getAttribute('data-add-row')}=${e.getAttribute('aria-checked')}`).join(','));
+  check((await ticks()) === 'attic=true,garage=false,walls=false,rim_joist=true,crawlspace=false', `ticked from the estimate's areas (Attic, Rim joist); the garage answered Garage is offered: ${await ticks()}`);
+  const row = (name) => houseSheet.getByRole('checkbox', { name });
+  check(
+    /^Attic floor Fills Attic 1,450 sq ft$/i.test((await row(/^Attic floor/).innerText()).replace(/\s+/g, ' ').trim()) &&
+      /^Garage ceiling New area: Garage 520 sq ft$/i.test((await row(/^Garage ceiling/).innerText()).replace(/\s+/g, ' ').trim()) &&
+      /^Rim joist Fills Basement rim joist 112 sq ft$/i.test((await row(/^Rim joist/).innerText()).replace(/\s+/g, ' ').trim()),
+    'each row says what it fills or makes and its number: attic floor 1,450, garage ceiling 520, rim joist 112 sq ft (the band, 112 ft × 1 floor, at 1 ft)',
+  );
+  check(((await houseSheet.locator('[data-wall-setup]').innerText()).replace(/\s+/g, ' ')).includes('Band length = wall run × floors: 112 ft × 1 = 112 ft'), 'the rim joist says how its band is worked out: wall run × floors');
+  await row(/^Garage ceiling/).click();
+  const houseDock = houseSheet.locator('[data-dock]');
+  check(
+    ((await houseDock.innerText()).replace(/\s+/g, ' ')).includes('Fills Attic and Basement rim joist; adds Garage.') && (await houseSheet.getByRole('button', { name: 'Fill 3 areas' }).isEnabled()),
+    'the dock says what Fill does: "Fills Attic and Basement rim joist; adds Garage." and Fill 3 areas is ready',
+  );
+  {
+    const boxes = await houseSheet.locator('[data-add-row] [role=checkbox]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
+    check(boxes.every((h) => h >= 44) && (await page.evaluate(() => document.querySelector('[role=dialog]').scrollWidth <= window.innerWidth)), 'every row is a full tap target and nothing runs off the side at 390 px');
+  }
+  await houseSheet.locator('[data-add-row="attic"]').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: SHOTS + '03z2-house-from-above-checklist.png' });
+  await page.setViewportSize({ width: 375, height: 667 });
+  check(await page.evaluate(() => document.querySelector('[role=dialog]').scrollWidth <= window.innerWidth), 'and at 375 px');
+  await page.screenshot({ path: SHOTS + '03z3-house-from-above-checklist-375.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: SHOTS + '03z4-house-from-above-checklist-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize(phone.viewport);
+  await houseSheet.getByRole('button', { name: 'Fill 3 areas' }).click();
+  await houseSheet.waitFor({ state: 'detached' });
+  check(roofCalls().length === paidBeforeHouse + 1, 'attic, garage and rim joist filled from one lookup: exactly one paid lookup for the whole pass');
+  const filledToast = page.locator('[role=status]', { hasText: 'Attic 1,450, Garage 520 and Basement rim joist 112 sq ft from satellite' });
+  check((await filledToast.count()) === 1 && (await filledToast.getByRole('button', { name: 'Undo' }).count()) === 1, 'one toast says what was filled, with Undo');
+  const header = (re) => page.getByRole('button', { name: re }).first();
+  check(
+    /Attic · 1,450 sq ft/.test(await header(/^Attic/).innerText()) &&
+      /Garage · 520 sq ft/.test(await header(/^Garage Garage/).innerText()) &&
+      /Rim joist · 112 sq ft, measured/.test(await header(/^Basement rim joist/).innerText()),
+    'the Attic has 1,450 sq ft, a Garage area 520 sq ft, and the Rim joist 112 sq ft from its measurement',
+  );
+  check(
+    (await header(/^Attic/).getAttribute('aria-expanded')) === 'true' &&
+      (await header(/^Attic/).evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; })),
+    'the first area filled (the Attic) is open and in view',
+  );
+  {
+    const said = ((await page.locator('[data-roof-source]').textContent()) ?? '').replace(/\s+/g, ' ');
+    check(
+      /Satellite · \w+ · Jun 2023/.test(said) && said.includes('Attic floor 1,450 sq ft, 12" eaves off, faces 3, 4 and 5 left out. House checked by Eddie.'),
+      `the Attic keeps where its number came from: ${said}`,
+    );
+  }
+  await page.screenshot({ path: SHOTS + '03z5-house-from-above-filled.png' });
+  await waitForDb(
+    "select count(*) from estimates e join customers c on c.id = e.customer_id, jsonb_object_keys(e.client_doc->'roofSources') k where c.last_name = 'Onepass'",
+    '3',
+    'the three areas sync with where their numbers came from',
+  );
+  // Undo takes the pass back: the Garage made goes, the Attic and the Rim joist have no size again.
+  await filledToast.getByRole('button', { name: 'Undo' }).click();
+  await page.waitForFunction(() => ![...document.querySelectorAll('[id^="area-"] button')].some((b) => /^Garage/.test(b.textContent ?? '')), null, { timeout: 3000 }).catch(() => undefined);
+  check(
+    (await page.getByRole('button', { name: /^Garage Garage/ }).count()) === 0 && /no size yet/.test(await header(/^Attic/).innerText()) && /no size yet|0 sq ft/.test(await header(/^Basement rim joist/).innerText()),
+    'Undo takes the whole pass back: no Garage, and the Attic and the Rim joist have no size',
+  );
+  // A size the estimator put in is replaced only when they say so.
+  await page.getByLabel('Square feet').fill('1200');
+  await houseCard.getByRole('button', { name: 'Add to estimate' }).click();
+  await houseSheet.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 5000 });
+  check(roofCalls().length === paidBeforeHouse + 1 && (await houseSheet.getByRole('button', { name: 'Right house', exact: true }).count()) === 0, 'Add to estimate opens the same lookup at once: no new lookup, no second house check');
+  check(
+    (await row(/^Attic floor/).getAttribute('aria-checked')) === 'false' && /Has 1,200 sq ft now/.test(await row(/^Attic floor/).innerText()),
+    'an Attic with a size typed by hand starts unticked and says what it has',
+  );
+  await row(/^Attic floor/).click();
+  await houseSheet.getByRole('button', { name: /^Fill \d areas?$/ }).click();
+  check(
+    ((await houseDock.innerText()).replace(/\s+/g, ' ')).includes('Attic has 1,200 sq ft. Replace it with 1,450?') && (await houseSheet.getByRole('button', { name: 'Replace', exact: true }).count()) === 1,
+    'Fill asks before it replaces it: "Attic has 1,200 sq ft. Replace it with 1,450?"',
+  );
+  await page.screenshot({ path: SHOTS + '03z6-house-from-above-replace.png' });
+  await houseSheet.getByRole('button', { name: 'Replace', exact: true }).click();
+  await houseSheet.waitFor({ state: 'detached' });
+  check(/Attic · 1,450 sq ft/.test(await header(/^Attic/).innerText()) && roofCalls().length === paidBeforeHouse + 1, 'Replace puts the lookup in: 1,450 sq ft, still one lookup');
+  await noToast();
+
+  // A signed estimate: House from above says why, and nothing can be filled.
+  await page.goto(BASE + '/field');
+  await page.locator('button[data-status=signed]', { hasText: 'Pat Lee' }).click();
+  await page.getByText('The customer signed this quote.').waitFor({ timeout: 15000 });
+  await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Areas' }).click();
+  const signedCard = page.locator('[data-house-card]');
+  await signedCard.waitFor();
+  check(
+    (await signedCard.getByText('This estimate is signed, so it is read-only. Nothing was changed.').count()) === 1 && (await signedCard.getByRole('button').isDisabled()),
+    'a signed estimate refuses: House from above says it is read-only, and its button is off',
+  );
+  await page.screenshot({ path: SHOTS + '03z7-house-from-above-signed.png' });
 }
 
 step('offline estimate');

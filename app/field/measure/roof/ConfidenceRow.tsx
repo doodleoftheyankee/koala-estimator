@@ -71,7 +71,7 @@ export function atticRoomsLikely(r: Pick<RoofResult, 'segments'>, f: Pick<RoofFi
 
 /** The on-site checklist for this area: what the aerial photo can't see. */
 export function onSiteItems(result: RoofResult, f: RoofFigures, job: RoofJob): string[] {
-  if (job === 'walls' || job === 'garage') return [];
+  if (job === 'walls' || job === 'rim_joist' || job === 'garage') return [];
   if (job === 'crawlspace') return ['Crawlspace access and height: where it is and how high.'];
   return [...(atticRoomsLikely(result, f) ? [] : [ATTIC_ROOMS]), 'Attic access: where it is and how big.'];
 }

@@ -101,6 +101,26 @@ describe('the source an area keeps for a satellite number (P1-A, was a prep-note
     expect(sourceCurrent(run, { sqft: 0 }, undefined)).toBe(false);
   });
 
+  it('a rim joist says its band length (wall run × floors) at 1 ft high; walls with a height say it (P1-D)', () => {
+    const r = result();
+    const c = choices(12, [3, 4, 5]);
+    const f = roofFigures(r, c);
+    const band = roofSource(r, sourceNumber(r, f, c, 'rim_joist', 'floor', { heightFt: null, stories: 1, rimFloors: 2 }), info(r, { confirmedBy: null }), AT);
+    expect(band).toMatchObject({ pick: 'band', value: 224, heightFt: 1, floors: 2, rough: false });
+    expect(sourceDetail(band, 'rim_joist')).toBe('Band length 224 ft (wall run × 2 floors), 1 ft high, 12" eaves off, faces 3, 4 and 5 left out.');
+    expect(roofSourceSchema.parse(band)).toEqual(band);
+    const m = { ...newMeasurement('rim_joist'), mode: 'walls' as const, perimeter: '224', wallHeight: '1' };
+    expect(sourceCurrent(band, { sqft: 224 }, m)).toBe(true);
+    expect(sourceCurrent(band, { sqft: 112 }, { ...m, perimeter: '112' })).toBe(false);
+    const walls = (heightFt: number, stories: number) => roofSource(r, sourceNumber(r, f, c, 'walls', 'floor', { heightFt, stories, rimFloors: 1 }), info(r, { confirmedBy: null }), AT);
+    expect(walls(8, 1)).toMatchObject({ pick: 'wall_run', value: 112, heightFt: 8, floors: 1 });
+    expect(sourceDetail(walls(8, 1), 'walls')).toBe('Wall run 112 ft, 8 ft walls, 12" eaves off, faces 3, 4 and 5 left out.');
+    expect(sourceDetail(walls(9, 2), 'walls')).toBe('Wall run 112 ft, 2 stories of 9 ft walls, 12" eaves off, faces 3, 4 and 5 left out.');
+    // No height chosen: the source is today's (no height, no floors).
+    const none = roofSource(r, sourceNumber(r, f, c, 'walls', 'floor'), info(r), AT);
+    expect('heightFt' in none || 'floors' in none).toBe(false);
+  });
+
   it('reads a source saved by a newer build (extra fields dropped) and refuses a broken one', () => {
     const s = source(result(), choices(12, [5]), 'attic');
     expect(roofSourceSchema.parse({ ...s, traced: 'Eddie' })).toEqual(s);
