@@ -28,6 +28,7 @@ import type { RoofStructure, StructureRoles } from '@/lib/roof/structures';
 import { scaleBar } from '@/lib/roof/photo';
 import { feet } from '@/lib/format';
 import { cx, Icon, LoaderCircle, Segmented } from '@/components/daymark';
+import { useOnline } from '../../hooks';
 import { PHOTO_FRAME, type Picking } from './useTakeoff';
 
 export type MapLayer = 'faces' | 'edges';
@@ -127,6 +128,8 @@ export function RoofMap({
   const shapes: MapShapes = useMemo(() => mapShapes(result, excluded), [result, excluded]);
   const frameView = useMemo(() => mapFrame(result.center, shapes.zoom), [result.center, shapes.zoom]);
   const [loaded, setLoaded] = useState<'loading' | 'ok' | 'failed'>('loading');
+  // A lookup opened from the phone with no signal (P1-B): the photo needs one; the lines and numbers don't.
+  const online = useOnline();
   const hatch = `hatch-${useId().replace(/:/g, '')}`;
   const [frameRef, frameSize] = useFrameSize();
   const W = frameSize.w;
@@ -443,7 +446,9 @@ export function RoofMap({
             Photo
           </span>
         ) : loaded === 'failed' ? (
-          <p className="pointer-events-none absolute inset-x-4 bottom-14 z-[2] text-center text-[16px] font-bold text-on-frame">The aerial photo didn&apos;t load. The numbers are still good.</p>
+          <p className="pointer-events-none absolute inset-x-4 bottom-14 z-[2] text-center text-[16px] font-bold text-on-frame">
+            {online ? "The aerial photo didn't load." : 'No signal: the aerial photo needs one.'} The numbers are still good.
+          </p>
         ) : null}
       </div>
       {showEdges && !picks ? <MapLegend result={result} leftOut={anyOut} garage={garageFaces.length > 0} /> : null}

@@ -81,6 +81,18 @@ describe('the service worker offline (public/sw.js)', () => {
     expect(await w.go('/field')).toBe('<html>/field for estimator</html>');
   });
 
+  // P1-B: the Roof lookup page opens with no signal from its own cached shell (never the /field
+  // shell), so its saved lookups (IndexedDB) can be listed and opened there.
+  it('opens the Roof lookup page from its own shell with no signal, with or without ?address=', async () => {
+    const w = worker();
+    expect(await w.go('/field')).toBe('<html>/field for estimator</html>');
+    expect(await w.go('/field/roof')).toBe('<html>/field/roof for estimator</html>');
+    w.net.online = false;
+    expect(await w.go('/field/roof')).toBe('<html>/field/roof for estimator</html>');
+    expect(await w.go('/field/roof?address=12%20Elkton%20Rd')).toBe('<html>/field/roof for estimator</html>');
+    expect(await w.go('/field?e=e0000000-0000-4000-8000-000000000001')).toBe('<html>/field for estimator</html>');
+  });
+
   it('opens the crew shell, not the priced field shell, after a crew member used the blower door tool (BD-R4)', async () => {
     const w = worker();
     // An estimator used this phone (and never signed out); then a crew member signs in.

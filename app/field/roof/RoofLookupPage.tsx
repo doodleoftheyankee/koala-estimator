@@ -10,10 +10,25 @@
 // Garage area with its ceiling when a lower roof is answered Garage) through lib/roof/apply, and
 // this lookup handed over (a roof tapped on the photo too); it opens on the Areas step at the Attic.
 // Under the takeoff, the recent lookups (opening one shows the saved lookup, no new Google call; a
-// roof tapped on the photo is titled by the house it is near).
+// roof tapped on the photo is titled by the house it is near). They are kept on the phone too
+// (P1-B): with no signal the list is the lookups saved on this phone, and each opens as it was saved,
+// with the house check, the lower-roof question and "Start an estimate here" all working offline.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
-import { db, newLocalEstimate, switchUser, type CachedProfile } from '@/lib/offline/db';
-import { fetchRecentLookups, fetchSavedLookup, houseLookup, LookupFailed, seedHouse, setLookupViewer, showLookup, startRoofLookup } from '@/lib/offline/roofLookup';
+import { db, keepOnlyRoofLookupsOf, newLocalEstimate, switchUser, type CachedProfile } from '@/lib/offline/db';
+import {
+  fetchRecentLookups,
+  fetchSavedLookup,
+  houseLookup,
+  keepRecentOnPhone,
+  LookupFailed,
+  recentOnPhone,
+  savedLookupOnPhone,
+  seedHouse,
+  setLookupViewer,
+  showLookup,
+  startRoofLookup,
+  type RoofLookup,
+} from '@/lib/offline/roofLookup';
 import { lookupAddress, NOT_CONFIGURED_MESSAGE, parseLatLng, pitchText, roundSqft, whenText, type LatLng } from '@/lib/roof/lookup';
 import { startAddresses, type UsAddress } from '@/lib/roof/address';
 import type { RecentLookup } from '@/lib/roof/recent';
@@ -62,8 +77,12 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
   });
   const box = useRef<HTMLInputElement>(null);
   const owner = profile.role === 'owner';
-  // The house check is the person's own ("Confirmed today 7:30 AM by Pat").
+  // The house check is the person's own ("Confirmed today 7:30 AM by Pat"), and so are the lookups
+  // saved on the phone: anyone else's go (customers' addresses), as the field app's switchUser does.
   useEffect(() => setLookupViewer(profile), [profile]);
+  useEffect(() => {
+    keepOnlyRoofLookupsOf(profile.userId).catch(() => undefined);
+  }, [profile.userId]);
   const docked = Boolean(shown && (t.state.running || (t.result && t.last)));
   const folded = Boolean(shown) && !editing;
 
@@ -135,7 +154,7 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
             label={shown.label}
             offline={!online}
             onEdit={editAddress}
-            menu={<ShareMenu data={t.data} busy={Boolean(t.state.running)} onNewLookup={t.result ? () => t.start({ pin: t.last?.pin ?? null, fresh: true }) : null} />}
+            menu={<ShareMenu data={t.data} busy={Boolean(t.state.running)} onNewLookup={t.result && online ? () => t.start({ pin: t.last?.pin ?? null, fresh: true }) : null} />}
           />
         ) : (
         <Card className="lg:max-w-2xl">
@@ -177,10 +196,11 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
         <RecentCard
           online={online}
           owner={owner}
+          ownerId={profile.userId}
           refreshKey={t.last?.lookupId ?? ''}
           onOpen={(r, lookup) => {
             const key = r.tapped ? `${r.label} ${r.id}` : r.label;
-            showLookup(null, key, lookup);
+            showLookup(null, key, lookup, r);
             setShown({ key, label: r.label, near: r.tapped ? null : r.label });
             setEditing(false);
             if (!r.tapped) setTyped(r.label);
@@ -284,7 +304,8 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
       const { draft, open } = startEstimate({ ...blank, areas: [] }, t.last.result, choices, { structures: t.structures, roles: t.roles }, { source: sourceInfo(t) });
       await switchUser(profile);
       await db().estimates.put(newLocalEstimate(draft, profile.userId));
-      seedHouse({
+      // Kept on the phone before the page changes, so the new estimate opens on it (with no signal too).
+      await seedHouse({
         estimateId: draft.id,
         address: lookupAddress(parsed)!,
         lookup: t.last,
@@ -333,22 +354,48 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
   );
 }
 
-/** The recent lookups (the owner sees everyone's). Opening one shows it as it was saved: no new Google call. */
+/**
+ * A recent lookup as it was saved: the server's copy when there is signal (the phone's when the
+ * server can't be reached), the phone's with none.
+ */
+async function openSaved(id: string, ownerId: string, onPhone: ReadonlyMap<string, RoofLookup>): Promise<RoofLookup> {
+  const phone = onPhone.get(id);
+  if (phone && !navigator.onLine) return phone;
+  try {
+    if (!navigator.onLine) throw new LookupFailed('No signal.', 'unreachable');
+    return await fetchSavedLookup(id);
+  } catch (e) {
+    if (!(e instanceof LookupFailed) || e.code !== 'unreachable') throw e;
+    const saved = phone ?? (await savedLookupOnPhone(id, ownerId));
+    if (saved) return saved;
+    throw new LookupFailed("No signal, and this lookup isn't saved on this phone.", 'unreachable');
+  }
+}
+
+/**
+ * The recent lookups (the owner sees everyone's). Opening one shows it as it was saved: no new Google
+ * call. With signal they come from the server and are kept on the phone; with none, the list is the
+ * lookups saved on this phone.
+ */
 function RecentCard({
   online,
   owner,
+  ownerId,
   refreshKey,
   onOpen,
 }: {
   online: boolean;
   owner: boolean;
+  ownerId: string;
   refreshKey: string;
-  onOpen: (r: RecentLookup, lookup: Awaited<ReturnType<typeof fetchSavedLookup>>) => void;
+  onOpen: (r: RecentLookup, lookup: RoofLookup) => void;
 }) {
   const [list, setList] = useState<{
     items: RecentLookup[];
     error: string | null;
   } | null>(null);
+  // With no signal: the lookups saved on this phone, each with the lookup to open.
+  const [phone, setPhone] = useState<Array<{ item: RecentLookup; lookup: RoofLookup }> | null>(null);
   const [opening, setOpening] = useState<{
     id: string;
     error: string | null;
@@ -358,7 +405,12 @@ function RecentCard({
     if (!online || !navigator.onLine) return;
     let live = true;
     fetchRecentLookups().then(
-      (items) => live && setList({ items, error: null }),
+      (items) => {
+        if (!live) return;
+        setList({ items, error: null });
+        // Kept on the phone too (free: no Google call), so they open with no signal later.
+        void keepRecentOnPhone(items, ownerId);
+      },
       (e: unknown) =>
         live &&
         setList((prev) => ({
@@ -369,12 +421,22 @@ function RecentCard({
     return () => {
       live = false;
     };
-  }, [online, refreshKey]);
+  }, [online, refreshKey, ownerId]);
+  useEffect(() => {
+    if (online && navigator.onLine) return;
+    let live = true;
+    void recentOnPhone(ownerId).then((rows) => live && setPhone(rows));
+    return () => {
+      live = false;
+    };
+  }, [online, refreshKey, ownerId]);
 
+  const offline = !online;
+  const onPhone = new Map((phone ?? []).map((x) => [x.item.id, x.lookup]));
   const open = async (r: RecentLookup) => {
     setOpening({ id: r.id, error: null });
     try {
-      onOpen(r, await fetchSavedLookup(r.id));
+      onOpen(r, await openSaved(r.id, ownerId, onPhone));
       setOpening(null);
     } catch (e) {
       setOpening({
@@ -385,25 +447,26 @@ function RecentCard({
   };
 
   const note = 'text-[15px] font-medium text-ink-2';
+  const items = offline ? (phone?.map((x) => x.item) ?? null) : (list?.items ?? null);
   return (
     <section aria-labelledby="recent-head" className="space-y-3 lg:max-w-2xl">
       <div className="space-y-1">
         <h2 id="recent-head" className="text-[22px] leading-tight font-extrabold text-ink">
           Recent lookups
         </h2>
-        <p className={note}>{owner ? "Everyone's lookups. " : ''}Opening one shows it as it was saved, without a new lookup.</p>
+        <p className={note}>
+          {offline ? 'No signal: these are the lookups saved on this phone. ' : owner ? "Everyone's lookups. " : ''}Opening one shows it as it was saved, without a new lookup.
+        </p>
       </div>
-      {!online ? (
-        <p className={note}>Recent lookups need a connection.</p>
-      ) : !list ? (
+      {!items ? (
         <p className={note}>Loading…</p>
-      ) : list.error && !list.items.length ? (
+      ) : !offline && list?.error && !items.length ? (
         <p className="text-[15px] font-bold text-bad">{list.error}</p>
-      ) : !list.items.length ? (
-        <p className={note}>No lookups yet. Look up an address above and it shows here.</p>
+      ) : !items.length ? (
+        <p className={note}>{offline ? 'No lookups saved on this phone yet. Recent lookups need a connection.' : 'No lookups yet. Look up an address above and it shows here.'}</p>
       ) : (
-        <ul className="plate divide-y divide-solid divide-line overflow-hidden">
-          {list.items.map((r) => {
+        <ul data-testid={offline ? 'recent-on-phone' : undefined} className="plate divide-y divide-solid divide-line overflow-hidden">
+          {items.map((r) => {
             // The insulation numbers the lookup opens on: attic floor (and what a lower roof nobody
             // answered would add), roof deck and pitch (the roof surface is for roofers).
             const numbers = [

@@ -54,6 +54,9 @@ vi.mock('./appointmentCopies', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./appointmentCopies')>()),
   purgeAppointmentCopies: async (...args: unknown[]) => void purged.calls.push(args),
 }));
+// The field app's saved satellite lookups (customers' addresses, P1-B): what a sign-in here asks to purge there.
+const roofPurged = vi.hoisted(() => ({ calls: [] as unknown[][] }));
+vi.mock('./roofLookupCopies', () => ({ purgeRoofLookupCopies: async (...args: unknown[]) => void roofPurged.calls.push(args) }));
 
 import { crewAppointmentsKey } from '@/lib/jobs/crewAppointments';
 import { crewDb, getCachedCrewAppointments, switchCrewUser } from './crewDb';
@@ -123,6 +126,12 @@ describe("the crew phone's booked installs", () => {
     purged.calls = [];
     await switchCrewUser(KIT);
     expect(purged.calls).toEqual([[KIT.userId, { databases: ['koala-estimator'] }]]);
+  });
+
+  it("drops the satellite lookups an estimator saved in the field app's database too (P1-B)", async () => {
+    roofPurged.calls = [];
+    await switchCrewUser(KIT);
+    expect(roofPurged.calls).toEqual([[KIT.userId]]);
   });
 
   it("a copy left by someone else is dropped even when the phone does not know who used it last", async () => {

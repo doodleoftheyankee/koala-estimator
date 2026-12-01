@@ -24,6 +24,9 @@ vi.mock('dexie', () => {
     async delete(key: unknown) {
       this.rows.delete(key);
     }
+    filter(pred: (r: Row) => boolean) {
+      return collection(this.rows, pred);
+    }
     where(field: string) {
       return {
         equals: (v: unknown) => collection(this.rows, (r) => r[field] === v),
@@ -58,6 +61,7 @@ const OTHER = { userId: '00000000-0000-4000-8000-0000000007a4', fullName: 'Owen 
 beforeEach(() => {
   purged.calls = [];
   (db().meta as unknown as { rows: Map<unknown, unknown> }).rows.clear();
+  (db().roofLookups as unknown as { rows: Map<unknown, unknown> }).rows.clear();
 });
 
 describe('switchUser', () => {
@@ -69,6 +73,15 @@ describe('switchUser', () => {
     expect(await getMeta(appointmentsKey(EST.userId))).toBeNull();
     expect((await getMeta<{ userId: string }>(META.profile))?.userId).toBe(OTHER.userId);
     expect(purged.calls).toEqual([[OTHER.userId, { databases: ['koala-crew'] }]]);
+  });
+
+  it("drops every satellite lookup saved on the phone but the new person's (customers' addresses, P1-B)", async () => {
+    await db().roofLookups.put({ key: 'page|12 elkton rd', ownerId: EST.userId } as never);
+    await db().roofLookups.put({ key: 'page|14 elkton rd', ownerId: OTHER.userId } as never);
+    await switchUser(EST);
+    expect([...(db().roofLookups as unknown as { rows: Map<unknown, unknown> }).rows.keys()]).toEqual(['page|12 elkton rd']);
+    await switchUser(OTHER);
+    expect([...(db().roofLookups as unknown as { rows: Map<unknown, unknown> }).rows.keys()]).toEqual([]);
   });
 
   it('the same person again: their copy stays, and the crew app is still checked for anyone else\'s', async () => {

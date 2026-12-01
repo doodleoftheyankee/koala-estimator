@@ -7,6 +7,8 @@
 //            and the one action (Start an estimate here / Use 1,970 sq ft); when it can't be used
 //            yet, the reason is a link to what is open (the house check, a lower roof, the faces).
 // Also the source line under Adjust: the photo's month, when it was looked up, and New lookup.
+// With no signal (P1-B) the lookup on screen works as ever; a new one (New lookup, another roof
+// tapped on the photo) says it needs a connection.
 import type { ReactNode } from 'react';
 import { pitchText, roundSqft, whenText, type LatLng, type RoofResult } from '@/lib/roof/lookup';
 import { bandRange } from '@/lib/roof/confidence';
@@ -14,6 +16,7 @@ import { sourceLine } from '@/lib/roof/photo';
 import { stopRoofLookup, type RoofLookup } from '@/lib/offline/roofLookup';
 import { num } from '@/lib/format';
 import { Button, cx, Dock, Icon, ReadoutStrip, RefreshCw, Satellite, X, type ReadoutCell } from '@/components/daymark';
+import { useOnline } from '../../hooks';
 import { goTo } from './ConfidenceRow';
 import { sqftValue, type Picking, type Takeoff } from './useTakeoff';
 
@@ -62,8 +65,25 @@ export function BlockedLink({ text, target }: { text: string; target: string | n
 /** A text link with a 44 px tall hit area that doesn't change the height of its line. */
 export const TALL_LINK = 'min-h-11 py-[11px] -my-[11px]';
 
-/** The bar while picking the right roof on the photo: what to do, and Cancel (then Look up). */
-function PickBar({ picking, busy, position, onPick, onLookUp }: { picking: Exclude<Picking, 'off'>; busy: boolean; position: DockAt; onPick: (p: Picking) => void; onLookUp: (pin: LatLng) => void }) {
+/** No signal: why a new lookup (another roof, New lookup) can't be made now. */
+export const NEW_LOOKUP_OFFLINE = 'No signal. A new lookup needs a connection.';
+
+/** The bar while picking the right roof on the photo: what to do, and Cancel (then Look up; with no signal, why not). */
+function PickBar({
+  picking,
+  busy,
+  offline,
+  position,
+  onPick,
+  onLookUp,
+}: {
+  picking: Exclude<Picking, 'off'>;
+  busy: boolean;
+  offline: boolean;
+  position: DockAt;
+  onPick: (p: Picking) => void;
+  onLookUp: (pin: LatLng) => void;
+}) {
   return (
     <Dock position={position} label="Pick the right roof">
       {picking === 'tap' ? (
@@ -76,12 +96,13 @@ function PickBar({ picking, busy, position, onPick, onLookUp }: { picking: Exclu
       ) : (
         <div className="space-y-2.5">
           <p className="text-[18px] font-extrabold text-ink">Look up this roof instead?</p>
+          {offline ? <p className="text-[15px] leading-snug font-bold text-ink-2">{NEW_LOOKUP_OFFLINE}</p> : null}
           <div className="grid grid-cols-2 gap-3">
             <Button onClick={() => onPick('off')}>Cancel</Button>
             <Button
               variant="primary"
               icon={Satellite}
-              disabled={busy}
+              disabled={busy || offline}
               onClick={() => {
                 onPick('off');
                 onLookUp(picking);
@@ -115,6 +136,7 @@ export function TakeoffDock({
   blocked?: ReactNode;
   children: ReactNode;
 }) {
+  const online = useOnline();
   if (t.state.running) {
     return (
       <Dock position={position}>
@@ -125,7 +147,7 @@ export function TakeoffDock({
     );
   }
   if (!t.result || !t.last) return null;
-  if (t.picking !== 'off') return <PickBar picking={t.picking} busy={Boolean(t.state.running)} position={position} onPick={t.setPicking} onLookUp={(pin) => t.start({ pin })} />;
+  if (t.picking !== 'off') return <PickBar picking={t.picking} busy={Boolean(t.state.running)} offline={!online} position={position} onPick={t.setPicking} onLookUp={(pin) => t.start({ pin })} />;
   return (
     <Dock position={position} readout={readout} blocked={blocked} note={blocked ? null : note}>
       {children}
@@ -135,10 +157,10 @@ export function TakeoffDock({
 
 /**
  * Where the numbers come from, at the end of the takeoff: "Aerial photo · Jun 2023", when it was
- * looked up ("Saved lookup from today 7:30 AM" for one the server had), and New lookup (a fresh,
- * paid lookup of the same house).
+ * looked up ("Saved lookup from today 7:30 AM" for one the server or the phone had), and New lookup
+ * (a fresh, paid lookup of the same house; with no signal, that it needs a connection).
  */
-export function SourceLine({ result, last, busy, onNewLookup }: { result: RoofResult; last: RoofLookup; busy: boolean; onNewLookup: () => void }) {
+export function SourceLine({ result, last, busy, offline = false, onNewLookup }: { result: RoofResult; last: RoofLookup; busy: boolean; offline?: boolean; onNewLookup: () => void }) {
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-solid border-line pt-3 text-[15px] font-semibold text-ink-2">
       <Icon icon={Satellite} size="s" />
@@ -146,9 +168,13 @@ export function SourceLine({ result, last, busy, onNewLookup }: { result: RoofRe
       <span aria-hidden>·</span>
       <span>{last.reused ? `Saved lookup from ${whenText(new Date(last.lookedUpAt))}` : `Looked up ${whenText(new Date(last.lookedUpAt))}`}</span>
       <span aria-hidden>·</span>
-      <Button variant="ghost" size="sm" icon={RefreshCw} onClick={onNewLookup} disabled={busy} className="-ml-2 min-h-11 px-2">
-        New lookup
-      </Button>
+      {offline ? (
+        <span>New lookup needs a connection</span>
+      ) : (
+        <Button variant="ghost" size="sm" icon={RefreshCw} onClick={onNewLookup} disabled={busy} className="-ml-2 min-h-11 px-2">
+          New lookup
+        </Button>
+      )}
     </div>
   );
 }

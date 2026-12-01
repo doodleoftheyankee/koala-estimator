@@ -1787,6 +1787,155 @@ await page.getByRole('button', { name: 'More actions' }).click();
 await page.getByRole('menuitem', { name: 'Print or save PDF' }).click();
 check((await page.evaluate(() => window.__printedAs)) === 'Roof takeoff - 24 Many Faces Ln, Newark, DE 19711, USA', 'Print names the PDF after the house on the page too');
 
+/** The satellite lookups kept on a phone (P1-B: IndexedDB koala-estimator, roofLookups): house key, lookup, whose, and any save still waiting. */
+const phoneRoofLookups = (p) =>
+  p.evaluate(async () => {
+    if (!(await indexedDB.databases()).some((d) => d.name === 'koala-estimator')) return [];
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('koala-estimator');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      if (!db.objectStoreNames.contains('roofLookups')) return [];
+      const rows = await new Promise((res, rej) => {
+        const r = db.transaction('roofLookups').objectStore('roofLookups').getAll();
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      return rows.map((r) => ({ key: r.key, lookupId: r.lookupId, ownerId: r.ownerId, unsent: r.unsent ?? null }));
+    } finally {
+      db.close();
+    }
+  });
+/** Waits (up to `ms`) for the phone's saved lookups to pass `test`; the last read either way. */
+const phoneRoofLookupsUntil = async (p, test, ms = 10000) => {
+  const until = Date.now() + ms;
+  let rows = await phoneRoofLookups(p);
+  while (!test(rows) && Date.now() < until) {
+    await p.waitForTimeout(200);
+    rows = await phoneRoofLookups(p);
+  }
+  return rows;
+};
+
+step('a saved lookup opens with no signal (P1-B)');
+{
+  // With signal: a new estimate's Attic is looked up once. The house is not checked yet and its
+  // lower roof not answered: both are done with no signal below.
+  await page.goto(BASE + '/field');
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  await page.getByRole('button', { name: 'New estimate', exact: true }).click();
+  await page.getByLabel('First name').fill('Dana');
+  await page.getByLabel('Last name').fill('Signal');
+  await page.getByLabel('Street address').fill('16 Elkton Rd');
+  await page.getByLabel('ZIP').fill('19711');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('button', { name: '+ Attic' }).click();
+  const paidBeforeSaved = roofCalls().length;
+  await page.getByRole('button', { name: /Look up from the address/ }).click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+  check(roofCalls().length === paidBeforeSaved + 1 && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 1, 'with signal: one paid lookup of 16 Elkton Rd, the house not checked yet');
+  await roof.getByRole('button', { name: 'Close' }).click();
+  const savedEstimate = new URL(page.url()).searchParams.get('e');
+  const savedKey = `${savedEstimate}|16 elkton rd newark de 19711`;
+  const kept = await phoneRoofLookupsUntil(page, (rows) => rows.some((r) => r.key === savedKey));
+  const savedLookupId = kept.find((r) => r.key === savedKey)?.lookupId;
+  check(Boolean(savedLookupId) && kept.find((r) => r.key === savedKey)?.ownerId === EST.id, "the lookup is kept on the phone, for the estimate and its address, as the estimator's own");
+
+  // No signal, and the app opened again (as after a phone restart): the estimate and its lookup come from the phone.
+  await ctx.setOffline(true);
+  offlineStep = true;
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Areas' }).click();
+  const savedAttic = page.getByRole('button', { name: /^Attic/ });
+  await savedAttic.waitFor({ timeout: 15000 });
+  if ((await savedAttic.getAttribute('aria-expanded')) !== 'true') await savedAttic.click();
+  const openSaved = page.getByRole('button', { name: 'Open saved lookup' });
+  await openSaved.waitFor({ timeout: 10000 });
+  check(
+    (await openSaved.isEnabled()) && (await page.getByText(/^No signal\. Opens the lookup of 16 Elkton Rd saved on this phone \(today \d{1,2}:\d{2} [AP]M\)\.$/).count()) === 1,
+    'with no signal, an area whose estimate has a lookup keeps its button: "Open saved lookup", saved on this phone',
+  );
+  check((await page.getByText('No signal. The satellite lookup needs a connection.').count()) === 0, 'and does not say the lookup needs a connection');
+  {
+    // The button and its line fit a 375 px phone (no sideways scroll), and the button is a full tap target.
+    await page.setViewportSize({ width: 375, height: 667 });
+    const box = await openSaved.boundingBox();
+    check(box && box.height >= 44 && (await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)), `"Open saved lookup" is at least 44 px tall and the page fits 375 px (${Math.round(box?.height ?? 0)} px)`);
+    await page.screenshot({ path: SHOTS + '03y-roof-open-saved-offline-375.png', fullPage: true });
+    await page.setViewportSize(phone.viewport);
+  }
+  await openSaved.click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 10000 });
+  check(
+    (await roof.getByText(/Saved lookup from today/).count()) === 1 && (await roof.locator('[role=status]').innerText()) === 'Found the roof: a saved lookup.' && roofCalls().length === paidBeforeSaved + 1,
+    'the sheet opens on the saved lookup at once, with no new lookup',
+  );
+  check((await roof.getByText('New lookup needs a connection').count()) === 1 && (await roof.getByRole('button', { name: 'New lookup' }).count()) === 0, 'only a new lookup needs a connection, and says so');
+  // The house check and the lower-roof question work with no signal; then Use.
+  check(await roof.getByRole('button', { name: /^Use / }).isDisabled(), 'Use waits for the house check, as with signal');
+  await roof.getByRole('button', { name: 'Right house', exact: true }).click();
+  await roof.locator('#roof-lower-question').getByRole('button', { name: 'Living space', exact: true }).click();
+  const useSaved = roof.getByRole('button', { name: 'Use 1,970 sq ft' });
+  await useSaved.waitFor({ timeout: 5000 });
+  check(await useSaved.isEnabled(), 'with no signal: Right house, then the lower roof answered Living space, and Use is ready (1,970 sq ft)');
+  await page.screenshot({ path: SHOTS + '03y2-roof-saved-sheet-offline.png' });
+  await useSaved.click();
+  await roof.waitFor({ state: 'detached' });
+  check((await page.getByLabel('Square feet').inputValue()) === '1970' && roofCalls().length === paidBeforeSaved + 1, 'Use fills Square feet (1,970) with no signal, and no new lookup');
+  check(((await page.locator('[data-roof-source]').textContent()) ?? '').includes('House checked by Eddie.'), 'and the Attic keeps where it came from, with who checked the house');
+  {
+    const rows = await phoneRoofLookupsUntil(page, (rs) => rs.some((r) => r.key === savedKey && r.unsent?.confirmed === true && r.unsent?.choices?.roles?.['f3-4'] === 'living'));
+    check(
+      rows.some((r) => r.key === savedKey && r.unsent?.confirmed === true && r.unsent?.choices?.roles?.['f3-4'] === 'living'),
+      'the house check and the answer wait on the phone to be saved with the lookup',
+    );
+  }
+
+  // Another area of the same house: it shares the saved lookup, already checked.
+  await page.getByRole('button', { name: '+ Crawlspace' }).click();
+  await page.getByRole('button', { name: 'Open saved lookup' }).click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 10000 });
+  const useCrawl = roof.getByRole('button', { name: /^Use [\d,]+ sq ft$/ });
+  await useCrawl.waitFor({ timeout: 5000 });
+  const crawlSqft = /^Use ([\d,]+) sq ft$/.exec((await useCrawl.innerText()).replace(/\s+/g, ' ').trim())?.[1]?.replace(/,/g, '');
+  check(Boolean(crawlSqft) && (await useCrawl.isEnabled()) && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 0, `another area opens the same saved lookup, already checked: Use ${crawlSqft} sq ft`);
+  await useCrawl.click();
+  await roof.waitFor({ state: 'detached' });
+  check((await page.getByLabel('Square feet').inputValue()) === crawlSqft && roofCalls().length === paidBeforeSaved + 1, 'and Use fills the crawlspace too, with no new lookup');
+
+  // Opened again with no signal: still checked and answered (from the phone).
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Areas' }).click();
+  await savedAttic.waitFor({ timeout: 15000 });
+  if ((await savedAttic.getAttribute('aria-expanded')) !== 'true') await savedAttic.click();
+  await page.getByRole('button', { name: 'Open saved lookup' }).click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 10000 });
+  {
+    const houseRow = (await roof.locator('#roof-house-check').innerText()).replace(/\s+/g, ' ');
+    check(
+      /Confirmed today \d{1,2}:\d{2} [AP]M by Eddie/.test(houseRow) && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 0 && (await roof.locator('#roof-lower-question').count()) === 0,
+      'after another restart with no signal the house is still checked and its lower roof answered',
+    );
+  }
+  await roof.getByRole('button', { name: 'Close' }).click();
+
+  // Signal again: the check and the answer made with no signal reach the server.
+  await ctx.setOffline(false);
+  offlineStep = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await waitForDb(
+    `select count(*) from roof_lookups where id = '${savedLookupId}' and confirmed_by = '${EST.id}' and confirmed_at is not null and choices #>> '{roles,f3-4}' = 'living'`,
+    '1',
+    'once there is signal, the house check and the answer made with no signal are saved with the lookup (after two restarts)',
+  );
+  {
+    const rows = await phoneRoofLookupsUntil(page, (rs) => rs.some((r) => r.key === savedKey && r.unsent === null));
+    check(rows.some((r) => r.key === savedKey && r.unsent === null), 'and nothing waits on the phone any more');
+  }
+}
+
 step('offline estimate');
 await page.goto(BASE + '/field');
 await page.getByRole('heading', { name: 'Estimates' }).waitFor();
@@ -1802,6 +1951,26 @@ await page.setViewportSize({ width: 375, height: 812 });
 await page.waitForTimeout(400); // the Look up button fades to grey
 await page.screenshot({ path: SHOTS + '08a-roof-page-offline-375.png' });
 await page.setViewportSize(phone.viewport);
+// P1-B: with no signal the recent lookups are the ones saved on this phone, and each opens as saved.
+{
+  const onPhone = page.getByTestId('recent-on-phone');
+  await onPhone.waitFor({ timeout: 10000 });
+  check(
+    (await page.getByText(/No signal: these are the lookups saved on this phone\./).count()) === 1 && /3 Cross Gable Ct, Newark, DE 19711, USA/.test(await onPhone.innerText()),
+    'offline, the recent lookups list the lookups saved on this phone',
+  );
+  const paidBeforeOfflineOpen = roofCalls().length;
+  await onPhone.getByRole('button', { name: /^3 Cross Gable Ct, Newark, DE 19711, USA/ }).click();
+  await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 10000 });
+  check(
+    /ATTIC FLOOR 1,610 SQ FT/.test((await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ')) && (await page.getByRole('button', { name: 'Start an estimate here' }).isEnabled()) && roofCalls().length === paidBeforeOfflineOpen,
+    'a saved lookup opens offline as it was saved (attic floor 1,610), ready for Start an estimate here, with no new lookup',
+  );
+  await page.getByRole('button', { name: 'More actions' }).click();
+  check(await page.getByRole('menuitem', { name: 'New lookup' }).isDisabled(), 'New lookup waits for a connection');
+  await page.keyboard.press('Escape');
+  await page.screenshot({ path: SHOTS + '08b-roof-page-saved-offline.png' });
+}
 await page.goto(BASE + '/field');
 await page.getByRole('heading', { name: 'Estimates' }).waitFor({ timeout: 15000 });
 await page.getByRole('button', { name: 'New estimate', exact: true }).click();
@@ -3683,6 +3852,11 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
   await sp.getByRole('heading', { name: 'Estimates' }).waitFor();
   await sp.locator(`li[data-appointment="${visitId}"]`).waitFor({ timeout: 20000 });
   check(JSON.stringify(await apptCopies(sp, 'koala-estimator')) === JSON.stringify([`appointments:${EST.id}`]), "the estimator's phone keeps his booked visits (customers' names, phones and notes)");
+  // P1-B: the Roof lookup page keeps his recent lookups on the phone, for no signal (customers' addresses too).
+  await sp.goto(BASE + '/field/roof');
+  await sp.getByRole('heading', { name: 'Recent lookups' }).waitFor();
+  const kept = await phoneRoofLookupsUntil(sp, (rows) => rows.length > 0, 15000);
+  check(kept.length > 0 && kept.every((r) => r.ownerId === EST.id), `the estimator's recent lookups are kept on the shared phone, as his own (${kept.length})`);
   // His session ends without Sign out; a crew member signs in on the same phone and opens the crew app.
   await sx.clearCookies();
   await sx.addCookies([sessionCookie(CREW)]);
@@ -3690,6 +3864,7 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
   await sp.getByRole('heading', { name: 'Jobs' }).waitFor();
   await sp.getByTestId('crew-appointments').waitFor({ timeout: 20000 });
   check((await apptCopies(sp, 'koala-estimator')).length === 0, "opening the crew app drops the estimator's booked visits from the field app's copy");
+  check((await phoneRoofLookupsUntil(sp, (rows) => rows.length === 0, 5000)).length === 0, 'and the satellite lookups he saved on the phone (P1-B)');
   check(JSON.stringify(await apptCopies(sp, 'koala-crew')) === JSON.stringify([`appointments:${CREW.id}`]), "the crew's own booked installs are on the phone");
   await sp.getByRole('button', { name: 'Me', exact: true }).click();
   await sp.getByRole('dialog', { name: 'Menu' }).getByRole('button', { name: 'Sign out' }).click();

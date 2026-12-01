@@ -34,6 +34,7 @@ import { ConfidenceRow, goTo, onSiteItems, TARGETS } from './roof/ConfidenceRow'
 import { SourceLine } from './roof/ReadoutDock';
 import { AdjustPlate } from './roof/AdjustPlate';
 import { LowerRoofQuestion, numberWords, StructuresList } from './roof/StructuresList';
+import { useOnline } from '../hooks';
 
 // What the area sheet, the Roof lookup page and Measure's pitch photo use from here.
 export { sqftValue, statusText, useTakeoff, type FailedSteps, type Picking, type Takeoff } from './roof/useTakeoff';
@@ -76,6 +77,8 @@ export function TakeoffBody({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const wide = useWide(layout === 'split');
   const running = Boolean(state.running);
+  // No signal: the lookup on screen works as ever (saved on the phone, P1-B); only a new one waits.
+  const online = useOnline();
 
   // After a lookup (or Stop, which takes its own button away), focus goes to the result's heading,
   // or to Look up when there is no result; also when another saved lookup is opened. Not when a
@@ -242,7 +245,7 @@ export function TakeoffBody({
               }
               onSite={onSiteItems(result, f, mode === 'page' ? 'attic' : job)}
               everyArea={mode === 'area'}
-              source={<SourceLine result={result} last={last} busy={running} onNewLookup={newLookup} />}
+              source={<SourceLine result={result} last={last} busy={running} offline={!online} onNewLookup={newLookup} />}
             />
           }
         />

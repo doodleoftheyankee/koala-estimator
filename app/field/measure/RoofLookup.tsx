@@ -11,14 +11,16 @@
 // number comes from (the lookup, how far to trust it, who checked the house, the roof's parts): the
 // area puts the number in through lib/roof/apply (the one path, which never changes a sent or signed
 // quote) and keeps its source (lib/roof/sources). The button's number and the one put in both come
-// from apply's lookupNumber.
+// from apply's lookupNumber. With no signal, a house whose lookup is saved on the phone still opens
+// ("Open saved lookup", P1-B): the check, the lower-roof question and Use all work offline; only a
+// new lookup needs a connection.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AreaDraft } from '@/lib/sync/draft';
 import type { Measurement } from '@/lib/measure/measure';
-import { JOB_WORDS, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, startPick, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
+import { JOB_WORDS, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, startPick, whenText, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
 import { lookupNumber, type ApplyChoices } from '@/lib/roof/apply';
 import type { SourceInfo } from '@/lib/roof/sources';
-import { roofLookupService, setAreaPick, useAreaPick, useHouseLookup } from '@/lib/offline/roofLookup';
+import { roofLookupService, setAreaPick, useAreaPick, useHouseLookup, useSavedHouse } from '@/lib/offline/roofLookup';
 import { num } from '@/lib/format';
 import { Button, cx, Icon, IconButton, LiveNumber, ReadoutTiles, Satellite, SignLabel, TriangleAlert, X } from '@/components/daymark';
 import { useOnline } from '../hooks';
@@ -64,30 +66,51 @@ export function useRoofConfigured(ask: boolean): boolean {
   return configured;
 }
 
+const LOOK_UP = 'Look up from the address';
+
+/**
+ * The area's lookup button: its words, whether it can be used, and the line under it (why not, in
+ * bold). With no signal only a lookup saved on the phone opens ("Open saved lookup"); a new lookup
+ * needs a connection. With the lookup switched off on the server, a saved one still opens.
+ */
+export function lookupButton(o: { online: boolean; address: string | null; configured: boolean; saved: boolean; running: boolean; street: string; lookedUpAt: string | null; now?: Date }): {
+  label: string;
+  disabled: boolean;
+  text: string;
+  why: boolean;
+} {
+  const street = o.street.trim();
+  const when = o.lookedUpAt ? whenText(new Date(o.lookedUpAt), o.now) : null;
+  if (!o.online) {
+    return o.saved
+      ? { label: 'Open saved lookup', disabled: false, text: `No signal. Opens the lookup of ${street} saved on this phone${when ? ` (${when})` : ''}.`, why: false }
+      : { label: LOOK_UP, disabled: true, text: 'No signal. The satellite lookup needs a connection.', why: true };
+  }
+  if (!o.address) return { label: LOOK_UP, disabled: true, text: 'Fill in the street, city, state and ZIP first (Customer step).', why: true };
+  if (!o.configured && !o.saved) return { label: LOOK_UP, disabled: true, text: NOT_CONFIGURED_MESSAGE, why: true };
+  const text = o.running
+    ? `Looking up ${street}…`
+    : o.saved
+      ? `Looked up ${street}${when ? ` ${when}` : ''}. Tap to see it again.`
+      : `Measures ${street} from Google's aerial photo: attic floor, roof deck and wall run.`;
+  return { label: LOOK_UP, disabled: false, text, why: false };
+}
+
 /** The button under Measure on an area, with why it can't be used yet. */
 export function RoofLookupButton({ estimateId, address, street, onOpen }: { estimateId: string; address: string | null; street: string; onOpen: () => void }) {
   const online = useOnline();
   const state = useHouseLookup(estimateId, address);
+  // The house's lookup saved on the phone (with no signal, the same house's from elsewhere): it opens offline.
+  useSavedHouse(estimateId, address, online);
   // Ask the server whether the lookup is on only when it could be used (signal and an address).
   const configured = useRoofConfigured(online && Boolean(address));
-  const reason = !online
-    ? 'No signal. The satellite lookup needs a connection.'
-    : !address
-      ? 'Fill in the street, city, state and ZIP first (Customer step).'
-      : !configured
-        ? NOT_CONFIGURED_MESSAGE
-        : null;
-  const hint = state.running
-    ? `Looking up ${street.trim()}…`
-    : state.last
-      ? `Looked up ${street.trim()} on this visit. Tap to see it again.`
-      : `Measures ${street.trim()} from Google's aerial photo: attic floor, roof deck and wall run.`;
+  const b = lookupButton({ online, address, configured, saved: Boolean(state.last), running: Boolean(state.running), street, lookedUpAt: state.last?.lookedUpAt ?? null });
   return (
     <div className="space-y-1.5">
-      <Button size="lg" block icon={Satellite} disabled={Boolean(reason)} onClick={onOpen}>
-        Look up from the address
+      <Button size="lg" block icon={Satellite} disabled={b.disabled} onClick={onOpen}>
+        {b.label}
       </Button>
-      <p className={cx('text-[15px] leading-snug', reason ? 'font-bold text-ink-2' : 'font-medium text-ink-2')}>{reason ?? hint}</p>
+      <p className={cx('text-[15px] leading-snug', b.why ? 'font-bold text-ink-2' : 'font-medium text-ink-2')}>{b.text}</p>
     </div>
   );
 }
@@ -155,6 +178,7 @@ export function RoofLookupSheet({
 }) {
   const job: RoofJob = roofJob(area.jobType) ?? 'attic';
   const t = useTakeoff({ estimateId, areaId: area.id, address, job });
+  const online = useOnline();
   const { state, result, f, choices } = t;
   const chosen = useAreaPick(area.id);
   const pick: RoofPick = job === 'attic' ? (chosen ?? startPick(measurement)) : 'floor';
@@ -234,7 +258,8 @@ export function RoofLookupSheet({
             </h2>
             <p className="truncate text-[15px] font-semibold text-ink-2">{area.name}</p>
           </div>
-          <ShareMenu data={t.data} busy={Boolean(state.running)} onNewLookup={result ? () => t.start({ pin: t.last?.pin ?? null, fresh: true }) : null} />
+          {/* New lookup needs a connection; the lookup on screen (saved on the phone) works without one. */}
+          <ShareMenu data={t.data} busy={Boolean(state.running)} onNewLookup={result && online ? () => t.start({ pin: t.last?.pin ?? null, fresh: true }) : null} />
         </div>
       </div>
 
