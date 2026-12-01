@@ -7,6 +7,7 @@ import { fetchTakeoff, RoofLookupError } from '@/lib/roof/takeoff';
 // of a fixed spot (downtown Newark, by lat/lng so no address is sent) through Roof Takeoff with the
 // partner key, and reports whether it worked and the main numbers. For the owner or support, not
 // the field app; each call is a paid Google lookup (about 10 cents). Nothing is logged to roof_lookups.
+// It also says which contract answered (1.3 sends Google's own photo and the other buildings).
 
 export const runtime = 'nodejs';
 // Longer than the wait on Roof Takeoff (lib/roof/lookup LOOKUP_TIMEOUT_MS, 75 s), itself longer than
@@ -46,6 +47,10 @@ export async function GET(request: NextRequest) {
       roofSqft: Math.round(r.roofM2 * 10.7639),
       perimeterSource: r.perimeterSource,
       warnings: r.warnings,
+      // Contract 1.3 (null from a v1.2 server): which contract answered, Google's own photo, the other buildings.
+      contract: r.contract ?? null,
+      photo: r.photo ? { width: r.photo.width, height: r.photo.height, metersPerPixel: r.photo.metersPerPixel, kb: Math.round(r.photo.src.length / 1024) } : null,
+      otherBuildings: r.otherBuildings ? r.otherBuildings.length : null,
     });
   } catch (e) {
     const err = e instanceof RoofLookupError ? e : null;

@@ -59,18 +59,25 @@ function satellitePhoto(url: string): Photo {
   return photo;
 }
 
-/** Everything the painted photo depends on. */
-const photoKey = (s: ReportSource) => `${satelliteUrl(s.result)}|${s.result.edges.length}|${s.excluded.join(',')}`;
+/** Everything the painted photo depends on (Google's own photo too, contract 1.3, when the lookup brought one). */
+const photoKey = (s: ReportSource) => `${satelliteUrl(s.result)}|${s.result.photo ? `${s.result.photo.src.length}:${s.result.photo.src.slice(-24)}` : ''}|${s.result.edges.length}|${s.excluded.join(',')}`;
 
-/** The photo with the outline, edges and face numbers painted on, as an image; null when the browser won't let us copy it. */
-function paintPhoto(s: ReportSource, img: HTMLImageElement | null): string | null {
+/** Google's own photo of the house (contract 1.3), loading or loaded, or null when the lookup brought none. */
+const ownPhoto = (s: ReportSource): Photo | null => (s.result.photo ? satellitePhoto(s.result.photo.src) : null);
+
+/**
+ * The photo with the outline, edges and face numbers painted on, as an image; null when the browser
+ * won't let us copy it. Google's own photo (`own`) is painted where it sits, over the map photo,
+ * under the lines.
+ */
+function paintPhoto(s: ReportSource, img: HTMLImageElement | null, own: HTMLImageElement | null = null): string | null {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = PHOTO_PX;
   const g = canvas.getContext('2d');
   if (!g) return null;
   // The face numbers in the app's number face (Archivo).
   const font = getComputedStyle(document.body).getPropertyValue('--f-num').trim() || undefined;
-  paintRoofMap(g, PHOTO_PX, mapShapes(s.result, s.excluded), img, { font });
+  paintRoofMap(g, PHOTO_PX, mapShapes(s.result, s.excluded), img, { font, photo: own });
   try {
     return canvas.toDataURL('image/jpeg', 0.86);
   } catch {
@@ -152,14 +159,16 @@ export const RoofReport = memo(function RoofReport({ read, photoUrl }: { read: (
       const k = kept(s);
       if (k) return k.url;
       const p = satellitePhoto(satelliteUrl(s.result));
-      return p.state === 'loading' ? undefined : remember(s, paintPhoto(s, p.state === 'loaded' ? p.img : null));
+      const o = ownPhoto(s);
+      if (p.state === 'loading' || o?.state === 'loading') return undefined;
+      return remember(s, paintPhoto(s, p.state === 'loaded' ? p.img : null, o?.state === 'loaded' ? o.img : null));
     };
     const paintSoon = async (s: ReportSource) => {
       const k = kept(s);
       if (k) return k.url;
-      const loaded = await satellitePhoto(satelliteUrl(s.result)).loaded;
+      const [loaded, own] = await Promise.all([satellitePhoto(satelliteUrl(s.result)).loaded, ownPhoto(s)?.loaded ?? Promise.resolve(null)]);
       await document.fonts?.ready;
-      return remember(s, paintPhoto(s, loaded));
+      return remember(s, paintPhoto(s, loaded, own));
     };
     const ready = async () => {
       const source = read();

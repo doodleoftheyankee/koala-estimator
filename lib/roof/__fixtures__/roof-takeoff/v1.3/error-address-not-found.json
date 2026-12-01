@@ -1,0 +1,7 @@
+{
+  "status": 404,
+  "body": {
+    "error": "Google couldn't find that address. Check the spelling, or add the town and state.",
+    "code": "ADDRESS_NOT_FOUND"
+  }
+}

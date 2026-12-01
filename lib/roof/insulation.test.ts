@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
-import { atticFloorM2, compactTakeoff, defaultFaces, FT_PER_M, M_PER_IN, OVERHANG_CHOICES, roofFigures, takeoffSchema, wallRunM, type RoofChoices, type RoofResult } from './lookup';
+import { atticFloorM2, compactTakeoff, defaultFaces, FT_PER_M, M_PER_IN, OVERHANG_CHOICES, roofFigures, takeoffSchema, wallRunM, type RoofChoices, type RoofEdge, type RoofResult } from './lookup';
 import { roofStructures, startFaces, structureRoles } from './structures';
 import {
   checkedWords,
@@ -72,7 +72,7 @@ describe('the eaves and rakes of the outline', () => {
   it("uses Roof Takeoff's per-edge onOutline flags when it sends them (contract v1.3): exact, not about", () => {
     const r = house('3-cross-gable');
     // Face 2's eave runs along the porch's headwall: inside the outline, not on it.
-    const edges: SplitEdge[] = r.edges.map((e) => ({
+    const edges: RoofEdge[] = r.edges.map((e) => ({
       ...e,
       onOutline: e.type === 'eave' ? !(e.faces[0] === 2) : e.type === 'rake',
     }));

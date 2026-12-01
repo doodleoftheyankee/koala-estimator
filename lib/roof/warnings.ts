@@ -1,8 +1,10 @@
 // Roof Takeoff's English warnings (and error messages) as codes, in one place: the app decides by
 // code instead of matching their wording here and there (the "lower-detail imagery" a blurry photo
-// already says, a 404's "no roof data", the confidence reasons). Also this app's rewording of their
-// sentences, which are written for Roof Takeoff's own page. Pure, and imports nothing, so
-// lib/roof/lookup.ts, takeoff.ts and confidence.ts can all use it.
+// already says, a 404's "no roof data", the confidence reasons). Contract 1.3 sends the code with
+// each warning (warningCodes) and error (code), with these same names, and the app goes by that;
+// an answer without codes (v1.2, or a lookup saved before) is read from its wording, as before.
+// Also this app's rewording of their sentences, which are written for Roof Takeoff's own page.
+// Pure, and imports nothing, so lib/roof/lookup.ts, takeoff.ts and confidence.ts can all use it.
 
 // ---------------------------------------------------------------------------------------------
 // Roof Takeoff's warnings, as codes
@@ -68,6 +70,26 @@ const WARNING_RULES: ReadonlyArray<readonly [Exclude<WarningCode, 'OTHER'>, RegE
 export function warningCode(text: string): WarningCode {
   for (const [code, re] of WARNING_RULES) if (re.test(text)) return code;
   return 'OTHER';
+}
+
+const KNOWN: ReadonlySet<string> = new Set(WARNING_CODES.filter((c) => c !== 'OTHER'));
+
+/**
+ * The code of a warning or error: the code Roof Takeoff sent with it (contract 1.3), or, with none
+ * sent (v1.2) or one this app doesn't know, read from its wording ("a client treats a code it
+ * doesn't know like the text alone").
+ */
+export function codeOf(sent: unknown, text: string): WarningCode {
+  return typeof sent === 'string' && KNOWN.has(sent) ? (sent as WarningCode) : warningCode(text);
+}
+
+/**
+ * Each warning with its code. `codes` are Roof Takeoff's (one per warning, in order) or the ones a
+ * result kept; when they are missing or don't line up with the warnings, each is read from its words.
+ */
+export function codedWarnings(texts: readonly string[], codes?: readonly unknown[] | null): Array<{ code: WarningCode; text: string }> {
+  const sent = codes && codes.length === texts.length ? codes : null;
+  return texts.map((text, i) => ({ code: codeOf(sent?.[i], text), text }));
 }
 
 /**

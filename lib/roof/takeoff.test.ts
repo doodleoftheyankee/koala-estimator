@@ -45,7 +45,9 @@ describe('fetchTakeoff', () => {
     const { svc, calls } = service(() => json(200, fixture));
     const r = await fetchTakeoff('12 Elkton Rd, Newark, DE 19711', svc);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toBe(`${BASE}/api/takeoff?address=12+Elkton+Rd%2C+Newark%2C+DE+19711`);
+    // Google's files 30 m around the building (contract 1.3 aroundM; a v1.2 server ignores it), so a
+    // detached garage or shed is in them.
+    expect(calls[0]!.url).toBe(`${BASE}/api/takeoff?address=12+Elkton+Rd%2C+Newark%2C+DE+19711&aroundM=30`);
     expect(new Headers(calls[0]!.init.headers).get('x-partner-key')).toBe('partner-123');
     expect(r.footprintM2).toBe(217);
     expect(r.segments).toHaveLength(5);
@@ -80,7 +82,7 @@ describe('fetchTakeoff', () => {
   it('looks up a spot on the map by lat and lng', async () => {
     const { svc, calls } = service(() => json(200, { ...fixture, place: { address: null, lat: 39.68347, lng: -75.75039, precision: 'PIN' } }));
     const r = await fetchTakeoff({ lat: 39.68347, lng: -75.75039 }, svc);
-    expect(calls[0]!.url).toBe(`${BASE}/api/takeoff?lat=39.68347&lng=-75.75039`);
+    expect(calls[0]!.url).toBe(`${BASE}/api/takeoff?lat=39.68347&lng=-75.75039&aroundM=30`);
     expect(new Headers(calls[0]!.init.headers).get('x-partner-key')).toBe('partner-123');
     expect([r.address, r.precision]).toEqual([null, 'PIN']);
   });
@@ -129,6 +131,44 @@ describe('fetchTakeoff', () => {
   it('says when Roof Takeoff cannot be reached', async () => {
     const e = await failure(fetchTakeoff('x', service(() => Promise.reject(new TypeError('fetch failed'))).svc));
     expect([e.status, e.code]).toEqual([502, 'unreachable']);
+  });
+
+  it('reads no roof data from the code Roof Takeoff sends (contract 1.3), not from its wording', () => {
+    const place = { address: '12 No Roof Rd, Newark, DE 19711, USA', lat: 39.683, lng: -75.753, precision: 'GEOMETRIC_CENTER', partialMatch: false, types: ['route'] };
+    const byCode = errorFor(404, { error: 'Nothing to measure on this spot.', code: 'NO_ROOF_DATA', place });
+    expect([byCode.status, byCode.code, byCode.message]).toEqual([404, 'no_roof_data', 'Google has no roof data for this house. Measure it by hand.']);
+    // The point Google found is kept, so a later step can show the photo there and offer tracing.
+    expect(byCode.place).toEqual({ address: '12 No Roof Rd, Newark, DE 19711, USA', point: { lat: 39.683, lng: -75.753 }, precision: 'GEOMETRIC_CENTER' });
+    // The code wins over wording that would have matched.
+    const notFound = errorFor(404, { error: 'No roof data, as Google found no such address.', code: 'ADDRESS_NOT_FOUND' });
+    expect([notFound.message, notFound.place]).toEqual(['No roof data, as Google found no such address.', null]);
+    // A code this app doesn't know: the wording alone, as from a v1.2 server.
+    expect(errorFor(404, { error: 'Google has no roof data for this spot.', code: 'SOMETHING_NEW' }).message).toBe('Google has no roof data for this house. Measure it by hand.');
+    // No code (v1.2): the wording, and no point.
+    expect(errorFor(404, { error: 'Google has no roof data for this spot. Tap the right roof on the image, or measure it from photos.' }).place).toBeNull();
+    // A broken place is left out; the error is the same.
+    const broken = errorFor(404, { error: 'x', code: 'NO_ROOF_DATA', place: { lat: 'north', lng: 1 } });
+    expect([broken.message, broken.place]).toEqual(['Google has no roof data for this house. Measure it by hand.', null]);
+  });
+
+  it('reads a contract 1.3 answer: the same numbers, and Google\'s own photo with it', async () => {
+    const v13 = JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3', '9-garage.json'), 'utf8'));
+    const r = await fetchTakeoff('9 Garage Ct, Newark, DE 19711', service(() => json(200, v13)).svc);
+    expect(r.footprintM2).toBe(v13.attic.footprintM2);
+    expect(r.photo?.src.startsWith('data:image/jpeg;base64,')).toBe(true);
+    expect(r.otherBuildings).toHaveLength(2);
+    // A broken photo is dropped, not the answer.
+    const bad = structuredClone(v13);
+    bad.photo.image.bounds = { sw: bad.photo.image.bounds.ne, ne: bad.photo.image.bounds.sw };
+    const r2 = await fetchTakeoff('9 Garage Ct', service(() => json(200, bad)).svc);
+    expect(r2.photo).toBeUndefined();
+    expect(r2.footprintM2).toBe(v13.attic.footprintM2);
+    const notBase64 = structuredClone(v13);
+    notBase64.photo.image.data = '<svg onload=alert(1)>';
+    expect((await fetchTakeoff('9 Garage Ct', service(() => json(200, notBase64)).svc)).photo).toBeUndefined();
+    const svg = structuredClone(v13);
+    svg.photo.image.mime = 'image/svg+xml';
+    expect((await fetchTakeoff('9 Garage Ct', service(() => json(200, svg)).svc)).photo).toBeUndefined();
   });
 
   it('keeps markup and odd characters out of a passed-through message', () => {

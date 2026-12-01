@@ -34,10 +34,16 @@ const users = JSON.parse(fs.readFileSync(new URL('./users.json', import.meta.url
 // Takeoff's own answer for its cross-gable mock house, with every kind of roof edge it measures
 // (GET /api/takeoff?address=3 Cross Gable Ct on its mock server, kept in __fixtures__/roof-takeoff),
 // and for its Cape (a 12/12 main roof with a shed dormer: the knee-wall prompt, P1-F).
+// Contract 1.3 (December 2026): the made-up house is answered the 1.3 way (its warning codes, how
+// Google matched it, and Google's own photo of it, drawn here), and so is Roof Takeoff's mock house
+// with a detached garage (9 Garage Ct, its own 1.3 answer with its JPEG photo, from
+// __fixtures__/roof-takeoff/v1.3); the cross gable, an older Roof Takeoff (7 Old Rd) and an address
+// Google can't find stay as a v1.2 server answers them.
 const ROOF_KEY = process.env.ROOF_TAKEOFF_KEY ?? 'e2e-roof-key';
 const TAKEOFF = JSON.parse(fs.readFileSync(new URL('../../lib/roof/__fixtures__/takeoff.json', import.meta.url)));
 const CROSS_GABLE = JSON.parse(fs.readFileSync(new URL('../../lib/roof/__fixtures__/roof-takeoff/3-cross-gable.json', import.meta.url)));
 const CAPE = JSON.parse(fs.readFileSync(new URL('../../lib/roof/__fixtures__/roof-takeoff/7-cape.json', import.meta.url)));
+const GARAGE = JSON.parse(fs.readFileSync(new URL('../../lib/roof/__fixtures__/roof-takeoff/v1.3/9-garage.json', import.meta.url)));
 
 // A fake aerial photo of that house (1280 x 1280, as Google's 640 x 640 at scale 2): grass, a
 // street, and each roof face shaded by the way it faces, placed with the same Web Mercator math.
@@ -65,7 +71,7 @@ function aerialPhoto(lat, lng, zoom) {
   const sin = Math.sin((lat * Math.PI) / 180);
   const cx = ((lng + 180) / 360) * size, cy = (0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * size;
   const shade = { 1: [168, 160, 156], 2: [112, 108, 110], 3: [150, 142, 136], 4: [126, 120, 118], 5: [176, 170, 160] };
-  const houses = [TAKEOFF, CROSS_GABLE].filter((h) => Math.abs(h.building.center.lat - lat) < 0.001 && Math.abs(h.building.center.lng - lng) < 0.001);
+  const houses = [TAKEOFF, CROSS_GABLE, GARAGE].filter((h) => Math.abs(h.building.center.lat - lat) < 0.001 && Math.abs(h.building.center.lng - lng) < 0.001);
   const faces = houses.flatMap((h) => h.faces.map((f) => ({ poly: f.poly, rgb: shade[f.n] ?? [140, 140, 140] })));
   const roads = houses.map((h) => h.place.lat - 0.00004);
   const raw = Buffer.alloc((W * 3 + 1) * W);
@@ -82,10 +88,58 @@ function aerialPhoto(lat, lng, zoom) {
       raw.set(rgb, y * (W * 3 + 1) + 1 + x * 3);
     }
   }
-  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(W, 4); ihdr[8] = 8; ihdr[9] = 2;
-  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
-  photos.set(id, png);
-  return png;
+  const out = png(W, W, raw);
+  photos.set(id, out);
+  return out;
+}
+
+const png = (W, H, raw) => {
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+};
+
+// Google's own photo of the made-up house (contract 1.3 photo.image): north up on a latitude and
+// longitude grid, its outline's box with 5 m around, made square, at 0.2 m a pixel. Warmer roofs and
+// a paler lawn than the map photo's, so a screenshot shows which one is under the lines.
+let ORTHO = null;
+function orthoPhoto(h) {
+  if (ORTHO) return ORTHO;
+  const ring = h.outline.polys[0];
+  const lats = ring.map((p) => p.lat), lngs = ring.map((p) => p.lng);
+  const mLat = 111_320, mLng = 111_320 * Math.cos((h.building.center.lat * Math.PI) / 180);
+  const mid = { lat: (Math.min(...lats) + Math.max(...lats)) / 2, lng: (Math.min(...lngs) + Math.max(...lngs)) / 2 };
+  const side = Math.max((Math.max(...lats) - Math.min(...lats)) * mLat, (Math.max(...lngs) - Math.min(...lngs)) * mLng) + 10;
+  const mpp = 0.2, W = Math.round(side / mpp);
+  const r7 = (v) => Math.round(v * 1e7) / 1e7;
+  const bounds = { sw: { lat: r7(mid.lat - side / 2 / mLat), lng: r7(mid.lng - side / 2 / mLng) }, ne: { lat: r7(mid.lat + side / 2 / mLat), lng: r7(mid.lng + side / 2 / mLng) } };
+  const shade = { 1: [178, 132, 104], 2: [128, 92, 76], 3: [160, 120, 96], 4: [140, 104, 84], 5: [190, 156, 128] };
+  const raw = Buffer.alloc((W * 3 + 1) * W);
+  for (let j = 0; j < W; j++) {
+    raw[j * (W * 3 + 1)] = 0;
+    const lat = bounds.ne.lat - ((j + 0.5) * (bounds.ne.lat - bounds.sw.lat)) / W;
+    for (let i = 0; i < W; i++) {
+      const p = { lat, lng: bounds.sw.lng + ((i + 0.5) * (bounds.ne.lng - bounds.sw.lng)) / W };
+      const noise = ((i * 7919 + j * 104729) ^ (i * j)) % 13;
+      let rgb = [118 + noise, 150 + noise, 84 + (noise >> 1)];
+      for (const f of h.faces) if (inside(p, f.poly)) rgb = (shade[f.n] ?? [150, 120, 100]).map((c) => c + (noise >> 2));
+      raw.set(rgb, j * (W * 3 + 1) + 1 + i * 3);
+    }
+  }
+  ORTHO = { mime: 'image/png', data: png(W, W, raw).toString('base64'), width: W, height: W, bounds, metersPerPixel: mpp };
+  return ORTHO;
+}
+
+// The codes contract 1.3 sends with Roof Takeoff's warnings (the made-up house's are these).
+const WARNING_CODES = [[/^lower-detail imagery/i, 'LOW_IMAGERY'], [/joins a neighbou?r/i, 'SHARED_WALL'], [/edge length is scaled/i, 'OUTLINE_SCALED'], [/mostly flat/i, 'MOSTLY_FLAT']];
+/** The made-up house's answer as a contract 1.3 server sends it (everything 1.3 adds is optional to the app). */
+function asV13(a) {
+  a.place = { ...a.place, partialMatch: false, types: a.place.precision === 'PIN' ? [] : ['street_address'], roofDistanceM: 0 };
+  if (a.photo) a.photo.image = orthoPhoto(TAKEOFF);
+  a.contract = '1.3';
+  a.warningCodes = (a.warnings ?? []).map((w) => WARNING_CODES.find(([re]) => re.test(w))?.[1] ?? 'UNKNOWN');
+  a.otherBuildings = [];
+  a.heights = null;
+  return a;
 }
 
 const send = (res, code, body, headers = {}) => {
@@ -291,11 +345,22 @@ http.createServer(async (req, res) => {
       }
       const address = url.searchParams.get('address') ?? '';
       const pin = url.searchParams.has('lat') ? { lat: Number(url.searchParams.get('lat')), lng: Number(url.searchParams.get('lng')) } : null;
+      // Contract 1.3: how far around the building Google's files reach (12 to 60 m), or a 400.
+      const aroundM = url.searchParams.get('aroundM');
       fs.mkdirSync(STORE, { recursive: true });
-      fs.writeFileSync(path.join(STORE, 'roof-last.json'), JSON.stringify({ address, pin, key: true }));
-      fs.appendFileSync(path.join(STORE, 'roof-calls.log'), JSON.stringify({ address, pin }) + '\n');
+      fs.writeFileSync(path.join(STORE, 'roof-last.json'), JSON.stringify({ address, pin, aroundM, key: true }));
+      fs.appendFileSync(path.join(STORE, 'roof-calls.log'), JSON.stringify({ address, pin, aroundM }) + '\n');
+      if (aroundM !== null && !(Number(aroundM) >= 12 && Number(aroundM) <= 60)) return send(res, 400, { error: 'aroundM must be 12 to 60 meters.', code: 'BAD_INPUT' });
+      // As a v1.2 server answers (no code).
       if (/nowhere/i.test(address)) return send(res, 404, { error: "Google couldn't find that address. Check the spelling, or add the town and state." });
-      if (/no roof/i.test(address)) return send(res, 404, { error: 'Google has no roof data for this spot. Tap the right roof on the image, or measure it from photos.' });
+      // As a 1.3 server answers: the code, and where Google put the address.
+      if (/no roof/i.test(address)) {
+        return send(res, 404, {
+          error: 'Google has no roof data for this spot. Tap the right roof on the image, or measure it from photos.',
+          code: 'NO_ROOF_DATA',
+          place: { address: '5 No Roof Ln, Newark, DE 19711, USA', lat: 39.6841, lng: -75.7512, precision: 'GEOMETRIC_CENTER', partialMatch: false, types: ['route'] },
+        });
+      }
       // Roof Takeoff out of its own time (P1-G): its function stopped at its limit and the platform
       // answers for it, a bare 504 with no JSON (at once here: the deadlines are checked in vitest).
       if (/slow ln/i.test(address)) {
@@ -303,6 +368,8 @@ http.createServer(async (req, res) => {
         return res.end('An error occurred with your deployment\n\nFUNCTION_INVOCATION_TIMEOUT\n');
       }
       await new Promise((r) => setTimeout(r, 1500)); // long enough to see the lookup running
+      // Roof Takeoff's own contract 1.3 answer for its house with a detached garage, Google's photo and all.
+      if (/garage ct/i.test(address)) return send(res, 200, structuredClone(GARAGE));
       const answer = structuredClone(/cross gable/i.test(address) ? CROSS_GABLE : /cape dormer/i.test(address) ? CAPE : TAKEOFF);
       // A spot tapped on the photo: no address, the pin as Google's point.
       if (pin) answer.place = { address: null, lat: pin.lat, lng: pin.lng, precision: 'PIN' };
@@ -326,6 +393,8 @@ http.createServer(async (req, res) => {
         for (const s of answer.segments) delete s.lower;
         delete answer.edgeTotalsM.headwall;
       }
+      // The made-up house is answered the contract 1.3 way; the cross gable and the older Roof Takeoff stay v1.2.
+      if (!/cross gable|old rd/i.test(address)) asV13(answer);
       return send(res, 200, answer);
     }
     // remove: DELETE /object/<bucket> {prefixes}

@@ -1,5 +1,6 @@
 // What the roof takeoff screens say about the aerial photo, worked out from the lookup itself:
-// the scale bar on the photo, the source line under the numbers, and the house-check state.
+// the scale bar on the photo, the source line under the numbers (with the date of the photo on
+// screen), and the house-check state.
 // Pure (no DOM), so it is tested on the Roof Takeoff fixtures (photo.test.ts).
 import { FT_PER_M, imageryText, MAP_SIZE, mapFrame, mapZoom, metersBetween, QUALITY_WORDS, type RoofResult } from './lookup';
 
@@ -45,9 +46,26 @@ export function photoQuality(r: Pick<RoofResult, 'quality'>): PhotoQuality | nul
   };
 }
 
-/** "Aerial photo · Jun 2023": where the numbers come from and how old the photo is. */
-export function sourceLine(r: Pick<RoofResult, 'imagery'>): string {
-  return `Aerial photo · ${imageryText(r) ?? 'date unknown'}`;
+/**
+ * Which photo is under the roof lines: Google's own (contract 1.3, the one the roof was measured on,
+ * placed by its bounds) or the map photo (Static Maps: another product, undated, can sit 1 to 3 m
+ * off). RoofMap says which it shows.
+ */
+export type PhotoShown = 'solar' | 'map';
+
+/** The photo a result shows when nothing has failed: Google's own when it came with the lookup. */
+export const photoShown = (r: Pick<RoofResult, 'photo'>): PhotoShown => (r.photo ? 'solar' : 'map');
+
+/**
+ * Where the numbers come from and the date of the photo actually on screen: "Aerial photo · May
+ * 2024" for Google's own photo (its own capture date); the map photo has no date of its own, so
+ * "Aerial photo · date unknown · measured on Jun 2023 imagery" (it used to be given the measuring
+ * photo's date).
+ */
+export function sourceLine(r: Pick<RoofResult, 'imagery'> & Partial<Pick<RoofResult, 'photo'>>, shown: PhotoShown = photoShown(r)): string {
+  if (shown === 'solar' && r.photo) return `Aerial photo · ${imageryText({ imagery: r.photo.imagery ?? r.imagery }) ?? 'date unknown'}`;
+  const measured = imageryText(r);
+  return measured ? `Aerial photo · date unknown · measured on ${measured} imagery` : 'Aerial photo · date unknown';
 }
 
 /**

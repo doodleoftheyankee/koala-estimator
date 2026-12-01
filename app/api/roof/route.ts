@@ -5,7 +5,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { serverEnv } from '@/lib/env';
 import { addressKey, isRoofResult, LOOKUPS_PER_HOUR, parseLatLng, roofRequestSchema } from '@/lib/roof/lookup';
-import { finishLookup, inheritCheck, lookupExtras, profileNames, savedLookup } from '@/lib/roof/log';
+import { finishLookup, inheritCheck, lookupExtras, profileNames, savedLookup, withPhoto } from '@/lib/roof/log';
 import { readRecentRows, recentLookups, type RecentRow } from '@/lib/roof/recent';
 import { fetchTakeoff, NOT_CONFIGURED, RoofLookupError } from '@/lib/roof/takeoff';
 
@@ -20,6 +20,7 @@ import { fetchTakeoff, NOT_CONFIGURED, RoofLookupError } from '@/lib/roof/takeof
 // carries the house check and the choices saved with the lookup (check, choices; P1-A), so the phone
 // doesn't ask again; a New lookup (fresh) of the same house as the lookup it replaces keeps that
 // lookup's check (lib/roof/log inheritCheck). PATCH /api/roof/[id] saves them.
+// Google's own photo of the house (contract 1.3) comes inline with the result; it is kept in its own column.
 // GET: whether the lookup is switched on; ?recent=1 the caller's recent finished lookups (the
 // owner's and the office's: everyone's); ?id= one of them as it was looked up. Both read through the
 // person's own client, so row-level security decides what they see.
@@ -31,8 +32,8 @@ export const maxDuration = 90;
 
 const ROLES = ['owner', 'office', 'estimator'] as const;
 
-function fail(error: string, status: number, code = 'invalid') {
-  return NextResponse.json({ error, code }, { status });
+function fail(error: string, status: number, code = 'invalid', extra: Record<string, unknown> = {}) {
+  return NextResponse.json({ error, code, ...extra }, { status });
 }
 
 export async function POST(request: NextRequest) {
@@ -106,7 +107,8 @@ export async function POST(request: NextRequest) {
     if (!(e instanceof RoofLookupError)) console.error('[roof] lookup failed', e);
     // Kept (not released): Roof Takeoff may have paid for Google calls, so it counts toward the cap.
     await admin.from('roof_lookups').update({ status: 'failed', error: `${err.code}: ${err.message}`.slice(0, 500) }).eq('id', lookupId);
-    return fail(err.message, err.status, err.code);
+    // No roof data: where Google put the house (contract 1.3), so the phone can show the spot.
+    return fail(err.message, err.status, err.code, err.place ? { place: err.place } : {});
   }
 
   await finishLookup(admin, lookupId, result);
@@ -155,9 +157,11 @@ export async function GET(request: NextRequest) {
     if (!data) return fail('That lookup could not be found.', 404, 'not_found');
     if (!isRoofResult(data.result)) return fail('This lookup was saved by an older version of the app. Look the address up again.', 410, 'old');
     const pin = data.pin_lat !== null && data.pin_lng !== null ? { lat: data.pin_lat as number, lng: data.pin_lng as number } : null;
-    // Read as the person too (RLS); the checker's name as the server.
+    // Read as the person too (RLS); the checker's name as the server. Google's own photo is kept apart
+    // from the result (lib/roof/log): read through the same client.
+    const result = await withPhoto(supabase, data.id as string, data.result);
     const { check, choices } = await lookupExtras(supabase, data.id as string, profileNames(createAdminClient()));
-    return NextResponse.json({ lookupId: data.id, result: data.result, lookedUpAt: data.created_at, pin, check, choices }, { headers: { 'Cache-Control': 'no-store' } });
+    return NextResponse.json({ lookupId: data.id, result, lookedUpAt: data.created_at, pin, check, choices }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
   return NextResponse.json({ configured: serverEnv.roofTakeoffKey() !== null });

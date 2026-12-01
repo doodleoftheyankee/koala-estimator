@@ -29,7 +29,7 @@
 // the photo, a house never looked up) needs a connection; the check, the answers, Use and Start
 // work offline, and their saves go out once there is signal, after a reload too.
 import { useEffect, useSyncExternalStore } from 'react';
-import { addressKey, DEFAULT_OVERHANG_IN, isRoofResult, type FaceGroup, type LatLng, type RoofChoices, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
+import { addressKey, asFoundPlace, DEFAULT_OVERHANG_IN, isRoofResult, type FaceGroup, type FoundPlace, type LatLng, type RoofChoices, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
 import { asCheck, choicesFrom, firstName, hasChoices, readChoices, type LookupCheck, type LookupChoices } from '@/lib/roof/choices';
 import type { RecentLookup } from '@/lib/roof/recent';
 import type { StructureRole } from '@/lib/roof/structures';
@@ -55,6 +55,8 @@ export class LookupFailed extends Error {
   constructor(
     message: string,
     readonly code: string,
+    /** No roof data there: where Google put the address or pin (contract 1.3), to show the photo there and offer tracing. */
+    readonly place: FoundPlace | null = null,
   ) {
     super(message);
   }
@@ -804,11 +806,15 @@ async function requestLookup(req: LookupRequest, signal: AbortSignal, replaces: 
     if ((e as Error).name === 'AbortError') throw new LookupFailed('Stopped.', 'aborted');
     throw new LookupFailed(navigator.onLine ? "Couldn't reach the server. Try again." : 'No signal. The satellite lookup needs a connection.', 'unreachable');
   }
-  const answer = (await res.json().catch(() => ({}))) as { lookupId?: string; result?: RoofResult; reused?: boolean; lookedUpAt?: string; check?: unknown; choices?: unknown; error?: string; code?: string };
+  const answer = (await res.json().catch(() => ({}))) as { lookupId?: string; result?: RoofResult; reused?: boolean; lookedUpAt?: string; check?: unknown; choices?: unknown; error?: string; code?: string; place?: unknown };
   if (!res.ok || !answer.result) {
     // The host cut the lookup off with no answer of its own: too slow, which a second try can fix.
     const timedOut = res.status === 504 && !answer.error;
-    throw new LookupFailed(answer.error ?? (timedOut ? 'The lookup took too long. Try again, or measure by hand.' : `The lookup failed (${res.status}). Try again.`), answer.code ?? (timedOut ? 'timeout' : 'failed'));
+    throw new LookupFailed(
+      answer.error ?? (timedOut ? 'The lookup took too long. Try again, or measure by hand.' : `The lookup failed (${res.status}). Try again.`),
+      answer.code ?? (timedOut ? 'timeout' : 'failed'),
+      asFoundPlace(answer.place),
+    );
   }
   return {
     lookupId: answer.lookupId ?? '',

@@ -8,9 +8,10 @@
 //      roof where the phone is, looked up for this house as a tapped roof is). A running lookup
 //      hides the earlier result, so no stale number (or enabled Use) is ever on screen.
 //   2. The aerial photo with the outline and each face's square feet (Faces), or the roof edges
-//      (Edges); tapping a face counts it or leaves it out, with Undo in a toast (roof/RoofMap).
-//      A toast never sits over what the dock waits for (the house check, a lower roof to answer),
-//      and it goes with its lookup (useTakeoffToast).
+//      (Edges), on Google's own photo when the lookup brought one; tapping a face counts it or
+//      leaves it out, with Undo in a toast (roof/RoofMap). A toast never sits over what the dock
+//      waits for (the house check, a lower roof to answer), and it goes with its lookup
+//      (useTakeoffToast).
 //   3. How far to trust it, with the house check in place: "Right house" / "Tap the right roof"
 //      (roof/ConfidenceRow). Its heading is the result's: focus goes there after a lookup.
 //   4. The lower-roof question, while a lower roof has no answer ("what is under it?": Garage,
@@ -31,6 +32,7 @@ import { faceGroup, JOB_WORDS, roofFigures, usesWallRun, whenText, type LatLng }
 import { facesWithRole, partFloorSqft, type StructureRole } from '@/lib/roof/structures';
 import { Button, cx, Satellite, useToast, type ToastInput } from '@/components/daymark';
 import { satelliteUrl } from '@/lib/roof/draw';
+import type { PhotoShown } from '@/lib/roof/photo';
 import { RoofReport, type ReportSource } from './RoofReport';
 import { faceTap, HAZARD_ROOM, QUESTION_ROOM, statusText, toastQuiet, toastScope, type FailedSteps, type HouseRef, type Takeoff } from './roof/useTakeoff';
 import { LookupSkeleton } from './roof/LookupSkeleton';
@@ -140,6 +142,11 @@ export function TakeoffBody({
     if (running) clearLocation();
   }, [running, clearLocation]);
   const failedPin = state.failed?.pin ?? null;
+  // Which photo the map shows under the lines (Google's own, or the map photo when it has none or it
+  // didn't load), for the date in the source line: per lookup.
+  const [base, setBase] = useState<{ id: string | null; shown: PhotoShown } | null>(null);
+  const onBase = useCallback((shown: PhotoShown) => setBase((prev) => (prev?.id === lookupId && prev.shown === shown ? prev : { id: lookupId, shown })), [lookupId]);
+  const shownPhoto = base?.id === lookupId ? base.shown : undefined;
   const shown = !running && result && f && choices && last && t.confidence;
   /** What the face choices and answers were, for Undo. */
   const was = () => ({ faces: state.faces, roles: state.roles });
@@ -249,6 +256,7 @@ export function TakeoffBody({
                 highlight={highlight}
                 onTap={(p) => t.setPicking(p)}
                 onFace={tapFace}
+                onBase={onBase}
               />
             </div>
           }
@@ -309,7 +317,7 @@ export function TakeoffBody({
               onSite={onSiteItems(result, f, mode === 'area' ? job : 'attic')}
               checklist={mode !== 'area' || job === 'attic'}
               everyArea={mode !== 'page'}
-              source={<SourceLine result={result} last={last} busy={running} offline={!online} onNewLookup={newLookup} />}
+              source={<SourceLine result={result} last={last} busy={running} offline={!online} onNewLookup={newLookup} shown={shownPhoto} />}
             />
           }
         />

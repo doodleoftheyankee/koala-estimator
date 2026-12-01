@@ -801,6 +801,34 @@ const faceSpot = (n) =>
     });
     return ok ? { x: ok.x, y: ok.y } : null;
   }, n);
+/**
+ * The photo under the roof lines (P2-C): with a contract 1.3 answer, Google's own photo (the one the
+ * roof was measured on), inline with the lookup and placed by its outer edges, the outline on it;
+ * else the map photo alone. `scope` is the sheet or the page.
+ */
+const basePhoto = async (scope, within = '[role=dialog]') => {
+  // Google's photo loads from the lookup itself, then the lines go on.
+  await page
+    .waitForFunction((w) => {
+      const frame = document.querySelector(`${w} [data-testid="roof-frame"]`);
+      const own = frame?.querySelector('img[data-testid="roof-orthophoto"]');
+      return frame && frame.querySelector('svg [data-outline] polygon') && (!own || (own.complete && own.naturalWidth > 0));
+    }, within, { timeout: 10000 })
+    .catch(() => undefined);
+  return scope.locator('[data-testid="roof-frame"]').first().evaluate((frame) => {
+    const own = frame.querySelector('img[data-testid="roof-orthophoto"]');
+    const ring = frame.querySelector('svg [data-outline] polygon');
+    const a = own?.getBoundingClientRect();
+    const b = ring?.getBoundingClientRect();
+    return {
+      base: frame.getAttribute('data-base'),
+      own: own ? { loaded: own.complete && own.naturalWidth > 0, inline: /^data:image\/(jpeg|png);base64,/.test(own.getAttribute('src') ?? '') } : null,
+      // The outline lies on Google's photo (its bounds hold the roof).
+      under: Boolean(a && b && b.left >= a.left - 1 && b.right <= a.right + 1 && b.top >= a.top - 1 && b.bottom <= a.bottom + 1),
+      mapPhoto: frame.querySelector('img[alt^="Aerial photo"]')?.naturalWidth ?? 0,
+    };
+  });
+};
 /** Opens a part of the roof in the list under Adjust, so its face switches show (P0-C). */
 const openPart = async (scope, name) => {
   const b = scope.getByRole('button', { name: `${name}: each face` });
@@ -825,6 +853,16 @@ check((await roof.locator('[role=status]').innerText()) === 'Found the roof.', '
 check(await focusIs(() => document.activeElement?.id === 'roof-result-head'), 'after the lookup, focus is on the result heading (P0-A)');
 const roofLast = JSON.parse(execSync(`cat ${process.env.E2E_STORAGE}/roof-last.json`).toString());
 check(roofLast.address === '12 Elkton Rd, Newark, DE 19711' && roofLast.key, 'Roof Takeoff is asked for the whole address with the partner key: ' + roofLast.address);
+check(roofLast.aroundM === '30', `and for Google's files 30 m around the house, to see a detached garage (contract 1.3 aroundM): ${roofLast.aroundM}`);
+{
+  // P2-C: the stand-in answers 12 Elkton Rd the contract 1.3 way, with Google's own photo of it.
+  const b = await basePhoto(roof);
+  check(
+    b.base === 'solar' && b.own?.loaded && b.own.inline && b.under && b.mapPhoto === 1280,
+    `contract 1.3: Google's own photo is the base under the lines, inline with the lookup and placed by its bounds (the outline on it), the map photo behind it (P2-C): ${JSON.stringify(b)}`,
+  );
+  check((await roof.locator('[data-source-photo="solar"]').innerText()) === 'Aerial photo · Jun 2023', "the source line gives that photo's date");
+}
 const paidOnce = roofCalls().length;
 // The numbers are in the dock now (P0-A): "Which number to use" above Use.
 const roofDock = roof.locator('[data-dock]');
@@ -1454,6 +1492,12 @@ if ((await atticHeader.getAttribute('aria-expanded')) !== 'true') await atticHea
 await page.getByRole('button', { name: /Look up from the address/ }).click();
 await roof.getByText(/Saved lookup from today/).waitFor({ timeout: 15000 });
 check(roofCalls().length === paidOnce, 'the server sends back its saved lookup instead of paying Google again');
+{
+  // Google's photo is kept apart from the saved result (roof_lookups.photo) and comes back with it.
+  const b = await basePhoto(roof);
+  check(b.base === 'solar' && b.own?.loaded && b.under, `the saved lookup brings Google's own photo back with it: ${JSON.stringify(b)}`);
+  await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711' and photo is not null and not (result ? 'photo')`, '1', 'the photo is kept in its own column, not in the result');
+}
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711'`, '1', 'and logs no second lookup');
 check((await roof.locator('[role=status]').innerText()) === 'Found the roof: a saved lookup.', 'screen readers hear it is a saved lookup');
 // P1-A: the house check and the choices come back with the saved lookup (it asked again before).
@@ -1569,6 +1613,7 @@ check((await roof.locator('[role=status] [role=alert], [role=alert] [role=status
 await page.screenshot({ path: SHOTS + '03j-roof-not-found.png' });
 await roof.getByRole('button', { name: 'Close' }).click();
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'failed' and error like 'not_found:%'`, '1', 'the failed lookup is logged with its reason');
+const noRoofAnswer = page.waitForResponse((r) => r.url().endsWith('/api/roof') && r.request().method() === 'POST', { timeout: 30000 });
 await lookUpAddress('5 No Roof Ln');
 await roof.getByRole('alert').waitFor({ timeout: 30000 });
 check((await roof.getByRole('alert').innerText()).trim() === 'Google has no roof data for this house. Measure it by hand.', "no roof data, in this app's words (no image to tap, no photo steps)");
@@ -1576,6 +1621,14 @@ check(
   (await roof.locator('[data-lookup-error]').getByRole('button').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Measure by hand',
   'and its one next step is Measure by hand (no Try again)',
 );
+{
+  // Contract 1.3: Roof Takeoff says where Google put the house; the app keeps that point (for the photo and tracing later).
+  const body = await (await noRoofAnswer).json();
+  check(
+    body.code === 'no_roof_data' && body.place?.address === '5 No Roof Ln, Newark, DE 19711, USA' && body.place.point?.lat === 39.6841 && body.place.point?.lng === -75.7512 && body.place.precision === 'GEOMETRIC_CENTER',
+    `no roof data: the point Google found comes back with the message: ${JSON.stringify(body.place)}`,
+  );
+}
 await roof.getByRole('button', { name: 'Close' }).click();
 // P1-G: Roof Takeoff ran out of its own time (its function stops at 60 s and the platform answers a
 // bare 504). This app waits longer than that (75 s), so it hears it, and says so as a timeout.
@@ -1631,6 +1684,22 @@ await roof.getByRole('switch', { name: 'Parts with no roof data: over the attic'
 check(/\b2,230\b/.test(await roof.getByRole('radio', { name: /Attic floor/ }).innerText()), 'turning them on counts the carport: 2,230 sq ft');
 await roof.getByRole('switch', { name: 'Parts with no roof data: over the attic' }).scrollIntoViewIfNeeded();
 await page.screenshot({ path: SHOTS + '03o-roof-carport.png' });
+await roof.getByRole('button', { name: 'Close' }).click();
+// Contract 1.3: Roof Takeoff's own answer for its mock house with a detached garage, with Google's
+// JPEG photo of the lot (the garage and a shed on it too).
+await lookUpAddress('9 Garage Ct');
+await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+await roofImageLoaded();
+{
+  const b = await basePhoto(roof);
+  check(b.base === 'solar' && b.own?.loaded && b.own.inline && b.under, `the house with a detached garage: Google's own photo is the base, the outline on it (P2-C): ${JSON.stringify(b)}`);
+  check(/^data:image\/jpeg;base64,/.test(await roof.locator('img[data-testid="roof-orthophoto"]').getAttribute('src')), "it is Roof Takeoff's JPEG");
+  check((await roof.locator('[data-source-photo="solar"]').innerText()) === 'Aerial photo · May 2024', "the source line gives that photo's date: May 2024");
+  check(/ATTIC FLOOR 1,970 SQ FT/.test(await dockText()) && /ROOF DECK 2,200 SQ FT/.test(await dockText()), 'with its numbers, as Roof Takeoff measured them: attic floor 1,970, roof deck 2,200');
+  check((await roof.locator('svg [data-veil]').count()) === 1, 'the map photo around Google\'s photo is dimmed');
+  await roof.evaluate((d) => d.scrollTo(0, 0));
+  await page.screenshot({ path: SHOTS + '03o2-roof-own-photo-garage.png' });
+}
 await roof.getByRole('button', { name: 'Close' }).click();
 
 step('Roof lookup page: from the estimate list, filled in from a link without a lookup');
@@ -1721,6 +1790,15 @@ check(
   roofCalls().length === paidBeforePage + 1 && JSON.parse(execSync(`cat ${process.env.E2E_STORAGE}/roof-last.json`).toString()).address === '3 Cross Gable Ct, Newark, DE',
   "Look up pays for one lookup of what was typed, with the business profile's state added (no state or ZIP was typed)",
 );
+{
+  // The stand-in answers the cross gable as a v1.2 server: no photo of Google's own, so the map photo is the base, undated.
+  const b = await basePhoto(page.locator('main'), 'main');
+  check(b.base === 'map' && b.own === null && b.mapPhoto === 1280, `a v1.2 answer still works: the map photo is the base, as before (P2-C): ${JSON.stringify(b)}`);
+  check(
+    (await page.locator('[data-source-photo="map"]').innerText()) === 'Aerial photo · date unknown · measured on May 2024 imagery',
+    'and the source line no longer gives the map photo a date it does not have',
+  );
+}
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and estimate_id is null and area_id is null and address = '3 Cross Gable Ct, Newark, DE' and matched_key = '3 cross gable ct newark de 19711'`, '1', 'logged with no estimate, and with the key of the address Google matched');
 check(await page.evaluate(() => document.activeElement?.id === 'roof-result-head'), 'after the lookup, focus is on the result heading');
 check((await page.getByRole('button', { name: /^More details/ }).count()) === 0, 'no More details on the page either (P0-F)');
@@ -1899,6 +1977,10 @@ await recent.getByRole('button', { name: /^12 Elkton Rd, Newark, DE 19711, USA/ 
 await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 15000 });
 await page.getByText(/Saved lookup from today/).waitFor();
 check(roofCalls().length === paidBeforeRecent && (await page.getByTestId('roof-address').innerText()) === '12 Elkton Rd, Newark, DE 19711, USA', 'opening one shows the saved lookup, with no new lookup');
+{
+  const b = await basePhoto(page.locator('main'), 'main');
+  check(b.base === 'solar' && b.own?.loaded && b.under, `with Google's own photo, read back with the saved lookup: ${JSON.stringify(b)}`);
+}
 await recent.getByRole('button', { name: /^3 Cross Gable Ct, Newark, DE 19711, USA/ }).click();
 // P0-D: the note says what Start makes (was "…with an Attic area that already has these numbers.", which it hadn't).
 await page.getByText('A new estimate for 3 Cross Gable Ct with an Attic area of 1,610 sq ft.', { exact: true }).waitFor({ timeout: 15000 });

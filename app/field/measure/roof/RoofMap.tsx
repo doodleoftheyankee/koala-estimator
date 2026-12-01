@@ -1,5 +1,10 @@
 'use client';
 // Google's aerial photo with the roof drawn on it, the place where faces are found and switched.
+// The photo under the lines is Google's own (contract 1.3), the one the roof was measured on, placed
+// by its outer edges, so the lines sit on the roof; the map photo (Static Maps, another product that
+// can sit 1 to 3 m off) is behind it for the rest of the lot (dimmed) and for picking another roof,
+// and is the whole photo when there is none (a v1.2 answer, or it didn't load). The frame says which
+// is under the lines (data-base) and tells the parent, for the date in the source line.
 // Two views, chosen in the photo's corner (Faces | Edges):
 //   Faces (the Insulation view, the default): the outline on a thin casing, each face washed faintly
 //     with its square feet on a pill (its share of the floor inside the walls, so the faces counted
@@ -28,7 +33,7 @@ import { atFit, clampView, fitView, frameToPhoto, MAX_ZOOM, panView, photoToFram
 import { num } from '@/lib/format';
 import { pillFaces, pillText, placeEdgeLabels, placePills, type Pill } from '@/lib/roof/labels';
 import type { RoofStructure, StructureRoles } from '@/lib/roof/structures';
-import { scaleBar } from '@/lib/roof/photo';
+import { photoShown, scaleBar, type PhotoShown } from '@/lib/roof/photo';
 import { feet } from '@/lib/format';
 import { cx, Icon, LoaderCircle, Segmented } from '@/components/daymark';
 import { useOnline } from '../../hooks';
@@ -105,6 +110,7 @@ export function RoofMap({
   highlight,
   onTap,
   onFace,
+  onBase,
 }: {
   result: RoofResult;
   /** This area's faces left out. */
@@ -133,12 +139,20 @@ export function RoofMap({
   onTap: (p: LatLng) => void;
   /** A face tapped on the photo (not while picking). */
   onFace: (n: number) => void;
+  /** Which photo is under the lines: Google's own, or the map photo (for the source line's date). */
+  onBase?: (shown: PhotoShown) => void;
 }) {
   const shapes: MapShapes = useMemo(() => mapShapes(result, excluded), [result, excluded]);
   const frameView = useMemo(() => mapFrame(result.center, shapes.zoom), [result.center, shapes.zoom]);
+  // The map photo, and Google's own photo when the lookup brought one.
   const [loaded, setLoaded] = useState<'loading' | 'ok' | 'failed'>('loading');
   // A lookup opened from the phone with no signal (P1-B): the photo needs one; the lines and numbers don't.
   const online = useOnline();
+  const [orthoLoaded, setOrthoLoaded] = useState<'loading' | 'ok' | 'failed'>('loading');
+  const ortho = result.photo && shapes.photo ? { src: result.photo.src, box: shapes.photo } : null;
+  const base: PhotoShown = ortho && orthoLoaded !== 'failed' ? photoShown(result) : 'map';
+  const baseLoaded = base === 'solar' ? orthoLoaded : loaded;
+  useEffect(() => onBase?.(base), [base, onBase]);
   const hatch = `hatch-${useId().replace(/:/g, '')}`;
   const [frameRef, frameSize] = useFrameSize();
   const W = frameSize.w;
@@ -264,39 +278,61 @@ export function RoofMap({
   const pillUnit = (px: number) => (layoutScale > 0 ? px / layoutScale : 0);
   const numbers: CSSProperties = { fontFamily: 'var(--f-num)', fontStretch: '85%' };
   const marker = typeof picking === 'object' ? frameView.toPx(picking) : null;
-  const ready = loaded !== 'loading' && W > 0;
+  // The lines go on once the photo under them is there (or failed to come), never over an empty frame.
+  const ready = baseLoaded !== 'loading' && W > 0;
   const hasEdges = shapes.edges.length > 0;
   const showEdges = layer === 'edges' && hasEdges;
   const anyOut = anyOutNow;
   const highlighted = highlight !== null ? shapes.faces.find((f) => f.n === highlight) : undefined;
 
   const frameStyle: CSSProperties = { touchAction: canPan ? 'none' : 'pan-y' };
-  const imgStyle: CSSProperties = {
+  // The photos are one plane, the 640 frame, moved and scaled as the view is.
+  const planeStyle: CSSProperties = {
     transformOrigin: '0 0',
     transform: `scale(${view.s}) translate(${(-vb.x / MAP_SIZE) * 100}%, ${(-vb.y / MAP_SIZE) * 100}%)`,
   };
+  const share = (v: number) => `${(v / MAP_SIZE) * 100}%`;
+  // Google's own photo is the base: the rest of the map photo around it is dimmed (not while picking another roof).
+  const veil = ready && base === 'solar' && ortho && orthoLoaded === 'ok' && !picks;
 
   return (
     <div className="plate overflow-hidden">
       <div
         ref={frameRef}
         data-testid="roof-frame"
+        data-base={base}
         style={frameStyle}
         data-zoomed={zoomed ? 'true' : undefined}
         className={cx('relative z-[1] w-full overflow-hidden bg-frame select-none', picks ? 'aspect-square' : PHOTO_FRAME, canPan && 'cursor-grab active:cursor-grabbing')}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element -- a private, signed-in proxy image */}
-        <img
-          src={satelliteUrl(result)}
-          alt={`Aerial photo of ${result.address ?? 'the house'} with the roof outline and ${showEdges ? 'the roof edges with their lengths' : "each face's square feet"}`}
-          width={640}
-          height={640}
-          draggable={false}
-          className="pointer-events-none absolute top-0 left-0 h-auto w-full max-w-none"
-          style={imgStyle}
-          onLoad={() => setLoaded('ok')}
-          onError={() => setLoaded('failed')}
-        />
+        <div className="pointer-events-none absolute top-0 left-0 aspect-square w-full" style={planeStyle}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- a private, signed-in proxy image */}
+          <img
+            src={satelliteUrl(result)}
+            alt={`Aerial photo of ${result.address ?? 'the house'} with the roof outline and ${showEdges ? 'the roof edges with their lengths' : "each face's square feet"}`}
+            width={640}
+            height={640}
+            draggable={false}
+            className="absolute inset-0 h-full w-full max-w-none"
+            onLoad={() => setLoaded('ok')}
+            onError={() => setLoaded('failed')}
+          />
+          {ortho && orthoLoaded !== 'failed' ? (
+            // Google's own photo, inline with the lookup, where its outer edges are on the map photo.
+            // eslint-disable-next-line @next/next/no-img-element -- an inline picture, placed by its bounds
+            <img
+              src={ortho.src}
+              alt=""
+              data-testid="roof-orthophoto"
+              draggable={false}
+              decoding="async"
+              className="absolute max-w-none"
+              style={{ left: share(ortho.box.x0), top: share(ortho.box.y0), width: share(ortho.box.x1 - ortho.box.x0), height: share(ortho.box.y1 - ortho.box.y0) }}
+              onLoad={() => setOrthoLoaded('ok')}
+              onError={() => setOrthoLoaded('failed')}
+            />
+          ) : null}
+        </div>
         {/* The lines go on once the photo is there (or failed to come), never over an empty frame. */}
         {ready ? (
           <svg viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`} preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
@@ -305,6 +341,15 @@ export function RoofMap({
                 <line x1="0" y1="0" x2="0" y2={unit(SCREEN_HATCH.gap)} stroke={C.hatch} strokeWidth={unit(SCREEN_HATCH.width)} />
               </pattern>
             </defs>
+            {veil ? (
+              <path
+                data-veil
+                d={`M0 0H${MAP_SIZE}V${MAP_SIZE}H0Z M${ortho.box.x0} ${ortho.box.y0}H${ortho.box.x1}V${ortho.box.y1}H${ortho.box.x0}Z`}
+                fillRule="evenodd"
+                fill={C.casing}
+                fillOpacity={0.45}
+              />
+            ) : null}
             {shapes.faces.map((face) => {
               const st = faceState(face.n);
               if (st === 'garage')
@@ -333,7 +378,7 @@ export function RoofMap({
               );
             })}
             {shapes.outline.map((ring, i) => (
-              <g key={`o${i}`}>
+              <g key={`o${i}`} data-outline={i}>
                 <polygon points={svgPoints(ring)} fill="none" stroke={C.casing} strokeWidth={outline.casing} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
                 <polygon points={svgPoints(ring)} fill="none" stroke={C.light} strokeWidth={outline.line} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
               </g>
@@ -454,12 +499,12 @@ export function RoofMap({
             {ready && anyOut && !showEdges && !picks ? <LeftOutChip /> : null}
           </>
         )}
-        {loaded === 'loading' ? (
+        {baseLoaded === 'loading' ? (
           <span aria-hidden className="pointer-events-none absolute right-2.5 bottom-2.5 z-[2] inline-flex h-9 items-center gap-1.5 rounded-[8px] border-2 border-solid border-frame bg-on-frame px-2.5 text-[14px] font-extrabold text-frame">
             <Icon icon={LoaderCircle} size="xs" className="animate-spin motion-reduce:animate-none" />
             Photo
           </span>
-        ) : loaded === 'failed' ? (
+        ) : baseLoaded === 'failed' ? (
           <p className="pointer-events-none absolute inset-x-4 bottom-14 z-[2] text-center text-[16px] font-bold text-on-frame">
             {online ? "The aerial photo didn't load." : 'No signal: the aerial photo needs one.'} The numbers are still good.
           </p>

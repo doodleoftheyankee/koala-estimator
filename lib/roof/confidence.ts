@@ -5,9 +5,10 @@
 // wrong house: a typed house number, street or ZIP that isn't the one Google matched.
 //
 // Also the one mapping of Roof Takeoff's English warnings to codes (readWarning), so the app
-// decides by code instead of matching their wording in several places. Pure.
+// decides by code instead of matching their wording in several places: the codes Roof Takeoff sends
+// with them (contract 1.3), else read from the words. Pure.
 import { addressMismatch, type AddressMismatch } from './address';
-import { checkOnSite, DEFAULT_OVERHANG_IN, imageryText, LEFT_OUT_TOO_BIG, MEDIUM_PHOTO, NO_ROOF_MESSAGE, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, type RoofChoices, type RoofResult } from './lookup';
+import { checkOnSite, DEFAULT_OVERHANG_IN, imageryText, LEFT_OUT_TOO_BIG, MEDIUM_PHOTO, NO_ROOF_MESSAGE, resultWarnings, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, type RoofChoices, type RoofResult } from './lookup';
 import { defaultRoles, insideWalls, lowerRoofQuestion, openQuestions, partFloorSqft, roofStructures, type RoofStructure, type StructureRoles } from './structures';
 import { koalaWording, warningCode, type WarningCode } from './warnings';
 
@@ -23,14 +24,19 @@ export interface PartnerWarning {
   text: string;
 }
 
-/** One of Roof Takeoff's warnings: its code and the words to show. */
-export function readWarning(text: string): PartnerWarning {
+/** One of Roof Takeoff's warnings: its code (the one it sent, contract 1.3, else read from the words) and the words to show. */
+export function readWarning(text: string, code: WarningCode = warningCode(text.replace(/\s+/g, ' ').trim())): PartnerWarning {
   const clean = text.replace(/\s+/g, ' ').trim();
-  const code = warningCode(clean);
   return { code, text: code === 'NO_ROOF_DATA' ? NO_ROOF_MESSAGE : koalaWording(clean) };
 }
 
-export const readWarnings = (texts: readonly string[]): PartnerWarning[] => texts.filter((t) => t.trim()).map(readWarning);
+export const readWarnings = (texts: readonly string[]): PartnerWarning[] => texts.filter((t) => t.trim()).map((t) => readWarning(t));
+
+/** A result's warnings, each by the code it came with (contract 1.3) or its words (a v1.2 answer, a lookup saved before). */
+export const resultPartnerWarnings = (r: Pick<RoofResult, 'warnings' | 'warningCodes'>): PartnerWarning[] =>
+  resultWarnings(r)
+    .filter((w) => w.text.trim())
+    .map((w) => readWarning(w.text, w.code));
 
 // ---------------------------------------------------------------------------------------------
 // The level and its reasons
@@ -176,7 +182,7 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
 
   // Roof Takeoff's warnings not said above, once each.
   const seen = new Set<WarningCode>();
-  for (const w of readWarnings(r.warnings)) {
+  for (const w of resultPartnerWarnings(r)) {
     if (COVERED.has(w.code) || (w.code !== 'OTHER' && seen.has(w.code))) continue;
     seen.add(w.code);
     // An outline from the box or none is said above.
