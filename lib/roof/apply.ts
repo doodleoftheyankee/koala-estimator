@@ -338,7 +338,8 @@ export function undoApply(
 /**
  * "Start an estimate here" on the Roof lookup page: the new estimate's areas, filled from the
  * lookup through applyLookup. An Attic area with the attic floor (the page's dock has no choice of
- * number), and a Garage area with its ceiling when a part of the roof is answered Garage. The Attic
+ * number), and a Garage area with its ceiling when a part of the roof, or a building kept with the
+ * house (P2-B), is answered Garage. The Attic
  * is there even when the lookup can't fill it (then it waits to be measured, as before). `open` is
  * the Attic's id (the field app opens it); `note` is the dock's sentence, from what was filled:
  * "A new estimate for 12 Elkton Rd with an Attic area of 1,610 sq ft."
@@ -350,7 +351,9 @@ export function startEstimate(
   parts: { structures: readonly RoofStructure[]; roles: StructureRoles },
   opts: { uuid?: () => string; source?: SourceInfo | null; now?: Date } = {},
 ): { draft: EstimateDraft; open: string; note: string; applied: Applied[] } {
-  const garage = parts.structures.some((s) => parts.roles[s.id] === 'garage');
+  // A Garage area for a lower roof answered Garage, or for a building kept with the house answered
+  // Garage (a detached garage, P2-B): its ceiling would be left out otherwise.
+  const garage = parts.structures.some((s) => parts.roles[s.id] === 'garage') || (choices.buildings ?? []).some((b) => buildingCounts(b, 'garage'));
   const targets: ApplyTarget[] = [{ create: 'attic', pick: 'floor' }, ...(garage ? [{ create: 'garage' as const }] : [])];
   const res = applyLookup(draft, lookup, choices, targets, opts);
   let next = res.draft;

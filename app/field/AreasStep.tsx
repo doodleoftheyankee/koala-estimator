@@ -79,6 +79,20 @@ export function AreasStep({
   // What the last Use did to an area (or why it did nothing), under its Look up button.
   const [roofDone, setRoofDone] = useState<{ areaId: string; text: string; ok: boolean } | null>(null);
   const toast = useToast();
+  // The toast of the last Use or Fill (its Undo is for this step). A lookup sheet opened over the
+  // step takes it away, so it never covers that sheet's "Right house" (it stays 8 s otherwise).
+  const areaToast = useRef<number | null>(null);
+  const clearAreaToast = () => {
+    if (areaToast.current !== null) toast.dismiss(areaToast.current);
+    areaToast.current = null;
+  };
+  // Leaving the step (to the Customer step, say, and back to look up another address) takes it too.
+  useEffect(() => {
+    const own = areaToast;
+    return () => {
+      if (own.current !== null) toast.dismiss(own.current);
+    };
+  }, [toast]);
   // The stored copy as it is when Undo is tapped (a toast outlives this render).
   const storedNow = useRef(stored);
   useEffect(() => {
@@ -182,7 +196,7 @@ export function AreasStep({
     }
     update((d) => applyLookup(d, u.result, u.choices, targets, lock()).draft);
     setRoofDone({ areaId: id, text: done.text, ok: true });
-    toast.show({
+    areaToast.current = toast.show({
       message: appliedToast(done),
       undo: () => {
         update((d) => undoApply(d, before, after, lock()));
@@ -218,7 +232,7 @@ export function AreasStep({
       setLandOn(res.open);
     }
     const before = draft;
-    toast.show({ message: addedToast(res.applied, res.draft), undo: () => update((d) => undoAdd(d, before, res.draft, res.applied, lock())) });
+    areaToast.current = toast.show({ message: addedToast(res.applied, res.draft), undo: () => update((d) => undoAdd(d, before, res.draft, res.applied, lock())) });
   };
   // After House from above's pass, the area it opened comes into view under the header, its header focused.
   useEffect(() => {
@@ -245,7 +259,15 @@ export function AreasStep({
 
   return (
     <>
-      <HouseCard estimateId={draft.id} address={address} refusal={roofRefusal} onOpen={() => setHouse(true)} />
+      <HouseCard
+        estimateId={draft.id}
+        address={address}
+        refusal={roofRefusal}
+        onOpen={() => {
+          clearAreaToast();
+          setHouse(true);
+        }}
+      />
       {houseDone ? (
         // The toast announces a pass; one that left something out says why here.
         <div role="status">
@@ -293,6 +315,7 @@ export function AreasStep({
                     street={draft.property.street}
                     onOpen={() => {
                       setRoofDone(null);
+                      clearAreaToast();
                       setLookingUp(a.id);
                     }}
                   />

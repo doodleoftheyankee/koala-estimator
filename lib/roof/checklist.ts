@@ -17,6 +17,7 @@ import { newArea, type AreaDraft, type EstimateDraft } from '@/lib/sync/draft';
 import { applyLookup, areaParts, estimateLocked, lookupNumber, replacesSqft, undoApply, type Applied, type ApplyChoices, type ApplyResult, type ApplyTarget, type LookupNumber } from './apply';
 import { startPick, type RoofPick, type RoofResult } from './lookup';
 import type { RoofStructure, StructureRoles } from './structures';
+import { buildingCounts } from './buildings';
 import type { SourceInfo } from './sources';
 import { sourceCurrent } from './sources';
 
@@ -106,16 +107,18 @@ export function addRows(
   opts: { material?: MaterialInfo | null; atticPick?: RoofPick | null } = {},
 ): AddRow[] {
   const garages = parts.structures.filter((s) => parts.roles[s.id] === 'garage');
+  // A building kept with the house answered Garage (a detached garage, P2-B) is a garage too.
+  const garage = garages.length > 0 || (choices.buildings ?? []).some((b) => buildingCounts(b, 'garage'));
   const waiting = parts.structures.some((s) => parts.roles[s.id] === 'unanswered');
   const empty = draft.areas.length === 0;
   const rows: AddRow[] = [];
   for (const job of ADD_JOBS) {
     const area = matched(draft, job);
-    // The garage is offered when a part of the roof is answered Garage, or the estimate has a Garage to fill.
-    if (job === 'garage' && !garages.length && !area) continue;
+    // The garage is offered when a part of the roof or a building is answered Garage, or the estimate has a Garage to fill.
+    if (job === 'garage' && !garage && !area) continue;
     const measurement = area ? draft.measurements[area.id] : undefined;
     const pick: RoofPick = job === 'attic' ? (opts.atticPick ?? defaultPick(area ?? null, measurement, opts.material)) : 'floor';
-    const number: LookupNumber = job === 'garage' && !garages.length ? { ok: false, reason: waiting ? GARAGE_WAITS : NO_GARAGE } : lookupNumber(r, choices, job, pick);
+    const number: LookupNumber = job === 'garage' && !garage ? { ok: false, reason: waiting ? GARAGE_WAITS : NO_GARAGE } : lookupNumber(r, choices, job, pick);
     let sqft: number | null = null;
     let replaces: number | null = null;
     if (number.ok) {
@@ -129,7 +132,7 @@ export function addRows(
     // never a row with no number, nor one that would replace a size the lookup didn't put in.
     const source = area ? draft.roofSources?.[area.id] : undefined;
     const ours = Boolean(area && source && sourceCurrent(source, area, measurement));
-    const wanted = empty ? job === 'attic' || (job === 'garage' && garages.length > 0) : Boolean(area);
+    const wanted = empty ? job === 'attic' || (job === 'garage' && garage) : Boolean(area);
     rows.push({
       job,
       areaId: area?.id ?? null,

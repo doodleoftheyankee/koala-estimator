@@ -127,6 +127,28 @@ describe('a detached garage alone', () => {
   });
 });
 
+describe('Start an estimate here with a detached garage', () => {
+  it('a building answered Garage makes the Garage area too, as a lower roof answered Garage does', async () => {
+    const { startEstimate } = await import('./apply');
+    const structures = roofStructures(cross);
+    const base: ApplyChoices = { overhangIn: 12, house: defaultFaces(cross, 'house'), garage: { excluded: cross.segments.map((s) => s.n), unmatchedOut: true } };
+    const blank = () => {
+      const d = newDraft();
+      return { ...d, areas: [], property: { ...d.property, street: '3 Cross Gable Ct' } };
+    };
+    // No lower roof answered Garage and no building: the Attic alone.
+    expect(startEstimate(blank(), cross, base, { structures, roles: {} }).draft.areas.map((a) => a.jobType)).toEqual(['attic']);
+    const res = startEstimate(blank(), cross, { ...base, buildings: [SHED] }, { structures, roles: {} });
+    const garage = res.draft.areas.find((a) => a.jobType === 'garage');
+    const shed = Math.round(buildingNumbers(SHED, 12).floorSqft / 10) * 10;
+    expect(garage?.sqft).toBe(shed);
+    expect(res.note).toMatch(new RegExp(`with an Attic area of [\\d,]+ sq ft and a Garage area of ${shed.toLocaleString('en-US')} sq ft\\.$`));
+    // Living space adds to the Attic instead, and makes no Garage.
+    const living = startEstimate(blank(), cross, { ...base, buildings: [{ ...SHED, role: 'attic' }] }, { structures, roles: {} });
+    expect(living.draft.areas.map((a) => a.jobType)).toEqual(['attic']);
+  });
+});
+
 describe('Add to estimate (P1-D) with a traced outline, the checklist and a building', () => {
   it('every area filled keeps its source, each saying the outline was traced and what was checked on site', async () => {
     const { addRows, addToEstimate } = await import('./checklist');
@@ -142,5 +164,22 @@ describe('Add to estimate (P1-D) with a traced outline, the checklist and a buil
     const sources = Object.values(res.draft.roofSources);
     expect(sources.length).toBe(res.draft.areas.length);
     expect(sources.every((s) => s.traced?.by === 'Eddie' && s.checks?.atticAccess === 'hatch')).toBe(true);
+  });
+
+  it('a building answered Garage offers the garage ceiling (a new Garage area), ticked, as a lower roof answered Garage does', async () => {
+    const { addRows } = await import('./checklist');
+    const d = newDraft();
+    const draft = { ...d, areas: [newArea('attic')] };
+    const structures = roofStructures(cross);
+    const roles = Object.fromEntries(structures.map((s) => [s.id, s.kind === 'main' ? 'attic' : 'out'])) as Record<string, 'attic' | 'out'>;
+    const choices: ApplyChoices = { overhangIn: 12, house: { excluded: [], unmatchedOut: false }, garage: { excluded: cross.segments.map((s) => s.n), unmatchedOut: true } };
+    // No part answered Garage and no building: no garage row.
+    expect(addRows(draft, cross, choices, { structures, roles }).some((x) => x.job === 'garage')).toBe(false);
+    const garage = addRows(draft, cross, { ...choices, buildings: [SHED] }, { structures, roles }).find((x) => x.job === 'garage');
+    expect(garage?.number.ok).toBe(true);
+    expect(garage?.sqft).toBe(Math.round(buildingNumbers(SHED, 12).floorSqft / 10) * 10);
+    expect(garage?.areaId).toBe(null);
+    // An estimate with no areas yet ticks it, as it ticks the Attic.
+    expect(addRows({ ...d, areas: [] }, cross, { ...choices, buildings: [SHED] }, { structures, roles }).find((x) => x.job === 'garage')?.checked).toBe(true);
   });
 });

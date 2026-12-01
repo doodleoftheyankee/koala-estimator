@@ -370,7 +370,15 @@ export function TakeoffBody({
                     online={online}
                     busy={running}
                     building={t.building}
-                    tracer={tracer}
+                    // Editing starts on the photo, at the top: it comes into view (it was off the
+                    // screen above Adjust, so the first drag missed it).
+                    tracer={{
+                      ...tracer,
+                      start: () => {
+                        tracer.start();
+                        goTo(TARGETS.photo);
+                      },
+                    }}
                     onPickBuilding={() => {
                       t.setPicking('tap', 'building');
                       goTo(TARGETS.photo);

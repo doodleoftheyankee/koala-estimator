@@ -275,6 +275,8 @@ export function OutlineEditor({
             const h = u(22);
             const mx = (a.x + b.x) / 2;
             const my = (a.y + b.y) / 2;
+            // A side shorter on screen than its own label keeps none (it sat under the two corners).
+            if (Math.hypot(b.x - a.x, b.y - a.y) < w) return null;
             return (
               <g key={`l${i}`} data-trace-side={i} aria-hidden>
                 <rect x={mx - w / 2} y={my - h / 2} width={w} height={h} rx={h / 2} fill={C.casing} fillOpacity={0.9} />

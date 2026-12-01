@@ -13,7 +13,7 @@ import { BUILDING_ROLE_WORDS, BUILDING_ROLES, buildingLines, candidateBuildings,
 import type { TracedOutline } from '@/lib/roof/trace';
 import { addGoogleBuilding, removeBuilding, setBuildingRole } from '@/lib/offline/roofLookup';
 import { num } from '@/lib/format';
-import { roundSqft } from '@/lib/roof/lookup';
+import { FT_PER_M, roundSqft } from '@/lib/roof/lookup';
 import { Button, HousePlus, PenTool, Pointer, SectionHead, Segmented, SwitchTrack, Trash2 } from '@/components/daymark';
 import type { HouseRef, Tracer } from './useTakeoff';
 
@@ -99,7 +99,7 @@ export function OutlinePlate({
                     <p className="text-[16px] font-bold text-ink">
                       {b.name} · <span className="gauge-m">{sqft(line.sqft)}</span>
                     </p>
-                    <Button size="sm" variant="ghost" icon={Trash2} onClick={() => removeBuilding(house.estimateId, house.address, b.id)} aria-label={`Take ${b.name} off`}>
+                    <Button size="sm" variant="ghost" icon={Trash2} onClick={() => removeBuilding(house.estimateId, house.address, b.id)} aria-label={`Remove ${b.name}`}>
                       Remove
                     </Button>
                   </div>
@@ -109,16 +109,20 @@ export function OutlinePlate({
             })}
           </ul>
         ) : null}
-        {candidates.map((c) => (
-          <div key={c.index} data-building-candidate className="flex items-center justify-between gap-3">
-            <p className="text-[15px] leading-snug font-semibold text-ink-2">
-              Google also found a building{c.building.distanceM !== null ? ` ${num(Math.round(c.building.distanceM * 3.28084))} ft away` : ''} (about {sqft(c.sqft)}).
-            </p>
-            <Button size="sm" icon={HousePlus} onClick={() => addGoogleBuilding(house.estimateId, house.address, c.index)}>
-              Add
-            </Button>
-          </div>
-        ))}
+        {candidates.map((c) => {
+          const away = c.building.distanceM !== null ? `${num(Math.round(c.building.distanceM * FT_PER_M))} ft away` : `of about ${sqft(c.sqft)}`;
+          return (
+            <div key={c.index} data-building-candidate className="flex items-center justify-between gap-3">
+              <p className="text-[15px] leading-snug font-semibold text-ink-2">
+                Google also found a building{c.building.distanceM !== null ? ` ${away}` : ''} (about {sqft(c.sqft)}).
+              </p>
+              {/* Its name starts with the word on it and says which building (there can be several). */}
+              <Button size="sm" icon={HousePlus} onClick={() => addGoogleBuilding(house.estimateId, house.address, c.index)} aria-label={`Add the building ${away}`}>
+                Add
+              </Button>
+            </div>
+          );
+        })}
         <Button icon={Pointer} block disabled={!online || busy || building.busy} onClick={onPickBuilding}>
           {building.busy ? 'Looking it up…' : 'Tap another building'}
         </Button>

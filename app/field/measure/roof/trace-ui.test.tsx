@@ -37,6 +37,17 @@ describe('the outline editor on the photo', () => {
     expect(out).toContain('/api/roof/satellite?');
     expect(text(out)).toContain('Drag a corner to move it.');
   });
+  it('a side too short on screen for its length keeps no label (it sat under the two corners, "0 \'" at a porch notch)', () => {
+    const [a, b, c, d] = startRectangle(place.point);
+    // A corner about a foot along the first side: that side is shorter than its own label.
+    const near = { lat: a!.lat + (b!.lat - a!.lat) * 0.025, lng: a!.lng + (b!.lng - a!.lng) * 0.025 };
+    const out = renderToStaticMarkup(<OutlineEditor result={photoOnlyResult(place)} ring={[a!, near, b!, c!, d!]} snap={[]} onChange={() => undefined} />);
+    expect(out.match(/data-trace-corner="/g)).toHaveLength(5);
+    expect(out.match(/data-trace-side="/g)).toHaveLength(4);
+    expect(out).not.toContain('data-trace-side="0"');
+    expect(text(out)).toContain('38 ft');
+    expect(text(out)).toContain('30 ft');
+  });
   it('says when the sides cross', () => {
     const [a, b, c, d] = startRectangle(place.point);
     const out = renderToStaticMarkup(<OutlineEditor result={photoOnlyResult(place)} ring={[a!, c!, b!, d!]} snap={[]} onChange={() => undefined} />);
@@ -97,6 +108,18 @@ describe('the outline and buildings under Adjust', () => {
     expect(out).toContain('Outline traced on the photo by Eddie. Edit the outline on the photo Use Google\'s outline Its size checked on site');
     expect(out).toMatch(/Building 2 · 1,0\d0 sq ft Remove Garage Living space Leave out/);
     expect(out).toMatch(/This area: house 400 sq ft \+ Building 2 1,0\d0 sq ft = 1,4\d0 sq ft/);
+  });
+  it('each Add and Remove button says which building (its name starts with the word on it)', () => {
+    const b: AddedBuilding = { id: 'b1', name: 'Building 2', ring: startRectangle({ lat: garage.center.lat + 0.0003, lng: garage.center.lng }), role: 'garage', from: 'tap', lookupId: 'l2' };
+    const html = renderToStaticMarkup(
+      <OutlinePlate house={house} google={garage} trace={null} buildings={[b]} job="garage" overhangIn={12} houseSqft={400} online busy={false} building={{ busy: false, note: null }} tracer={tracer} onPickBuilding={() => undefined} />,
+    );
+    const labels = [...html.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]);
+    expect(labels).toContain('Remove Building 2');
+    const adds = labels.filter((l) => l!.startsWith('Add '));
+    expect(adds).toHaveLength(2);
+    expect(new Set(adds).size).toBe(2);
+    expect(adds[0]).toMatch(/^Add the building [\d,]+ ft away$/);
   });
   it('no signal: a tap to add a building needs one', () => {
     expect(plate({ online: false })).toContain('No signal. Adding a building by a tap needs a connection.');
