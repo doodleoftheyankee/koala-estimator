@@ -9,7 +9,8 @@ import { Button as DmButton, Ruler, useToast } from '@/components/daymark';
 import type { LocalEstimate } from '@/lib/offline/db';
 import type { Update } from './EstimateEditor';
 import type { FixTarget } from '@/lib/field/fix';
-import { measuredSqft, measurementSummary, newMeasurement, type MeasureField, type Measurement } from '@/lib/measure/measure';
+import { measuredSqft, measurementSummary, newMeasurementFor, type MeasureField, type Measurement } from '@/lib/measure/measure';
+import { satelliteHint } from '@/lib/measure/satellite';
 import { measurementChecks, withMeasurement } from '@/lib/field/measuring';
 import { MeasureSheet } from './measure/MeasureSheet';
 import { AreaPhotos, useRemotePhotos } from './measure/AreaPhotos';
@@ -20,8 +21,11 @@ import { currentRFromDepth, withExistingChange } from '@/lib/pricing/rPerInch';
 import { lookupAddress, ROOF_LOOKUP_JOBS } from '@/lib/roof/lookup';
 import { applyLookup, applyRefusal, appliedToast, areaParts, undoApply } from '@/lib/roof/apply';
 import { RoofLookupButton, RoofLookupSheet, type RoofUse } from './measure/RoofLookup';
+import { areaPick, useHouseSelect, type HouseLookup } from '@/lib/offline/roofLookup';
 
 const EXISTING = EXISTING_MATERIALS;
+/** The house's last satellite lookup (for useHouseSelect: the object the store holds). */
+const selectLast = (h: HouseLookup) => h.last;
 const CAVITY_DEPTHS = [
   { value: '3.5', label: '2×4 (3.5")' },
   { value: '5.5', label: '2×6 (5.5")' },
@@ -71,6 +75,11 @@ export function AreasStep({
   }, [stored]);
   const address = lookupAddress(draft.property);
   const roofRefusal = applyRefusal(stored ?? draft, stored?.syncState);
+  // Measure shows the satellite's footprint and main pitch when this house was looked up (P1-E).
+  const lastLookup = useHouseSelect(draft.id, address, selectLast);
+  const satellite = satelliteHint(lastLookup?.result);
+  /** A new measurement for an area: an attic on the roof deck (spray foam) starts on the Roofline. */
+  const freshMeasurement = (id: string, jobType: AreaDraft['jobType']) => newMeasurementFor(jobType, areaPick(id));
 
   const add = (jobType: AreaDraft['jobType']) => {
     const a = newArea(jobType);
@@ -93,7 +102,7 @@ export function AreasStep({
   const setMeasurement = (id: string, m: Measurement) => update((d) => withMeasurement(d, id, m));
   const unfinished = new Map(measurementChecks(draft).map((c) => [c.areaId, c]));
   const openMeasure = (id: string, field: MeasureField | null = null) => {
-    if (!draft.measurements[id]) setMeasurement(id, newMeasurement(draft.areas.find((a) => a.id === id)?.jobType ?? 'attic'));
+    if (!draft.measurements[id]) setMeasurement(id, freshMeasurement(id, draft.areas.find((a) => a.id === id)?.jobType ?? 'attic'));
     setRoofDone(null);
     setMeasureField(field);
     setMeasuring(id);
@@ -327,6 +336,7 @@ export function AreasStep({
             setMeasuring(null);
           }}
           onClose={() => setMeasuring(null)}
+          satellite={satellite}
         />
       ) : null}
 
@@ -341,7 +351,7 @@ export function AreasStep({
           onClose={() => setLookingUp(null)}
           // "Measure by hand" after a failed lookup opens Measure for this area straight away.
           onMeasure={() => {
-            if (!draft.measurements[lookingUpArea.id]) setMeasurement(lookingUpArea.id, newMeasurement(lookingUpArea.jobType));
+            if (!draft.measurements[lookingUpArea.id]) setMeasurement(lookingUpArea.id, freshMeasurement(lookingUpArea.id, lookingUpArea.jobType));
             setLookingUp(null);
             setMeasureField(null);
             setMeasuring(lookingUpArea.id);

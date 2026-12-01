@@ -3,7 +3,8 @@
 // a photo of a gable end and taps the left eave corner, the peak and the right eave corner. Any point
 // can be dragged, with a magnifier while dragging. The reading shows the pitch, its angle and pitch
 // factor, each side on its own and whether they agree. Use writes the pitch text into the field the
-// sheet was opened from. The photo stays in this page's memory: it isn't uploaded or saved.
+// sheet was opened from. The photo stays in this page's memory: it isn't uploaded or saved. When the
+// estimate has a satellite lookup and the photo reads more than 1/12 off its main pitch, it says so.
 import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react';
 import {
   clampPt,
@@ -18,6 +19,7 @@ import {
   pitchFrom,
   pitchHint,
   PITCH_TIPS,
+  satellitePitchNote,
   shrunkSize,
   type PitchCheck,
   type PitchReading,
@@ -53,7 +55,18 @@ async function openPhoto(file: File): Promise<HTMLCanvasElement> {
 
 const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]):not([type="file"]), [tabindex]:not([tabindex="-1"])';
 
-export function PitchPhotoSheet({ field, onUse, onClose }: { field: string; onUse: (pitch: string) => void; onClose: () => void }) {
+export function PitchPhotoSheet({
+  field,
+  satellite = null,
+  onUse,
+  onClose,
+}: {
+  field: string;
+  /** The satellite lookup's main pitch (rise per 12, and as said: "6/12"), when the estimate has one. */
+  satellite?: { rise: number; text: string } | null;
+  onUse: (pitch: string) => void;
+  onClose: () => void;
+}) {
   const [photo, setPhoto] = useState<HTMLCanvasElement | null>(null);
   const [points, setPoints] = useState<Pt[]>([]);
   const [opening, setOpening] = useState(false);
@@ -195,7 +208,7 @@ export function PitchPhotoSheet({ field, onUse, onClose }: { field: string; onUs
         {opening ? <p className="text-sm text-slate-600">Opening the photo…</p> : null}
         {error ? <Alert>{error}</Alert> : null}
 
-        {photo ? <Reading reading={good} check={check} /> : null}
+        {photo ? <Reading reading={good} check={check} satelliteNote={good ? satellitePitchNote(good.pitch, satellite) : null} /> : null}
 
         {/* Open until there is a photo, then folded away to make room. */}
         <Section key={photo ? 'photo' : 'none'} title="How to shoot the gable" summary="Straight in front, from a distance" startOpen={!photo}>
@@ -243,7 +256,7 @@ export function PitchPhotoSheet({ field, onUse, onClose }: { field: string; onUs
 const CHECK_TONE: Record<Exclude<PitchCheck['tone'], 'idle'>, 'green' | 'amber' | 'red'> = { ok: 'green', warn: 'amber', bad: 'red' };
 
 /** The big pitch with its angle and pitch factor, the check right under it, then each side. */
-function Reading({ reading, check }: { reading: Extract<PitchReading, { bad: false }> | null; check: PitchCheck }) {
+function Reading({ reading, check, satelliteNote }: { reading: Extract<PitchReading, { bad: false }> | null; check: PitchCheck; satelliteNote: string | null }) {
   const f = reading ? pitchFacts(reading) : null;
   return (
     <section aria-label="Pitch reading" className="space-y-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
@@ -274,6 +287,11 @@ function Reading({ reading, check }: { reading: Extract<PitchReading, { bad: fal
             {check.text}
           </Alert>
         )}
+        {satelliteNote ? (
+          <div className="mt-2" data-testid="satellite-pitch-note">
+            <Alert tone="blue">{satelliteNote}</Alert>
+          </div>
+        ) : null}
       </div>
       <div className="grid grid-cols-2 gap-2">
         <Tile label="Left side" value={f ? `${f.left}/12` : '–'} />

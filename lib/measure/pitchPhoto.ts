@@ -80,6 +80,19 @@ export function pitchChoices(pitch: number): { rounded: string; measured: string
   return { rounded: `${round}/12`, measured: one === round.toFixed(1) ? null : `${one}/12` };
 }
 
+/** The photo and the satellite may differ by this much rise per 12 before the photo sheet says so. */
+export const SATELLITE_PITCH_SLACK = 1;
+
+/**
+ * A note when the pitch read from the photo and the satellite lookup's main pitch differ by more
+ * than 1/12 (rise per 12): the gable may be on another roof (a dormer, a porch) or shot from the
+ * side. Null when they agree, or with no satellite pitch.
+ */
+export function satellitePitchNote(photoRise: number, satellite: { rise: number; text: string } | null): string | null {
+  if (!satellite || Math.abs(photoRise - satellite.rise) <= SATELLITE_PITCH_SLACK) return null;
+  return `The satellite lookup reads ${satellite.text} for the main roof. Check this gable is on the main roof and the photo is straight on.`;
+}
+
 /** "How to shoot the gable". Tipping the phone back is the one tilt that skews the reading. */
 export const PITCH_TIPS = [
   'Stand straight in front of the gable end. Shooting from off to the side makes the pitch read steep.',
