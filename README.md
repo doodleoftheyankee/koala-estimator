@@ -7,9 +7,14 @@ that Koala's server calls, at https://roof-takeoff-ten.vercel.app.
 
 - **`GET /api/takeoff`:** one call that returns the roof outline, each face's plan shape, the roof edges (ridge, hip,
   valley, eave, rake, step, headwall, break) and the attic floor (the building's footprint minus the overhang,
-  without porch and flat-addition roofs, with the wall run and the roof deck over the attic floor).
-  **[CONTRACT.md](CONTRACT.md) (v1.2) is the agreed API contract.** Read it before changing anything it describes.
-- **`GET /api/satellite`:** the regular satellite picture of a spot, for showing which building was found.
+  without porch and flat-addition roofs, with the wall run and the roof deck over the attic floor). Since v1.3 also
+  Google's own color photo of the house as a small JPEG with its exact bounds (the roof lines sit on it), the other
+  buildings on the lot (a detached garage), each roof's eave and ridge heights (stories, attic headroom), a code for
+  every warning and error, and how much of each edge is the outline.
+  **[CONTRACT.md](CONTRACT.md) (contract 1.3) is the agreed API contract.** Read it before changing anything it
+  describes. Every v1.3 addition is optional: a v1.2 client gets the same answer as before.
+- **`GET /api/satellite`:** the regular satellite picture of a spot (a JPEG since v1.3), for showing which building was
+  found.
 - **The home page** (`index.html`) is now a short notice with a button to Koala's Roof lookup. Old links
   (`?address=...`, or `?lat=..&lng=..` for a map pin) open Koala's Roof lookup for the same address after one
   second (a pin goes over as `lat,lng`, which `/api/takeoff` measures as a map pin, not a typed address), with the
@@ -18,21 +23,23 @@ that Koala's server calls, at https://roof-takeoff-ten.vercel.app.
   result).
 
 Plain Node (ES modules), no framework, no build step. `api/*.js` are Vercel serverless functions. `lib/google.js`
-makes every call to Google on the server, so the API key never leaves it.
+makes every call to Google on the server, so the API key never leaves it. Two dependencies, pinned to exact versions:
+`geotiff` (reads Google's files) and `jpeg-js` (pure JavaScript, writes the photo's JPEG).
 
 ## Files
 
 | Path | What it is |
 |---|---|
 | `index.html` | The retired page: a notice that sends people and old links to Koala (one small inline script, no `/api` calls) |
-| `api/takeoff.js` | The full takeoff (see CONTRACT.md). Koala calls it. |
+| `api/takeoff.js` | The full takeoff (see CONTRACT.md). Koala calls it. Its deadline for Google is 45 s (`TAKEOFF_DEADLINE_MS`). |
 | `api/satellite.js` | Regular satellite picture of a spot. Koala calls it. |
 | `api/geotiff.js` | Downloads one of Google's aerial-data files by id (adds the key on the server), for `photo.rgb` |
 | `lib/google.js` | Google calls, access check, error messages |
 | `lib/takeoff.js` | Roof geometry: pure functions, no I/O |
-| `lib/raster.js` | Reads Google's GeoTIFF files for `lib/takeoff.js` |
+| `lib/photo.js` | Draws Google's color photo as the takeoff's JPEG (v1.3 `photo.image`): pure, no I/O |
+| `lib/raster.js` | Reads Google's GeoTIFF files (mask, surface heights, color photo) |
 | `dev-server.js`, `dev/` | Local dev server and the mock Google (never deployed) |
-| `test/` | `node --test` tests of the API and geometry, and the e2e of the notice page (never deployed) |
+| `test/` | `node --test` tests of the API and geometry, and the e2e of the notice page (never deployed). `test/fixtures/v1.2-answers.json` holds the mock's v1.2 answers, captured before v1.3: never regenerate it. |
 
 ## Settings (environment variables)
 
@@ -58,8 +65,10 @@ npm run e2e     # the notice page in Chromium (needs Playwright installed)
 ```
 
 `npm test` checks `lib/takeoff.js` against the mock houses' known answers and calls every endpoint through the
-mock, including the auth rules. Koala's own tests use exact `/api/takeoff` answers from this mock, so run both
-when the contract changes.
+mock, including the auth rules. It also checks that every v1.2 answer of the mock is unchanged once the v1.3
+additions are taken out (`test/fixtures/v1.2-answers.json`), that a caller that goes away stops the Google calls, and
+the 45 s deadline (shortened). Koala's own tests use exact `/api/takeoff` answers from this mock, so run both when the
+contract changes.
 
 `npm run e2e` starts its own mock dev server on a free port and stands in for the Koala site (nothing reaches the
 real Koala, Google or Google Fonts). It checks the notice: the title, the line, the button to Koala's Roof lookup,
@@ -67,12 +76,14 @@ that old `?address=` and `?lat=&lng=` links forward with the address encoded and
 forwarded pin is measured as a pin), that blank or broken links just show the button, that Back doesn't bounce to
 Koala again, that the page makes no `/api` call and loads no script, that the old page's saved data is cleared, and
 the layout at 320, 375 and 1280 px in light and dark (no sideways scroll, a 56 px button). It also checks that the
-same dev server still answers `/api/takeoff` and `/api/satellite`. Screenshots go to a temp folder; `SHOTS=dir` keeps
-them elsewhere, and `CHROMIUM=/path/to/chrome` picks the browser.
+same dev server still answers `/api/takeoff` and `/api/satellite` (a JPEG), and that the takeoff's photo (v1.3) opens
+in Chromium at its size with the outline, faces and other buildings drawn on it by its bounds (screenshot
+`v13-photo-9-garage-ct-390.png`). Screenshots go to a temp folder; `SHOTS=dir` keeps them elsewhere, and
+`CHROMIUM=/path/to/chrome` picks the browser.
 
 `PORT=3000 npm run mock` picks another port. Try the API by hand:
 `curl 'http://localhost:8787/api/takeoff?address=7%20Cape%20Dormer%20Way'` (add `-H 'x-partner-key: ...'` when
-`PARTNER_KEY` is set).
+`PARTNER_KEY` is set). `&image=0` leaves the photo out; `&aroundM=30` looks 30 m around the house for other buildings.
 
 ### Mock addresses (`npm run mock`)
 
@@ -86,13 +97,18 @@ them elsewhere, and `CHROMIUM=/path/to/chrome` picks the browser.
 | `6 Flat Roof Plaza` | Commercial building, every face at 1/4 in per ft, with a lower loading bay: nothing is left out of the attic by default, with a "mostly flat" warning. |
 | `7 Cape Dormer Way` | 12/12 Cape with a 1.5/12 shed dormer (stays in the attic), an attached 3/12 garage (marked lower, stays in) and a 1/12 porch (left out). Steps at the dormer cheeks and the garage, headwalls under the dormer front and the porch. |
 | `8 Main Row` | Middle building of an attached commercial row whose Google box reaches 4 ft into each neighbour: the outline is 1.28 × the building, so the attic floor uses Google's building area with the edge length scaled, and warns. |
+| `9 Garage Ct` | A 60 × 36 ft house with a detached 24 × 22 ft garage 6 ft behind it, which is its own building at Google: the takeoff measures the house and returns the garage in `otherBuildings` (and a garden shed cut by the edge of Google's files as `partial`); a pin on the garage measures the garage. |
+| `10 Long Ranch Rd` | A 192 ft ranch: Google's files reach 42 m around it, past the 40 m where v1.2 dropped to 25 cm pixels (v1.3 keeps 10 cm). |
 | anything with `404` | Google can't find the address. |
-| anything with `no roof` | The address lands on an empty field: no roof data. |
-| any other address | Finds `3 Cross Gable Ct`. |
+| anything with `no roof` | The address lands on an empty field: no roof data (the 404 carries the spot, v1.3). |
+| anything with `Toronto` or `Ontario` | An address abroad: not found, since the geocode is limited to the US (v1.3). |
+| any other address | Finds `3 Cross Gable Ct`, as a partial match (`place.partialMatch`, v1.3). |
 
-The analytic truth for each mock house (areas, edge lengths, attic floor) is in comments at the top of
+The analytic truth for each mock house (areas, edge lengths, attic floor, heights) is in comments at the top of
 `dev/houses.js`. The mock serves real GeoTIFFs (color photo, rooftop mask, surface heights, UTM zone 18N)
-and a generated satellite picture, so `/api/takeoff` and `/api/satellite` run the same code as with Google. Its surface
+and a generated satellite picture (a JPEG when asked for `format=jpg`, as the server does), so `/api/takeoff` and
+`/api/satellite` run the same code as with Google. Like `fetch`, the mock honours an abort signal, and
+`createMockGoogle({ delayMs })` slows any route down (tests of the deadline and of a caller that goes away). Its surface
 heights round off ridges, hips and valleys the way Google's do on real roofs (a band along each steep ridge fits
 neither face; eaves and walls stay sharp); `renderLayers({ smooth: false })` gives ideal planes for tests.
 
@@ -116,6 +132,18 @@ neither face; eaves and walls stay sharp); `renderLayers({ smooth: false })` giv
 - **Default face choices:** low-slope faces more than 1 m under the main roof are left out (porches, flat
   additions); a low-slope dormer up on the roof stays in; faces more than 1.5 m under it are marked `lower`
   (garage, porch or addition) but stay in; a mostly flat building leaves nothing out and gets a warning.
+- **Other buildings (v1.3):** the rooftop mask's other blobs of 5 m² or more in Google's files (detached garages,
+  sheds, the neighbours' houses), with their area, outline, gap to this building, roof height, and whether the files'
+  edge cuts them. No extra Google call.
+- **Heights (v1.3):** the ground is read from the surface heights 1 to 6 m off the roof (below hedges, cars and
+  trees); each face's eave and ridge are its plane at its lowest and highest traced corner above that. Faces joined by
+  a ridge, hip, valley or pitch break make a structure, with its stories (one per 3 m of eave height) and the most
+  attic headroom it can have (ridge minus eave).
+- **Photo (v1.3):** Google's color photo from the same call as the mask and heights is resampled onto a north-up
+  latitude/longitude grid (bilinear) around the house, at the files' pixel (10 to 25 cm), and sent as a JPEG with its
+  exact bounds. It is drawn during the lookup because Google's file links expire after an hour.
+- **Pixel size (v1.3):** high-detail imagery is asked for at 10 cm at every radius (at most 1200 × 1200 pixels);
+  v1.2 dropped to 25 cm past 40 m for the old page's browser download.
 
 ## The old page
 
@@ -126,7 +154,8 @@ the git history (the commit before "Retire the Roof Takeoff page") if anything n
 
 ## Deploying
 
-Vercel deploys the folder as is (no build step). `vercel.json` gives `/api/takeoff` up to 60 seconds.
+Vercel deploys the folder as is (no build step). `vercel.json` gives `/api/takeoff` up to 60 seconds; the takeoff
+gives Google 45 of them (`TAKEOFF_DEADLINE_MS`), under Koala's 55 s, and stops its Google calls when Koala hangs up.
 `.vercelignore` keeps `.env*`, `dev/`, `dev-server.js`, `test/` and this README out of the deployment.
 
 **Order for retiring the page (once).** The notice sends everyone to Koala's `/field/roof` and clears the old page's

@@ -4,11 +4,16 @@ import assert from 'node:assert/strict';
 import { HOUSES, HOUSE_SPECS, makeHouse, insightsFor, renderLayers, planeZ, FT, GROUND_ELEV } from '../dev/houses.js';
 import { encodeGeoTiff } from '../dev/tiff.js';
 import { trimInsights } from '../lib/google.js';
-import { readGeoTiff } from '../lib/raster.js';
-import {
+import * as raster from '../lib/raster.js';
+import * as lib from '../lib/takeoff.js';
+import * as photoLib from '../lib/photo.js';
+import jpeg from 'jpeg-js';
+
+const {
   measureRoof, atticFloor, outlineScale, faceDefaults, planeHeightOf, layerSize, riseOf, utm, utmInverse, zoneOfLatLng, latLngFrame,
   offsetPoly, roofOutline, untracedFaces, EDGE_TYPES,
-} from '../lib/takeoff.js';
+} = lib;
+const { readGeoTiff } = raster;
 
 const F2 = FT * FT;
 const [GABLE, HIP, CROSS, , TWIN, FLAT, CAPE] = HOUSES;
@@ -537,20 +542,145 @@ test('degrades without surface heights or mask, and falls back to the blob neare
   near(noSeeds.outline.areaM2 / F2, 1200, 0.02, 'nearest blob');
 });
 
-test('photo size: page rules, and the color photo always fits a 4.5 MB response', () => {
+test('photo size (v1.3): 10 cm for high-detail imagery all the way to 60 m; never over 1200 x 1200 pixels', () => {
+  // v1.2 dropped to 25 cm past 40 m so a browser could download the color photo under Vercel's 4.5 MB limit. The
+  // server reads the files now (and sends a small JPEG of the photo), so only its own time and memory count.
   const c = { lat: 39.68, lng: -75.75 };
   const boxOf = m => ({ sw: { lat: c.lat - m / 2 / 111320, lng: c.lng - m / 2 / 85700 }, ne: { lat: c.lat + m / 2 / 111320, lng: c.lng + m / 2 / 85700 } });
   assert.deepEqual(layerSize({ quality: 'HIGH', box: boxOf(12) }, c), { radius: 12, pixel: 0.1 });
   assert.deepEqual(layerSize({ quality: 'MEDIUM', box: boxOf(29) }, c), { radius: 22, pixel: 0.25 });
-  assert.deepEqual(layerSize({ quality: 'HIGH', box: boxOf(60) }, c), { radius: 42, pixel: 0.25 });
+  assert.deepEqual(layerSize({ quality: 'HIGH', box: boxOf(60) }, c), { radius: 42, pixel: 0.1 }, 'v1.2: 0.25');
+  assert.deepEqual(layerSize({ quality: 'HIGH', box: boxOf(120) }, c), { radius: 60, pixel: 0.1 }, 'v1.2: 0.25');
   assert.deepEqual(layerSize({ quality: 'LOW', box: null }, c), { radius: 19, pixel: 0.5 });
+  assert.equal(lib.MAX_LAYER_PX, 1200 * 1200);
   for (const q of ['HIGH', 'MEDIUM', 'LOW', null]) {
     for (const m of [5, 20, 40, 60, 80, 120, 300]) {
       const { radius, pixel } = layerSize({ quality: q, box: boxOf(m) }, c);
       assert.ok(radius >= 12 && radius <= 60);
-      assert.ok((2 * radius / pixel) ** 2 * 3 <= 4e6, `${q} ${m} m`);
+      assert.ok((2 * radius / pixel) ** 2 <= lib.MAX_LAYER_PX, `${q} ${m} m`);
+      assert.equal(pixel, q === 'HIGH' ? 0.1 : q === 'MEDIUM' ? 0.25 : 0.5, `${q} ${m} m`);
     }
   }
+});
+
+test('other buildings: the shed by the gable with its size, gap and height; one cut by the file\'s edge is partial', () => {
+  const m = measure(GABLE);
+  assert.equal(m.otherBuildings.length, 1);
+  const [shed] = m.otherBuildings;
+  near(shed.areaM2 / F2, 80, 0.05, 'shed area');
+  near(shed.distanceM / FT, 18, 0.05, 'gap to the house');
+  assert.equal(shed.partial, false);
+  near(shed.heightM, 2.4, 0.03, 'its flat roof, above the lawn');
+  const c = GABLE.frame.toLocal(shed.center.lat, shed.center.lng);
+  near(c[0] / FT, -43, 0.02, 'center x'); assert.ok(Math.abs(c[1] / FT + 5) < 0.3, 'center y');
+  // A file that ends across the shed: the part inside, marked partial.
+  const cut = measure(GABLE, { radius: 14 });
+  assert.equal(cut.otherBuildings.length, 1);
+  assert.equal(cut.otherBuildings[0].partial, true);
+  assert.ok(cut.otherBuildings[0].areaM2 < 0.9 * shed.areaM2);
+  // Less than 5 m2 of it in the file: not a building (nor are specks).
+  assert.deepEqual(measure(GABLE, { radius: 13 }).otherBuildings, []);
+  // The house itself is never one, a joined neighbour neither; no mask, none.
+  assert.deepEqual(measure(TWIN).otherBuildings, []);
+  const s = setup(GABLE);
+  assert.deepEqual(measureRoof({ segments: s.segments, center: s.building.center, box: s.building.box, mask: null, dsm: s.dsm }).otherBuildings, []);
+  // Without surface heights the height is unknown.
+  assert.equal(measureRoof({ segments: s.segments, center: s.building.center, box: s.building.box, mask: s.mask, dsm: null }).otherBuildings[0].heightM, null);
+});
+
+test('heights: each face\'s eave and ridge over the ground, grouped into structures with stories and headroom', () => {
+  const m = measure(CAPE), f = byName(CAPE, m);
+  const segs = m.segments.map(x => ({ ...x, lower: m.choice.lower.has(x.n) }));
+  near(m.faceHeights[f.front.n].eaveM, 2.9, 0.03, 'front eave');
+  near(m.faceHeights[f.front.n].ridgeM, 2.9 + 14 * FT, 0.03, 'front ridge');
+  near(m.faceHeights[f.dormer.n].ridgeM, 2.9 + 14 * FT, 0.03, 'dormer top at the ridge');
+  near(m.faceHeights[f.dormer.n].eaveM, 2.9 + 14 * FT - 12 * FT * 1.5 / 12, 0.03, 'dormer eave');
+  near(m.faceHeights[f['garage south'].n].eaveM, 2.4, 0.04, 'garage eave');
+  near(m.faceHeights[f.porch.n].eaveM, 2.3 - 8 * FT / 12, 0.05, 'porch eave');
+  const st = lib.structureHeights(segs, m.edges, m.faceHeights);
+  const ids = x => x.map(n => n.n).sort((a, b) => a - b);
+  assert.deepEqual(st.map(x => x.faces), [ids([f.front, f.back, f.dormer]), ids([f['garage south'], f['garage north']]), [f.porch.n]]);
+  assert.deepEqual(st.map(x => x.stories), [1, 1, 1]);
+  near(st[0].headroomM, 14 * FT, 0.03, 'Cape headroom');
+  // A lower roof joined by a valley stays its own structure (Koala's rule): mark the garage not lower and it joins
+  // nothing anyway (it meets the house by a step), so take the porch: no join edge either. Faces with no heights
+  // are left out.
+  const noBack = { ...m.faceHeights };
+  delete noBack[f.back.n];
+  assert.ok(!lib.structureHeights(segs, m.edges, noBack).some(x => x.faces.includes(f.back.n)));
+  // Without surface heights: none.
+  const s = setup(CAPE);
+  assert.deepEqual(measureRoof({ segments: s.segments, center: s.building.center, box: s.building.box, mask: s.mask, dsm: null }).faceHeights, {});
+  // Twin, eaves 5.6 m up: two stories.
+  const t = measure(TWIN);
+  assert.deepEqual(lib.structureHeights(t.segments.map(x => ({ ...x, lower: false })), t.edges, t.faceHeights).map(x => x.stories), [2]);
+  assert.equal(lib.storiesOf(2.4), 1); assert.equal(lib.storiesOf(5.4), 2); assert.equal(lib.storiesOf(8.5), 3); assert.equal(lib.storiesOf(0.5), 1);
+});
+
+test('edges carry onOutline and outlineM: the cape\'s outer edges on the outline add up to each face\'s outline length', () => {
+  const m = measure(CAPE), f = byName(CAPE, m);
+  for (const [name, ft] of Object.entries(CAPE.truth.perimeterByFaceFt)) {
+    const on = m.edges.filter(e => e.faces.length === 1 && e.faces[0] === f[name].n).reduce((t, e) => t + e.outlineM, 0) / FT;
+    assert.ok(Math.abs(on - ft) <= Math.max(0.6, 0.03 * ft), `${name}: ${on.toFixed(1)} of ${ft} ft`);
+  }
+  // The dormer's eave sits over the back roof: none of it is the outline; the porch's three outer sides all are.
+  assert.ok(m.edges.filter(e => e.faces.includes(f.dormer.n)).every(e => e.outlineM === 0 && e.onOutline === false));
+  const porchEave = m.edges.find(e => e.type === 'eave' && e.faces[0] === f.porch.n);
+  assert.equal(porchEave.onOutline, true);
+  near(porchEave.outlineM, porchEave.planM, 1e-6, 'all of it');
+});
+
+test('photo: the color file resampled onto a north-up lat/lng grid, exact to the bounds it reports', async () => {
+  // A color file whose red and green are its own column and row (one per 10 cm pixel): any shift shows.
+  const base = renderLayers(GABLE.lat, GABLE.lng, { radius: 12, pixel: 0.1, layers: ['rgb'], house: GABLE }).rgb;
+  const data = new Uint8Array(base.w * base.h * 3);
+  for (let v = 0; v < base.h; v++) for (let u = 0; u < base.w; u++) { const k = (v * base.w + u) * 3; data[k] = u; data[k + 1] = v; data[k + 2] = 99; }
+  const tif = encodeGeoTiff({ ...base, data });
+  const rgb = await raster.readGeoTiffRgb(tif);
+  assert.deepEqual([rgb.w, rgb.h, rgb.bands], [240, 240, 3]);
+  assert.deepEqual(rgb.data, data, 'GeoTIFF round trip');
+  const want = { sw: GABLE.frame.toLatLng(-9, -7), ne: GABLE.frame.toLatLng(9, 8) };
+  const area = photoLib.clipToFile(rgb, want);
+  assert.deepEqual(area, { sw: { lat: +want.sw.lat.toFixed(7), lng: +want.sw.lng.toFixed(7) }, ne: { lat: +want.ne.lat.toFixed(7), lng: +want.ne.lng.toFixed(7) } }, 'inside the file: as asked, to 7 places');
+  const W = 180, H = 150, px = photoLib.sampleRgb(rgb, area, W, H);
+  let worst = 0;
+  for (const [i, j] of [[0, 0], [W - 1, 0], [0, H - 1], [W - 1, H - 1], [90, 75], [17, 133], [161, 40]]) {
+    const lat = area.ne.lat - (j + 0.5) * (area.ne.lat - area.sw.lat) / H, lng = area.sw.lng + (i + 0.5) * (area.ne.lng - area.sw.lng) / W;
+    const p = utm(lat, lng, rgb.zone), u = (p.x - rgb.minX) / rgb.res - 0.5, v = (rgb.maxY - p.y) / rgb.resY - 0.5;
+    const k = (j * W + i) * 3;
+    worst = Math.max(worst, Math.abs(px[k] - u), Math.abs(px[k + 1] - v));
+    assert.equal(px[k + 2], 99);
+  }
+  assert.ok(worst <= 0.51, `off by ${worst} pixels`);
+  // A wish bigger than the file is cut to what the file covers (the UTM file is turned half a degree from north).
+  const big = photoLib.clipToFile(rgb, { sw: GABLE.frame.toLatLng(-40, -40), ne: GABLE.frame.toLatLng(40, 40) });
+  const corners = [[big.sw.lat, big.sw.lng], [big.sw.lat, big.ne.lng], [big.ne.lat, big.sw.lng], [big.ne.lat, big.ne.lng]];
+  for (const [la, ln] of corners) {
+    const p = utm(la, ln, rgb.zone);
+    assert.ok(p.x >= rgb.minX && p.x <= rgb.minX + rgb.w * rgb.res && p.y <= rgb.maxY && p.y >= rgb.maxY - rgb.h * rgb.resY, 'corner inside the file');
+  }
+  const side = GABLE.frame.toLocal(big.ne.lat, big.ne.lng)[0] - GABLE.frame.toLocal(big.sw.lat, big.sw.lng)[0];
+  assert.ok(side > 23.5 && side <= 24, `${side} m of the file's 24`);
+  // The JPEG: size and meters per pixel from the wish and the file's pixel (10 to 25 cm).
+  const img = photoLib.renderPhoto(rgb, area);
+  assert.equal(img.mime, 'image/jpeg');
+  assert.deepEqual(img.bounds, area);
+  assert.deepEqual([img.width, img.height], [180, 150]);
+  near(img.metersPerPixel, 0.1, 0.005, 'meters per pixel');
+  const pic = jpeg.decode(Buffer.from(img.data, 'base64'));
+  assert.deepEqual([pic.width, pic.height], [180, 150]);
+  assert.equal(photoLib.renderPhoto({ ...rgb, res: 0.5, resY: 0.5 }, area).metersPerPixel, 0.25, 'coarser files are drawn at 25 cm');
+  assert.equal(photoLib.renderPhoto({ ...rgb, zone: null }, area), null, 'no UTM: no photo');
+});
+
+test('photo area: the house and the buildings near it, with room around, square', () => {
+  const m = measure(GABLE);
+  const area = photoLib.photoArea({ outline: m.outline, box: m.building.box, others: m.otherBuildings });
+  const [x0, y0] = GABLE.frame.toLocal(area.sw.lat, area.sw.lng), [x1, y1] = GABLE.frame.toLocal(area.ne.lat, area.ne.lng);
+  near(x1 - x0, y1 - y0, 0.01, 'square');
+  // The shed (18 ft west of the house, 10 ft wide) is within 10 m, so it is in, with the 5 m margin.
+  near(x0, -48 * FT - photoLib.PHOTO.MARGIN_M, 0.02, 'west edge past the shed');
+  near(x1, 20 * FT + photoLib.PHOTO.MARGIN_M, 0.25, 'east edge');
 });
 
 test('speed: 800 x 800 grid with 30 faces, decode included, in under 1.5 s', async () => {
@@ -579,4 +709,33 @@ test('speed: 800 x 800 grid with 30 faces, decode included, in under 1.5 s', asy
   assert.equal(m.edges.filter(e => e.type === 'ridge').length, 15);
   assert.ok(ms < 1500, `took ${ms.toFixed(0)} ms`);
   console.log(`# 800x800, 30 faces: ${ms.toFixed(0)} ms`);
+});
+
+test('speed: the biggest file (60 m at 10 cm, 1200 x 1200) with 30 faces and its photo, in under 5 s', async () => {
+  const faces = [];
+  for (let i = 0; i < 5; i++) {
+    for (let j = 0; j < 3; j++) {
+      const x = -140 + i * 70, y = -60 + j * 60;
+      faces.push({ name: `s${i}${j}`, poly: [[x - 16, y - 12], [x + 16, y - 12], [x + 16, y], [x - 16, y]], rise: 6, az: 180, ref: [x, y - 12], zRef: 2.8 });
+      faces.push({ name: `n${i}${j}`, poly: [[x - 16, y], [x + 16, y], [x + 16, y + 12], [x - 16, y + 12]], rise: 6, az: 0, ref: [x, y + 12], zRef: 2.8 });
+    }
+  }
+  const village = makeHouse({ id: 'village', lat: 39.69, lng: -75.76, rotDeg: 7, quality: 'HIGH', faces, color: [80, 80, 90] });
+  const t = trimInsights(insightsFor(village));
+  const segments = t.segments.map(s => ({ ...s, rise: riseOf(s.pitchDeg), lowSlope: false }));
+  const r = renderLayers(village.lat, village.lng, { radius: 60, pixel: 0.1, house: village });
+  assert.equal(r.dsm.w, 1200);
+  const tifs = [encodeGeoTiff(r.mask), encodeGeoTiff(r.dsm), encodeGeoTiff(r.rgb)];
+  const t0 = performance.now();
+  const [mask, dsm, rgb] = await Promise.all([readGeoTiff(tifs[0]), readGeoTiff(tifs[1]), raster.readGeoTiffRgb(tifs[2])]);
+  const t1 = performance.now();
+  const m = measureRoof({ segments, center: t.building.center, box: t.building.box, mask, dsm });
+  const t2 = performance.now();
+  const img = photoLib.renderPhoto(rgb, photoLib.photoArea({ outline: m.outline, box: t.building.box, others: m.otherBuildings }));
+  const t3 = performance.now();
+  assert.equal(m.faces.length, 30);
+  assert.ok(img.width <= photoLib.PHOTO.MAX_SIDE_PX && img.data.length < 400000, `${img.width} px, ${img.data.length} bytes`);
+  const ms = t3 - t0;
+  assert.ok(ms < 5000, `took ${ms.toFixed(0)} ms`);
+  console.log(`# 1200x1200, 30 faces: read ${(t1 - t0).toFixed(0)} ms, measure ${(t2 - t1).toFixed(0)} ms, photo ${(t3 - t2).toFixed(0)} ms (${img.width}x${img.height}, ${img.data.length} bytes)`);
 });

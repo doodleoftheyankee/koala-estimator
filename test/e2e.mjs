@@ -310,7 +310,46 @@ async function main() {
     assert.ok(j.attic.floorM2 > 0 && j.segments.length > 0 && j.edges.length > 0);
     const s = await fetch(`${server.url}/api/satellite?lat=${j.building.center.lat}&lng=${j.building.center.lng}&zoom=20`);
     assert.equal(s.status, 200);
-    assert.match(s.headers.get('content-type'), /^image\//);
+    assert.equal(s.headers.get('content-type'), 'image/jpeg', 'v1.3: the satellite picture is a JPEG');
+  });
+
+  await test('v1.3: Google\'s own photo comes with the takeoff and the roof lines sit on it in a browser', async () => {
+    // The house with a detached garage behind it: the photo, the outline, the faces and the garage drawn by bounds.
+    const j = await (await fetch(`${server.url}/api/takeoff?${new URLSearchParams({ address: '9 Garage Ct' })}`)).json();
+    assert.equal(j.contract, '1.3');
+    assert.equal(j.otherBuildings.length, 2);
+    const img = j.photo.image;
+    assert.equal(img.mime, 'image/jpeg');
+    const ctx = await newContext({ viewport: { width: 390, height: 844 } });
+    const p = await ctx.newPage();
+    const errors = [];
+    p.on('pageerror', e => errors.push(e.message));
+    const { sw, ne } = img.bounds;
+    const xy = q => [(q.lng - sw.lng) / (ne.lng - sw.lng) * img.width, (ne.lat - q.lat) / (ne.lat - sw.lat) * img.height];
+    const path = ring => ring.map(xy).map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+    const svg = [
+      ...j.faces.map(f => `<polygon points="${path(f.poly)}" fill="rgba(255,200,0,.25)" stroke="none"/>`),
+      ...j.outline.polys.map(r => `<polygon points="${path(r)}" fill="none" stroke="#ff2d55" stroke-width="2"/>`),
+      ...j.otherBuildings.map(b => `<polygon points="${path(b.polys[0])}" fill="none" stroke="#00e5ff" stroke-width="2" stroke-dasharray="6 4"/>`),
+    ].join('');
+    await p.setContent(`<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0;background:#111}
+      .f{position:relative;width:100vw;aspect-ratio:${img.width}/${img.height}}.f img,.f svg{position:absolute;inset:0;width:100%;height:100%}</style>
+      <div class="f"><img id="ph" alt="" src="data:${img.mime};base64,${img.data}"><svg viewBox="0 0 ${img.width} ${img.height}" preserveAspectRatio="none">${svg}</svg></div>`);
+    await p.waitForFunction(() => document.getElementById('ph').complete);
+    // The browser decodes it at its stated size, and the house's middle is roof (not lawn) at the outline's center.
+    const c = xy(j.building.center);
+    const got = await p.evaluate(([x, y]) => {
+      const im = document.getElementById('ph'), cv = document.createElement('canvas');
+      cv.width = im.naturalWidth; cv.height = im.naturalHeight;
+      const g = cv.getContext('2d'); g.drawImage(im, 0, 0);
+      return { w: im.naturalWidth, h: im.naturalHeight, px: [...g.getImageData(Math.floor(x), Math.floor(y), 1, 1).data] };
+    }, c);
+    assert.deepEqual([got.w, got.h], [img.width, img.height]);
+    assert.ok(!(got.px[1] > got.px[0] + 12 && got.px[1] > got.px[2] + 12), `roof at the center, got ${got.px}`);
+    await noSideScroll(p);
+    await shot(p, 'v13-photo-9-garage-ct-390');
+    assert.deepEqual(errors, []);
+    await ctx.close();
   });
 
   await test('a forwarded pin ("lat,lng" as the address) is measured at the pin, as a pin, when Koala looks it up', async () => {
@@ -326,7 +365,9 @@ async function main() {
     const r = await fetch(`${server.url}/api/takeoff?${new URLSearchParams({ address: sent })}`);
     assert.equal(r.status, 200);
     const j = await r.json();
-    assert.deepEqual(j.place, { address: null, lat: Number(lat), lng: Number(lng), precision: 'PIN' });
+    const { address, precision } = j.place;
+    assert.deepEqual({ address, lat: j.place.lat, lng: j.place.lng, precision }, { address: null, lat: Number(lat), lng: Number(lng), precision: 'PIN' });
+    assert.equal(j.place.partialMatch, false, 'v1.3: a pin is no geocode');
     assert.equal(j.attic.floorM2, gable.attic.floorM2, 'the same building');
   });
 

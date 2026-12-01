@@ -68,6 +68,19 @@
 //     The attic takes Google's 2400 sq ft and scales the lengths by sqrt(2400 / 3077) = 0.883: 196.6 and 106.0 ft,
 //     2400 - 90.6 + 4 = 2313.4 (-0.3%). With the outline's own area (before v1.2) it was 3077 - 102.6 + 4 = 2978
 //     (+28%).
+// (i) 9 Garage Ct: a gable house, 60 x 36 ft at 6/12, ridge east-west, eaves 2.9 m up, with a DETACHED garage 6 ft
+//     behind it (north): 24 x 22 ft at 6/12, ridge north-south, eaves 2.4 m up. Google sees the garage as its own
+//     building (a pin on it finds it), so the house's takeoff has only the house; the garage is in the rooftop mask
+//     as another blob (v1.3 otherBuildings: 528 sq ft, 6 ft away). A 12 x 10 ft flat garden shed 12 ft east of the
+//     house runs off the edge of Google's file (the file is 15 m each way from the house's center): partial.
+//     House: outline 2160 sq ft, perimeter 192 ft, attic at 12 in 58 x 34 = 1972 sq ft. Ridge 60, eaves 120, rakes
+//     4 x 18 x 1.1180 = 80.50. Heights (v1.3): eave 2.9 m, ridge 2.9 + 9 ft = 5.64 m, one story, headroom 2.74 m.
+//     Garage (a pin on it): outline 528 sq ft, perimeter 92 ft, ridge 22, eaves 44, rakes 4 x 12 x 1.1180 = 53.67,
+//     eave 2.4 m, ridge 2.4 + 6 ft = 4.23 m.
+// (j) 10 Long Ranch Rd: a long ranch, 192 x 36 ft at 6/12, turned 8 degrees, eaves 2.8 m up. Google's box is 59.5 m
+//     across, so the data layers are asked for 42 m around it, over the 40 m where v1.2 dropped to 25 cm pixels
+//     (v1.3 keeps 10 cm). Outline 6912 sq ft, perimeter 456 ft, attic at 12 in 190 x 34 = 6460 sq ft. Ridge 192,
+//     eaves 384, rakes 4 x 18 x 1.1180 = 80.50.
 
 import { utm, zoneOfLatLng } from '../lib/takeoff.js';
 
@@ -111,7 +124,9 @@ const rot = (deg) => {
  * spec: { id, address, lat, lng, rotDeg, quality, imageryDate, color: [r,g,b], boxPadFt: [x, y] (Google's box this
  *   much bigger each side),
  *   faces: [{ name, poly: [[x,y] ft], rise, az (deg, before turning), ref: [x,y] ft, zRef (m above lawn),
- *             solar (default true; false = a neighbour's roof: in the mask and heights, not in Google's building) }],
+ *             solar (default true; false = a neighbour's roof: in the mask and heights, not in Google's building),
+ *             bldg (a detached building of the same lot, such as a garage: in the mask and heights, and its own
+ *             building at Google, which a pin on it finds; default: the house) }],
  *   flats: [{ poly, z }]  (flat roof parts with no Solar face, in the rooftop mask)
  *   chimneys: [{ poly, above (ft over the roof at its center) }]
  *   sheds: [{ poly, z }] (separate small buildings, in the mask, no Solar face)
@@ -130,7 +145,7 @@ export function makeHouse(spec) {
     const az = f.az + (spec.rotDeg || 0);
     const d = [Math.sin(az * D2R), Math.cos(az * D2R)];
     const poly = f.poly.map(m);
-    return { name: f.name, poly, box: box(poly), m: f.rise / 12, rise: f.rise, azDeg: ((az % 360) + 360) % 360, d, ref: m(f.ref), zRef: f.zRef, solar: f.solar !== false };
+    return { name: f.name, poly, box: box(poly), m: f.rise / 12, rise: f.rise, azDeg: ((az % 360) + 360) % 360, d, ref: m(f.ref), zRef: f.zRef, solar: f.solar !== false, bldg: f.bldg || null };
   });
   const flats = (spec.flats || []).map(f => { const poly = f.poly.map(m); return { poly, box: box(poly), z: f.z }; });
   const sheds = (spec.sheds || []).map(f => { const poly = f.poly.map(m); return { poly, box: box(poly), z: f.z }; });
@@ -141,11 +156,14 @@ export function makeHouse(spec) {
   });
   const trees = (spec.trees || []).map(t => { const [x, y] = m(t.at); return { x, y, r: t.r * FT, h: t.h, over: !!t.over, inMask: !!t.inMask }; });
   const drive = spec.drive ? spec.drive.map(m) : null;
-  const all = [...faces.filter(f => f.solar), ...flats, ...chimneys].map(f => f.box);
-  const bbox = { x0: Math.min(...all.map(b => b.x0)), x1: Math.max(...all.map(b => b.x1)), y0: Math.min(...all.map(b => b.y0)), y1: Math.max(...all.map(b => b.y1)) };
+  const boxOf = boxes => ({ x0: Math.min(...boxes.map(b => b.x0)), x1: Math.max(...boxes.map(b => b.x1)), y0: Math.min(...boxes.map(b => b.y0)), y1: Math.max(...boxes.map(b => b.y1)) });
+  const bbox = boxOf([...faces.filter(f => f.solar && !f.bldg), ...flats, ...chimneys].map(f => f.box));
+  // Detached buildings of the lot (a garage): Google's own buildings, each with its box.
+  const parts = [...new Set(faces.filter(f => f.solar && f.bldg).map(f => f.bldg))]
+    .map(id => ({ id, bbox: boxOf(faces.filter(f => f.solar && f.bldg === id).map(f => f.box)) }));
   const frame = localFrame(spec.lat, spec.lng);
   const zone = zoneOfLatLng(spec.lat, spec.lng);
-  return { ...spec, faces, flats, sheds, chimneys, trees, drive, bbox, frame, zone, affine: utmAffine(frame, zone), creases: creaseLines(faces) };
+  return { ...spec, faces, flats, sheds, chimneys, trees, drive, bbox, parts, frame, zone, affine: utmAffine(frame, zone), creases: creaseLines(faces) };
 }
 
 // Pieces of side that two face outlines share (collinear and overlapping), in meters.
@@ -408,6 +426,41 @@ export const HOUSE_SPECS = [
       ft: {},
     },
   },
+  {
+    id: 'garage', address: '9 Garage Ct, Newark, DE 19711, USA', match: /\b9\s+garage\b/i,
+    lat: 39.6815, lng: -75.746, rotDeg: 0, quality: 'HIGH', imageryDate: { year: 2024, month: 5, day: 14 }, color: [96, 88, 84],
+    faces: [
+      { name: 'south', poly: [[-30, -18], [30, -18], [30, 0], [-30, 0]], rise: 6, az: 180, ref: [0, -18], zRef: 2.9 },
+      { name: 'north', poly: [[-30, 0], [30, 0], [30, 18], [-30, 18]], rise: 6, az: 0, ref: [0, 18], zRef: 2.9 },
+      // The detached garage, 6 ft behind the house: its own building at Google.
+      { name: 'garage west', poly: [[-12, 24], [0, 24], [0, 46], [-12, 46]], rise: 6, az: 270, ref: [-12, 35], zRef: 2.4, bldg: 'garage' },
+      { name: 'garage east', poly: [[0, 24], [12, 24], [12, 46], [0, 46]], rise: 6, az: 90, ref: [12, 35], zRef: 2.4, bldg: 'garage' },
+    ],
+    sheds: [{ poly: [[42, -6], [54, -6], [54, 4], [42, 4]], z: 2.2 }],
+    trees: [{ at: [-42, 32], r: 9, h: 9 }],
+    drive: [[14, 24], [26, 24], [26, -80], [14, -80]],
+    truth: {
+      outlineFt2: 2160, perimeterFt: 192, attic12Ft2: 58 * 34,
+      ft: { ridge: 60, eave: 120, rake: 4 * 18 * Math.sqrt(1.25), hip: 0, valley: 0, step: 0, headwall: 0, break: 0 },
+      heightsM: { eave: 2.9, ridge: 2.9 + 9 * FT },
+      garage: { outlineFt2: 24 * 22, perimeterFt: 92, gapFt: 6, ft: { ridge: 22, eave: 44, rake: 4 * 12 * Math.sqrt(1.25) }, heightsM: { eave: 2.4, ridge: 2.4 + 6 * FT } },
+      shed: { gapFt: 12 },
+    },
+  },
+  {
+    id: 'ranch', address: '10 Long Ranch Rd, Newark, DE 19711, USA', match: /\b10\s+long\b/i,
+    lat: 39.68, lng: -75.744, rotDeg: 8, quality: 'HIGH', imageryDate: { year: 2024, month: 5, day: 14 }, color: [88, 92, 96],
+    faces: [
+      { name: 'south', poly: [[-96, -18], [96, -18], [96, 0], [-96, 0]], rise: 6, az: 180, ref: [0, -18], zRef: 2.8 },
+      { name: 'north', poly: [[-96, 0], [96, 0], [96, 18], [-96, 18]], rise: 6, az: 0, ref: [0, 18], zRef: 2.8 },
+    ],
+    trees: [{ at: [-110, 40], r: 12, h: 10 }],
+    drive: [[60, -18], [72, -18], [72, -80], [60, -80]],
+    truth: {
+      outlineFt2: 192 * 36, perimeterFt: 456, attic12Ft2: 190 * 34,
+      ft: { ridge: 192, eave: 384, rake: 4 * 18 * Math.sqrt(1.25), hip: 0, valley: 0, step: 0, headwall: 0, break: 0 },
+    },
+  },
 ];
 export const HOUSES = HOUSE_SPECS.map(makeHouse);
 
@@ -417,6 +470,17 @@ const TOWN = localFrame(39.6807, -75.749);
 
 export function houseFor(address) {
   return HOUSES.find(h => h.match.test(address)) || HOUSES[2];
+}
+
+// Which of the lot's buildings Google finds for a point: the one whose box is nearest (the house on a tie).
+// Returns null for the house, else the detached building's id ('garage').
+export function partAt(h, lat, lng) {
+  if (!h || !h.parts.length) return null;
+  const [x, y] = h.frame.toLocal(lat, lng);
+  const off = b => Math.hypot(Math.max(0, b.x0 - x, x - b.x1), Math.max(0, b.y0 - y, y - b.y1));
+  let best = null, bd = off(h.bbox);
+  for (const p of h.parts) { const d = off(p.bbox); if (d < bd) { bd = d; best = p.id; } }
+  return best;
 }
 
 export function nearestHouse(lat, lng, maxM) {
@@ -440,11 +504,12 @@ function centroid(p) {
   return [cx / (3 * A), cy / (3 * A)];
 }
 
-export function insightsFor(h) {
+// part: null for the house, or a detached building's id (partAt).
+export function insightsFor(h, part = null) {
   const ll = (x, y) => { const p = h.frame.toLatLng(x, y); return { latitude: p.lat, longitude: p.lng }; };
   const bb = b => ({ sw: ll(b.x0, b.y0), ne: ll(b.x1, b.y1) });
   const quant = [0, 900, 1100, 1200, 1250, 1300, 1320, 1340, 1360, 1380, 1400];
-  const segs = h.faces.filter(f => f.solar).map(f => {
+  const segs = h.faces.filter(f => f.solar && f.bldg === part).map(f => {
     const g = polyArea(f.poly), [cx, cy] = centroid(f.poly);
     return {
       pitchDegrees: Math.atan(f.m) / D2R, azimuthDegrees: f.azDeg,
@@ -453,12 +518,13 @@ export function insightsFor(h) {
     };
   });
   const faceGround = segs.reduce((s, x) => s + x.stats.groundAreaMeters2, 0), faceArea = segs.reduce((s, x) => s + x.stats.areaMeters2, 0);
-  const flatGround = h.flats.reduce((s, f) => s + polyArea(f.poly), 0);
-  const c = ll((h.bbox.x0 + h.bbox.x1) / 2, (h.bbox.y0 + h.bbox.y1) / 2);
-  const [px, py] = (h.boxPadFt || [0, 0]).map(v => v * FT); // a loose box, as Google's often is on a row
-  const box = { x0: h.bbox.x0 - px, x1: h.bbox.x1 + px, y0: h.bbox.y0 - py, y1: h.bbox.y1 + py };
+  const flatGround = part ? 0 : h.flats.reduce((s, f) => s + polyArea(f.poly), 0);
+  const hb = part ? h.parts.find(p => p.id === part).bbox : h.bbox;
+  const c = ll((hb.x0 + hb.x1) / 2, (hb.y0 + hb.y1) / 2);
+  const [px, py] = (!part && h.boxPadFt || [0, 0]).map(v => v * FT); // a loose box, as Google's often is on a row
+  const box = { x0: hb.x0 - px, x1: hb.x1 + px, y0: hb.y0 - py, y1: hb.y1 + py };
   return {
-    name: `buildings/mock-${h.id}`,
+    name: `buildings/mock-${h.id}${part ? `-${part}` : ''}`,
     center: c,
     imageryDate: h.imageryDate,
     imageryProcessedDate: { year: 2025, month: 1, day: 10 },

@@ -1,5 +1,5 @@
 // GET /api/satellite?lat=..&lng=..&zoom=..
-// Returns a 1280x1280 Google satellite image so the page can show which building was found.
+// Returns a 1280x1280 Google satellite image (a JPEG since v1.3) so the page can show which building was found.
 import { HttpError, query, apiKey, requireAccess, sendError, readLatLng, staticMap } from '../lib/google.js';
 
 export default async function handler(req, res) {
