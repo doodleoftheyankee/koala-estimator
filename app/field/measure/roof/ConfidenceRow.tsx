@@ -4,11 +4,14 @@
 // about it. When the house still needs checking the row opens in place on that question ("Is this
 // the right house?" with Right house / Tap the right roof); when Google matched another house than
 // the one typed, a hazard says so ("Google found 12 Elkton Rd, not 878."). It replaces the chip on
-// the photo, the green "matched" line, the photo's quality words and the always-on hazard box. Also
-// what to check on site (the on-site checklist under Adjust).
+// the photo, the green "matched" line, the photo's quality words and the always-on hazard box. Once
+// checked, it says who checked the house and when ("Confirmed today 7:30 AM by Pat"): the check is
+// kept with the lookup (P1-A), so a reload or a saved lookup doesn't ask again. Also what to check
+// on site (the on-site checklist under Adjust).
 import type { Ref } from 'react';
 import { checkOnSite, imageryText, pitchText, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
 import type { Confidence, ConfidenceLevel, ConfidenceReason } from '@/lib/roof/confidence';
+import { checkedText, type LookupCheck } from '@/lib/roof/choices';
 import { HOUSE_CHIP, houseState } from '@/lib/roof/photo';
 import { Banner, Button, CircleCheck, Icon, Info, MapPin, OctagonAlert, Pointer, Tag, TriangleAlert, type LucideIcon, type TagTone } from '@/components/daymark';
 import type { Picking } from './useTakeoff';
@@ -130,6 +133,7 @@ export function ConfidenceRow({
   job,
   confidence,
   confirmed,
+  check = null,
   picking,
   busy,
   heading,
@@ -141,6 +145,8 @@ export function ConfidenceRow({
   job: RoofJob;
   confidence: Confidence;
   confirmed: boolean;
+  /** Who checked the house and when, once it is checked. */
+  check?: LookupCheck | null;
   picking: Picking;
   /** A lookup is running for this house. */
   busy: boolean;
@@ -186,6 +192,12 @@ export function ConfidenceRow({
         </>
       ) : null}
       <p className="text-[15px] font-semibold text-ink-2">{tags.join(' · ')}</p>
+      {confirmed && check && !ask ? (
+        <p data-house-checked className="flex items-start gap-2 text-[15px] leading-snug font-semibold text-ink-2">
+          <Icon icon={CircleCheck} size="s" className="mt-0.5 shrink-0 text-ok" />
+          <span>{checkedText(check)}</span>
+        </p>
+      ) : null}
       {rooms ? (
         <p className="flex items-start gap-2 text-[15.5px] leading-snug font-semibold text-ink">
           <Icon icon={TriangleAlert} size="s" className="mt-0.5 shrink-0 text-warn" />

@@ -18,12 +18,9 @@ import {
   mainPitch,
   mapFrame,
   mapZoom,
-  mergeNotes,
   metersBetween,
   NO_ROOF_MESSAGE,
   NOT_CONFIGURED_MESSAGE,
-  NOTES_HEADER,
-  noteLine,
   offersUnmatched,
   pickSaved,
   pinBox,
@@ -49,6 +46,10 @@ import {
   type RoofResult,
   type RoofSegment,
 } from './lookup';
+import { roofSource, sourceDetail, sourceNumber, type SourceInfo } from './sources';
+
+/** A lookup nobody needed to check, with no parts answered (for the source line). */
+const NO_INFO: SourceInfo = { lookupId: '', confidence: 'high', confirmedBy: null, structures: [], roles: {} };
 
 const clone = <T>(v: T): T => structuredClone(v);
 const result = (): RoofResult => compactTakeoff(takeoffSchema.parse(clone(fixture)));
@@ -475,8 +476,8 @@ describe('the parts with no roof data start switched off (L28, RF-15)', () => {
     expect(roundSqft(start.floorSqft)).toBe(1990);
     expect(start.unmatchedOut).toBe(true);
     expect(roundSqft(start.excludedSqft - counted.excludedSqft)).toBe(270);
-    // The prep note says it was left out.
-    expect(noteLine(r, start, defaultFaces(r, 'house'), 'attic')).toMatch(/, face 5 and 270 sq ft with no roof data left out\. /);
+    // Where the number came from says it was left out (it was a prep-note line: lib/roof/sources).
+    expect(sourceDetail(roofSource(r, sourceNumber(r, start, defaultFaces(r, 'house'), 'attic', 'floor'), NO_INFO, new Date()), 'attic')).toMatch(/, face 5 and 270 sq ft with no roof data left out\.$/);
   });
 
   it('a part too small to offer stays counted, as Roof Takeoff counts it; the wall run never uses it', () => {
@@ -653,66 +654,6 @@ describe('applying', () => {
     expect(lookupAddress({ street: '12 Elkton Rd', city: 'Newark', state: 'D', zip: '19711' })).toBeNull();
     expect(lookupAddress({ street: '12 Elkton Rd', city: 'Newark', state: 'DE', zip: '1971' })).toBeNull();
     expect(lookupAddress({ street: 'x'.repeat(200), city: 'Newark', state: 'DE', zip: '19711' })).toBeNull();
-  });
-
-  it('writes one short prep-note line: the number, the eaves taken off and what was left out', () => {
-    const r = result();
-    const at = (c: RoofChoices) => roofFigures(r, c);
-    const c12 = choices(12, [5]);
-    expect(noteLine(r, at(c12), c12, 'attic', 'floor')).toBe('• Satellite (Google imagery Jun 2023): attic floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
-    expect(noteLine(r, at(c12), c12, 'attic', 'deck')).toBe('• Satellite (Google imagery Jun 2023): roof deck about 2,170 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
-    const c18 = choices(18, [3, 4, 5]);
-    expect(noteLine(r, at(c18), c18, 'attic', 'floor')).toBe('• Satellite (Google imagery Jun 2023): attic floor about 1,370 sq ft, 18-inch eaves off, faces 3, 4 and 5 left out. Check on site.');
-    expect(noteLine(r, at(c12), c12, 'crawlspace')).toBe('• Satellite (Google imagery Jun 2023): crawlspace floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
-    expect(noteLine(r, at(c12), c12, 'walls')).toBe('• Satellite (Google imagery Jun 2023): wall run about 184 ft, 12-inch eaves off, face 5 left out. Check on site.');
-    const garage = choices(12, [1, 2, 5], true);
-    expect(noteLine(r, at(garage), garage, 'garage')).toBe('• Satellite (Google imagery Jun 2023): garage ceiling about 520 sq ft, 12-inch eaves off, from faces 3 and 4. Check on site.');
-    const none = choices(0, []);
-    expect(noteLine({ ...r, imagery: null }, at(none), none, 'attic')).toBe('• Satellite (Google imagery): attic floor about 2,340 sq ft, no eaves taken off. Check on site.');
-    // One line, short enough to read in the prep notes box (it was 200+ characters, in three sentences).
-    for (const [c, job, pick] of [[c12, 'attic', 'floor'], [c12, 'attic', 'deck'], [c18, 'attic', 'floor'], [c12, 'walls', 'floor'], [garage, 'garage', 'floor']] as const) {
-      const line = noteLine(r, at(c), c, job, pick);
-      expect(line).not.toContain('\n');
-      expect(line.length).toBeLessThanOrEqual(130);
-    }
-  });
-
-  it('says in the note when the wall run is rough and the parts with no roof data', () => {
-    const box = { ...result(), perimeterSource: 'box' };
-    const c = choices(12, [5]);
-    expect(noteLine(box, roofFigures(box, c), c, 'walls')).toMatch(/: wall run about 184 ft \(rough\), 12-inch eaves off, /);
-    const carport = withCarport();
-    const out = choices(12, [5], true);
-    expect(noteLine(carport, roofFigures(carport, out), out, 'attic')).toMatch(/, face 5 and 270 sq ft with no roof data left out\. Check on site\.$/);
-    expect(noteLine(carport, roofFigures(carport, out), out, 'walls')).toMatch(/, face 5 left out\. Check on site\.$/);
-    const garageWith = choices(12, [1, 2, 5], false);
-    expect(noteLine(carport, roofFigures(carport, garageWith), garageWith, 'garage')).toMatch(/, from faces 3 and 4 and 270 sq ft with no roof data\. Check on site\.$/);
-  });
-});
-
-describe('mergeNotes', () => {
-  const line = '• Satellite (Google imagery Jun 2023): attic floor about 1,970 sq ft inside the walls (12-inch eaves removed; left out face 5 at 1/12). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.';
-  const later = '• Satellite (Google imagery Jun 2023): roof deck about 2,170 sq ft over the attic floor (12-inch eaves removed; left out face 5 at 1/12). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.';
-  const older = '• Satellite (Google, Jun 2023): attic floor about 1,970 sq ft with a 12-inch overhang; roof surface about 2,560 sq ft at 6/12.';
-
-  it('adds the header and the line to empty or existing notes', () => {
-    expect(mergeNotes(null, line)).toBe(`${NOTES_HEADER}\n${line}`);
-    expect(mergeNotes('Dog in the yard.\n\n', line)).toBe(`Dog in the yard.\n${NOTES_HEADER}\n${line}`);
-  });
-
-  it('replaces the earlier satellite line under the same header and keeps everything else', () => {
-    const notes = ['Dog in the yard.', NOTES_HEADER, line, 'From photo read:', '• Caution: Recessed lights'].join('\n');
-    expect(mergeNotes(notes, later)).toBe(['Dog in the yard.', NOTES_HEADER, later, 'From photo read:', '• Caution: Recessed lights'].join('\n'));
-    expect(mergeNotes(mergeNotes(notes, line), line)).toBe(notes);
-    expect(mergeNotes(notes, later).split(NOTES_HEADER)).toHaveLength(2);
-  });
-
-  it('replaces a line in the earlier wording too', () => {
-    expect(mergeNotes(`${NOTES_HEADER}\n${older}`, line)).toBe(`${NOTES_HEADER}\n${line}`);
-  });
-
-  it('stays within the notes limit', () => {
-    expect(mergeNotes('x'.repeat(1990), line)).toHaveLength(2000);
   });
 });
 

@@ -9,6 +9,7 @@ import lowDetail from '@/lib/roof/__fixtures__/roof-takeoff/4-low-detail.json';
 import cape from '@/lib/roof/__fixtures__/roof-takeoff/7-cape.json';
 import { compactTakeoff, roofFigures, takeoffSchema, type RoofResult } from '@/lib/roof/lookup';
 import { roofConfidence } from '@/lib/roof/confidence';
+import { checkedText } from '@/lib/roof/choices';
 import { roofStructures, startFaces, structureRoles } from '@/lib/roof/structures';
 import { ATTIC_ROOMS, atticRoomsLikely, ConfidenceRow, onSiteItems } from './ConfidenceRow';
 import { HouseReadout, houseCells, rangeText, TakeoffDock } from './ReadoutDock';
@@ -63,6 +64,21 @@ describe('the confidence row', () => {
     expect(t).toMatch(/^Confidence: Check 12 Elkton Rd, Newark, DE 19711, USA Right house · Photo Jun 2023 · Pitch 6\/12/);
     expect(t).not.toContain('Is this the right house?');
     expect(t).toContain('Wrong house? Tap the right roof');
+  });
+
+  it('checked earlier (a reload, a saved lookup): Right house, and who checked it and when (P1-A)', () => {
+    const r = read(fixture);
+    const { f, confidence } = parts(r, true, '12 Elkton Rd, Newark, DE 19711');
+    const check = { at: new Date(Date.now() - 60_000).toISOString(), by: 'u-pat', byName: 'Pat' };
+    const draw = (confirmed: boolean) =>
+      text(renderToStaticMarkup(<ConfidenceRow result={r} f={f} job="attic" confidence={confidence} confirmed={confirmed} check={check} picking="off" busy={false} onPick={() => undefined} onConfirm={() => undefined} />));
+    const t = draw(true);
+    expect(t).toContain('Right house · Photo Jun 2023');
+    expect(checkedText(check)).toMatch(/^Confirmed (today|yesterday) \d{1,2}:\d{2} [AP]M by Pat$/);
+    expect(t).toContain(checkedText(check));
+    expect(t).not.toContain('Is this the right house?');
+    // Not checked (asked again): no "Confirmed" line.
+    expect(text(row(r, false, '12 Elkton Rd, Newark, DE 19711'))).not.toContain('Confirmed');
   });
 
   it('typed 878 Elkton, Google found 12: the hazard, and Right house even for a rooftop match', () => {
@@ -137,7 +153,7 @@ const takeoff = (r: RoofResult, extra: Partial<Takeoff> = {}) => {
     confidence,
     result: r,
     last: { lookupId: 'l1', result: r, reused: false, lookedUpAt: NOW.toISOString(), pin: null },
-    state: { running: null, last: null, error: null, failed: null, overhangIn: null, faces: {}, roles: {}, confirmed: true, wastePct: null, matchedAddress: null, stopped: false },
+    state: { running: null, last: null, error: null, failed: null, overhangIn: null, faces: {}, roles: {}, confirmed: true, check: null, wastePct: null, matchedAddress: null, stopped: false },
     picking: 'off' as const,
     setPicking: () => undefined,
     start: () => undefined,

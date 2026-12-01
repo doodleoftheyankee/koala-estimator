@@ -7,7 +7,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkOnSite, compactTakeoff, defaultFaces, M_PER_IN, noteLine, roofFigures, showUnmatched, SQFT_PER_M2, FT_PER_M, takeoffSchema } from './lookup';
+import { checkOnSite, compactTakeoff, defaultFaces, M_PER_IN, roofFigures, showUnmatched, SQFT_PER_M2, FT_PER_M, takeoffSchema } from './lookup';
+import { roofSource, sourceDetail, sourceNumber, sourceTag } from './sources';
 
 const dir = join(import.meta.dirname, '__fixtures__', 'roof-takeoff');
 const files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
@@ -42,11 +43,14 @@ describe("Roof Takeoff's answers (its mock houses)", () => {
       else expect(Math.abs(f.deckSqft! / SQFT_PER_M2 - a.deckM2)).toBeLessThan(0.02);
       expect(Math.abs(f.wallRunFt! / FT_PER_M - a.wallRunM)).toBeLessThan(0.002);
 
-      // Every kind of area can show it and write its prep note.
+      // Every kind of area can show it and keep where its number came from (P1-A, was a prep note).
       for (const job of ['attic', 'crawlspace', 'garage', 'walls'] as const) {
-        const g = roofFigures(r, { overhangIn, ...defaultFaces(r, job === 'garage' ? 'garage' : 'house') });
+        const faces = defaultFaces(r, job === 'garage' ? 'garage' : 'house');
+        const g = roofFigures(r, { overhangIn, ...faces });
         expect(checkOnSite(r, g, job, false).length).toBeGreaterThanOrEqual(r.warnings.length);
-        expect(noteLine(r, g, defaultFaces(r, job === 'garage' ? 'garage' : 'house'), job)).toMatch(/^• Satellite \(Google imagery [A-Z][a-z]{2} \d{4}\): /);
+        const source = roofSource(r, sourceNumber(r, g, faces, job, 'floor'), { lookupId: '', confidence: 'check', confirmedBy: null, structures: [], roles: {} }, new Date());
+        expect(sourceTag(source)).toMatch(/^Satellite · Check · [A-Z][a-z]{2} \d{4}$/);
+        expect(sourceDetail(source, job)).toMatch(/^(Attic floor|Crawlspace floor|Garage ceiling|Wall run) [\d,]+ (sq ft|ft)(?: \(rough\))?, (\d+" eaves off|no eaves taken off)/);
       }
     });
   }

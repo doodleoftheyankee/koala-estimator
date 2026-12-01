@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FieldAppointment } from '@/lib/appointments/wire';
 import { db, getCachedAppointments, getCachedBundle, getMeta, META, newLocalEstimate, switchUser, type CachedProfile } from '@/lib/offline/db';
+import { setLookupViewer } from '@/lib/offline/roofLookup';
 import { AuthRequiredError, fetchEstimate, isReachable, onReachChange, refreshAppointments, refreshBundle, syncAll } from '@/lib/offline/sync';
 import { draftFromAppointment } from '@/lib/field/appointmentDraft';
 import { appointmentAction, localEstimatesByAppointment, missingEstimateNotice } from '@/lib/field/appointments';
@@ -117,6 +118,9 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
     },
     [createEstimate, go, profile.userId],
   );
+
+  // A satellite lookup's house check is the person's own ("Confirmed today 7:30 AM by Pat").
+  useEffect(() => setLookupViewer(profile), [profile]);
 
   useEffect(() => {
     let cancelled = false;

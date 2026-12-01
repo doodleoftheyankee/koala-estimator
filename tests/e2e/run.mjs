@@ -1028,6 +1028,17 @@ check(
 await roof.getByRole('button', { name: 'Right house', exact: true }).click();
 check(!(await useFloor.isDisabled()), 'Use works once the estimator says it is the house');
 check((await roof.getByText(/Google placed this address roughly/).count()) === 0, 'and the rough-placement warning goes');
+// P1-A: the check is kept with the lookup, with who made it and when.
+check(
+  /Right house · Photo Jun 2023/.test(await roof.locator('#roof-house-check').innerText()) &&
+    /^Confirmed today \d{1,2}:\d{2} [AP]M by Eddie$/.test((await roof.locator('[data-house-checked]').innerText()).trim()),
+  'the house check says who checked it and when: "Confirmed today 7:30 AM by Eddie"',
+);
+await waitForDb(
+  `select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711' and confirmed_by = '${EST.id}' and confirmed_at > now() - interval '10 minutes'`,
+  '1',
+  'and it is saved with the lookup, as the estimator who checked it',
+);
 // P0-B: a face tapped on the photo counts it or leaves it out, the dock follows, and a toast offers Undo.
 await roof.evaluate((d) => d.scrollTo(0, 0));
 {
@@ -1090,12 +1101,25 @@ check(
   'the area is scrolled to what was set (it was below the fold)',
 );
 await page.screenshot({ path: SHOTS + '03e4b-roof-used-toast.png' });
-// P0-D: the prep-note line is one short line (was three sentences, 230 characters, with every face's pitch).
-check(
-  (await page.getByLabel('Prep notes / obstructions').inputValue()) ===
-    'From satellite lookup:\n• Satellite (Google imagery Jun 2023): roof deck about 1,530 sq ft, 18-inch eaves off, faces 3, 4 and 5 left out. Check on site.',
-  'a line goes into the prep notes: what the number is and what was left out',
-);
+// P1-A: the prep notes stay the estimator's own (Use wrote a machine line into them); where the number
+// came from is a small tag on the area and one short line: the number, the eaves, what was left out
+// and who checked the house.
+check((await page.getByLabel('Prep notes / obstructions').inputValue()) === '', 'the prep notes are unchanged after Use (still empty)');
+{
+  const source = page.locator('[data-roof-source]');
+  const said = ((await source.textContent()) ?? '').replace(/\s+/g, ' ');
+  check(
+    (await source.count()) === 1 &&
+      said.includes('Satellite · Check · Jun 2023') &&
+      said.includes('Roof deck 1,530 sq ft, 18" eaves off, faces 3, 4 and 5 left out. House checked by Eddie.'),
+    `the area says where its number came from: "Satellite · Check · Jun 2023" and what the number is, what was left out and who checked the house (${said})`,
+  );
+  await source.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: SHOTS + '03e4c-roof-source-tag.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: SHOTS + '03e4d-roof-source-tag-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+}
 await lookupButton.click();
 check(
   /ATTIC FLOOR 1,370 SQ FT/.test(await dockText()) &&
@@ -1105,6 +1129,11 @@ check(
 );
 await roof.getByRole('button', { name: 'Close' }).click();
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and (result->>'footprintM2')::numeric = 217 and address_key = '12 elkton rd newark de 19711'`, '1', 'the lookup is logged with its result and match key');
+await waitForDb(
+  `select (choices->>'overhangIn') || ' ' || (choices #>> '{roles,f3-4}') from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711'`,
+  '18 garage',
+  'and with the choices: the 18" eaves and the lower roof answered Garage (P1-A)',
+);
 
 step('satellite: another area of the same house shares the lookup');
 await page.getByRole('button', { name: '+ Walls' }).click();
@@ -1184,13 +1213,20 @@ check(/^GARAGE CEILING\s+From the roof faces turned on below\.\s+490\s+SQUARE FE
 await roof.getByRole('button', { name: 'Use 490 sq ft' }).click();
 await roof.waitFor({ state: 'detached' });
 check((await page.getByLabel('Square feet').inputValue()) === '490', 'Use puts the garage ceiling into the garage');
-check((await page.getByLabel('Prep notes / obstructions').inputValue()).includes('garage ceiling about 490 sq ft, 18-inch eaves off, from faces 3 and 4.'), 'the note says which faces the garage ceiling came from');
+// P1-A: was a line in the prep notes; now the area's source says it (the prep notes are unchanged).
+check(
+  ((await page.locator('[data-roof-source]').textContent()) ?? '').includes('Garage ceiling 490 sq ft, 18" eaves off, from faces 3 and 4.') && (await page.getByLabel('Prep notes / obstructions').inputValue()) === '',
+  "the area's source tag says which faces the garage ceiling came from (the prep notes stay empty)",
+);
 // P0-D: Undo on the toast puts the area back as it was (no size, no note), then Use again.
 await page.locator('[role=status]', { hasText: 'Square feet 490 from satellite' }).getByRole('button', { name: 'Undo' }).click();
 await page.waitForFunction(() => !document.body.innerText.includes('Square feet set to 490'), null, { timeout: 3000 }).catch(() => undefined);
 check(
-  (await page.getByLabel('Square feet').inputValue()) === '' && (await page.getByLabel('Prep notes / obstructions').inputValue()) === '' && (await page.getByText(/Square feet set to 490/).count()) === 0,
-  'Undo takes the garage ceiling back out: no size, no note, no "set to" line',
+  (await page.getByLabel('Square feet').inputValue()) === '' &&
+    (await page.getByLabel('Prep notes / obstructions').inputValue()) === '' &&
+    (await page.getByText(/Square feet set to 490/).count()) === 0 &&
+    (await page.locator('[data-roof-source]').count()) === 0,
+  'Undo takes the garage ceiling back out: no size, no note, no source, no "set to" line',
 );
 await page.getByRole('button', { name: /Look up from the address/ }).click();
 await roof.getByRole('button', { name: 'Use 490 sq ft' }).click();
@@ -1208,6 +1244,18 @@ await roof.getByText(/Saved lookup from today/).waitFor({ timeout: 15000 });
 check(roofCalls().length === paidOnce, 'the server sends back its saved lookup instead of paying Google again');
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711'`, '1', 'and logs no second lookup');
 check((await roof.locator('[role=status]').innerText()) === 'Found the roof: a saved lookup.', 'screen readers hear it is a saved lookup');
+// P1-A: the house check and the choices come back with the saved lookup (it asked again before).
+{
+  const houseRow = (await roof.locator('#roof-house-check').innerText()).replace(/\s+/g, ' ');
+  check(
+    /Right house · Photo Jun 2023/.test(houseRow) && /Confirmed today \d{1,2}:\d{2} [AP]M by Eddie/.test(houseRow) && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 0,
+    'after a reload the house tag still reads Right house, with who checked it and when, and the house is not asked again',
+  );
+  check(
+    /ATTIC FLOOR 1,370 SQ FT/.test(await dockText()) && (await roof.locator('#roof-lower-question').count()) === 0 && (await roof.getByRole('button', { name: 'Use 1,370 sq ft' }).isEnabled()),
+    'the choices come back too (18" eaves, the lower roof answered Garage): attic floor 1,370, and Use is ready with no extra tap',
+  );
+}
 await page.screenshot({ path: SHOTS + '03l-roof-saved.png' });
 // "Look up again" is now New lookup, in the source line (and the ⋯ menu).
 await roof.getByRole('button', { name: 'New lookup' }).click();
@@ -1223,10 +1271,22 @@ await roof.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', ti
 check(roofCalls().length === paidOnce + 1 && (await roof.getByText(/Saved lookup from/).count()) === 0, 'Look up again pays for a fresh lookup');
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711'`, '2', 'which is logged');
 
+// P1-A: New lookup told the server which lookup it replaces; the same outline keeps the house check
+// (it was asked again before). Its lower roof is asked again (its faces may be numbered differently).
+check(
+  /Confirmed today \d{1,2}:\d{2} [AP]M by Eddie/.test(await roof.locator('#roof-house-check').innerText()) && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 0,
+  'a New lookup of the same house keeps the house check: nothing to tap again',
+);
+await waitForDb(
+  `select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711' and confirmed_by = '${EST.id}'`,
+  '2',
+  'and the new lookup is saved as checked, by who checked the first one',
+);
+
 step('satellite: wrong house, tap the right roof');
 await roofImageLoaded();
-// A fresh lookup asks about the house again: the second choice is to tap the right roof.
-await roof.getByRole('button', { name: 'Tap the right roof', exact: true }).click();
+// The house is checked, so the way to the right roof is "Wrong house? Tap the right roof".
+await roof.getByRole('button', { name: 'Wrong house? Tap the right roof' }).click();
 const photo = roof.getByRole('button', { name: 'Tap the right roof on the photo' });
 const photoBox = await photo.boundingBox();
 await photo.click({ position: { x: photoBox.width * 0.72, y: photoBox.height * 0.3 } });
@@ -1251,6 +1311,13 @@ check(await usePin.isDisabled() && (await roof.locator('[data-dock]').getByRole(
 await roof.getByRole('button', { name: 'Living space', exact: true }).click();
 check(!(await usePin.isDisabled()), 'then Use works');
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address is null and pin_lat is not null and abs(pin_lat - ${pinLast.pin.lat}) < 1e-9`, '1', 'the tapped lookup is logged with its pin');
+// P1-A: the roof tapped instead says the lookup it replaced was not the house: it no longer comes back
+// checked (the first lookup keeps its own check).
+await waitForDb(
+  `select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711' and confirmed_at is not null`,
+  '1',
+  'the tapped roof takes the check off the lookup it replaced',
+);
 await roof.getByRole('button', { name: 'Close' }).click();
 
 step('satellite: what an unknown address, a house with no roof data, an older Roof Takeoff and a carport look like');
@@ -1434,10 +1501,17 @@ check((await steps.getByRole('button', { name: 'Areas' }).getAttribute('aria-cur
 check(await crossAttic.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; }), "the Attic's header (its size and Ready) is in view as it opens");
 check((await page.getByLabel('Square feet').inputValue()) === '1610', 'Square feet is 1,610: the attic floor the page showed');
 check((await crossAttic.getByText('Ready', { exact: true }).count()) === 1 && /Attic · 1,610 sq ft/.test(await crossAttic.innerText()), 'the Attic says Ready');
-check(
-  (await page.getByLabel('Prep notes / obstructions').inputValue()) === 'From satellite lookup:\n• Satellite (Google imagery May 2024): attic floor about 1,610 sq ft, 12-inch eaves off, face 5 left out. Check on site.',
-  'with the one-line note of where it came from',
-);
+// P1-A: where it came from is the area's source tag and line (was a line in the prep notes).
+{
+  const said = ((await page.locator('[data-roof-source]').textContent()) ?? '').replace(/\s+/g, ' ');
+  check(
+    (await page.getByLabel('Prep notes / obstructions').inputValue()) === '' &&
+      said.includes('Satellite · High · May 2024') &&
+      said.includes('Attic floor 1,610 sq ft, 12" eaves off, face 5 left out.') &&
+      !said.includes('House checked by'),
+    `with where it came from on the area, and empty prep notes (Google matched the house itself: nobody needed to check it): ${said}`,
+  );
+}
 check(roofCalls().length === paidBeforeRecent, 'with no new lookup');
 check(/\/field\?e=[0-9a-f-]{36}$/.test(page.url()), 'and the address is the plain estimate link again: ' + page.url().replace(BASE, ''));
 check((await page.getByRole('button', { name: /^Attic/ }).count()) === 1, 'one Attic area (no lower roof was answered Garage, so no Garage)');
@@ -1502,11 +1576,19 @@ await page.evaluate(() => window.scrollTo(0, 0));
 await firstScreen(page.locator('body'), 'the page');
 await page.screenshot({ path: SHOTS + '03w2-roof-page-first-screen-375x667.png' });
 await page.setViewportSize(phone.viewport);
+// P1-A: the page opens the house's saved lookup with the choices saved with it: the 18" eaves the
+// estimator chose for this house on the estimate. (Its house check came off when the estimator
+// tapped another roof there, so it is asked here.)
+check(
+  /ATTIC FLOOR 1,370 SQ FT/.test((await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ')),
+  'the page opens the house with the 18" eaves chosen for it on the estimate: attic floor 1,370 (its lower roof not answered here)',
+);
 await page.getByRole('button', { name: 'Tap the right roof', exact: true }).click();
 check((await page.getByRole('region', { name: 'Actions' }).count()) === 0 && (await page.getByText('Tap the right roof on the photo', { exact: true }).count()) === 1, 'the page: picking the right roof hides the dock for its own bar');
 const pagePhoto = page.getByRole('button', { name: 'Tap the right roof on the photo' });
 const pagePhotoBox = await pagePhoto.boundingBox();
-await pagePhoto.click({ position: { x: pagePhotoBox.width * 0.72, y: pagePhotoBox.height * 0.3 } });
+// Another spot than the one tapped in the area sheet (more than 2 m from it), so this is a new lookup to check.
+await pagePhoto.click({ position: { x: pagePhotoBox.width * 0.6, y: pagePhotoBox.height * 0.36 } });
 await page.getByText('Look up this roof instead?').locator('..').getByRole('button', { name: 'Look up', exact: true }).click();
 await page.getByText('The roof you tapped on the photo').waitFor({ timeout: 30000 });
 await page.evaluate(() => window.scrollTo(0, 0));
@@ -1524,7 +1606,8 @@ check(await page.getByRole('button', { name: 'Start an estimate here' }).isDisab
   await page.screenshot({ path: SHOTS + '03w1-roof-page-question-first.png' });
 }
 await page.getByRole('button', { name: 'Living space', exact: true }).click();
-await page.getByText('A new estimate for 12 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
+// 1,870 at the house's 18" eaves (1,970 at 12").
+await page.getByText('A new estimate for 12 Elkton Rd with an Attic area of 1,870 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
 check(await page.getByRole('button', { name: 'Start an estimate here' }).isEnabled(), "a roof tapped on the photo can start an estimate, with the address the house was looked up by");
 check((await page.getByTestId('roof-report').textContent()).includes('Roof tapped near 12 Elkton Rd, Newark, DE 19711 (39.683'), 'and the report says which house the tapped roof is');
 const paidBeforeTappedStart = roofCalls().length;
@@ -1536,9 +1619,10 @@ await page.getByRole('button', { name: 'Start an estimate here' }).click();
 await page.waitForURL(/\/field\?e=[0-9a-f-]{36}(&step=areas&area=[0-9a-f-]{36})?$/, { timeout: 30000 });
 await page.getByLabel('Square feet').waitFor();
 check(
-  (await page.getByLabel('Square feet').inputValue()) === '1970' && roofCalls().length === paidBeforeTappedStart,
-  "with no signal too: the Attic opens filled with the tapped roof's attic floor, its lower roof counted (1,970), with no new lookup",
+  (await page.getByLabel('Square feet').inputValue()) === '1870' && roofCalls().length === paidBeforeTappedStart,
+  "with no signal too: the Attic opens filled with the tapped roof's attic floor, its lower roof counted (1,870 at the house's 18\" eaves), with no new lookup",
 );
+check(((await page.locator('[data-roof-source]').textContent()) ?? '').includes('Attic floor 1,870 sq ft, 18" eaves off, face 5 left out. House checked by Eddie.'), 'and the Attic keeps where it came from, with who checked the tapped roof');
 await page.screenshot({ path: SHOTS + '03w3-roof-started-offline.png' });
 await ctx.setOffline(false);
 offlineStep = false;
@@ -1557,30 +1641,53 @@ await roof.getByText('The roof you tapped on the photo').waitFor({ timeout: 5000
 check(roofCalls().length === paidBeforeTappedStart && (await roof.getByRole('button', { name: /^Use / }).isEnabled()), "the attic opens on the tapped roof, already checked and its lower roof answered, with no new lookup");
 await roof.getByRole('button', { name: 'Close' }).click();
 
-step('Roof lookup page: Google matched another house, then Start an estimate here');
-// The stand-in answers 12 Elkton Rd (exactly, ROOFTOP) for 878 Elkton Rd. Once the estimator says
-// Right house, the house is the one they typed: Start gives the new estimate 878 Elkton Rd, with
-// Google's 12 Elkton Rd one tap away (was: always Google's, the house the hazard warned about).
+step('Roof lookup page: a house checked on an estimate opens checked (P1-A)');
+// 878 Elkton Rd was looked up on an estimate's Attic earlier, checked (Right house) and its lower
+// roof answered Living space: the page reuses that lookup with its check and answers.
 await page.goto(BASE + '/field/roof');
 await page.getByLabel('Address').fill('878 Elkton Rd, Newark, DE 19711');
+const paidBefore878Page = roofCalls().length;
 await page.getByRole('button', { name: 'Look up', exact: true }).click();
 await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
 {
   const houseRow = (await page.locator('#roof-house-check').innerText()).replace(/\s+/g, ' ');
   check(
-    /Google found 12 Elkton Rd, not 878\./.test(houseRow) && /Check the house · Photo Jun 2023/.test(houseRow) && !/House found/.test(houseRow),
+    roofCalls().length === paidBefore878Page && /Right house · Photo Jun 2023/.test(houseRow) && /Confirmed today \d{1,2}:\d{2} [AP]M by Eddie/.test(houseRow) && !/Google found 12 Elkton Rd, not 878/.test(houseRow),
+    'the saved lookup opens checked: Right house, who checked it and when, no hazard, and no new lookup',
+  );
+}
+await page.getByText('A new estimate for 878 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
+check(
+  (await page.getByRole('button', { name: 'Start an estimate here' }).isEnabled()) && (await page.locator('#roof-lower-question').count()) === 0,
+  'Start is ready with no extra tap: the lower roof keeps its answer (Living space)',
+);
+await page.screenshot({ path: SHOTS + '03x0-roof-page-remembered.png' });
+
+step('Roof lookup page: Google matched another house, then Start an estimate here');
+// The stand-in answers 12 Elkton Rd (exactly, ROOFTOP) for 880 Elkton Rd (as for 878, which the
+// estimator checked on an estimate earlier). Once the estimator says Right house, the house is the
+// one they typed: Start gives the new estimate 880 Elkton Rd, with Google's 12 Elkton Rd one tap
+// away (was: always Google's, the house the hazard warned about).
+await page.goto(BASE + '/field/roof');
+await page.getByLabel('Address').fill('880 Elkton Rd, Newark, DE 19711');
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+{
+  const houseRow = (await page.locator('#roof-house-check').innerText()).replace(/\s+/g, ' ');
+  check(
+    /Google found 12 Elkton Rd, not 880\./.test(houseRow) && /Check the house · Photo Jun 2023/.test(houseRow) && !/House found/.test(houseRow),
     'the page: the hazard for another house, and the house tag says "Check the house", never "House found" under it',
   );
 }
 await page.getByRole('button', { name: 'Living space', exact: true }).click();
 await page.getByRole('button', { name: 'Right house', exact: true }).click();
-await page.getByText('A new estimate for 878 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
+await page.getByText('A new estimate for 880 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
 check((await page.locator('#roof-house-check').innerText()).includes('Right house · Photo Jun 2023'), 'checked: the tag says Right house');
 await page.getByRole('button', { name: 'Use 12 Elkton Rd instead' }).click();
 await page.getByText('A new estimate for 12 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 5000 });
-await page.getByRole('button', { name: 'Use 878 Elkton Rd instead' }).click();
-await page.getByText('A new estimate for 878 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 5000 });
-check(true, "Start would make the typed house's estimate (878 Elkton Rd), with Google's 12 Elkton Rd one tap away and back");
+await page.getByRole('button', { name: 'Use 880 Elkton Rd instead' }).click();
+await page.getByText('A new estimate for 880 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 5000 });
+check(true, "Start would make the typed house's estimate (880 Elkton Rd), with Google's 12 Elkton Rd one tap away and back");
 const paidBefore878 = roofCalls().length;
 await page.getByRole('button', { name: 'Start an estimate here' }).click();
 await page.waitForURL(/\/field\?e=[0-9a-f-]{36}(&step=areas&area=[0-9a-f-]{36})?$/, { timeout: 30000 });
@@ -1589,8 +1696,8 @@ check((await page.getByLabel('Square feet').inputValue()) === '1970' && roofCall
 await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Customer' }).click();
 await page.getByLabel('Street address').waitFor();
 check(
-  (await page.getByLabel('Street address').inputValue()) === '878 Elkton Rd' && (await page.getByLabel('City').inputValue()) === 'Newark' && (await page.getByLabel('ZIP').inputValue()) === '19711',
-  'the new estimate is for 878 Elkton Rd, the house the estimator checked (not Google\'s 12 Elkton Rd)',
+  (await page.getByLabel('Street address').inputValue()) === '880 Elkton Rd' && (await page.getByLabel('City').inputValue()) === 'Newark' && (await page.getByLabel('ZIP').inputValue()) === '19711',
+  'the new estimate is for 880 Elkton Rd, the house the estimator checked (not Google\'s 12 Elkton Rd)',
 );
 
 step('Roof lookup page: a roof with 24 faces still prints on one page');

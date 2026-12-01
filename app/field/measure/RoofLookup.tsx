@@ -7,14 +7,17 @@
 // the chosen one hi-vis), one reading for a crawlspace floor, a garage ceiling or a wall run, and
 // Use, repeating the chosen value ("Use 1,970 sq ft"); when Use has to wait, why, as a link to what
 // is open. The ⋯ menu in the header has Print or save PDF, Copy summary and New lookup. Nothing
-// changes in the estimate until Use, which hands the area the lookup and the choices: the area puts
-// the number in through lib/roof/apply (the one path, which never changes a sent or signed quote).
-// The button's number and the one put in both come from apply's lookupNumber.
+// changes in the estimate until Use, which hands the area the lookup, the choices and where the
+// number comes from (the lookup, how far to trust it, who checked the house, the roof's parts): the
+// area puts the number in through lib/roof/apply (the one path, which never changes a sent or signed
+// quote) and keeps its source (lib/roof/sources). The button's number and the one put in both come
+// from apply's lookupNumber.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AreaDraft } from '@/lib/sync/draft';
 import type { Measurement } from '@/lib/measure/measure';
 import { JOB_WORDS, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, startPick, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
 import { lookupNumber, type ApplyChoices } from '@/lib/roof/apply';
+import type { SourceInfo } from '@/lib/roof/sources';
 import { roofLookupService, setAreaPick, useAreaPick, useHouseLookup } from '@/lib/offline/roofLookup';
 import { num } from '@/lib/format';
 import { Button, cx, Icon, IconButton, LiveNumber, ReadoutTiles, Satellite, SignLabel, TriangleAlert, X } from '@/components/daymark';
@@ -25,12 +28,25 @@ import { lowerRoofBlock } from './roof/StructuresList';
 
 /**
  * What Use hands the area: the lookup, the house's (and a garage's) face choices with the overhang,
- * and the number chosen. The area applies it with lib/roof/apply's applyLookup.
+ * the number chosen, and what the area keeps about where it came from. The area applies it with
+ * lib/roof/apply's applyLookup.
  */
 export interface RoofUse {
   result: RoofResult;
   choices: ApplyChoices;
   pick: RoofPick;
+  source: SourceInfo;
+}
+
+/** What the area keeps about the lookup on screen (lib/roof/sources): who checked the house only when someone did. */
+export function sourceInfo(t: Pick<Takeoff, 'last' | 'confidence' | 'state' | 'structures' | 'roles'>): SourceInfo {
+  return {
+    lookupId: t.last?.lookupId ?? '',
+    confidence: t.confidence?.level ?? 'check',
+    confirmedBy: t.state.confirmed ? (t.state.check?.byName ?? null) : null,
+    structures: t.structures,
+    roles: t.roles,
+  };
 }
 
 /** Whether the lookup is switched on on the server (asked only when it could be used). */
@@ -80,14 +96,14 @@ export function RoofLookupButton({ estimateId, address, street, onOpen }: { esti
  * What Use would put into this area, or why it can't yet (apply's lookupNumber, so the button's
  * number is the one the area gets). `parts` is the button's words around the number.
  */
-function usableFor(result: RoofResult, choices: RoofChoices, houseChoices: RoofChoices, job: RoofJob, pick: RoofPick): { use: RoofUse; parts: [string, string, string] } | { reason: string } {
+function usableFor(result: RoofResult, choices: RoofChoices, houseChoices: RoofChoices, job: RoofJob, pick: RoofPick, source: SourceInfo): { use: RoofUse; parts: [string, string, string] } | { reason: string } {
   const faces = (c: RoofChoices) => ({ excluded: c.excluded, unmatchedOut: c.unmatchedOut });
   // The garage has faces of its own; every other area takes the house's.
   const apply: ApplyChoices = { overhangIn: choices.overhangIn, house: faces(job === 'garage' ? houseChoices : choices), garage: job === 'garage' ? faces(choices) : null };
   const got = lookupNumber(result, apply, job, pick);
   if (!got.ok) return { reason: got.reason };
   return {
-    use: { result, choices: apply, pick },
+    use: { result, choices: apply, pick, source },
     parts: 'wallRunFt' in got ? ['Use', num(got.wallRunFt), 'ft as the wall run'] : ['Use', num(got.sqft), 'sq ft'],
   };
 }
@@ -190,7 +206,7 @@ export function RoofLookupSheet({
     return () => document.removeEventListener('keydown', onKey);
   }, []);
 
-  const use = result && choices && t.houseChoices ? usableFor(result, choices, t.houseChoices, job, pick) : null;
+  const use = result && choices && t.houseChoices ? usableFor(result, choices, t.houseChoices, job, pick, sourceInfo(t)) : null;
   // A quote that is out or signed first (nothing on screen changes that), then the house, then a
   // lower roof nobody has answered ("+520 sq ft lower roof?"), then the area's own reason.
   const blocked = refusal
@@ -231,7 +247,7 @@ export function RoofLookupSheet({
         position="sticky"
         readout={f ? <Numbers t={t} f={f} job={job} pick={pick} onPick={(p) => setAreaPick(area.id, p)} /> : null}
         blocked={blocked ? <BlockedLink text={blocked.text} target={blocked.target} /> : null}
-        note={job === 'walls' ? 'Fills the wall run in Measure; you add the wall height.' : 'Fills Square feet and notes the source.'}
+        note={job === 'walls' ? 'Fills the wall run in Measure; you add the wall height.' : 'Fills Square feet and keeps where it came from.'}
       >
         {/* Never a bare "Use": the button says what it would put in, or that there is nothing yet. */}
         <Button variant="primary" size="lg" block disabled={Boolean(blocked) || !use || !('use' in use)} onClick={() => use && 'use' in use && !blocked && onApply(use.use)}>

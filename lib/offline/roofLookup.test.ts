@@ -3,7 +3,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixture from '@/lib/roof/__fixtures__/takeoff.json';
 import { compactTakeoff, takeoffSchema } from '@/lib/roof/lookup';
-import { confirmHouse, houseLookup, startRoofLookup, stopRoofLookup } from './roofLookup';
+import type { LookupChoices } from '@/lib/roof/choices';
+import { confirmHouse, houseLookup, setLookupOverhang, setLookupRoles, setLookupViewer, showLookup, startRoofLookup, stopRoofLookup } from './roofLookup';
 
 const result = compactTakeoff(takeoffSchema.parse(structuredClone(fixture)));
 
@@ -47,5 +48,133 @@ describe('a stopped lookup', () => {
     // Gone at the next thing the estimator does.
     confirmHouse(null, house.address);
     expect(houseLookup(null, house.address).stopped).toBe(false);
+  });
+});
+
+// P1-A: the house check and the choices are saved with the lookup (PATCH /api/roof/[id]) and come
+// back with it (a reload, a saved lookup, New lookup of the same house), instead of starting over.
+describe('the house check and the choices are remembered with the lookup', () => {
+  type Call = { url: string; method: string; body: Record<string, unknown> | null };
+  let calls: Call[] = [];
+  /** fetch: POST /api/roof answers `lookups` in turn; PATCH /api/roof/[id] answers `patched`. */
+  function server(lookups: Array<Record<string, unknown>>, patched: (id: string, body: Record<string, unknown>) => Record<string, unknown> = (id) => ({ lookupId: id, check: null, choices: null })) {
+    calls = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
+        calls.push({ url, method: init?.method ?? 'GET', body });
+        if (init?.method === 'PATCH') return new Response(JSON.stringify(patched(url.split('/').pop()!, body!)), { status: 200 });
+        const next = lookups.shift();
+        return new Response(JSON.stringify({ result, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', check: null, choices: null, ...next }), { status: 200 });
+      }),
+    );
+  }
+  /** The saves sent for these lookups (an earlier test's waiting saves may still go out meanwhile). */
+  const saves = (...ids: string[]) => calls.filter((c) => c.method === 'PATCH' && ids.some((id) => c.url === `/api/roof/${id}`));
+  const CHECK = { at: '2026-12-01T12:30:00.000Z', by: 'u-pat', byName: 'Pat' };
+  const SAVED: LookupChoices = { overhangIn: 18, roles: { 'f3-4': 'garage' }, faces: { house: { excluded: [3, 4, 5], unmatchedOut: true } }, wastePct: null };
+  let n = 0;
+  const house = () => ({ estimateId: null, areaId: null, address: `${++n} Remember Ln, Newark, DE 19711` });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    setLookupViewer(null);
+  });
+
+  it('a saved lookup comes back checked, with its overhang, answers and faces (not reset)', async () => {
+    const h = house();
+    server([{ lookupId: 'remembered-1', check: CHECK, choices: SAVED }]);
+    startRoofLookup(h);
+    await settle();
+    expect(houseLookup(null, h.address)).toMatchObject({ confirmed: true, check: CHECK, overhangIn: 18, roles: { 'f3-4': 'garage' }, faces: SAVED.faces, wastePct: null });
+    // Nothing new to save.
+    await new Promise((r) => setTimeout(r, 900));
+    expect(saves('remembered-1')).toEqual([]);
+  });
+
+  it('one opened from the recent lookups too', () => {
+    const h = house();
+    showLookup(null, h.address, { lookupId: 'saved-2', result, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null, check: CHECK, choices: SAVED });
+    expect(houseLookup(null, h.address)).toMatchObject({ confirmed: true, check: CHECK, overhangIn: 18, roles: { 'f3-4': 'garage' } });
+    showLookup(null, h.address, { lookupId: 'saved-3', result, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });
+    expect(houseLookup(null, h.address)).toMatchObject({ confirmed: false, check: null, roles: {}, faces: {} });
+  });
+
+  it('Right house is saved at once, as the person using the app; the server says who', async () => {
+    setLookupViewer({ userId: 'u-eddie', fullName: 'Eddie Estimator' });
+    const h = house();
+    server([{ lookupId: 'look-1' }], (id) => ({ lookupId: id, check: { at: '2026-12-01T12:31:00.000Z', by: 'u-eddie', byName: 'Eddie' }, choices: null }));
+    startRoofLookup(h);
+    await settle();
+    expect(houseLookup(null, h.address).confirmed).toBe(false);
+    confirmHouse(null, h.address);
+    expect(houseLookup(null, h.address)).toMatchObject({ confirmed: true, check: { by: 'u-eddie', byName: 'Eddie' } });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(saves('look-1')).toEqual([{ url: '/api/roof/look-1', method: 'PATCH', body: { confirmed: true } }]);
+    expect(houseLookup(null, h.address).check).toEqual({ at: '2026-12-01T12:31:00.000Z', by: 'u-eddie', byName: 'Eddie' });
+  });
+
+  it('the choices are saved once the estimator stops changing them (one request for several changes)', async () => {
+    const h = house();
+    server([{ lookupId: 'look-2' }]);
+    startRoofLookup(h);
+    await settle();
+    setLookupOverhang(null, h.address, 6);
+    setLookupRoles(null, h.address, { 'f3-4': 'living' });
+    setLookupOverhang(null, h.address, 18);
+    expect(saves('look-2')).toEqual([]);
+    await new Promise((r) => setTimeout(r, 900));
+    expect(saves('look-2')).toEqual([{ url: '/api/roof/look-2', method: 'PATCH', body: { choices: { overhangIn: 18, roles: { 'f3-4': 'living' }, faces: {}, wastePct: null } } }]);
+  });
+
+  it('New lookup says which lookup it replaces; the same house comes back checked (server), the answers start over, the overhang stays and is saved with it', async () => {
+    const h = house();
+    server([{ lookupId: 'old-1', check: CHECK, choices: SAVED }, { lookupId: 'new-1', reused: false, check: CHECK, choices: null }]);
+    startRoofLookup(h);
+    await settle();
+    startRoofLookup({ ...h, fresh: true });
+    await settle();
+    const post = calls.filter((c) => c.method === 'POST');
+    expect(post[1]!.body).toMatchObject({ address: h.address, fresh: true, replaces: 'old-1' });
+    expect(post[0]!.body).not.toHaveProperty('replaces');
+    expect(houseLookup(null, h.address)).toMatchObject({ confirmed: true, check: CHECK, overhangIn: 18, roles: {}, faces: {} });
+    await new Promise((r) => setTimeout(r, 900));
+    expect(saves('old-1', 'new-1')).toEqual([{ url: '/api/roof/new-1', method: 'PATCH', body: { choices: { overhangIn: 18, roles: {}, faces: {}, wastePct: null } } }]);
+  });
+
+  it('another house (the server kept no check): asked again', async () => {
+    const h = house();
+    server([{ lookupId: 'old-2', check: CHECK }, { lookupId: 'new-2', reused: false, check: null }]);
+    startRoofLookup(h);
+    await settle();
+    startRoofLookup({ ...h, fresh: true });
+    await settle();
+    expect(houseLookup(null, h.address)).toMatchObject({ confirmed: false, check: null });
+  });
+
+  it('a roof tapped instead (Wrong house?) takes the check off the lookup it replaces, and keeps nothing from it', async () => {
+    const h = house();
+    server([{ lookupId: 'addr-1', check: CHECK, choices: SAVED }, { lookupId: 'pin-1', reused: false }]);
+    startRoofLookup(h);
+    await settle();
+    startRoofLookup({ ...h, pin: { lat: 39.6835, lng: -75.7504 } });
+    await settle();
+    const post = calls.filter((c) => c.method === 'POST');
+    expect(post[1]!.body).not.toHaveProperty('replaces');
+    expect(houseLookup(null, h.address)).toMatchObject({ confirmed: false, check: null, roles: {} });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(saves('addr-1')).toEqual([{ url: '/api/roof/addr-1', method: 'PATCH', body: { confirmed: false } }]);
+  });
+
+  it('a lookup the server sent no id for is never saved', async () => {
+    const h = house();
+    server([{ lookupId: '' }]);
+    startRoofLookup(h);
+    await settle();
+    confirmHouse(null, h.address);
+    setLookupOverhang(null, h.address, 6);
+    await new Promise((r) => setTimeout(r, 900));
+    expect(calls.filter((c) => c.method === 'PATCH' && c.url === '/api/roof/')).toEqual([]);
   });
 });

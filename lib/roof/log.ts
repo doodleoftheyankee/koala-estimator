@@ -1,9 +1,12 @@
 // The roof_lookups rows the satellite lookup route (app/api/roof) reads and writes with the service
-// role: finding a finished lookup of the same house to use again, and marking a paid lookup done.
-// No server-only import, so the tests can hand it a stand-in client.
+// role: finding a finished lookup of the same house to use again, marking a paid lookup done, the
+// house check and the choices saved with a lookup, and a New lookup of the same house keeping the
+// check. No server-only import, so the tests can hand it a stand-in client.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { matchedKey } from './address';
-import { addressKey, pickSaved, pinBox, REUSE_HOURS, type LatLng, type RoofResult, type SavedLookup } from './lookup';
+import { readCheck, readChoices, type LookupCheck, type LookupChoices } from './choices';
+import { sameHouse } from './geometry';
+import { addressKey, isRoofResult, pickSaved, pinBox, REUSE_HOURS, type LatLng, type RoofResult, type SavedLookup } from './lookup';
 
 export type LookupDb = Pick<SupabaseClient, 'from'>;
 
@@ -59,4 +62,68 @@ export async function finishLookup(db: LookupDb, lookupId: string, result: RoofR
   if (key === null) return;
   const { error: keyError } = await db.from('roof_lookups').update({ matched_key: key }).eq('id', lookupId);
   if (keyError) console.error('[roof] could not save the matched address (is migration 20261118000001 applied?)', keyError.message);
+}
+
+/** A person's full name by user id (profiles, read by the server), or null. */
+export type NameOf = (userId: string) => Promise<string | null>;
+
+/** profiles.full_name through this client. */
+export function profileNames(db: LookupDb): NameOf {
+  return async (id) => {
+    const { data } = await db.from('profiles').select('full_name').eq('id', id).limit(1);
+    const row = (data ?? [])[0] as { full_name?: unknown } | undefined;
+    return typeof row?.full_name === 'string' ? row.full_name : null;
+  };
+}
+
+/** The columns of a lookup's house check and choices (migration 20261202000001). */
+const CHECK_COLUMNS = 'confirmed_at, confirmed_by, choices';
+const NONE = { check: null, choices: null };
+type CheckRow = { confirmed_at?: unknown; confirmed_by?: unknown; choices?: unknown; result?: unknown };
+
+/** The check on a row with the checker's name. */
+async function checkOf(row: CheckRow, nameOf: NameOf): Promise<LookupCheck | null> {
+  const by = typeof row.confirmed_by === 'string' ? row.confirmed_by : null;
+  return readCheck(row, by && typeof row.confirmed_at === 'string' ? await nameOf(by) : null);
+}
+
+/**
+ * The house check and the choices saved with a lookup (none and none when it has none). A read that
+ * fails (the columns may not be there yet) is logged and reads as none: the lookup itself still
+ * works, it is only checked again.
+ */
+export async function lookupExtras(db: LookupDb, id: string, nameOf: NameOf): Promise<{ check: LookupCheck | null; choices: LookupChoices | null }> {
+  const { data, error } = await db.from('roof_lookups').select(CHECK_COLUMNS).eq('id', id).limit(1);
+  if (error) {
+    console.error('[roof] could not read the house check (is migration 20261202000001 applied?)', error.message);
+    return NONE;
+  }
+  const row = (data ?? [])[0] as CheckRow | undefined;
+  return row ? { check: await checkOf(row, nameOf), choices: readChoices(row.choices) } : NONE;
+}
+
+/**
+ * A New lookup that replaces the lookup on screen keeps its house check (who and when) when both
+ * found the same house: their outlines overlap by 90% or more (lib/roof/geometry sameHouse), so the
+ * estimator is not asked again. `reader` reads the replaced lookup as the person asking (RLS: only
+ * one they may see); `db` copies the check as the server. The check kept, or null.
+ */
+export async function inheritCheck(reader: LookupDb, db: LookupDb, replaces: string, lookupId: string, result: RoofResult, nameOf: NameOf): Promise<LookupCheck | null> {
+  if (replaces === lookupId) return null;
+  const { data, error } = await reader.from('roof_lookups').select(`result, ${CHECK_COLUMNS}`).eq('id', replaces).eq('status', 'done').limit(1);
+  if (error) {
+    console.error('[roof] could not read the lookup this one replaces', error.message);
+    return null;
+  }
+  const old = (data ?? [])[0] as CheckRow | undefined;
+  if (!old || typeof old.confirmed_at !== 'string' || !isRoofResult(old.result) || !sameHouse(old.result, result)) return null;
+  const { error: saveError } = await db
+    .from('roof_lookups')
+    .update({ confirmed_at: old.confirmed_at, confirmed_by: typeof old.confirmed_by === 'string' ? old.confirmed_by : null })
+    .eq('id', lookupId);
+  if (saveError) {
+    console.error('[roof] could not keep the house check', saveError.message);
+    return null;
+  }
+  return checkOf(old, nameOf);
 }

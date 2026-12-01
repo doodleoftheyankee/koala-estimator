@@ -169,6 +169,36 @@ describe('mergeRemote', () => {
     expect(mergeRemote(synced, remote({ doc: server, rowVersion: 2 }), 'u1', 'm3')!.draft.crewNotes).toBe('Gate code 4411. Dog in the yard.');
   });
 
+  it('fills where the satellite numbers came from into a copy saved before P1-A, so the next edit cannot erase them', () => {
+    const base = complete();
+    const source = {
+      lookupId: 'f3200000-0000-4000-8000-000000000001',
+      pick: 'floor' as const,
+      value: 1000,
+      rough: false,
+      overhangIn: 12,
+      excluded: [5],
+      noRoofData: null,
+      structures: [],
+      imagery: { year: 2023, month: 6 },
+      confidence: 'high' as const,
+      confirmedBy: null,
+      at: '2026-12-01T12:30:00.000Z',
+    };
+    const server: EstimateDraft = { ...base, roofSources: { [base.areas[0]!.id]: source } };
+    const oldCopy = JSON.parse(JSON.stringify(base)) as Record<string, unknown>;
+    delete oldCopy.roofSources;
+    const outdated = record({ syncState: 'invalid', lastError: OUTDATED_APP_ERROR, draft: { ...(oldCopy as unknown as EstimateDraft), notes: 'mine', rowVersion: 2 } });
+    const r = mergeRemote(outdated, remote({ doc: server }), 'u1', 'm2')!;
+    expect(r.draft.roofSources).toEqual(server.roofSources);
+    expect(r.draft.notes).toBe('mine');
+    expect(r).toMatchObject({ syncState: 'pending', lastError: null, mutationId: 'm2' });
+    // An up-to-date synced copy just gains the field; the server's own copy parses with none when it has none.
+    const synced = record({ syncState: 'synced', draft: { ...(oldCopy as unknown as EstimateDraft), rowVersion: 2 } });
+    expect(mergeRemote(synced, remote({ doc: server, rowVersion: 2 }), 'u1', 'm3')!.draft.roofSources).toEqual(server.roofSources);
+    expect(mergeRemote(undefined, remote({ doc: oldCopy }), 'u1', 'm4')!.draft.roofSources).toEqual({});
+  });
+
   it('ignores malformed remote docs and unknown statuses', () => {
     expect(mergeRemote(undefined, remote({ doc: { nope: true } }), 'u1', 'm')).toBeNull();
     expect(mergeRemote(undefined, remote({ status: 'weird' }), 'u1', 'm')!.draft.status).toBe('draft');

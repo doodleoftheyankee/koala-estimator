@@ -4,8 +4,9 @@ import crossGable from './__fixtures__/roof-takeoff/3-cross-gable.json';
 import { measuredSqft, newMeasurement } from '@/lib/measure/measure';
 import { areaSchema, newArea, newDraft, type AreaDraft, type EstimateDraft } from '@/lib/sync/draft';
 import { appliedToast, applyLookup, applyRefusal, areaParts, estimateLocked, lookupNumber, SENT_MESSAGE, SIGNED_MESSAGE, startEstimate, undoApply, type ApplyChoices } from './apply';
-import { compactTakeoff, defaultFaces, mergeNotes, NOTES_HEADER, roofFigures, roofJob, takeoffSchema, type RoofPick, type RoofResult } from './lookup';
+import { compactTakeoff, defaultFaces, roofFigures, roofJob, takeoffSchema, type RoofPick, type RoofResult } from './lookup';
 import { defaultRoles, roofStructures, startFaces, structureRoles, type StructureRole } from './structures';
+import { roofSource, sourceDetail, type SourceInfo } from './sources';
 
 const clone = <T>(v: T): T => structuredClone(v);
 const elkton = (): RoofResult => compactTakeoff(takeoffSchema.parse(clone(fixture)));
@@ -35,23 +36,38 @@ function startChoices(overhangIn = 12): ApplyChoices {
   const roles = { ...defaultRoles(r, ss), 'f3-4': 'garage' as const };
   return { overhangIn, house: startFaces(r, ss, roles, 'house'), garage: startFaces(r, ss, roles, 'garage') };
 }
+/** When Use was tapped, and what the sheet knew about the lookup (lib/roof/sources). */
+const AT = new Date('2026-12-01T12:30:00.000Z');
+function sourceInfo(r: RoofResult = elkton(), answers: Record<string, StructureRole> = { 'f3-4': 'garage' }): SourceInfo {
+  const structures = roofStructures(r);
+  return { lookupId: 'f3200000-0000-4000-8000-000000000001', confidence: 'check', confirmedBy: 'Eddie', structures, roles: structureRoles(r, structures, answers) };
+}
+const withSource = { source: sourceInfo(), now: AT };
 /** Today's choices: the garage counted in the attic, every face off for a garage. */
 const todayChoices = (overhangIn = 12): ApplyChoices => ({ overhangIn, house: defaultFaces(elkton(), 'house'), garage: defaultFaces(elkton(), 'garage') });
 
 describe('applyLookup: one path for Use and Start an estimate here', () => {
-  it('an attic takes the attic floor, with a line in its prep notes', () => {
+  it("an attic takes the attic floor and keeps where it came from; its prep notes stay the estimator's own (P1-A)", () => {
     const d = estimate();
     const attic = area(d, 'attic');
-    const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: attic.id }]);
+    const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: attic.id }], withSource);
     expect(res.refused).toBeNull();
-    expect(res.message).toBe('Square feet set to 1,970 (attic floor) from the satellite lookup, with a line in the prep notes.');
+    expect(res.message).toBe('Square feet set to 1,970 (attic floor) from the satellite lookup.');
     expect(res.applied).toEqual([{ areaId: attic.id, what: 'attic floor', sqft: 1970, wallRunFt: null, created: false, text: res.message }]);
     const after = area(res.draft, 'attic');
     expect(after.sqft).toBe(1970);
-    expect(after.prepNotes).toMatch(/^Hatch in the hall closet\.\nFrom satellite lookup:\n• Satellite \(Google imagery Jun 2023\): attic floor about 1,970 sq ft, /);
+    // Was a machine line under "From satellite lookup:" in the prep notes.
+    expect(after.prepNotes).toBe('Hatch in the hall closet.');
+    const source = res.draft.roofSources[attic.id]!;
+    expect(source).toMatchObject({ lookupId: 'f3200000-0000-4000-8000-000000000001', pick: 'floor', value: 1970, overhangIn: 12, excluded: [5], imagery: { year: 2023, month: 6 }, confidence: 'check', confirmedBy: 'Eddie', at: AT.toISOString() });
+    expect(source.structures.find((x) => x.id === 'f3-4')).toEqual({ id: 'f3-4', name: 'Lower roof', faces: [3, 4], role: 'garage' });
+    expect(sourceDetail(source, 'attic')).toBe('Attic floor 1,970 sq ft, 12" eaves off, face 5 left out. House checked by Eddie.');
     // Nothing else moved.
     expect(res.draft.areas.filter((a) => a.id !== attic.id)).toEqual(d.areas.filter((a) => a.id !== attic.id));
+    expect(Object.keys(res.draft.roofSources)).toEqual([attic.id]);
     expect(areaSchema.safeParse(after).success).toBe(true);
+    // A caller that says nothing about the lookup puts the number in with no source.
+    expect(applyLookup(d, elkton(), todayChoices(), [{ areaId: attic.id }]).draft.roofSources).toEqual({});
   });
 
   it('the roof deck when the attic is spray foam under the roof; a commercial area chooses the same way', () => {
@@ -59,7 +75,7 @@ describe('applyLookup: one path for Use and Start an estimate here', () => {
     const attic = area(d, 'attic');
     const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: attic.id, pick: 'deck' }]);
     expect(area(res.draft, 'attic').sqft).toBe(2170);
-    expect(res.message).toBe('Square feet set to 2,170 (roof deck) from the satellite lookup, with a line in the prep notes.');
+    expect(res.message).toBe('Square feet set to 2,170 (roof deck) from the satellite lookup.');
     const withCommercial = { ...d, areas: [...d.areas, newArea('commercial', ids())] };
     const c = applyLookup(withCommercial, elkton(), todayChoices(), [{ areaId: withCommercial.areas.at(-1)!.id, pick: 'deck' }]);
     expect(c.applied[0]).toMatchObject({ what: 'roof deck', sqft: 2170 });
@@ -68,17 +84,16 @@ describe('applyLookup: one path for Use and Start an estimate here', () => {
   it('with the garage answered: the attic leaves it out (1,370 / 1,530 at 18") and the garage takes its ceiling (490)', () => {
     const d = estimate();
     const choices = startChoices(18);
-    const res = applyLookup(d, elkton(), choices, [{ areaId: area(d, 'attic').id }, { areaId: area(d, 'garage').id }]);
+    const res = applyLookup(d, elkton(), choices, [{ areaId: area(d, 'attic').id }, { areaId: area(d, 'garage').id }], withSource);
     expect(res.applied.map((a) => [a.what, a.sqft])).toEqual([
       ['attic floor', 1370],
       ['garage ceiling', 490],
     ]);
     expect(area(res.draft, 'attic').sqft).toBe(1370);
     expect(area(res.draft, 'garage').sqft).toBe(490);
-    expect(area(res.draft, 'garage').prepNotes).toMatch(/garage ceiling about 490 sq ft, 18-inch eaves off, from faces 3 and 4\. Check on site\./);
-    expect(res.message).toBe(
-      'Attic: square feet set to 1,370 (attic floor) from the satellite lookup, with a line in the prep notes. Garage: square feet set to 490 (garage ceiling) from the satellite lookup, with a line in the prep notes.',
-    );
+    expect(sourceDetail(res.draft.roofSources[area(d, 'garage').id]!, 'garage')).toBe('Garage ceiling 490 sq ft, 18" eaves off, from faces 3 and 4. House checked by Eddie.');
+    expect(area(res.draft, 'garage').prepNotes).toBeNull();
+    expect(res.message).toBe('Attic: square feet set to 1,370 (attic floor) from the satellite lookup. Garage: square feet set to 490 (garage ceiling) from the satellite lookup.');
     expect(applyLookup(d, elkton(), choices, [{ areaId: area(d, 'attic').id, pick: 'deck' }]).applied[0]!.sqft).toBe(1530);
   });
 
@@ -91,12 +106,14 @@ describe('applyLookup: one path for Use and Start an estimate here', () => {
   it('exterior walls take the wall run in their measurement; with a wall height the square feet follow', () => {
     const d = estimate();
     const walls = area(d, 'walls');
-    const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: walls.id }]);
+    const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: walls.id }], withSource);
     // Roof Takeoff's 56.16 m wall run at 12": 184 ft.
     expect(res.message).toBe('Wall run set to 184 ft. Add the wall height in Measure to get the square feet.');
     expect(res.draft.measurements[walls.id]).toEqual({ ...newMeasurement('walls'), mode: 'walls', perimeter: '184' });
     expect(area(res.draft, 'walls').sqft).toBe(0);
-    expect(area(res.draft, 'walls').prepNotes).toMatch(/wall run about 184 ft/);
+    expect(area(res.draft, 'walls').prepNotes).toBeNull();
+    expect(res.draft.roofSources[walls.id]).toMatchObject({ pick: 'wall_run', value: 184, rough: false });
+    expect(sourceDetail(res.draft.roofSources[walls.id]!, 'walls')).toMatch(/^Wall run 184 ft, 12" eaves off, face 5 left out\. /);
     // A measurement with its height already in: the wall area is worked out.
     const measured = { ...d, measurements: { [walls.id]: { ...newMeasurement('walls'), wallHeight: '8' } } };
     const m = applyLookup(measured, elkton(), todayChoices(), [{ areaId: walls.id }]);
@@ -124,13 +141,20 @@ describe('applyLookup: one path for Use and Start an estimate here', () => {
     expect(named.draft.areas[0]!.name).toBe('Main attic');
   });
 
-  it("one short line in the prep notes (P0-D), replacing an earlier satellite line, keeping the estimator's own", () => {
+  it("Use again replaces the area's source; the prep notes are never touched (P1-A, was a line merged into them)", () => {
     const d = estimate();
     const attic = area(d, 'attic');
-    const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: attic.id }]);
-    expect(area(res.draft, 'attic').prepNotes).toBe(`Hatch in the hall closet.\n${NOTES_HEADER}\n• Satellite (Google imagery Jun 2023): attic floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site.`);
-    const again = applyLookup(res.draft, elkton(), todayChoices(18), [{ areaId: attic.id, pick: 'deck' }]);
-    expect(area(again.draft, 'attic').prepNotes).toMatch(/^Hatch in the hall closet\.\nFrom satellite lookup:\n• Satellite \(Google imagery Jun 2023\): roof deck about [\d,]+ sq ft, 18-inch eaves off, face 5 left out\. Check on site\.$/);
+    const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: attic.id }], withSource);
+    expect(res.draft.roofSources[attic.id]).toMatchObject({ pick: 'floor', value: 1970, overhangIn: 12 });
+    const again = applyLookup(res.draft, elkton(), todayChoices(18), [{ areaId: attic.id, pick: 'deck' }], { ...withSource, now: new Date('2026-12-01T13:00:00.000Z') });
+    expect(again.draft.roofSources[attic.id]).toMatchObject({ pick: 'deck', overhangIn: 18, at: '2026-12-01T13:00:00.000Z' });
+    expect(sourceDetail(again.draft.roofSources[attic.id]!, 'attic')).toMatch(/^Roof deck [\d,]+ sq ft, 18" eaves off, face 5 left out\. House checked by Eddie\.$/);
+    expect(area(again.draft, 'attic').prepNotes).toBe('Hatch in the hall closet.');
+    // A copy saved before P1-A (no sources at all) takes one too.
+    const old: Partial<EstimateDraft> = { ...d };
+    delete old.roofSources;
+    const fromOld = applyLookup(old as EstimateDraft, elkton(), todayChoices(), [{ areaId: attic.id }], withSource);
+    expect(Object.keys(fromOld.draft.roofSources)).toEqual([attic.id]);
   });
 
   it('skips what it can\'t fill, and says why; with nothing filled the draft comes back as it was', () => {
@@ -160,7 +184,7 @@ describe('applyLookup: one path for Use and Start an estimate here', () => {
     expect(applyLookup(d, huge, todayChoices(), [{ areaId: area(d, 'attic').id }]).message).toBe('Too big for one area. Measure it by hand.');
     // One filled, one skipped: the one filled is said.
     const mixed = applyLookup(d, r, todayChoices(), [{ areaId: area(d, 'attic').id }, { areaId: area(d, 'rim_joist').id }]);
-    expect([mixed.applied.length, mixed.skipped.length, mixed.message]).toEqual([1, 1, 'Square feet set to 1,970 (attic floor) from the satellite lookup, with a line in the prep notes.']);
+    expect([mixed.applied.length, mixed.skipped.length, mixed.message]).toEqual([1, 1, 'Square feet set to 1,970 (attic floor) from the satellite lookup.']);
   });
 
   it('never makes more areas than an estimate holds', () => {
@@ -264,7 +288,7 @@ describe('the area sheet shows the number Use puts in (one path)', () => {
           if (!job) continue;
           for (const pick of ['floor', 'deck'] as RoofPick[]) {
             const shown = lookupNumber(r, choices, job, pick);
-            const res = applyLookup(d, r, choices, [{ areaId: a.id, pick }]);
+            const res = applyLookup(d, r, choices, [{ areaId: a.id, pick }], { source: sourceInfo(r), now: AT });
             checked++;
             if (!shown.ok) {
               expect(res.applied, `${a.jobType} ${pick} ${overhangIn}`).toEqual([]);
@@ -274,8 +298,9 @@ describe('the area sheet shows the number Use puts in (one path)', () => {
             const done = res.applied[0]!;
             if ('wallRunFt' in shown) expect(done.wallRunFt).toBe(shown.wallRunFt);
             else expect(done.sqft, `${a.jobType} ${pick} ${overhangIn}`).toBe(shown.sqft);
-            // And the note is the one the sheet would write.
-            expect(res.draft.areas.find((x) => x.id === a.id)!.prepNotes).toBe(mergeNotes(a.prepNotes, shown.note));
+            // And the source is the one the sheet would keep; the prep notes are not touched.
+            expect(res.draft.roofSources[a.id]).toEqual(roofSource(r, shown.source, sourceInfo(r), AT));
+            expect(res.draft.areas.find((x) => x.id === a.id)!.prepNotes).toBe(a.prepNotes);
           }
         }
       }
@@ -299,17 +324,23 @@ describe('the area after Use: a toast with Undo', () => {
     expect(appliedToast({ sqft: null, wallRunFt: 184 })).toBe('Wall run 184 ft from satellite');
   });
 
-  it('Undo puts the square feet and the prep notes back as they were', () => {
+  it("Undo puts the square feet and the area's source back as they were", () => {
     const d = estimate();
     const attic = area(d, 'attic');
     const withSize = { ...d, areas: d.areas.map((a) => (a.id === attic.id ? { ...a, sqft: 1200 } : a)) };
     const before = areaParts(withSize, attic.id)!;
-    const res = applyLookup(withSize, elkton(), todayChoices(), [{ areaId: attic.id }]);
+    const res = applyLookup(withSize, elkton(), todayChoices(), [{ areaId: attic.id }], withSource);
     const after = areaParts(res.draft, attic.id)!;
-    expect([after.sqft, after.prepNotes?.split('\n')[0]]).toEqual([1970, 'Hatch in the hall closet.']);
+    expect([after.sqft, after.roofSource?.value]).toEqual([1970, 1970]);
     const undone = undoApply(res.draft, before, after);
     expect(undone.areas).toEqual(withSize.areas);
     expect(undone.measurements).toEqual(withSize.measurements);
+    expect(undone.roofSources).toEqual({});
+    // A second Use undone: the first one's source comes back.
+    const second = applyLookup(res.draft, elkton(), todayChoices(18), [{ areaId: attic.id, pick: 'deck' }], withSource);
+    const back = undoApply(second.draft, areaParts(res.draft, attic.id)!, areaParts(second.draft, attic.id)!);
+    expect(back.roofSources).toEqual(res.draft.roofSources);
+    expect(area(back, 'attic').sqft).toBe(1970);
   });
 
   it('a wall run comes out of the measurement again (the measurement goes when the lookup made it)', () => {
@@ -335,12 +366,14 @@ describe('the area after Use: a toast with Undo', () => {
     const d = estimate();
     const attic = area(d, 'attic');
     const before = areaParts(d, attic.id)!;
-    const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: attic.id }]);
+    const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: attic.id }], withSource);
     const after = areaParts(res.draft, attic.id)!;
     const typed = { ...res.draft, areas: res.draft.areas.map((a) => (a.id === attic.id ? { ...a, sqft: 2000 } : a)) };
     const undone = undoApply(typed, before, after);
     expect(area(undone, 'attic').sqft).toBe(2000);
     expect(area(undone, 'attic').prepNotes).toBe('Hatch in the hall closet.');
+    // The lookup's own source goes (the 2,000 typed is not from it).
+    expect(undone.roofSources).toEqual({});
   });
 
   it('never changes a signed or locked estimate, and an area that is gone is left alone', () => {
@@ -366,11 +399,11 @@ describe('the stored copy decides (the editor can lag a save)', () => {
     expect(area(res.draft, 'attic').sqft).toBe(1970);
   });
 
-  it('stored as sent or signed: refused, the very same draft back, even when the form still says draft', () => {
+  it('stored as sent or signed: refused, the very same draft back (sources too), even when the form still says draft', () => {
     const d = estimate();
     const before = clone(d);
     for (const status of ['sent', 'viewed', 'signed'] as const) {
-      const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: area(d, 'attic').id }], { stored: { status }, syncState: 'synced' });
+      const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: area(d, 'attic').id }], { stored: { status }, syncState: 'synced', ...withSource });
       expect(res.draft).toBe(d);
       expect(res.refused).toBe(status === 'signed' ? SIGNED_MESSAGE : SENT_MESSAGE);
     }
@@ -384,13 +417,15 @@ describe('Start an estimate here: the new estimate has its areas filled (P0-D)',
     const { choices, parts } = pageChoices(r);
     const d = blank('3 Cross Gable Ct');
     const before = clone(d);
-    const res = startEstimate(d, r, choices, parts, { uuid: ids() });
+    const res = startEstimate(d, r, choices, parts, { uuid: ids(), source: sourceInfo(r, {}), now: AT });
     expect(res.draft.areas.map((a) => [a.name, a.jobType, a.sqft])).toEqual([['Attic', 'attic', 1610]]);
     expect(res.open).toBe(res.draft.areas[0]!.id);
     expect(res.note).toBe('A new estimate for 3 Cross Gable Ct with an Attic area of 1,610 sq ft.');
     // Ready: the area passes the estimate's checks.
     expect(areaSchema.safeParse(res.draft.areas[0]).success).toBe(true);
-    expect(res.draft.areas[0]!.prepNotes).toBe('From satellite lookup:\n• Satellite (Google imagery May 2024): attic floor about 1,610 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
+    // Where it came from is kept with the area (P1-A); the prep notes start empty.
+    expect(res.draft.areas[0]!.prepNotes).toBeNull();
+    expect(sourceDetail(res.draft.roofSources[res.open]!, 'attic')).toBe('Attic floor 1,610 sq ft, 12" eaves off, face 5 left out. House checked by Eddie.');
     // The rest of the estimate is as given, and the draft given is not changed.
     expect(res.draft.property).toEqual(d.property);
     expect(d).toEqual(before);
@@ -447,5 +482,15 @@ describe('Start an estimate here: the new estimate has its areas filled (P0-D)',
         expect(res.draft.areas[0]!.sqft).toBe(ten(f.floorSqft));
       }
     }
+  });
+});
+
+describe('the source never makes the estimate invalid', () => {
+  it('a source the draft would refuse is left out; the number still goes in', () => {
+    const d = estimate();
+    const attic = area(d, 'attic');
+    const res = applyLookup(d, elkton(), todayChoices(), [{ areaId: attic.id }], { source: { ...sourceInfo(), confirmedBy: 'x'.repeat(200) }, now: AT });
+    expect(area(res.draft, 'attic').sqft).toBe(1970);
+    expect(res.draft.roofSources).toEqual({});
   });
 });

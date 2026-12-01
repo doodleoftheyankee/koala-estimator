@@ -13,7 +13,7 @@
 // roof tapped on the photo is titled by the house it is near).
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { db, newLocalEstimate, switchUser, type CachedProfile } from '@/lib/offline/db';
-import { fetchRecentLookups, fetchSavedLookup, houseLookup, LookupFailed, seedHouse, showLookup, startRoofLookup } from '@/lib/offline/roofLookup';
+import { fetchRecentLookups, fetchSavedLookup, houseLookup, LookupFailed, seedHouse, setLookupViewer, showLookup, startRoofLookup } from '@/lib/offline/roofLookup';
 import { lookupAddress, NOT_CONFIGURED_MESSAGE, parseLatLng, pitchText, roundSqft, whenText, type LatLng } from '@/lib/roof/lookup';
 import { startAddresses, type UsAddress } from '@/lib/roof/address';
 import type { RecentLookup } from '@/lib/roof/recent';
@@ -26,7 +26,7 @@ import { Banner, Button, Card, CloudOff, cx, Field, House, HousePlus, Icon, Icon
 import { PageHeader } from '@/components/shell';
 import { useOnline } from '../hooks';
 import { BlockedLink, HouseReadout, ShareMenu, TakeoffBody, TakeoffDock, TARGETS, useTakeoff, type Takeoff } from '../measure/RoofTakeoff';
-import { useRoofConfigured } from '../measure/RoofLookup';
+import { sourceInfo, useRoofConfigured } from '../measure/RoofLookup';
 import { lowerRoofBlock } from '../measure/roof/StructuresList';
 
 const noSubscribe = () => () => undefined;
@@ -62,6 +62,8 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
   });
   const box = useRef<HTMLInputElement>(null);
   const owner = profile.role === 'owner';
+  // The house check is the person's own ("Confirmed today 7:30 AM by Pat").
+  useEffect(() => setLookupViewer(profile), [profile]);
   const docked = Boolean(shown && (t.state.running || (t.result && t.last)));
   const folded = Boolean(shown) && !editing;
 
@@ -278,7 +280,8 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
     try {
       const blank = newDraft();
       blank.property = { ...blank.property, ...parsed };
-      const { draft, open } = startEstimate({ ...blank, areas: [] }, t.last.result, choices, { structures: t.structures, roles: t.roles });
+      // The new areas keep where their numbers came from (lib/roof/sources).
+      const { draft, open } = startEstimate({ ...blank, areas: [] }, t.last.result, choices, { structures: t.structures, roles: t.roles }, { source: sourceInfo(t) });
       await switchUser(profile);
       await db().estimates.put(newLocalEstimate(draft, profile.userId));
       seedHouse({
@@ -289,6 +292,7 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
         faces: t.state.faces,
         roles: t.state.roles,
         confirmed: t.state.confirmed,
+        check: t.state.check,
         wastePct: t.state.wastePct,
       });
       // A full page load: the field app opens an estimate from ?e= when it starts, here on the

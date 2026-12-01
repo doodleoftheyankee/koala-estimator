@@ -195,6 +195,7 @@ export function TakeoffBody({
               job={job}
               confidence={t.confidence!}
               confirmed={state.confirmed}
+              check={state.check}
               picking={t.picking}
               busy={running}
               heading={heading}

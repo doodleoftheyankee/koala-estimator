@@ -20,6 +20,8 @@ import { currentRFromDepth, withExistingChange } from '@/lib/pricing/rPerInch';
 import { lookupAddress, ROOF_LOOKUP_JOBS } from '@/lib/roof/lookup';
 import { applyLookup, applyRefusal, appliedToast, areaParts, undoApply } from '@/lib/roof/apply';
 import { RoofLookupButton, RoofLookupSheet, type RoofUse } from './measure/RoofLookup';
+import { SourceTag } from './measure/roof/SourceTag';
+import { sourceCurrent } from '@/lib/roof/sources';
 
 const EXISTING = EXISTING_MATERIALS;
 const CAVITY_DEPTHS = [
@@ -82,7 +84,13 @@ export function AreasStep({
   const remove = (id: string) => {
     void removeAreaPhotos(id);
     update((d) => {
-      return { ...d, areas: d.areas.filter((a) => a.id !== id), measurements: without(d.measurements, id), photoReads: without(d.photoReads, id) };
+      return {
+        ...d,
+        areas: d.areas.filter((a) => a.id !== id),
+        measurements: without(d.measurements, id),
+        photoReads: without(d.photoReads, id),
+        roofSources: without(d.roofSources ?? {}, id),
+      };
     });
   };
 
@@ -117,12 +125,14 @@ export function AreasStep({
   };
   /**
    * Uses a satellite lookup (lib/roof/apply, the one path the Roof lookup page's Start takes too):
-   * the area's square feet, or the wall run in its measurement, plus a prep-note line. The area
-   * comes into view with what was set, and a toast offers Undo (the square feet, the note and the
-   * measurement as they were). A quote that is out or signed takes nothing and says why.
+   * the area's square feet, or the wall run in its measurement, and where it came from (its source
+   * tag; the prep notes stay the estimator's own). The area comes into view with what was set, and a
+   * toast offers Undo (the square feet, the measurement and the source as they were). A quote that
+   * is out or signed takes nothing and says why.
    */
   const applyRoof = (id: string, u: RoofUse) => {
-    const lock = () => ({ syncState: storedNow.current?.syncState ?? null, stored: storedNow.current ?? null });
+    const now = new Date();
+    const lock = () => ({ syncState: storedNow.current?.syncState ?? null, stored: storedNow.current ?? null, source: u.source, now });
     const targets = [{ areaId: id, pick: u.pick }];
     const res = applyLookup(draft, u.result, u.choices, targets, lock());
     setLookingUp(null);
@@ -205,6 +215,11 @@ export function AreasStep({
                     <Alert tone={roofDone.ok ? 'green' : 'amber'}>{roofDone.text}</Alert>
                   </div>
                 ) : null}
+                {(() => {
+                  // Where the number came from, while the area still has it (a number typed over it isn't the satellite's).
+                  const source = draft.roofSources?.[a.id];
+                  return source && sourceCurrent(source, a, draft.measurements[a.id]) ? <SourceTag source={source} jobType={a.jobType} /> : null;
+                })()}
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="Square feet">
                     <NumberInput id={`area-${a.id}-sqft`} value={a.sqft || null} onValue={(v) => set(a.id, { sqft: v ?? 0 })} placeholder="0" />
