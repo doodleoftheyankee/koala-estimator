@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { priceEstimate } from '@/lib/pricing';
 import { computeDeviationFlags } from '@/lib/learning/deviation';
+import { linkAppointmentEstimate } from '@/lib/server/appointmentLink';
 import { authorize } from '@/lib/server/auth';
 import { loadPricingBundle } from '@/lib/server/bundle';
 import { createClient } from '@/lib/supabase/server';
@@ -80,6 +81,9 @@ export async function POST(request: NextRequest) {
 
   const result = data as { status: 'applied' | 'conflict' | 'locked'; row_version: number; server_doc?: unknown };
   if (result.status === 'applied') {
+    // Started from a booked visit: link the visit to the estimate (only while the visit has none).
+    // Never part of the sync's answer: a link that fails is logged and the next sync tries again.
+    await linkAppointmentEstimate(supabase, draft.appointmentId, draft.id);
     return NextResponse.json({ status: 'applied', rowVersion: result.row_version, bundleHash, repriced: draft.bundleHash !== bundleHash } satisfies SyncResponse);
   }
   return NextResponse.json(

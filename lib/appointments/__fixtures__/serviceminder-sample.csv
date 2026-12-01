@@ -1,0 +1,11 @@
+﻿Id,ContactId,Service,Parts,ScheduledStart,Duration,Timeframe,ActualStart,ActualDuration,Name,Email,Phone,Address1,Address2,City,State,Zip,ServiceAgentName,AdditionalAgents,Notes,Constraints,FlashMessage,EnRouteDisplay,GeoZones,How did you hear about us?,Attic access
+90001,C501,Evaluation,Sales,12/1/2026 8:15:00 AM,1 hour,8:00 AM - 9:00 AM,,,Pat Example,Pat.Example@Example.com,(555) 010-0101,12 Sample Street,,Testville,PA,19001,Riley Tester,,"Ask for ""Pat Jr."" at the door, ring twice",,,,North,Neighbor,
+90002,C502,Evaluation,"Sales, Sales",12/1/2026 12:30:00 PM,1 hour 30 mins,12:00 PM - 1:00 PM,,,Sam Placeholder,,555-010-0102,34 Fictional Ave,Apt 2,Sampleton,md,21000,Morgan Sample,,,,,,South,,
+90003,C503,Residential Retrofit,"Closed Cell 2"" LP, Closed Cell 2"" LP, Closed Cell 2"" LP, Air Sealing, Fall Rebate, Sales",12/2/2026 7:00:00 AM,1 day,7:00 AM - 7:30 AM,,,Alex Sample,alex.sample@example.com,(555) 010-0103,56 Imaginary Rd,,Testville,PA,19001,Kendall Crewman,Blake Installer,"Customer paid a $1,200 deposit (about $450 left).
+Total 450.00 due at the end, bring the invoice.",Mornings only,Dog in yard - use the side gate,,North,Online search,Pull-down stairs
+90004,C504,Residential Retrofit,"Open Cell 5.5"" Wall, Open Cell 5.5"" Wall, Tax Credit Paperwork",12/3/2026 9:00:00 AM,4 hours,,,,Jordan Placeholder,jordan.p@example.com,555.010.0104,78 Nowhere Lane,,Sampleton,New Jersey,8001,Kendall Crewman,"Taylor Fieldhand, Blake Installer",,,Gate code 1234,,East,,Attic hatch in closet
+90005,C505,Evaluation,,12/4/2026 12:15:00 PM,30 mins,,,,Casey Example,casey@example.com,(555) 010-0105,90 Pretend Court,,Testville,PA,19002,Riley Tester,,,,,,,Mailer,
+90006,C506,Residential Retrofit,Air Sealing,12/7/2026 8:00:00 AM,2 hours,,,,Drew Sample,,(555) 010-0106,11 Madeup Blvd,,Sampleton,PA,19003,Jamie Office,"Kendall Crewman, Taylor Fieldhand",,,,,,,
+90007,C507,Evaluation,,3/8/2026 2:30:00 AM,1 hour,,,,Robin Example,robin@example.com,(555) 010-0107,22 Test Street,,Testville,PA,19001,Riley Tester,,,,,,,,
+90008,C508,Evaluation,,11/1/2026 1:30:00 AM,45 mins,,,,Lee Sample,lee@example.com,(555) 010-0108,44 Example Way,,Sampleton,PA,19003,Morgan Sample,,,,,,,,
+

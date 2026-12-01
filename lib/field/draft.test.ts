@@ -44,3 +44,27 @@ describe('withDraftDefaults', () => {
     expect(withDraftDefaults(legacy).deviationAcks).toEqual(parsed.deviationAcks);
   });
 });
+
+describe('withDraftDefaults: appointmentId (booked visits)', () => {
+  it('a draft saved before booked visits was not started from one', () => {
+    const d: Partial<EstimateDraft> = base();
+    delete d.appointmentId;
+    const adopted = withDraftDefaults(d as EstimateDraft);
+    expect(adopted.appointmentId).toBeNull();
+    expect(adopted).toEqual({ ...d, appointmentId: null });
+  });
+
+  it('keeps the visit a draft was started from, and the same object when nothing is missing', () => {
+    const d = { ...base(), appointmentId: 'a7000000-0000-0000-0000-000000000001' };
+    expect(withDraftDefaults(d)).toBe(d);
+    expect(withDraftDefaults({ ...d, appointmentId: 42 } as unknown as EstimateDraft).appointmentId).toBeNull();
+  });
+
+  it('agrees with the schema default the server applies', () => {
+    const d: Partial<EstimateDraft> = base();
+    delete d.appointmentId;
+    const legacy = d as EstimateDraft;
+    const parsed = draftSchema.parse({ ...legacy, customer: { ...legacy.customer, firstName: 'A', lastName: 'B' }, property: { ...legacy.property, street: 'x', zip: '19711' } });
+    expect(withDraftDefaults(legacy).appointmentId).toBe(parsed.appointmentId);
+  });
+});

@@ -1,7 +1,10 @@
 'use client';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { db, getCachedBundle, getMeta, META, newLocalEstimate, switchUser, type CachedProfile } from '@/lib/offline/db';
-import { AuthRequiredError, fetchEstimate, isReachable, onReachChange, refreshBundle, syncAll } from '@/lib/offline/sync';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { FieldAppointment } from '@/lib/appointments/wire';
+import { db, getCachedAppointments, getCachedBundle, getMeta, META, newLocalEstimate, switchUser, type CachedProfile } from '@/lib/offline/db';
+import { AuthRequiredError, fetchEstimate, isReachable, onReachChange, refreshAppointments, refreshBundle, syncAll } from '@/lib/offline/sync';
+import { draftFromAppointment } from '@/lib/field/appointmentDraft';
+import { appointmentAction, localEstimatesByAppointment, missingEstimateNotice } from '@/lib/field/appointments';
 import { bundleForNewEstimate, newEstimatePlace } from '@/lib/field/newPlace';
 import { newDraft } from '@/lib/sync/draft';
 import { estimateHref, openFromSearch, type FixTarget } from '@/lib/field/fix';
@@ -29,6 +32,12 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
   // without a town and state, which the editor fills when the bundle comes (review B flow-B13).
   const [starting, setStarting] = useState(false);
   const [placePending, setPlacePending] = useState<string | null>(null);
+  // A booked visit whose estimate could not be opened, or a /field?appt= link to a visit this
+  // phone does not have: said on the list, with Start estimate when the estimate is not one this
+  // phone may open (startFrom).
+  const [notice, setNotice] = useState<{ text: string; startFrom: FieldAppointment | null } | null>(null);
+  // One Start estimate at a time: a second tap while the first is starting opens nothing new.
+  const opening = useRef(false);
   const lastSync = useLive(() => getMeta<string>(META.lastSync), [], null as string | null);
   // Koala's database or sign-in service not answering (L36): the phone keeps working on its own copy.
   const reachable = useSyncExternalStore(onReachChange, isReachable, () => true);
@@ -52,25 +61,62 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
   // switching screens never needs the network.
   const go = useCallback((v: View) => {
     setView(v);
+    setNotice(null);
     const url = v.kind === 'edit' ? estimateHref(v.id) : '/field';
     window.history.replaceState(null, '', url);
     window.scrollTo(0, 0);
   }, []);
 
-  const createEstimate = useCallback(async () => {
-    // A new estimate starts in the town and state the bundle names, as a pair (L32, OD14), as the
-    // phone last downloaded it, so it works offline too. On a phone's first open there is no bundle
-    // yet: online, it waits for it, at most 3 s; one that starts blank is filled when it comes.
-    const cached = await getCachedBundle();
-    const wait = !cached && navigator.onLine;
-    if (wait) setStarting(true);
-    const place = newEstimatePlace(await bundleForNewEstimate(cached, refreshBundle, navigator.onLine));
-    const draft = newDraft(new Date(), undefined, place ?? undefined);
-    await db().estimates.put(newLocalEstimate(draft, profile.userId));
-    setPlacePending(place ? null : draft.id);
-    setStarting(false);
-    go({ kind: 'edit', id: draft.id });
-  }, [go, profile.userId]);
+  const createEstimate = useCallback(
+    async (appt?: FieldAppointment) => {
+      // A new estimate starts in the town and state the bundle names, as a pair (L32, OD14), as the
+      // phone last downloaded it, so it works offline too. On a phone's first open there is no bundle
+      // yet: online, it waits for it, at most 3 s; one that starts blank is filled when it comes.
+      // Started from a booked visit, it takes the visit's customer and address (and its town and
+      // state, when the booking has them) and remembers the visit (lib/field/appointmentDraft.ts).
+      const cached = await getCachedBundle();
+      const wait = !cached && navigator.onLine;
+      if (wait) setStarting(true);
+      const place = newEstimatePlace(await bundleForNewEstimate(cached, refreshBundle, navigator.onLine));
+      const fresh = newDraft(new Date(), undefined, place ?? undefined);
+      const draft = appt ? draftFromAppointment(fresh, appt) : fresh;
+      await db().estimates.put(newLocalEstimate(draft, profile.userId));
+      setPlacePending(!draft.property.city.trim() && !draft.property.state.trim() ? draft.id : null);
+      setStarting(false);
+      go({ kind: 'edit', id: draft.id });
+    },
+    [go, profile.userId],
+  );
+
+  // Start estimate / Open estimate on a booked visit (its card, or a /field?appt=<id> link): the
+  // estimate started from it on this phone, else the one the office's copy is linked to (fetched
+  // when online), else a new one. Never a second estimate for a visit this phone started.
+  const fromAppointment = useCallback(
+    async (appt: FieldAppointment) => {
+      if (opening.current) return;
+      opening.current = true;
+      try {
+        const mine = await db().estimates.where('ownerId').equals(profile.userId).toArray();
+        const action = appointmentAction(appt, localEstimatesByAppointment(mine));
+        if (action.kind === 'start') {
+          await createEstimate(appt);
+          return;
+        }
+        const id = action.estimateId;
+        if (!(await db().estimates.get(id)) && navigator.onLine) await fetchEstimate(id, profile.userId);
+        if (await db().estimates.get(id)) go({ kind: 'edit', id });
+        else {
+          go({ kind: 'list' });
+          // Koala answered and still did not give it: not this phone's to open (never "no signal").
+          const missing = missingEstimateNotice({ online: navigator.onLine, reachable: isReachable() });
+          setNotice({ text: missing.text, startFrom: missing.offerStart ? appt : null });
+        }
+      } finally {
+        opening.current = false;
+      }
+    },
+    [createEstimate, go, profile.userId],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -78,8 +124,25 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
       await switchUser(profile);
       const params = new URLSearchParams(window.location.search);
       const id = params.get('e');
+      const apptId = params.get('appt');
       if (params.get('new') === '1') await createEstimate();
-      else if (id) {
+      else if (apptId) {
+        // A booked visit's link: from the phone's copy, downloaded first when it is not there yet.
+        const find = async () => (await getCachedAppointments(profile.userId))?.items.find((a) => a.id === apptId) ?? null;
+        let appt = await find();
+        if (!appt && navigator.onLine) {
+          await refreshAppointments(profile.userId).catch((e) => {
+            if (e instanceof AuthRequiredError) setSignedOut(true);
+          });
+          appt = await find();
+        }
+        if (cancelled) return;
+        if (appt) await fromAppointment(appt);
+        else {
+          go({ kind: 'list' });
+          setNotice({ text: 'That booked visit is not in your list on this phone. It may have moved to another day or another person.', startFrom: null });
+        }
+      } else if (id) {
         if (!(await db().estimates.get(id)) && navigator.onLine) await fetchEstimate(id, profile.userId);
         const found = Boolean(await db().estimates.get(id));
         // A link may ask for a step and an area ("Start an estimate here": the Areas step with the
@@ -153,6 +216,23 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
               </Banner>
             </div>
           ) : null}
+          {notice && view.kind === 'list' ? (
+            <div className="px-4 pt-4">
+              <Banner
+                tone="info"
+                title="Booked visit"
+                action={
+                  notice.startFrom ? (
+                    <Button size="sm" onClick={() => void createEstimate(notice.startFrom ?? undefined)}>
+                      Start estimate
+                    </Button>
+                  ) : undefined
+                }
+              >
+                {notice.text}
+              </Banner>
+            </div>
+          ) : null}
           {view.kind === 'list' ? (
             <EstimateList
               title={profile.role === 'estimator' ? 'Estimates' : 'Field app'}
@@ -162,8 +242,9 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
               lastSync={lastSync}
               showRoofLookup={!roofIsTab}
               onOpen={(id) => go({ kind: 'edit', id })}
-              onNew={createEstimate}
+              onNew={() => void createEstimate()}
               onSync={syncNow}
+              onAppointment={(appt) => void fromAppointment(appt)}
             />
           ) : (
             <EstimateEditor

@@ -1,7 +1,10 @@
 'use client';
 // Sign-out that first drops this device's cached app shells (public/sw.js 'clear-user-data'):
-// they embed the signed-in user's profile, and the /field shell shows prices. Unsynced drafts in
-// IndexedDB stay, parked until their owner signs back in (lib/offline/db.ts switchUser).
+// they embed the signed-in user's profile, and the /field shell shows prices. The booked
+// appointments copied into IndexedDB (customers' names, phones, addresses and the booking's notes,
+// in the field app's and the crew app's databases) go too: they are only a copy of the server's.
+// Unsynced drafts in IndexedDB stay, parked until their owner signs back in (lib/offline/db.ts
+// switchUser).
 // The account menu (components/shell) shows it on every staff page.
 import type { FormEvent } from 'react';
 import { buttonClass } from './daymark/Button';
@@ -18,11 +21,18 @@ async function clearShells(): Promise<void> {
   });
 }
 
+/** Every booked-appointment copy on this device (lib/offline/appointmentCopies.ts, loaded only now). */
+async function clearAppointmentCopies(): Promise<void> {
+  const { purgeAppointmentCopies } = await import('@/lib/offline/appointmentCopies');
+  await purgeAppointmentCopies(null);
+}
+
 export function SignOutButton({ block = false, disabled = false, className }: { block?: boolean; disabled?: boolean; className?: string }) {
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
-    await clearShells().catch(() => undefined);
+    // Both never hold up sign-out (each gives up after a moment).
+    await Promise.all([clearShells().catch(() => undefined), clearAppointmentCopies().catch(() => undefined)]);
     form.submit();
   }
   return (

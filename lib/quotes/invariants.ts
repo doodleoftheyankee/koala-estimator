@@ -413,6 +413,7 @@ export function sampleDraft(args: { id: string; input: EstimateInput; selectedTi
     selectedTier: args.selectedTier,
     notes: '',
     crewNotes: '',
+    appointmentId: null,
     rowVersion: null,
     bundleHash: null,
     lastQuote: null,

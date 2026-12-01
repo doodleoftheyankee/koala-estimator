@@ -184,14 +184,25 @@ export type CrewViewRow = z.infer<typeof crewViewRowSchema>;
  * carry one (the seeded "Open-cell set (~$1,800/set at full yield, per board ft)", or a name the
  * owner types), and a signed job keeps the names it was priced with (readiness walk W2). A
  * bracketed note with a dollar amount goes; a bare amount left elsewhere goes too.
+ *
+ * The rules run again until nothing more comes out: joining the spaces after a $ ("$  450", or
+ * no-break spaces pasted from a web page) or around an amount it took out can make a new "$ 450",
+ * and one pass would leave it. The same amounts go, nothing more (the database's
+ * appointment_crew_text does the same for booking text).
  */
 export function withoutPrices(text: string): string {
-  return text
-    .replace(/\s*\([^()]*\$[^()]*\)/g, '')
-    .replace(/~?\$\s?\d[\d,]*(\.\d+)?(\s?\/\s?[a-z]+)?/gi, '')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/\s+([,.;:])/g, '$1')
-    .trim();
+  let out = text;
+  // Each pass that changes the text makes it shorter, so this ends.
+  for (let prev = ''; out !== prev; ) {
+    prev = out;
+    out = out
+      .replace(/\s*\([^()]*\$[^()]*\)/g, '')
+      .replace(/~?\$\s?\d[\d,]*(\.\d+)?(\s?\/\s?[a-z]+)?/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\s+([,.;:])/g, '$1')
+      .trim();
+  }
+  return out;
 }
 
 /**

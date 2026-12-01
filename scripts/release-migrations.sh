@@ -58,6 +58,24 @@ diff "$OUT/0-main.grants.txt" "$OUT/1-first.grants.txt" | grep '^[<>]' | sed 's/
 echo "  pin_attempts and pin_device_attempts grants (the service role only; anon and authenticated must not be listed):"
 grep -E ' pin_(device_)?attempts ' "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
 if grep -qE '^(anon|authenticated) pin_(device_)?attempts ' "$OUT/2-second.grants.txt"; then echo "  PIN TABLES GRANTED TO AN API ROLE"; exit 1; fi
+# Booked appointments (20261201000001_appointments.sql): the public has nothing on the tables or the
+# crew view; signed-in users only read appointments, imports and the crew view (RLS and the view
+# decide what) and write only the mappings (owner and office, by policy); only the server (service
+# role) calls appointments_apply_import.
+AP_TABLES='(appointments|appointment_imports|appointment_service_kinds|appointment_people|appointment_hidden_parts|crew_appointment_view)'
+echo "  appointment tables and crew_appointment_view grants (anon must not be listed; authenticated reads appointments, imports and the view):"
+grep -E " $AP_TABLES " "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
+if grep -qE "^anon $AP_TABLES " "$OUT/2-second.grants.txt"; then echo "  APPOINTMENTS GRANTED TO THE PUBLIC"; exit 1; fi
+if grep -qE '^authenticated (appointments|appointment_imports|crew_appointment_view) .*(INSERT|UPDATE|DELETE|TRUNCATE)' "$OUT/2-second.grants.txt"; then
+  echo "  SIGNED-IN USERS CAN WRITE APPOINTMENTS"; exit 1
+fi
+AP_FN=$(q $A "select has_function_privilege('authenticated', 'appointments_apply_import(jsonb, jsonb)', 'execute')
+                  or has_function_privilege('anon', 'appointments_apply_import(jsonb, jsonb)', 'execute')
+                  or has_function_privilege('anon', 'import_appointments(jsonb, jsonb)', 'execute')
+                  or has_function_privilege('anon', 'link_appointment_estimate(uuid, uuid)', 'execute')
+                  or not has_function_privilege('service_role', 'appointments_apply_import(jsonb, jsonb)', 'execute')")
+if [ "$AP_FN" != f ]; then echo "  APPOINTMENT FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
+echo "  appointments_apply_import: the service role only; import_appointments and link_appointment_estimate: signed-in users only"
 echo "  what the first run changed in the schema (pg_dump lines added or removed, first 60):"
 diff <(sort "$OUT/0-main.schema.sql") <(sort "$OUT/1-first.schema.sql") | grep '^[<>]' | grep -v '^[<>] *$' | grep -v '^[<>] *--' | cut -c1-160 | sed 's/^/    /' | head -60 || true
 
