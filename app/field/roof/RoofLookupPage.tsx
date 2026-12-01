@@ -1,26 +1,33 @@
 'use client';
 // The Roof lookup page: the whole roof takeoff for any address, without an estimate, in the
 // Daymark field register. One address box (?address= fills it in but never looks it up; "lat,lng",
-// from an old Roof Takeoff map-pin link, is looked up as that spot), then the same parts as the
-// area sheet in this page's own layout (the photo and the house check first, then the attic floor
-// and roof deck, beside each other on a desktop), the recent lookups (opening one shows the saved
-// lookup, no new Google call; a roof tapped on the photo is titled by the house it is near), and
-// "Start an estimate here" in the dock: a new estimate with the house's address and an Attic area
-// that already has this lookup (a roof tapped on the photo too).
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+// from an old Roof Takeoff map-pin link, is looked up as that spot). Once a lookup runs or shows,
+// the box folds into a one-line address bar (the address, an Edit pencil that opens the box again,
+// and the ⋯ menu: Print or save PDF, Copy summary, New lookup), and the screen is the takeoff's
+// (the photo, how far to trust it with the house check, Adjust; the photo beside the rest on a
+// desktop). The dock holds the attic floor, roof deck and pitch, live, and "Start an estimate
+// here": a new estimate with the house's address, an Attic area filled with the attic floor (and a
+// Garage area with its ceiling when a lower roof is answered Garage) through lib/roof/apply, and
+// this lookup handed over (a roof tapped on the photo too); it opens on the Areas step at the Attic.
+// Under the takeoff, the recent lookups (opening one shows the saved lookup, no new Google call; a
+// roof tapped on the photo is titled by the house it is near).
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { db, newLocalEstimate, switchUser, type CachedProfile } from '@/lib/offline/db';
 import { fetchRecentLookups, fetchSavedLookup, houseLookup, LookupFailed, seedHouse, showLookup, startRoofLookup } from '@/lib/offline/roofLookup';
 import { lookupAddress, NOT_CONFIGURED_MESSAGE, parseLatLng, pitchText, roundSqft, whenText, type LatLng } from '@/lib/roof/lookup';
-import { atticFloorNote } from '@/lib/roof/roofing';
-import { estimateAddress } from '@/lib/roof/address';
+import { startAddresses, type UsAddress } from '@/lib/roof/address';
 import type { RecentLookup } from '@/lib/roof/recent';
-import { newArea, newDraft } from '@/lib/sync/draft';
+import { newDraft } from '@/lib/sync/draft';
+import { startEstimate, type ApplyChoices } from '@/lib/roof/apply';
+import { startFaces } from '@/lib/roof/structures';
+import { estimateHref } from '@/lib/field/fix';
 import { num } from '@/lib/format';
-import { Banner, Button, Card, CloudOff, cx, Dock, Field, House, HousePlus, Icon, Input, LoaderCircle, Pointer, Satellite, Search, SignLabel } from '@/components/daymark';
+import { Banner, Button, Card, CloudOff, cx, Field, House, HousePlus, Icon, IconButton, Input, LoaderCircle, PencilLine, Pointer, Satellite, Search, Tag, X } from '@/components/daymark';
 import { PageHeader } from '@/components/shell';
 import { useOnline } from '../hooks';
-import { sqftValue, TakeoffBody, useTakeoff, type Takeoff } from '../measure/RoofTakeoff';
+import { BlockedLink, HouseReadout, ShareMenu, TakeoffBody, TakeoffDock, TARGETS, useTakeoff, type Takeoff } from '../measure/RoofTakeoff';
 import { useRoofConfigured } from '../measure/RoofLookup';
+import { lowerRoofBlock } from '../measure/roof/StructuresList';
 
 const noSubscribe = () => () => undefined;
 /** The address from ?address= (trimmed, at most 200 characters), once on the phone. */
@@ -44,6 +51,8 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
   const text = typed ?? prefill;
   const [formError, setFormError] = useState<string | null>(null);
   const [shown, setShown] = useState<Shown | null>(null);
+  // The address box, open again over a lookup on screen (the Edit pencil).
+  const [editing, setEditing] = useState(false);
   const t = useTakeoff({
     estimateId: null,
     areaId: null,
@@ -53,7 +62,8 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
   });
   const box = useRef<HTMLInputElement>(null);
   const owner = profile.role === 'owner';
-  const docked = Boolean(t.result && t.last && shown);
+  const docked = Boolean(shown && (t.state.running || (t.result && t.last)));
+  const folded = Boolean(shown) && !editing;
 
   const lookUp = (e: FormEvent) => {
     e.preventDefault();
@@ -63,6 +73,7 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
       return;
     }
     setFormError(null);
+    setEditing(false);
     const pin = parseLatLng(address);
     if (pin) {
       // A spot ("lat,lng"): looked up there, like a roof tapped on the photo.
@@ -80,35 +91,51 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
     startIfNew(address, null);
   };
 
-  const editAddress = () => {
+  // The pencil (and a failed lookup's Edit address) opens the box with the cursor in it.
+  const editAddress = () => setEditing(true);
+  useEffect(() => {
+    if (!editing) return;
     box.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     box.current?.focus();
     box.current?.select();
-  };
+  }, [editing]);
 
   return (
     <>
-      <main className="mx-auto w-full max-w-2xl space-y-5 px-4 pt-5 pb-8 lg:max-w-5xl lg:px-8 lg:pt-8">
-        <PageHeader
-          title={
-            <span className="inline-flex items-center gap-2.5">
-              <Icon icon={Satellite} size="l" />
-              Roof lookup
-            </span>
-          }
-          description="Measure any roof from Google's aerial photo. No estimate needed."
-        />
+      {/* --photo-room: what else shares the first screen with the photo (the bar, the house check, the dock and the tab bar). */}
+      <main className={cx('mx-auto w-full max-w-2xl px-4 pb-8 [--photo-room:480px] lg:max-w-5xl lg:px-8 lg:pt-8 lg:[--photo-room:180px]', folded ? 'space-y-4 pt-3' : 'space-y-5 pt-5')}>
+        {folded ? (
+          <h1 className="sr-only">Roof lookup</h1>
+        ) : (
+          <PageHeader
+            title={
+              <span className="inline-flex items-center gap-2.5">
+                <Icon icon={Satellite} size="l" />
+                Roof lookup
+              </span>
+            }
+            description="Measure any roof from Google's aerial photo. No estimate needed."
+          />
+        )}
 
-        {!online ? (
+        {!online && !folded ? (
           <Banner tone="hazard" icon={CloudOff} title="Offline." live={false}>
             The roof lookup needs internet. Your estimates still work offline.
           </Banner>
-        ) : !configured ? (
+        ) : online && !configured ? (
           <Banner tone="warn" live={false}>
             {NOT_CONFIGURED_MESSAGE}
           </Banner>
         ) : null}
 
+        {folded && shown ? (
+          <AddressBar
+            label={shown.label}
+            offline={!online}
+            onEdit={editAddress}
+            menu={<ShareMenu data={t.data} busy={Boolean(t.state.running)} onNewLookup={t.result ? () => t.start({ pin: t.last?.pin ?? null, fresh: true }) : null} />}
+          />
+        ) : (
         <Card className="lg:max-w-2xl">
           <form onSubmit={lookUp} className="space-y-4" noValidate>
             <Field
@@ -129,13 +156,21 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
               />
             </Field>
             {/* Hi-vis until there is a result (then the dock's "Start an estimate here" is the one action) or an error (then its next step is). */}
-            <Button type="submit" variant={docked || t.state.error ? 'secondary' : 'primary'} size="lg" block icon={Search} disabled={!online || !configured || Boolean(t.state.running)}>
-              Look up
-            </Button>
+            <div className={cx('grid gap-3', shown && 'grid-cols-[auto_1fr]')}>
+              {shown ? (
+                <Button size="lg" icon={X} onClick={() => setEditing(false)}>
+                  Cancel
+                </Button>
+              ) : null}
+              <Button type="submit" variant={docked || t.state.error ? 'secondary' : 'primary'} size="lg" block icon={Search} disabled={!online || !configured || Boolean(t.state.running)}>
+                Look up
+              </Button>
+            </div>
           </form>
         </Card>
+        )}
 
-        {shown ? <TakeoffBody t={t} mode="page" layout="split" label={shown.label} numbers={<PageNumbers t={t} />} steps={{ onEditAddress: editAddress }} /> : null}
+        {shown ? <TakeoffBody t={t} mode="page" layout="split" label={shown.label} steps={{ onEditAddress: editAddress }} /> : null}
 
         <RecentCard
           online={online}
@@ -145,17 +180,39 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
             const key = r.tapped ? `${r.label} ${r.id}` : r.label;
             showLookup(null, key, lookup);
             setShown({ key, label: r.label, near: r.tapped ? null : r.label });
+            setEditing(false);
             if (!r.tapped) setTyped(r.label);
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
         />
 
         {/* Room for the dock, so the last lookups are never under it. */}
-        {docked ? <div aria-hidden className="h-[calc(150px+var(--shell-safe))]" /> : null}
+        {docked ? <div aria-hidden className="h-[calc(230px+var(--shell-safe))]" /> : null}
       </main>
 
-      {t.result && t.last && shown ? <StartBar t={t} typed={shown.near} profile={profile} /> : null}
+      {shown ? <StartBar t={t} typed={shown.near} profile={profile} /> : null}
     </>
+  );
+}
+
+/**
+ * The address once a lookup runs or shows: one line (two when long), the Edit pencil that opens the
+ * box again, and the ⋯ menu. With no signal, a tag says so (the lookup on screen still works).
+ */
+function AddressBar({ label, offline, onEdit, menu }: { label: string; offline: boolean; onEdit: () => void; menu: ReactNode }) {
+  return (
+    <div className="plate flex min-h-14 items-center gap-1 py-1 pr-1 pl-3.5 lg:max-w-2xl">
+      <p data-testid="roof-address" className="line-clamp-2 min-w-0 flex-1 text-[16px] leading-tight font-bold text-ink [overflow-wrap:anywhere]">
+        {label}
+      </p>
+      {offline ? (
+        <Tag tone="warn" icon={CloudOff}>
+          Offline
+        </Tag>
+      ) : null}
+      <IconButton icon={PencilLine} label="Edit address" variant="ghost" onClick={onEdit} />
+      {menu}
+    </div>
   );
 }
 
@@ -165,60 +222,63 @@ function startIfNew(key: string, pin: LatLng | null) {
   if (!h.running && !h.last) startRoofLookup({ estimateId: null, areaId: null, address: key, pin });
 }
 
-/** One reading: a sign label, its meaning, the gauge and its unit (not a choice here: no Use). */
-function Reading({ label, meaning, value, unit, small }: { label: string; meaning: string; value: string; unit: string | null; small: boolean }) {
-  return (
-    <div data-readout className="plate flex min-w-0 flex-col items-start gap-2 p-4">
-      <SignLabel tone="ink">{label}</SignLabel>
-      <span className="text-[15px] leading-snug font-semibold text-ink-2">{meaning}</span>
-      <span className={cx('gauge mt-1 max-w-full text-ink', small ? 'text-[36px]' : 'text-[56px]')}>{value}</span>
-      {unit ? <SignLabel tone="ink">{unit}</SignLabel> : null}
-    </div>
-  );
+/** The house's and the garage's face choices with the overhang, as the page has them, for lib/roof/apply. */
+function pageChoices(t: Takeoff): ApplyChoices | null {
+  if (!t.result || !t.houseChoices) return null;
+  const faces = (c: { excluded: readonly number[]; unmatchedOut: boolean }) => ({ excluded: [...c.excluded], unmatchedOut: c.unmatchedOut });
+  // The page is about the house; the garage's faces are what a garage area would start on.
+  const garage = t.state.faces.garage ?? startFaces(t.result, t.structures, t.roles, 'garage');
+  return { overhangIn: t.houseChoices.overhangIn, house: faces(t.houseChoices), garage: faces(garage) };
 }
 
-/** The same two numbers as an attic area's sheet: the attic floor and the roof deck. */
-function PageNumbers({ t }: { t: Takeoff }) {
-  if (!t.f || !t.result || !t.choices) return null;
-  const floor = sqftValue(t.f.floorSqft);
-  const deck = sqftValue(t.f.deckSqft);
-  // Five digits and a comma step down a size, so they stay inside a phone's tile.
-  const small = [floor, deck].some((v) => v.length >= 6);
-  return (
-    <>
-      <div className="grid grid-cols-2 gap-3">
-        <Reading label="Attic floor" meaning="Blown-in, on the ceiling" value={floor} unit="square feet" small={small} />
-        <Reading label="Roof deck" meaning="Spray foam, under the roof" value={deck} unit={t.f.deckSqft === null ? null : 'square feet'} small={small} />
-      </div>
-      <p className="text-[15px] leading-snug font-medium text-ink-2">Attic floor: {atticFloorNote(t.result, t.choices)}</p>
-    </>
-  );
+/** What Start would make, on a stand-in draft (no ids used up, nothing stored): for the dock's note. */
+function startPreview(parsed: UsAddress, t: Takeoff, choices: ApplyChoices) {
+  let n = 0;
+  const uuid = () => `preview-${++n}`;
+  const draft = { ...newDraft(new Date(0), uuid), areas: [] };
+  draft.property = { ...draft.property, ...parsed };
+  return startEstimate(draft, t.result!, choices, { structures: t.structures, roles: t.roles }, { uuid });
 }
 
 /**
- * "Start an estimate here": a new estimate with the house's address and an Attic area that has this
- * lookup. The address is Google's, keeping the typed house number when Google matched only the road;
- * for a roof tapped on the photo, the address the house was first looked up by.
+ * "Start an estimate here": a new estimate with the house's address and its areas already filled
+ * from this lookup (lib/roof/apply's startEstimate: the Attic with the attic floor, and a Garage
+ * when a lower roof is answered Garage), with the lookup handed over, so the areas open on it with
+ * no new lookup. The address is Google's, keeping the typed house number when Google matched only
+ * the road; for a roof tapped on the photo, the address the house was first looked up by. When
+ * Google matched another house number or street than the one typed, the typed one (the house the
+ * estimator checked or tapped), with Google's one tap away (lib/roof/address startAddresses). Only
+ * the phone's own copy is written (as for any new estimate), so it works with no signal too.
  */
 function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; profile: CachedProfile }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const parsed = estimateAddress(t.result?.address ?? t.state.matchedAddress, typed);
+  const options = startAddresses(t.result?.address ?? t.state.matchedAddress, typed);
+  // Google's address instead of the typed one, chosen for this lookup.
+  const [googleFor, setGoogleFor] = useState<string | null>(null);
+  const lookupId = t.last?.lookupId ?? null;
+  const useGoogle = options.length > 1 && googleFor !== null && googleFor === lookupId;
+  const parsed = (useGoogle ? options[1] : options[0]) ?? null;
+  const other = options.length > 1 ? (useGoogle ? options[0] : options[1]) : null;
+  const lower = lowerRoofBlock(t);
+  const choices = pageChoices(t);
+  // The dock's note says what Start makes, worked out by the very code that makes it.
+  const preview = parsed && t.result && choices ? startPreview(parsed, t, choices) : null;
   const reason = !parsed
     ? t.result?.address
       ? "Google's address for this roof isn't a full street address. Start the estimate from the estimate list."
       : 'Google gave no street address for the roof you tapped. Start the estimate from the estimate list.'
     : t.needsConfirm
       ? 'Check the house first: tap Right house.'
-      : null;
+      : (lower?.text ?? null);
   const start = async () => {
-    if (!parsed || !t.last || reason) return;
+    if (!parsed || !t.last || !choices || reason) return;
     setBusy(true);
     setError(null);
     try {
-      const draft = newDraft();
-      draft.property = { ...draft.property, ...parsed };
-      draft.areas = [newArea('attic')];
+      const blank = newDraft();
+      blank.property = { ...blank.property, ...parsed };
+      const { draft, open } = startEstimate({ ...blank, areas: [] }, t.last.result, choices, { structures: t.structures, roles: t.roles });
       await switchUser(profile);
       await db().estimates.put(newLocalEstimate(draft, profile.userId));
       seedHouse({
@@ -227,12 +287,13 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
         lookup: t.last,
         overhangIn: t.state.overhangIn,
         faces: t.state.faces,
+        roles: t.state.roles,
         confirmed: t.state.confirmed,
         wastePct: t.state.wastePct,
       });
-      // A full page load: the field app opens an estimate from ?e= when it starts.
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.assign(`/field?e=${draft.id}`);
+      // A full page load: the field app opens an estimate from ?e= when it starts, here on the
+      // Areas step with the Attic open (older copies of the app ignore the extra params).
+      window.location.assign(estimateHref(draft.id, { step: 'areas', areaId: open }));
     } catch (e) {
       console.error('[roof] could not start the estimate', e);
       setError("Couldn't start the estimate on this phone. Try again.");
@@ -240,11 +301,31 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
     }
   };
   return (
-    <Dock blocked={error ?? reason} note={parsed ? `A new estimate for ${parsed.street}, ${parsed.city}, with an Attic area that already has these numbers.` : null}>
+    <TakeoffDock
+      t={t}
+      position="fixed"
+      readout={<HouseReadout t={t} />}
+      blocked={error ?? (reason ? <BlockedLink text={reason} target={!parsed ? null : t.needsConfirm ? TARGETS.house : (lower?.target ?? null)} /> : null)}
+      note={
+        preview ? (
+          <>
+            <span>{preview.note}</span>
+            {other ? (
+              <>
+                {' '}
+                <button type="button" onClick={() => setGoogleFor(useGoogle ? null : lookupId)} className="-my-[11px] inline-block py-[11px] font-bold text-ink underline decoration-2 underline-offset-4">
+                  Use {other.street} instead
+                </button>
+              </>
+            ) : null}
+          </>
+        ) : null
+      }
+    >
       <Button variant="primary" size="lg" block icon={busy ? LoaderCircle : HousePlus} disabled={Boolean(reason) || busy || Boolean(t.state.running)} onClick={start}>
         {busy ? 'Starting…' : 'Start an estimate here'}
       </Button>
-    </Dock>
+    </TakeoffDock>
   );
 }
 
@@ -319,9 +400,11 @@ function RecentCard({
       ) : (
         <ul className="plate divide-y divide-solid divide-line overflow-hidden">
           {list.items.map((r) => {
+            // The insulation numbers the lookup opens on: attic floor (and what a lower roof nobody
+            // answered would add), roof deck and pitch (the roof surface is for roofers).
             const numbers = [
-              r.atticFloorSqft !== null ? `attic floor ${num(roundSqft(r.atticFloorSqft))} sq ft` : null,
-              r.roofSqft !== null ? `roof ${num(roundSqft(r.roofSqft))} sq ft` : null,
+              r.atticFloorSqft !== null ? `attic floor ${num(roundSqft(r.atticFloorSqft))} sq ft${typeof r.lowerRoofSqft === 'number' ? ` (+${num(r.lowerRoofSqft)} sq ft lower roof?)` : ''}` : null,
+              typeof r.deckSqft === 'number' ? `roof deck ${num(roundSqft(r.deckSqft))} sq ft` : null,
               r.mainPitch !== null ? pitchText(r.mainPitch) : null,
             ].filter(Boolean);
             return (

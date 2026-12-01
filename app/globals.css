@@ -269,7 +269,7 @@
   --e-ridge: #ff453a;
   --e-hip: #ff9f0a;
   --e-valley: #2fd0ff;
-  --e-eave: #ffffff;
+  --e-eave: #6b8cff;
   --e-rake: #c58bff;
   --e-break: #ffe14d;
   /* Flashing edges DIRECTION.md does not list; both are well above 4.5:1 on the casing. */
@@ -579,6 +579,17 @@
   to {
     transform: none;
     opacity: 1;
+  }
+}
+/* A number that just changed (components/daymark/Readout): a hi-vis wash that fades. */
+@keyframes dm-flash {
+  0%,
+  25% {
+    background-color: var(--hivis);
+    color: var(--on-hivis);
+  }
+  100% {
+    background-color: transparent;
   }
 }
 @keyframes dm-shimmer {

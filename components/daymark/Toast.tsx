@@ -49,7 +49,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={api}>
       {children}
-      <div aria-live="polite" role="status" className="pointer-events-none fixed right-0 bottom-[calc(108px+var(--shell-bottom)+var(--shell-safe))] left-[var(--shell-left)] z-50 flex justify-center px-4">
+      {/* Above the dock: 108px clears a plain one; a dock with live numbers sets --dock-h (Dock). */}
+      <div data-toast-region aria-live="polite" role="status" className="pointer-events-none fixed right-0 bottom-[calc(max(108px,var(--dock-h,0px)+12px)+var(--shell-bottom)+var(--shell-safe))] left-[var(--shell-left)] z-50 flex justify-center px-4">
         {toast ? <ToastView key={toast.id} toast={toast} onClose={dismiss} /> : null}
       </div>
     </ToastContext.Provider>

@@ -1,8 +1,12 @@
 // The Roof lookup page's "Recent lookups": finished lookups from roof_lookups (the caller's own; the
-// owner's RLS shows everyone's) turned into short rows with the headline numbers. Pure: app/api/roof
-// reads the rows with the person's own client and maps them here.
-import { addressKey, mainPitch, metersBetween, SQFT_PER_M2, type LatLng, type RoofSegment } from './lookup';
+// owner's RLS shows everyone's) turned into short rows with the headline numbers. The numbers are
+// the ones the lookup opens on (the dock's): the attic floor and roof deck at the usual overhang,
+// with a lower roof nobody has answered left out and said as "+520 sq ft lower roof?" (never Roof
+// Takeoff's own attic floor, which counts the garage). Pure: app/api/roof reads the rows with the
+// person's own client and maps them here.
+import { addressKey, DEFAULT_OVERHANG_IN, isRoofResult, mainPitch, metersBetween, roofFigures, roundSqft, SQFT_PER_M2, type LatLng, type RoofResult, type RoofSegment } from './lookup';
 import { tappedTitle } from './roofing';
+import { defaultRoles, facesWithRole, openQuestions, roofStructures, startFaces } from './structures';
 
 /** How many recent lookups the page lists. */
 export const RECENT_LIMIT = 10;
@@ -27,10 +31,10 @@ export interface RecentRow {
   matched: unknown;
   /** result.roofM2 */
   roof: unknown;
-  /** result.takeoff.floorM2: the attic floor at a 12" overhang with Roof Takeoff's face choices. */
-  floor: unknown;
-  /** result.segments */
-  segments: unknown;
+  /** The stored result: the numbers are worked out from it as the lookup opens. */
+  result?: unknown;
+  /** result.segments (for the pitch when the result isn't one this app reads). */
+  segments?: unknown;
   /** result.point: where Google placed the address (or the spot looked up). */
   point?: unknown;
 }
@@ -47,7 +51,13 @@ export interface RecentLookup {
   tapped: boolean;
   /** Who looked it up when it wasn't the caller (the owner sees everyone's); null for the caller. */
   by: string | null;
+  /** The attic floor the lookup opens on: the usual overhang, lower roofs nobody answered left out. Null when not known. */
   atticFloorSqft: number | null;
+  /** The roof deck over that attic floor; null when not known (no faces). */
+  deckSqft: number | null;
+  /** What the lower roofs nobody has answered add to the attic floor as living space ("+520 sq ft lower roof?"); null when none. */
+  lowerRoofSqft: number | null;
+  /** The whole roof surface (kept for older copies of the app, which show it). */
   roofSqft: number | null;
   mainPitch: number | null;
 }
@@ -60,6 +70,22 @@ function pitchOf(segments: unknown): number | null {
     (s): s is Pick<RoofSegment, 'rise' | 'groundM2'> => !!s && typeof s === 'object' && number((s as RoofSegment).rise) !== null && number((s as RoofSegment).groundM2) !== null,
   );
   return mainPitch(ok as RoofSegment[]);
+}
+
+/**
+ * The numbers a lookup opens on, as the dock shows them: the attic floor and roof deck at the usual
+ * overhang with the starting answers (a lower roof nobody answered is out), and what those lower
+ * roofs add as living space.
+ */
+export function openingNumbers(r: RoofResult): Pick<RecentLookup, 'atticFloorSqft' | 'deckSqft' | 'lowerRoofSqft' | 'mainPitch'> {
+  const structures = roofStructures(r);
+  const roles = defaultRoles(r, structures);
+  const house = { overhangIn: DEFAULT_OVERHANG_IN, ...startFaces(r, structures, roles, 'house') };
+  const f = roofFigures(r, house);
+  const open = openQuestions(structures, roles);
+  const living = open.reduce((c, s) => ({ ...c, ...facesWithRole(structures, c, s.id, 'living', 'house') }), house);
+  const adds = open.length ? roundSqft(roofFigures(r, living).floorSqft) - roundSqft(f.floorSqft) : 0;
+  return { atticFloorSqft: f.floorSqft, deckSqft: f.deckSqft, lowerRoofSqft: adds > 0 ? adds : null, mainPitch: f.mainPitch };
 }
 
 function latLng(v: unknown): LatLng | null {
@@ -97,8 +123,8 @@ export function recentLookups(rows: readonly RecentRow[], me: string, names: Rea
     const house = matched ? `a:${addressKey(matched)}` : row.address ? `a:${addressKey(row.address)}` : pin ? `p:${pin}` : `id:${row.id}`;
     if (seen.has(house)) continue;
     seen.add(house);
-    const floor = number(row.floor);
     const roof = number(row.roof);
+    const numbers = isRoofResult(row.result) ? openingNumbers(row.result) : { atticFloorSqft: null, deckSqft: null, lowerRoofSqft: null, mainPitch: pitchOf(row.segments) };
     const spot = row.pin_lat !== null && row.pin_lng !== null ? { lat: row.pin_lat, lng: row.pin_lng } : null;
     const near = !matched && !row.address && spot ? nearestHouse(rows, spot) : null;
     out.push({
@@ -107,9 +133,8 @@ export function recentLookups(rows: readonly RecentRow[], me: string, names: Rea
       label: matched ?? row.address ?? (near ? `Roof tapped near ${near}` : spot ? tappedTitle(spot, null) : 'Roof tapped on the photo'),
       tapped: !matched && !row.address,
       by: row.created_by === me ? null : (names[row.created_by] ?? 'Someone else'),
-      atticFloorSqft: floor === null ? null : floor * SQFT_PER_M2,
+      ...numbers,
       roofSqft: roof === null ? null : roof * SQFT_PER_M2,
-      mainPitch: pitchOf(row.segments),
     });
     if (out.length >= limit) break;
   }

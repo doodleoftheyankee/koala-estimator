@@ -9,10 +9,13 @@
 //   <Dock blocked="Check the house first: tap Right house.">…</Dock>   why the action can't be used yet
 //   <Dock position="sticky">…</Dock>     at the bottom of a full-screen sheet's own scroll
 //   <DockSpacer />   at the end of the page content, so the last fields are never hidden
+//   <Dock readout={<ReadoutStrip … />}>…</Dock>   live numbers above the action, in the same bar
+//                    but outside the "Actions" region (they are what the action uses, not an action)
 //
 // Two buttons side by side get a tighter "pair" density by themselves, so each label stays on one
 // line on a 390px phone.
-import type { ReactNode } from 'react';
+'use client';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { cx } from './cx';
 import { Check, Icon, TriangleAlert } from './icons';
 
@@ -36,6 +39,7 @@ export function Dock({
   label = 'Actions',
   position,
   inline = false,
+  readout,
 }: {
   children: ReactNode;
   /** What the action does, with a green tick. */
@@ -48,11 +52,29 @@ export function Dock({
   position?: DockPosition;
   /** Same as position="inline" (previews such as the /design page). */
   inline?: boolean;
+  /** Numbers shown above the note and the action (a ReadoutStrip or ReadoutTiles), outside the region. */
+  readout?: ReactNode;
 }) {
   const at: DockPosition = position ?? (inline ? 'inline' : 'fixed');
-  return (
-    <div role="region" aria-label={label} className={cx('border-t-[length:var(--bw-x)] border-solid border-rule bg-surface px-4 pt-3', POSITION[at], className)}>
-      <div className="mx-auto max-w-2xl">
+  const ref = useRef<HTMLDivElement>(null);
+  const hasReadout = Boolean(readout);
+  // A dock with live numbers is tall: toasts (components/daymark/Toast) go above it.
+  useEffect(() => {
+    const el = ref.current;
+    if (!hasReadout || !el || at === 'inline' || typeof ResizeObserver === 'undefined') return;
+    const root = document.documentElement.style;
+    const set = () => root.setProperty('--dock-h', `${Math.ceil(el.getBoundingClientRect().height)}px`);
+    set();
+    const watch = new ResizeObserver(set);
+    watch.observe(el);
+    return () => {
+      watch.disconnect();
+      root.removeProperty('--dock-h');
+    };
+  }, [hasReadout, at]);
+  const bar = cx('border-t-[length:var(--bw-x)] border-solid border-rule bg-surface px-4', readout ? 'pt-2.5' : 'pt-3', POSITION[at], className);
+  const body = (
+    <div className="mx-auto max-w-2xl">
         {blocked ? (
           <p className="mb-2.5 flex items-start gap-2 text-[15.5px] leading-snug font-bold text-warn">
             <Icon icon={TriangleAlert} size="s" className="mt-0.5" />
@@ -67,6 +89,20 @@ export function Dock({
           </p>
         ) : null}
         <div className={cx('flex items-stretch gap-3 [&>*]:min-w-0 [&>*]:flex-1', PAIR)}>{children}</div>
+    </div>
+  );
+  if (!readout) {
+    return (
+      <div role="region" aria-label={label} className={bar}>
+        {body}
+      </div>
+    );
+  }
+  return (
+    <div ref={ref} data-dock className={bar}>
+      <div className="mx-auto mb-2.5 max-w-2xl">{readout}</div>
+      <div role="region" aria-label={label}>
+        {body}
       </div>
     </div>
   );

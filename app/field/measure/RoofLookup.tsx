@@ -1,41 +1,37 @@
 'use client';
 // "Look up from the address": the roof takeoff for an area, in the Daymark field register. The
 // Roof Takeoff service finds the house on Google's aerial photo and measures the roof. The sheet
-// opens on the photo and the house check ("Right house" / "Tap the right roof"), then the number
-// the area needs: readout tiles for an attic (attic floor or roof deck, the chosen one hi-vis),
-// one reading for a crawlspace floor, a garage ceiling or a wall run. The rest is RoofTakeoff's:
-// what to check on site, the overhang and faces, More details. The dock repeats the chosen value
-// ("Use 1,970 sq ft"). Nothing changes in the estimate until Use.
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+// opens on the photo and the house check ("Right house" / "Tap the right roof"); the rest of the
+// body is RoofTakeoff's (how far to trust it, Adjust). The dock at the bottom holds the number the
+// area needs, live: readout tiles for an attic ("Which number to use": attic floor or roof deck,
+// the chosen one hi-vis), one reading for a crawlspace floor, a garage ceiling or a wall run, and
+// Use, repeating the chosen value ("Use 1,970 sq ft"); when Use has to wait, why, as a link to what
+// is open. The ⋯ menu in the header has Print or save PDF, Copy summary and New lookup. Nothing
+// changes in the estimate until Use, which hands the area the lookup and the choices: the area puts
+// the number in through lib/roof/apply (the one path, which never changes a sent or signed quote).
+// The button's number and the one put in both come from apply's lookupNumber.
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AreaDraft } from '@/lib/sync/draft';
 import type { Measurement } from '@/lib/measure/measure';
-import {
-  JOB_WORDS,
-  noteLine,
-  NOT_CONFIGURED_MESSAGE,
-  offersUnmatched,
-  PICK_WORDS,
-  roofJob,
-  roundFt,
-  roundSqft,
-  startPick,
-  type RoofChoices,
-  type RoofFigures,
-  type RoofJob,
-  type RoofPick,
-  type RoofResult,
-} from '@/lib/roof/lookup';
+import { JOB_WORDS, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, startPick, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
+import { lookupNumber, type ApplyChoices } from '@/lib/roof/apply';
 import { roofLookupService, setAreaPick, useAreaPick, useHouseLookup } from '@/lib/offline/roofLookup';
 import { num } from '@/lib/format';
-import { Button, cx, Dock, Icon, IconButton, ReadoutTiles, Satellite, SignLabel, TriangleAlert, X } from '@/components/daymark';
+import { Button, cx, Icon, IconButton, LiveNumber, ReadoutTiles, Satellite, SignLabel, TriangleAlert, X } from '@/components/daymark';
 import { useOnline } from '../hooks';
-import { sqftValue, TakeoffBody, useTakeoff } from './RoofTakeoff';
+import { BlockedLink, ShareMenu, sqftValue, TakeoffBody, TakeoffDock, TARGETS, useTakeoff, type Takeoff } from './RoofTakeoff';
+import { rangeText, shownSqft } from './roof/ReadoutDock';
+import { lowerRoofBlock } from './roof/StructuresList';
 
-/** The area form's limit on square feet. */
-const MAX_SQFT = 200_000;
-
-/** What Use puts into the area; `what` names the number in the confirmation ("roof deck"). */
-export type RoofApply = { use: 'floor' | 'deck'; sqft: number; what: string; note: string } | { use: 'walls'; wallRunFt: number; note: string };
+/**
+ * What Use hands the area: the lookup, the house's (and a garage's) face choices with the overhang,
+ * and the number chosen. The area applies it with lib/roof/apply's applyLookup.
+ */
+export interface RoofUse {
+  result: RoofResult;
+  choices: ApplyChoices;
+  pick: RoofPick;
+}
 
 /** Whether the lookup is switched on on the server (asked only when it could be used). */
 export function useRoofConfigured(ask: boolean): boolean {
@@ -80,39 +76,19 @@ export function RoofLookupButton({ estimateId, address, street, onOpen }: { esti
   );
 }
 
-/** What Use would apply for this area, or why it can't yet. `parts` is the button's words around the number. */
-function applyFor(result: RoofResult, f: RoofFigures, choices: RoofChoices, job: RoofJob, pick: RoofPick): { apply: RoofApply; parts: [string, string, string] } | { reason: string } {
-  if (job === 'walls') {
-    if (f.wallRunFt === null)
-      return {
-        reason: "No outline was found, so there's no wall run. Measure the walls on site.",
-      };
-    const ft = roundFt(f.wallRunFt);
-    if (ft <= 0) return { reason: 'Nothing to use: turn on some roof faces.' };
-    return {
-      apply: {
-        use: 'walls',
-        wallRunFt: ft,
-        note: noteLine(result, f, choices, job),
-      },
-      parts: ['Use', num(ft), 'ft as the wall run'],
-    };
-  }
-  if (job === 'garage' && f.facesKept === 0 && !(offersUnmatched(result, job) && !choices.unmatchedOut)) return { reason: "Turn on the garage's roof faces." };
-  const deck = job === 'attic' && pick === 'deck';
-  if (deck && f.deckSqft === null) return { reason: 'Turn on at least one roof face for the roof deck.' };
-  const sqft = roundSqft(deck ? f.deckSqft! : f.floorSqft);
-  if (sqft <= 0) return { reason: 'Nothing to use: turn on some roof faces.' };
-  if (sqft > MAX_SQFT) return { reason: 'Too big for one area. Measure it by hand.' };
-  const what = deck ? PICK_WORDS.deck.note : JOB_WORDS[job].number.toLowerCase();
+/**
+ * What Use would put into this area, or why it can't yet (apply's lookupNumber, so the button's
+ * number is the one the area gets). `parts` is the button's words around the number.
+ */
+function usableFor(result: RoofResult, choices: RoofChoices, houseChoices: RoofChoices, job: RoofJob, pick: RoofPick): { use: RoofUse; parts: [string, string, string] } | { reason: string } {
+  const faces = (c: RoofChoices) => ({ excluded: c.excluded, unmatchedOut: c.unmatchedOut });
+  // The garage has faces of its own; every other area takes the house's.
+  const apply: ApplyChoices = { overhangIn: choices.overhangIn, house: faces(job === 'garage' ? houseChoices : choices), garage: job === 'garage' ? faces(choices) : null };
+  const got = lookupNumber(result, apply, job, pick);
+  if (!got.ok) return { reason: got.reason };
   return {
-    apply: {
-      use: deck ? 'deck' : 'floor',
-      sqft,
-      what,
-      note: noteLine(result, f, choices, job, pick),
-    },
-    parts: ['Use', num(sqft), 'sq ft'],
+    use: { result, choices: apply, pick },
+    parts: 'wallRunFt' in got ? ['Use', num(got.wallRunFt), 'ft as the wall run'] : ['Use', num(got.sqft), 'sq ft'],
   };
 }
 
@@ -125,13 +101,23 @@ function UseLabel({ parts }: { parts: [string, string, string] }) {
   );
 }
 
-const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * What Tab moves through while the sheet is open, in order: the sheet's controls that are shown and
+ * in the tab order (not a radio group's other options), then a toast's buttons (its Undo).
+ */
+export function tabOrder(sheet: HTMLElement): HTMLElement[] {
+  const toast = [...document.querySelectorAll<HTMLElement>('[data-toast-region] button:not([disabled])')];
+  return [...sheet.querySelectorAll<HTMLElement>(FOCUSABLE), ...toast].filter((el) => el.tabIndex >= 0 && !el.closest('[role=menu]') && (el.offsetParent !== null || el.getClientRects().length > 0));
+}
 
 export function RoofLookupSheet({
   area,
   measurement,
   estimateId,
   address,
+  refusal = null,
   onApply,
   onClose,
   onMeasure,
@@ -141,7 +127,9 @@ export function RoofLookupSheet({
   estimateId: string;
   /** The address to look up (complete; see lookupAddress). */
   address: string;
-  onApply: (a: RoofApply) => void;
+  /** Why this estimate takes no numbers (its quote is out, or it is signed): Use waits and says so. */
+  refusal?: string | null;
+  onApply: (u: RoofUse) => void;
   onClose: () => void;
   /**
    * "Measure by hand" after a failed lookup: open Measure for this area. Without it the button
@@ -181,25 +169,35 @@ export function RoofLookupSheet({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-  /** Tab stays inside the sheet (it is modal). */
-  const trapTab = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'Tab' || !dialog.current) return;
-    const items = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
-    if (!items.length) return;
-    const first = items[0]!;
-    const lastItem = items.at(-1)!;
-    const active = document.activeElement;
-    if (e.shiftKey && (active === first || active === dialog.current)) {
+  // Tab stays inside the sheet (it is modal), and reaches a toast's Undo too: toasts sit above the
+  // sheet's dock but outside the sheet (components/daymark/Toast), so the order is kept here.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const box = dialog.current;
+      if (e.key !== 'Tab' || !box) return;
+      const items = tabOrder(box);
+      if (!items.length) return;
+      // From an open menu (which closes on Tab), Tab goes on from its ⋯ button.
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const menu = active?.closest('[role=menu]');
+      const from = menu ? box.querySelector<HTMLElement>(`[aria-controls="${menu.id}"]`) : active;
+      const at = from ? items.indexOf(from) : -1;
       e.preventDefault();
-      lastItem.focus();
-    } else if (!e.shiftKey && active === lastItem) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
+      const next = at === -1 ? (e.shiftKey ? items.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+      items[next]!.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
 
-  const use = result && f && choices ? applyFor(result, f, choices, job, pick) : null;
-  const blocked = t.needsConfirm ? 'Check the house first: tap Right house.' : use && 'reason' in use ? use.reason : null;
+  const use = result && choices && t.houseChoices ? usableFor(result, choices, t.houseChoices, job, pick) : null;
+  // A quote that is out or signed first (nothing on screen changes that), then the house, then a
+  // lower roof nobody has answered ("+520 sq ft lower roof?"), then the area's own reason.
+  const blocked = refusal
+    ? { text: refusal, target: null }
+    : t.needsConfirm
+      ? { text: 'Check the house first: tap Right house.', target: TARGETS.house }
+      : (lowerRoofBlock(t) ?? (use && 'reason' in use ? { text: use.reason, target: /roof face/.test(use.reason) ? TARGETS.faces : null } : null));
 
   return (
     <div
@@ -208,10 +206,9 @@ export function RoofLookupSheet({
       aria-modal="true"
       aria-label={`Roof lookup for ${area.name}`}
       tabIndex={-1}
-      onKeyDown={trapTab}
-      className="fixed inset-0 z-50 m-0 flex flex-col overflow-y-auto overscroll-contain bg-canvas text-ink outline-none"
+      className="fixed inset-0 z-50 m-0 flex flex-col overflow-y-auto overscroll-contain bg-canvas text-ink outline-none [--photo-room:460px]"
     >
-      <div className="sticky top-0 z-10 border-b-[length:var(--bw-x)] border-solid border-rule bg-surface" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+      <div data-sheet-head className="sticky top-0 z-10 border-b-[length:var(--bw-x)] border-solid border-rule bg-surface" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
         <div className="mx-auto flex max-w-2xl items-center gap-3 px-4 py-2.5">
           <IconButton icon={X} label="Close" onClick={onClose} />
           <div className="min-w-0 flex-1">
@@ -221,90 +218,109 @@ export function RoofLookupSheet({
             </h2>
             <p className="truncate text-[15px] font-semibold text-ink-2">{area.name}</p>
           </div>
+          <ShareMenu data={t.data} busy={Boolean(state.running)} onNewLookup={result ? () => t.start({ pin: t.last?.pin ?? null, fresh: true }) : null} />
         </div>
       </div>
 
       <div className="mx-auto w-full max-w-2xl flex-1 space-y-4 px-4 pt-4 pb-6">
-        <TakeoffBody
-          t={t}
-          mode="area"
-          label={address}
-          numbers={f ? <Numbers f={f} job={job} pick={pick} onPick={(p) => setAreaPick(area.id, p)} /> : null}
-          steps={{ onMeasure: onMeasure ?? onClose }}
-        />
+        <TakeoffBody t={t} mode="area" label={address} steps={{ onMeasure: onMeasure ?? onClose }} />
       </div>
 
-      {result && use && t.picking === 'off' ? (
-        <Dock position="sticky" blocked={blocked} note={job === 'walls' ? 'Fills the wall run in Measure; you add the wall height.' : 'Fills Square feet and notes the source.'}>
-          <Button variant="primary" size="lg" block disabled={Boolean(blocked) || !('apply' in use)} onClick={() => 'apply' in use && !blocked && onApply(use.apply)}>
-            {'apply' in use ? <UseLabel parts={use.parts} /> : 'Use'}
-          </Button>
-        </Dock>
-      ) : null}
+      <TakeoffDock
+        t={t}
+        position="sticky"
+        readout={f ? <Numbers t={t} f={f} job={job} pick={pick} onPick={(p) => setAreaPick(area.id, p)} /> : null}
+        blocked={blocked ? <BlockedLink text={blocked.text} target={blocked.target} /> : null}
+        note={job === 'walls' ? 'Fills the wall run in Measure; you add the wall height.' : 'Fills Square feet and notes the source.'}
+      >
+        {/* Never a bare "Use": the button says what it would put in, or that there is nothing yet. */}
+        <Button variant="primary" size="lg" block disabled={Boolean(blocked) || !use || !('use' in use)} onClick={() => use && 'use' in use && !blocked && onApply(use.use)}>
+          {use && 'use' in use ? <UseLabel parts={use.parts} /> : 'Nothing to use yet'}
+        </Button>
+      </TakeoffDock>
     </div>
   );
 }
 
-/** Gauges this long (five digits and a comma) step down a size so they stay inside a phone's tile. */
-const tileSize = (...values: string[]) => (values.some((v) => v.length >= 6) ? 'l' : 'xl');
+/** The attic sheet's two numbers as screen readers hear them: "Attic floor 1,900 square feet, roof deck 2,090 square feet." */
+export function numbersSpoken(f: Pick<RoofFigures, 'floorSqft' | 'deckSqft'>): string {
+  return `Attic floor ${sqftValue(f.floorSqft)} square feet, roof deck ${f.deckSqft === null ? 'none' : `${sqftValue(f.deckSqft)} square feet`}.`;
+}
 
 /**
- * The number the area takes. An attic chooses between two readout tiles (the chosen one hi-vis);
- * a crawlspace, garage or wall run has one reading.
+ * The number the area takes, in the dock. An attic chooses between two readout tiles ("Which number
+ * to use", the chosen one hi-vis); a crawlspace, garage or wall run has one reading. Live: a change flashes and screen readers hear it. At Low confidence a tile shows the
+ * range the number may be in (Use keeps the number itself).
  */
-function Numbers({ f, job, pick, onPick }: { f: RoofFigures; job: RoofJob; pick: RoofPick; onPick: (p: RoofPick) => void }) {
+function Numbers({ t, f, job, pick, onPick }: { t: Pick<Takeoff, 'confidence'>; f: RoofFigures; job: RoofJob; pick: RoofPick; onPick: (p: RoofPick) => void }) {
   if (job === 'attic') {
     const floor = sqftValue(f.floorSqft);
     const deck = sqftValue(f.deckSqft);
+    const floorRange = rangeText(t, f.floorSqft);
+    const deckRange = rangeText(t, f.deckSqft);
     return (
-      <ReadoutTiles
-        label="Which number to use"
-        value={pick}
-        onChange={onPick}
-        size={tileSize(floor, deck)}
-        compact
-        options={[
-          {
-            value: 'floor',
-            label: 'Attic floor',
-            meaning: 'Blown-in, on the ceiling',
-            gauge: floor,
-            unit: 'square feet',
-          },
-          {
-            value: 'deck',
-            label: 'Roof deck',
-            meaning: 'Spray foam, under the roof',
-            gauge: deck,
-            unit: f.deckSqft === null ? undefined : 'square feet',
-          },
-        ]}
-      />
+      // The pitch is beside the photo (the house check's line); two tiles fill a phone's dock. Screen
+      // readers hear a change as one whole sentence (each number with its name and unit), not a bare number.
+      <div>
+        <p className="sr-only" aria-live="polite" aria-atomic="true">
+          {numbersSpoken(f)}
+        </p>
+        <ReadoutTiles
+          label="Which number to use"
+          value={pick}
+          onChange={onPick}
+          size="m"
+          className="gap-2.5"
+          options={[
+            {
+              value: 'floor',
+              label: 'Attic floor',
+              meaning: floorRange ? `About ${floorRange}` : 'Blown-in',
+              gauge: <LiveNumber value={shownSqft(f.floorSqft)} text={floor} />,
+              unit: 'sq ft',
+            },
+            {
+              value: 'deck',
+              label: 'Roof deck',
+              meaning: deckRange ? `About ${deckRange}` : 'Spray foam',
+              gauge: <LiveNumber value={shownSqft(f.deckSqft)} text={deck} />,
+              unit: f.deckSqft === null ? undefined : 'sq ft',
+            },
+          ]}
+        />
+      </div>
     );
   }
   const garageEmpty = job === 'garage' && f.facesKept === 0 && f.floorSqft === 0;
   const walls = job === 'walls';
   const value = walls ? (f.wallRunFt === null ? '—' : num(roundFt(f.wallRunFt))) : garageEmpty ? '—' : sqftValue(f.floorSqft);
+  // A garage with no faces on says why once, in the dock's blocked line (a link to the faces), not here too.
   const hint: ReactNode =
     job === 'crawlspace'
       ? 'The house footprint inside the walls. Leave out the garage and porch.'
       : job === 'garage'
         ? garageEmpty
-          ? "Turn on the garage's roof faces."
+          ? null
           : 'From the roof faces turned on below.'
         : 'Porch and garage walls count unless their faces are off.';
   return (
-    <div data-readout className="plate flex min-w-0 flex-col items-start gap-2 p-4">
-      <SignLabel tone="ink">{JOB_WORDS[job].number}</SignLabel>
-      <span className={cx('text-[15px] leading-snug', garageEmpty ? 'font-bold text-warn' : 'font-semibold text-ink-2')}>{hint}</span>
-      {walls && f.wallRunRough ? (
-        <span className="flex items-center gap-1.5 text-[15px] font-bold text-warn">
-          <Icon icon={TriangleAlert} size="xs" />
-          Rough: from the building&apos;s size
+    <div data-readout aria-live="polite" aria-atomic="true" className="flex items-end justify-between gap-3">
+      <div className="min-w-0 space-y-1">
+        <SignLabel tone="ink">{JOB_WORDS[job].number}</SignLabel>
+        {hint ? <span className="block text-[14.5px] leading-snug font-semibold text-ink-2">{hint}</span> : null}
+        {walls && f.wallRunRough ? (
+          <span className="flex items-center gap-1.5 text-[14.5px] font-bold text-warn">
+            <Icon icon={TriangleAlert} size="xs" />
+            Rough: from the building&apos;s size
+          </span>
+        ) : null}
+      </div>
+      <span className="flex shrink-0 items-baseline gap-1.5">
+        <span className="gauge-m text-[34px] leading-none text-ink">
+          <LiveNumber value={walls ? (f.wallRunFt === null ? null : roundFt(f.wallRunFt)) : shownSqft(f.floorSqft)} text={value} />
         </span>
-      ) : null}
-      <span className="gauge mt-1 text-[56px] text-ink">{value}</span>
-      {value === '—' ? null : <SignLabel tone="ink">{walls ? 'feet' : 'square feet'}</SignLabel>}
+        {value === '—' ? null : <SignLabel tone="ink">{walls ? 'feet' : 'square feet'}</SignLabel>}
+      </span>
     </div>
   );
 }

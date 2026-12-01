@@ -1,38 +1,13 @@
 // What goes on the aerial photo, in the photo's own 640 x 640 frame: the roof faces (the ones left
 // out shaded), the outline, the roof edges in their colours and each face's number. The screen
-// draws these shapes as SVG (app/field/measure/RoofTakeoff); the printed report paints them onto a
-// canvas with paintRoofMap. mapShapes is pure; paintRoofMap needs only a 2D canvas context.
-import { MAP_SIZE, mapFrame, mapZoom, type EdgeType, type RoofResult } from './lookup';
+// draws these shapes as SVG (app/field/measure/roof/RoofMap); the printed report paints them onto
+// a canvas with paintRoofMap. Both take their colours and line widths from ./mapStyle. mapShapes
+// and faceAt are pure; paintRoofMap needs only a 2D canvas context.
+import { FT_PER_M, MAP_SIZE, mapFrame, mapZoom, type EdgeType, type RoofResult } from './lookup';
 import { EDGE_INFO } from './roofing';
+import { cased, edgeColor, MAP_COLORS, MAP_LINES } from './mapStyle';
 
-/**
- * The colours on the aerial photo (Daymark "Roof map colours"). Coloured lines on a photo can't
- * meet contrast by themselves, because lawn and shingles vary, so every line is drawn on an ink
- * casing, the way roads are drawn on maps, and each colour stands out from the casing. The same
- * values as the --e-* tokens in app/globals.css (draw.test.ts checks); the screen and the printed
- * report both draw with these. Step and headwall flashing (not in DIRECTION.md) are --e-step and
- * --e-headwall: the old pink and green, kept apart from the others.
- */
-export const MAP_COLORS = {
-  /**
-   * The casing under every line, and the face number discs: a face's number is white on an ink
-   * disc; a face left out gets an ink-outlined white disc instead.
-   */
-  casing: '#0C0E10',
-  /** The roof outline, the face numbers and the ring around their discs. */
-  light: '#FFFFFF',
-  /** Each edge type. A pitch break is also dashed (EDGE_INFO.break.dash). */
-  edges: { ridge: '#FF453A', hip: '#FF9F0A', valley: '#2FD0FF', eave: '#FFFFFF', rake: '#C58BFF', step: '#FF7AD0', headwall: '#4CD07D', break: '#FFE14D' } satisfies Record<EdgeType, string>,
-  /** Faces left out: ink shading under the white hatch. */
-  leftOut: 'rgba(12,14,16,0.55)',
-  hatch: 'rgba(255,255,255,0.8)',
-} as const;
-
-/** The colour of an edge type on the photo and in its key. */
-export const edgeColor = (type: EdgeType): string => MAP_COLORS.edges[type];
-
-/** Line widths on screen, in CSS pixels: the colour, and the casing 2px wider on each side. */
-export const MAP_LINES = { edge: 4, outline: 2.5, casing: 4 } as const;
+export { cased, edgeColor, MAP_COLORS, MAP_LINES } from './mapStyle';
 
 export interface Pt {
   x: number;
@@ -44,21 +19,33 @@ export interface MapShapes {
   /** Each face's shape; `out` = left out (shaded). */
   faces: Array<{ n: number; pts: Pt[]; out: boolean }>;
   outline: Pt[][];
-  edges: Array<{ type: EdgeType; pts: Pt[] }>;
+  /** Each roof edge with its true length (along the slope), in feet. */
+  edges: Array<{ type: EdgeType; pts: Pt[]; ft: number }>;
   /** Where each face's number goes: inside its shape (labelPoint), or Google's middle of the face. */
   labels: Array<{ n: number; at: Pt; out: boolean }>;
   /** Where Google placed the address (or the spot looked up). */
   point: Pt;
   /**
    * How much to enlarge the middle of the photo so a small roof fills it (1 to 2): the photo is
-   * at most Google's closest zoom, where a small house is only a fifth of it wide.
+   * at most Google's closest zoom, where a small house is only a fifth of it wide. For a square
+   * picture centred on the photo (the printed report); the screen fits its own frame (mapView).
    */
   magnify: number;
+  /** The box around everything drawn for the roof (not the address point); null with nothing to draw. */
+  box: FrameBox | null;
+}
+
+/** A box in the 640 frame. */
+export interface FrameBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
 }
 
 /** The roof's farthest point from the middle of the photo may reach this share of the half-width once enlarged. */
-const FILL = 0.6;
-const MAX_MAGNIFY = 2;
+export const FILL = 0.85;
+export const MAX_MAGNIFY = 2;
 
 /** The aerial photo behind a result (the app's own signed-in proxy, so a canvas can use it). */
 export function satelliteUrl(r: Pick<RoofResult, 'center' | 'box'>): string {
@@ -123,22 +110,63 @@ export function mapShapes(r: RoofResult, excluded: readonly number[]): MapShapes
   const faces = r.faces.map((f) => ({ n: f.n, pts: f.poly.map(view.toPx), out: out.has(f.n) }));
   const shaped = new Set(r.faces.map((f) => f.n));
   const outline = r.outline.map((ring) => ring.map(view.toPx));
-  const edges = r.edges.filter((e) => e.path.length >= 2 && EDGE_INFO[e.type]).map((e) => ({ type: e.type, pts: e.path.map(view.toPx) }));
+  const edges = r.edges.filter((e) => e.path.length >= 2 && EDGE_INFO[e.type]).map((e) => ({ type: e.type, pts: e.path.map(view.toPx), ft: e.lengthM * FT_PER_M }));
   const labels = [
     ...faces.map((f) => ({ n: f.n, at: labelPoint(f.pts), out: f.out })),
     ...r.segments.filter((s) => !shaped.has(s.n) && s.center).map((s) => ({ n: s.n, at: view.toPx(s.center!), out: out.has(s.n) })),
   ];
   const half = MAP_SIZE / 2;
-  const reach = Math.max(0, ...[...outline.flat(), ...faces.flatMap((f) => f.pts), ...edges.flatMap((e) => e.pts), ...labels.map((l) => l.at)].map((p) => Math.max(Math.abs(p.x - half), Math.abs(p.y - half))));
+  const drawn = [...outline.flat(), ...faces.flatMap((f) => f.pts), ...edges.flatMap((e) => e.pts), ...labels.map((l) => l.at)];
+  const reach = Math.max(0, ...drawn.map((p) => Math.max(Math.abs(p.x - half), Math.abs(p.y - half))));
   const magnify = reach > 0 ? Math.max(1, Math.min(MAX_MAGNIFY, (FILL * half) / reach)) : 1;
-  return { zoom, faces, outline, edges, labels, point: view.toPx(r.point), magnify };
+  const xs = drawn.map((p) => p.x);
+  const ys = drawn.map((p) => p.y);
+  const box = drawn.length ? { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } : null;
+  return { zoom, faces, outline, edges, labels, point: view.toPx(r.point), magnify, box };
+}
+
+/** How far a point is from a shape's sides (0 on a side). */
+function distanceToSides(pts: readonly Pt[], p: Pt): number {
+  let best = Infinity;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[j]!;
+    const b = pts[i]!;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+    best = Math.min(best, Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)));
+  }
+  return best;
+}
+
+/**
+ * The face a tap on the photo is for: the face the point is inside, else the nearest face whose
+ * side is within `pad` (in the same units as the points; a small face is hard to hit with a finger),
+ * else null. Faces without a shape can't be tapped (their row in the list can).
+ */
+export function faceAt(faces: ReadonlyArray<{ n: number; pts: readonly Pt[] }>, p: Pt, pad = 0): number | null {
+  const shaped = faces.filter((f) => f.pts.length >= 3);
+  const inside = shaped.filter((f) => insideShape(f.pts, p));
+  // Faces can overlap a little where Google's shapes meet: the smallest one under the finger wins.
+  if (inside.length) return inside.sort((a, b) => shapeArea(a.pts) - shapeArea(b.pts) || a.n - b.n)[0]!.n;
+  let best: { n: number; d: number } | null = null;
+  for (const f of shaped) {
+    const d = distanceToSides(f.pts, p);
+    if (d <= pad && (!best || d < best.d || (d === best.d && f.n < best.n))) best = { n: f.n, d };
+  }
+  return best?.n ?? null;
+}
+
+/** The area of a shape (any winding). */
+export function shapeArea(pts: readonly Pt[]): number {
+  let twice = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) twice += pts[j]!.x * pts[i]!.y - pts[i]!.x * pts[j]!.y;
+  return Math.abs(twice) / 2;
 }
 
 /** SVG points attribute for a list of points. */
 export const svgPoints = (pts: readonly Pt[]) => pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-
-/** Line widths in the 640 frame for a picture about 3 inches wide on paper. */
-const PRINT = { edge: 5.6, edgeHalo: 10.4, outline: 4, outlineHalo: 8, hatch: 2, hatchGap: 11, label: 17, font: 19, ring: 3 };
 
 /**
  * Paints the photo and the shapes onto a square canvas `size` pixels wide (the printed report).
@@ -148,6 +176,9 @@ const PRINT = { edge: 5.6, edgeHalo: 10.4, outline: 4, outlineHalo: 8, hatch: 2,
 export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapShapes, img: CanvasImageSource | null, opts: { edges?: boolean; font?: string } = {}): void {
   const k = size / MAP_SIZE;
   const C = MAP_COLORS;
+  const PRINT = MAP_LINES.print;
+  const outlineLine = cased(PRINT.outline);
+  const edgeLine = cased(PRINT.edge);
   g.save();
   g.setTransform(k, 0, 0, k, 0, 0);
   g.fillStyle = C.casing;
@@ -188,10 +219,10 @@ export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapSh
   for (const ring of s.outline) {
     path(ring, true);
     g.strokeStyle = C.casing;
-    g.lineWidth = PRINT.outlineHalo / m;
+    g.lineWidth = outlineLine.casing / m;
     g.stroke();
     g.strokeStyle = C.light;
-    g.lineWidth = PRINT.outline / m;
+    g.lineWidth = outlineLine.line / m;
     g.stroke();
   }
   if (opts.edges !== false) {
@@ -200,11 +231,11 @@ export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapSh
       path(e.pts, false);
       g.setLineDash([]);
       g.strokeStyle = C.casing;
-      g.lineWidth = PRINT.edgeHalo / m;
+      g.lineWidth = edgeLine.casing / m;
       g.stroke();
-      g.setLineDash(info.dash ? info.dash.map((d) => (d * 1.6) / m) : []);
+      g.setLineDash(info.dash ? info.dash.map((d) => (d * PRINT.dash) / m) : []);
       g.strokeStyle = edgeColor(e.type);
-      g.lineWidth = PRINT.edge / m;
+      g.lineWidth = edgeLine.line / m;
       g.stroke();
     }
     g.setLineDash([]);

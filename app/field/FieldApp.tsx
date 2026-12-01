@@ -7,6 +7,7 @@ import { draftFromAppointment } from '@/lib/field/appointmentDraft';
 import { appointmentAction, localEstimatesByAppointment, missingEstimateNotice } from '@/lib/field/appointments';
 import { bundleForNewEstimate, newEstimatePlace } from '@/lib/field/newPlace';
 import { newDraft } from '@/lib/sync/draft';
+import { estimateHref, openFromSearch, type FixTarget } from '@/lib/field/fix';
 import { menuFor, phoneTabs } from '@/lib/nav';
 import { Banner, Button, ButtonLink, LoadingSteps } from '@/components/daymark';
 import { useHideTabBar } from '@/components/shell';
@@ -14,7 +15,8 @@ import { EstimateEditor } from './EstimateEditor';
 import { EstimateList } from './EstimateList';
 import { useLive, useOnline } from './hooks';
 
-type View = { kind: 'list' } | { kind: 'edit'; id: string };
+/** The list, or one estimate; `open` is where a link asked it to open (the Areas step at an area). */
+type View = { kind: 'list' } | { kind: 'edit'; id: string; open?: FixTarget | null };
 
 const SYNC_INTERVAL_MS = 60_000;
 
@@ -60,7 +62,7 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
   const go = useCallback((v: View) => {
     setView(v);
     setNotice(null);
-    const url = v.kind === 'edit' ? `/field?e=${v.id}` : '/field';
+    const url = v.kind === 'edit' ? estimateHref(v.id) : '/field';
     window.history.replaceState(null, '', url);
     window.scrollTo(0, 0);
   }, []);
@@ -142,7 +144,13 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
         }
       } else if (id) {
         if (!(await db().estimates.get(id)) && navigator.onLine) await fetchEstimate(id, profile.userId);
-        if (!cancelled) setView((await db().estimates.get(id)) ? { kind: 'edit', id } : { kind: 'list' });
+        const found = Boolean(await db().estimates.get(id));
+        // A link may ask for a step and an area ("Start an estimate here": the Areas step with the
+        // Attic it filled open). Once open, the address is the plain ?e= link again, so a reload or
+        // a shared link opens the estimate as it always did.
+        const open = found ? openFromSearch(params) : null;
+        if (!cancelled) setView(found ? { kind: 'edit', id, open } : { kind: 'list' });
+        if (!cancelled && found && (params.has('step') || params.has('area'))) window.history.replaceState(null, '', estimateHref(id));
       }
       if (!cancelled) setReady(true);
       runSync();
@@ -247,6 +255,7 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
               onBack={() => go({ kind: 'list' })}
               requestSync={runSync}
               fillPlace={placePending === view.id}
+              open={view.open ?? null}
             />
           )}
         </>

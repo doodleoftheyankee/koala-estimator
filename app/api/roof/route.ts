@@ -104,8 +104,8 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({ lookupId, result, reused: false, lookedUpAt: reserved.created_at as string });
 }
 
-/** The parts of a stored result the recent list needs (not the outline, faces or edges). */
-const RECENT_COLUMNS = 'id, created_at, created_by, address, pin_lat, pin_lng, matched:result->address, point:result->point, roof:result->roofM2, floor:result->takeoff->floorM2, segments:result->segments';
+/** The rows the recent list needs, with the stored result: its numbers are worked out here as the lookup opens (lib/roof/recent); the phone gets only those. */
+const RECENT_COLUMNS = 'id, created_at, created_by, address, pin_lat, pin_lng, matched:result->address, point:result->point, roof:result->roofM2, result';
 
 /**
  * GET → whether the lookup is switched on, so the app can say so before anyone waits.

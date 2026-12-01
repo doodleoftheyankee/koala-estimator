@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { contrastRatio, MAP_GROUNDS, parseHex } from '@/lib/design/contrast';
 import { compactTakeoff, EDGE_TYPES, MAP_SIZE, takeoffSchema } from './lookup';
-import { edgeColor, insideShape, labelPoint, MAP_COLORS, mapShapes, paintRoofMap, satelliteUrl, svgPoints } from './draw';
+import { cased, edgeColor, faceAt, insideShape, labelPoint, MAP_COLORS, MAP_LINES, mapShapes, paintRoofMap, satelliteUrl, shapeArea, svgPoints } from './draw';
 
 const house = (name: string) => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', `${name}.json`), 'utf8'))));
 const r = house('3-cross-gable');
@@ -63,9 +63,51 @@ describe('mapShapes', () => {
     expect(s.labels.map((l) => l.n)).toEqual([1, 2, 3, 4, 5]);
   });
 
+  it('keeps each edge’s length (feet along the slope) and a box around everything drawn', () => {
+    const s = mapShapes(r, []);
+    expect(s.edges.every((e) => e.ft > 0)).toBe(true);
+    const total = s.edges.reduce((sum, e) => sum + e.ft, 0);
+    expect(total).toBeCloseTo(r.edges.reduce((sum, e) => sum + e.lengthM, 0) * 3.28084, 6);
+    const b = s.box!;
+    for (const p of [...s.outline.flat(), ...s.faces.flatMap((f) => f.pts)]) {
+      expect(p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1).toBe(true);
+    }
+    expect(mapShapes({ ...r, outline: [], faces: [], edges: [], segments: [] }, []).box).toBeNull();
+  });
+
   it('writes SVG points and the photo address', () => {
     expect(svgPoints([{ x: 1, y: 2.25 }, { x: 3.333, y: 4 }])).toBe('1.0,2.3 3.3,4.0');
     expect(satelliteUrl(r)).toBe(`/api/roof/satellite?lat=${r.center.lat}&lng=${r.center.lng}&zoom=20`);
+  });
+});
+
+describe('a tap on the photo', () => {
+  const s = mapShapes(r, []);
+  const face = (n: number) => s.faces.find((f) => f.n === n)!;
+
+  it('hits the face it is inside', () => {
+    for (const f of s.faces) expect(faceAt(s.faces, labelPoint(f.pts)), `face ${f.n}`).toBe(f.n);
+  });
+
+  it('hits a face just outside it when the finger is within the padding, the nearest one', () => {
+    const f = face(1);
+    const xs = f.pts.map((p) => p.x);
+    const ys = f.pts.map((p) => p.y);
+    // A point a little outside the face's box, beside its left side.
+    const outside = { x: Math.min(...xs) - 3, y: (Math.min(...ys) + Math.max(...ys)) / 2 };
+    if (s.faces.some((g) => insideShape(g.pts, outside))) return; // another face is there (it would win)
+    expect(faceAt(s.faces, outside, 0)).toBeNull();
+    expect(faceAt(s.faces, outside, 6)).not.toBeNull();
+    expect(faceAt(s.faces, { x: -500, y: -500 }, 12)).toBeNull();
+  });
+
+  it('picks the smaller face where two shapes overlap, and skips faces with no shape', () => {
+    const big = { n: 1, pts: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }] };
+    const small = { n: 2, pts: [{ x: 40, y: 40 }, { x: 60, y: 40 }, { x: 60, y: 60 }, { x: 40, y: 60 }] };
+    expect(faceAt([big, small], { x: 50, y: 50 })).toBe(2);
+    expect(faceAt([big, small], { x: 10, y: 10 })).toBe(1);
+    expect(faceAt([{ n: 3, pts: [] }], { x: 0, y: 0 }, 50)).toBeNull();
+    expect(shapeArea(big.pts)).toBe(10000);
   });
 });
 
@@ -79,6 +121,38 @@ describe('map colours', () => {
     for (const k of ['ridge', 'hip', 'valley', 'eave', 'rake', 'break', 'step', 'headwall'] as const) expect(edgeColor(k), k).toBe(token(`e-${k}`));
     expect(MAP_COLORS.casing).toBe(token('face-badge'));
     expect(MAP_COLORS.light).toBe(token('on-face-badge'));
+  });
+
+  it('give the eave its own colour, not the white of the outline it runs along, standing out from the casing in every theme', () => {
+    expect(edgeColor('eave')).not.toBe(MAP_COLORS.light);
+    // Told apart from the outline at a glance (not just a different hex): at least 2:1 between them.
+    expect(contrastRatio(rgb(edgeColor('eave')), rgb(MAP_COLORS.light))).toBeGreaterThanOrEqual(2);
+    expect(contrastRatio(rgb(edgeColor('eave')), rgb(MAP_COLORS.casing))).toBeGreaterThanOrEqual(4.5);
+    // The photo's colours are the same in dark mode: no theme block sets a roof map token again.
+    const themed = css.slice(0, css.indexOf('Theme-independent tokens'));
+    expect(themed).not.toMatch(/--e-(casing|eave|ridge|hip|valley|rake|break|step|headwall)\s*:/);
+    // And it is far enough round the colour wheel from the valley's cyan and the rake's violet.
+    const hue = (hex: string) => {
+      const [r0, g0, b0] = rgb(hex).map((c) => c / 255) as [number, number, number];
+      const max = Math.max(r0, g0, b0);
+      const min = Math.min(r0, g0, b0);
+      const d = max - min;
+      const h = max === r0 ? ((g0 - b0) / d) % 6 : max === g0 ? (b0 - r0) / d + 2 : (r0 - g0) / d + 4;
+      return (h * 60 + 360) % 360;
+    };
+    for (const k of ['valley', 'rake'] as const) expect(Math.abs(hue(edgeColor('eave')) - hue(edgeColor(k))), k).toBeGreaterThanOrEqual(25);
+  });
+
+  it('draw every line on the screen and on paper the same way: the casing wider on each side, then the colour', () => {
+    expect(cased({ width: 2, casing: 1.5 })).toEqual({ casing: 5, line: 2 });
+    // On paper the widths are today's report: edges 5.6 on 10.4, the outline 4 on 8.
+    expect(cased(MAP_LINES.print.edge).casing).toBeCloseTo(10.4, 9);
+    expect(cased(MAP_LINES.print.edge).line).toBe(5.6);
+    expect(cased(MAP_LINES.print.outline)).toEqual({ casing: 8, line: 4 });
+    // On screen the Insulation view is calmer than the Edges view: a thinner outline than an edge.
+    expect(MAP_LINES.screen.outline.width).toBeLessThan(MAP_LINES.screen.edge.width);
+    expect(MAP_LINES.screen.outline.width).toBe(1.5);
+    expect(MAP_LINES.screen.edge).toEqual({ width: 2.5, casing: 1.5 });
   });
 
   it('give every edge type its own colour that stands out from the ink casing', () => {
@@ -102,6 +176,11 @@ describe('map colours', () => {
     const shapes = mapShapes(r, [5]);
     paintRoofMap(g, 960, shapes, null, { font: 'Archivo' });
     const strokes = calls.filter((c) => c.startsWith('strokeStyle='));
+    // The report keeps its edges (the Insulation view is the screen's), with the shared widths.
+    expect(strokes.filter((c) => c === `strokeStyle=${edgeColor(shapes.edges[0]!.type)}`).length).toBeGreaterThan(0);
+    const m = shapes.magnify;
+    expect(calls).toContain(`lineWidth=${cased(MAP_LINES.print.edge).casing / m}`);
+    expect(calls).toContain(`lineWidth=${cased(MAP_LINES.print.outline).line / m}`);
     // The first edge: casing, then the edge's colour.
     const at = strokes.indexOf(`strokeStyle=${edgeColor(shapes.edges[0]!.type)}`);
     expect(at).toBeGreaterThan(0);

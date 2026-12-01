@@ -34,18 +34,23 @@ export interface ChoiceOption<T extends string> {
   ariaLabel?: string;
 }
 
-/** Segmented control: 56px cells divided by the edge; the chosen cell is hi-vis. */
+/**
+ * Segmented control: 56px cells divided by the edge; the chosen cell is hi-vis. `size="s"`: 44px
+ * cells with 15px words, for a corner of a photo (still a full touch target).
+ */
 export function Segmented<T extends string>({
   label,
   value,
   options,
   onChange,
+  size = 'm',
   className,
 }: {
   label: string;
   value: T | null;
   options: ReadonlyArray<ChoiceOption<T>>;
   onChange: (v: T) => void;
+  size?: 'm' | 's';
   className?: string;
 }) {
   const anyOn = options.some((o) => o.value === value);
@@ -70,7 +75,8 @@ export function Segmented<T extends string>({
             onClick={() => onChange(o.value)}
             style={on ? CHOSEN_STYLE : undefined}
             className={cx(
-              'flex min-h-[var(--ctl-h)] min-w-0 flex-1 items-center justify-center gap-2 px-2 text-[17px] leading-tight font-extrabold transition-colors duration-[var(--t-quick)] focus-visible:-outline-offset-[6px] disabled:text-ink-3',
+              'flex min-w-0 flex-1 items-center justify-center gap-2 leading-tight font-extrabold transition-colors duration-[var(--t-quick)] focus-visible:-outline-offset-[6px] disabled:text-ink-3',
+              size === 's' ? 'min-h-11 px-3 text-[15px]' : 'min-h-[var(--ctl-h)] px-2 text-[17px]',
               // Focus sits inside the cell; on the chosen fill it takes the text colour (ink on hi-vis).
               on && 'focus-visible:outline-[var(--on-chosen)]',
               i > 0 && 'border-l-[length:var(--bw)] border-solid border-edge',
@@ -241,7 +247,8 @@ export interface ReadoutOption<T extends string> {
 
 /**
  * Readout tiles: a radio group of big numbers. The chosen tile is hi-vis on a keel.
- * size: xl (56px gauges, two tiles across) or l (36px, for three narrow tiles such as quote options).
+ * size: xl (56px gauges, two tiles across), l (36px, for three narrow tiles such as quote options)
+ * or m (30px with tight padding and the meaning in one small line, for a dock).
  * compact: 14px padding and 11px sign labels, so "ATTIC FLOOR" stays beside its radio at 390px.
  */
 export function ReadoutTiles<T extends string>({
@@ -257,11 +264,12 @@ export function ReadoutTiles<T extends string>({
   value: T | null;
   options: ReadonlyArray<ReadoutOption<T>>;
   onChange: (v: T) => void;
-  size?: 'xl' | 'l';
+  size?: 'xl' | 'l' | 'm';
   compact?: boolean;
   className?: string;
 }) {
   const anyOn = options.some((o) => o.value === value);
+  const dense = size === 'm';
   return (
     <div
       role="radiogroup"
@@ -282,18 +290,26 @@ export function ReadoutTiles<T extends string>({
             onClick={() => onChange(o.value)}
             style={on ? { ...CHOSEN_STYLE, boxShadow: `${CHOSEN_STYLE.boxShadow}, var(--keel-go)` } : undefined}
             className={cx(
-              'flex min-w-0 flex-col items-start gap-2 rounded-plate text-left press transition-colors duration-[var(--t-quick)] disabled:opacity-60',
-              compact ? 'p-3.5' : 'p-4',
+              'flex min-w-0 flex-col items-start rounded-plate text-left press transition-colors duration-[var(--t-quick)] disabled:opacity-60',
+              dense ? 'gap-1 px-2.5 pt-2 pb-2.5' : compact ? 'gap-2 p-3.5' : 'gap-2 p-4',
               !on && 'border-solid border-[length:var(--bw)] border-edge bg-surface text-ink hover:bg-sunken',
             )}
           >
-            <span className="flex items-center gap-2.5">
+            <span className={cx('flex items-center', dense ? 'gap-2' : 'gap-2.5')}>
               <RadioDot on={on} />
-              <span className="sign-label">{o.label}</span>
+              <span className={cx('sign-label', dense && 'whitespace-nowrap')}>{o.label}</span>
             </span>
-            {o.meaning ? <span className="text-[15px] leading-snug font-semibold opacity-90">{o.meaning}</span> : null}
-            <span className={cx('gauge mt-1 max-w-full', size === 'xl' ? 'text-[56px]' : 'text-[36px]')}>{o.gauge}</span>
-            {o.unit ? <span className="sign-label">{o.unit}</span> : null}
+            {o.meaning && !dense ? <span className="text-[15px] leading-snug font-semibold opacity-90">{o.meaning}</span> : null}
+            {dense ? (
+              <span className="flex max-w-full items-baseline gap-1.5">
+                <span className="gauge-m text-[30px] leading-none">{o.gauge}</span>
+                {o.unit ? <span className="sign-label whitespace-nowrap">{o.unit}</span> : null}
+              </span>
+            ) : (
+              <span className={cx('gauge mt-1 max-w-full', size === 'xl' ? 'text-[56px]' : 'text-[36px]')}>{o.gauge}</span>
+            )}
+            {o.unit && !dense ? <span className="sign-label">{o.unit}</span> : null}
+            {o.meaning && dense ? <span className="text-[13.5px] leading-tight font-semibold opacity-90">{o.meaning}</span> : null}
           </button>
         );
       })}
