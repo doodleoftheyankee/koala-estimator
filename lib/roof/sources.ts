@@ -12,6 +12,7 @@ import type { Measurement } from '@/lib/measure/measure';
 import { CONFIDENCE_LABELS, type ConfidenceLevel } from './confidence';
 import { imageryText, JOB_WORDS, offersUnmatched, roofJob, roundFt, roundSqft, usesWallRun, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from './lookup';
 import { STRUCTURE_ROLES, type RoofStructure, type StructureRoles } from './structures';
+import { outlineSplit, rakeDiffers } from './insulation';
 import { RIM_HEIGHT_FT, wallSetup, type WallSetup } from './walls';
 
 /**
@@ -40,6 +41,11 @@ export const roofSourceSchema = z.object({
   /** Stories of wall, or floors with a rim joist, with that height. */
   floors: z.number().int().min(1).max(10).optional(),
   overhangIn: z.number().finite().min(0).max(48),
+  /**
+   * The rakes' own overhang (P1-F), when it differs from the eaves' and changed the number. Missing:
+   * the rakes overhang as far as the eaves (one overhang all round).
+   */
+  rakeIn: z.number().finite().min(0).max(48).optional(),
   /** The faces left out of this number (for a garage: every face but its own). */
   excluded: faceNumbers,
   /** The outline with no roof data (a carport), when it mattered: its size and whether it was counted. */
@@ -68,6 +74,7 @@ export interface SourceNumber {
   heightFt?: number;
   floors?: number;
   overhangIn: number;
+  rakeIn?: number;
   excluded: number[];
   noRoofData: RoofSource['noRoofData'];
 }
@@ -88,7 +95,7 @@ export interface SourceInfo {
 export function sourceNumber(
   r: RoofResult,
   f: RoofFigures,
-  faces: Pick<RoofChoices, 'excluded' | 'unmatchedOut'>,
+  faces: Pick<RoofChoices, 'excluded' | 'unmatchedOut' | 'rakeIn'>,
   job: RoofJob,
   pick: RoofPick,
   setup?: Partial<WallSetup> | null,
@@ -106,6 +113,8 @@ export function sourceNumber(
     rough: along && f.wallRunRough,
     ...height,
     overhangIn: f.overhangIn,
+    // The rakes' own overhang, only when it changed the number (a roof with rakes measured).
+    ...(rakeDiffers(outlineSplit(r), { overhangIn: f.overhangIn, rakeIn: faces.rakeIn }) ? { rakeIn: faces.rakeIn! } : {}),
     excluded: [...new Set(faces.excluded)].filter((n) => known.has(n)).sort((a, b) => a - b),
     noRoofData: offersUnmatched(r, job) ? { sqft: roundSqft(f.unmatchedSqft), counted: !faces.unmatchedOut } : null,
   };
@@ -169,6 +178,7 @@ export function sourceDetail(s: RoofSource, jobType: JobType | string): string {
     else parts.push(`${(s.floors ?? 1) > 1 ? `${floorsWords(s.floors!, 'story', 'stories')} of ` : ''}${comma(s.heightFt)} ft walls`);
   }
   parts.push(s.overhangIn > 0 ? `${s.overhangIn}" eaves off` : 'no eaves taken off');
+  if (s.rakeIn !== undefined) parts.push(s.rakeIn > 0 ? `${s.rakeIn}" rakes off` : 'no rakes taken off');
   const noData = s.noRoofData ? `${comma(s.noRoofData.sqft)} sq ft with no roof data` : '';
   if (roofJob(jobType as JobType) === 'garage' && s.pick === 'floor') {
     const out = new Set(s.excluded);

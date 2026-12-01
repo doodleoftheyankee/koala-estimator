@@ -32,6 +32,8 @@ import {
   recentOnPhone,
   savedLookupOnPhone,
   seedHouse,
+  selectChecks,
+  selectRake,
   setLookupViewer,
   showLookup,
   startRoofLookup,
@@ -373,7 +375,7 @@ function pageChoices(t: Takeoff): ApplyChoices | null {
   const faces = (c: { excluded: readonly number[]; unmatchedOut: boolean }) => ({ excluded: [...c.excluded], unmatchedOut: c.unmatchedOut });
   // The page is about the house; the garage's faces are what a garage area would start on.
   const garage = t.state.faces.garage ?? startFaces(t.result, t.structures, t.roles, 'garage');
-  return { overhangIn: t.houseChoices.overhangIn, house: faces(t.houseChoices), garage: faces(garage) };
+  return { overhangIn: t.houseChoices.overhangIn, rakeIn: t.houseChoices.rakeIn, house: faces(t.houseChoices), garage: faces(garage) };
 }
 
 /** What Start would make, on a stand-in draft (no ids used up, nothing stored): for the dock's note. */
@@ -433,6 +435,8 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
         address: lookupAddress(parsed)!,
         lookup: t.last,
         overhangIn: t.state.overhangIn,
+        rakeIn: selectRake(t.state),
+        checks: selectChecks(t.state),
         faces: t.state.faces,
         roles: t.state.roles,
         confirmed: t.state.confirmed,

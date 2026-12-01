@@ -9,7 +9,7 @@
 // Also the source line under Adjust: the photo's month, when it was looked up, and New lookup.
 // With no signal (P1-B) the lookup on screen works as ever; a new one (New lookup, another roof
 // tapped on the photo) says it needs a connection.
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { pitchText, roundSqft, whenText, type LatLng, type RoofResult } from '@/lib/roof/lookup';
 import { bandRange } from '@/lib/roof/confidence';
 import { sourceLine } from '@/lib/roof/photo';
@@ -172,7 +172,7 @@ export function TakeoffDock({
  * looked up ("Saved lookup from today 7:30 AM" for one the server or the phone had), and New lookup
  * (a fresh, paid lookup of the same house; with no signal, that it needs a connection).
  */
-export function SourceLine({ result, last, busy, offline = false, onNewLookup }: { result: RoofResult; last: RoofLookup; busy: boolean; offline?: boolean; onNewLookup: () => void }) {
+export const SourceLine = memo(function SourceLine({ result, last, busy, offline = false, onNewLookup }: { result: RoofResult; last: RoofLookup; busy: boolean; offline?: boolean; onNewLookup: () => void }) {
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-solid border-line pt-3 text-[15px] font-semibold text-ink-2">
       <Icon icon={Satellite} size="s" />
@@ -189,4 +189,4 @@ export function SourceLine({ result, last, busy, offline = false, onNewLookup }:
       )}
     </div>
   );
-}
+});

@@ -18,6 +18,7 @@ import {
   type RoofChoices,
   type RoofResult,
 } from './lookup';
+import { checkedWords, insulationNumbers, kneeWallPrompt, NO_CHECKS, outlineSplit, rakeDiffers, type InsulationChecks, type InsulationNumbers } from './insulation';
 
 // ---------------------------------------------------------------------------------------------
 // Edges
@@ -168,15 +169,26 @@ export function lookedUpText(at: Date): string {
   return at.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).replace(/\s+/g, ' ');
 }
 
-/** How the attic floor was worked out, in words: the overhang and what was left out. */
+/**
+ * How the attic floor was worked out, in words: the overhang (the eaves' and the rakes' when the
+ * rakes have their own, "about" while the split is from the edge lengths) and what was left out.
+ */
 export function atticFloorNote(r: RoofResult, c: RoofChoices): string {
   const oh = c.overhangIn;
+  const split = outlineSplit(r);
+  // The rakes' own overhang, when it changes the numbers: "a 12" overhang at the eaves and 6" at the rakes".
+  const rakes = rakeDiffers(split, c)
+    ? `${oh ? `a ${overhangText(oh)} overhang` : 'no overhang'} at the eaves and ${c.rakeIn ? overhangText(c.rakeIn) : 'none'} at the rakes${split.exact ? '' : ' (about: from the roof edges)'}`
+    : null;
   let note: string;
   if (r.perimeterSource === 'outline') {
-    note = oh ? `Roof outline minus a ${overhangText(oh)} overhang all the way around` : 'Roof outline, no overhang removed';
-    if (oh && r.sharedWallM > 0) note += `, except along the ${comma(roundFt(r.sharedWallM * FT_PER_M))} ft shared wall`;
+    note = rakes ? `Roof outline minus ${rakes}` : oh ? `Roof outline minus a ${overhangText(oh)} overhang all the way around` : 'Roof outline, no overhang removed';
+    if ((oh || rakes) && r.sharedWallM > 0) note += `, except along the ${comma(roundFt(r.sharedWallM * FT_PER_M))} ft shared wall`;
   } else if (r.perimeterSource === 'box') {
-    note = oh ? `Google's building size minus a ${overhangText(oh)} overhang, with the roof edge estimated from the building's shape` : "Google's building size, no overhang removed";
+    note =
+      oh || rakes
+        ? `Google's building size minus ${rakes ?? `a ${overhangText(oh)} overhang`}, with the roof edge estimated from the building's shape`
+        : "Google's building size, no overhang removed";
   } else {
     note = "Google's building size. No overhang removed: the length of the roof edge isn't known";
   }
@@ -208,6 +220,8 @@ export interface TakeoffData {
   lookedUp: string;
   photo: string;
   overhangIn: number;
+  /** The rakes' own overhang when it differs from the eaves' and changes the numbers; null otherwise. */
+  rakeIn: number | null;
   atticFloorSqft: number;
   atticNote: string;
   deckSqft: number | null;
@@ -228,6 +242,10 @@ export interface TakeoffData {
   edges: Array<{ type: EdgeType; label: string; ft: number }>;
   materials: Material[];
   warnings: string[];
+  /** Gable-end walls, rim joist, baffles, attic vents and the knee-wall prompt (lib/roof/insulation). */
+  insulation: InsulationNumbers;
+  /** What the estimator checked on site, with the floors and rafter spacing the numbers use. */
+  checks: InsulationChecks;
 }
 
 const at = (p: LatLng) => `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;
@@ -249,16 +267,24 @@ export const reportFileTitle = (d: Pick<TakeoffData, 'title'>) => `Roof takeoff 
  * The takeoff for a result with the house's overhang, face choices and waste. `warnings` replaces
  * Roof Takeoff's own (the app's fuller "Check on site" list, in its words for paper); `near` is the
  * house a tapped roof belongs to (the address it was looked up by); `unanswered` the faces of lower
- * roofs nobody has answered yet (said as such, not as "not over the attic").
+ * roofs nobody has answered yet (said as such, not as "not over the attic"); `checks` the on-site
+ * checklist (a steep roof's knee-wall prompt is one of the checks on site until knee walls are checked).
  */
 export function takeoffData(
   r: RoofResult,
   c: RoofChoices,
   wastePct: number,
   lookedUpAt: Date,
-  { warnings = r.warnings, near = null, unanswered = [] }: { warnings?: readonly string[]; near?: string | null; unanswered?: readonly number[] } = {},
+  {
+    warnings = r.warnings,
+    near = null,
+    unanswered = [],
+    checks = NO_CHECKS,
+  }: { warnings?: readonly string[]; near?: string | null; unanswered?: readonly number[]; checks?: InsulationChecks } = {},
 ): TakeoffData {
   const f = roofFigures(r, c);
+  const insulation = insulationNumbers(r, c, f, checks);
+  const knee = insulation.kneeWallPitch !== null && checks.kneeWalls === null ? [kneeWallPrompt(insulation.kneeWallPitch)] : [];
   const roofSqft = roofSurfaceSqft(r);
   const shingles = shingleSqft(r);
   const ft = edgeFeet(r);
@@ -269,6 +295,7 @@ export function takeoffData(
     lookedUp: lookedUpText(lookedUpAt),
     photo: photoText(r),
     overhangIn: c.overhangIn,
+    rakeIn: rakeDiffers(insulation.split, c) ? (c.rakeIn ?? null) : null,
     atticFloorSqft: f.floorSqft,
     atticNote: atticFloorNote(r, c),
     deckSqft: f.deckSqft,
@@ -293,8 +320,36 @@ export function takeoffData(
     edgesMeasured: presentEdges(ft).length > 0,
     edges: presentEdges(ft).map((k) => ({ type: k, label: EDGE_INFO[k].label, ft: ft[k] })),
     materials: materials(ft, ordered !== null),
-    warnings: [...warnings],
+    warnings: [...warnings, ...knee],
+    insulation,
+    checks,
   };
+}
+
+/** The overhang used, in words: 12", none, or 12" (rakes 6"). */
+export function overhangUsed(d: Pick<TakeoffData, 'overhangIn' | 'rakeIn'>): string {
+  const eaves = d.overhangIn ? overhangText(d.overhangIn) : 'none';
+  return d.rakeIn === null ? eaves : `${eaves} (rakes ${d.rakeIn ? overhangText(d.rakeIn) : 'none'})`;
+}
+
+const floorsText = (n: number) => `${n} ${n === 1 ? 'floor' : 'floors'}`;
+/** Square feet to one decimal ("10.7"). */
+const tenths = (n: number) => (Math.round(n * 10) / 10).toFixed(1);
+
+/**
+ * The insulation lines of the summary: gable-end walls, rim joist, baffles, attic vents (each only
+ * when it can be worked out), then what was checked on site. The knee-wall prompt is with the checks on site.
+ */
+export function insulationLines(d: Pick<TakeoffData, 'insulation' | 'checks'>): string[] {
+  const n = d.insulation;
+  const L: string[] = [];
+  if (n.gableEnds) L.push(`Gable-end walls: ${n.gableEnds.count ? `${n.gableEnds.count}, about ${comma(roundSqft(n.gableEnds.sqft))} sq ft` : 'none'}`);
+  if (n.rimFt !== null) L.push(`Rim joist (band): ${comma(roundFt(n.rimFt))} ft (${floorsText(n.floors)})`);
+  if (n.baffles !== null) L.push(`Baffles: about ${comma(n.baffles)} (rafters ${n.rafterIn}" apart)`);
+  if (n.ventSqft) L.push(`Attic vents (net free area): ${tenths(n.ventSqft.at150)} sq ft at 1/150, or ${tenths(n.ventSqft.at300)} sq ft at 1/300`);
+  const checked = checkedWords(d.checks);
+  if (checked) L.push(checked);
+  return L;
 }
 
 /** The takeoff as plain text, to paste into a note, a text or an email. */
@@ -305,6 +360,7 @@ export function summaryText(d: TakeoffData): string {
   if (d.deckSqft !== null) L.push(`Roof deck over the attic (spray foam): ${sqftText(d.deckSqft)}`);
   L.push(`Footprint: ${sqftText(d.footprintSqft)} (roof outline seen from above, to the drip edge)`);
   if (d.wallRunFt !== null) L.push(`Wall run: ${comma(roundFt(d.wallRunFt))} ft${d.wallRunRough ? " (rough: from the building's size)" : ''}`);
+  L.push(...insulationLines(d));
   L.push(`Roof surface: ${sqftText(d.roofSqft)}`);
   if (d.lowSlopeSqft > 0) L.push(`${LOW_SLOPE_LABEL}: ${sqftText(d.lowSlopeSqft)}`);
   if (d.squares !== null && d.order) {
@@ -313,7 +369,7 @@ export function summaryText(d: TakeoffData): string {
     L.push(NO_SHINGLES);
   }
   if (d.mainPitch !== null) L.push(`Main pitch: ${pitchText(d.mainPitch)}`);
-  L.push(`Overhang used: ${d.overhangIn ? overhangText(d.overhangIn) : 'none'}`, '');
+  L.push(`Overhang used: ${overhangUsed(d)}`, '');
   if (d.faces.length) {
     L.push('Roof faces:');
     for (const f of d.faces) L.push(`  ${f.n}. ${f.pitch}${f.lowSlope ? ' (low slope)' : ''}, ${f.direction}, ${sqftText(f.sqft)}, ${f.unanswered ? 'not answered yet (lower roof)' : f.overAttic ? 'over the attic' : 'not over the attic'}`);

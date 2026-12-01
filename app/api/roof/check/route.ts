@@ -9,7 +9,9 @@ import { fetchTakeoff, RoofLookupError } from '@/lib/roof/takeoff';
 // the field app; each call is a paid Google lookup (about 10 cents). Nothing is logged to roof_lookups.
 
 export const runtime = 'nodejs';
-export const maxDuration = 60;
+// Longer than the wait on Roof Takeoff (lib/roof/lookup LOOKUP_TIMEOUT_MS, 75 s), itself longer than
+// Roof Takeoff's own 60 s, so a slow lookup is reported as Roof Takeoff answered it.
+export const maxDuration = 90;
 
 const SPOT = { lat: 39.6831656, lng: -75.7543045 };
 

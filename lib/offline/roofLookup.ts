@@ -3,10 +3,11 @@
 // estimate keeps where its number came from (lib/roof/apply), and the phone keeps the lookup.
 //
 // Lookups live here, one per house (estimate + address; the Roof lookup page uses no estimate), so
-// every area of the estimate shares the result, the overhang, the face choices, the answers about
-// the roof's parts (what is under each lower roof) and the roofing waste for this visit, and the sheet can close and open again: a lookup in flight keeps going (only Stop
-// cancels it). Reopening the sheet, or opening it on another area of the same estimate, doesn't pay
-// for another lookup. Which number an attic area uses (attic floor or roof deck) is kept per
+// every area of the estimate shares the result, the overhang (and the rakes' own), the face
+// choices, the answers about the roof's parts (what is under each lower roof), the on-site
+// checklist and the roofing waste for this visit, and the sheet can close and open again: a lookup
+// in flight keeps going (only Stop cancels it). Reopening the sheet, or opening it on another area
+// of the same estimate, doesn't pay for another lookup. Which number an attic area uses (attic floor or roof deck) is kept per
 // area. "Start an estimate here" on the Roof lookup page hands its lookup to the new estimate
 // (seedHouse), across the page change, so opening the new area's lookup doesn't ask again.
 //
@@ -33,6 +34,7 @@ import { asCheck, choicesFrom, firstName, hasChoices, readChoices, type LookupCh
 import type { RecentLookup } from '@/lib/roof/recent';
 import type { StructureRole } from '@/lib/roof/structures';
 import { clearUnsent, fromRow, getSaved, houseOf, ownRows, pruneSaved, putSaved, recentFromRows, sameHouseSaved, savedRow, savedWithLookup, type SavedRoofLookup, type UnsentSave } from './savedLookups';
+import { NO_CHECKS, readChecks, type InsulationChecks } from '@/lib/roof/insulation';
 
 export interface RoofLookup {
   lookupId: string;
@@ -70,6 +72,14 @@ export interface HouseLookup {
   failed: { pin: LatLng | null; fresh: boolean } | null;
   /** The overhang chosen for this house; null = the default. */
   overhangIn: number | null;
+  /** The rakes' own overhang (the sloped edges at the gable ends); null or missing = as far as the eaves. */
+  rakeIn?: number | null;
+  /**
+   * The on-site checklist (knee walls, finished or cathedral rooms, the attic access) and the
+   * floors and rafter spacing the insulation numbers use: the house's, kept across lookups.
+   * Missing = nothing checked yet (NO_CHECKS); read it with selectChecks.
+   */
+  checks?: InsulationChecks;
   /** Face choices for `last`, per group (house areas share one, garages another); missing = the defaults. */
   faces: Partial<Record<FaceGroup, FaceChoices>>;
   /**
@@ -105,7 +115,22 @@ export interface LookupRequest {
   fresh?: boolean;
 }
 
-const EMPTY: HouseLookup = { running: null, last: null, error: null, failed: null, overhangIn: null, faces: {}, roles: {}, confirmed: false, check: null, wastePct: null, matchedAddress: null, stopped: false };
+const EMPTY: HouseLookup = {
+  running: null,
+  last: null,
+  error: null,
+  failed: null,
+  overhangIn: null,
+  rakeIn: null,
+  checks: NO_CHECKS,
+  faces: {},
+  roles: {},
+  confirmed: false,
+  check: null,
+  wastePct: null,
+  matchedAddress: null,
+  stopped: false,
+};
 /** A new result's address, or the one kept from the house's earlier address lookup. */
 const matchedFor = (key: string, lookup: RoofLookup) => lookup.result.address ?? houses.get(key)?.matchedAddress ?? null;
 const houses = new Map<string, HouseLookup>();
@@ -175,6 +200,10 @@ export const selectOverhang = (h: HouseLookup) => h.overhangIn ?? DEFAULT_OVERHA
 export const selectRoles = (h: HouseLookup) => h.roles;
 /** Who checked the house and when, or null (for useHouseSelect). */
 export const selectCheck = (h: HouseLookup) => h.check;
+/** The rakes' own overhang, or null for as far as the eaves (for useHouseSelect). */
+export const selectRake = (h: HouseLookup) => h.rakeIn ?? null;
+/** The house's on-site checklist (for useHouseSelect). */
+export const selectChecks = (h: HouseLookup) => h.checks ?? NO_CHECKS;
 
 /** The lookup state of a house right now (outside React). */
 export function houseLookup(estimateId: string | null, address: string): HouseLookup {
@@ -306,6 +335,17 @@ export function setLookupOverhang(estimateId: string | null, address: string, ov
   patchChoices(track(estimateId, address), { overhangIn });
 }
 
+/** Remembers the rakes' own overhang for a house (null: as far as the eaves). */
+export function setLookupRake(estimateId: string | null, address: string, rakeIn: number | null): void {
+  patch(houseKey(estimateId, address), { rakeIn });
+}
+
+/** Remembers answers on the house's on-site checklist (the rest stay as they were). */
+export function setLookupChecks(estimateId: string | null, address: string, change: Partial<InsulationChecks>): void {
+  const key = houseKey(estimateId, address);
+  patch(key, { checks: { ...selectChecks(houses.get(key) ?? EMPTY), ...change } });
+}
+
 /** Remembers the roofing waste chosen for a house. */
 export function setLookupWaste(estimateId: string | null, address: string, wastePct: number): void {
   patchChoices(track(estimateId, address), { wastePct });
@@ -318,7 +358,16 @@ export function setLookupWaste(estimateId: string | null, address: string, waste
 export function setLookupFaces(estimateId: string | null, address: string, group: FaceGroup, faces: FaceChoices, roles?: StructureAnswers): void {
   const key = track(estimateId, address);
   const h = houses.get(key) ?? EMPTY;
-  patchChoices(key, { faces: { ...h.faces, [group]: faces }, ...(roles ? { roles: { ...h.roles, ...roles } } : {}) });
+  patchChoices(key, { faces: { ...h.faces, [group]: faces }, ...(roles ? { roles: withAnswers(h.roles, roles) } : {}) });
+}
+
+/**
+ * The answers with these given; the same object when none of them changes one, so a face toggle
+ * (which answers nothing) leaves the answers, and everything worked out from them, as they were
+ * (P1-G: what doesn't show the faces doesn't render again).
+ */
+function withAnswers(was: StructureAnswers, answers: StructureAnswers): StructureAnswers {
+  return Object.entries(answers).some(([id, role]) => was[id] !== role) ? { ...was, ...answers } : was;
 }
 
 /**
@@ -329,7 +378,7 @@ export function setLookupFaces(estimateId: string | null, address: string, group
 export function setLookupRoles(estimateId: string | null, address: string, roles: StructureAnswers, faces: Partial<Record<FaceGroup, FaceChoices>> = {}): void {
   const key = track(estimateId, address);
   const h = houses.get(key) ?? EMPTY;
-  patchChoices(key, { roles: { ...h.roles, ...roles }, faces: { ...h.faces, ...faces } });
+  patchChoices(key, { roles: withAnswers(h.roles, roles), faces: { ...h.faces, ...faces } });
 }
 
 /** Puts back a house's face choices and answers as they were (Undo). */
@@ -637,6 +686,9 @@ export interface HouseSeed {
   address: string;
   lookup: RoofLookup;
   overhangIn: number | null;
+  /** The rakes' own overhang and the on-site checklist (missing in a seed from an older copy of the app). */
+  rakeIn?: number | null;
+  checks?: InsulationChecks;
   faces: Partial<Record<FaceGroup, FaceChoices>>;
   /** The answers about the roof's parts (missing in a seed from an older copy of the app). */
   roles?: StructureAnswers;
@@ -651,7 +703,19 @@ function adopt(seed: HouseSeed): string | null {
   if (houses.get(key)?.last) return null;
   const roles = seed.roles && typeof seed.roles === 'object' ? seed.roles : {};
   const check = seed.confirmed ? (asCheck(seed.check) ?? null) : null;
-  houses.set(key, { ...EMPTY, last: seed.lookup, overhangIn: seed.overhangIn, faces: seed.faces, roles, confirmed: seed.confirmed, check, wastePct: seed.wastePct, matchedAddress: seed.lookup.result.address });
+  houses.set(key, {
+    ...EMPTY,
+    last: seed.lookup,
+    overhangIn: seed.overhangIn,
+    rakeIn: typeof seed.rakeIn === 'number' ? seed.rakeIn : null,
+    checks: readChecks(seed.checks),
+    faces: seed.faces,
+    roles,
+    confirmed: seed.confirmed,
+    check,
+    wastePct: seed.wastePct,
+    matchedAddress: seed.lookup.result.address,
+  });
   return key;
 }
 

@@ -16,8 +16,9 @@
 //   4. The lower-roof question, while a lower roof has no answer ("what is under it?": Garage,
 //      Living space, Leave out; roof/StructuresList).
 //   5. What the screen adds there (House from above's "Add to estimate" checklist, P1-D).
-//   6. Adjust: the eaves overhang, the roof's parts and faces, what to check on site, Insulation
-//      details and where the numbers come from, with New lookup (roof/AdjustPlate).
+//   6. Adjust: the eaves overhang (and the rakes'), the roof's parts and faces, what to check on
+//      site with the on-site checklist, Insulation details (gable ends, rim joist, baffles, vents)
+//      and where the numbers come from, with New lookup (roof/AdjustPlate).
 //
 // The numbers and the one action are in the dock at the bottom of the screen (roof/ReadoutDock),
 // which the sheet and the page each fill: the page with the attic floor, roof deck and pitch and
@@ -29,7 +30,8 @@ import { confirmHouse, restoreLookupChoices } from '@/lib/offline/roofLookup';
 import { faceGroup, JOB_WORDS, roofFigures, usesWallRun, whenText, type LatLng } from '@/lib/roof/lookup';
 import { facesWithRole, partFloorSqft, type StructureRole } from '@/lib/roof/structures';
 import { Button, cx, Satellite, useToast, type ToastInput } from '@/components/daymark';
-import { RoofReport } from './RoofReport';
+import { satelliteUrl } from '@/lib/roof/draw';
+import { RoofReport, type ReportSource } from './RoofReport';
 import { faceTap, HAZARD_ROOM, QUESTION_ROOM, statusText, toastQuiet, toastScope, type FailedSteps, type HouseRef, type Takeoff } from './roof/useTakeoff';
 import { LookupSkeleton } from './roof/LookupSkeleton';
 import { LookupError } from './roof/LookupError';
@@ -72,7 +74,7 @@ export function TakeoffBody({
   extra?: ReactNode;
 }) {
   const { state, last, result, choices, f, job } = t;
-  const house: HouseRef = { estimateId: t.estimateId, address: t.address };
+  const house: HouseRef = useMemo(() => ({ estimateId: t.estimateId, address: t.address }), [t.estimateId, t.address]);
   const toast = useTakeoffToast(toastScope({ address: t.address, lookupId: last?.lookupId ?? null, running: Boolean(state.running), needsConfirm: t.needsConfirm, picking: t.picking }));
   // The photo's view (Faces or Edges), the face picked out on it and in the list, and the parts open in the list.
   const [layer, setLayer] = useState<MapLayer>('faces');
@@ -102,7 +104,25 @@ export function TakeoffBody({
     seen.current = { lookupId, running };
   }, [lookupId, running, state.error]);
 
-  const newLookup = () => t.start({ pin: last?.pin ?? null, fresh: true });
+  // Kept the same while the house and its lookup are, like the parts given them (P1-G).
+  const { start, estimateId, address } = t;
+  const pin = last?.pin ?? null;
+  const newLookup = useCallback(() => start({ pin, fresh: true }), [start, pin]);
+  const confirm = useCallback(() => confirmHouse(estimateId, address), [estimateId, address]);
+  // The house check reads only these from the numbers, so a face toggle leaves it be.
+  const mainPitch = f?.mainPitch ?? null;
+  const wallRunRough = f?.wallRunRough ?? false;
+  const unmatchedSqft = f?.unmatchedSqft ?? 0;
+  const unmatchedOut = f?.unmatchedOut ?? false;
+  const checkFigures = useMemo(() => ({ mainPitch, wallRunRough, unmatchedSqft, unmatchedOut }), [mainPitch, wallRunRough, unmatchedSqft, unmatchedOut]);
+  // The printed report reads the house's numbers only as it is printed (P1-G): through a reader
+  // that stays the same, so a face toggle doesn't render it or paint its photo.
+  const paperReady = Boolean(!running && result && last && t.data && t.houseChoices);
+  const forPaper = useRef<ReportSource | null>(null);
+  useEffect(() => {
+    forPaper.current = paperReady && result && t.data && t.houseChoices ? { data: t.data, result, excluded: t.houseChoices.excluded } : null;
+  });
+  const readPaper = useCallback(() => forPaper.current, []);
   // Use my location, after a failed lookup: the roof where the phone is, for this house (as a roof
   // tapped on the photo is). Offered only where the browser can say where the phone is.
   const me = useFindMe();
@@ -235,7 +255,7 @@ export function TakeoffBody({
           confidence={
             <ConfidenceRow
               result={result}
-              f={f}
+              f={checkFigures}
               job={job}
               confidence={t.confidence!}
               confirmed={state.confirmed}
@@ -245,7 +265,7 @@ export function TakeoffBody({
               pitchInDock={mode === 'page'}
               heading={heading}
               onPick={t.setPicking}
-              onConfirm={() => confirmHouse(t.estimateId, t.address)}
+              onConfirm={confirm}
             />
           }
           question={t.picking === 'off' ? <LowerRoofQuestion open={t.open} result={result} choices={choices} job={job} onAnswer={answer} /> : null}
@@ -287,13 +307,14 @@ export function TakeoffBody({
                 ) : null
               }
               onSite={onSiteItems(result, f, mode === 'area' ? job : 'attic')}
+              checklist={mode !== 'area' || job === 'attic'}
               everyArea={mode !== 'page'}
               source={<SourceLine result={result} last={last} busy={running} offline={!online} onNewLookup={newLookup} />}
             />
           }
         />
       ) : null}
-      {!running && result && last && t.data && t.houseChoices ? <RoofReport data={t.data} result={result} excluded={t.houseChoices.excluded} /> : null}
+      {paperReady && result ? <RoofReport read={readPaper} photoUrl={satelliteUrl(result)} /> : null}
     </>
   );
 }

@@ -32,10 +32,12 @@ const users = JSON.parse(fs.readFileSync(new URL('./users.json', import.meta.url
 
 // Roof Takeoff stand-in: the same made-up house the unit tests use (lib/roof/__fixtures__), and Roof
 // Takeoff's own answer for its cross-gable mock house, with every kind of roof edge it measures
-// (GET /api/takeoff?address=3 Cross Gable Ct on its mock server, kept in __fixtures__/roof-takeoff).
+// (GET /api/takeoff?address=3 Cross Gable Ct on its mock server, kept in __fixtures__/roof-takeoff),
+// and for its Cape (a 12/12 main roof with a shed dormer: the knee-wall prompt, P1-F).
 const ROOF_KEY = process.env.ROOF_TAKEOFF_KEY ?? 'e2e-roof-key';
 const TAKEOFF = JSON.parse(fs.readFileSync(new URL('../../lib/roof/__fixtures__/takeoff.json', import.meta.url)));
 const CROSS_GABLE = JSON.parse(fs.readFileSync(new URL('../../lib/roof/__fixtures__/roof-takeoff/3-cross-gable.json', import.meta.url)));
+const CAPE = JSON.parse(fs.readFileSync(new URL('../../lib/roof/__fixtures__/roof-takeoff/7-cape.json', import.meta.url)));
 
 // A fake aerial photo of that house (1280 x 1280, as Google's 640 x 640 at scale 2): grass, a
 // street, and each roof face shaded by the way it faces, placed with the same Web Mercator math.
@@ -294,8 +296,14 @@ http.createServer(async (req, res) => {
       fs.appendFileSync(path.join(STORE, 'roof-calls.log'), JSON.stringify({ address, pin }) + '\n');
       if (/nowhere/i.test(address)) return send(res, 404, { error: "Google couldn't find that address. Check the spelling, or add the town and state." });
       if (/no roof/i.test(address)) return send(res, 404, { error: 'Google has no roof data for this spot. Tap the right roof on the image, or measure it from photos.' });
+      // Roof Takeoff out of its own time (P1-G): its function stopped at its limit and the platform
+      // answers for it, a bare 504 with no JSON (at once here: the deadlines are checked in vitest).
+      if (/slow ln/i.test(address)) {
+        res.writeHead(504, { 'content-type': 'text/plain' });
+        return res.end('An error occurred with your deployment\n\nFUNCTION_INVOCATION_TIMEOUT\n');
+      }
       await new Promise((r) => setTimeout(r, 1500)); // long enough to see the lookup running
-      const answer = structuredClone(/cross gable/i.test(address) ? CROSS_GABLE : TAKEOFF);
+      const answer = structuredClone(/cross gable/i.test(address) ? CROSS_GABLE : /cape dormer/i.test(address) ? CAPE : TAKEOFF);
       // A spot tapped on the photo: no address, the pin as Google's point.
       if (pin) answer.place = { address: null, lat: pin.lat, lng: pin.lng, precision: 'PIN' };
       // A house number Google doesn't know, matched exactly (ROOFTOP) to another house on the street:

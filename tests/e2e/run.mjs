@@ -662,6 +662,30 @@ const roofCalls = () => {
   }
 };
 const roofImageLoaded = () => page.waitForFunction(() => { const i = document.querySelector('[role=dialog] img'); return i && i.complete && i.naturalWidth === 1280; });
+// P1-G: the printed report is made only for paper. The browser's own print (beforeprint) puts it on
+// the page with the numbers as they are then, and afterprint takes it off again; so every check of
+// the paper puts it on first (and again after a change: it is not kept up to date between prints).
+const onPaper = () => page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
+const offPaper = () => page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+const paperPhoto = () => page.waitForFunction(() => document.querySelector('#roof-report img')?.getAttribute('src')?.startsWith('data:image/jpeg'), null, { timeout: 15000 });
+/**
+ * window.print as a stand-in: what the print dialog would capture (the page title for the PDF's
+ * name, and whether the report was on the page with its photo painted), then afterprint.
+ */
+const stubPrint = () =>
+  page.evaluate(() => {
+    window.__printedAs = undefined;
+    window.print = () => {
+      window.__printedAs = document.title;
+      const img = document.querySelector('#roof-report img');
+      window.__paperAtPrint = Boolean(img && img.getAttribute('src')?.startsWith('data:image/jpeg') && img.complete && img.naturalWidth === 960);
+      window.dispatchEvent(new Event('afterprint'));
+    };
+  });
+const printedAs = async () => {
+  await page.waitForFunction(() => window.__printedAs !== undefined, null, { timeout: 15000 });
+  return page.evaluate(() => window.__printedAs);
+};
 await page.goto(BASE + '/field');
 await page.getByRole('heading', { name: 'Estimates' }).waitFor();
 await page.getByRole('button', { name: 'New estimate', exact: true }).click();
@@ -859,6 +883,18 @@ const roofText = await roof.innerText();
 check((await roofDock.getByRole('radiogroup', { name: 'Which number to use' }).count()) === 1 && (await roofDock.locator('[aria-live=polite]').count()) >= 1, 'the dock holds "Which number to use", announced politely when it changes');
 check((await roof.getByRole('radio', { name: /Attic floor/ }).getAttribute('aria-checked')) === 'true', 'an attic measured on the floor starts on the attic floor');
 check(roofText.includes('Finished attic rooms, cathedral ceilings and knee walls are not in these numbers. Measure them on site.'), 'says the attic numbers leave out finished rooms, cathedral ceilings and knee walls');
+// P1-F: an attic's "Check on site" holds the on-site checklist (was the line "Attic access: where it
+// is and how big."); a 6/12 roof has no knee-wall prompt, and a roof with no rakes no rake overhang.
+check(
+  (await roof.locator('[data-checklist]').count()) === 1 &&
+    (await roof.getByRole('radiogroup', { name: 'Knee walls' }).count()) === 1 &&
+    (await roof.getByRole('radiogroup', { name: 'Finished or cathedral rooms' }).count()) === 1 &&
+    (await roof.getByRole('radiogroup', { name: 'Attic access' }).count()) === 1 &&
+    !roofText.includes('Attic access: where it is') &&
+    !roofText.includes('Steep roof') &&
+    (await roof.getByRole('button', { name: /^Rake overhang/ }).count()) === 0,
+  "Check on site holds the on-site checklist (knee walls, finished or cathedral rooms, attic access); no knee-wall prompt at 6/12 and no rake overhang on a roof without rakes (P1-F)",
+);
 // P0-F: roofing squares, bundles, waste, edges and materials left the field screens (they stay on the
 // report and in Copy summary). The waste checks that were here (hip 15% to start, cut-up 20%: 29
 // squares and 87 bundles, a typed 0%: 24 and 72, a typed 80 kept to 50) are in lib/roof/roofing.test.ts.
@@ -985,7 +1021,9 @@ await page.setViewportSize(phone.viewport);
 // Print: the one-page report is the only thing on the page.
 const report = page.getByTestId('roof-report');
 check(!(await report.isVisible()), 'the report is not on the screen');
-await page.waitForFunction(() => document.querySelector('#roof-report img')?.getAttribute('src')?.startsWith('data:image/jpeg'), null, { timeout: 15000 });
+check((await report.count()) === 0, 'nor on the page at all until a print: a face toggle never renders it or paints its photo (P1-G)');
+await onPaper();
+await paperPhoto();
 await page.emulateMedia({ media: 'print' });
 check((await report.isVisible()) && !(await roof.isVisible()), 'in print, only the report shows');
 const reportText = (await report.innerText()).replace(/\s+/g, ' ');
@@ -1027,17 +1065,16 @@ const areaPdf = await page.pdf({ path: SHOTS + 'roof-report-area.pdf', format: '
 check(PDF_PAGES(areaPdf) === 1, 'the report prints on one letter page');
 await page.emulateMedia({ media: 'screen' });
 check(!(await report.isVisible()) && (await roof.isVisible()), 'back on screen, the sheet shows again');
+await offPaper();
+check((await report.count()) === 0, 'after the print the report leaves the page again (P1-G)');
 // Print or save PDF: the page is named after the house while printing (the saved PDF's file name), then back.
-await page.evaluate(() => {
-  window.print = () => {
-    window.__printedAs = document.title;
-    window.dispatchEvent(new Event('afterprint'));
-  };
-});
+await stubPrint();
 const titleBefore = await page.title();
 await roof.getByRole('button', { name: 'More actions' }).click();
 await roof.getByRole('menuitem', { name: 'Print or save PDF' }).click();
-check((await page.evaluate(() => window.__printedAs)) === 'Roof takeoff - 12 Elkton Rd, Newark, DE 19711, USA' && (await page.title()) === titleBefore, 'Print names the PDF after the house, then puts the page title back');
+check((await printedAs()) === 'Roof takeoff - 12 Elkton Rd, Newark, DE 19711, USA' && (await page.title()) === titleBefore, 'Print names the PDF after the house, then puts the page title back');
+check((await page.evaluate(() => window.__paperAtPrint)) === true, 'Print puts the report on the page with its photo painted before the print dialog opens (P1-G)');
+check((await report.count()) === 0, 'and takes it off after');
 
 await roof.getByRole('button', { name: 'More actions' }).click();
 await roof.getByRole('menuitem', { name: 'Copy summary' }).click();
@@ -1436,6 +1473,15 @@ check(
   'and its one next step is Measure by hand (no Try again)',
 );
 await roof.getByRole('button', { name: 'Close' }).click();
+// P1-G: Roof Takeoff ran out of its own time (its function stops at 60 s and the platform answers a
+// bare 504). This app waits longer than that (75 s), so it hears it, and says so as a timeout.
+await lookUpAddress('1 Slow Ln');
+await roof.getByRole('alert').waitFor({ timeout: 30000 });
+check((await roof.getByRole('alert').innerText()).includes('The lookup took too long. Try again, or measure by hand.'), "Roof Takeoff running out of its own time is said as a timeout, not as a fault of the service");
+await roof.getByRole('button', { name: 'Close' }).click();
+await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'failed' and error like 'timeout:%'`, '1', 'and logged as a timeout');
+// Out of this hour's count, so the rest of the run stays under the hourly cap.
+psql(`update roof_lookups set created_at = now() - interval '2 hours' where created_by = '${EST.id}' and status = 'failed' and error like 'timeout:%'`);
 roofNotFoundStep = false;
 await lookUpAddress('7 Old Rd');
 await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
@@ -1576,6 +1622,7 @@ check(await page.evaluate(() => document.activeElement?.id === 'roof-result-head
 check((await page.getByRole('button', { name: /^More details/ }).count()) === 0, 'no More details on the page either (P0-F)');
 const pageText = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
 const pageDockText = (await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ');
+await onPaper();
 const pageDeck = /Roof deck over the attic \(spray foam\)\s*([\d,]+) sq ft/.exec(await page.getByTestId('roof-report').textContent())?.[1];
 check(
   Boolean(pageDeck) && new RegExp(`ATTIC FLOOR 1,610 SQ FT ROOF DECK ${pageDeck} SQ FT PITCH 6/12`).test(pageDockText),
@@ -1604,7 +1651,81 @@ await page.screenshot({ path: SHOTS + '03q0-roof-page-edges-375.png' });
 await page.getByRole('radio', { name: 'Faces' }).click();
 await page.screenshot({ path: SHOTS + '03q-roof-page-result-375.png' });
 await page.screenshot({ path: SHOTS + '03r-roof-page-full-375.png', fullPage: true });
-await page.waitForFunction(() => document.querySelector('#roof-report img')?.getAttribute('src')?.startsWith('data:image/jpeg'), null, { timeout: 15000 });
+// P1-F: the insulation numbers the roof edges support, under Insulation details: the outline's eaves
+// and rakes, three gable ends (two on the main roof, one on the wing), the rim joist, the baffles and
+// the attic vents, "about" where they come from the edge lengths (the math is in
+// lib/roof/insulation.test.ts).
+await page.getByRole('button', { name: /^Insulation details/ }).click();
+const insulationText = async () => (await page.locator('main [data-insulation]').innerText()).replace(/\s+/g, ' ').trim();
+{
+  const t = await insulationText();
+  check(
+    /Eaves · rakes of the outline about 126 · 85 ft/.test(t) &&
+      /Gable-end walls \(3\) about 210 sq ft/.test(t) &&
+      /Rim joist \(band\), 1 floor 171 ft/.test(t) &&
+      /Baffles at the eaves, rafters 16" apart about 91/.test(t) &&
+      /Attic vents, net free area \(1\/150 of the floor\) 5\.4 sq ft at 1\/300, with balanced high and low vents\. 10\.7 sq ft/.test(t),
+    'Insulation details (P1-F): eaves · rakes about 126 · 85 ft, 3 gable ends about 210 sq ft, rim joist 171 ft, about 91 baffles at 16", vents 10.7 sq ft (5.4 at 1/300): ' + t,
+  );
+}
+await page.getByRole('radiogroup', { name: 'Floors with a rim joist' }).getByRole('radio', { name: '2', exact: true }).click();
+await page.getByRole('radiogroup', { name: 'Rafter spacing' }).getByRole('radio', { name: '24"' }).click();
+{
+  const t = await insulationText();
+  check(/Rim joist \(band\), 2 floors 341 ft/.test(t) && /Baffles at the eaves, rafters 24" apart about 61/.test(t), 'two floors double the rim joist (341 ft); rafters 24" apart need about 61 baffles');
+}
+// The on-site checklist under "Check on site": nothing answered to start, one tap per answer.
+const pageChecklist = page.locator('main [data-checklist]');
+check(
+  (await pageChecklist.innerText()).replace(/\s+/g, ' ').trim() === 'Knee walls? Yes No Finished or cathedral rooms? Yes No Attic access Ceiling hatch Pull-down stairs Walk-in door None found' &&
+    (await pageChecklist.locator('[aria-checked="true"]').count()) === 0,
+  'Check on site asks about knee walls, finished or cathedral rooms and the attic access, nothing answered yet (no knee-wall prompt at 6/12)',
+);
+await page.getByRole('radiogroup', { name: 'Knee walls' }).getByRole('radio', { name: 'No', exact: true }).click();
+await page.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Pull-down stairs' }).click();
+check(
+  (await page.getByRole('radiogroup', { name: 'Knee walls' }).getByRole('radio', { name: 'No', exact: true }).getAttribute('aria-checked')) === 'true' &&
+    (await page.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Pull-down stairs' }).getAttribute('aria-checked')) === 'true',
+  'answered: no knee walls, pull-down stairs',
+);
+check(
+  await page
+    .locator('main [data-checklist] [role=radio], main [role=radiogroup][aria-label="Floors with a rim joist"] [role=radio], main [role=radiogroup][aria-label="Rafter spacing"] [role=radio]')
+    .evaluateAll((els) => els.length === 13 && els.every((e) => e.getBoundingClientRect().height >= 44)),
+  'every answer on the checklist and every floors and rafter-spacing choice is 44 px tall to tap',
+);
+// The rakes' own overhang, under the eaves overhang (a roof with rakes): Same keeps today's numbers;
+// rakes with none add about 70 sq ft of attic floor here, said in the dock, beside the choice and on
+// paper, and Same puts 1,610 back.
+{
+  const rakeToggle = page.getByRole('button', { name: /^Rake overhang: same as the eaves/ });
+  check((await rakeToggle.count()) === 1 && (await rakeToggle.getAttribute('aria-expanded')) === 'false', 'under the eaves overhang, "Rake overhang: same as the eaves" waits closed');
+  await rakeToggle.click();
+  const rakeGroup = page.getByRole('radiogroup', { name: 'Rake overhang' });
+  check((await rakeGroup.getByRole('radio', { name: 'Same' }).getAttribute('aria-checked')) === 'true', 'opened, it is on Same');
+  await rakeGroup.getByRole('radio', { name: 'None' }).click();
+  const dock = (await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ');
+  const main = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+  await onPaper();
+  const paperText = ((await page.getByTestId('roof-report').textContent()) ?? '').replace(/\s+/g, ' ');
+  check(
+    /ATTIC FLOOR 1,680 SQ FT/.test(dock) &&
+      main.includes('Attic floor +70 sq ft against the same as the eaves.') &&
+      main.includes('They are about 85 ft of the outline.') &&
+      (await page.getByRole('radiogroup', { name: 'Eaves overhang' }).getByRole('radio', { name: '12"' }).getAttribute('aria-checked')) === 'true',
+    'rakes with no overhang: attic floor 1,680 (+70 against the same as the eaves, the rakes about 85 ft of the outline), the eaves still 12"',
+  );
+  check(
+    paperText.includes('Attic floor: Roof outline minus a 12" overhang at the eaves and none at the rakes (about: from the roof edges), without face 5.') && paperText.includes('Overhang used: 12" (rakes none)'),
+    'and the report says how the attic floor was worked out: 12" at the eaves, none at the rakes (about)',
+  );
+  await rakeGroup.getByRole('radio', { name: 'Same' }).click();
+  check(/ATTIC FLOOR 1,610 SQ FT/.test((await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ')), 'Same puts 1,610 back');
+}
+await page.locator('main [data-insulation]').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+await page.screenshot({ path: SHOTS + '03r1-roof-page-insulation-details-375.png' });
+await onPaper();
+await paperPhoto();
 await page.emulateMedia({ media: 'print' });
 const pageReport = page.getByTestId('roof-report');
 check((await pageReport.isVisible()) && !(await page.locator('main').isVisible()), 'printing from the page shows only the report');
@@ -1612,23 +1733,59 @@ check((await pageReport.innerText()).includes('Headwall (apron) flashing') && (a
 {
   const paper = (await pageReport.innerText()).replace(/\s+/g, ' ');
   check(/Roof surface 2,140 sq ft/.test(paper) && /Order with 15% waste 23⅓ sq · 70 bundles/.test(paper) && /Drip edge Eaves \+ rakes 238/.test(paper), 'the roofing numbers stay on the report: 2,140 sq ft of roof, 70 bundles (not the 1/12 porch), 238 ft of drip edge');
+  // P1-F: the insulation numbers beside the photo, the vents and what was checked on site under them.
+  check(
+    /Gable-end walls 3 · 210 sq ft/.test(paper) &&
+      /Rim joist \(2 floors\) 341 ft/.test(paper) &&
+      /Baffles \(rafters 24" apart\) 61/.test(paper) &&
+      paper.includes('Attic vents (net free area): 10.7 sq ft at 1/150, or 5.4 sq ft at 1/300.') &&
+      paper.includes('Gable ends and baffles are about: from the roof edges.') &&
+      paper.includes('Checked on site: knee walls, no; attic access, pull-down stairs.') &&
+      paper.includes('Overhang used: 12"') &&
+      !paper.includes('rakes none'),
+    'the report has the gable-end walls (3 · 210 sq ft), rim joist (2 floors, 341 ft), baffles (61 at 24"), the attic vents and what was checked on site; the rakes back to the eaves\' overhang',
+  );
 }
 await page.screenshot({ path: SHOTS + '03s-roof-page-print-375.png', fullPage: true });
 const pagePdf = await page.pdf({ path: SHOTS + 'roof-report-page.pdf', format: 'Letter', printBackground: true });
 check(PDF_PAGES(pagePdf) === 1, 'on one letter page');
 await page.emulateMedia({ media: 'screen' });
+await offPaper();
 await page.getByRole('button', { name: 'More actions' }).click();
 await page.getByRole('menuitem', { name: 'Copy summary' }).click();
 await page.getByText('Summary copied. Paste it into a note, text or email.').waitFor();
 check((await page.evaluate(() => navigator.clipboard.readText())).includes('Order with 15% waste: 23⅓ squares (70 bundles)'), 'Copy summary works on the page too');
+{
+  // P1-F: the insulation numbers follow the wall run, before the roofing lines.
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  const block =
+    'Wall run: 171 ft\nGable-end walls: 3, about 210 sq ft\nRim joist (band): 341 ft (2 floors)\nBaffles: about 61 (rafters 24" apart)\nAttic vents (net free area): 10.7 sq ft at 1/150, or 5.4 sq ft at 1/300\nChecked on site: knee walls, no; attic access, pull-down stairs.\nRoof surface: 2,140 sq ft';
+  check(text.includes(block), 'and the summary has the gable-end walls, rim joist, baffles, attic vents and what was checked on site, after the wall run and before the roofing lines');
+}
 await page.setViewportSize(phone.viewport);
 
 step('Roof lookup page: a recent lookup opens without a new lookup');
+// P1-G: each finished lookup keeps the numbers the list shows (its summary), so the list reads those
+// and never the stored results; one saved before summaries still shows its numbers, from its result.
+await waitForDb(`select count(*) from roof_lookups where status = 'done' and summary is null`, '0', 'every finished lookup keeps the numbers the recent list shows (P1-G)');
+check(
+  psql(`select (summary->>'v')::int = 1 and (summary->>'atticFloorSqft')::numeric > 0 from roof_lookups where status = 'done' and address = '3 Cross Gable Ct' and estimate_id is null order by created_at desc limit 1`) === 't',
+  "the page's lookup of 3 Cross Gable Ct among them, with its attic floor",
+);
+psql(`update roof_lookups set summary = null where status = 'done' and address = '3 Cross Gable Ct' and estimate_id is null`);
 await page.reload();
 const recent = page.locator('section', { has: page.getByRole('heading', { name: 'Recent lookups' }) });
 await recent.getByRole('button', { name: /^12 Elkton Rd, Newark, DE 19711, USA/ }).waitFor({ timeout: 15000 });
 const recentText = (await recent.innerText()).replace(/\s+/g, ' ');
 check(/3 Cross Gable Ct, Newark, DE 19711, USA today .* attic floor 1,610 sq ft · roof deck 1,800 sq ft · 6\/12/.test(recentText), 'recent lookups list each house with when and its insulation numbers (attic floor, roof deck, pitch): ' + recentText.slice(0, 220));
+{
+  // The newest lookup of 12 Elkton Rd (whatever was typed) is its row: its attic floor is its summary's.
+  const kept = Number(psql(`select round((summary->>'atticFloorSqft')::numeric / 10) * 10 from roof_lookups where status = 'done' and matched_key = '12 elkton rd newark de 19711' order by created_at desc limit 1`));
+  check(
+    kept > 0 && new RegExp(`12 Elkton Rd, Newark, DE 19711, USA today [^·]*·? ?attic floor ${kept.toLocaleString('en-US')} sq ft`).test(recentText),
+    `12 Elkton Rd's numbers come from the summary kept with its lookup (attic floor ${kept}), 3 Cross Gable Ct's (summary taken away above) from its result (P1-G)`,
+  );
+}
 check(
   (recentText.match(/(?<!near )12 Elkton Rd, Newark, DE 19711, USA/g) ?? []).length === 1 && /Roof tapped near 12 Elkton Rd, Newark, DE 19711, USA today/.test(recentText) && !/Roof tapped at 39\.683/.test(recentText),
   'one row per house, and the roof tapped on the photo titled by the house it is near, not by its coordinates',
@@ -1662,6 +1819,12 @@ check(roofCalls().length === paidBeforeRecent, 'nor for the next one');
   await recent.getByRole('button', { name: /^3 Cross Gable Ct, Newark, DE 19711, USA/ }).click();
   await page.getByText('A new estimate for 3 Cross Gable Ct with an Attic area of 1,610 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
   check(roofCalls().length === paidBeforeRecent, 'still no new lookup');
+}
+{
+  // P1-F: an answer on the on-site checklist goes with the lookup to the new estimate (checked below).
+  const pageAdjust = page.getByRole('button', { name: /^Adjust/ });
+  if ((await pageAdjust.getAttribute('aria-expanded')) !== 'true') await pageAdjust.click();
+  await page.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Ceiling hatch' }).click();
 }
 
 step('Roof lookup page: Start an estimate here');
@@ -1709,11 +1872,21 @@ await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 5000 });
 check(roofCalls().length === paidBeforeRecent && (await roof.getByText(/Saved lookup from today/).count()) === 1, "the attic's lookup opens at once, with no new lookup");
 check(/ATTIC FLOOR 1,610 SQ FT/.test(await dockText()) && (await roof.getByRole('button', { name: 'Use 1,610 sq ft' }).isEnabled()), 'with the same numbers, ready to use (Google matched the house itself)');
 check((await roof.getByText('Confidence: High', { exact: true }).count()) === 1, 'a house Google matched itself, on a sharp photo: High');
+{
+  const sheetAdjust = roof.getByRole('button', { name: /^Adjust/ });
+  if ((await sheetAdjust.getAttribute('aria-expanded')) !== 'true') await sheetAdjust.click();
+  check(
+    (await roof.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Ceiling hatch' }).getAttribute('aria-checked')) === 'true',
+    "the on-site checklist answered on the page (attic access: ceiling hatch) came with the lookup to the estimate's attic (P1-F)",
+  );
+}
 await page.setViewportSize({ width: 375, height: 812 });
 await page.screenshot({ path: SHOTS + '03t-roof-sheet-cross-gable-375.png' });
+await onPaper();
 await page.emulateMedia({ media: 'print' });
 check(/Headwall \(apron\) flashing Headwalls 16/.test((await page.getByTestId('roof-report').innerText()).replace(/\s+/g, ' ')), 'and the materials of this roof, on its report (P0-F)');
 await page.emulateMedia({ media: 'screen' });
+await offPaper();
 await page.setViewportSize(phone.viewport);
 await roof.getByRole('button', { name: 'Close' }).click();
 await page.reload();
@@ -1736,7 +1909,9 @@ const pinCall = roofCalls().at(-1);
 check(roofCalls().length === paidBeforePin + 1 && !pinCall.address && pinCall.pin?.lat === 39.6829 && pinCall.pin?.lng === -75.7509, `Roof Takeoff is asked for that spot, not for "39.6829,-75.7509" as an address: ${JSON.stringify(pinCall)}`);
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address is null and abs(pin_lat - 39.6829) < 1e-9 and abs(pin_lng + 75.7509) < 1e-9`, '1', 'logged as a pin lookup');
 check((await page.getByText('Is the white outline on the roof you tapped?').count()) === 1, 'and the estimator is asked to check the roof');
+await onPaper();
 check((await page.getByTestId('roof-report').textContent()).includes('Roof tapped at 39.68290, -75.75090'), 'the report names the spot');
+await offPaper();
 
 step('Roof lookup page: the right roof tapped, then Start an estimate here');
 await page.goto(BASE + '/field/roof');
@@ -1785,7 +1960,9 @@ await page.getByRole('button', { name: 'Living space', exact: true }).click();
 // 1,870 at the house's 18" eaves (1,970 at 12").
 await page.getByText('A new estimate for 12 Elkton Rd with an Attic area of 1,870 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
 check(await page.getByRole('button', { name: 'Start an estimate here' }).isEnabled(), "a roof tapped on the photo can start an estimate, with the address the house was looked up by");
+await onPaper();
 check((await page.getByTestId('roof-report').textContent()).includes('Roof tapped near 12 Elkton Rd, Newark, DE 19711 (39.683'), 'and the report says which house the tapped roof is');
+await offPaper();
 const paidBeforeTappedStart = roofCalls().length;
 // P0-D: Start writes only the phone's copy, so it works with no signal (the lookup is already on screen):
 // the field app's cached shell opens the new estimate from the link, its Attic filled.
@@ -1953,7 +2130,8 @@ check(await fitsAt360(), "the dock's three cells and the faces table stay inside
   await put(was);
 }
 await page.setViewportSize(phone.viewport);
-await page.waitForFunction(() => document.querySelector('#roof-report img')?.getAttribute('src')?.startsWith('data:image/jpeg'), null, { timeout: 15000 });
+await onPaper();
+await paperPhoto();
 await page.emulateMedia({ media: 'print' });
 const manyReport = page.getByTestId('roof-report');
 check((await manyReport.locator('[data-columns]').getAttribute('data-columns')) === '2' && (await manyReport.locator('table').count()) >= 3, 'the 24 faces go in two tables side by side');
@@ -1963,15 +2141,90 @@ await page.setViewportSize(phone.viewport);
 const manyPdf = await page.pdf({ path: SHOTS + 'roof-report-many-faces.pdf', format: 'Letter', printBackground: true });
 check(PDF_PAGES(manyPdf) === 1, 'and the report still prints on one letter page');
 await page.emulateMedia({ media: 'screen' });
-await page.evaluate(() => {
-  window.print = () => {
-    window.__printedAs = document.title;
-    window.dispatchEvent(new Event('afterprint'));
-  };
-});
+await offPaper();
+await stubPrint();
 await page.getByRole('button', { name: 'More actions' }).click();
 await page.getByRole('menuitem', { name: 'Print or save PDF' }).click();
-check((await page.evaluate(() => window.__printedAs)) === 'Roof takeoff - 24 Many Faces Ln, Newark, DE 19711, USA', 'Print names the PDF after the house on the page too');
+check((await printedAs()) === 'Roof takeoff - 24 Many Faces Ln, Newark, DE 19711, USA', 'Print names the PDF after the house on the page too');
+check((await page.evaluate(() => window.__paperAtPrint)) === true && (await page.getByTestId('roof-report').count()) === 0, 'with the 24-face report and its photo on the page as it prints, gone after (P1-G)');
+
+step('Roof lookup page: a Cape (12/12 main roof) asks about knee walls (P1-F)');
+// The stand-in answers with Roof Takeoff's own Cape (a 12/12 main roof with a shed dormer, a lower
+// garage roof and a porch): a main roof of 10/12 or more puts the knee-wall prompt first on the
+// on-site checklist, under Insulation details and on paper, until knee walls are answered.
+await page.goto(BASE + '/field/roof');
+await page.setViewportSize(phone.viewport);
+await page.getByLabel('Address').fill('7 Cape Dormer Way, Newark, DE 19711');
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+{
+  const KNEE = 'Steep roof (12/12): look for knee walls and rooms in the attic.';
+  const capeAdjust = page.getByRole('button', { name: /^Adjust/ });
+  if ((await capeAdjust.getAttribute('aria-expanded')) !== 'true') await capeAdjust.click();
+  const capeList = page.locator('main [data-checklist]');
+  check(
+    (await capeList.innerText()).replace(/\s+/g, ' ').trim().startsWith(`${KNEE} Knee walls? Yes No`),
+    "the Cape's main roof is 12/12: Check on site starts with the knee-wall prompt, then asks about knee walls",
+  );
+  await page.getByRole('button', { name: /^Insulation details/ }).click();
+  const capeRows = (await page.locator('main [data-insulation]').innerText()).replace(/\s+/g, ' ');
+  check(
+    /Gable-end walls \(2\) about 340 sq ft/.test(capeRows) && /Baffles at the eaves, rafters 16" apart about 55/.test(capeRows),
+    'Insulation details: the two gable ends of the main roof (about 340 sq ft; the garage waits for its answer) and about 55 baffles: ' + capeRows,
+  );
+  check((await page.locator('main').getByText(KNEE, { exact: true }).count()) === 2, 'the prompt is under Insulation details too');
+  // It fits a phone with everything open, both sizes, light and dark.
+  for (const [width, height] of [
+    [390, 844],
+    [375, 667],
+  ]) {
+    await page.setViewportSize({ width, height });
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `at ${width}x${height} the checklist and Insulation details fit without scrolling sideways`);
+  }
+  await capeList.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await page.screenshot({ path: SHOTS + '03w-roof-page-cape-checklist-375x667.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: SHOTS + '03w1-roof-page-cape-checklist-dark.png' });
+  await page.locator('main [data-insulation]').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await page.screenshot({ path: SHOTS + '03w2-roof-page-cape-insulation-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize(phone.viewport);
+  await onPaper();
+  await paperPhoto();
+  await page.emulateMedia({ media: 'print' });
+  // The paper as it is now: put on again, since it isn't kept up to date between prints (P1-G).
+  const capePaper = async () => {
+    await onPaper();
+    return (await page.getByTestId('roof-report').innerText()).replace(/\s+/g, ' ');
+  };
+  check(/Check on site: .*Steep roof \(12\/12\): look for knee walls and rooms in the attic\./.test(await capePaper()) && /Gable-end walls 2 · 340 sq ft/.test(await capePaper()), 'on paper the prompt is one of the checks on site, beside the two gable ends');
+  await page.emulateMedia({ media: 'screen' });
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'Copy summary' }).click();
+  await page.getByText('Summary copied. Paste it into a note, text or email.').first().waitFor();
+  check((await page.evaluate(() => navigator.clipboard.readText())).includes(`\n  - ${KNEE}`), 'and in the copied summary');
+  // Answered: the prompt goes everywhere, and paper says what was checked.
+  await page.getByRole('radiogroup', { name: 'Knee walls' }).getByRole('radio', { name: 'Yes', exact: true }).click();
+  await page.getByRole('radiogroup', { name: 'Finished or cathedral rooms' }).getByRole('radio', { name: 'Yes', exact: true }).click();
+  await page.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Walk-in door' }).click();
+  check(
+    (await page.locator('main').getByText(KNEE, { exact: true }).count()) === 0 &&
+      (await page.getByRole('radiogroup', { name: 'Knee walls' }).getByRole('radio', { name: 'Yes', exact: true }).getAttribute('aria-checked')) === 'true',
+    'knee walls answered Yes: the prompt goes from the screen, the answer stays on the checklist',
+  );
+  await page.emulateMedia({ media: 'print' });
+  check(
+    !(await capePaper()).includes('Steep roof') && (await capePaper()).includes('Checked on site: knee walls, yes; finished or cathedral rooms, yes; attic access, walk-in door.'),
+    'on paper: "Checked on site: knee walls, yes; finished or cathedral rooms, yes; attic access, walk-in door." in place of the prompt',
+  );
+  await page.setViewportSize({ width: 816, height: 1056 });
+  await page.screenshot({ path: SHOTS + '03w3-roof-print-cape-letter.png', fullPage: true });
+  await page.setViewportSize(phone.viewport);
+  const capePdf = await page.pdf({ path: SHOTS + 'roof-report-cape.pdf', format: 'Letter', printBackground: true });
+  check(PDF_PAGES(capePdf) === 1, 'and the report prints on one letter page');
+  await page.emulateMedia({ media: 'screen' });
+  await offPaper();
+}
 
 /** The satellite lookups kept on a phone (P1-B: IndexedDB koala-estimator, roofLookups): house key, lookup, whose, and any save still waiting. */
 const phoneRoofLookups = (p) =>

@@ -10,7 +10,7 @@
 // checked, it says who checked the house and when ("Confirmed today 7:30 AM by Pat"): the check is
 // kept with the lookup (P1-A), so a reload or a saved lookup doesn't ask again. Also what to check
 // on site (the on-site checklist under Adjust).
-import type { Ref } from 'react';
+import { memo, type Ref } from 'react';
 import { checkOnSite, imageryText, pitchText, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
 import type { Confidence, ConfidenceLevel, ConfidenceReason } from '@/lib/roof/confidence';
 import { checkedText, type LookupCheck } from '@/lib/roof/choices';
@@ -71,11 +71,14 @@ export function atticRoomsLikely(r: Pick<RoofResult, 'segments'>, f: Pick<RoofFi
   return (f.mainPitch ?? 0) >= 10 || r.segments.some((s) => !s.lower && !s.lowSlope && s.rise >= 2 && s.groundM2 < 10);
 }
 
-/** The on-site checklist for this area: what the aerial photo can't see. */
+/**
+ * What to check on site for this area: what the aerial photo can't see. For an attic the knee
+ * walls, finished rooms and attic access are asked as the on-site checklist under it (AdjustPlate).
+ */
 export function onSiteItems(result: RoofResult, f: RoofFigures, job: RoofJob): string[] {
   if (job === 'walls' || job === 'rim_joist' || job === 'garage') return [];
   if (job === 'crawlspace') return ['Crawlspace access and height: where it is and how high.'];
-  return [...(atticRoomsLikely(result, f) ? [] : [ATTIC_ROOMS]), 'Attic access: where it is and how big.'];
+  return atticRoomsLikely(result, f) ? [] : [ATTIC_ROOMS];
 }
 
 const LEVEL: Record<ConfidenceLevel, { tone: TagTone; icon: LucideIcon }> = {
@@ -129,7 +132,7 @@ const FIX_TARGET: Partial<Record<ConfidenceReason['fix']['action'], string>> = {
  * the question while the house needs checking, else the address. While the estimator picks the
  * right roof on the photo, only the pill and the address show (the bar at the bottom says what to do).
  */
-export function ConfidenceRow({
+export const ConfidenceRow = memo(function ConfidenceRow({
   result,
   f,
   job,
@@ -144,7 +147,8 @@ export function ConfidenceRow({
   onConfirm,
 }: {
   result: RoofResult;
-  f: RoofFigures;
+  /** Only what the row says from the numbers (the pitch, and the parts with no roof data), so a face toggle leaves it be (P1-G). */
+  f: Pick<RoofFigures, 'mainPitch' | 'wallRunRough' | 'unmatchedSqft' | 'unmatchedOut'>;
   job: RoofJob;
   confidence: Confidence;
   confirmed: boolean;
@@ -252,4 +256,4 @@ export function ConfidenceRow({
       ) : null}
     </section>
   );
-}
+});

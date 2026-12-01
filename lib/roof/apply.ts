@@ -21,6 +21,8 @@ type FaceChoices = Pick<RoofChoices, 'excluded' | 'unmatchedOut'>;
 
 export interface ApplyChoices {
   overhangIn: number;
+  /** The rakes' own overhang (lib/roof/lookup RoofChoices.rakeIn); null or missing: as far as the eaves. */
+  rakeIn?: number | null;
   /** The house's faces: attic floor, roof deck, crawlspace floor and wall run. */
   house: FaceChoices;
   /** The garage's faces (the Garage ceiling). Without them a garage area is skipped. */
@@ -121,13 +123,13 @@ export type LookupNumber =
 export function lookupNumber(r: RoofResult, c: ApplyChoices, job: RoofJob, pick: RoofPick): LookupNumber {
   if (usesWallRun(job)) {
     const faces = c.wallFaces ?? c.house;
-    const f = roofFigures(r, { overhangIn: c.overhangIn, ...faces });
+    const f = roofFigures(r, { overhangIn: c.overhangIn, rakeIn: c.rakeIn, ...faces });
     const rim = job === 'rim_joist';
     if (f.wallRunFt === null) {
       return { ok: false, reason: rim ? "No outline was found, so there's no band length. Measure the rim joist on site." : "No outline was found, so there's no wall run. Measure the walls on site." };
     }
     const setup = wallSetup(c.wallSetup);
-    const source = sourceNumber(r, f, faces, job, 'floor', setup);
+    const source = sourceNumber(r, f, { ...faces, rakeIn: c.rakeIn }, job, 'floor', setup);
     if (source.value <= 0) return { ok: false, reason: 'Nothing to use: turn on some roof faces.' };
     return rim
       ? { ok: true, job, what: 'band length', wallRunFt: source.value, heightFt: RIM_HEIGHT_FT, source }
@@ -135,7 +137,7 @@ export function lookupNumber(r: RoofResult, c: ApplyChoices, job: RoofJob, pick:
   }
   const faces = job === 'garage' ? c.garage : c.house;
   if (!faces) return { ok: false, reason: 'Mark the garage on the roof first.' };
-  const f = roofFigures(r, { overhangIn: c.overhangIn, ...faces });
+  const f = roofFigures(r, { overhangIn: c.overhangIn, rakeIn: c.rakeIn, ...faces });
   // The parts left out add up to more than the whole roof: no number (never a bare 0), until fixed.
   if (f.overLeftOut) return { ok: false, reason: LEFT_OUT_TOO_BIG };
   if (job === 'garage' && f.facesKept === 0 && !(offersUnmatched(r, job) && !faces.unmatchedOut)) return { ok: false, reason: "Turn on the garage's roof faces." };
@@ -145,7 +147,7 @@ export function lookupNumber(r: RoofResult, c: ApplyChoices, job: RoofJob, pick:
   if (sqft <= 0) return { ok: false, reason: 'Nothing to use: turn on some roof faces.' };
   if (sqft > MAX_SQFT) return { ok: false, reason: 'Too big for one area. Measure it by hand.' };
   const what = deck ? PICK_WORDS.deck.note : JOB_WORDS[job].number.toLowerCase();
-  return { ok: true, job, what, sqft, source: sourceNumber(r, f, faces, job, pick) };
+  return { ok: true, job, what, sqft, source: sourceNumber(r, f, { ...faces, rakeIn: c.rakeIn }, job, pick) };
 }
 
 /**

@@ -385,6 +385,35 @@ describe('the area sheet shows the number Use puts in (one path)', () => {
     expect(lookupNumber(r, c, 'attic', 'deck')).toMatchObject({ ok: true, sqft: ten(f.deckSqft!), what: 'roof deck' });
     expect(lookupNumber(r, c, 'walls', 'floor')).toMatchObject({ ok: true, wallRunFt: 184, what: 'wall run' });
   });
+
+  it('with the rakes overhanging less than the eaves (P1-F), Use puts in the number on screen too', () => {
+    const r = compactTakeoff(takeoffSchema.parse(clone(crossGable)));
+    const house = defaultFaces(r, 'house');
+    const c: ApplyChoices = { overhangIn: 12, rakeIn: 0, house, garage: null };
+    const f = roofFigures(r, { overhangIn: 12, rakeIn: 0, ...house });
+    expect(ten(f.floorSqft)).toBe(1680);
+    expect(lookupNumber(r, c, 'attic', 'floor')).toMatchObject({ ok: true, sqft: 1680 });
+    expect(lookupNumber(r, c, 'attic', 'deck')).toMatchObject({ ok: true, sqft: ten(f.deckSqft!) });
+    expect(lookupNumber(r, c, 'walls', 'floor')).toMatchObject({ ok: true, wallRunFt: Math.round(f.wallRunFt!) });
+    // The same overhang all round: today's numbers.
+    expect(lookupNumber(r, { ...c, rakeIn: null }, 'attic', 'floor')).toMatchObject({ ok: true, sqft: 1610 });
+  });
+
+  it("the area's source says the rakes' own overhang when it changed the number, and not otherwise", () => {
+    const r = crossHouse();
+    const house = defaultFaces(r, 'house');
+    const said = (c: ApplyChoices, job: 'attic' | 'walls' = 'attic', on: RoofResult = r) => {
+      const got = lookupNumber(on, c, job, 'floor');
+      return got.ok ? sourceDetail(roofSource(on, got.source, { ...sourceInfo(on), confirmedBy: null }, new Date('2026-12-01T12:00:00Z')), job) : null;
+    };
+    expect(said({ overhangIn: 12, rakeIn: 0, house, garage: null })).toBe('Attic floor 1,680 sq ft, 12" eaves off, no rakes taken off, face 5 left out.');
+    expect(said({ overhangIn: 12, rakeIn: 6, house, garage: null }, 'walls')).toMatch(/^Wall run 173 ft, 12" eaves off, 6" rakes off, face 5 left out\.$/);
+    expect(said({ overhangIn: 0, rakeIn: 6, house, garage: null })).toMatch(/, no eaves taken off, 6" rakes off, /);
+    // The same as the eaves (or not set), and a roof with no rakes: as before.
+    for (const rakeIn of [null, 12, undefined]) expect(said({ overhangIn: 12, rakeIn, house, garage: null })).not.toContain('rakes');
+    const elk = elkton();
+    expect(said({ overhangIn: 12, rakeIn: 0, house: defaultFaces(elk, 'house'), garage: null }, 'attic', elk)).not.toContain('rakes');
+  });
 });
 
 describe('the area after Use: a toast with Undo', () => {

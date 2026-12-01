@@ -422,7 +422,7 @@ export function structureFigures(r: RoofResult, structures: readonly RoofStructu
   const segs = new Map(r.segments.map((s) => [s.n, s]));
   const all = r.segments.map((s) => s.n);
   const shares = structures.map((s): StructureShare => {
-    const alone = roofFigures(r, { overhangIn: choices.overhangIn, excluded: all.filter((n) => !s.faces.includes(n)), unmatchedOut: s.kind !== 'unmatched' });
+    const alone = roofFigures(r, { overhangIn: choices.overhangIn, rakeIn: choices.rakeIn, excluded: all.filter((n) => !s.faces.includes(n)), unmatchedOut: s.kind !== 'unmatched' });
     if (s.kind === 'unmatched') {
       return {
         id: s.id,

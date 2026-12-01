@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { finishLookup, inheritCheck, lookupExtras, reuseKeys, savedLookup, type LookupDb } from './log';
 import { compactTakeoff, takeoffSchema, type RoofResult } from './lookup';
+import { recentSummary } from './recent';
 
 const result: RoofResult = compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', '3-cross-gable.json'), 'utf8'))));
 
@@ -13,8 +14,8 @@ const COLUMNS = ['id', 'created_at', 'created_by', 'address', 'address_key', 'pi
  * A small stand-in for the service-role client on roof_lookups: filters, order, limit and update,
  * refusing an unknown column the way PostgREST does (the whole request fails).
  */
-function fakeDb(rows: Row[], { matchedColumn = true, checkColumns = true } = {}): LookupDb {
-  const columns = new Set([...COLUMNS, ...(matchedColumn ? ['matched_key'] : []), ...(checkColumns ? ['confirmed_at', 'confirmed_by', 'choices'] : [])]);
+function fakeDb(rows: Row[], { matchedColumn = true, checkColumns = true, summaryColumn = true } = {}): LookupDb {
+  const columns = new Set([...COLUMNS, ...(matchedColumn ? ['matched_key'] : []), ...(checkColumns ? ['confirmed_at', 'confirmed_by', 'choices'] : []), ...(summaryColumn ? ['summary'] : [])]);
   const missing = (col: string) => ({ message: `Could not find the '${col}' column of 'roof_lookups' in the schema cache`, code: 'PGRST204' });
   const query = () => {
     const tests: Array<(r: Row) => boolean> = [];
@@ -108,10 +109,25 @@ describe('finishLookup', () => {
     expect(row).toMatchObject({ status: 'done', result, matched_key: '3 cross gable ct newark de 19711' });
   });
 
+  it('saves the numbers the recent list shows, so the list never reads the result again (P1-G)', async () => {
+    const row: Row = { id: 'a', status: 'pending', result: null };
+    await finishLookup(fakeDb([row]), 'a', result);
+    expect(row.summary).toEqual(recentSummary(result));
+    expect(row.summary).toMatchObject({ atticFloorSqft: expect.any(Number), deckSqft: expect.any(Number), mainPitch: expect.any(Number) });
+  });
+
+  it('still saves the lookup as done, with its matched key, when the summary column is not there yet', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const row: Row = { id: 'a', status: 'pending', result: null };
+    await finishLookup(fakeDb([row], { summaryColumn: false }), 'a', result);
+    expect(row).toEqual({ id: 'a', status: 'done', result, matched_key: '3 cross gable ct newark de 19711' });
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('summary'), expect.stringContaining('summary'));
+  });
+
   it('still saves the lookup as done when the matched-address column is not there yet', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const row: Row = { id: 'a', status: 'pending', result: null };
-    const db = fakeDb([row], { matchedColumn: false });
+    const db = fakeDb([row], { matchedColumn: false, summaryColumn: false });
     await finishLookup(db, 'a', result);
     expect(row).toEqual({ id: 'a', status: 'done', result });
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('20261118000001'), expect.stringContaining('matched_key'));
@@ -123,7 +139,7 @@ describe('finishLookup', () => {
   it('adds no matched key for a tapped roof', async () => {
     const row: Row = { id: 'p', status: 'pending', result: null };
     await finishLookup(fakeDb([row]), 'p', { ...result, address: null });
-    expect(row).toEqual({ id: 'p', status: 'done', result: { ...result, address: null } });
+    expect(row).toEqual({ id: 'p', status: 'done', result: { ...result, address: null }, summary: recentSummary({ ...result, address: null }) });
   });
 });
 

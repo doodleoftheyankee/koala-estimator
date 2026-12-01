@@ -3,12 +3,12 @@
 // for an area's sheet or the Roof lookup page, and the small helpers the takeoff's parts share.
 // The parts take only the values they show and the actions they offer (narrow props); a part that
 // owns one piece of the house's state reads it with useHouseSelect instead.
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { DEFAULT_OVERHANG_IN, FACE_GROUPS, faceGroup, roofFigures, roundSqft, type FaceGroup, type LatLng, type RoofChoices, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
 import { DEFAULT_WASTE, takeoffData, type TakeoffData } from '@/lib/roof/roofing';
 import { paperChecks, roofConfidence, type Confidence } from '@/lib/roof/confidence';
 import { asksAbout, facesWithRole, openQuestions, roofStructures, startFaces, structureRoles, type RoofStructure, type StructureRole, type StructureRoles } from '@/lib/roof/structures';
-import { setLookupRoles, startRoofLookup, useHouseLookup, type FaceChoices, type HouseLookup, type RoofLookup } from '@/lib/offline/roofLookup';
+import { selectChecks, selectRake, setLookupRoles, startRoofLookup, useHouseLookup, type FaceChoices, type HouseLookup, type RoofLookup } from '@/lib/offline/roofLookup';
 import { num } from '@/lib/format';
 
 /** Square feet as the takeoff shows them: rounded to ten ("1,970"); a dash when there is none. */
@@ -92,6 +92,8 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
   const last = state.last;
   const result = last?.result ?? null;
   const overhangIn = state.overhangIn ?? DEFAULT_OVERHANG_IN;
+  // The rakes' own overhang (null: as far as the eaves): every number follows it (lib/roof/insulation).
+  const rakeIn = selectRake(state);
   // The roof's parts and what is under each: a lower roof starts "not answered", out of the numbers.
   const structures = useMemo(() => (result ? roofStructures(result) : []), [result]);
   const saved = state.roles;
@@ -100,11 +102,18 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
   // Kept stable while nothing changes, so the report's photo is painted again only when it should be.
   // With nothing saved, the faces follow the answers (a garage area starts on the garage).
   const savedFaces = state.faces[group];
-  const choices: RoofChoices | null = useMemo(() => (result ? { overhangIn, ...(savedFaces ?? startFaces(result, structures, roles, group)) } : null), [result, overhangIn, savedFaces, structures, roles, group]);
+  const choices: RoofChoices | null = useMemo(
+    () => (result ? { overhangIn, rakeIn, ...(savedFaces ?? startFaces(result, structures, roles, group)) } : null),
+    [result, overhangIn, rakeIn, savedFaces, structures, roles, group],
+  );
   const f = useMemo(() => (result && choices ? roofFigures(result, choices) : null), [result, choices]);
   const savedHouse = state.faces.house;
-  const houseChoices: RoofChoices | null = useMemo(() => (result ? { overhangIn, ...(savedHouse ?? startFaces(result, structures, roles, 'house')) } : null), [result, overhangIn, savedHouse, structures, roles]);
+  const houseChoices: RoofChoices | null = useMemo(
+    () => (result ? { overhangIn, rakeIn, ...(savedHouse ?? startFaces(result, structures, roles, 'house')) } : null),
+    [result, overhangIn, rakeIn, savedHouse, structures, roles],
+  );
   const wastePct = state.wastePct ?? DEFAULT_WASTE;
+  const checks = selectChecks(state);
   const confirmed = state.confirmed;
   // The typed address (the page's box, or the estimate's) against Google's: another house is a reason to check.
   const confidence = useMemo(() => (result ? roofConfidence(result, { confirmed, typed: near, structures, roles, overhangIn }) : null), [result, confirmed, near, structures, roles, overhangIn]);
@@ -113,14 +122,43 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     // The report's "Check on site" is the house's, in its words for paper, and says first what the
     // screen still asks: another house than typed, and a lower roof nobody has answered.
     const warnings = paperChecks(result, houseChoices, { confirmed, mismatch: confidence?.mismatch ?? null, structures, open });
-    return takeoffData(result, houseChoices, wastePct, new Date(last.lookedUpAt), { warnings, near, unanswered: open.flatMap((s) => s.faces) });
-  }, [result, houseChoices, wastePct, last, confirmed, near, confidence, structures, open]);
+    return takeoffData(result, houseChoices, wastePct, new Date(last.lookedUpAt), { warnings, near, unanswered: open.flatMap((s) => s.faces), checks });
+  }, [result, houseChoices, wastePct, last, confirmed, near, confidence, structures, open, checks]);
   // Kept for the result it was started on, so a new result ends it.
   const [pickFor, setPickFor] = useState<{
     lookupId: string;
     at: 'tap' | LatLng;
   } | null>(null);
   const picking: Picking = pickFor && last && pickFor.lookupId === last.lookupId ? pickFor.at : 'off';
+  // The actions are kept the same while what they act on is (P1-G): a part that takes only these
+  // and values a face toggle doesn't change (the house check, the source line) doesn't render again.
+  const lookupId = last?.lookupId ?? null;
+  const setPicking = useCallback((at: Picking) => setPickFor(at === 'off' || !lookupId ? null : { lookupId, at }), [lookupId]);
+  const start = useCallback(
+    (o: { pin?: LatLng | null; fresh?: boolean } = {}) =>
+      startRoofLookup({
+        estimateId,
+        areaId,
+        address,
+        pin: o.pin ?? null,
+        fresh: o.fresh,
+      }),
+    [estimateId, areaId, address],
+  );
+  const allFaces = state.faces;
+  const setFaces = useCallback(
+    (c: Partial<Pick<RoofChoices, 'excluded' | 'unmatchedOut'>>) => {
+      if (!choices) return;
+      const next: FaceChoices = { excluded: c.excluded ?? choices.excluded, unmatchedOut: c.unmatchedOut ?? choices.unmatchedOut };
+      const change = faceChange(structures, roles, allFaces, group, choices, next);
+      setLookupRoles(estimateId, address, change.answers, change.faces);
+    },
+    [choices, structures, roles, allFaces, group, estimateId, address],
+  );
+  const setRole = useCallback(
+    (id: string, role: StructureRole) => setLookupRoles(estimateId, address, { [id]: role }, facesForRole(structures, allFaces, id, role)),
+    [estimateId, address, structures, allFaces],
+  );
   return {
     estimateId,
     areaId,
@@ -140,22 +178,10 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     confidence,
     needsConfirm: Boolean(confidence?.needsConfirm),
     picking,
-    setPicking: (at) => setPickFor(at === 'off' || !last ? null : { lookupId: last.lookupId, at }),
-    start: (o = {}) =>
-      startRoofLookup({
-        estimateId,
-        areaId,
-        address,
-        pin: o.pin ?? null,
-        fresh: o.fresh,
-      }),
-    setFaces: (c) => {
-      if (!choices) return;
-      const next: FaceChoices = { excluded: c.excluded ?? choices.excluded, unmatchedOut: c.unmatchedOut ?? choices.unmatchedOut };
-      const change = faceChange(structures, roles, state.faces, group, choices, next);
-      setLookupRoles(estimateId, address, change.answers, change.faces);
-    },
-    setRole: (id, role) => setLookupRoles(estimateId, address, { [id]: role }, facesForRole(structures, state.faces, id, role)),
+    setPicking,
+    start,
+    setFaces,
+    setRole,
   };
 }
 

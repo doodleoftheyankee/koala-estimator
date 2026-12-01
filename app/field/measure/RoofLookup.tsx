@@ -145,6 +145,7 @@ function usableFor(
   // The garage has faces of its own; every other area takes the house's (the wall run its own, as this sheet's).
   const apply: ApplyChoices = {
     overhangIn: choices.overhangIn,
+    rakeIn: choices.rakeIn,
     house: faces(job === 'garage' ? houseChoices : choices),
     garage: job === 'garage' ? faces(choices) : null,
     ...(usesWallRun(job) ? { wallSetup: setup } : {}),
