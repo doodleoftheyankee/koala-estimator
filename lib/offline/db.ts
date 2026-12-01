@@ -1,8 +1,11 @@
 'use client';
 // On-device storage (IndexedDB via Dexie). Estimates live here first; the server is a sync target.
 import Dexie, { type Table } from 'dexie';
+import { z } from 'zod';
+import { fieldAppointmentSchema, type FieldAppointment } from '@/lib/appointments/wire';
 import type { PricingBundle, Role, Tier } from '@/lib/pricing';
 import type { EstimateDraft } from '@/lib/sync/draft';
+import { CREW_DB_NAME, FIELD_DB_NAME, purgeAppointmentCopies } from './appointmentCopies';
 
 export type SyncState =
   | 'local' // incomplete; not ready to sync yet
@@ -82,7 +85,7 @@ class KoalaDB extends Dexie {
   photos!: Table<LocalPhoto, string>;
 
   constructor() {
-    super('koala-estimator');
+    super(FIELD_DB_NAME);
     this.version(1).stores({
       estimates: 'id, ownerId, syncState, updatedAt',
       meta: 'key',
@@ -119,9 +122,40 @@ export async function getCachedBundle(): Promise<PricingBundle | null> {
 }
 
 /**
+ * The signed-in person's booked visits as this phone last downloaded them (GET
+ * /api/field/appointments, lib/offline/sync.ts refreshAppointments): one meta row per user, so no
+ * new Dexie version. They hold customers' names, phones and addresses, so switchUser drops every
+ * other user's.
+ */
+export interface CachedAppointments {
+  items: FieldAppointment[];
+  /** When the server answered (ISO): the list's "as of" time. */
+  fetchedAt: string;
+}
+
+const APPOINTMENTS_PREFIX = 'appointments:';
+
+/** The meta key of a user's booked visits. */
+export function appointmentsKey(userId: string): string {
+  return `${APPOINTMENTS_PREFIX}${userId}`;
+}
+
+const cachedAppointmentsSchema = z.object({ items: z.array(fieldAppointmentSchema), fetchedAt: z.string() });
+
+/** The user's cached booked visits, or null when there are none (or the copy cannot be read). */
+export async function getCachedAppointments(userId: string): Promise<CachedAppointments | null> {
+  const parsed = cachedAppointmentsSchema.safeParse(await getMeta<unknown>(appointmentsKey(userId)));
+  return parsed.success ? parsed.data : null;
+}
+
+/**
  * When a different user signs in on this device, drop the previous user's *synced* copies
  * (they are safe on the server) and the cached bundle. Unsynced work is kept, hidden, until
- * its owner signs back in, so nothing typed in an attic is ever lost.
+ * its owner signs back in, so nothing typed in an attic is ever lost. Booked visits are only ever
+ * a copy of the server's: every user's but the one signing in goes (customer names, phones and
+ * addresses never stay on a shared phone for the next person), here and in the crew app's database
+ * (a crew member's installs left on a tablet the estimator now uses: the crew app's own purge never
+ * runs here).
  */
 export async function switchUser(profile: CachedProfile): Promise<void> {
   const prev = await getMeta<CachedProfile>(META.profile);
@@ -131,6 +165,10 @@ export async function switchUser(profile: CachedProfile): Promise<void> {
     await db().photos.where('ownerId').equals(prev.userId).and((p) => p.state === 'uploaded').delete();
     await db().meta.delete(META.bundle);
     await db().meta.delete(META.lastSync);
+    await db().meta.delete(appointmentsKey(prev.userId));
   }
+  const mine = appointmentsKey(profile.userId);
+  await db().meta.where('key').startsWith(APPOINTMENTS_PREFIX).and((r) => r.key !== mine).delete();
+  await purgeAppointmentCopies(profile.userId, { databases: [CREW_DB_NAME] });
   await setMeta(META.profile, profile);
 }

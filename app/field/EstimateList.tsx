@@ -2,6 +2,8 @@
 // The estimator's home: the estimates on this phone (Daymark field register, mockup-1).
 //
 //   Header      the KE mark, the title, the one sync state for the phone and a Sync now button
+//   Booked      the person's booked visits (AppointmentList), with Start estimate; shown even when
+//               the phone has no estimates yet
 //   Search      name, street or quote number, over the phone's own list (works offline)
 //   Board       All / Drafts / Sent / Signed: counts from the same rows, and a filter
 //   Sections    Today / This week / Earlier, by last change in the business time zone
@@ -13,6 +15,7 @@
 //
 // What each row says is decided in lib/field/estimateList.ts (tested), never here.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { FieldAppointment } from '@/lib/appointments/wire';
 import { db, getCachedBundle, type CachedProfile, type LocalEstimate } from '@/lib/offline/db';
 import {
   boardCounts,
@@ -55,6 +58,7 @@ import {
   TriangleAlert,
   X,
 } from '@/components/daymark';
+import { AppointmentList } from './AppointmentList';
 import { useLive } from './hooks';
 
 const FILTER_NAMES: Record<Exclude<BoardFilter, 'all'>, string> = { drafts: 'drafts', sent: 'sent quotes', signed: 'signed quotes' };
@@ -79,6 +83,7 @@ export function EstimateList({
   onOpen,
   onNew,
   onSync,
+  onAppointment,
 }: {
   /** The page's name in this role's menu: "Estimates" for an estimator, "Field app" for owner and office. */
   title: string;
@@ -93,6 +98,8 @@ export function EstimateList({
   onOpen: (id: string) => void;
   onNew: () => void;
   onSync: () => void;
+  /** Start estimate / Open estimate on a booked visit. */
+  onAppointment: (appt: FieldAppointment) => void;
 }) {
   const estimates = useLive(
     () => db().estimates.where('ownerId').equals(profile.userId).toArray(),
@@ -141,6 +148,8 @@ export function EstimateList({
             Open this screen once with signal so estimates can be priced offline.
           </Banner>
         ) : null}
+
+        <AppointmentList userId={profile.userId} online={online} now={now} estimates={estimates} onAppointment={onAppointment} />
 
         {estimates === null ? null : rows.length === 0 ? (
           <EmptyState

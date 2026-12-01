@@ -6,8 +6,11 @@
 // the owner's always-bring list and a blower door kit for each job whose test-out is still to do,
 // each a box to tick while loading (ticks stay on this phone, per day; a material's tick holds the
 // amount it was ticked at, so it shows unticked, with what changed, once the day's amount differs).
-// Then each job's short header with the estimator's and the office's notes. Never a price.
+// Then each job's short header with the estimator's and the office's notes, and the day's booked
+// installs from the booking system's download with the parts each lists (names only: the booking
+// gives no amounts, so they are never added to the materials). Never a price.
 import { useEffect, useState, type ReactNode } from 'react';
+import type { CrewAppointment } from '@/lib/appointments/wire';
 import { ALWAYS_BRING_KEY, crewDb, type CachedAlwaysBring, type LocalJob } from '@/lib/offline/crewDb';
 import { blowerDoorDb, type LocalContext } from '@/lib/offline/blowerDoor';
 import { contextKey, mergeReadings, type LocalTest } from '@/lib/offline/blowerDoorCore';
@@ -33,20 +36,38 @@ import {
   type Ticks,
 } from '@/lib/jobs/loadList';
 import { formatYmd } from '@/lib/jobs/dates';
+import { bookedInstallsText, crewAddressLine, crewAppointmentsOn, crewWhenLine } from '@/lib/jobs/crewAppointments';
 import { plural } from '@/lib/format';
 import { Check, ChevronRight, cx, Icon, SignLabel, Tabs, Truck } from '@/components/daymark';
 import { useLive } from '@/app/field/hooks';
+import { PartCount } from './CrewAppointments';
 import { CrewNotesBlock } from './CrewNotes';
 
 type Day = 'today' | 'tomorrow';
 
-export function LoadList({ ownerId, jobs, today, online, onOpen }: { ownerId: string; jobs: readonly LocalJob[]; today: string; online: boolean; onOpen: (id: string) => void }) {
+export function LoadList({
+  ownerId,
+  jobs,
+  appointments = [],
+  today,
+  online,
+  onOpen,
+}: {
+  ownerId: string;
+  jobs: readonly LocalJob[];
+  /** The crew's booked installs on the phone (any days; each tab shows its own day's). */
+  appointments?: readonly CrewAppointment[];
+  today: string;
+  online: boolean;
+  onOpen: (id: string) => void;
+}) {
   const [tab, setTab] = useState<Day>('today');
   const dates = loadDates(today);
   const date = dates[tab];
   const crewJobs = jobs.map((j) => j.job);
   const lists = { today: dayLoadList(crewJobs, dates.today), tomorrow: dayLoadList(crewJobs, dates.tomorrow) };
   const day = lists[tab];
+  const booked = crewAppointmentsOn(appointments, date);
 
   const always = useLive<CachedAlwaysBring | undefined>(
     () => crewDb().meta.get(ALWAYS_BRING_KEY).then((r) => r?.value as CachedAlwaysBring | undefined),
@@ -78,7 +99,8 @@ export function LoadList({ ownerId, jobs, today, online, onOpen }: { ownerId: st
       return needsBlowerDoorKit(mergeReadings(saved, localTests.filter((t) => t.contextKey === ck)).map((r) => r.test));
     })
     .map(blowerDoorKitLine);
-  const equipment: EquipmentLine[] = day.jobs.length ? [...kitLines, ...alwaysBringLines(always?.items ?? [])] : [];
+  // The truck is loaded for a booked install too: the always-bring list counts for its day.
+  const equipment: EquipmentLine[] = day.jobs.length || booked.length ? [...kitLines, ...alwaysBringLines(always?.items ?? [])] : [];
 
   const { done, total } = loadProgress(day.lines, equipment, ticks);
   const toggle = (line: LoadLine | EquipmentLine) => {
@@ -110,16 +132,24 @@ export function LoadList({ ownerId, jobs, today, online, onOpen }: { ownerId: st
       />
       <div id="load-list-panel" role="tabpanel" aria-label={tab === 'today' ? 'Today' : 'Tomorrow'} className="mt-3">
         <p className="text-[16px] font-semibold text-ink-2">
-          {formatYmd(date, today)} · {day.jobs.length ? `${plural(day.jobs.length, 'job')} ${day.jobs.length === 1 ? 'starts' : 'start'}` : `no job starts ${tab}`}
+          {formatYmd(date, today)} · {dayCounts(day.jobs.length, booked.length, tab)}
         </p>
-        <DayBody day={day} equipment={equipment} ticks={ticks} onToggle={toggle} onOpen={onOpen} when={tab} />
+        <DayBody day={day} booked={booked} equipment={equipment} ticks={ticks} onToggle={toggle} onOpen={onOpen} when={tab} />
       </div>
     </section>
   );
 }
 
+/** "2 jobs start · 1 booked install", "1 booked install", or "no job starts today". */
+function dayCounts(jobs: number, booked: number, when: Day): string {
+  const starts = jobs ? `${plural(jobs, 'job')} ${jobs === 1 ? 'starts' : 'start'}` : null;
+  const installs = booked ? bookedInstallsText(booked) : null;
+  return [starts, installs].filter(Boolean).join(' · ') || `no job starts ${when}`;
+}
+
 export function DayBody({
   day,
+  booked = [],
   equipment,
   ticks,
   onToggle,
@@ -127,6 +157,8 @@ export function DayBody({
   when,
 }: {
   day: DayLoad;
+  /** The day's booked installs (the booking system's download), in time order. */
+  booked?: readonly CrewAppointment[];
   equipment: EquipmentLine[];
   ticks: Ticks;
   onToggle: (line: LoadLine | EquipmentLine) => void;
@@ -135,7 +167,7 @@ export function DayBody({
 }) {
   return (
     <>
-      {day.jobs.length === 0 ? <p className="mt-2 text-[16px] font-medium text-ink-2">Nothing to load for {when}.</p> : null}
+      {day.jobs.length === 0 && booked.length === 0 ? <p className="mt-2 text-[16px] font-medium text-ink-2">Nothing to load for {when}.</p> : null}
 
       {day.lines.length ? (
         <Group title="Materials" hint="What the estimate calculated, added up and rounded up to whole units.">
@@ -163,6 +195,18 @@ export function DayBody({
           <ul className="mt-2 space-y-3">
             {day.jobs.map((j) => (
               <JobHeader key={j.jobId} job={j} onOpen={() => onOpen(j.jobId)} />
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {booked.length ? (
+        <div className="mt-4" data-testid="load-booked">
+          <SignLabel as="h3">Booked installs</SignLabel>
+          <p className="mt-1 text-[15px] leading-snug font-medium text-ink-2">The parts each booking lists. The booking gives no amounts, so they are not in the materials above.</p>
+          <ul className="mt-2 space-y-3">
+            {booked.map((a) => (
+              <BookedInstall key={a.id} appt={a} />
             ))}
           </ul>
         </div>
@@ -249,6 +293,32 @@ function MaterialRow({ line, jobs, ticks, onToggle }: { line: LoadLine; jobs: nu
         </span>
       )}
     </CheckRow>
+  );
+}
+
+/** A booked install on the day's list: when and who, then its parts by name (never an amount or a price). */
+function BookedInstall({ appt }: { appt: CrewAppointment }) {
+  const address = crewAddressLine(appt.address);
+  return (
+    <li className="rounded-control border-[length:var(--bw)] border-solid border-line p-3" data-appointment={appt.id}>
+      <span className="block text-[17px] leading-snug font-extrabold text-ink [overflow-wrap:anywhere]">{appt.customer.name || 'No name on the booking'}</span>
+      <span className="block text-[16px] font-semibold text-ink-2 [overflow-wrap:anywhere]">
+        {crewWhenLine(appt)}
+        {address ? ` · ${address}` : ''}
+      </span>
+      {appt.parts.length ? (
+        <ul className="mt-2 space-y-1" aria-label={`Parts for ${appt.customer.name || 'this booking'}`}>
+          {appt.parts.map((p, i) => (
+            <li key={`${i}:${p.name}`} className="flex items-baseline gap-3 text-[16.5px] leading-snug font-bold text-ink">
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{p.name}</span>
+              <PartCount count={p.count} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-1 text-[15.5px] font-medium text-ink-2">No parts on the booking.</p>
+      )}
+    </li>
   );
 }
 

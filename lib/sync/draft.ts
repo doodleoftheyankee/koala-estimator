@@ -97,6 +97,13 @@ export const draftSchema = z.object({
    * estimate_crew_notes, without prices). Added with the load list; older drafts have none.
    */
   crewNotes: z.string().max(2000).default(''),
+  /**
+   * The booked visit this estimate was started from (appointments.id, GET /api/field/appointments),
+   * or null. The server links the visit to the estimate after a sync (link_appointment_estimate);
+   * nothing about the visit is copied into the quote. Added with the booked appointments; older
+   * drafts have none. Any uuid the database makes (z.guid, not only RFC 4122 v4).
+   */
+  appointmentId: z.guid().nullable().default(null),
   rowVersion: z.number().int().positive().nullable(),
   bundleHash: z.string().nullable(),
   lastQuote: z
@@ -140,6 +147,7 @@ export function newDraft(now = new Date(), uuid: () => string = () => crypto.ran
     selectedTier: null,
     notes: '',
     crewNotes: '',
+    appointmentId: null,
     rowVersion: null,
     bundleHash: null,
     lastQuote: null,

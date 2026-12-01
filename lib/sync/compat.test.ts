@@ -42,7 +42,7 @@ describe('missingDraftFields', () => {
     expect(missingDraftFields(wire(phase2Draft(), ['deviationAcks']))).toEqual(['deviationAcks']);
     expect(missingDraftFields(null)).toEqual([]);
     expect(missingDraftFields([])).toEqual([]);
-    expect(LATER_DRAFT_FIELDS).toEqual(['lineOverrides', 'deviationAcks', 'measurements', 'photoReads', 'crewNotes']);
+    expect(LATER_DRAFT_FIELDS).toEqual(['lineOverrides', 'deviationAcks', 'measurements', 'photoReads', 'crewNotes', 'appointmentId']);
   });
 });
 
@@ -132,5 +132,45 @@ describe('crewNotes: the estimator\'s notes for the crew (load list)', () => {
     expect(newDraft().crewNotes).toBe('');
     expect(syncableDraftSchema.safeParse({ ...withCrewNotes(), crewNotes: 'x'.repeat(2000) }).success).toBe(true);
     expect(syncableDraftSchema.safeParse({ ...withCrewNotes(), crewNotes: 'x'.repeat(2001) }).success).toBe(false);
+  });
+});
+
+describe('appointmentId: the booked visit an estimate was started from', () => {
+  const VISIT = 'a7000000-0000-0000-0000-000000000001'; // a database uuid, not a v4 one
+  /** A build from before booked appointments: it knows every other field, but not appointmentId. */
+  const preAppointmentsPush = (d: EstimateDraft) => wire({ ...d, notes: 'Fixed typo' }, ['appointmentId']);
+  const fromVisit = (): EstimateDraft => ({ ...phase2Draft(), appointmentId: VISIT });
+
+  it('is a later field: an older build sends no appointmentId key, and the server reads it as none', () => {
+    expect(missingDraftFields(preAppointmentsPush(fromVisit()))).toEqual(['appointmentId']);
+    expect(missingDraftFields(wire(fromVisit()))).toEqual([]);
+    expect(missingDraftFields(wire(phase2Draft()))).toEqual([]); // null is present, not missing
+    expect(syncableDraftSchema.parse(preAppointmentsPush(fromVisit())).appointmentId).toBeNull();
+  });
+
+  it('a push from an older build never forgets the visit the server has', () => {
+    const server = fromVisit();
+    expect(fieldsPushWouldErase(preAppointmentsPush(server), stored(server))).toEqual(['appointmentId']);
+    // Nothing to lose: an estimate not started from a visit, a doc from before visits, junk.
+    expect(fieldsPushWouldErase(preAppointmentsPush(server), stored({ ...server, appointmentId: null }))).toEqual([]);
+    expect(fieldsPushWouldErase(preAppointmentsPush(server), stored(wire(server, ['appointmentId'])))).toEqual([]);
+    expect(fieldsPushWouldErase(preAppointmentsPush(server), stored({ ...server, appointmentId: ' ' }))).toEqual([]);
+    expect(fieldsPushWouldErase(preAppointmentsPush(server), stored({ ...server, appointmentId: 7 }))).toEqual([]);
+    // A new estimate, and a signed one (left to the sync function, which answers locked).
+    expect(fieldsPushWouldErase(preAppointmentsPush(server), null)).toEqual([]);
+    expect(fieldsPushWouldErase(preAppointmentsPush(server), stored(server, 'signed'))).toEqual([]);
+  });
+
+  it('a current build sends it, so its pushes are applied', () => {
+    const server = fromVisit();
+    expect(fieldsPushWouldErase(wire(server), stored(server))).toEqual([]);
+    expect(fieldsPushWouldErase(wire({ ...server, appointmentId: null }), stored(server))).toEqual([]);
+  });
+
+  it('a draft starts with none, and takes any database uuid (not only a v4 one)', () => {
+    expect(newDraft().appointmentId).toBeNull();
+    expect(syncableDraftSchema.parse(wire(fromVisit())).appointmentId).toBe(VISIT);
+    expect(syncableDraftSchema.safeParse({ ...fromVisit(), appointmentId: 'not-an-id' }).success).toBe(false);
+    expect(syncableDraftSchema.safeParse({ ...fromVisit(), appointmentId: '' }).success).toBe(false);
   });
 });

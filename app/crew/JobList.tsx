@@ -1,7 +1,13 @@
 'use client';
-import { crewDb, type ActualsSyncState, type LocalActuals, type LocalJob } from '@/lib/offline/crewDb';
+// The crew app's home: the header with the phone's one sync state, the Offline banner, the Load
+// list (today's and tomorrow's jobs and booked installs), the booked installs from the booking
+// system's download (CrewAppointments, shown even when the crew has no job in the app), then the
+// jobs by section. Everything reads from the phone's own copies, so it works with no signal.
+import { useEffect, useState } from 'react';
+import { crewDb, getCachedCrewAppointments, type ActualsSyncState, type LocalActuals, type LocalJob } from '@/lib/offline/crewDb';
 import type { CachedProfile } from '@/lib/offline/db';
 import { dayLabel, nyDate } from '@/lib/jobs/dates';
+import { crewListParts, upcomingCrewAppointments, type CachedCrewAppointments } from '@/lib/jobs/crewAppointments';
 import { CREW_SECTION_LABELS, CREW_SECTIONS, groupForCrew } from '@/lib/jobs/status';
 import type { CrewJob } from '@/lib/jobs/crew';
 import {
@@ -24,6 +30,7 @@ import {
 } from '@/components/daymark';
 import { num, plural } from '@/lib/format';
 import { useLive } from '@/app/field/hooks';
+import { CrewAppointments } from './CrewAppointments';
 import { LoadList } from './LoadList';
 
 /** The crew's actuals, as a status tag: icon + word + colour, like every status in the app. */
@@ -48,6 +55,16 @@ export function ActualsTag({ state }: { state: ActualsSyncState }) {
 
 const UNSYNCED: ReadonlySet<ActualsSyncState> = new Set(['pending', 'error', 'invalid']);
 
+/** The current time, ticking each minute, so today and the booked installs' "as of" stay true. */
+function useNow(everyMs = 60_000): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), everyMs);
+    return () => clearInterval(t);
+  }, [everyMs]);
+  return now;
+}
+
 export function JobList({
   profile,
   online,
@@ -65,8 +82,12 @@ export function JobList({
   const drafts = useLive(() => crewDb().actuals.toArray(), [], [] as LocalActuals[]);
   const draftByJob = new Map(drafts.map((d) => [d.jobId, d]));
   const unsynced = drafts.filter((d) => d.ownerId === profile.userId && UNSYNCED.has(d.syncState)).length;
+  const appointments = useLive(() => getCachedCrewAppointments(profile.userId), [profile.userId], null as CachedCrewAppointments | null);
   const groups = groupForCrew(jobs.map((j) => ({ ...j.job, id: j.id })));
-  const today = nyDate(new Date());
+  const now = useNow();
+  const today = nyDate(now);
+  const booked = upcomingCrewAppointments(appointments?.items ?? [], today);
+  const show = crewListParts(jobs.length, booked, today);
 
   return (
     <div className="pb-10">
@@ -92,14 +113,17 @@ export function JobList({
         </div>
       ) : null}
 
-      {/* What to load at the shop for today's and tomorrow's jobs, at the top (works with no signal). */}
-      {jobs.length ? (
+      {/* What to load at the shop for today's and tomorrow's jobs and booked installs, at the top (works with no signal). */}
+      {show.loadList ? (
         <div className="px-3 pt-4">
-          <LoadList ownerId={profile.userId} jobs={jobs} today={today} online={online} onOpen={onOpen} />
+          <LoadList ownerId={profile.userId} jobs={jobs} appointments={booked} today={today} online={online} onOpen={onOpen} />
         </div>
       ) : null}
 
-      {jobs.length === 0 ? (
+      {/* The booked installs, even when the crew has no job in the app yet. */}
+      <CrewAppointments cache={appointments} today={today} online={online} now={now.getTime()} />
+
+      {show.emptyState ? (
         <EmptyState
           className="px-4"
           icon={Hammer}
