@@ -86,12 +86,24 @@ const crewNote = z
 export const MONEY_QUESTION = /price|cost|revenue|margin|financ/i;
 
 /**
- * Custom answers as crews read them: no question about money, no $ amounts in the question or the
- * answer; empty ones dropped.
+ * Questions about the customer's marketing permissions ("SMS Marketing Consent", opt-in/opt-out,
+ * newsletters). The office keeps them on /appointments; they mean nothing at the door or on the job,
+ * so neither phone shows them.
+ */
+export const MARKETING_QUESTION = /consent|marketing|opt[\s-]?(in|out)\b|unsubscribe|newsletter/i;
+
+/** Custom answers as the estimator's phone shows them: the marketing permissions left out. */
+export function fieldCustomFields(fields: readonly CustomField[]): CustomField[] {
+  return fields.filter((f) => !MARKETING_QUESTION.test(f.label));
+}
+
+/**
+ * Custom answers as crews read them: no question about money or marketing permissions, no $ amounts
+ * in the question or the answer; empty ones dropped.
  */
 function crewCustomFields(fields: readonly CustomField[]): CustomField[] {
   return fields.flatMap((f) => {
-    if (MONEY_QUESTION.test(f.label)) return [];
+    if (MONEY_QUESTION.test(f.label) || MARKETING_QUESTION.test(f.label)) return [];
     const label = withoutPrices(f.label);
     const value = notesWithoutPrices(f.value);
     return label && value ? [{ label, value }] : [];
@@ -238,7 +250,7 @@ export function toFieldAppointment(r: FieldAppointmentDbRow, timeZone: string = 
     address: { street: r.street ?? '', street2: r.street2 ?? '', city: r.city ?? '', state: r.state ?? '', zip: r.zip ?? '' },
     notes: r.notes,
     flashMessage: r.flash_message,
-    customFields: r.custom_fields,
+    customFields: fieldCustomFields(r.custom_fields),
     estimateId: r.estimate?.id ?? null,
   };
 }

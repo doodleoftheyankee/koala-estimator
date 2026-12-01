@@ -18,6 +18,7 @@ import {
   toCrewAppointment,
   toFieldAppointment,
   crewAppointmentDbRowSchema,
+  MARKETING_QUESTION,
   type CrewAppointment,
 } from './wire';
 
@@ -361,5 +362,25 @@ describe('from the download to the crew phone', () => {
         { label: 'How did you hear about us?', value: 'Online search' },
       ],
     });
+  });
+});
+
+describe('marketing permissions stay off the phones', () => {
+  const extra = { 'SMS Marketing Consent': 'No', 'Email opt-in': 'Yes', 'Newsletter': 'Yes', 'Attic access': 'Pull-down stairs' };
+
+  it('the estimator phone leaves out consent and opt-in questions, keeping the rest', () => {
+    const a = fieldAppointmentRowSchema.parse({ ...fieldRow, custom_fields: extra });
+    expect(a.customFields).toEqual([{ label: 'Attic access', value: 'Pull-down stairs' }]);
+  });
+
+  it('the crew phone leaves them out too', () => {
+    const c = crewAppointmentRowSchema.parse({ ...viewRow, custom_fields: extra });
+    expect(c.customFields).toEqual([{ label: 'Attic access', value: 'Pull-down stairs' }]);
+  });
+
+  it('does not catch ordinary questions', () => {
+    for (const label of ['How did you hear about us?', 'Attic access', 'Optional notes', 'Pets', 'Gate code']) {
+      expect(MARKETING_QUESTION.test(label)).toBe(false);
+    }
   });
 });
