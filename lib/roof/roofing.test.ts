@@ -282,6 +282,11 @@ describe('the report and the summary', () => {
       'Roof deck over the attic (spray foam): 1,800 sq ft',
       'Footprint: 1,930 sq ft (roof outline seen from above, to the drip edge)',
       'Wall run: 171 ft',
+      // The insulation numbers the edges support (P1-F), before the roofing lines.
+      'Gable-end walls: 3, about 210 sq ft',
+      'Rim joist (band): 171 ft (1 floor)',
+      'Baffles: about 91 (rafters 16" apart)',
+      'Attic vents (net free area): 10.7 sq ft at 1/150, or 5.4 sq ft at 1/300',
       'Roof surface: 2,140 sq ft',
       'Low-slope roof (under 2/12, not shingles): 130 sq ft',
       'Squares (2/12 and up): 20.1',
@@ -334,5 +339,49 @@ describe('the report and the summary', () => {
     const d = takeoffData(elkton(), choices(12, [5]), 15, noon, { warnings: ['Check the white outline is on the roof you tapped.'] });
     expect(d.warnings).toEqual(['Check the white outline is on the roof you tapped.']);
     expect(takeoffData(elkton(), choices(12, [5]), 15, noon).warnings).toEqual(['Lower-detail imagery. Check the pitch on site.']);
+  });
+});
+
+describe('the insulation numbers on paper (P1-F)', () => {
+  it('a rake overhang of its own: the attic note, the overhang used and the numbers say so', () => {
+    const r = crossGable();
+    const d = takeoffData(r, { ...choices(12, [5]), rakeIn: 6 }, 15, noon);
+    expect(d.atticNote).toBe('Roof outline minus a 12" overhang at the eaves and 6" at the rakes (about: from the roof edges), without face 5.');
+    expect(roundSqftTo10(d.atticFloorSqft)).toBe(1640);
+    expect(d.rakeIn).toBe(6);
+    const text = summaryText(d);
+    expect(text).toContain('Overhang used: 12" (rakes 6")');
+    expect(text).toContain('Attic floor: 1,640 sq ft (Roof outline minus a 12" overhang at the eaves and 6" at the rakes');
+    expect(atticFloorNote(r, { ...choices(12, [5]), rakeIn: 0 })).toBe('Roof outline minus a 12" overhang at the eaves and none at the rakes (about: from the roof edges), without face 5.');
+    // The same as the eaves, or a roof with no rakes: as before.
+    expect(takeoffData(r, { ...choices(12, [5]), rakeIn: 12 }, 15, noon).atticNote).toBe('Roof outline minus a 12" overhang all the way around, without face 5.');
+    expect(takeoffData(r, { ...choices(12, [5]), rakeIn: 12 }, 15, noon).rakeIn).toBeNull();
+    const hip = house('2-hip');
+    expect(takeoffData(hip, { ...choices(12, []), rakeIn: 0 }, 15, noon).atticNote).toBe('Roof outline minus a 12" overhang all the way around.');
+  });
+
+  it('the Cape: the knee-wall prompt is one of the checks on site until the estimator has looked', () => {
+    const r = house('7-cape');
+    const c = { overhangIn: 12, ...defaultFaces(r, 'house') };
+    const d = takeoffData(r, c, 15, noon);
+    expect(d.insulation.kneeWallPitch).toBe(12);
+    expect(d.warnings).toContain('Steep roof (12/12): look for knee walls and rooms in the attic.');
+    expect(summaryText(d)).toContain('  - Steep roof (12/12): look for knee walls and rooms in the attic.');
+    const checked = takeoffData(r, c, 15, noon, { checks: { kneeWalls: 'yes', finishedRooms: 'yes', atticAccess: 'door', floors: 2, rafterIn: 24 } });
+    expect(checked.warnings).not.toContain('Steep roof (12/12): look for knee walls and rooms in the attic.');
+    const text = summaryText(checked);
+    expect(text).toContain('Checked on site: knee walls, yes; finished or cathedral rooms, yes; attic access, walk-in door.');
+    expect(text).toMatch(/Rim joist \(band\): \d+ ft \(2 floors\)/);
+    expect(text).toMatch(/Baffles: about \d+ \(rafters 24" apart\)/);
+  });
+
+  it('no edges measured: no gable-end or baffle line; no outline: no rim joist line', () => {
+    const r = elkton();
+    const none = { ...r, edges: [], edgeTotalsM: Object.fromEntries(EDGE_TYPES.map((k) => [k, 0])) as RoofResult['edgeTotalsM'], perimeterM: 0, perimeterSource: 'none' };
+    const text = summaryText(takeoffData(none, choices(12, [5]), 15, noon));
+    expect(text).not.toContain('Gable-end walls');
+    expect(text).not.toContain('Baffles');
+    expect(text).not.toContain('Rim joist');
+    expect(text).toContain('Attic vents (net free area):');
   });
 });

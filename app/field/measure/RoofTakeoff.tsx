@@ -12,8 +12,9 @@
 //      (roof/ConfidenceRow). Its heading is the result's: focus goes there after a lookup.
 //   4. The lower-roof question, while a lower roof has no answer ("what is under it?": Garage,
 //      Living space, Leave out; roof/StructuresList).
-//   5. Adjust: the eaves overhang, the roof's parts and faces, what to check on site, Insulation
-//      details and where the numbers come from, with New lookup (roof/AdjustPlate).
+//   5. Adjust: the eaves overhang (and the rakes'), the roof's parts and faces, what to check on
+//      site with the on-site checklist, Insulation details (gable ends, rim joist, baffles, vents)
+//      and where the numbers come from, with New lookup (roof/AdjustPlate).
 //
 // The numbers and the one action are in the dock at the bottom of the screen (roof/ReadoutDock),
 // which the sheet and the page each fill: the page with the attic floor, roof deck and pitch and
@@ -127,15 +128,16 @@ export function TakeoffBody({
   const numbered = new Set(t.structures.filter((x) => expanded.has(x.id)).flatMap((x) => x.faces));
   // Each part answered Garage, its ceiling as the Garage area would count it (its pill on the photo says so).
   const overhangIn = choices?.overhangIn ?? null;
+  const rakeIn = choices?.rakeIn ?? null;
   const garageSqft = useMemo(() => {
     const m = new Map<string, number>();
     if (!result || overhangIn === null) return m;
     for (const s of t.structures) {
       if (t.roles[s.id] !== 'garage') continue;
-      m.set(s.id, roofFigures(result, { overhangIn, excluded: result.segments.map((x) => x.n).filter((n) => !s.faces.includes(n)), unmatchedOut: true }).floorSqft);
+      m.set(s.id, roofFigures(result, { overhangIn, rakeIn, excluded: result.segments.map((x) => x.n).filter((n) => !s.faces.includes(n)), unmatchedOut: true }).floorSqft);
     }
     return m;
-  }, [result, overhangIn, t.structures, t.roles]);
+  }, [result, overhangIn, rakeIn, t.structures, t.roles]);
   // The hazard for another house sits between the photo and "Right house": the photo makes room for
   // it, so the house check stays on the first screen (not beside the photo on a desktop).
   const hazard = !wide && t.picking === 'off' && t.needsConfirm && Boolean(t.confidence?.mismatch);
@@ -240,6 +242,7 @@ export function TakeoffBody({
                 ) : null
               }
               onSite={onSiteItems(result, f, mode === 'page' ? 'attic' : job)}
+              checklist={mode === 'page' || job === 'attic'}
               everyArea={mode === 'area'}
               source={<SourceLine result={result} last={last} busy={running} onNewLookup={newLookup} />}
             />

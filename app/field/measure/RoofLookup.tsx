@@ -83,7 +83,7 @@ export function RoofLookupButton({ estimateId, address, street, onOpen }: { esti
 function usableFor(result: RoofResult, choices: RoofChoices, houseChoices: RoofChoices, job: RoofJob, pick: RoofPick): { use: RoofUse; parts: [string, string, string] } | { reason: string } {
   const faces = (c: RoofChoices) => ({ excluded: c.excluded, unmatchedOut: c.unmatchedOut });
   // The garage has faces of its own; every other area takes the house's.
-  const apply: ApplyChoices = { overhangIn: choices.overhangIn, house: faces(job === 'garage' ? houseChoices : choices), garage: job === 'garage' ? faces(choices) : null };
+  const apply: ApplyChoices = { overhangIn: choices.overhangIn, rakeIn: choices.rakeIn, house: faces(job === 'garage' ? houseChoices : choices), garage: job === 'garage' ? faces(choices) : null };
   const got = lookupNumber(result, apply, job, pick);
   if (!got.ok) return { reason: got.reason };
   return {

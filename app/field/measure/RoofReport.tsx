@@ -8,7 +8,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { pitchText, roundFt, roundSqft, type RoofResult } from '@/lib/roof/lookup';
-import { COMPANY, EDGE_INFO, EDGES_NOT_MEASURED, oneDecimal, REPORT_FOOTER, reportFaceColumns, squaresLabel, type TakeoffData, type TakeoffFace } from '@/lib/roof/roofing';
+import { COMPANY, EDGE_INFO, EDGES_NOT_MEASURED, oneDecimal, overhangUsed, REPORT_FOOTER, reportFaceColumns, squaresLabel, type TakeoffData, type TakeoffFace } from '@/lib/roof/roofing';
+import { checkedWords } from '@/lib/roof/insulation';
 import { edgeColor, MAP_COLORS, mapShapes, paintRoofMap, satelliteUrl } from '@/lib/roof/draw';
 import { num } from '@/lib/format';
 
@@ -62,12 +63,15 @@ function useReportPhoto(result: RoofResult, excluded: readonly number[]): string
   return photo?.key === key ? photo.url : null;
 }
 
-export function RoofReport({ data, result, excluded }: { data: TakeoffData; result: RoofResult; excluded: readonly number[] }) {
-  const mounted = useMounted();
-  const photo = useReportPhoto(result, excluded);
-  if (!mounted) return null;
-  const shaded = result.faces.some((f) => excluded.includes(f.n));
-  const nums: Array<[string, string, boolean?]> = [
+/**
+ * The report's numbers beside the photo, in pairs: the insulation numbers first, the roofing ones
+ * (kept for the roofer), the main pitch, then gable-end walls, rim joist and baffles (P1-F). Three
+ * more cells is one more row, which the photo beside them has room for: a 24-face house still
+ * prints on one page.
+ */
+export function reportNumbers(data: TakeoffData): Array<[string, string, boolean?]> {
+  const n = data.insulation;
+  return [
     ['Attic floor', sqft(data.atticFloorSqft), true],
     ['Roof surface', sqft(data.roofSqft), true],
     ['Roof deck over the attic (spray foam)', sqft(data.deckSqft)],
@@ -77,7 +81,31 @@ export function RoofReport({ data, result, excluded }: { data: TakeoffData; resu
     [squaresLabel(data), data.squares === null ? '–' : oneDecimal(data.squares)],
     [`Order with ${data.wastePct}% waste`, data.order ? `${data.order.text} sq · ${comma(data.order.bundles)} bundles` : data.roofSqft !== null ? 'No shingle area' : '–'],
     ['Main pitch', data.mainPitch === null ? '–' : pitchText(data.mainPitch)],
+    ['Gable-end walls', n.gableEnds === null ? '–' : n.gableEnds.count ? `${n.gableEnds.count} · ${sqft(n.gableEnds.sqft)}` : 'None'],
+    [`Rim joist (${n.floors} ${n.floors === 1 ? 'floor' : 'floors'})`, n.rimFt === null ? '–' : `${comma(roundFt(n.rimFt))} ft`],
+    [`Baffles (rafters ${n.rafterIn}" apart)`, n.baffles === null ? '–' : comma(n.baffles)],
   ];
+}
+
+/** The line under the numbers: how the attic floor was worked out, the attic vents, what is "about", and what was checked on site. */
+export function reportNote(data: TakeoffData): string {
+  const n = data.insulation;
+  const parts = [`Attic floor: ${data.atticNote}`, 'Roof surface: every face along the slope, overhangs included.'];
+  if (n.ventSqft) parts.push(`Attic vents (net free area): ${tenths(n.ventSqft.at150)} sq ft at 1/150, or ${tenths(n.ventSqft.at300)} sq ft at 1/300.`);
+  if (n.gableEnds?.count || n.baffles) parts.push('Gable ends and baffles are about: from the roof edges.');
+  const checked = checkedWords(data.checks);
+  if (checked) parts.push(checked);
+  return parts.join(' ');
+}
+
+const tenths = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
+
+export function RoofReport({ data, result, excluded }: { data: TakeoffData; result: RoofResult; excluded: readonly number[] }) {
+  const mounted = useMounted();
+  const photo = useReportPhoto(result, excluded);
+  if (!mounted) return null;
+  const shaded = result.faces.some((f) => excluded.includes(f.n));
+  const nums = reportNumbers(data);
   const columns = reportFaceColumns(data.faces.length);
   const perColumn = Math.ceil(data.faces.length / columns);
   const faceTables = Array.from({ length: columns }, (_, i) => data.faces.slice(i * perColumn, (i + 1) * perColumn)).filter((f) => f.length);
@@ -122,9 +150,7 @@ export function RoofReport({ data, result, excluded }: { data: TakeoffData; resu
               <dd className={big ? 'gauge text-[24pt] leading-tight text-ink' : 'gauge-m text-[13pt] text-ink'}>{value}</dd>
             </div>
           ))}
-          <div className="col-span-2 text-[7.5pt] text-ink-2">
-            Attic floor: {data.atticNote} Roof surface: every face along the slope, overhangs included.
-          </div>
+          <div className="col-span-2 text-[7.5pt] text-ink-2">{reportNote(data)}</div>
         </dl>
       </div>
 
@@ -205,7 +231,7 @@ export function RoofReport({ data, result, excluded }: { data: TakeoffData; resu
       <footer className="mt-2.5 flex flex-wrap justify-between gap-3 border-t-2 border-solid border-ink pt-1 text-[9pt] font-bold">
         <span>{REPORT_FOOTER}</span>
         <span className="font-medium text-ink-2">
-          {COMPANY} · Overhang used: {data.overhangIn ? `${data.overhangIn}"` : 'none'}
+          {COMPANY} · Overhang used: {overhangUsed(data)}
         </span>
       </footer>
     </div>,

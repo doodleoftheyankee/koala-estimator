@@ -8,7 +8,7 @@ import { DEFAULT_OVERHANG_IN, FACE_GROUPS, faceGroup, roofFigures, roundSqft, ty
 import { DEFAULT_WASTE, takeoffData, type TakeoffData } from '@/lib/roof/roofing';
 import { paperChecks, roofConfidence, type Confidence } from '@/lib/roof/confidence';
 import { asksAbout, facesWithRole, openQuestions, roofStructures, startFaces, structureRoles, type RoofStructure, type StructureRole, type StructureRoles } from '@/lib/roof/structures';
-import { setLookupRoles, startRoofLookup, useHouseLookup, type FaceChoices, type HouseLookup, type RoofLookup } from '@/lib/offline/roofLookup';
+import { selectChecks, selectRake, setLookupRoles, startRoofLookup, useHouseLookup, type FaceChoices, type HouseLookup, type RoofLookup } from '@/lib/offline/roofLookup';
 import { num } from '@/lib/format';
 
 /** Square feet as the takeoff shows them: rounded to ten ("1,970"); a dash when there is none. */
@@ -92,6 +92,8 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
   const last = state.last;
   const result = last?.result ?? null;
   const overhangIn = state.overhangIn ?? DEFAULT_OVERHANG_IN;
+  // The rakes' own overhang (null: as far as the eaves): every number follows it (lib/roof/insulation).
+  const rakeIn = selectRake(state);
   // The roof's parts and what is under each: a lower roof starts "not answered", out of the numbers.
   const structures = useMemo(() => (result ? roofStructures(result) : []), [result]);
   const saved = state.roles;
@@ -100,11 +102,18 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
   // Kept stable while nothing changes, so the report's photo is painted again only when it should be.
   // With nothing saved, the faces follow the answers (a garage area starts on the garage).
   const savedFaces = state.faces[group];
-  const choices: RoofChoices | null = useMemo(() => (result ? { overhangIn, ...(savedFaces ?? startFaces(result, structures, roles, group)) } : null), [result, overhangIn, savedFaces, structures, roles, group]);
+  const choices: RoofChoices | null = useMemo(
+    () => (result ? { overhangIn, rakeIn, ...(savedFaces ?? startFaces(result, structures, roles, group)) } : null),
+    [result, overhangIn, rakeIn, savedFaces, structures, roles, group],
+  );
   const f = useMemo(() => (result && choices ? roofFigures(result, choices) : null), [result, choices]);
   const savedHouse = state.faces.house;
-  const houseChoices: RoofChoices | null = useMemo(() => (result ? { overhangIn, ...(savedHouse ?? startFaces(result, structures, roles, 'house')) } : null), [result, overhangIn, savedHouse, structures, roles]);
+  const houseChoices: RoofChoices | null = useMemo(
+    () => (result ? { overhangIn, rakeIn, ...(savedHouse ?? startFaces(result, structures, roles, 'house')) } : null),
+    [result, overhangIn, rakeIn, savedHouse, structures, roles],
+  );
   const wastePct = state.wastePct ?? DEFAULT_WASTE;
+  const checks = selectChecks(state);
   const confirmed = state.confirmed;
   // The typed address (the page's box, or the estimate's) against Google's: another house is a reason to check.
   const confidence = useMemo(() => (result ? roofConfidence(result, { confirmed, typed: near, structures, roles }) : null), [result, confirmed, near, structures, roles]);
@@ -113,8 +122,8 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     // The report's "Check on site" is the house's, in its words for paper, and says first what the
     // screen still asks: another house than typed, and a lower roof nobody has answered.
     const warnings = paperChecks(result, houseChoices, { confirmed, mismatch: confidence?.mismatch ?? null, structures, open });
-    return takeoffData(result, houseChoices, wastePct, new Date(last.lookedUpAt), { warnings, near, unanswered: open.flatMap((s) => s.faces) });
-  }, [result, houseChoices, wastePct, last, confirmed, near, confidence, structures, open]);
+    return takeoffData(result, houseChoices, wastePct, new Date(last.lookedUpAt), { warnings, near, unanswered: open.flatMap((s) => s.faces), checks });
+  }, [result, houseChoices, wastePct, last, confirmed, near, confidence, structures, open, checks]);
   // Kept for the result it was started on, so a new result ends it.
   const [pickFor, setPickFor] = useState<{
     lookupId: string;

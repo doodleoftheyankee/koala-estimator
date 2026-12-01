@@ -66,11 +66,14 @@ export function atticRoomsLikely(r: Pick<RoofResult, 'segments'>, f: Pick<RoofFi
   return (f.mainPitch ?? 0) >= 10 || r.segments.some((s) => !s.lower && !s.lowSlope && s.rise >= 2 && s.groundM2 < 10);
 }
 
-/** The on-site checklist for this area: what the aerial photo can't see. */
+/**
+ * What to check on site for this area: what the aerial photo can't see. For an attic the knee
+ * walls, finished rooms and attic access are asked as the on-site checklist under it (AdjustPlate).
+ */
 export function onSiteItems(result: RoofResult, f: RoofFigures, job: RoofJob): string[] {
   if (job === 'walls' || job === 'garage') return [];
   if (job === 'crawlspace') return ['Crawlspace access and height: where it is and how high.'];
-  return [...(atticRoomsLikely(result, f) ? [] : [ATTIC_ROOMS]), 'Attic access: where it is and how big.'];
+  return atticRoomsLikely(result, f) ? [] : [ATTIC_ROOMS];
 }
 
 const LEVEL: Record<ConfidenceLevel, { tone: TagTone; icon: LucideIcon }> = {

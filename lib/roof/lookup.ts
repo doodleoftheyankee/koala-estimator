@@ -9,10 +9,10 @@ import { z } from 'zod';
 import type { JobType } from '@/lib/pricing';
 import type { Measurement } from '@/lib/measure/measure';
 import { koalaWording, warningCode } from './warnings';
+import { FT_PER_M, M_PER_IN, SQFT_PER_M2 } from './units';
+import { outlineSplit, rakeDiffers, splitFloorM2, splitWallRunM } from './insulation';
 
-export const FT_PER_M = 3.28084;
-export const SQFT_PER_M2 = 10.7639;
-export const M_PER_IN = 0.0254;
+export { FT_PER_M, M_PER_IN, SQFT_PER_M2 };
 
 /** Lookups per person per hour: each one costs several Google calls, so cap it if something loops. */
 export const LOOKUPS_PER_HOUR = 30;
@@ -369,6 +369,12 @@ export function showUnmatched(r: Pick<RoofResult, 'unmatchedM2' | 'footprintM2' 
 
 export interface RoofChoices {
   overhangIn: number;
+  /**
+   * How far the rakes (the sloped edges at the gable ends) overhang, when it isn't the eaves'
+   * overhang; null or missing: as far as the eaves. lib/roof/insulation splits the outline into
+   * eaves and rakes; with the same overhang the numbers are the contract's, to the digit.
+   */
+  rakeIn?: number | null;
   /** Face numbers left out. */
   excluded: readonly number[];
   /** Leave out the parts of the outline with no roof data. */
@@ -409,9 +415,13 @@ export function roofFigures(r: RoofResult, c: RoofChoices): RoofFigures {
   const left = r.segments.filter((s) => out.has(s.n));
   const excludedM2 = left.reduce((sum, s) => sum + s.groundM2, 0) + (c.unmatchedOut ? r.unmatchedM2 : 0);
   const excludedPerimM = left.reduce((sum, s) => sum + (r.perimeterByFaceM[String(s.n)] ?? 0), 0);
-  const floor = atticFloorM2(r.footprintM2, r.perimeterM, d, excludedM2, r.sharedWallM);
+  // A rake overhang of its own: the outline split into eaves and rakes (lib/roof/insulation). The
+  // same overhang (the usual case) is the contract's formula itself, so those numbers never move.
+  const dr = c.rakeIn === null || c.rakeIn === undefined ? d : c.rakeIn * M_PER_IN;
+  const split = dr === d ? null : outlineSplit(r);
+  const floor = split ? splitFloorM2(r.footprintM2, split, d, dr, excludedM2) : atticFloorM2(r.footprintM2, r.perimeterM, d, excludedM2, r.sharedWallM);
   const deck = deckM2(floor, kept);
-  const run = wallRunM(r.perimeterM, d, r.sharedWallM, excludedPerimM);
+  const run = split ? splitWallRunM(r.perimeterM, split, d, dr, r.sharedWallM, excludedPerimM) : wallRunM(r.perimeterM, d, r.sharedWallM, excludedPerimM);
   return {
     floorSqft: floor * SQFT_PER_M2,
     deckSqft: deck === null ? null : deck * SQFT_PER_M2,
@@ -649,13 +659,14 @@ const faceWords = (r: RoofResult, ns: readonly number[]) => {
 };
 
 /**
- * The prep-note line for what was applied, one short line: the number, the eaves taken off and what
- * was left out (or, for a garage, the faces it came from), e.g. "• Satellite (Google imagery Jun
- * 2023): attic floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site." The
- * whole roof, the pitches and the neighbour wall are on the lookup itself (P1-A keeps the rest of
- * where a number came from with the estimate).
+ * The prep-note line for what was applied, one short line: the number, the eaves taken off (and the
+ * rakes', when they have their own overhang that changed the number) and what was left out (or, for
+ * a garage, the faces it came from), e.g. "• Satellite (Google imagery Jun 2023): attic floor about
+ * 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site." The whole roof, the pitches and
+ * the neighbour wall are on the lookup itself (P1-A keeps the rest of where a number came from with
+ * the estimate).
  */
-export function noteLine(r: RoofResult, f: RoofFigures, choices: Pick<RoofChoices, 'excluded' | 'unmatchedOut'>, job: RoofJob, pick: RoofPick = 'floor'): string {
+export function noteLine(r: RoofResult, f: RoofFigures, choices: Pick<RoofChoices, 'excluded' | 'unmatchedOut' | 'rakeIn'>, job: RoofJob, pick: RoofPick = 'floor'): string {
   const when = imageryText(r);
   const head = `${LINE_START}Google imagery${when ? ` ${when}` : ''}):`;
   const showsUnmatched = offersUnmatched(r, job);
@@ -665,6 +676,7 @@ export function noteLine(r: RoofResult, f: RoofFigures, choices: Pick<RoofChoice
   else if (job === 'attic' && pick === 'deck') number = `roof deck about ${comma(roundSqft(f.deckSqft ?? 0))} sq ft`;
   else number = `${JOB_WORDS[job].number.toLowerCase()} about ${comma(roundSqft(f.floorSqft))} sq ft`;
   const parts = [number, f.overhangIn > 0 ? `${f.overhangIn}-inch eaves off` : 'no eaves taken off'];
+  if (rakeDiffers(outlineSplit(r), { overhangIn: f.overhangIn, rakeIn: choices.rakeIn })) parts.push(choices.rakeIn ? `${choices.rakeIn}-inch rakes off` : 'no rakes taken off');
   if (job === 'garage') {
     const kept = r.segments.filter((s) => !choices.excluded.includes(s.n)).map((s) => s.n);
     parts.push(`from ${[faceWords(r, kept) || 'no faces', showsUnmatched && !choices.unmatchedOut ? noData : ''].filter(Boolean).join(' and ')}`);
