@@ -8,7 +8,7 @@
 import { z } from 'zod';
 import type { JobType } from '@/lib/pricing';
 import type { Measurement } from '@/lib/measure/measure';
-import { codedWarnings, koalaWording, warningCode, type WarningCode } from './warnings';
+import { codedWarnings, koalaWording, type WarningCode } from './warnings';
 import { FT_PER_M, M_PER_IN, SQFT_PER_M2 } from './units';
 import { outlineSplit, splitFloorM2, splitWallRunM } from './insulation';
 

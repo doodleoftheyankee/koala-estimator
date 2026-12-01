@@ -538,6 +538,9 @@ export function setLookupViewer(profile: { userId: string; fullName: string } | 
   void resumeWaitingSaves(viewer.id);
 }
 
+/** The first name of the person using the app (setLookupViewer), or null: who traced an outline. */
+export const viewerName = (): string | null => viewer?.name ?? null;
+
 /** The estimator says the outline is on the right house: kept with the lookup, so it isn't asked again. */
 export function confirmHouse(estimateId: string | null, address: string): void {
   const key = track(estimateId, address);

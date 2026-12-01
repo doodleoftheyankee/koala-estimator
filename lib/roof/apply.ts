@@ -17,6 +17,10 @@ import type { RoofStructure, StructureRoles } from './structures';
 import { roofSource, roofSourceSchema, sourceNumber, type RoofSource, type SourceInfo, type SourceNumber } from './sources';
 import { RIM_HEIGHT_FT, wallHeightFt, wallSetup, type WallSetup } from './walls';
 import { buildingCounts, withBuildings, type AddedBuilding } from './buildings';
+import { photoOnly } from './trace';
+
+/** Why a house with no roof data has no number yet. */
+export const TRACE_FIRST = 'Trace the outline on the photo first.';
 
 type FaceChoices = Pick<RoofChoices, 'excluded' | 'unmatchedOut'>;
 
@@ -127,6 +131,8 @@ export type LookupNumber =
  * ("Use 1,970 sq ft", or the reason) and applyLookup puts in the very same number.
  */
 export function lookupNumber(r: RoofResult, c: ApplyChoices, job: RoofJob, pick: RoofPick): LookupNumber {
+  // No roof data and nothing traced yet: only the photo (P2-B).
+  if (photoOnly(r)) return { ok: false, reason: TRACE_FIRST };
   if (usesWallRun(job)) {
     const faces = c.wallFaces ?? c.house;
     const f = withBuildings(roofFigures(r, { overhangIn: c.overhangIn, rakeIn: c.rakeIn, ...faces }), c.buildings ?? [], job, c.overhangIn);

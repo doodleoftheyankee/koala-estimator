@@ -56,3 +56,15 @@ describe('failureSteps', () => {
     }
   });
 });
+
+describe('no roof data: tracing the house on the photo (P2-B)', () => {
+  it('offers Trace it on the photo after Measure by hand when there is a place to show the photo (Google found it, or the phone can say where it is)', () => {
+    expect(failureSteps('no_roof_data', { ...all, trace: true })).toEqual(['measure', 'trace', 'edit_address']);
+    expect(failureSteps('no_roof_data', { ...all, measure: false, editAddress: false, trace: true })).toEqual(['trace']);
+    // Nowhere to show the photo: as before.
+    expect(failureSteps('no_roof_data', { ...all, trace: false })).toEqual(['measure', 'edit_address']);
+  });
+  it('only for no roof data: not found, a hiccup or a bad address are not traced', () => {
+    for (const kind of ['not_found', 'retry', 'address', 'stuck'] as const) expect(failureSteps(kind, { ...all, trace: true })).not.toContain('trace');
+  });
+});

@@ -1618,18 +1618,70 @@ await lookUpAddress('5 No Roof Ln');
 await roof.getByRole('alert').waitFor({ timeout: 30000 });
 check((await roof.getByRole('alert').innerText()).trim() === 'Google has no roof data for this house. Measure it by hand.', "no roof data, in this app's words (no image to tap, no photo steps)");
 check(
-  (await roof.locator('[data-lookup-error]').getByRole('button').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Measure by hand',
-  'and its one next step is Measure by hand (no Try again)',
+  (await roof.locator('[data-lookup-error]').getByRole('button').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Measure by hand | Trace it on the photo',
+  'and its next steps are Measure by hand, then Trace it on the photo where Google found the house (P2-B); no Try again',
 );
 {
-  // Contract 1.3: Roof Takeoff says where Google put the house; the app keeps that point (for the photo and tracing later).
+  // Contract 1.3: Roof Takeoff says where Google put the house; the app keeps that point (for the photo and tracing).
   const body = await (await noRoofAnswer).json();
   check(
     body.code === 'no_roof_data' && body.place?.address === '5 No Roof Ln, Newark, DE 19711, USA' && body.place.point?.lat === 39.6841 && body.place.point?.lng === -75.7512 && body.place.precision === 'GEOMETRIC_CENTER',
     `no roof data: the point Google found comes back with the message: ${JSON.stringify(body.place)}`,
   );
 }
-await roof.getByRole('button', { name: 'Close' }).click();
+step('no roof data: trace a rectangle on the photo, Use, and Square feet is filled (P2-B)');
+{
+  const paidBeforeTrace = roofCalls().length;
+  await roof.getByRole('button', { name: 'Trace it on the photo' }).click();
+  const editor = roof.locator('[data-testid="outline-editor"]');
+  await editor.waitFor({ timeout: 10000 });
+  check(
+    (await editor.getAttribute('data-corners')) === '4' && ((await editor.locator('image').first().getAttribute('href')) ?? '').includes('/api/roof/satellite?lat=39.6841&lng=-75.7512') && roofCalls().length === paidBeforeTrace,
+    'the photo where Google found the house, with a rectangle to start from (4 corners), and no new lookup',
+  );
+  const sizeText = async () => (await editor.locator('[data-trace-size]').innerText()).trim();
+  const before = await sizeText();
+  check(/^[\d,]+ sq ft · [\d,]+ ft around$/.test(before) && (await roof.locator('[data-trace-bar]').innerText()).replace(/\s+/g, ' ').includes(before), `its size on the photo and in the dock: ${before}`);
+  // Drag the two right-hand corners out the same way: still a rectangle, bigger.
+  const handle = async (i) => {
+    const b = await editor.locator(`[data-trace-corner="${i}"] circle`).last().boundingBox();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const target = await editor.locator('[data-trace-corner="1"] circle').first().boundingBox();
+  check(target && target.height >= 44 && target.width >= 44, `each corner has a full 44 px target (${Math.round(target?.height ?? 0)} px)`);
+  const right = [await handle(1), await handle(2)];
+  let loupeSeen = false;
+  for (const c of right) {
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await page.mouse.move(c.x + 18, c.y, { steps: 4 });
+    await page.mouse.move(c.x + 36, c.y, { steps: 4 });
+    loupeSeen ||= (await roof.locator('[data-testid="trace-loupe"]').count()) === 1;
+    await page.mouse.up();
+  }
+  const after = await sizeText();
+  const sqftOf = (t) => Number(t.split(' sq ft')[0].replace(/,/g, ''));
+  check(loupeSeen && sqftOf(after) > sqftOf(before) && (await editor.getAttribute('data-corners')) === '4', `dragging a corner moves it (a magnifier shows the photo under it), live: ${before} → ${after}`);
+  check(await page.evaluate(() => document.querySelector('[role=dialog]').scrollWidth <= window.innerWidth), 'nothing runs off the side while tracing');
+  await page.screenshot({ path: SHOTS + '03t1-trace-no-roof-data.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: SHOTS + '03t1-trace-no-roof-data-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await roof.locator('[data-trace-bar]').getByRole('button', { name: 'Done', exact: true }).click();
+  await editor.waitFor({ state: 'detached', timeout: 5000 });
+  const useTraced = roof.getByRole('button', { name: /^Use [\d,]+ sq ft$/ });
+  await useTraced.waitFor({ timeout: 5000 });
+  const tracedSqft = /^Use ([\d,]+) sq ft$/.exec((await useTraced.innerText()).replace(/\s+/g, ' ').trim())?.[1]?.replace(/,/g, '');
+  check(Boolean(tracedSqft) && (await useTraced.isEnabled()) && roofCalls().length === paidBeforeTrace, `Done: the traced outline gives the attic floor and Use is ready (${tracedSqft} sq ft), with no lookup`);
+  await page.screenshot({ path: SHOTS + '03t2-trace-use.png' });
+  await useTraced.click();
+  await roof.waitFor({ state: 'detached' });
+  check((await page.getByLabel('Square feet').inputValue()) === tracedSqft, `Use fills Square feet from the traced outline (${tracedSqft})`);
+  {
+    const said = ((await page.locator('[data-roof-source]').textContent()) ?? '').replace(/\s+/g, ' ');
+    check(said.includes('Outline traced on the photo by Eddie.'), `and the area keeps that the outline was traced, by whom: ${said}`);
+  }
+}
 // P1-G: Roof Takeoff ran out of its own time (its function stops at 60 s and the platform answers a
 // bare 504). This app waits longer than that (75 s), so it hears it, and says so as a timeout.
 await lookUpAddress('1 Slow Ln');
@@ -2774,8 +2826,8 @@ check((await pageFail.getByRole('alert').innerText()).trim() === 'Google has no 
 {
   const buttons = pageFail.getByRole('button');
   check(
-    (await buttons.allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Measure by hand | Edit address' && /bg-hivis/.test((await buttons.first().getAttribute('class')) ?? ''),
-    'Measure by hand is the main step (Edit address beside it), and there is no Try again',
+    (await buttons.allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Measure by hand | Trace it on the photo | Edit address' && /bg-hivis/.test((await buttons.first().getAttribute('class')) ?? ''),
+    'Measure by hand is the main step (Trace it on the photo and Edit address beside it, P2-B), and there is no Try again',
   );
 }
 await page.screenshot({ path: SHOTS + '03x3-roof-page-no-roof-data.png' });

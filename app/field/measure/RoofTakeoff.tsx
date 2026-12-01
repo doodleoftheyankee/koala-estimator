@@ -27,10 +27,12 @@
 // Copy summary and New lookup are in the ⋯ menu (roof/ShareMenu). No number here is typed in:
 // each comes from lib/roof. The house's lookup comes from roof/useTakeoff (lib/offline/roofLookup).
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { confirmHouse, restoreLookupChoices } from '@/lib/offline/roofLookup';
+import { confirmHouse, restoreLookupChoices, traceOnly } from '@/lib/offline/roofLookup';
+import { failureKind } from '@/lib/roof/failure';
+import { photoOnly } from '@/lib/roof/trace';
 import { faceGroup, JOB_WORDS, roofFigures, usesWallRun, whenText, type LatLng } from '@/lib/roof/lookup';
 import { facesWithRole, partFloorSqft, type StructureRole } from '@/lib/roof/structures';
-import { Button, cx, Satellite, useToast, type ToastInput } from '@/components/daymark';
+import { Button, cx, PenTool, Satellite, useToast, type ToastInput } from '@/components/daymark';
 import { satelliteUrl } from '@/lib/roof/draw';
 import type { PhotoShown } from '@/lib/roof/photo';
 import { RoofReport, type ReportSource } from './RoofReport';
@@ -42,6 +44,8 @@ import { RoofMap, type MapLayer } from './roof/RoofMap';
 import { ConfidenceRow, goTo, onSiteItems, TARGETS } from './roof/ConfidenceRow';
 import { SourceLine } from './roof/ReadoutDock';
 import { AdjustPlate } from './roof/AdjustPlate';
+import { OutlineEditor } from './roof/OutlineEditor';
+import { OutlinePlate } from './roof/OutlinePlate';
 import { answerToastText, LowerRoofQuestion, numberWords, StructuresList } from './roof/StructuresList';
 import { useOnline } from '../hooks';
 
@@ -135,7 +139,28 @@ export function TakeoffBody({
     setLocated(pin);
     t.start({ pin });
   };
-  const failedSteps: FailedSteps = { ...steps, onUseLocation: steps.onUseLocation ?? (me.available ? () => void lookUpHere() : undefined) };
+  // No roof data (P2-B): the photo where Google found the house (contract 1.3), or where the phone is,
+  // to trace the outline on; tracing starts as soon as the photo is there.
+  const traceNext = useRef(false);
+  const failedPlace = state.error?.place ?? null;
+  const noRoofData = Boolean(state.error && failureKind(state.error) === 'no_roof_data');
+  const traceHere = async () => {
+    const place = failedPlace ?? (await me.find().then((p) => (p ? { address: null, point: p, precision: 'PIN' } : null)));
+    if (!place) return;
+    traceNext.current = true;
+    traceOnly(estimateId, address, place);
+  };
+  const failedSteps: FailedSteps = {
+    ...steps,
+    onUseLocation: steps.onUseLocation ?? (me.available ? () => void lookUpHere() : undefined),
+    onTrace: noRoofData && (failedPlace || me.available) ? () => void traceHere() : undefined,
+  };
+  const { tracer } = t;
+  useEffect(() => {
+    if (!traceNext.current || !last || last.lookupId !== '' || !photoOnly(last.result)) return;
+    traceNext.current = false;
+    tracer.start();
+  }, [last, tracer]);
   // A new lookup leaves "Location is off…" behind.
   const clearLocation = me.clear;
   useEffect(() => {
@@ -198,6 +223,12 @@ export function TakeoffBody({
   // The hazard for another house sits between the photo and "Right house": the photo makes room for
   // it, so the house check stays on the first screen (not beside the photo on a desktop).
   const hazard = !wide && t.picking === 'off' && t.needsConfirm && Boolean(t.confidence?.mismatch);
+  // Tracing (P2-B): Google's outline corners to snap to, the other buildings drawn on the photo, and
+  // this area's number from the house alone (the first of the buildings' subtotals).
+  const google = t.google;
+  const snapCorners = useMemo(() => (google ? thinRing([...google.outline].sort((a, b) => b.length - a.length)[0] ?? [], 160) : []), [google]);
+  const buildingRings = useMemo(() => t.buildings.map((b) => b.ring), [t.buildings]);
+  const houseSqft = useMemo(() => (result && choices ? roofFigures(result, choices).floorSqft : 0), [result, choices]);
   // Once the house needs no check, an open lower-roof question takes its place under the photo (Arranged).
   const questionFirst = !t.needsConfirm && t.open.length > 0 && t.picking === 'off';
 
@@ -239,6 +270,9 @@ export function TakeoffBody({
           questionFirst={questionFirst}
           photo={
             <div id={TARGETS.photo} tabIndex={-1} className={cx('outline-none', hazard && HAZARD_ROOM, questionFirst && !wide && QUESTION_ROOM)}>
+              {t.tracing && t.google ? (
+                <OutlineEditor result={t.google} ring={t.tracing} snap={snapCorners} onChange={tracer.move} />
+              ) : (
               <RoofMap
                 key={last.lookupId}
                 result={result}
@@ -257,7 +291,17 @@ export function TakeoffBody({
                 onTap={(p) => t.setPicking(p)}
                 onFace={tapFace}
                 onBase={onBase}
+                others={buildingRings}
               />
+              )}
+              {photoOnly(result) && !t.tracing ? (
+                <div className="plate mt-3 space-y-2.5 p-3.5">
+                  <p className="text-[16px] leading-snug font-bold text-ink">No roof data here: trace the house&apos;s outline on the photo.</p>
+                  <Button variant="primary" block icon={PenTool} onClick={tracer.start}>
+                    Trace it on the photo
+                  </Button>
+                </div>
+              ) : null}
             </div>
           }
           confidence={
@@ -287,7 +331,8 @@ export function TakeoffBody({
               structures={t.structures}
               number={usesWallRun(job) ? null : JOB_WORDS[job].number}
               faces={
-                result.segments.length ? (
+                <>
+                {result.segments.length ? (
                   <StructuresList
                     result={result}
                     f={f}
@@ -312,7 +357,27 @@ export function TakeoffBody({
                     }}
                     onRole={answer}
                   />
-                ) : null
+                ) : null}
+                {t.google ? (
+                  <OutlinePlate
+                    house={house}
+                    google={t.google}
+                    trace={t.trace}
+                    buildings={t.buildings}
+                    job={job}
+                    overhangIn={choices.overhangIn}
+                    houseSqft={houseSqft}
+                    online={online}
+                    busy={running}
+                    building={t.building}
+                    tracer={tracer}
+                    onPickBuilding={() => {
+                      t.setPicking('tap', 'building');
+                      goTo(TARGETS.photo);
+                    }}
+                  />
+                ) : null}
+                </>
               }
               onSite={onSiteItems(result, f, mode === 'area' ? job : 'attic')}
               checklist={mode !== 'area' || job === 'attic'}
@@ -416,4 +481,11 @@ function Arranged({
       {adjust}
     </div>
   );
+}
+
+/** Every k-th corner of a ring, at most `max` (corners to snap to). */
+function thinRing<T>(ring: readonly T[], max: number): T[] {
+  if (ring.length <= max) return [...ring];
+  const k = Math.ceil(ring.length / max);
+  return ring.filter((_, i) => i % k === 0);
 }

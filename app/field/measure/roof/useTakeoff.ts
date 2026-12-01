@@ -8,8 +8,8 @@ import { DEFAULT_OVERHANG_IN, FACE_GROUPS, faceGroup, roofFigures, roundSqft, ty
 import { DEFAULT_WASTE, takeoffData, type TakeoffData } from '@/lib/roof/roofing';
 import { paperChecks, roofConfidence, type Confidence } from '@/lib/roof/confidence';
 import { asksAbout, facesWithRole, openQuestions, roofStructures, startFaces, structureRoles, type RoofStructure, type StructureRole, type StructureRoles } from '@/lib/roof/structures';
-import { selectChecks, selectRake, setLookupRoles, startRoofLookup, useHouseLookup, type FaceChoices, type HouseLookup, type RoofLookup } from '@/lib/offline/roofLookup';
-import { withTrace, type TracedOutline } from '@/lib/roof/trace';
+import { addBuildingByPin, confirmHouse, selectChecks, selectRake, setLookupRoles, setLookupTrace, startRoofLookup, useHouseLookup, viewerName, type FaceChoices, type HouseLookup, type RoofLookup } from '@/lib/offline/roofLookup';
+import { photoOnly, startRing, traceCrosses, withTrace, type TracedOutline } from '@/lib/roof/trace';
 import { withBuildings, type AddedBuilding } from '@/lib/roof/buildings';
 import { num } from '@/lib/format';
 
@@ -36,6 +36,21 @@ export const QUESTION_ROOM = '[--photo-extra:64px]';
 
 /** Wrong house: off, waiting for a tap on the photo, or a spot tapped and waiting for "Look up". */
 export type Picking = 'off' | 'tap' | LatLng;
+/** What a spot tapped on the photo is for: the right house instead (Wrong house), or another building to add (P2-B). */
+export type PickMode = 'house' | 'building';
+
+/** Tracing the outline on the photo (P2-B): start (from the outline traced, else Google's), move, then Done or Cancel. */
+export interface Tracer {
+  start: () => void;
+  move: (ring: LatLng[]) => void;
+  /** Keeps the outline (and, the estimator having drawn it on the house, checks the house). False when it can't be kept yet. */
+  finish: () => boolean;
+  cancel: () => void;
+  /** Back to Google's outline. */
+  useGoogle: () => void;
+  /** The traced outline was checked on site (its size measured or seen): it no longer lowers the confidence. */
+  setChecked: (checked: boolean) => void;
+}
 
 /** The house a part reads and changes in the lookup store: the estimate (none on the page) and its address. */
 export interface HouseRef {
@@ -80,7 +95,16 @@ export interface Takeoff {
   /** "Right house" is needed before Use and Start (placed roughly, a tapped roof, or another house than typed). */
   needsConfirm: boolean;
   picking: Picking;
-  setPicking: (p: Picking) => void;
+  /** Whether the spot being picked is the right house or another building (P2-B). */
+  pickMode: PickMode;
+  setPicking: (p: Picking, mode?: PickMode) => void;
+  /** The outline being traced on the photo, while tracing (P2-B), else null. */
+  tracing: LatLng[] | null;
+  tracer: Tracer;
+  /** Adds the roof at a spot tapped on the photo as another building (P2-B); says how it went. */
+  addBuilding: (pin: LatLng) => void;
+  /** Adding another building by a tap: busy, and what came of it. */
+  building: { busy: boolean; note: string | null };
   start: (o?: { pin?: LatLng | null; fresh?: boolean }) => void;
   /**
    * Changes this area's faces. Turning on a face of a lower roof that was answered answers it again
@@ -145,12 +169,55 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
   const [pickFor, setPickFor] = useState<{
     lookupId: string;
     at: 'tap' | LatLng;
+    mode: PickMode;
   } | null>(null);
-  const picking: Picking = pickFor && last && pickFor.lookupId === last.lookupId ? pickFor.at : 'off';
+  const picked = pickFor && last && pickFor.lookupId === last.lookupId ? pickFor : null;
+  const picking: Picking = picked ? picked.at : 'off';
+  const pickMode: PickMode = picked?.mode ?? 'house';
   // The actions are kept the same while what they act on is (P1-G): a part that takes only these
   // and values a face toggle doesn't change (the house check, the source line) doesn't render again.
   const lookupId = last?.lookupId ?? null;
-  const setPicking = useCallback((at: Picking) => setPickFor(at === 'off' || !lookupId ? null : { lookupId, at }), [lookupId]);
+  const setPicking = useCallback(
+    (at: Picking, mode?: PickMode) => setPickFor((prev) => (at === 'off' || lookupId === null ? null : { lookupId, at, mode: mode ?? prev?.mode ?? 'house' })),
+    [lookupId],
+  );
+  // Tracing the outline on the photo (P2-B), for the lookup it was started on.
+  const [traceFor, setTraceFor] = useState<{ lookupId: string; ring: LatLng[] } | null>(null);
+  const tracing = traceFor && last && traceFor.lookupId === last.lookupId ? traceFor.ring : null;
+  const confirmed0 = state.confirmed;
+  const tracer: Tracer = useMemo(
+    () => ({
+      start: () => {
+        if (!google || lookupId === null) return;
+        setPickFor(null);
+        setTraceFor({ lookupId, ring: startRing(google, trace) });
+      },
+      move: (ring) => setTraceFor((t) => (t ? { ...t, ring } : t)),
+      finish: () => {
+        const ring = tracing;
+        if (!ring || ring.length < 3 || traceCrosses(ring)) return false;
+        setLookupTrace(estimateId, address, { ring, by: viewerName(), at: new Date().toISOString(), checked: false });
+        // The estimator drew it on the house they mean: that is the house check.
+        if (!confirmed0) confirmHouse(estimateId, address);
+        setTraceFor(null);
+        return true;
+      },
+      cancel: () => setTraceFor(null),
+      useGoogle: () => setLookupTrace(estimateId, address, null),
+      setChecked: (checked) => {
+        if (trace) setLookupTrace(estimateId, address, { ...trace, checked });
+      },
+    }),
+    [google, lookupId, trace, tracing, estimateId, address, confirmed0],
+  );
+  const [building, setBuilding] = useState<{ busy: boolean; note: string | null }>({ busy: false, note: null });
+  const addBuilding = useCallback(
+    (pin: LatLng) => {
+      setBuilding({ busy: true, note: null });
+      void addBuildingByPin({ estimateId, areaId, address }, pin).then((r) => setBuilding({ busy: false, note: r.ok ? `${r.building.name} added.` : r.message }));
+    },
+    [estimateId, areaId, address],
+  );
   const start = useCallback(
     (o: { pin?: LatLng | null; fresh?: boolean } = {}) =>
       startRoofLookup({
@@ -196,9 +263,15 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     roles,
     open,
     confidence,
-    needsConfirm: Boolean(confidence?.needsConfirm),
+    // A house with no roof data is checked by tracing it on the photo (P2-B), not asked first.
+    needsConfirm: Boolean(confidence?.needsConfirm) && !(result && photoOnly(result)),
     picking,
+    pickMode,
     setPicking,
+    tracing,
+    tracer,
+    addBuilding,
+    building,
     start,
     setFaces,
     setRole,
@@ -328,4 +401,6 @@ export interface FailedSteps {
   onEditAddress?: () => void;
   /** Look up the roof where the phone is (only where the browser can say where it is). */
   onUseLocation?: () => void;
+  /** No roof data: show the photo where the house is and trace its outline on it (P2-B). */
+  onTrace?: () => void;
 }

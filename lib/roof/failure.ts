@@ -18,7 +18,7 @@ export type FailureKind =
   /** Only the office can fix it (the key, the setup, the app's version): measure by hand meanwhile. */
   | 'stuck';
 
-export type FailureStep = 'retry' | 'tap_roof' | 'edit_address' | 'use_location' | 'measure';
+export type FailureStep = 'retry' | 'tap_roof' | 'edit_address' | 'use_location' | 'measure' | 'trace';
 
 /** Codes a second try can fix (lib/roof/takeoff RoofErrorCode, and the phone's own: lib/offline/roofLookup). */
 const RETRY: ReadonlySet<string> = new Set(['unreachable', 'timeout', 'busy', 'failed']);
@@ -38,6 +38,11 @@ export interface StepsAvailable {
   editAddress: boolean;
   useLocation: boolean;
   measure: boolean;
+  /**
+   * The photo can be shown where the house is (Google found the place, contract 1.3, or the phone
+   * can say where it is), so the outline can be traced on it (P2-B). Missing: no.
+   */
+  trace?: boolean;
 }
 
 /** The steps for a failure, the main one first. Only 'retry' offers Try again. */
@@ -49,7 +54,7 @@ export function failureSteps(kind: FailureKind, have: StepsAvailable): FailureSt
     case 'not_found':
       return offered([have.tapRoof && 'tap_roof', have.editAddress && 'edit_address', have.useLocation && 'use_location', have.measure && 'measure']);
     case 'no_roof_data':
-      return offered([have.tapRoof && 'tap_roof', have.measure && 'measure', have.editAddress && 'edit_address']);
+      return offered([have.tapRoof && 'tap_roof', have.measure && 'measure', have.trace === true && 'trace', have.editAddress && 'edit_address']);
     case 'address':
       return offered([have.tapRoof && 'tap_roof', have.editAddress && 'edit_address', have.measure && 'measure']);
     case 'stuck':

@@ -18,7 +18,8 @@ import { num } from '@/lib/format';
 import { Button, cx, Dock, Icon, ReadoutStrip, RefreshCw, Satellite, X, type ReadoutCell } from '@/components/daymark';
 import { useOnline } from '../../hooks';
 import { goTo } from './ConfidenceRow';
-import { sqftValue, type Picking, type Takeoff } from './useTakeoff';
+import { sqftValue, type PickMode, type Picking, type Takeoff, type Tracer } from './useTakeoff';
+import { traceCrosses, traceSizeText } from '@/lib/roof/trace';
 
 type DockAt = 'fixed' | 'sticky';
 
@@ -83,6 +84,7 @@ export const NEW_LOOKUP_OFFLINE = 'No signal. A new lookup needs a connection.';
 /** The bar while picking the right roof on the photo: what to do, and Cancel (then Look up; with no signal, why not). */
 function PickBar({
   picking,
+  mode = 'house',
   busy,
   offline,
   position,
@@ -90,24 +92,27 @@ function PickBar({
   onLookUp,
 }: {
   picking: Exclude<Picking, 'off'>;
+  /** The right house instead, or another building to add (P2-B). */
+  mode?: PickMode;
   busy: boolean;
   offline: boolean;
   position: DockAt;
   onPick: (p: Picking) => void;
   onLookUp: (pin: LatLng) => void;
 }) {
+  const other = mode === 'building';
   return (
-    <Dock position={position} label="Pick the right roof">
+    <Dock position={position} label={other ? 'Pick another building' : 'Pick the right roof'}>
       {picking === 'tap' ? (
         <div className="flex items-center justify-between gap-3">
-          <p className="text-[17px] leading-snug font-extrabold text-ink">Tap the right roof on the photo</p>
+          <p className="text-[17px] leading-snug font-extrabold text-ink">{other ? 'Tap the other building on the photo' : 'Tap the right roof on the photo'}</p>
           <Button size="sm" onClick={() => onPick('off')} className="shrink-0">
             Cancel
           </Button>
         </div>
       ) : (
         <div className="space-y-2.5">
-          <p className="text-[18px] font-extrabold text-ink">Look up this roof instead?</p>
+          <p className="text-[18px] font-extrabold text-ink">{other ? 'Add this building?' : 'Look up this roof instead?'}</p>
           {offline ? <p className="text-[15px] leading-snug font-bold text-ink-2">{NEW_LOOKUP_OFFLINE}</p> : null}
           <div className="grid grid-cols-2 gap-3">
             <Button onClick={() => onPick('off')}>Cancel</Button>
@@ -120,11 +125,35 @@ function PickBar({
                 onLookUp(picking);
               }}
             >
-              Look up
+              {other ? 'Add it' : 'Look up'}
             </Button>
           </div>
         </div>
       )}
+    </Dock>
+  );
+}
+
+/**
+ * The dock while the outline is traced on the photo (P2-B): its size as it changes, and Done (keep
+ * it) or Cancel. Done waits while the sides cross.
+ */
+function TraceBar({ ring, tracer, position }: { ring: readonly LatLng[]; tracer: Tracer; position: DockAt }) {
+  const crossed = traceCrosses(ring);
+  return (
+    <Dock position={position} label="Trace the outline">
+      <div className="space-y-2.5" data-trace-bar>
+        <p className="text-[17px] leading-snug font-extrabold text-ink">
+          Outline <span className="gauge-m text-[22px]">{traceSizeText(ring)}</span>
+        </p>
+        {crossed ? <p className="text-[15px] leading-snug font-bold text-ink-2">The sides cross: move a corner first.</p> : null}
+        <div className="grid grid-cols-2 gap-3">
+          <Button onClick={tracer.cancel}>Cancel</Button>
+          <Button variant="primary" disabled={crossed || ring.length < 3} onClick={() => tracer.finish()}>
+            Done
+          </Button>
+        </div>
+      </div>
     </Dock>
   );
 }
@@ -141,7 +170,7 @@ export function TakeoffDock({
   blocked,
   children,
 }: {
-  t: Pick<Takeoff, 'estimateId' | 'address' | 'state' | 'result' | 'last' | 'picking' | 'setPicking' | 'start'>;
+  t: Pick<Takeoff, 'estimateId' | 'address' | 'state' | 'result' | 'last' | 'picking' | 'setPicking' | 'start'> & Partial<Pick<Takeoff, 'pickMode' | 'tracing' | 'tracer' | 'addBuilding'>>;
   position: DockAt;
   readout?: ReactNode;
   note?: ReactNode;
@@ -159,7 +188,13 @@ export function TakeoffDock({
     );
   }
   if (!t.result || !t.last) return null;
-  if (t.picking !== 'off') return <PickBar picking={t.picking} busy={Boolean(t.state.running)} offline={!online} position={position} onPick={t.setPicking} onLookUp={(pin) => t.start({ pin })} />;
+  if (t.tracing && t.tracer) return <TraceBar ring={t.tracing} tracer={t.tracer} position={position} />;
+  if (t.picking !== 'off') {
+    const add = t.pickMode === 'building' && t.addBuilding ? t.addBuilding : null;
+    return (
+      <PickBar picking={t.picking} mode={add ? 'building' : 'house'} busy={Boolean(t.state.running)} offline={!online} position={position} onPick={t.setPicking} onLookUp={(pin) => (add ? add(pin) : t.start({ pin }))} />
+    );
+  }
   return (
     <Dock position={position} readout={readout} blocked={blocked} note={blocked ? null : note}>
       {children}

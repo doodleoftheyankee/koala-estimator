@@ -93,6 +93,7 @@ const SHORT_FRAME = 240;
 const STRIP_PX = 56;
 
 const NO_PARTS: ReadonlyMap<string, number> = new Map();
+const NO_RINGS: readonly (readonly LatLng[])[] = [];
 
 export function RoofMap({
   result,
@@ -111,6 +112,7 @@ export function RoofMap({
   onTap,
   onFace,
   onBase,
+  others = NO_RINGS,
 }: {
   result: RoofResult;
   /** This area's faces left out. */
@@ -141,6 +143,8 @@ export function RoofMap({
   onFace: (n: number) => void;
   /** Which photo is under the lines: Google's own, or the map photo (for the source line's date). */
   onBase?: (shown: PhotoShown) => void;
+  /** Other buildings kept with the house (P2-B): their outlines, dashed. */
+  others?: readonly (readonly LatLng[])[];
 }) {
   const shapes: MapShapes = useMemo(() => mapShapes(result, excluded), [result, excluded]);
   const frameView = useMemo(() => mapFrame(result.center, shapes.zoom), [result.center, shapes.zoom]);
@@ -383,6 +387,15 @@ export function RoofMap({
                 <polygon points={svgPoints(ring)} fill="none" stroke={C.light} strokeWidth={outline.line} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
               </g>
             ))}
+            {others.map((ring, i) => {
+              const pts = ring.map((p) => frameView.toPx(p));
+              return (
+                <g key={`b${i}`} data-other-building={i}>
+                  <polygon points={svgPoints(pts)} fill="none" stroke={C.casing} strokeWidth={outline.casing} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+                  <polygon points={svgPoints(pts)} fill="none" stroke={C.light} strokeWidth={outline.line} strokeDasharray="6 4" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+                </g>
+              );
+            })}
             {showEdges
               ? shapes.edges.map((e, i) => {
                   // Its colour, and its own line (solid, heavier, dashes or dots) for telling it apart without colour.

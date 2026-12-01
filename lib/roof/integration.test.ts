@@ -126,3 +126,21 @@ describe('a detached garage alone', () => {
     expect(got.ok && !('wallRunFt' in got) && got.sqft).toBe(Math.round(buildingNumbers(SHED, 12).floorSqft / 10) * 10);
   });
 });
+
+describe('Add to estimate (P1-D) with a traced outline, the checklist and a building', () => {
+  it('every area filled keeps its source, each saying the outline was traced and what was checked on site', async () => {
+    const { addRows, addToEstimate } = await import('./checklist');
+    const r = withTrace(cross, TRACE);
+    const d = newDraft();
+    const draft = { ...d, areas: [newArea('attic'), newArea('rim_joist')] };
+    const structures = roofStructures(r);
+    const roles = Object.fromEntries(structures.map((s) => [s.id, s.kind === 'main' ? 'attic' : 'out'])) as Record<string, 'attic' | 'out'>;
+    const choices: ApplyChoices = { overhangIn: 12, house: { excluded: [], unmatchedOut: false }, garage: null, buildings: [{ ...SHED, role: 'attic' }] };
+    const rows = addRows(draft, r, choices, { structures, roles });
+    const ticked = new Set(rows.filter((x) => x.number.ok && x.checked).map((x) => x.job));
+    const res = addToEstimate(draft, r, choices, rows, ticked, { source: info(r, { checks: { ...NO_CHECKS, atticAccess: 'hatch' } }), now: AT });
+    const sources = Object.values(res.draft.roofSources);
+    expect(sources.length).toBe(res.draft.areas.length);
+    expect(sources.every((s) => s.traced?.by === 'Eddie' && s.checks?.atticAccess === 'hatch')).toBe(true);
+  });
+});

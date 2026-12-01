@@ -18,18 +18,21 @@ import { removeAreaPhotos } from '@/lib/offline/photos';
 import { PhotoRead } from './measure/PhotoRead';
 import { EXISTING_MATERIALS, type StoredPhotoRead, type Suggestion } from '@/lib/ai/photoRead';
 import { currentRFromDepth, withExistingChange } from '@/lib/pricing/rPerInch';
-import { lookupAddress, ROOF_LOOKUP_JOBS } from '@/lib/roof/lookup';
+import { lookupAddress, roofFigures, ROOF_LOOKUP_JOBS } from '@/lib/roof/lookup';
 import { applyBlocked, applyLookup, appliedToast, areaParts, undoApply } from '@/lib/roof/apply';
 import { ADD_JOBS, addedToast, addToEstimate, defaultPick, undoAdd, type MaterialInfo } from '@/lib/roof/checklist';
 import { RoofLookupButton, RoofLookupSheet, type RoofUse } from './measure/RoofLookup';
 import { HouseCard, HouseSheet, type HouseAdd } from './measure/HouseFromAbove';
 import { SourceTag } from './measure/roof/SourceTag';
 import { sourceCurrent } from '@/lib/roof/sources';
-import { areaPick, useHouseSelect, type HouseLookup } from '@/lib/offline/roofLookup';
+import { areaPick, selectOverhang, selectTrace, useHouseSelect, type HouseLookup } from '@/lib/offline/roofLookup';
+import { traceMeasurement, withTrace } from '@/lib/roof/trace';
 
 const EXISTING = EXISTING_MATERIALS;
 /** The house's last satellite lookup (for useHouseSelect: the object the store holds). */
 const selectLast = (h: HouseLookup) => h.last;
+/** Areas whose Measure starts on an outline traced on the photo (the house's floor or roof). */
+const TRACED_JOBS: ReadonlySet<string> = new Set(['attic', 'crawlspace', 'commercial']);
 const CAVITY_DEPTHS = [
   { value: '3.5', label: '2×4 (3.5")' },
   { value: '5.5', label: '2×6 (5.5")' },
@@ -88,14 +91,24 @@ export function AreasStep({
   const material: MaterialInfo | null = bundle ? { selectedTier: draft.selectedTier, templates: bundle.snapshot.tierTemplates } : null;
   // Measure shows the satellite's footprint and main pitch when this house was looked up (P1-E).
   const lastLookup = useHouseSelect(draft.id, address, selectLast);
-  const satellite = satelliteHint(lastLookup?.result);
+  // With the outline traced on the photo (P2-B) in place of Google's.
+  const traced = useHouseSelect(draft.id, address, selectTrace);
+  const satellite = satelliteHint(lastLookup ? withTrace(lastLookup.result, traced) : undefined);
   /**
    * A new measurement for an area: an attic on the roof deck starts on the Roofline (the number picked
    * in its lookup sheet, else spray foam: the existing material or the option's recipe, as the sheet's default).
    */
+  // An outline traced on the photo (P2-B) starts Measure on it, as a custom outline: inside the walls
+  // for a floor, the whole roof with the pitch for the Roofline.
+  const overhangIn = useHouseSelect(draft.id, address, selectOverhang);
   const freshMeasurement = (id: string, jobType: AreaDraft['jobType']) => {
     const area = draft.areas.find((a) => a.id === id) ?? null;
-    return newMeasurementFor(jobType, areaPick(id) ?? defaultPick(area, undefined, material));
+    const pick = areaPick(id) ?? defaultPick(area, undefined, material);
+    if (traced && TRACED_JOBS.has(jobType)) {
+      const pitch = lastLookup ? roofFigures(lastLookup.result, { overhangIn, excluded: [], unmatchedOut: false }).mainPitch : null;
+      return traceMeasurement(traced.ring, { jobType, overhangIn, mode: pick === 'deck' && pitch !== null ? 'roofline' : 'floor', pitch });
+    }
+    return newMeasurementFor(jobType, pick);
   };
 
   const add = (jobType: AreaDraft['jobType']) => {

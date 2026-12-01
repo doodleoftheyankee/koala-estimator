@@ -48,7 +48,8 @@ import { measureByHandDraft } from '@/lib/roof/byHand';
 import { newEstimatePlace } from '@/lib/field/newPlace';
 import type { PricingBundle } from '@/lib/pricing';
 import { newDraft } from '@/lib/sync/draft';
-import { startEstimate, type ApplyChoices } from '@/lib/roof/apply';
+import { startEstimate, TRACE_FIRST, type ApplyChoices } from '@/lib/roof/apply';
+import { photoOnly } from '@/lib/roof/trace';
 import { startFaces } from '@/lib/roof/structures';
 import { estimateHref } from '@/lib/field/fix';
 import { num } from '@/lib/format';
@@ -415,9 +416,11 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
     ? t.result?.address
       ? "Google's address for this roof isn't a full street address. Start the estimate from the estimate list."
       : 'Google gave no street address for the roof you tapped. Start the estimate from the estimate list.'
-    : t.needsConfirm
-      ? 'Check the house first: tap Right house.'
-      : (lower?.text ?? (t.f?.overLeftOut ? LEFT_OUT_TOO_BIG : null));
+    : t.result && photoOnly(t.result)
+      ? TRACE_FIRST
+      : t.needsConfirm
+        ? 'Check the house first: tap Right house.'
+        : (lower?.text ?? (t.f?.overLeftOut ? LEFT_OUT_TOO_BIG : null));
   const start = async () => {
     if (!parsed || !t.last || !choices || reason) return;
     setBusy(true);

@@ -24,7 +24,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } 
 import type { AreaDraft } from '@/lib/sync/draft';
 import type { Measurement } from '@/lib/measure/measure';
 import { JOB_WORDS, LEFT_OUT_TOO_BIG, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, usesWallRun, whenText, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
-import { lookupNumber, replacesSqft, sqftAfter, type ApplyChoices, type LookupNumber } from '@/lib/roof/apply';
+import { lookupNumber, replacesSqft, sqftAfter, TRACE_FIRST, type ApplyChoices, type LookupNumber } from '@/lib/roof/apply';
 import { defaultPick, type MaterialInfo } from '@/lib/roof/checklist';
 import type { SourceInfo } from '@/lib/roof/sources';
 import { DEFAULT_WALL_SETUP, wallDefaults, type WallSetup } from '@/lib/roof/walls';
@@ -312,7 +312,7 @@ export function RoofLookupSheet({
     ? { text: refusal, target: null }
     : t.needsConfirm
       ? { text: 'Check the house first: tap Right house.', target: TARGETS.house }
-      : (lowerRoofBlock(t) ?? (use && 'reason' in use ? { text: use.reason, target: /roof face/.test(use.reason) ? TARGETS.faces : null } : null));
+      : (lowerRoofBlock(t) ?? (use && 'reason' in use ? { text: use.reason, target: /roof face/.test(use.reason) ? TARGETS.faces : use.reason === TRACE_FIRST ? TARGETS.photo : null } : null));
   const ready = !blocked && use && 'use' in use ? use : null;
   const note =
     job === 'rim_joist'

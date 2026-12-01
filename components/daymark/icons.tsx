@@ -98,6 +98,7 @@ export {
   OctagonAlert,
   Palette,
   PencilLine,
+  PenTool,
   Phone,
   Plus,
   Pointer,
