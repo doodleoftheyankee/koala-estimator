@@ -359,6 +359,11 @@ export interface RoofResult {
   heights?: RoofHeights | null;
   /** How Google matched the address. */
   match?: PlaceMatch;
+  /**
+   * The outline is one the estimator traced or corrected on the photo (P2-B, lib/roof/trace
+   * withTrace): by whom, and whether it has been checked on site. Never stored with a lookup.
+   */
+  traced?: { by: string | null; checked: boolean };
 }
 
 const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;

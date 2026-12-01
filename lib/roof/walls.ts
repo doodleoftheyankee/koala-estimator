@@ -4,6 +4,8 @@
 // the estimator can change it there. The height steppers offer 8, 9 and 10 ft; with no height
 // chosen, the wall run goes into Measure alone and it waits for the height, as before. Pure.
 import { num } from '@/lib/format';
+import { structureHeights } from './extras';
+import type { RoofResult } from './lookup';
 
 /** Wall heights offered (feet per story). */
 export const WALL_HEIGHTS_FT = [8, 9, 10] as const;
@@ -59,4 +61,15 @@ export function wallAreaText(runFt: number, s: WallSetup): string | null {
 /** "Band length = wall run × floors: 112 ft × 2 = 224 ft". */
 export function bandText(runFt: number, rimFloors: number): string {
   return `Band length = wall run × floors: ${num(runFt)} ft × ${rimFloors} = ${num(runFt * rimFloors)} ft`;
+}
+
+/**
+ * Where the house's walls start before the estimator sets them: the stories Google's surface heights
+ * give the main roof (contract 1.3: one story under a 5.4 m eave, two under 8.4 m), for the walls'
+ * stories and the floors with a rim joist; one when they weren't measured. No height is chosen.
+ */
+export function wallDefaults(r: Pick<RoofResult, 'heights'> | null): WallSetup {
+  const main = r ? structureHeights(r)[0] : undefined;
+  const stories = main ? Math.min(FLOOR_CHOICES.at(-1)!, Math.max(1, main.stories)) : 1;
+  return wallSetup({ heightFt: null, stories, rimFloors: stories });
 }

@@ -12,7 +12,7 @@ import type { Measurement } from '@/lib/measure/measure';
 import { CONFIDENCE_LABELS, type ConfidenceLevel } from './confidence';
 import { imageryText, JOB_WORDS, offersUnmatched, roofJob, roundFt, roundSqft, usesWallRun, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from './lookup';
 import { STRUCTURE_ROLES, type RoofStructure, type StructureRoles } from './structures';
-import { outlineSplit, rakeDiffers } from './insulation';
+import { checkedWords, insulationChecksSchema, NO_CHECKS, outlineSplit, rakeDiffers, type InsulationChecks } from './insulation';
 import { RIM_HEIGHT_FT, wallSetup, type WallSetup } from './walls';
 
 /**
@@ -63,6 +63,13 @@ export const roofSourceSchema = z.object({
   confirmedBy: z.string().trim().max(80).nullable(),
   /** When the number was put in (ISO). */
   at: z.iso.datetime(),
+  /**
+   * The outline was traced or corrected on the photo (P2-B), by whom, and whether it was checked on
+   * site since. Missing: Google's own outline.
+   */
+  traced: z.object({ by: z.string().trim().max(80).nullable(), checked: z.boolean() }).optional().catch(undefined),
+  /** The house's on-site checklist (P1-F: knee walls, finished rooms, attic access, floors, rafters) when anything on it was set. */
+  checks: insulationChecksSchema.optional().catch(undefined),
 });
 export type RoofSource = z.infer<typeof roofSourceSchema>;
 
@@ -86,6 +93,8 @@ export interface SourceInfo {
   confirmedBy: string | null;
   structures: readonly RoofStructure[];
   roles: StructureRoles;
+  /** The house's on-site checklist (P1-F), kept with the number when anything on it was set. */
+  checks?: InsulationChecks | null;
 }
 
 /**
@@ -130,6 +139,8 @@ export function roofSource(r: RoofResult, n: SourceNumber, info: SourceInfo, at:
     confidence: info.confidence,
     confirmedBy: info.confirmedBy,
     at: at.toISOString(),
+    ...(r.traced ? { traced: { by: r.traced.by, checked: r.traced.checked } } : {}),
+    ...(info.checks && (Object.keys(NO_CHECKS) as Array<keyof InsulationChecks>).some((k) => info.checks![k] !== NO_CHECKS[k]) ? { checks: { ...info.checks } } : {}),
   };
 }
 
@@ -188,7 +199,9 @@ export function sourceDetail(s: RoofSource, jobType: JobType | string): string {
     const leftOut = [s.excluded.length ? facesWords(s.excluded) : '', s.noRoofData && !s.noRoofData.counted ? noData : ''].filter(Boolean);
     if (leftOut.length) parts.push(`${leftOut.join(' and ')} left out`);
   }
-  return `${parts.join(', ')}.${s.confirmedBy ? ` House checked by ${s.confirmedBy}.` : ''}`;
+  const traced = s.traced ? ` Outline traced on the photo${s.traced.by ? ` by ${s.traced.by}` : ''}${s.traced.checked ? ', checked on site' : ''}.` : '';
+  const checked = s.checks ? checkedWords(s.checks) : null;
+  return `${parts.join(', ')}.${traced}${s.confirmedBy ? ` House checked by ${s.confirmedBy}.` : ''}${checked ? ` ${checked}` : ''}`;
 }
 
 /**

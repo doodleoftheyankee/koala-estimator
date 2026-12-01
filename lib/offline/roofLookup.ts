@@ -35,6 +35,10 @@ import type { RecentLookup } from '@/lib/roof/recent';
 import type { StructureRole } from '@/lib/roof/structures';
 import { clearUnsent, fromRow, getSaved, houseOf, ownRows, pruneSaved, putSaved, recentFromRows, sameHouseSaved, savedRow, savedWithLookup, type SavedRoofLookup, type UnsentSave } from './savedLookups';
 import { NO_CHECKS, readChecks, type InsulationChecks } from '@/lib/roof/insulation';
+import { photoOnlyResult, readTrace, type TracedOutline } from '@/lib/roof/trace';
+import { alreadyCounted, buildingFromLookup, candidateBuildings, MAX_BUILDINGS, nextBuildingName, readBuildings, type AddedBuilding, type BuildingRole } from '@/lib/roof/buildings';
+import { sameHouse } from '@/lib/roof/geometry';
+import { wallDefaults } from '@/lib/roof/walls';
 
 export interface RoofLookup {
   lookupId: string;
@@ -103,6 +107,10 @@ export interface HouseLookup {
   matchedAddress: string | null;
   /** The estimator stopped the last lookup ("Lookup stopped."), until the next change to the house. */
   stopped: boolean;
+  /** The outline traced or corrected on the photo (P2-B), in place of Google's; null: Google's. */
+  trace: TracedOutline | null;
+  /** Other buildings kept with the house (P2-B: a detached garage), each with what it is. */
+  buildings: AddedBuilding[];
 }
 
 export interface LookupRequest {
@@ -132,6 +140,8 @@ const EMPTY: HouseLookup = {
   wastePct: null,
   matchedAddress: null,
   stopped: false,
+  trace: null,
+  buildings: [],
 };
 /** A new result's address, or the one kept from the house's earlier address lookup. */
 const matchedFor = (key: string, lookup: RoofLookup) => lookup.result.address ?? houses.get(key)?.matchedAddress ?? null;
@@ -156,7 +166,7 @@ function notify() {
 }
 
 /** What the phone keeps of a house: a change to any of these is saved on the phone. */
-const KEPT = ['last', 'overhangIn', 'faces', 'roles', 'confirmed', 'check', 'wastePct', 'matchedAddress'] as const;
+const KEPT = ['last', 'overhangIn', 'rakeIn', 'checks', 'faces', 'roles', 'confirmed', 'check', 'wastePct', 'matchedAddress', 'trace', 'buildings'] as const;
 
 /** Changes a house; any change but the stop itself ends "Lookup stopped." (the estimator moved on). */
 function patch(key: string, change: Partial<HouseLookup>) {
@@ -322,6 +332,12 @@ function adoptResult(key: string, lookup: RoofLookup) {
     roles: saved?.roles ?? {},
     overhangIn: saved ? saved.overhangIn : h.overhangIn,
     wastePct: saved ? saved.wastePct : h.wastePct,
+    // The rakes and the checklist are the house's: kept unless the lookup brought its own.
+    rakeIn: saved && saved.rakeIn !== undefined ? saved.rakeIn : (h.rakeIn ?? null),
+    checks: saved?.checks ?? storyDefault(selectChecks(h), lookup.result),
+    // A traced outline and the buildings kept go with the same house (its outline the same), else start over.
+    trace: saved && saved.trace !== undefined ? saved.trace : sameAsBefore(h, lookup) ? h.trace : null,
+    buildings: saved?.buildings ?? (sameAsBefore(h, lookup) ? h.buildings : []),
     confirmed: check !== null,
     check,
     matchedAddress: matchedFor(key, lookup),
@@ -330,8 +346,21 @@ function adoptResult(key: string, lookup: RoofLookup) {
   if (hasChoices(now) && !sameChoices(now, saved)) queueSave(lookup.lookupId, { choices: now });
 }
 
+/**
+ * The checklist's floors start on the stories Google's heights give the house (contract 1.3), while
+ * nothing on it has been set; once anything has, it is the estimator's.
+ */
+function storyDefault(c: InsulationChecks, r: RoofResult): InsulationChecks {
+  if (c !== NO_CHECKS) return c;
+  const floors = wallDefaults(r).rimFloors;
+  return floors > 1 ? { ...NO_CHECKS, floors } : NO_CHECKS;
+}
+
+/** Whether a new lookup found the house the last one did (its outline overlapping by 90% or more). */
+const sameAsBefore = (h: HouseLookup, lookup: RoofLookup) => Boolean(h.last && h.last.lookupId !== lookup.lookupId && sameHouse(h.last.result, lookup.result)) || h.last?.lookupId === lookup.lookupId;
+
 /** Changes a house's choices and saves them with its lookup (once the estimator stops changing them). */
-function patchChoices(key: string, change: Partial<Pick<HouseLookup, 'overhangIn' | 'wastePct' | 'faces' | 'roles'>>) {
+function patchChoices(key: string, change: Partial<Pick<HouseLookup, 'overhangIn' | 'wastePct' | 'faces' | 'roles' | 'rakeIn' | 'checks' | 'trace' | 'buildings'>>) {
   patch(key, change);
   const h = houses.get(key);
   if (h?.last) queueSave(h.last.lookupId, { choices: choicesFrom(h) });
@@ -344,14 +373,115 @@ export function setLookupOverhang(estimateId: string | null, address: string, ov
 
 /** Remembers the rakes' own overhang for a house (null: as far as the eaves). */
 export function setLookupRake(estimateId: string | null, address: string, rakeIn: number | null): void {
-  patch(houseKey(estimateId, address), { rakeIn });
+  patchChoices(track(estimateId, address), { rakeIn });
 }
 
 /** Remembers answers on the house's on-site checklist (the rest stay as they were). */
 export function setLookupChecks(estimateId: string | null, address: string, change: Partial<InsulationChecks>): void {
-  const key = houseKey(estimateId, address);
-  patch(key, { checks: { ...selectChecks(houses.get(key) ?? EMPTY), ...change } });
+  const key = track(estimateId, address);
+  patchChoices(key, { checks: { ...selectChecks(houses.get(key) ?? EMPTY), ...change } });
 }
+
+// ---------------------------------------------------------------------------------------------
+// The outline traced on the photo, and other buildings (P2-B)
+// ---------------------------------------------------------------------------------------------
+
+/** Keeps the outline traced on the photo for the house (null: back to Google's), saved with its lookup. */
+export function setLookupTrace(estimateId: string | null, address: string, trace: TracedOutline | null): void {
+  patchChoices(track(estimateId, address), { trace: trace ? readTrace(trace) : null });
+}
+
+/**
+ * No roof data for the house: the photo at the place Google found (or the phone's spot) stands in
+ * for the lookup, so the outline can be traced on it. Not a lookup on the server (no id): its
+ * numbers go into the estimate with Use, as any lookup's.
+ */
+export function traceOnly(estimateId: string | null, address: string, place: Pick<FoundPlace, 'address' | 'point' | 'precision'>): void {
+  const key = track(estimateId, address);
+  const h = houses.get(key);
+  if (h?.running) return;
+  patch(key, {
+    last: { lookupId: '', result: photoOnlyResult(place), reused: false, lookedUpAt: new Date().toISOString(), pin: null },
+    error: null,
+    failed: null,
+    faces: {},
+    roles: {},
+    confirmed: false,
+    check: null,
+    trace: null,
+    buildings: [],
+    matchedAddress: place.address ?? h?.matchedAddress ?? null,
+  });
+}
+
+export type BuildingAdded = { ok: true; building: AddedBuilding } | { ok: false; message: string };
+
+function keepBuilding(key: string, b: AddedBuilding): BuildingAdded {
+  const h = houses.get(key) ?? EMPTY;
+  if (h.buildings.length >= MAX_BUILDINGS) return { ok: false, message: `A house keeps at most ${MAX_BUILDINGS} other buildings.` };
+  const same = alreadyCounted(b.ring, h.last ? h.last.result : { outline: [] }, h.buildings);
+  if (same === 'the house') return { ok: false, message: 'That is the house itself.' };
+  if (same) return { ok: false, message: `${same} is already counted.` };
+  patchChoices(key, { buildings: [...h.buildings, b] });
+  return { ok: true, building: b };
+}
+
+const newId = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `b${Date.now()}${Math.random().toString(16).slice(2)}`);
+
+/** Adds one of the other buildings Google sent with the lookup (contract 1.3), by its place in that list. */
+export function addGoogleBuilding(estimateId: string | null, address: string, index: number): BuildingAdded {
+  const key = track(estimateId, address);
+  const h = houses.get(key) ?? EMPTY;
+  const found = h.last?.result.otherBuildings?.[index];
+  const ring = found ? candidateBuildings({ otherBuildings: [found] })[0]?.ring : undefined;
+  if (!found || !ring) return { ok: false, message: 'That building is no longer in the lookup.' };
+  return keepBuilding(key, { id: newId(), name: nextBuildingName(h.buildings), ring, role: 'garage', from: 'google', lookupId: null });
+}
+
+/**
+ * Looks up a roof tapped on the photo (a lookup of that spot, as Wrong house does) and keeps it as
+ * another building of the house: the house's own lookup stays. Not when it is the house itself or a
+ * building already kept.
+ */
+export async function addBuildingByPin(req: Omit<LookupRequest, 'pin' | 'fresh'>, pin: LatLng): Promise<BuildingAdded> {
+  const key = track(req.estimateId, req.address);
+  try {
+    const found = await requestLookup({ ...req, pin }, new AbortController().signal);
+    const h = houses.get(key) ?? EMPTY;
+    const b = buildingFromLookup(found.result, h.buildings, { id: newId(), lookupId: found.lookupId || null });
+    if (!b) return { ok: false, message: 'Google traced no outline there. Trace it on the photo instead.' };
+    return keepBuilding(key, b);
+  } catch (e) {
+    return { ok: false, message: e instanceof LookupFailed ? e.message : "Couldn't look that roof up. Try again." };
+  }
+}
+
+/** Keeps an outline traced on the photo as another building (a shed Google has no outline for). */
+export function addTracedBuilding(estimateId: string | null, address: string, ring: LatLng[]): BuildingAdded {
+  const key = track(estimateId, address);
+  const h = houses.get(key) ?? EMPTY;
+  return keepBuilding(key, { id: newId(), name: nextBuildingName(h.buildings), ring, role: 'garage', from: 'traced', lookupId: null });
+}
+
+/** What another building is: a Garage, living space or left out. */
+export function setBuildingRole(estimateId: string | null, address: string, id: string, role: BuildingRole): void {
+  const key = track(estimateId, address);
+  const h = houses.get(key) ?? EMPTY;
+  patchChoices(key, { buildings: h.buildings.map((b) => (b.id === id ? { ...b, role } : b)) });
+}
+
+/** Takes another building off the house. */
+export function removeBuilding(estimateId: string | null, address: string, id: string): void {
+  const key = track(estimateId, address);
+  const h = houses.get(key) ?? EMPTY;
+  patchChoices(key, { buildings: h.buildings.filter((b) => b.id !== id) });
+}
+
+/** The house's outline traced on the photo, or null (for useHouseSelect). */
+export const selectTrace = (h: HouseLookup) => h.trace;
+/** The other buildings kept with the house (for useHouseSelect). */
+export const selectBuildings = (h: HouseLookup) => h.buildings;
+export { readBuildings };
 
 /** Remembers the roofing waste chosen for a house. */
 export function setLookupWaste(estimateId: string | null, address: string, wastePct: number): void {
@@ -703,6 +833,9 @@ export interface HouseSeed {
   /** Who checked the house and when (missing in a seed from an older copy of the app). */
   check?: LookupCheck | null;
   wastePct: number | null;
+  /** The outline traced on the photo and the other buildings kept (P2-B; missing in an older seed). */
+  trace?: TracedOutline | null;
+  buildings?: AddedBuilding[];
 }
 
 function adopt(seed: HouseSeed): string | null {
@@ -722,6 +855,8 @@ function adopt(seed: HouseSeed): string | null {
     check,
     wastePct: seed.wastePct,
     matchedAddress: seed.lookup.result.address,
+    trace: readTrace(seed.trace),
+    buildings: readBuildings(seed.buildings),
   });
   return key;
 }

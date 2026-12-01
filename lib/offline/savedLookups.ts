@@ -24,7 +24,8 @@ export const MAX_SAVED_LOOKUPS = 200;
 export type UnsentSave = { confirmed?: boolean; choices?: LookupChoices };
 
 /** What the phone keeps of a house's lookup state (lib/offline/roofLookup HouseLookup). */
-export type KeptHouse = Pick<HouseLookup, 'last' | 'overhangIn' | 'faces' | 'roles' | 'confirmed' | 'check' | 'wastePct' | 'matchedAddress'>;
+export type KeptHouse = Pick<HouseLookup, 'last' | 'overhangIn' | 'faces' | 'roles' | 'confirmed' | 'check' | 'wastePct' | 'matchedAddress'> &
+  Partial<Pick<HouseLookup, 'rakeIn' | 'checks' | 'trace' | 'buildings'>>;
 
 export interface SavedRoofLookup {
   /** The house: lib/offline/roofLookup houseKey (the estimate, or "page", and the address's key). */
@@ -140,7 +141,21 @@ export function fromRow(v: unknown): { key: string; lookupId: string; lookup: Ro
 export function houseOf(lookup: RoofLookup, matchedAddress: string | null = lookup.result.address): KeptHouse {
   const c = lookup.choices ?? null;
   const check = lookup.check ?? null;
-  return { last: lookup, overhangIn: c?.overhangIn ?? null, faces: c?.faces ?? {}, roles: c?.roles ?? {}, wastePct: c?.wastePct ?? null, confirmed: check !== null, check, matchedAddress };
+  return {
+    last: lookup,
+    overhangIn: c?.overhangIn ?? null,
+    faces: c?.faces ?? {},
+    roles: c?.roles ?? {},
+    wastePct: c?.wastePct ?? null,
+    confirmed: check !== null,
+    check,
+    matchedAddress,
+    // The rest of the house's choices (P1-F, P2-B) when the lookup was saved with them.
+    ...(c?.rakeIn !== undefined ? { rakeIn: c.rakeIn } : {}),
+    ...(c?.checks ? { checks: c.checks } : {}),
+    ...(c?.trace ? { trace: c.trace } : {}),
+    ...(c?.buildings?.length ? { buildings: c.buildings } : {}),
+  };
 }
 
 /**

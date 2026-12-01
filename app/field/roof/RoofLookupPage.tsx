@@ -375,7 +375,7 @@ function pageChoices(t: Takeoff): ApplyChoices | null {
   const faces = (c: { excluded: readonly number[]; unmatchedOut: boolean }) => ({ excluded: [...c.excluded], unmatchedOut: c.unmatchedOut });
   // The page is about the house; the garage's faces are what a garage area would start on.
   const garage = t.state.faces.garage ?? startFaces(t.result, t.structures, t.roles, 'garage');
-  return { overhangIn: t.houseChoices.overhangIn, rakeIn: t.houseChoices.rakeIn, house: faces(t.houseChoices), garage: faces(garage) };
+  return { overhangIn: t.houseChoices.overhangIn, rakeIn: t.houseChoices.rakeIn, house: faces(t.houseChoices), garage: faces(garage), ...(t.buildings.length ? { buildings: t.buildings } : {}) };
 }
 
 /** What Start would make, on a stand-in draft (no ids used up, nothing stored): for the dock's note. */
@@ -426,7 +426,7 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
       const blank = newDraft();
       blank.property = { ...blank.property, ...parsed };
       // The new areas keep where their numbers came from (lib/roof/sources).
-      const { draft, open } = startEstimate({ ...blank, areas: [] }, t.last.result, choices, { structures: t.structures, roles: t.roles }, { source: sourceInfo(t) });
+      const { draft, open } = startEstimate({ ...blank, areas: [] }, t.result!, choices, { structures: t.structures, roles: t.roles }, { source: sourceInfo(t) });
       await switchUser(profile);
       await db().estimates.put(newLocalEstimate(draft, profile.userId));
       // Kept on the phone before the page changes, so the new estimate opens on it (with no signal too).
@@ -442,6 +442,8 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
         confirmed: t.state.confirmed,
         check: t.state.check,
         wastePct: t.state.wastePct,
+        trace: t.state.trace,
+        buildings: t.state.buildings,
       });
       // A full page load: the field app opens an estimate from ?e= when it starts, here on the
       // Areas step with the Attic open (older copies of the app ignore the extra params).

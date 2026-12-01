@@ -9,6 +9,8 @@ import { DEFAULT_WASTE, takeoffData, type TakeoffData } from '@/lib/roof/roofing
 import { paperChecks, roofConfidence, type Confidence } from '@/lib/roof/confidence';
 import { asksAbout, facesWithRole, openQuestions, roofStructures, startFaces, structureRoles, type RoofStructure, type StructureRole, type StructureRoles } from '@/lib/roof/structures';
 import { selectChecks, selectRake, setLookupRoles, startRoofLookup, useHouseLookup, type FaceChoices, type HouseLookup, type RoofLookup } from '@/lib/offline/roofLookup';
+import { withTrace, type TracedOutline } from '@/lib/roof/trace';
+import { withBuildings, type AddedBuilding } from '@/lib/roof/buildings';
 import { num } from '@/lib/format';
 
 /** Square feet as the takeoff shows them: rounded to ten ("1,970"); a dash when there is none. */
@@ -49,7 +51,17 @@ export interface Takeoff {
   job: RoofJob;
   state: HouseLookup;
   last: RoofLookup | null;
+  /**
+   * The lookup's result as the numbers use it: Google's, with the outline traced on the photo in
+   * place of Google's when there is one (lib/roof/trace withTrace).
+   */
   result: RoofResult | null;
+  /** Google's own result (the outline as Google traced it), for tracing again from it. */
+  google: RoofResult | null;
+  /** The outline traced on the photo (P2-B), or null. */
+  trace: TracedOutline | null;
+  /** Other buildings kept with the house (P2-B); `f` counts the ones that count for this job. */
+  buildings: AddedBuilding[];
   /** The choices for this area's faces (a garage has its own). */
   choices: RoofChoices | null;
   f: RoofFigures | null;
@@ -90,7 +102,11 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
   const group = faceGroup(job);
   const state = useHouseLookup(estimateId, address);
   const last = state.last;
-  const result = last?.result ?? null;
+  const google = last?.result ?? null;
+  // The outline traced on the photo, in place of Google's (P2-B): every number follows it.
+  const trace = state.trace;
+  const result = useMemo(() => (google ? withTrace(google, trace) : null), [google, trace]);
+  const buildings = state.buildings;
   const overhangIn = state.overhangIn ?? DEFAULT_OVERHANG_IN;
   // The rakes' own overhang (null: as far as the eaves): every number follows it (lib/roof/insulation).
   const rakeIn = selectRake(state);
@@ -106,7 +122,8 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     () => (result ? { overhangIn, rakeIn, ...(savedFaces ?? startFaces(result, structures, roles, group)) } : null),
     [result, overhangIn, rakeIn, savedFaces, structures, roles, group],
   );
-  const f = useMemo(() => (result && choices ? roofFigures(result, choices) : null), [result, choices]);
+  // With the other buildings kept with the house that count for this job (a detached garage in a Garage area).
+  const f = useMemo(() => (result && choices ? withBuildings(roofFigures(result, choices), buildings, job, overhangIn) : null), [result, choices, buildings, job, overhangIn]);
   const savedHouse = state.faces.house;
   const houseChoices: RoofChoices | null = useMemo(
     () => (result ? { overhangIn, rakeIn, ...(savedHouse ?? startFaces(result, structures, roles, 'house')) } : null),
@@ -167,6 +184,9 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     state,
     last,
     result,
+    google,
+    trace,
+    buildings,
     choices,
     f,
     houseChoices,

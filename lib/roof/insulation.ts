@@ -94,8 +94,11 @@ export const kneeWallPrompt = (pitch: number) => `Steep roof (${pitch}/12): look
 // The eaves and rakes of the outline
 // ---------------------------------------------------------------------------------------------
 
-/** A roof edge, with Roof Takeoff's onOutline flag when it sends one (contract v1.3, optional). */
-export type SplitEdge = Pick<RoofEdge, 'type' | 'faces' | 'lengthM' | 'planM' | 'path'> & { onOutline?: boolean | null };
+/**
+ * A roof edge, with Roof Takeoff's onOutline flag and its length along the outline when it sends them
+ * (contract v1.3, optional).
+ */
+export type SplitEdge = Pick<RoofEdge, 'type' | 'faces' | 'lengthM' | 'planM' | 'path'> & { onOutline?: boolean | null; outlineM?: number | null };
 
 type SplitInput = Pick<RoofResult, 'perimeterM' | 'sharedWallM' | 'edgeTotalsM' | 'segments'> & { edges: readonly SplitEdge[] };
 
@@ -137,11 +140,21 @@ export function outlineSplit(r: SplitInput): OutlineSplit {
   const outside = P - Math.min(P, Math.max(0, r.sharedWallM));
   const rises = new Map(r.segments.map((s) => [s.n, s.rise]));
   const fallback = groundRise(r.segments);
-  const exact = r.edges.some((e) => typeof e.onOutline === 'boolean');
+  const exact = r.edges.some((e) => typeof e.onOutline === 'boolean') || (r.edges.length > 0 && r.edges.every((e) => typeof e.outlineM === 'number'));
   let eave = 0;
   let rake = 0;
   let other = 0;
-  if (exact) {
+  // Roof Takeoff's own length of each edge along the outline (contract 1.3 outlineM): exact, an edge
+  // only partly on the outline (an eave running on past a corner) counting just that part.
+  const lengths = r.edges.length > 0 && r.edges.every((e) => typeof e.outlineM === 'number' && e.outlineM >= 0);
+  if (lengths) {
+    for (const e of r.edges) {
+      const p = e.outlineM!;
+      if (e.type === 'eave') eave += p;
+      else if (e.type === 'rake') rake += p;
+      else other += p;
+    }
+  } else if (exact) {
     for (const e of r.edges) {
       if (e.onOutline !== true) continue;
       const p = planLength(e, rises, fallback);

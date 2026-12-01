@@ -16,6 +16,7 @@ import { JOB_WORDS, LEFT_OUT_TOO_BIG, offersUnmatched, PICK_WORDS, roofFigures, 
 import type { RoofStructure, StructureRoles } from './structures';
 import { roofSource, roofSourceSchema, sourceNumber, type RoofSource, type SourceInfo, type SourceNumber } from './sources';
 import { RIM_HEIGHT_FT, wallHeightFt, wallSetup, type WallSetup } from './walls';
+import { buildingCounts, withBuildings, type AddedBuilding } from './buildings';
 
 type FaceChoices = Pick<RoofChoices, 'excluded' | 'unmatchedOut'>;
 
@@ -23,6 +24,11 @@ export interface ApplyChoices {
   overhangIn: number;
   /** The rakes' own overhang (lib/roof/lookup RoofChoices.rakeIn); null or missing: as far as the eaves. */
   rakeIn?: number | null;
+  /**
+   * Other buildings kept with the house (P2-B, lib/roof/buildings): each one answered Garage adds to
+   * a Garage area, each one answered living space to the attic floor, crawlspace, walls and rim joist.
+   */
+  buildings?: readonly AddedBuilding[] | null;
   /** The house's faces: attic floor, roof deck, crawlspace floor and wall run. */
   house: FaceChoices;
   /** The garage's faces (the Garage ceiling). Without them a garage area is skipped. */
@@ -123,7 +129,7 @@ export type LookupNumber =
 export function lookupNumber(r: RoofResult, c: ApplyChoices, job: RoofJob, pick: RoofPick): LookupNumber {
   if (usesWallRun(job)) {
     const faces = c.wallFaces ?? c.house;
-    const f = roofFigures(r, { overhangIn: c.overhangIn, rakeIn: c.rakeIn, ...faces });
+    const f = withBuildings(roofFigures(r, { overhangIn: c.overhangIn, rakeIn: c.rakeIn, ...faces }), c.buildings ?? [], job, c.overhangIn);
     const rim = job === 'rim_joist';
     if (f.wallRunFt === null) {
       return { ok: false, reason: rim ? "No outline was found, so there's no band length. Measure the rim joist on site." : "No outline was found, so there's no wall run. Measure the walls on site." };
@@ -137,10 +143,14 @@ export function lookupNumber(r: RoofResult, c: ApplyChoices, job: RoofJob, pick:
   }
   const faces = job === 'garage' ? c.garage : c.house;
   if (!faces) return { ok: false, reason: 'Mark the garage on the roof first.' };
-  const f = roofFigures(r, { overhangIn: c.overhangIn, rakeIn: c.rakeIn, ...faces });
+  const house = roofFigures(r, { overhangIn: c.overhangIn, rakeIn: c.rakeIn, ...faces });
   // The parts left out add up to more than the whole roof: no number (never a bare 0), until fixed.
-  if (f.overLeftOut) return { ok: false, reason: LEFT_OUT_TOO_BIG };
-  if (job === 'garage' && f.facesKept === 0 && !(offersUnmatched(r, job) && !faces.unmatchedOut)) return { ok: false, reason: "Turn on the garage's roof faces." };
+  if (house.overLeftOut) return { ok: false, reason: LEFT_OUT_TOO_BIG };
+  // With the buildings kept with the house that count in this area (P2-B).
+  const f = withBuildings(house, c.buildings ?? [], job, c.overhangIn);
+  if (job === 'garage' && f.facesKept === 0 && !(offersUnmatched(r, job) && !faces.unmatchedOut) && !(c.buildings ?? []).some((b) => buildingCounts(b, 'garage'))) {
+    return { ok: false, reason: "Turn on the garage's roof faces." };
+  }
   const deck = job === 'attic' && pick === 'deck';
   if (deck && f.deckSqft === null) return { ok: false, reason: 'Turn on at least one roof face for the roof deck.' };
   const sqft = roundSqft(deck ? f.deckSqft! : f.floorSqft);

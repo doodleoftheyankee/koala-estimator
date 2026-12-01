@@ -20,15 +20,16 @@
 // height"); both go into Measure as before. The attic starts on the roof deck for spray foam (the
 // job and its material). When the area already has square feet that Use would change, it asks
 // first ("Replace" or "Keep").
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { AreaDraft } from '@/lib/sync/draft';
 import type { Measurement } from '@/lib/measure/measure';
 import { JOB_WORDS, LEFT_OUT_TOO_BIG, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, usesWallRun, whenText, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
 import { lookupNumber, replacesSqft, sqftAfter, type ApplyChoices, type LookupNumber } from '@/lib/roof/apply';
 import { defaultPick, type MaterialInfo } from '@/lib/roof/checklist';
 import type { SourceInfo } from '@/lib/roof/sources';
-import { DEFAULT_WALL_SETUP, type WallSetup } from '@/lib/roof/walls';
-import { roofLookupService, setAreaPick, useAreaPick, useHouseLookup, useSavedHouse } from '@/lib/offline/roofLookup';
+import { DEFAULT_WALL_SETUP, wallDefaults, type WallSetup } from '@/lib/roof/walls';
+import type { AddedBuilding } from '@/lib/roof/buildings';
+import { roofLookupService, selectChecks, setAreaPick, useAreaPick, useHouseLookup, useSavedHouse } from '@/lib/offline/roofLookup';
 import { setWallSetup, useWallSetup } from '@/lib/offline/wallSetup';
 import { num } from '@/lib/format';
 import { Button, cx, Icon, IconButton, LiveNumber, ReadoutTiles, Satellite, SignLabel, TriangleAlert, X } from '@/components/daymark';
@@ -58,6 +59,8 @@ export function sourceInfo(t: Pick<Takeoff, 'last' | 'confidence' | 'state' | 's
     confirmedBy: t.state.confirmed ? (t.state.check?.byName ?? null) : null,
     structures: t.structures,
     roles: t.roles,
+    // The on-site checklist goes with the number (P1-F).
+    checks: selectChecks(t.state),
   };
 }
 
@@ -140,6 +143,7 @@ function usableFor(
   source: SourceInfo,
   area: { sqft: number; measurement: Measurement | undefined },
   setup: WallSetup,
+  buildings: readonly AddedBuilding[] = [],
 ): { use: RoofUse; parts: [string, string, string]; got: Extract<LookupNumber, { ok: true }> } | { reason: string } {
   const faces = (c: RoofChoices) => ({ excluded: c.excluded, unmatchedOut: c.unmatchedOut });
   // The garage has faces of its own; every other area takes the house's (the wall run its own, as this sheet's).
@@ -149,6 +153,7 @@ function usableFor(
     house: faces(job === 'garage' ? houseChoices : choices),
     garage: job === 'garage' ? faces(choices) : null,
     ...(usesWallRun(job) ? { wallSetup: setup } : {}),
+    ...(buildings.length ? { buildings } : {}),
   };
   const got = lookupNumber(result, apply, job, pick);
   if (!got.ok) return { reason: got.reason };
@@ -278,8 +283,11 @@ export function RoofLookupSheet({
   const chosen = useAreaPick(area.id);
   // The job and its material decide (spray foam: the roof deck) until the estimator picks.
   const pick: RoofPick = job === 'attic' ? (chosen ?? defaultPick(area, measurement, material)) : 'floor';
-  // The house's wall height, stories and rim-joist floors (every area of the estimate shares them).
-  const setup = useWallSetup(estimateId, address);
+  // The house's wall height, stories and rim-joist floors (every area of the estimate shares them),
+  // starting on the stories Google's heights give the house (contract 1.3).
+  const google = t.google;
+  const startSetup = useMemo(() => wallDefaults(google), [google]);
+  const setup = useWallSetup(estimateId, address, startSetup);
 
   // Opening the sheet looks the house up, unless this visit already did (or is doing) it, on any
   // area, or it just failed (then the error shows with Try again, rather than paying again unasked).
@@ -292,7 +300,7 @@ export function RoofLookupSheet({
   const dialog = useRef<HTMLDivElement>(null);
   useModalSheet(dialog, onClose);
 
-  const use = result && choices && t.houseChoices ? usableFor(result, choices, t.houseChoices, job, pick, sourceInfo(t), { sqft: area.sqft, measurement }, setup) : null;
+  const use = result && choices && t.houseChoices ? usableFor(result, choices, t.houseChoices, job, pick, sourceInfo(t), { sqft: area.sqft, measurement }, setup, t.buildings) : null;
   // Square feet the area has that Use would change: asked first (P1-D). Asked for this number only.
   const replaces = use && 'use' in use ? replacesSqft(use.got, area, measurement) : null;
   const useKey = use && 'use' in use ? use.parts.join(' ') : null;
@@ -351,7 +359,7 @@ export function RoofLookupSheet({
             <div className="space-y-3">
               <SheetNumbers t={t} f={f} job={job} pick={pick} setup={setup} onPick={(p) => setAreaPick(area.id, p)} />
               {usesWallRun(job) ? (
-                <WallSteppers job={job} setup={setup} runFt={f.wallRunFt === null ? null : roundFt(f.wallRunFt)} onChange={(c) => setWallSetup(estimateId, address, c)} />
+                <WallSteppers job={job} setup={setup} runFt={f.wallRunFt === null ? null : roundFt(f.wallRunFt)} onChange={(c) => setWallSetup(estimateId, address, c, startSetup)} />
               ) : null}
             </div>
           ) : null

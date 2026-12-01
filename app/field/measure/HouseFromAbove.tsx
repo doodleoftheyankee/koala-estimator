@@ -21,9 +21,11 @@ import type { ApplyChoices } from '@/lib/roof/apply';
 import { addNote, addRows, replaceRowsQuestion, type AddJob, type AddRow, type MaterialInfo } from '@/lib/roof/checklist';
 import { openQuestions, roofStructures, startFaces, structureRoles } from '@/lib/roof/structures';
 import type { SourceInfo } from '@/lib/roof/sources';
-import type { WallSetup } from '@/lib/roof/walls';
+import { wallDefaults, type WallSetup } from '@/lib/roof/walls';
 import { useAreaPick, useHouseLookup, useSavedHouse, type HouseLookup } from '@/lib/offline/roofLookup';
 import { setWallSetup, useWallSetup } from '@/lib/offline/wallSetup';
+import { withTrace } from '@/lib/roof/trace';
+import { withBuildings } from '@/lib/roof/buildings';
 import { num } from '@/lib/format';
 import { Button, Check, cx, HousePlus, Icon, IconButton, Satellite, Segmented, SignLabel, X } from '@/components/daymark';
 import { useOnline } from '../hooks';
@@ -66,12 +68,15 @@ export function houseButton(o: { online: boolean; address: string | null; config
 }
 
 /** The house's numbers as the card says them: "Attic floor 1,450 · Roof deck 1,620 · Pitch 6/12 · a lower roof to answer". */
-export function houseSummary(h: Pick<HouseLookup, 'last' | 'roles' | 'faces' | 'overhangIn'>): string | null {
-  const r = h.last?.result;
-  if (!r) return null;
+export function houseSummary(h: Pick<HouseLookup, 'last' | 'roles' | 'faces' | 'overhangIn'> & Partial<Pick<HouseLookup, 'rakeIn' | 'trace' | 'buildings'>>): string | null {
+  const google = h.last?.result;
+  if (!google) return null;
+  // The outline traced on the photo in place of Google's, and the buildings kept that count as living space (P2-B).
+  const r = withTrace(google, h.trace ?? null);
   const structures = roofStructures(r);
   const roles = structureRoles(r, structures, h.roles);
-  const f = roofFigures(r, { overhangIn: h.overhangIn ?? DEFAULT_OVERHANG_IN, ...(h.faces.house ?? startFaces(r, structures, roles, 'house')) });
+  const overhangIn = h.overhangIn ?? DEFAULT_OVERHANG_IN;
+  const f = withBuildings(roofFigures(r, { overhangIn, rakeIn: h.rakeIn ?? null, ...(h.faces.house ?? startFaces(r, structures, roles, 'house')) }), h.buildings ?? [], 'attic', overhangIn);
   const open = openQuestions(structures, roles).length;
   return [
     `Attic floor ${sqftValue(f.floorSqft)}`,
@@ -108,15 +113,17 @@ export function HouseCard({ estimateId, address, refusal, onOpen }: { estimateId
 }
 
 /** The house's choices for the pass: the house's, the garage's and the wall run's faces with the overhang, and the walls' setup. */
-export function houseApplyChoices(t: Pick<Takeoff, 'result' | 'houseChoices' | 'structures' | 'roles'> & { state: Pick<HouseLookup, 'faces'> }, setup: WallSetup): ApplyChoices | null {
+export function houseApplyChoices(t: Pick<Takeoff, 'result' | 'houseChoices' | 'structures' | 'roles'> & { state: Pick<HouseLookup, 'faces'> & Partial<Pick<HouseLookup, 'buildings'>> }, setup: WallSetup): ApplyChoices | null {
   if (!t.result || !t.houseChoices) return null;
   const faces = (c: { excluded: readonly number[]; unmatchedOut: boolean }) => ({ excluded: [...c.excluded], unmatchedOut: c.unmatchedOut });
   return {
     overhangIn: t.houseChoices.overhangIn,
+    rakeIn: t.houseChoices.rakeIn,
     house: faces(t.houseChoices),
     garage: faces(t.state.faces.garage ?? startFaces(t.result, t.structures, t.roles, 'garage')),
     wallFaces: faces(t.state.faces.walls ?? startFaces(t.result, t.structures, t.roles, 'walls')),
     wallSetup: setup,
+    ...(t.state.buildings?.length ? { buildings: t.state.buildings } : {}),
   };
 }
 
@@ -251,7 +258,10 @@ export function HouseSheet({
   const t = useTakeoff({ estimateId: draft.id, areaId: null, address, job: 'attic' });
   const online = useOnline();
   const { state, result, f } = t;
-  const setup = useWallSetup(draft.id, address);
+  // The walls and the rim joist start on the stories Google's heights give the house (contract 1.3).
+  const google = t.google;
+  const startSetup = useMemo(() => wallDefaults(google), [google]);
+  const setup = useWallSetup(draft.id, address, startSetup);
 
   // Opening the sheet looks the house up, unless this visit already did (or is doing) it, on any
   // area, or it just failed (then the error shows with Try again, rather than paying again unasked).
@@ -269,11 +279,12 @@ export function HouseSheet({
   const [atticPick, setAtticPick] = useState<RoofPick | null>(null);
   const { houseChoices, structures, roles } = t;
   const savedFaces = state.faces;
-  const choices = useMemo(() => houseApplyChoices({ result, houseChoices, state: { faces: savedFaces }, structures, roles }, setup), [result, houseChoices, savedFaces, structures, roles, setup]);
+  const kept = state.buildings;
+  const choices = useMemo(() => houseApplyChoices({ result, houseChoices, state: { faces: savedFaces, buildings: kept }, structures, roles }, setup), [result, houseChoices, savedFaces, kept, structures, roles, setup]);
   // The wall run the walls and the rim joist go round (the wall run's own faces).
   const runFt = useMemo(() => {
     if (!result || !choices) return null;
-    const run = roofFigures(result, { overhangIn: choices.overhangIn, ...(choices.wallFaces ?? choices.house) }).wallRunFt;
+    const run = roofFigures(result, { overhangIn: choices.overhangIn, rakeIn: choices.rakeIn, ...(choices.wallFaces ?? choices.house) }).wallRunFt;
     return run === null ? null : roundFt(run);
   }, [result, choices]);
   const rows = useMemo(
@@ -338,7 +349,7 @@ export function HouseSheet({
                 runFt={runFt}
                 onTick={(job, on) => setTicks((prev) => ({ ...prev, [job]: on }))}
                 onPick={setAtticPick}
-                onSetup={(c) => setWallSetup(draft.id, address, c)}
+                onSetup={(c) => setWallSetup(draft.id, address, c, startSetup)}
               />
             ) : null
           }

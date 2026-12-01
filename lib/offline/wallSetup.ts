@@ -16,23 +16,26 @@ function subscribe(fn: () => void) {
   };
 }
 
-/** The house's wall setup right now (outside React). */
-export function houseWallSetup(estimateId: string | null, address: string): WallSetup {
-  return setups.get(houseKey(estimateId, address)) ?? DEFAULT_WALL_SETUP;
+/**
+ * The house's wall setup right now (outside React). `defaults`: where it starts before the estimator
+ * sets it (lib/roof/walls wallDefaults: the stories Google's heights give the house).
+ */
+export function houseWallSetup(estimateId: string | null, address: string, defaults: WallSetup = DEFAULT_WALL_SETUP): WallSetup {
+  return setups.get(houseKey(estimateId, address)) ?? defaults;
 }
 
-/** The house's wall setup; re-renders when it changes. */
-export function useWallSetup(estimateId: string | null, address: string | null): WallSetup {
+/** The house's wall setup; re-renders when it changes. `defaults` must be the same object while it is the same (memoise it). */
+export function useWallSetup(estimateId: string | null, address: string | null, defaults: WallSetup = DEFAULT_WALL_SETUP): WallSetup {
   return useSyncExternalStore(
     subscribe,
-    () => (address ? houseWallSetup(estimateId, address) : DEFAULT_WALL_SETUP),
-    () => DEFAULT_WALL_SETUP,
+    () => (address ? houseWallSetup(estimateId, address, defaults) : defaults),
+    () => defaults,
   );
 }
 
-/** Changes part of the house's wall setup (kept in range). */
-export function setWallSetup(estimateId: string | null, address: string, change: Partial<WallSetup>): void {
+/** Changes part of the house's wall setup (kept in range), starting from `defaults` the first time. */
+export function setWallSetup(estimateId: string | null, address: string, change: Partial<WallSetup>, defaults: WallSetup = DEFAULT_WALL_SETUP): void {
   const key = houseKey(estimateId, address);
-  setups.set(key, wallSetup({ ...(setups.get(key) ?? DEFAULT_WALL_SETUP), ...change }));
+  setups.set(key, wallSetup({ ...(setups.get(key) ?? defaults), ...change }));
   listeners.forEach((fn) => fn());
 }

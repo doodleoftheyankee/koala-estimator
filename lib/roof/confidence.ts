@@ -70,7 +70,8 @@ export type ReasonCode =
   | 'shared_wall'
   | 'mostly_flat'
   | 'partner'
-  | 'same_height_garage';
+  | 'same_height_garage'
+  | 'traced';
 
 /** What the reason's fix does: the screen turns it into a button or a link to the right place. */
 export type FixAction = 'confirm_house' | 'answer_lower' | 'open_structures' | 'check_photo' | 'check_on_site';
@@ -132,6 +133,9 @@ export function photoAgeMonths(imagery: RoofResult['imagery'], now: Date): numbe
   return imagery ? (now.getFullYear() - imagery.year) * 12 + (now.getMonth() + 1 - imagery.month) : null;
 }
 
+/** Google matched only part of the address it was asked (contract 1.3 place.partialMatch); never for a pin. */
+const partialMatch = (r: Pick<RoofResult, 'precision' | 'match'>) => r.precision !== 'PIN' && r.match?.partial === true;
+
 /** Partner warnings that a reason of this app already covers (shown once, in this app's words). */
 const COVERED: ReadonlySet<WarningCode> = new Set<WarningCode>(['LOW_IMAGERY', 'NO_FACES', 'PARTIAL_FACES', 'NO_ROOF_DATA', 'ADDRESS_NOT_FOUND']);
 
@@ -156,6 +160,9 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
   if (!confirmed && mismatch) add('address_mismatch', 'check', mismatch.text, FIX.house, { blocking: true });
   else if (!confirmed && r.precision === 'PIN') add('pin_unconfirmed', 'check', 'Is the white outline on the roof you tapped?', FIX.house, { blocking: true });
   else if (!confirmed && r.precision !== 'ROOFTOP') add('rough_placement', 'check', "Google placed this address roughly, so the white outline may be on a neighbour's house.", FIX.house, { blocking: true });
+  // Contract 1.3: Google matched only part of the address (a street, not the house number), even
+  // when it then placed it on a roof.
+  else if (!confirmed && partialMatch(r)) add('rough_placement', 'check', 'Google matched only part of the address, so the white outline may be on another house.', FIX.house, { blocking: true });
 
   // Lower roofs nobody has answered.
   const open = openQuestions(structures, roles);
@@ -167,6 +174,8 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
   if (r.perimeterSource === 'none') add('no_outline', 'low', "No outline was found, so the overhang can't be taken off. Check the size on site.", FIX.site);
   else if (r.perimeterSource === 'box') add('box_outline', 'low', "No outline was traced, so the overhang taken off is rough: from the building's size.", FIX.site);
   if (r.quality === 'LOW') add('blurry_photo', 'low', 'Blurry photo: check the sizes and the pitch on site.', FIX.site);
+  // An outline traced or corrected on the photo (P2-B): its size is the estimator's, until checked on site.
+  if (r.traced && !r.traced.checked) add('traced', 'check', `Outline traced on the photo${r.traced.by ? ` by ${r.traced.by}` : ''}: check its size on site.`, FIX.site);
   if (showUnmatched(r)) {
     const share = r.footprintM2 > 0 ? r.unmatchedM2 / r.footprintM2 : 0;
     add(
@@ -216,6 +225,7 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
     'no_faces',
     'no_outline',
     'box_outline',
+    'traced',
     'blurry_photo',
     'unmatched',
     'scaled_outline',
@@ -244,7 +254,7 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
     all,
     bandPct: CONFIDENCE_BAND_PCT[level],
     mismatch,
-    needsConfirm: !confirmed && (r.precision !== 'ROOFTOP' || mismatch !== null),
+    needsConfirm: !confirmed && (r.precision !== 'ROOFTOP' || mismatch !== null || partialMatch(r)),
   };
 }
 

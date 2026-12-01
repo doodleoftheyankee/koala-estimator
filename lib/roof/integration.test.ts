@@ -1,0 +1,128 @@
+// Wave 2 across the lanes: the lookup's choices carry the rakes' overhang, the on-site checklist, a
+// traced outline and the buildings added (saved with the lookup and on the phone); the area's
+// source keeps the on-site checklist and that the outline was traced, by whom; the confidence goes
+// by how Google matched the address (contract 1.3) and by a traced outline; Google's heights give
+// each part of the roof its stories and attic headroom, and the walls and rim joist their stories;
+// and Use counts the buildings added.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { compactTakeoff, defaultFaces, roofFigures, takeoffSchema, type RoofResult } from './lookup';
+import { choicesFrom, hasChoices, lookupPatchSchema, readChoices } from './choices';
+import { roofSource, sourceDetail, sourceNumber, type SourceInfo } from './sources';
+import { roofConfidence } from './confidence';
+import { roofStructures } from './structures';
+import { wallDefaults } from './walls';
+import { applyLookup, lookupNumber, type ApplyChoices } from './apply';
+import { buildingNumbers, type AddedBuilding } from './buildings';
+import { NO_CHECKS } from './insulation';
+import { startRectangle, withTrace, type TracedOutline } from './trace';
+import { newArea, newDraft } from '@/lib/sync/draft';
+
+const dir = join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3');
+const read = (f: string): RoofResult => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(dir, f), 'utf8'))));
+const cross = read('3-cross-gable.json');
+const twin = read('5-twin.json');
+const AT = new Date('2026-12-01T12:30:00.000Z');
+const TRACE: TracedOutline = { ring: startRectangle(cross.center), by: 'Eddie', at: AT.toISOString(), checked: false };
+const SHED: AddedBuilding = { id: 'b1', name: 'Building 2', ring: startRectangle({ lat: cross.center.lat + 0.0003, lng: cross.center.lng }), role: 'garage', from: 'tap', lookupId: 'look-2' };
+const house = { overhangIn: 12, roles: {}, faces: {}, wastePct: null };
+
+describe('the choices saved with a lookup carry the rest of the house (P1-F, P2-B)', () => {
+  it("the rakes' overhang, the on-site checklist, a traced outline and the buildings added go with the choices", () => {
+    const checks = { ...NO_CHECKS, kneeWalls: 'no' as const, floors: 2 };
+    const c = choicesFrom({ ...house, rakeIn: 0, checks, trace: TRACE, buildings: [SHED] });
+    expect(c).toMatchObject({ rakeIn: 0, checks, trace: TRACE, buildings: [SHED] });
+    expect(readChoices(JSON.parse(JSON.stringify(c)))).toEqual(c);
+    expect(lookupPatchSchema.safeParse({ choices: c }).success).toBe(true);
+    expect(hasChoices(choicesFrom({ overhangIn: null, roles: {}, faces: {}, wastePct: null, trace: TRACE }))).toBe(true);
+  });
+  it('nothing set: the choices are as before (no new keys)', () => {
+    expect(choicesFrom({ ...house, rakeIn: null, checks: NO_CHECKS, trace: null, buildings: [] })).toEqual({ overhangIn: 12, roles: {}, faces: {}, wastePct: null });
+  });
+});
+
+const info = (r: RoofResult, over: Partial<SourceInfo> = {}): SourceInfo => {
+  const structures = roofStructures(r);
+  return { lookupId: 'look-1', confidence: 'check', confirmedBy: 'Eddie', structures, roles: {}, ...over };
+};
+
+describe("the area's source keeps the on-site checklist and the traced outline", () => {
+  it('says the outline was traced, by whom, and what was checked on site', () => {
+    const r = withTrace(cross, TRACE);
+    const c = { overhangIn: 12, excluded: [], unmatchedOut: false };
+    const s = roofSource(r, sourceNumber(r, roofFigures(r, c), c, 'attic', 'floor'), info(r, { checks: { ...NO_CHECKS, kneeWalls: 'no' } }), AT);
+    expect(s.traced).toEqual({ by: 'Eddie', checked: false });
+    expect(s.checks).toMatchObject({ kneeWalls: 'no' });
+    expect(sourceDetail(s, 'attic')).toMatch(/ Outline traced on the photo by Eddie\. House checked by Eddie\. Checked on site: knee walls, no\.$/);
+  });
+  it("Google's own outline and nothing checked: as before", () => {
+    const c = { overhangIn: 12, ...defaultFaces(cross, 'house') };
+    const s = roofSource(cross, sourceNumber(cross, roofFigures(cross, c), c, 'attic', 'floor'), info(cross), AT);
+    expect(s.traced).toBeUndefined();
+    expect(s.checks).toBeUndefined();
+  });
+});
+
+describe('the confidence (contract 1.3 match, a traced outline)', () => {
+  it('Google matched only part of the address: the house check is asked even at ROOFTOP', () => {
+    const r: RoofResult = { ...cross, match: { partial: true, types: ['route'], roofDistanceM: 0 } };
+    const c = roofConfidence(r, { confirmed: false, typed: '3 Cross Gable Ct, Newark, DE 19711' });
+    expect(c.needsConfirm).toBe(true);
+    expect(c.reasons[0]).toMatchObject({ code: 'rough_placement', blocking: true });
+    expect(c.reasons[0]!.text).toMatch(/only part of the address/);
+    expect(roofConfidence(r, { confirmed: true }).needsConfirm).toBe(false);
+    expect(roofConfidence(cross, { confirmed: false, typed: '3 Cross Gable Ct, Newark, DE 19711' }).needsConfirm).toBe(false);
+  });
+  it('a traced outline is Check until it is checked on site', () => {
+    const traced = roofConfidence(withTrace(cross, TRACE), { confirmed: true });
+    expect(traced.all.some((x) => x.code === 'traced' && x.severity === 'check')).toBe(true);
+    expect(traced.level).not.toBe('high');
+    const checked = roofConfidence(withTrace(cross, { ...TRACE, checked: true }), { confirmed: true });
+    expect(checked.all.some((x) => x.code === 'traced')).toBe(false);
+  });
+});
+
+describe("Google's heights (contract 1.3)", () => {
+  it("each part of the roof has its stories and attic headroom", () => {
+    const main = roofStructures(cross).find((s) => s.kind === 'main')!;
+    expect(main.heights).toMatchObject({ stories: 1, headroomM: 2.16 });
+    expect(roofStructures(read('2-hip.json')).find((s) => s.kind === 'main')!.heights?.stories).toBe(1);
+  });
+  it('the walls and the rim joist start on the stories Google saw (a two-story twin: 2), else 1', () => {
+    expect(wallDefaults(twin)).toEqual({ heightFt: null, stories: 2, rimFloors: 2 });
+    expect(wallDefaults(cross)).toEqual({ heightFt: null, stories: 1, rimFloors: 1 });
+    expect(wallDefaults({ ...cross, heights: null })).toEqual({ heightFt: null, stories: 1, rimFloors: 1 });
+  });
+});
+
+describe('Use counts the buildings added, and keeps the traced outline in the source', () => {
+  it("a Garage area takes the house's garage ceiling and each building answered Garage", () => {
+    const base: ApplyChoices = { overhangIn: 12, house: defaultFaces(cross, 'house'), garage: { excluded: cross.segments.map((s) => s.n).filter((n) => n !== 5), unmatchedOut: true } };
+    const without = lookupNumber(cross, base, 'garage', 'floor');
+    const withShed = lookupNumber(cross, { ...base, buildings: [SHED] }, 'garage', 'floor');
+    expect(without.ok && withShed.ok).toBe(true);
+    if (!without.ok || !withShed.ok || 'wallRunFt' in withShed || 'wallRunFt' in without) return;
+    expect(withShed.sqft).toBe(Math.round((roofFigures(cross, { overhangIn: 12, ...base.garage! }).floorSqft + buildingNumbers(SHED, 12).floorSqft) / 10) * 10);
+    expect(withShed.sqft).toBeGreaterThan(without.sqft);
+  });
+
+  it("Use on a traced outline: the area's source says it was traced", () => {
+    const r = withTrace(cross, TRACE);
+    const d = newDraft();
+    const attic = newArea('attic');
+    const draft = { ...d, areas: [attic] };
+    const res = applyLookup(draft, r, { overhangIn: 12, house: { excluded: [], unmatchedOut: false }, garage: null }, [{ areaId: attic.id }], { source: info(r), now: AT });
+    expect(res.draft.roofSources[attic.id]?.traced).toEqual({ by: 'Eddie', checked: false });
+  });
+});
+
+describe('a detached garage alone', () => {
+  it('a Garage area with no garage on the house takes the building answered Garage', () => {
+    const none = { excluded: cross.segments.map((s) => s.n), unmatchedOut: true };
+    const base: ApplyChoices = { overhangIn: 12, house: defaultFaces(cross, 'house'), garage: none };
+    expect(lookupNumber(cross, base, 'garage', 'floor')).toEqual({ ok: false, reason: "Turn on the garage's roof faces." });
+    const got = lookupNumber(cross, { ...base, buildings: [SHED] }, 'garage', 'floor');
+    expect(got.ok && !('wallRunFt' in got) && got.sqft).toBe(Math.round(buildingNumbers(SHED, 12).floorSqft / 10) * 10);
+  });
+});

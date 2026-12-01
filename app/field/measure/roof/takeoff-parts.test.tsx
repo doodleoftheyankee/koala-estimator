@@ -153,7 +153,7 @@ const takeoff = (r: RoofResult, extra: Partial<Takeoff> = {}) => {
     confidence,
     result: r,
     last: { lookupId: 'l1', result: r, reused: false, lookedUpAt: NOW.toISOString(), pin: null },
-    state: { running: null, last: null, error: null, failed: null, overhangIn: null, faces: {}, roles: {}, confirmed: true, check: null, wastePct: null, matchedAddress: null, stopped: false },
+    state: { running: null, last: null, error: null, failed: null, overhangIn: null, faces: {}, roles: {}, confirmed: true, check: null, wastePct: null, matchedAddress: null, stopped: false, trace: null, buildings: [] },
     picking: 'off' as const,
     setPicking: () => undefined,
     start: () => undefined,

@@ -290,3 +290,24 @@ describe('the on-site checklist', () => {
     expect(checkedWords({ ...NO_CHECKS, atticAccess: 'none' })).toBe('Checked on site: attic access, none found.');
   });
 });
+
+describe("Roof Takeoff's own outline lengths (contract 1.3 outlineM)", () => {
+  const v13 = (name: string): RoofResult => read(JSON.parse(readFileSync(join(dir, 'v1.3', `${name}.json`), 'utf8')));
+  it('the cross gable: the split is its outline lengths by type (an eave only partly on the outline counts its part), scaled to the outline', async () => {
+    const { outlineSplit: exactSplit } = await import('./extras');
+    const r = v13('3-cross-gable');
+    const theirs = exactSplit(r)!;
+    const s = outlineSplit(r);
+    const outside = r.perimeterM - r.sharedWallM;
+    expect(s.exact).toBe(true);
+    expect(s.rakeM).toBeCloseTo((outside * theirs.rakeM) / theirs.totalM, 6);
+    expect(s.eaveM).toBeCloseTo(outside - s.rakeM, 6);
+  });
+  it('the same overhang all round still gives the contract numbers', () => {
+    for (const name of ['1-gable', '3-cross-gable', '7-cape']) {
+      const r = v13(name);
+      const c = at(r);
+      expect(roofFigures(r, { ...c, rakeIn: 12 })).toEqual(roofFigures(r, c));
+    }
+  });
+});

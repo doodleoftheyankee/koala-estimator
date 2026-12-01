@@ -12,6 +12,7 @@
 // the others like them. Each structure's share of the attic floor and roof deck is worked out so the
 // structures add up to the headline numbers exactly.
 import { floorPerGround, mainPitch, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, type EdgeType, type FaceGroup, type LatLng, type RoofChoices, type RoofResult, type RoofSegment } from './lookup';
+import { heightsFor, type StructureHeights } from './extras';
 
 export const STRUCTURE_ROLES = ['attic', 'living', 'garage', 'out', 'unanswered'] as const;
 /**
@@ -59,9 +60,14 @@ export interface RoofStructure {
   rise: number | null;
   /** Shown with its own switch. The parts with no roof data only when the app offers that switch today (showUnmatched). */
   offered: boolean;
+  /**
+   * Its eave and ridge heights above the ground from Google's surface heights (contract 1.3): its
+   * stories and the most headroom an attic under it can have. Missing when Google didn't measure them.
+   */
+  heights?: StructureHeights;
 }
 
-type Rec = Pick<RoofResult, 'segments' | 'edges' | 'faces' | 'center' | 'unmatchedM2' | 'footprintM2' | 'defaultExcluded'>;
+type Rec = Pick<RoofResult, 'segments' | 'edges' | 'faces' | 'center' | 'unmatchedM2' | 'footprintM2' | 'defaultExcluded' | 'heights'>;
 
 // ---------------------------------------------------------------------------------------------
 // Grouping
@@ -243,7 +249,8 @@ export function roofStructures(r: Rec): RoofStructure[] {
   const out: RoofStructure[] = built
     .map((g): RoofStructure => {
       const kind: StructureKind = g === main ? 'main' : g.flat ? 'porch' : g.lower ? 'lower' : 'part';
-      return { id: `f${g.faces.join('-')}`, kind, name: KIND_NAMES[kind], ...g, offered: true };
+      const heights = heightsFor(r, g.faces);
+      return { id: `f${g.faces.join('-')}`, kind, name: KIND_NAMES[kind], ...g, offered: true, ...(heights ? { heights } : {}) };
     })
     .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || b.groundM2 - a.groundM2 || a.faces[0]! - b.faces[0]!);
   // "Lower roof 1", "Lower roof 2" when there are more of a kind.

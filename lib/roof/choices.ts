@@ -8,6 +8,9 @@
 import { z } from 'zod';
 import { whenText } from './lookup';
 import { STRUCTURE_ROLES } from './structures';
+import { insulationChecksSchema, NO_CHECKS, type InsulationChecks } from './insulation';
+import { tracedOutlineSchema, type TracedOutline } from './trace';
+import { addedBuildingSchema, MAX_BUILDINGS, readBuildings, type AddedBuilding } from './buildings';
 
 /** The most overhang (inches) and roofing waste (percent) a saved choice may hold. */
 const MAX_OVERHANG_IN = 48;
@@ -36,6 +39,15 @@ export const lookupChoicesSchema = z.object({
     .refine((r) => Object.keys(r).length <= MAX_ROLES, { message: 'Too many roof parts.' }),
   faces: facesSchema,
   wastePct: z.number().finite().min(0).max(MAX_WASTE_PCT).nullable(),
+  // Each of these is left out when not set, so a save with none of them is as before.
+  /** The rakes' own overhang (P1-F); missing or null: as far as the eaves. */
+  rakeIn: z.number().finite().min(0).max(MAX_OVERHANG_IN).nullable().optional(),
+  /** The on-site checklist with the floors and rafter spacing (P1-F). */
+  checks: insulationChecksSchema.optional(),
+  /** The outline traced or corrected on the photo (P2-B). */
+  trace: tracedOutlineSchema.nullable().optional(),
+  /** Other buildings kept with the house (P2-B). */
+  buildings: z.array(addedBuildingSchema).max(MAX_BUILDINGS).optional(),
 });
 export type LookupChoices = z.infer<typeof lookupChoicesSchema>;
 
@@ -45,6 +57,14 @@ const storedChoicesSchema = z.object({
   roles: lookupChoicesSchema.shape.roles.optional().default({}),
   faces: facesSchema.optional().default({}),
   wastePct: lookupChoicesSchema.shape.wastePct.optional().default(null),
+  // A broken one of these is dropped, not the whole save.
+  rakeIn: lookupChoicesSchema.shape.rakeIn.catch(undefined),
+  checks: lookupChoicesSchema.shape.checks.catch(undefined),
+  trace: lookupChoicesSchema.shape.trace.catch(undefined),
+  buildings: z
+    .unknown()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : readBuildings(v))),
 });
 
 /** The choices saved with a lookup, or null when it has none (or none this app can read). */
@@ -72,18 +92,42 @@ export function choicesFrom(h: {
   roles: Readonly<Record<string, (typeof STRUCTURE_ROLES)[number]>>;
   faces: Partial<Record<'house' | 'garage' | 'walls', { excluded: readonly number[]; unmatchedOut: boolean }>>;
   wastePct: number | null;
+  rakeIn?: number | null;
+  checks?: InsulationChecks;
+  trace?: TracedOutline | null;
+  buildings?: readonly AddedBuilding[];
 }): LookupChoices {
   const faces: LookupChoices['faces'] = {};
   for (const g of ['house', 'garage', 'walls'] as const) {
     const c = h.faces[g];
     if (c) faces[g] = { excluded: [...c.excluded], unmatchedOut: c.unmatchedOut };
   }
-  return { overhangIn: h.overhangIn, roles: { ...h.roles }, faces, wastePct: h.wastePct };
+  return {
+    overhangIn: h.overhangIn,
+    roles: { ...h.roles },
+    faces,
+    wastePct: h.wastePct,
+    ...(h.rakeIn !== null && h.rakeIn !== undefined ? { rakeIn: h.rakeIn } : {}),
+    ...(h.checks && !sameChecks(h.checks, NO_CHECKS) ? { checks: { ...h.checks } } : {}),
+    ...(h.trace ? { trace: h.trace } : {}),
+    ...(h.buildings?.length ? { buildings: [...h.buildings] } : {}),
+  };
 }
+
+const sameChecks = (a: InsulationChecks, b: InsulationChecks) => (Object.keys(b) as Array<keyof InsulationChecks>).every((k) => a[k] === b[k]);
 
 /** Whether there is anything to save (a choice other than every default). */
 export function hasChoices(c: LookupChoices): boolean {
-  return c.overhangIn !== null || c.wastePct !== null || Object.keys(c.roles).length > 0 || Object.keys(c.faces).length > 0;
+  return (
+    c.overhangIn !== null ||
+    c.wastePct !== null ||
+    Object.keys(c.roles).length > 0 ||
+    Object.keys(c.faces).length > 0 ||
+    (c.rakeIn !== null && c.rakeIn !== undefined) ||
+    Boolean(c.checks) ||
+    Boolean(c.trace) ||
+    Boolean(c.buildings?.length)
+  );
 }
 
 /** Who said the outline is on the right house, and when. */
