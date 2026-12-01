@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
 import { compactTakeoff, defaultFaces, FT_PER_M, M_PER_IN, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, takeoffSchema, type RoofChoices, type RoofResult } from './lookup';
+import { lookupNumber } from './apply';
 import {
   asksAbout,
   defaultRoles,
@@ -11,6 +12,7 @@ import {
   lowerRoofQuestion,
   MIN_QUESTION_M2,
   openQuestions,
+  partFloorSqft,
   roofStructures,
   sharedSide,
   startFaces,
@@ -230,7 +232,7 @@ describe('roles and the starting numbers', () => {
     const f = roofFigures(r, choices(12, house));
     expect(roundSqft(f.floorSqft)).toBe(1450);
     expect(roundSqft(f.deckSqft!)).toBe(1620);
-    expect(lowerRoofQuestion(byId(ss, 'f3-4'))).toBe('Lower roof · 2 faces · about 580 sq ft: what is under it?');
+    expect(lowerRoofQuestion(byId(ss, 'f3-4'), partFloorSqft(r, byId(ss, 'f3-4'), 12))).toBe('Lower roof · 520 sq ft inside the walls: what is under it?');
   });
 
   it('"Living space" counts the lower roof: today\'s 1,970 / 2,170', () => {
@@ -311,11 +313,15 @@ describe('roles and the starting numbers', () => {
     expect(structureRoles(r, ss, 'garage')).toEqual(defaultRoles(r, ss));
   });
 
-  it('says a structure in one line', () => {
-    const ss = roofStructures(withCarport());
-    expect(structureLine(byId(ss, 'f1-2'))).toBe('Main roof · 2 faces · about 1,600 sq ft');
-    expect(structureLine(byId(ss, 'f5'))).toBe('Porch or flat roof · 1 face · about 160 sq ft');
-    expect(structureLine(byId(ss, UNMATCHED_ID))).toBe('Parts with no roof data · about 270 sq ft');
+  it('says a structure in one line, with the one number it is known by: its floor inside the walls (open issue 3)', () => {
+    const r = withCarport();
+    const ss = roofStructures(r);
+    const line = (id: string) => structureLine(byId(ss, id), partFloorSqft(r, byId(ss, id), 12));
+    expect(line('f1-2')).toMatch(/^Main roof · 2 faces · 1,\d{3} sq ft inside the walls$/);
+    expect(line('f5')).toMatch(/^Porch or flat roof · 1 face · 1\d0 sq ft inside the walls$/);
+    expect(line(UNMATCHED_ID)).toMatch(/^Parts with no roof data · 2\d0 sq ft inside the walls$/);
+    // Not its size seen from above (to the drip edge), which read as a second number for the same roof.
+    expect(line('f1-2')).not.toContain('about');
   });
 });
 
@@ -422,5 +428,52 @@ describe('each structure\'s share adds up to the headline attic floor and roof d
     expect(Math.abs(fig.shares[1]!.aloneFloorSqft - (living.floorSqft - fig.floorSqft))).toBeLessThan(1);
     const some = structureFigures(r, ss, choices(12, { excluded: [2, 5], unmatchedOut: false }));
     expect(some.shares.map((s) => s.state)).toEqual(['some', 'on', 'off']);
+  });
+});
+
+// Open issue 3 (wave 1): one lower roof showed two numbers, "about 580 sq ft" (seen from above, to
+// the drip edge) on the photo pill and the question, and "+520 sq ft" (inside the walls) in the dock
+// and the Garage area. It is known by one number now: its floor inside the walls at the overhang
+// chosen, which is the Garage ceiling a Garage area gets for it and what it adds to the attic floor
+// as living space.
+describe('one number for a lower roof: its floor inside the walls', () => {
+  it('the made-up house: 520 sq ft at 12" and 490 at 18" (the Garage area\'s number), not 580', () => {
+    const r = elkton();
+    const lower = byId(roofStructures(r), 'f3-4');
+    expect(roundSqft(partFloorSqft(r, lower, 12))).toBe(520);
+    expect(roundSqft(partFloorSqft(r, lower, 18))).toBe(490);
+    expect(roundSqft(sqft(lower.groundM2))).toBe(580);
+    expect(lowerRoofQuestion(lower, partFloorSqft(r, lower, 12))).toBe('Lower roof · 520 sq ft inside the walls: what is under it?');
+  });
+
+  const results: Array<[string, RoofResult]> = [['takeoff.json', elkton()], ['carport', withCarport()], ...files.map((f): [string, RoofResult] => [f, read(body(f))])];
+  for (const [name, r] of results) {
+    it(`${name}: each part's number is the one a Garage area gets for it, at every overhang`, () => {
+      const ss = roofStructures(r);
+      for (const s of ss.filter((x) => x.kind !== 'main' && x.groundM2 > 1)) {
+        const roles = { ...defaultRoles(r, ss), [s.id]: 'garage' as const };
+        for (const overhangIn of [0, 6, 12, 18, 24]) {
+          const got = lookupNumber(r, { overhangIn, house: startFaces(r, ss, roles, 'house'), garage: startFaces(r, ss, roles, 'garage') }, 'garage', 'floor');
+          expect(got.ok && 'sqft' in got ? got.sqft : null, `${s.id} at ${overhangIn}"`).toBe(roundSqft(partFloorSqft(r, s, overhangIn)));
+        }
+      }
+    });
+  }
+
+  it('and, as living space, what it adds to the attic floor (within a square foot)', () => {
+    const r = elkton();
+    const ss = roofStructures(r);
+    const lower = byId(ss, 'f3-4');
+    for (const overhangIn of [0, 12, 18, 24]) {
+      const before = roofFigures(r, choices(overhangIn, startFaces(r, ss, defaultRoles(r, ss), 'house'))).floorSqft;
+      const after = roofFigures(r, choices(overhangIn, startFaces(r, ss, { ...defaultRoles(r, ss), 'f3-4': 'living' }, 'house'))).floorSqft;
+      expect(Math.abs(after - before - partFloorSqft(r, lower, overhangIn))).toBeLessThan(1.5);
+    }
+  });
+
+  it('never a silent 0 where Roof Takeoff\'s faces cover more than its outline (the 24 Many Faces stand-in)', () => {
+    const r = manyFaces();
+    const ss = roofStructures(r);
+    for (const s of ss) expect(partFloorSqft(r, s, 12), s.id).toBeGreaterThan(0);
   });
 });

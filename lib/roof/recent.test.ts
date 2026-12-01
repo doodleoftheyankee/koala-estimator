@@ -42,6 +42,14 @@ describe('recentLookups', () => {
     expect(openingNumbers(read(crossGable)).lowerRoofSqft).toBeNull();
   });
 
+  it("parts left out that add up to more than the whole roof give no numbers, never a bare 0 (open issue 5)", () => {
+    const many: RoofResult = { ...ELKTON, segments: Array.from({ length: 24 }, (_, i) => ({ ...ELKTON.segments[i % 5]!, n: i + 1 })), faces: [] };
+    const n = openingNumbers(many);
+    expect([n.atticFloorSqft, n.deckSqft]).toEqual([null, null]);
+    // The lower roof is said by its own number, as the screen says it (its floor inside the walls).
+    expect(n.lowerRoofSqft).toBeGreaterThan(0);
+  });
+
   it('a row whose result this app cannot read has no numbers (never Roof Takeoff\'s attic floor)', () => {
     const [r] = recentLookups([row('old', 5, { result: { format: 1 }, segments: [{ rise: 6, groundM2: 74.3 }] })], ME);
     expect(r).toMatchObject({ atticFloorSqft: null, deckSqft: null, lowerRoofSqft: null, mainPitch: 6 });

@@ -696,8 +696,6 @@ const hitAtCentre = (loc) =>
       { x: b.x + b.width / 2, y: b.y + b.height / 2 },
     ),
   );
-/** Waits for a toast with Undo from an earlier step to go (it stays 8 s, over whatever is above the dock). */
-const noToast = () => page.waitForFunction(() => ![...document.querySelectorAll('[role=status]')].some((s) => s.querySelector('button')), null, { timeout: 10000 }).catch(() => undefined);
 /** While a lookup runs: no number from an earlier result and no Use or Start to tap (P0-A). */
 const nothingStale = async (scope) =>
   !/ATTIC FLOOR/.test(await scope.innerText()) && (await scope.getByRole('button', { name: /^(Use |Start an estimate here)/ }).evaluateAll((els) => els.filter((e) => !e.disabled).length)) === 0;
@@ -795,8 +793,16 @@ check(
   /ATTIC FLOOR 1,450 SQ FT/.test(await dockText()) && /ROOF DECK 1,620 SQ FT/.test(await dockText()),
   'the first readout leaves the lower roof out until it is answered: attic floor 1,450, roof deck 1,620',
 );
-const lowerQuestion = roof.getByRole('heading', { name: 'Lower roof · 2 faces · about 580 sq ft: what is under it?' });
-check((await lowerQuestion.count()) === 1 && (await roof.getByText('Lower roof: garage, porch or addition?').count()) === 0, 'one question card for the lower roof, under the house check: "Lower roof · 2 faces · about 580 sq ft: what is under it?"');
+// Open issue 3 (wave 2): the lower roof is said by one number, its floor inside the walls (was "about
+// 580 sq ft" here and on its pill, "+520 sq ft" in the dock and the Garage area).
+const lowerQuestion = roof.getByRole('heading', { name: 'Lower roof · 520 sq ft inside the walls: what is under it?' });
+check((await lowerQuestion.count()) === 1 && (await roof.getByText('Lower roof: garage, porch or addition?').count()) === 0, 'one question card for the lower roof, under the house check: "Lower roof · 520 sq ft inside the walls: what is under it?"');
+check(
+  (await roof.locator('svg [data-pill][data-state="ask"]').allTextContents()).join('|') === '520?' &&
+    (await roof.locator('[data-dock]').getByRole('button', { name: '+520 sq ft lower roof? Say what is under it.' }).count()) === 1 &&
+    !/580/.test(await roof.locator('#roof-lower-question').innerText()),
+  'the same one number on its pill on the photo ("520?") and in the dock\'s line ("+520 sq ft lower roof?"), never 580 beside it',
+);
 check(
   (await roof.locator('#roof-lower-question').getByRole('button').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Garage | Living space | Leave out',
   'with three answers: Garage, Living space, Leave out',
@@ -825,19 +831,14 @@ await page.screenshot({ path: SHOTS + '03e1-roof-lower-question.png' });
   check(link && link.height >= 44, `the dock's "why not yet" link is 44 px tall to tap (${link?.height})`);
 }
 await roof.getByRole('button', { name: 'Living space', exact: true }).click();
-// The answer's toast offers Undo, and Tab reaches it from inside the modal sheet (review: it was outside its focus trap).
-{
-  await page.getByText('Lower roof: Living space · attic floor 1,970', { exact: true }).waitFor({ timeout: 3000 });
-  let reached = false;
-  for (let i = 0; i < 80 && !reached; i++) {
-    await page.keyboard.press('Tab');
-    reached = await page.evaluate(() => document.activeElement?.textContent === 'Undo' && document.activeElement.closest('[data-toast-region]') !== null);
-  }
-  const inSheet = await page.evaluate(() => document.activeElement?.closest('[role=dialog]') !== null || document.activeElement?.closest('[data-toast-region]') !== null);
-  check(reached && inSheet, "Tab in the sheet reaches the toast's Undo (and stays in the sheet and its toast)");
-  await page.keyboard.press('Tab');
-  check(await page.evaluate(() => document.activeElement?.closest('[role=dialog]') !== null), 'and goes on into the sheet from there');
-}
+// Open issue 2 (wave 2): answered while the house check is open, no toast comes up over it (its Undo
+// toast covered "Right house" at 375x667); the dock's number shows the change. The toast with Undo,
+// and Tab reaching it in the sheet, are checked below once the house is checked (a face tapped).
+await page.waitForTimeout(600);
+check(
+  (await page.locator('[data-toast-region]', { hasText: /Lower roof|Living space/ }).count()) === 0 && (await page.locator('[data-toast-region] button').count()) === 0 && /ATTIC FLOOR 1,970 SQ FT/.test(await dockText()),
+  'answered while the house check is open: no toast over it; the dock goes to 1,970',
+);
 check(
   /ATTIC FLOOR 1,970 SQ FT Blown-in/.test(await dockText()) && /ROOF DECK 2,170 SQ FT Spray foam/.test(await dockText()),
   'answered Living space: readout tiles in the dock read 1,970 and 2,170 sq ft at a 12" overhang (today\'s numbers), porch left out',
@@ -862,9 +863,13 @@ check(roofText.includes('Finished attic rooms, cathedral ceilings and knee walls
 // report and in Copy summary). The waste checks that were here (hip 15% to start, cut-up 20%: 29
 // squares and 87 bundles, a typed 0%: 24 and 72, a typed 80 kept to 50) are in lib/roof/roofing.test.ts.
 check((await roof.getByRole('button', { name: /^More details/ }).count()) === 0 && !/Drip edge|Bundles|Order with/.test(roofText), 'no roofing squares, bundles, drip edge or order on the sheet');
+// Open issue 4 (wave 2): the sheet's dock holds its two tiles only at 375 px, so the pitch is under the
+// photo, drawn as a reading (sign label and gauge numerals, as in the page's dock), not the end of a line.
 check(
-  /Footprint 2,340 sq ft · Around the house 184 ft/.test(roofText) && /Pitch 6\/12/.test(await roof.locator('#roof-house-check').innerText()),
-  'Insulation details: footprint 2,340 sq ft, 184 ft around the house (porch walls left out); main pitch 6/12 under the photo (the sheet\'s dock holds the two tiles)',
+  /Footprint 2,340 sq ft · Around the house 184 ft/.test(roofText) &&
+    /^PITCH\s*6\/12$/i.test((await roof.locator('#roof-house-check [data-pitch]').innerText()).trim()) &&
+    (await roof.locator('#roof-house-check [data-pitch] .gauge-m').count()) === 1,
+  'Insulation details: footprint 2,340 sq ft, 184 ft around the house (porch walls left out); main pitch 6/12 under the photo as a reading (the sheet\'s dock holds the two tiles)',
 );
 check(
   (await roof.locator('#roof-house-check').getByText("Google placed this address roughly, so the white outline may be on a neighbour's house.").count()) === 1,
@@ -872,12 +877,13 @@ check(
 );
 check((await roof.getByText('Medium-detail photo: check the pitch on site.').count()) === 1 && (await roof.getByText(/Lower-detail imagery/).count()) === 0, "Roof Takeoff's warnings become the confidence reasons, a medium-detail photo said once (P0-E)");
 check((await roof.getByText('Confidence: Check', { exact: true }).count()) === 1, 'one confidence level: Check');
-// Answered: the same layout (the answer's toast with Undo is still up, so only the boxes are checked).
+// Answered: the same layout, and nothing over "Right house": a tap on its middle reaches it at both
+// sizes (open issue 2: the answer's toast covered it at 375x667, so only the boxes were checked).
 await roof.evaluate((d) => d.scrollTo(0, 0));
-await firstScreen(roof, 'the area sheet, answered', { tappable: false });
+await firstScreen(roof, 'the area sheet, answered');
 await page.setViewportSize({ width: 375, height: 667 });
 await roof.evaluate((d) => d.scrollTo(0, 0));
-await firstScreen(roof, 'the area sheet, answered', { tappable: false });
+await firstScreen(roof, 'the area sheet, answered');
 await page.screenshot({ path: SHOTS + '03e0-roof-result-375x667.png' });
 await page.setViewportSize(phone.viewport);
 await roof.evaluate((d) => d.scrollTo(0, 0));
@@ -887,7 +893,10 @@ const facesBox = await roof.getByRole('heading', { name: 'Roof faces' }).boundin
 const onSiteBox = await roof.getByRole('heading', { name: 'Check on site' }).boundingBox();
 check(adjustBox && facesBox && onSiteBox && rightHouseBox.y < adjustBox.y && adjustBox.y < facesBox.y && facesBox.y < onSiteBox.y, 'then Adjust: the overhang, the faces, what to check on site');
 check((await roof.getByText('12 Elkton Rd, Newark, DE 19711, USA').count()) === 1 && (await roof.getByText('Aerial photo · Jun 2023').count()) === 1, "shows the address Google matched, and the photo's month in the source line");
-check((await roof.getByText('Good photo', { exact: true }).count()) === 0 && /Photo Jun 2023 · Pitch 6\/12/.test(roofText), 'no "Good photo" beside "check the pitch": one confidence row (P0-E)');
+check(
+  (await roof.getByText('Good photo', { exact: true }).count()) === 0 && /Photo Jun 2023/.test(await roof.locator('#roof-house-check').innerText()) && (await roof.locator('#roof-house-check [data-pitch]').count()) === 1,
+  'no "Good photo" beside "check the pitch": one confidence row (P0-E), the photo and the pitch in it',
+);
 // P0-C: one row per part of the roof under Adjust, each with one switch; a part's faces show when it is opened.
 check(
   (await roof.getByRole('switch', { name: 'Porch or flat roof: over the attic' }).getAttribute('aria-checked')) === 'false' &&
@@ -935,6 +944,26 @@ check(
   'the four edges are drawn on the photo in their colours, each on an ink casing (the eave blue, not the outline\'s white)',
 );
 check((await roof.locator('svg [data-edge-label]').evaluateAll((els) => els.map((e) => e.getAttribute('data-edge-label')))).includes('50 ft'), 'with their lengths on them (the ridge: 50 ft)');
+// The deferred review finding (wave 2): each edge type is also told apart without colour (eave blue and
+// rake violet look alike when red-blind): solid, heavier, dashes or dots, the same in the map key.
+{
+  const lines = await roof.locator('svg [data-edge]').evaluateAll((gs) =>
+    gs.map((g) => {
+      const line = g.querySelectorAll('polyline')[1];
+      return { type: g.getAttribute('data-edge'), dash: line.getAttribute('stroke-dasharray') ?? 'solid', width: line.getAttribute('stroke-width') };
+    }),
+  );
+  const byType = new Map(lines.map((l) => [l.type, `${l.dash}|${l.width}`]));
+  const keys = await mapKey.locator('svg[data-edge-key]').evaluateAll((svgs) => svgs.map((v) => `${v.getAttribute('data-edge-key')}=${v.querySelectorAll('line')[1].getAttribute('stroke-dasharray') ?? 'solid'}`));
+  check(
+    byType.size === 4 && new Set(byType.values()).size === 4 && byType.get('eave') === 'solid|2.5' && /^solid\|3\.75$/.test(byType.get('ridge')) && byType.get('valley') !== 'solid|2.5' && byType.get('break') !== 'solid|2.5',
+    `each edge type has its own line, not only its colour (the ridge heavier, the valley dotted, the pitch break dashed): ${[...byType].map(([k, v]) => `${k} ${v}`).join(', ')}`,
+  );
+  check(
+    keys.length === 4 && keys.every((k) => { const [type, dash] = k.split('='); return (byType.get(type) ?? '').startsWith(`${dash}|`); }),
+    `and the map key draws each type with the line it has on the photo: ${keys.join(', ')}`,
+  );
+}
 await page.screenshot({ path: SHOTS + '03e3b-roof-edges-view.png' });
 await roof.getByRole('radio', { name: 'Faces' }).click();
 check((await roof.locator('svg [data-edge]').count()) === 0 && (await mapKey.count()) === 0, 'Faces again: the edges and their key go');
@@ -1042,6 +1071,22 @@ await roof.evaluate((d) => d.scrollTo(0, 0));
   check((await roof.locator('svg [data-highlight="3"]').count()) === 1, 'and face 3 is picked out on the photo');
   await roof.evaluate((d) => d.scrollTo(0, 0));
   await page.screenshot({ path: SHOTS + '03e1b-roof-face-tapped.png' });
+  // The toast offers Undo, and Tab reaches it from inside the modal sheet (review: it was outside its
+  // focus trap). Moved here from the lower roof's answer, which no longer has a toast while the house
+  // check is open (open issue 2).
+  {
+    // From the dock's Use (the sheet's last control), so the toast is still up when Tab gets there.
+    await roof.getByRole('button', { name: /^Use / }).focus();
+    let reached = false;
+    for (let i = 0; i < 80 && !reached; i++) {
+      await page.keyboard.press('Tab');
+      reached = await page.evaluate(() => document.activeElement?.textContent === 'Undo' && document.activeElement.closest('[data-toast-region]') !== null);
+    }
+    const inSheet = await page.evaluate(() => document.activeElement?.closest('[role=dialog]') !== null || document.activeElement?.closest('[data-toast-region]') !== null);
+    check(reached && inSheet, "Tab in the sheet reaches the toast's Undo (and stays in the sheet and its toast)");
+    await page.keyboard.press('Tab');
+    check(await page.evaluate(() => document.activeElement?.closest('[role=dialog]') !== null), 'and goes on into the sheet from there');
+  }
   await page.getByRole('button', { name: 'Undo' }).click();
   check(
     (await roof.getByRole('switch', { name: 'Face 3: over the attic' }).getAttribute('aria-checked')) === 'true' && /ATTIC FLOOR 1,970 SQ FT/.test(await dockText()),
@@ -1250,8 +1295,21 @@ await roof.getByRole('button', { name: 'Right house', exact: true }).click();
 check(await usePin.isDisabled() && (await roof.locator('[data-dock]').getByRole('button', { name: /^\+\d[\d,]* sq ft lower roof\? Say what is under it\.$/ }).count()) === 1, 'a new result asks about its lower roof again: Use waits, and the dock says why ("+520 sq ft lower roof?"), as a link');
 await roof.getByRole('button', { name: 'Living space', exact: true }).click();
 check(!(await usePin.isDisabled()), 'then Use works');
+// The house checked and nothing else open, the answer is said in a toast with Undo, by the lower
+// roof's one number (open issue 3): "Lower roof (520 sq ft): Living space · attic floor 1,970".
+check(
+  await page
+    .locator('[data-toast-region]', { hasText: /^Lower roof \([\d,]+ sq ft\): Living space · attic floor [\d,]+/ })
+    .getByRole('button', { name: 'Undo' })
+    .waitFor({ timeout: 3000 })
+    .then(() => true, () => false),
+  'with the house checked, the answer is said in a toast with Undo, by the lower roof\'s number',
+);
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address is null and pin_lat is not null and abs(pin_lat - ${pinLast.pin.lat}) < 1e-9`, '1', 'the tapped lookup is logged with its pin');
 await roof.getByRole('button', { name: 'Close' }).click();
+// Open issue 2 (wave 2): the toast goes with its sheet; it no longer carries over into the next
+// lookup (it covered the next house's "Right house"; that failed run4).
+check((await page.locator('[data-toast-region] button').count()) === 0, "closing the sheet takes its toast with it: nothing carries over into the next lookup");
 
 step('satellite: what an unknown address, a house with no roof data, an older Roof Takeoff and a carport look like');
 const lookUpAddress = async (street) => {
@@ -1302,9 +1360,9 @@ check(
 );
 await roofImageLoaded();
 await roof.evaluate((d) => d.scrollTo(0, 0));
-// The photo makes room for the hazard, so "Right house" is still on the first screen (once the
-// toast from the tapped roof's answer, a few lookups ago, has gone).
-await noToast();
+// The photo makes room for the hazard, so "Right house" is still on the first screen, with no toast
+// from an earlier lookup over it (the wait that was here for the tapped roof's toast to go is gone).
+check((await page.locator('[data-toast-region] button').count()) === 0, 'no toast from an earlier lookup over this one');
 await firstScreen(roof, 'another house (the hazard open)');
 await page.screenshot({ path: SHOTS + '03o0-roof-another-house.png' });
 // The lower roof answered first, so the house is all Use waits for.
@@ -1357,6 +1415,13 @@ check(
   'a street with no town or ZIP says "Add the town or ZIP." (not the hint in red), and looks nothing up',
 );
 check((await page.getByText('The street and town, or the whole address with the ZIP.').count()) === 0, 'the message takes the hint\'s place');
+// Open issue 6 (wave 2): the box is named "Address" alone (was "Address The street and town, …"); the
+// hint, or what to add, describes it.
+check(
+  (await page.getByRole('combobox', { name: 'Address', exact: true }).count()) === 1 &&
+    (await addressBox.evaluate((el) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent?.trim())) === 'Add the town or ZIP.',
+  'the address box is named "Address", and what to add describes it',
+);
 await page.screenshot({ path: SHOTS + '03p0-roof-page-add-town-375.png' });
 
 step('Roof lookup page: the box suggests houses this phone knows as the estimator types, with no lookup (P1-C)');
@@ -1484,6 +1549,27 @@ await recent.getByRole('button', { name: /^3 Cross Gable Ct, Newark, DE 19711, U
 // P0-D: the note says what Start makes (was "…with an Attic area that already has these numbers.", which it hadn't).
 await page.getByText('A new estimate for 3 Cross Gable Ct with an Attic area of 1,610 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
 check(roofCalls().length === paidBeforeRecent, 'nor for the next one');
+// Open issue 2 (wave 2): a toast belongs to its lookup. Face 5 (the porch) tapped on this house's photo
+// says so with Undo; opening another lookup takes the toast away (it carried over before).
+{
+  await page.waitForFunction(() => { const i = document.querySelector('main img'); return i && i.complete && i.naturalWidth === 1280; });
+  await page.locator('main [data-testid="roof-frame"]').scrollIntoViewIfNeeded();
+  const spot = await faceSpot(5);
+  if (spot) await page.mouse.click(spot.x, spot.y);
+  const shown = await page
+    .locator('[data-toast-region]', { hasText: /^Face 5 counted · attic floor [\d,]+/ })
+    .getByRole('button', { name: 'Undo' })
+    .waitFor({ timeout: 3000 })
+    .then(() => true, () => false);
+  check(Boolean(spot) && shown, 'a face tapped on a checked house is said in a toast with Undo ("Face 5 counted · attic floor …")');
+  await recent.getByRole('button', { name: /^12 Elkton Rd, Newark, DE 19711, USA/ }).click();
+  await page.getByTestId('roof-address').filter({ hasText: '12 Elkton Rd' }).waitFor({ timeout: 15000 });
+  check((await page.locator('[data-toast-region] button').count()) === 0, "opening another lookup takes the toast with it (it doesn't carry over)");
+  // Back to 3 Cross Gable: a saved lookup opens as it was saved (its porch left out again), as Start below expects.
+  await recent.getByRole('button', { name: /^3 Cross Gable Ct, Newark, DE 19711, USA/ }).click();
+  await page.getByText('A new estimate for 3 Cross Gable Ct with an Attic area of 1,610 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
+  check(roofCalls().length === paidBeforeRecent, 'still no new lookup');
+}
 
 step('Roof lookup page: Start an estimate here');
 await page.getByRole('button', { name: 'Start an estimate here' }).click();
@@ -1663,8 +1749,18 @@ await page.setViewportSize({ width: 360, height: 780 });
 await page.getByLabel('Address').fill('24 Many Faces Ln, Newark, DE 19711');
 await page.getByRole('button', { name: 'Look up', exact: true }).click();
 await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
-// Every lower roof answered Living space (P0-C), so the dock has its numbers (unanswered, the stand-in's
-// repeated lower roofs leave nothing: 0 and 0), with their change chips.
+// Open issue 5 (wave 2): while its lower roofs are unanswered, the stand-in's repeated faces leave
+// out more than the whole roof. The dock says so instead of a bare 0 (was ATTIC FLOOR 0 / ROOF DECK 0),
+// and Start waits.
+{
+  const before = (await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ');
+  check(
+    /ATTIC FLOOR — Check the faces ROOF DECK — Check the faces/i.test(before) && !/\b0 SQ FT/i.test(before) && (await page.getByRole('button', { name: 'Start an estimate here' }).isDisabled()),
+    'parts left out adding up to more than the whole roof: a dash and "Check the faces", never a bare 0; Start waits: ' + before.slice(0, 90),
+  );
+  await page.screenshot({ path: SHOTS + '03u0-roof-page-left-out-too-big-360.png' });
+}
+// Every lower roof answered Living space (P0-C), so the dock has its numbers, with their change chips.
 check(
   await page.locator('#roof-lower-question').evaluate((el) => {
     const c = el.getBoundingClientRect();

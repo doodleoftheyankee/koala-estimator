@@ -9,10 +9,12 @@ import {
   defaultFaces,
   faceGroup,
   facing,
+  floorPerGround,
   FT_PER_M,
   imageryText,
   isRoofResult,
   koalaWording,
+  LEFT_OUT_TOO_BIG,
   lookupAddress,
   M_PER_IN,
   mainPitch,
@@ -435,6 +437,38 @@ describe('roofFigures', () => {
     // The wall run counts faces' outer sides only.
     expect(out.wallRunFt).toBe(kept.wallRunFt);
     expect(roundSqft(kept.unmatchedSqft)).toBe(270);
+  });
+
+  // Open issue 5 (wave 1): with Roof Takeoff's faces covering more than its outline (the 24 Many
+  // Faces stand-in repeats a house's faces), the parts left out could add up to more than the whole
+  // roof and the attic floor bottomed out at a bare 0, with faces still counted. It is flagged.
+  it('flags parts left out that add up to the whole outline or more while faces still count, never a silent 0', () => {
+    const r = result();
+    const many: RoofResult = { ...r, segments: Array.from({ length: 24 }, (_, i) => ({ ...r.segments[i % 5]!, n: i + 1 })) };
+    const lowerOut = many.segments.filter((s) => s.lower || s.lowSlope).map((s) => s.n);
+    const f = roofFigures(many, choices(12, lowerOut));
+    expect(f.facesKept).toBeGreaterThan(0);
+    expect(f.floorSqft).toBe(0);
+    expect(f.overLeftOut).toBe(true);
+    expect(LEFT_OUT_TOO_BIG).toBe('The parts left out add up to more than the whole roof. Check the roof faces.');
+    // Every face off is no number at all (nothing counted), not this; nor is an ordinary house.
+    expect(roofFigures(many, choices(12, many.segments.map((s) => s.n))).overLeftOut).toBe(false);
+    expect(roofFigures(r, choices(12, r.defaultExcluded)).overLeftOut).toBe(false);
+    expect(roofFigures(r, choices(12, [1, 2, 3, 4, 5])).overLeftOut).toBe(false);
+  });
+
+  it("gives each m² of roof seen from above its share of the floor inside the walls (each face's pill on the photo)", () => {
+    const r = result();
+    for (const overhangIn of [0, 12, 18]) {
+      const all = roofFigures(r, choices(overhangIn, [], false));
+      const per = floorPerGround(r, overhangIn);
+      // The faces kept add up to the attic floor (within the 0.1 m² Roof Takeoff's faces are over its outline).
+      const kept = r.segments.filter((s) => s.n !== 5);
+      const f = roofFigures(r, choices(overhangIn, [5]));
+      expect(Math.abs(kept.reduce((sum, s) => sum + s.groundM2 * per, 0) - f.floorSqft)).toBeLessThan(2);
+      expect(per * r.footprintM2).toBeCloseTo(all.floorSqft, 6);
+    }
+    expect(floorPerGround({ ...r, footprintM2: 0 }, 12)).toBe(0);
   });
 
   it('takes no overhang off along a neighbour, for the floor and the wall run', () => {

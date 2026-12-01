@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
 import { compactTakeoff, defaultFaces, EDGE_TYPES, FT_PER_M, takeoffSchema, type RoofChoices, type RoofResult } from './lookup';
+import { EDGE_STYLE } from './mapStyle';
 import {
   atticFloorNote,
   clampWaste,
@@ -42,7 +43,9 @@ const roundSqftTo10 = (n: number) => Math.round(n / 10) * 10;
 describe('edge names', () => {
   it('has a name and a plain description for every edge type (colours live in lib/roof/draw.ts)', () => {
     expect(Object.keys(EDGE_INFO)).toEqual([...EDGE_TYPES]);
-    expect(EDGE_INFO.break).toMatchObject({ label: 'Pitch break', dash: [7, 5] });
+    expect(EDGE_INFO.break).toMatchObject({ label: 'Pitch break' });
+    // A pitch break is still drawn dashed: its dashes are with the other edges' lines (lib/roof/mapStyle EDGE_STYLE).
+    expect(EDGE_STYLE.break.dash).not.toBeNull();
     for (const k of EDGE_TYPES) {
       expect(EDGE_INFO[k].what).toMatch(/^[A-Z][a-z ,]+$/);
       expect(EDGE_INFO[k]).not.toHaveProperty('color');

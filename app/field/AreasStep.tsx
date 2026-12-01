@@ -18,7 +18,7 @@ import { PhotoRead } from './measure/PhotoRead';
 import { EXISTING_MATERIALS, type StoredPhotoRead, type Suggestion } from '@/lib/ai/photoRead';
 import { currentRFromDepth, withExistingChange } from '@/lib/pricing/rPerInch';
 import { lookupAddress, ROOF_LOOKUP_JOBS } from '@/lib/roof/lookup';
-import { applyLookup, applyRefusal, appliedToast, areaParts, undoApply } from '@/lib/roof/apply';
+import { applyBlocked, applyLookup, appliedToast, areaParts, undoApply } from '@/lib/roof/apply';
 import { RoofLookupButton, RoofLookupSheet, type RoofUse } from './measure/RoofLookup';
 
 const EXISTING = EXISTING_MATERIALS;
@@ -70,7 +70,8 @@ export function AreasStep({
     storedNow.current = stored;
   }, [stored]);
   const address = lookupAddress(draft.property);
-  const roofRefusal = applyRefusal(stored ?? draft, stored?.syncState);
+  // Why Use waits on this estimate (signed, or its quote is out), in words for before Use is tapped.
+  const roofRefusal = applyBlocked(stored ?? draft, stored?.syncState);
 
   const add = (jobType: AreaDraft['jobType']) => {
     const a = newArea(jobType);

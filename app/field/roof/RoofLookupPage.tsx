@@ -22,7 +22,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEv
 import { db, getCachedBundle, newLocalEstimate, switchUser, type CachedProfile } from '@/lib/offline/db';
 import { refreshBundle } from '@/lib/offline/sync';
 import { fetchRecentLookups, fetchSavedLookup, houseLookup, LookupFailed, seedHouse, showLookup, startRoofLookup } from '@/lib/offline/roofLookup';
-import { lookupAddress, NOT_CONFIGURED_MESSAGE, pitchText, roundSqft, whenText, type LatLng } from '@/lib/roof/lookup';
+import { LEFT_OUT_TOO_BIG, lookupAddress, NOT_CONFIGURED_MESSAGE, pitchText, roundSqft, whenText, type LatLng } from '@/lib/roof/lookup';
 import { startAddresses, type UsAddress } from '@/lib/roof/address';
 import type { RecentLookup } from '@/lib/roof/recent';
 import { checkTypedAddress } from '@/lib/roof/typedAddress';
@@ -387,7 +387,7 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
       : 'Google gave no street address for the roof you tapped. Start the estimate from the estimate list.'
     : t.needsConfirm
       ? 'Check the house first: tap Right house.'
-      : (lower?.text ?? null);
+      : (lower?.text ?? (t.f?.overLeftOut ? LEFT_OUT_TOO_BIG : null));
   const start = async () => {
     if (!parsed || !t.last || !choices || reason) return;
     setBusy(true);
@@ -422,7 +422,7 @@ function StartBar({ t, typed, profile }: { t: Takeoff; typed: string | null; pro
       t={t}
       position="fixed"
       readout={<HouseReadout t={t} />}
-      blocked={error ?? (reason ? <BlockedLink text={reason} target={!parsed ? null : t.needsConfirm ? TARGETS.house : (lower?.target ?? null)} /> : null)}
+      blocked={error ?? (reason ? <BlockedLink text={reason} target={!parsed ? null : t.needsConfirm ? TARGETS.house : (lower?.target ?? (t.f?.overLeftOut ? TARGETS.faces : null))} /> : null)}
       note={
         preview ? (
           <>

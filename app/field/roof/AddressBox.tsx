@@ -11,9 +11,12 @@
 //   ArrowDown / ArrowUp   open the list and move through it
 //   Enter                 choose the option pointed at (else Look up, as the form's submit)
 //   Escape                close the list
+//
+// The box is named "Address" alone; the hint under it (or what to add, in its place) describes it
+// (aria-describedby), so a screen reader says the name, then the hint, and getByLabel finds it.
 import { useId, useState, type ReactNode, type Ref } from 'react';
 import { matchSuggestions, type AddressSuggestion } from '@/lib/roof/suggest';
-import { cx, Field, House, Icon, Input, PencilLine } from '@/components/daymark';
+import { cx, House, Icon, Input, OctagonAlert, PencilLine } from '@/components/daymark';
 
 export function AddressBox({
   value,
@@ -37,6 +40,7 @@ export function AddressBox({
   onOpen: (open: boolean) => void;
 }) {
   const listId = useId();
+  const noteId = useId();
   const [active, setActive] = useState(-1);
   const matches = open ? matchSuggestions(value, suggestions) : [];
   const expanded = matches.length > 0;
@@ -75,29 +79,44 @@ export function AddressBox({
 
   return (
     <div className="space-y-2">
-      <Field label="Address" hint={hint} error={error}>
-        <Input
-          ref={inputRef}
-          value={value}
-          onChange={(e) => {
-            onChange(e.target.value);
-            onOpen(true);
-            setActive(-1);
-          }}
-          onKeyDown={onKeyDown}
-          type="text"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={expanded}
-          aria-controls={listId}
-          aria-activedescendant={expanded && at >= 0 ? optionId(at) : undefined}
-          autoComplete="street-address"
-          enterKeyHint="search"
-          maxLength={200}
-          placeholder="Street, town and ZIP"
-          aria-invalid={error ? true : undefined}
-        />
-      </Field>
+      {/* Daymark's Field look, with the hint outside the label (Field puts it inside, in the name). */}
+      <div>
+        <label className="block">
+          <span className="mb-1.5 block text-[16px] leading-snug font-bold text-ink">Address</span>
+          <Input
+            ref={inputRef}
+            value={value}
+            onChange={(e) => {
+              onChange(e.target.value);
+              onOpen(true);
+              setActive(-1);
+            }}
+            onKeyDown={onKeyDown}
+            type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            aria-activedescendant={expanded && at >= 0 ? optionId(at) : undefined}
+            autoComplete="street-address"
+            enterKeyHint="search"
+            maxLength={200}
+            placeholder="Street, town and ZIP"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error || hint ? noteId : undefined}
+          />
+        </label>
+        {error ? (
+          <p id={noteId} className="mt-1.5 flex items-start gap-1.5 text-[15px] font-bold text-bad">
+            <Icon icon={OctagonAlert} size="s" className="mt-px" />
+            <span>{error}</span>
+          </p>
+        ) : hint ? (
+          <p id={noteId} className="mt-1.5 text-[15px] leading-snug font-medium text-ink-2">
+            {hint}
+          </p>
+        ) : null}
+      </div>
       {/* Screen readers hear how many houses match as the list changes. */}
       <p aria-live="polite" className="sr-only">
         {expanded ? `${matches.length} ${matches.length === 1 ? 'suggestion' : 'suggestions'}. Use the arrow keys to choose.` : ''}

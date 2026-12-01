@@ -84,6 +84,8 @@ export interface ReadoutCell {
   unit?: ReactNode;
   /** A range shown under the number when it is rough ("1,370–1,850"); the number stays the point value. */
   range?: string | null;
+  /** Why there is no number, under its dash ("Check the faces"), in the warning colour. */
+  note?: string | null;
 }
 
 /**
@@ -110,6 +112,7 @@ export function ReadoutCellView({ cell, delta, flashKey, reducedMotion }: { cell
         ) : null}
       </span>
       {cell.range ? <span className="text-[13.5px] leading-tight font-bold whitespace-nowrap text-ink-2">{cell.range}</span> : null}
+      {cell.note ? <span className="text-[13.5px] leading-tight font-bold text-warn">{cell.note}</span> : null}
       {delta !== null ? (
         <span aria-hidden className="rounded-[6px] bg-ink px-1.5 py-0.5 font-num text-[13px] leading-none font-bold text-on-ink">
           {deltaText(delta)}

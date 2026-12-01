@@ -42,6 +42,19 @@ describe('the address box', () => {
     expect(box('12 Elkton Rd, Newark, DE 19711', true)).not.toContain('role="option"');
   });
 
+  // Open issue 6 (wave 1): the hint was inside the box's label, so its name was "Address The street
+  // and town, …". The label is just "Address"; the hint (or what to add) describes the box.
+  it('is named "Address" alone; the hint, or what to add, describes it', () => {
+    for (const error of [null, 'Add the town or ZIP.']) {
+      const html = box('3 Cross Gable Ct', false, error);
+      const label = /<label[^>]*>([\s\S]*?)<\/label>/.exec(html)![1]!;
+      expect(label.replace(/<input[^>]*>/g, '').replace(/<[^>]+>/g, '').trim()).toBe('Address');
+      const described = /<input[^>]*aria-describedby="([^"]+)"/.exec(html)![1]!;
+      const said = new RegExp(`id="${described}"[^>]*>([\\s\\S]*?)</p>`).exec(html)![1]!.replace(/<[^>]+>/g, '');
+      expect(said).toBe(error ?? 'The street and town, or the whole address with the ZIP.');
+    }
+  });
+
   it('says what to add in place of the hint, and marks the box invalid', () => {
     const html = box('3 Cross Gable Ct', false, 'Add the town or ZIP.');
     expect(html).toContain('Add the town or ZIP.');

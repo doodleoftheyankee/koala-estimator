@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { contrastRatio, MAP_GROUNDS, parseHex } from '@/lib/design/contrast';
 import { compactTakeoff, EDGE_TYPES, MAP_SIZE, takeoffSchema } from './lookup';
-import { cased, edgeColor, faceAt, insideShape, labelPoint, MAP_COLORS, MAP_LINES, mapShapes, paintRoofMap, satelliteUrl, shapeArea, svgPoints } from './draw';
+import { cased, EDGE_STYLE, edgeColor, edgeLine, faceAt, insideShape, labelPoint, MAP_COLORS, MAP_LINES, mapShapes, paintRoofMap, satelliteUrl, shapeArea, svgPoints } from './draw';
 
 const house = (name: string) => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', `${name}.json`), 'utf8'))));
 const r = house('3-cross-gable');
@@ -164,6 +164,66 @@ describe('map colours', () => {
     expect(contrastRatio(rgb(MAP_COLORS.light), rgb(MAP_COLORS.casing))).toBeGreaterThan(19);
   });
 
+});
+
+// The deferred review finding (wave 1): eave blue and rake violet are nearly the same to someone who
+// is red-blind, valley cyan and rake violet to someone green-blind, and ridge red and hip orange to
+// both. The palette stays (the printed report and the e2e pin it); each of these edges also differs
+// by its line: solid, heavy, long dashes, short dashes or dots, on screen, in the map key and on paper.
+describe('edges told apart without colour', () => {
+  const READ: ReadonlyArray<(typeof EDGE_TYPES)[number]> = ['eave', 'rake', 'valley', 'ridge', 'hip', 'break'];
+  const sig = (k: (typeof EDGE_TYPES)[number]) => `${EDGE_STYLE[k].dash?.join(' ') ?? 'solid'}|${EDGE_STYLE[k].weight}`;
+
+  it('eave, rake, valley, ridge and hip (and a pitch break) each have their own line', () => {
+    expect(new Set(READ.map(sig)).size).toBe(READ.length);
+    expect(sig('eave')).toBe('solid|1');
+    expect(EDGE_STYLE.ridge.dash).toBeNull();
+    expect(EDGE_STYLE.ridge.weight).toBeGreaterThanOrEqual(1.5);
+    // The pairs that look alike without full colour vision differ most: solid and dashed, dots and dashes.
+    for (const [a, b] of [['eave', 'rake'], ['valley', 'rake'], ['ridge', 'hip'], ['eave', 'valley']] as const) expect(sig(a), `${a} / ${b}`).not.toBe(sig(b));
+  });
+
+  it('a gap is a gap: square-cut dashes leave at least a line width, dots a line width between them', () => {
+    for (const k of EDGE_TYPES) {
+      const st = EDGE_STYLE[k];
+      if (!st.dash) continue;
+      const gaps = st.dash.filter((_, i) => i % 2 === 1);
+      const room = st.cap === 'round' ? 2 : 1; // round ends reach half a width into each gap
+      for (const g of gaps) expect(g, k).toBeGreaterThanOrEqual(room);
+    }
+  });
+
+  it('on screen and on paper alike, in the units of each: the width and dashes follow the line', () => {
+    const screen = edgeLine('valley', MAP_LINES.screen.edge);
+    expect(screen.line).toBe(MAP_LINES.screen.edge.width);
+    expect(screen.dash).toEqual(EDGE_STYLE.valley.dash!.map((d) => d * MAP_LINES.screen.edge.width));
+    const ridge = edgeLine('ridge', MAP_LINES.print.edge);
+    expect(ridge.line).toBeCloseTo(MAP_LINES.print.edge.width * EDGE_STYLE.ridge.weight, 9);
+    expect(ridge.casing).toBeCloseTo(ridge.line + 2 * MAP_LINES.print.edge.casing, 9);
+    expect(ridge.dash).toBeNull();
+    // An eave is drawn as before.
+    expect(edgeLine('eave', MAP_LINES.screen.edge)).toEqual({ ...cased(MAP_LINES.screen.edge), dash: null, cap: 'round' });
+  });
+
+  it('paint the printed photo with the same lines: the dots of a valley, the heavy ridge', () => {
+    const calls: string[] = [];
+    const g = new Proxy(
+      {},
+      {
+        get: (_, key) => (typeof key !== 'string' ? () => undefined : (...args: unknown[]) => calls.push(`${key}(${args.map((a) => (Array.isArray(a) ? `[${a.join(' ')}]` : a)).join(',')})`)),
+        set: (_, key, value) => (calls.push(`${String(key)}=${value}`), true),
+      },
+    ) as unknown as CanvasRenderingContext2D;
+    const shapes = mapShapes(r, []);
+    paintRoofMap(g, 960, shapes, null, {});
+    const m = shapes.magnify;
+    const valley = edgeLine('valley', MAP_LINES.print.edge);
+    expect(calls).toContain(`setLineDash([${valley.dash!.map((d) => d / m).join(' ')}])`);
+    expect(calls).toContain(`lineWidth=${edgeLine('ridge', MAP_LINES.print.edge).line / m}`);
+  });
+});
+
+describe('map colours on paper', () => {
   it('paint the printed photo: ink casing under each line, then its colour', () => {
     const calls: string[] = [];
     const g = new Proxy(
