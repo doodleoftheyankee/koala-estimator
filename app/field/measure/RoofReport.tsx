@@ -7,9 +7,9 @@
 // sign labels for the heads, and the photo's lines on their ink casing, as on screen.
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { pitchText, roundFt, roundSqft, type RoofResult } from '@/lib/roof/lookup';
-import { COMPANY, EDGE_INFO, EDGES_NOT_MEASURED, oneDecimal, REPORT_FOOTER, reportFaceColumns, squaresLabel, type TakeoffData, type TakeoffFace } from '@/lib/roof/roofing';
-import { edgeColor, MAP_COLORS, mapShapes, paintRoofMap, satelliteUrl } from '@/lib/roof/draw';
+import { pitchText, roundFt, roundSqft, type EdgeType, type RoofResult } from '@/lib/roof/lookup';
+import { COMPANY, EDGES_NOT_MEASURED, oneDecimal, REPORT_FOOTER, reportFaceColumns, squaresLabel, type TakeoffData, type TakeoffFace } from '@/lib/roof/roofing';
+import { edgeColor, edgeLine, MAP_COLORS, mapShapes, paintRoofMap, satelliteUrl } from '@/lib/roof/draw';
 import { num } from '@/lib/format';
 
 const comma = (n: number) => num(n);
@@ -102,7 +102,7 @@ export function RoofReport({ data, result, excluded }: { data: TakeoffData; resu
           <figcaption className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[7.5pt] text-ink-2">
             {result.outline.length ? <LegendItem color={MAP_COLORS.light} label="Outline" /> : null}
             {data.edges.map((e) => (
-              <LegendItem key={e.type} color={edgeColor(e.type)} dash={Boolean(EDGE_INFO[e.type].dash)} label={e.label} />
+              <EdgeLegendItem key={e.type} type={e.type} label={e.label} />
             ))}
             {shaded ? (
               <span className="inline-flex items-center gap-1">
@@ -244,13 +244,24 @@ function FacesTable({ faces, compact }: { faces: readonly TakeoffFace[]; compact
   );
 }
 
-function LegendItem({ color, label, dash }: { color: string; label: string; dash?: boolean }) {
+function LegendItem({ color, label }: { color: string; label: string }) {
   return (
     <span className="inline-flex items-center gap-1">
-      <i
-        className="inline-block h-1.5 w-3.5 rounded-sm"
-        style={{ background: dash ? `repeating-linear-gradient(90deg, ${color} 0 3px, ${MAP_COLORS.casing} 3px 5px)` : color, boxShadow: `0 0 0 1px ${MAP_COLORS.casing}` }}
-      />
+      <i className="inline-block h-1.5 w-3.5 rounded-sm" style={{ background: color, boxShadow: `0 0 0 1px ${MAP_COLORS.casing}` }} />
+      {label}
+    </span>
+  );
+}
+
+/** An edge type in the key: a short piece of its line as the photo is painted (colour, and dashes or weight). */
+function EdgeLegendItem({ type, label }: { type: EdgeType; label: string }) {
+  const line = edgeLine(type, { width: 2, casing: 1 });
+  return (
+    <span className="inline-flex items-center gap-1">
+      <svg aria-hidden width={20} height={8} viewBox="0 0 20 8" className="shrink-0">
+        <line x1={2} y1={4} x2={18} y2={4} stroke={MAP_COLORS.casing} strokeWidth={line.casing} strokeLinecap="round" />
+        <line x1={2} y1={4} x2={18} y2={4} stroke={edgeColor(type)} strokeWidth={line.line} strokeDasharray={line.dash?.join(' ')} strokeLinecap={line.cap} />
+      </svg>
       {label}
     </span>
   );

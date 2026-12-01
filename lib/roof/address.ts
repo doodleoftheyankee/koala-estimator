@@ -13,7 +13,7 @@ export interface UsAddress {
 }
 
 /** USPS state codes: the states, DC, and the territories Google can place. */
-const STATES = new Set(
+export const STATES = new Set(
   'AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR VI GU AS MP'.split(' '),
 );
 /** The estimate form's limits on street and city. */
@@ -127,14 +127,14 @@ export interface AddressParts {
 }
 
 /** Street words in one form: Road and Rd, North and N are the same street. */
-const STREET_WORDS: Record<string, string> = {
+export const STREET_WORDS: Record<string, string> = {
   road: 'rd', street: 'st', avenue: 'ave', av: 'ave', drive: 'dr', lane: 'ln', court: 'ct', boulevard: 'blvd', place: 'pl', terrace: 'ter',
   circle: 'cir', highway: 'hwy', parkway: 'pkwy', pike: 'pike', way: 'way', trail: 'trl', square: 'sq', alley: 'aly', crossing: 'xing',
   north: 'n', south: 's', east: 'e', west: 'w', northeast: 'ne', northwest: 'nw', southeast: 'se', southwest: 'sw', mount: 'mt', saint: 'st',
 };
 /** Street types: a street typed without one ("Elkton") is the same street. */
-const STREET_TYPES = new Set(['rd', 'st', 'ave', 'dr', 'ln', 'ct', 'blvd', 'pl', 'ter', 'cir', 'hwy', 'pkwy', 'pike', 'way', 'trl', 'sq', 'aly', 'xing', 'run', 'loop', 'row']);
-const DIRECTIONS = new Set(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
+export const STREET_TYPES = new Set(['rd', 'st', 'ave', 'dr', 'ln', 'ct', 'blvd', 'pl', 'ter', 'cir', 'hwy', 'pkwy', 'pike', 'way', 'trl', 'sq', 'aly', 'xing', 'run', 'loop', 'row']);
+export const DIRECTIONS = new Set(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
 
 /** Ordinal words as Google writes them ("Fifth Ave" is 5th Ave). */
 const ORDINALS: Record<string, string> = {

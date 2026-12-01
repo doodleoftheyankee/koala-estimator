@@ -3,8 +3,8 @@ import fixture from './__fixtures__/takeoff.json';
 import crossGable from './__fixtures__/roof-takeoff/3-cross-gable.json';
 import { measuredSqft, newMeasurement } from '@/lib/measure/measure';
 import { areaSchema, newArea, newDraft, type AreaDraft, type EstimateDraft } from '@/lib/sync/draft';
-import { appliedToast, applyLookup, applyRefusal, areaParts, estimateLocked, lookupNumber, replacesSqft, SENT_MESSAGE, SIGNED_MESSAGE, sqftAfter, startEstimate, undoApply, type ApplyChoices } from './apply';
-import { compactTakeoff, defaultFaces, roofFigures, roofJob, takeoffSchema, type RoofPick, type RoofResult } from './lookup';
+import { appliedToast, applyBlocked, applyLookup, applyRefusal, areaParts, estimateLocked, lookupNumber, replacesSqft, SENT_BLOCKED, SENT_MESSAGE, SIGNED_BLOCKED, SIGNED_MESSAGE, sqftAfter, startEstimate, undoApply, type ApplyChoices } from './apply';
+import { compactTakeoff, defaultFaces, LEFT_OUT_TOO_BIG, roofFigures, roofJob, takeoffSchema, type RoofPick, type RoofResult } from './lookup';
 import { defaultRoles, roofStructures, startFaces, structureRoles, type StructureRole } from './structures';
 import { roofSource, sourceDetail, type SourceInfo } from './sources';
 
@@ -291,6 +291,18 @@ describe('a sent, signed or locked estimate is never changed', () => {
     expect(applyRefusal({ status: 'ready' }, 'locked')).toBe(SIGNED_MESSAGE);
   });
 
+  // Open issue (apply stage): the sheet's dock showed the after-the-fact message ("…so nothing was
+  // changed") before anything was tried. Before Use it says why Use waits and what to do.
+  it('before Use, the dock says why it waits in words that do not claim something was tried', () => {
+    expect(applyBlocked({ status: 'draft' }, 'pending')).toBeNull();
+    expect(applyBlocked({ status: 'signed' })).toBe(SIGNED_BLOCKED);
+    expect(applyBlocked({ status: 'ready' }, 'locked')).toBe(SIGNED_BLOCKED);
+    for (const status of ['sent', 'viewed', 'expired', 'lost'] as const) expect(applyBlocked({ status }, 'synced')).toBe(SENT_BLOCKED);
+    expect(SIGNED_BLOCKED).toBe('This estimate is signed, so it is read-only.');
+    expect(SENT_BLOCKED).toBe('This quote was sent. Edit the area by hand first to start a new version.');
+    for (const m of [SIGNED_BLOCKED, SENT_BLOCKED]) expect(m).not.toMatch(/nothing was changed/i);
+  });
+
   it('a revision of a sent quote takes the numbers, and its prices, pricing snapshot and quote are untouched', () => {
     const d: EstimateDraft = {
       ...estimate(),
@@ -528,6 +540,20 @@ describe('Start an estimate here: the new estimate has its areas filled (P0-D)',
     ]);
     expect(garageOnly.open).toBe(garageOnly.draft.areas[0]!.id);
     expect(garageOnly.note).toBe('A new estimate for 12 Elkton Rd with an Attic area to measure and a Garage area of 520 sq ft.');
+  });
+
+  // Open issue 5 (wave 1): parts left out adding up to more than the whole roof gave a bare 0.
+  it('refuses a number when the parts left out add up to more than the whole roof (Use and Start wait, never a 0)', () => {
+    const r = elkton();
+    const many: RoofResult = { ...r, segments: Array.from({ length: 24 }, (_, i) => ({ ...r.segments[i % 5]!, n: i + 1 })) };
+    const out = many.segments.filter((s) => s.lower || s.lowSlope).map((s) => s.n);
+    const c: ApplyChoices = { overhangIn: 12, house: { excluded: out, unmatchedOut: false }, garage: { excluded: out, unmatchedOut: false } };
+    for (const job of ['attic', 'crawlspace', 'garage'] as const) {
+      for (const pick of ['floor', 'deck'] as const) expect(lookupNumber(many, c, job, pick), `${job} ${pick}`).toEqual({ ok: false, reason: LEFT_OUT_TOO_BIG });
+    }
+    const res = startEstimate(blank('24 Test Ln'), many, c, { structures: [], roles: {} }, { uuid: ids() });
+    expect(res.draft.areas.map((a) => [a.jobType, a.sqft])).toEqual([['attic', 0]]);
+    expect(res.note).toBe('A new estimate for 24 Test Ln with an Attic area to measure.');
   });
 
   it("the Attic takes the dock's attic floor, whatever the overhang and the house", () => {

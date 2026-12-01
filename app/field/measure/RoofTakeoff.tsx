@@ -4,10 +4,13 @@
 // parts in order; each part is in ./roof and takes just what it shows. Top to bottom:
 //
 //   1. The lookup running (roof/LookupSkeleton: the photo's stand-in, the seconds, one line), or
-//      failed (roof/LookupError: what happened, the next steps). A running lookup hides the
-//      earlier result, so no stale number (or enabled Use) is ever on screen.
+//      failed (roof/LookupError: what happened, the next steps, among them Use my location: the
+//      roof where the phone is, looked up for this house as a tapped roof is). A running lookup
+//      hides the earlier result, so no stale number (or enabled Use) is ever on screen.
 //   2. The aerial photo with the outline and each face's square feet (Faces), or the roof edges
 //      (Edges); tapping a face counts it or leaves it out, with Undo in a toast (roof/RoofMap).
+//      A toast never sits over what the dock waits for (the house check, a lower roof to answer),
+//      and it goes with its lookup (useTakeoffToast).
 //   3. How far to trust it, with the house check in place: "Right house" / "Tap the right roof"
 //      (roof/ConfidenceRow). Its heading is the result's: focus goes there after a lookup.
 //   4. The lower-roof question, while a lower roof has no answer ("what is under it?": Garage,
@@ -21,20 +24,21 @@
 // "Start an estimate here", the sheet with "Which number to use" and "Use 1,970 sq ft". Print,
 // Copy summary and New lookup are in the ⋯ menu (roof/ShareMenu). No number here is typed in:
 // each comes from lib/roof. The house's lookup comes from roof/useTakeoff (lib/offline/roofLookup).
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { confirmHouse, restoreLookupChoices } from '@/lib/offline/roofLookup';
-import { faceGroup, JOB_WORDS, roofFigures, usesWallRun, whenText } from '@/lib/roof/lookup';
-import { facesWithRole, ROLE_WORDS, type StructureRole } from '@/lib/roof/structures';
-import { Button, cx, Satellite, useToast } from '@/components/daymark';
+import { faceGroup, JOB_WORDS, roofFigures, usesWallRun, whenText, type LatLng } from '@/lib/roof/lookup';
+import { facesWithRole, partFloorSqft, type StructureRole } from '@/lib/roof/structures';
+import { Button, cx, Satellite, useToast, type ToastInput } from '@/components/daymark';
 import { RoofReport } from './RoofReport';
-import { faceTap, HAZARD_ROOM, QUESTION_ROOM, statusText, type FailedSteps, type HouseRef, type Takeoff } from './roof/useTakeoff';
+import { faceTap, HAZARD_ROOM, QUESTION_ROOM, statusText, toastQuiet, toastScope, type FailedSteps, type HouseRef, type Takeoff } from './roof/useTakeoff';
 import { LookupSkeleton } from './roof/LookupSkeleton';
 import { LookupError } from './roof/LookupError';
+import { useFindMe } from './roof/useFindMe';
 import { RoofMap, type MapLayer } from './roof/RoofMap';
 import { ConfidenceRow, goTo, onSiteItems, TARGETS } from './roof/ConfidenceRow';
 import { SourceLine } from './roof/ReadoutDock';
 import { AdjustPlate } from './roof/AdjustPlate';
-import { LowerRoofQuestion, numberWords, StructuresList } from './roof/StructuresList';
+import { answerToastText, LowerRoofQuestion, numberWords, StructuresList } from './roof/StructuresList';
 import { useOnline } from '../hooks';
 
 // What the area sheet, the Roof lookup page and Measure's pitch photo use from here.
@@ -69,7 +73,7 @@ export function TakeoffBody({
 }) {
   const { state, last, result, choices, f, job } = t;
   const house: HouseRef = { estimateId: t.estimateId, address: t.address };
-  const toast = useToast();
+  const toast = useTakeoffToast(toastScope({ address: t.address, lookupId: last?.lookupId ?? null, running: Boolean(state.running), needsConfirm: t.needsConfirm, picking: t.picking }));
   // The photo's view (Faces or Edges), the face picked out on it and in the list, and the parts open in the list.
   const [layer, setLayer] = useState<MapLayer>('faces');
   const [highlight, setHighlight] = useState<number | null>(null);
@@ -99,6 +103,23 @@ export function TakeoffBody({
   }, [lookupId, running, state.error]);
 
   const newLookup = () => t.start({ pin: last?.pin ?? null, fresh: true });
+  // Use my location, after a failed lookup: the roof where the phone is, for this house (as a roof
+  // tapped on the photo is). Offered only where the browser can say where the phone is.
+  const me = useFindMe();
+  const [located, setLocated] = useState<LatLng | null>(null);
+  const lookUpHere = async () => {
+    const pin = await me.find();
+    if (!pin) return;
+    setLocated(pin);
+    t.start({ pin });
+  };
+  const failedSteps: FailedSteps = { ...steps, onUseLocation: steps.onUseLocation ?? (me.available ? () => void lookUpHere() : undefined) };
+  // A new lookup leaves "Location is off…" behind.
+  const clearLocation = me.clear;
+  useEffect(() => {
+    if (running) clearLocation();
+  }, [running, clearLocation]);
+  const failedPin = state.failed?.pin ?? null;
   const shown = !running && result && f && choices && last && t.confidence;
   /** What the face choices and answers were, for Undo. */
   const was = () => ({ faces: state.faces, roles: state.roles });
@@ -121,29 +142,32 @@ export function TakeoffBody({
     const before = was();
     t.setFaces({ excluded: tap.excluded });
     const next = roofFigures(result, { ...choices, excluded: tap.excluded });
-    toast.show({ message: `Face ${n} ${tap.on ? 'left out' : 'counted'} · ${numberWords(job, next)}`, undo: () => restoreLookupChoices(t.estimateId, t.address, before) });
+    if (toastQuiet({ needsConfirm: t.needsConfirm, picking: t.picking, openAfter: t.open.length })) return;
+    toast({ message: `Face ${n} ${tap.on ? 'left out' : 'counted'} · ${numberWords(job, next)}`, undo: () => restoreLookupChoices(t.estimateId, t.address, before) });
   };
-  // A lower roof answered (the question card, its row under Adjust, or a tap on the photo): said in a toast with the number it gives.
+  // A lower roof answered (the question card, its row under Adjust, or a tap on the photo): said in a
+  // toast with its one number and the number it gives, unless the dock still waits for something
+  // above it (the house check, another lower roof), which the toast would cover.
   const answer = (id: string, role: StructureRole) => {
     if (!result || !choices) return;
     const before = was();
     const s = t.structures.find((x) => x.id === id);
     t.setRole(id, role);
     const next = roofFigures(result, { ...choices, ...facesWithRole(t.structures, choices, id, role, faceGroup(job)) });
-    toast.show({ message: `${s?.name ?? 'Roof part'}: ${ROLE_WORDS[role]} · ${numberWords(job, next)}`, undo: () => restoreLookupChoices(t.estimateId, t.address, before) });
+    const openAfter = t.open.filter((x) => x.id !== id).length;
+    if (!s || toastQuiet({ needsConfirm: t.needsConfirm, picking: t.picking, openAfter })) return;
+    toast({ message: answerToastText(result, s, role, choices, job, next), undo: () => restoreLookupChoices(t.estimateId, t.address, before) });
   };
   const numbered = new Set(t.structures.filter((x) => expanded.has(x.id)).flatMap((x) => x.faces));
-  // Each part answered Garage, its ceiling as the Garage area would count it (its pill on the photo says so).
+  // Each part's one number (its floor inside the walls: the Garage area's ceiling for it), for its
+  // pill on the photo while it waits for its answer or is answered Garage.
   const overhangIn = choices?.overhangIn ?? null;
-  const garageSqft = useMemo(() => {
+  const partSqft = useMemo(() => {
     const m = new Map<string, number>();
     if (!result || overhangIn === null) return m;
-    for (const s of t.structures) {
-      if (t.roles[s.id] !== 'garage') continue;
-      m.set(s.id, roofFigures(result, { overhangIn, excluded: result.segments.map((x) => x.n).filter((n) => !s.faces.includes(n)), unmatchedOut: true }).floorSqft);
-    }
+    for (const s of t.structures) if (s.kind !== 'main') m.set(s.id, partFloorSqft(result, s, overhangIn));
     return m;
-  }, [result, overhangIn, t.structures, t.roles]);
+  }, [result, overhangIn, t.structures]);
   // The hazard for another house sits between the photo and "Right house": the photo makes room for
   // it, so the house check stays on the first screen (not beside the photo on a desktop).
   const hazard = !wide && t.picking === 'off' && t.needsConfirm && Boolean(t.confidence?.mismatch);
@@ -160,7 +184,18 @@ export function TakeoffBody({
 
       {running ? <LookupSkeleton house={house} label={label} /> : null}
       {!running && state.error ? (
-        <LookupError error={state.error} failed={state.failed} label={label} steps={steps} hasPhoto={Boolean(result)} onRetry={(o) => t.start(o)} onTapRoof={() => t.setPicking('tap')} />
+        <LookupError
+          error={state.error}
+          failed={state.failed}
+          label={label}
+          steps={failedSteps}
+          hasPhoto={Boolean(result)}
+          located={Boolean(failedPin && located && failedPin.lat === located.lat && failedPin.lng === located.lng)}
+          locating={me.busy}
+          locationError={me.error}
+          onRetry={(o) => t.start(o)}
+          onTapRoof={() => t.setPicking('tap')}
+        />
       ) : null}
       {!running && !state.error && !result ? (
         <div className="plate space-y-3 p-4">
@@ -184,7 +219,8 @@ export function TakeoffBody({
                 structures={t.structures}
                 roles={t.roles}
                 garageView={job === 'garage'}
-                garageSqft={garageSqft}
+                partSqft={partSqft}
+                overhangIn={choices.overhangIn}
                 layer={layer}
                 onLayer={setLayer}
                 picking={t.picking}
@@ -206,12 +242,13 @@ export function TakeoffBody({
               check={state.check}
               picking={t.picking}
               busy={running}
+              pitchInDock={mode === 'page'}
               heading={heading}
               onPick={t.setPicking}
               onConfirm={() => confirmHouse(t.estimateId, t.address)}
             />
           }
-          question={t.picking === 'off' ? <LowerRoofQuestion open={t.open} result={result} choices={choices} f={f} job={job} onAnswer={answer} /> : null}
+          question={t.picking === 'off' ? <LowerRoofQuestion open={t.open} result={result} choices={choices} job={job} onAnswer={answer} /> : null}
           extra={t.picking === 'off' ? extra : null}
           adjust={
             <AdjustPlate
@@ -258,6 +295,29 @@ export function TakeoffBody({
       ) : null}
       {!running && result && last && t.data && t.houseChoices ? <RoofReport data={t.data} result={result} excluded={t.houseChoices.excluded} /> : null}
     </>
+  );
+}
+
+/**
+ * The takeoff's toasts: shown as any toast, and closed again when `scope` changes (toastScope: a new
+ * lookup, another house, the house check opening again, picking the right roof) or the takeoff
+ * closes. Only its own toast is closed: the area's "Square feet 1,970 from satellite" after Use stays.
+ */
+function useTakeoffToast(scope: string): (t: ToastInput) => void {
+  const toast = useToast();
+  const mine = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (mine.current !== null) toast.dismiss(mine.current);
+      mine.current = null;
+    },
+    [scope, toast],
+  );
+  return useCallback(
+    (t: ToastInput) => {
+      mine.current = toast.show(t);
+    },
+    [toast],
   );
 }
 

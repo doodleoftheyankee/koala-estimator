@@ -12,7 +12,7 @@ import { num } from '@/lib/format';
 import { withMeasurement } from '@/lib/field/measuring';
 import { newMeasurement, measuredSqft, sqftAfterMeasurement, type Measurement } from '@/lib/measure/measure';
 import { newArea, type AreaDraft, type EstimateDraft } from '@/lib/sync/draft';
-import { JOB_WORDS, offersUnmatched, PICK_WORDS, roofFigures, roofJob, roundSqft, usesWallRun, type RoofChoices, type RoofJob, type RoofPick, type RoofResult } from './lookup';
+import { JOB_WORDS, LEFT_OUT_TOO_BIG, offersUnmatched, PICK_WORDS, roofFigures, roofJob, roundSqft, usesWallRun, type RoofChoices, type RoofJob, type RoofPick, type RoofResult } from './lookup';
 import type { RoofStructure, StructureRoles } from './structures';
 import { roofSource, roofSourceSchema, sourceNumber, type RoofSource, type SourceInfo, type SourceNumber } from './sources';
 import { RIM_HEIGHT_FT, wallHeightFt, wallSetup, type WallSetup } from './walls';
@@ -91,6 +91,19 @@ export function applyRefusal(draft: Pick<EstimateDraft, 'status'>, syncState?: S
   return null;
 }
 
+/** applyRefusal's reasons as the sheet's dock says them before Use, when nothing has been tried yet. */
+export const SIGNED_BLOCKED = 'This estimate is signed, so it is read-only.';
+export const SENT_BLOCKED = 'This quote was sent. Edit the area by hand first to start a new version.';
+
+/**
+ * Why Use waits on this estimate, in words for before anything is tried (the sheet's dock): the
+ * same cases as applyRefusal, whose "nothing was changed" is for after. Null when Use may change it.
+ */
+export function applyBlocked(draft: Pick<EstimateDraft, 'status'>, syncState?: SyncState | null): string | null {
+  const refused = applyRefusal(draft, syncState);
+  return refused === null ? null : refused === SIGNED_MESSAGE ? SIGNED_BLOCKED : SENT_BLOCKED;
+}
+
 /**
  * `source`: the number and how it was worked out, for the area's source (lib/roof/sources). A
  * number along the walls goes into Measure: `wallRunFt` is its length (the wall run, or a rim
@@ -123,6 +136,8 @@ export function lookupNumber(r: RoofResult, c: ApplyChoices, job: RoofJob, pick:
   const faces = job === 'garage' ? c.garage : c.house;
   if (!faces) return { ok: false, reason: 'Mark the garage on the roof first.' };
   const f = roofFigures(r, { overhangIn: c.overhangIn, ...faces });
+  // The parts left out add up to more than the whole roof: no number (never a bare 0), until fixed.
+  if (f.overLeftOut) return { ok: false, reason: LEFT_OUT_TOO_BIG };
   if (job === 'garage' && f.facesKept === 0 && !(offersUnmatched(r, job) && !faces.unmatchedOut)) return { ok: false, reason: "Turn on the garage's roof faces." };
   const deck = job === 'attic' && pick === 'deck';
   if (deck && f.deckSqft === null) return { ok: false, reason: 'Turn on at least one roof face for the roof deck.' };

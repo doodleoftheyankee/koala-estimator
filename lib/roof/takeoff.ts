@@ -5,7 +5,11 @@
 import { compactTakeoff, LOOKUP_TIMEOUT_MS, NO_ROOF_MESSAGE, NOT_CONFIGURED_MESSAGE, takeoffSchema, type LatLng, type RoofResult } from './lookup';
 import { warningCode } from './warnings';
 
-export type RoofErrorCode = 'not_configured' | 'refused' | 'not_found' | 'invalid' | 'busy' | 'timeout' | 'unreachable' | 'bad_response' | 'aborted' | 'failed';
+/**
+ * not_found: Google found no such address (or nothing at the spot); no_roof_data: it found the
+ * house but has no roof data for it. The phone offers different next steps for each (lib/roof/failure).
+ */
+export type RoofErrorCode = 'not_configured' | 'refused' | 'not_found' | 'no_roof_data' | 'invalid' | 'busy' | 'timeout' | 'unreachable' | 'bad_response' | 'aborted' | 'failed';
 
 /** A failure the field app can show as-is; `status` is what the app's route answers with. */
 export class RoofLookupError extends Error {
@@ -42,7 +46,7 @@ export function errorFor(status: number, body: unknown): RoofLookupError {
   const theirs = theirMessage(body);
   if (status === 401 || status === 403) return new RoofLookupError(REFUSED, 502, 'refused');
   // Roof Takeoff's "no roof data" text points to its own page (tap the image, measure from photos).
-  if (status === 404 && theirs && warningCode(theirs) === 'NO_ROOF_DATA') return new RoofLookupError(NO_ROOF_MESSAGE, 404, 'not_found');
+  if (status === 404 && theirs && warningCode(theirs) === 'NO_ROOF_DATA') return new RoofLookupError(NO_ROOF_MESSAGE, 404, 'no_roof_data');
   if (status === 404) return new RoofLookupError(theirs ?? "Google couldn't find that address or has no roof data for it. Check the address, or measure by hand.", 404, 'not_found');
   if (status === 400) return new RoofLookupError(theirs ?? "The lookup service couldn't use that address. Check it and try again.", 400, 'invalid');
   if (status === 429) return new RoofLookupError('The lookup service is busy or reached its daily limit. Try again in a few minutes.', 429, 'busy');

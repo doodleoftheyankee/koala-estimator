@@ -23,18 +23,18 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { AreaDraft } from '@/lib/sync/draft';
 import type { Measurement } from '@/lib/measure/measure';
-import { JOB_WORDS, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, usesWallRun, whenText, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
+import { JOB_WORDS, LEFT_OUT_TOO_BIG, NOT_CONFIGURED_MESSAGE, roofJob, roundFt, usesWallRun, whenText, type RoofChoices, type RoofFigures, type RoofJob, type RoofPick, type RoofResult } from '@/lib/roof/lookup';
 import { lookupNumber, replacesSqft, sqftAfter, type ApplyChoices, type LookupNumber } from '@/lib/roof/apply';
 import { defaultPick, type MaterialInfo } from '@/lib/roof/checklist';
 import type { SourceInfo } from '@/lib/roof/sources';
-import type { WallSetup } from '@/lib/roof/walls';
+import { DEFAULT_WALL_SETUP, type WallSetup } from '@/lib/roof/walls';
 import { roofLookupService, setAreaPick, useAreaPick, useHouseLookup, useSavedHouse } from '@/lib/offline/roofLookup';
 import { setWallSetup, useWallSetup } from '@/lib/offline/wallSetup';
 import { num } from '@/lib/format';
 import { Button, cx, Icon, IconButton, LiveNumber, ReadoutTiles, Satellite, SignLabel, TriangleAlert, X } from '@/components/daymark';
 import { useOnline } from '../hooks';
 import { BlockedLink, ShareMenu, sqftValue, TakeoffBody, TakeoffDock, TARGETS, useTakeoff, type Takeoff } from './RoofTakeoff';
-import { rangeText, shownSqft } from './roof/ReadoutDock';
+import { CHECK_FACES, rangeText, shownSqft } from './roof/ReadoutDock';
 import { lowerRoofBlock } from './roof/StructuresList';
 import { WallSteppers } from './roof/WallSteppers';
 
@@ -348,7 +348,7 @@ export function RoofLookupSheet({
         readout={
           f ? (
             <div className="space-y-3">
-              <Numbers t={t} f={f} job={job} pick={pick} setup={setup} onPick={(p) => setAreaPick(area.id, p)} />
+              <SheetNumbers t={t} f={f} job={job} pick={pick} setup={setup} onPick={(p) => setAreaPick(area.id, p)} />
               {usesWallRun(job) ? (
                 <WallSteppers job={job} setup={setup} runFt={f.wallRunFt === null ? null : roundFt(f.wallRunFt)} onChange={(c) => setWallSetup(estimateId, address, c)} />
               ) : null}
@@ -381,8 +381,13 @@ export function RoofLookupSheet({
   );
 }
 
-/** The attic sheet's two numbers as screen readers hear them: "Attic floor 1,900 square feet, roof deck 2,090 square feet." */
-export function numbersSpoken(f: Pick<RoofFigures, 'floorSqft' | 'deckSqft'>): string {
+/**
+ * The attic sheet's two numbers as screen readers hear them: "Attic floor 1,900 square feet, roof
+ * deck 2,090 square feet."; when the parts left out add up to more than the whole roof, that there
+ * are none, and why.
+ */
+export function numbersSpoken(f: Pick<RoofFigures, 'floorSqft' | 'deckSqft'> & Partial<Pick<RoofFigures, 'overLeftOut'>>): string {
+  if (f.overLeftOut) return `No attic floor or roof deck: ${LEFT_OUT_TOO_BIG.charAt(0).toLowerCase()}${LEFT_OUT_TOO_BIG.slice(1)}`;
   return `Attic floor ${sqftValue(f.floorSqft)} square feet, roof deck ${f.deckSqft === null ? 'none' : `${sqftValue(f.deckSqft)} square feet`}.`;
 }
 
@@ -391,12 +396,15 @@ export function numbersSpoken(f: Pick<RoofFigures, 'floorSqft' | 'deckSqft'>): s
  * to use", the chosen one hi-vis); a crawlspace, garage or wall run has one reading. Live: a change flashes and screen readers hear it. At Low confidence a tile shows the
  * range the number may be in (Use keeps the number itself).
  */
-function Numbers({ t, f, job, pick, setup, onPick }: { t: Pick<Takeoff, 'confidence'>; f: RoofFigures; job: RoofJob; pick: RoofPick; setup: WallSetup; onPick: (p: RoofPick) => void }) {
+export function SheetNumbers({ t, f, job, pick, setup = DEFAULT_WALL_SETUP, onPick }: { t: Pick<Takeoff, 'confidence'>; f: RoofFigures; job: RoofJob; pick: RoofPick; setup?: WallSetup; onPick: (p: RoofPick) => void }) {
+  // The parts left out add up to more than the whole roof: a dash and "Check the faces", never a bare 0
+  // (the dock's line says why, as a link to the faces).
+  const none = f.overLeftOut;
   if (job === 'attic') {
-    const floor = sqftValue(f.floorSqft);
-    const deck = sqftValue(f.deckSqft);
-    const floorRange = rangeText(t, f.floorSqft);
-    const deckRange = rangeText(t, f.deckSqft);
+    const floor = none ? '—' : sqftValue(f.floorSqft);
+    const deck = none ? '—' : sqftValue(f.deckSqft);
+    const floorRange = none ? null : rangeText(t, f.floorSqft);
+    const deckRange = none ? null : rangeText(t, f.deckSqft);
     return (
       // The pitch is beside the photo (the house check's line); two tiles fill a phone's dock. Screen
       // readers hear a change as one whole sentence (each number with its name and unit), not a bare number.
@@ -414,16 +422,16 @@ function Numbers({ t, f, job, pick, setup, onPick }: { t: Pick<Takeoff, 'confide
             {
               value: 'floor',
               label: 'Attic floor',
-              meaning: floorRange ? `About ${floorRange}` : 'Blown-in',
-              gauge: <LiveNumber value={shownSqft(f.floorSqft)} text={floor} />,
-              unit: 'sq ft',
+              meaning: none ? CHECK_FACES : floorRange ? `About ${floorRange}` : 'Blown-in',
+              gauge: <LiveNumber value={none ? null : shownSqft(f.floorSqft)} text={floor} />,
+              unit: none ? undefined : 'sq ft',
             },
             {
               value: 'deck',
               label: 'Roof deck',
-              meaning: deckRange ? `About ${deckRange}` : 'Spray foam',
-              gauge: <LiveNumber value={shownSqft(f.deckSqft)} text={deck} />,
-              unit: f.deckSqft === null ? undefined : 'sq ft',
+              meaning: none ? CHECK_FACES : deckRange ? `About ${deckRange}` : 'Spray foam',
+              gauge: <LiveNumber value={none ? null : shownSqft(f.deckSqft)} text={deck} />,
+              unit: none || f.deckSqft === null ? undefined : 'sq ft',
             },
           ]}
         />
@@ -434,17 +442,19 @@ function Numbers({ t, f, job, pick, setup, onPick }: { t: Pick<Takeoff, 'confide
   // Along the walls: the wall run, or a rim joist's band (the run × floors with one).
   const walls = usesWallRun(job);
   const feet = f.wallRunFt === null ? null : roundFt(f.wallRunFt) * (job === 'rim_joist' ? setup.rimFloors : 1);
-  const value = walls ? (feet === null ? '—' : num(feet)) : garageEmpty ? '—' : sqftValue(f.floorSqft);
+  const value = walls ? (feet === null ? '—' : num(feet)) : garageEmpty || none ? '—' : sqftValue(f.floorSqft);
   // A garage with no faces on says why once, in the dock's blocked line (a link to the faces), not here too.
   const hint: ReactNode =
-    job === 'crawlspace'
-      ? 'The house footprint inside the walls. Leave out the garage and porch.'
-      : job === 'garage'
-        ? garageEmpty
-          ? null
-          : 'From the roof faces turned on below.'
-        : job === 'rim_joist'
-          ? 'The wall run × floors. A garage or porch on a slab has none.'
+    none && !walls
+      ? CHECK_FACES
+      : job === 'crawlspace'
+        ? 'The house footprint inside the walls. Leave out the garage and porch.'
+        : job === 'garage'
+          ? garageEmpty
+            ? null
+            : 'From the roof faces turned on below.'
+          : job === 'rim_joist'
+            ? 'The wall run × floors. A garage or porch on a slab has none.'
           : 'Porch and garage walls count unless their faces are off.';
   return (
     <div data-readout aria-live="polite" aria-atomic="true" className="flex items-end justify-between gap-3">
@@ -460,7 +470,7 @@ function Numbers({ t, f, job, pick, setup, onPick }: { t: Pick<Takeoff, 'confide
       </div>
       <span className="flex shrink-0 items-baseline gap-1.5">
         <span className="gauge-m text-[34px] leading-none text-ink">
-          <LiveNumber value={walls ? feet : shownSqft(f.floorSqft)} text={value} />
+          <LiveNumber value={walls ? feet : none ? null : shownSqft(f.floorSqft)} text={value} />
         </span>
         {value === '—' ? null : <SignLabel tone="ink">{walls ? 'feet' : 'square feet'}</SignLabel>}
       </span>

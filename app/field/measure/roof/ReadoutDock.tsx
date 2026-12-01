@@ -32,13 +32,25 @@ export function rangeText(t: Pick<Takeoff, 'confidence'>, sqft: number | null): 
 /** Square feet as shown (to ten), so a change chip is the difference of the numbers on screen. */
 export const shownSqft = (n: number | null) => (n === null ? null : roundSqft(n));
 
-/** The page's readings: attic floor, roof deck and the main pitch. */
+/** Under a number's dash when the parts left out add up to more than the whole roof (never a bare 0). */
+export const CHECK_FACES = 'Check the faces';
+
+/**
+ * The page's readings: attic floor, roof deck and the main pitch. When the parts left out add up to
+ * more than the whole roof (lib/roof/lookup overLeftOut) the two numbers are a dash with "Check the
+ * faces" under it, never a bare 0; the dock's line says why.
+ */
 export function houseCells(t: Pick<Takeoff, 'f' | 'confidence'>): ReadoutCell[] {
   const f = t.f;
   if (!f) return [];
+  const none = f.overLeftOut;
   return [
-    { key: 'floor', label: 'Attic floor', value: shownSqft(f.floorSqft), text: sqftValue(f.floorSqft), unit: 'sq ft', range: rangeText(t, f.floorSqft) },
-    { key: 'deck', label: 'Roof deck', value: shownSqft(f.deckSqft), text: sqftValue(f.deckSqft), unit: f.deckSqft === null ? undefined : 'sq ft', range: rangeText(t, f.deckSqft) },
+    none
+      ? { key: 'floor', label: 'Attic floor', value: null, text: '—', note: CHECK_FACES }
+      : { key: 'floor', label: 'Attic floor', value: shownSqft(f.floorSqft), text: sqftValue(f.floorSqft), unit: 'sq ft', range: rangeText(t, f.floorSqft) },
+    none
+      ? { key: 'deck', label: 'Roof deck', value: null, text: '—', note: CHECK_FACES }
+      : { key: 'deck', label: 'Roof deck', value: shownSqft(f.deckSqft), text: sqftValue(f.deckSqft), unit: f.deckSqft === null ? undefined : 'sq ft', range: rangeText(t, f.deckSqft) },
     { key: 'pitch', label: 'Pitch', value: null, text: f.mainPitch !== null ? pitchText(f.mainPitch) : '—' },
   ];
 }

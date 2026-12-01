@@ -178,3 +178,25 @@ describe('the house check and the choices are remembered with the lookup', () =>
     expect(calls.filter((c) => c.method === 'PATCH' && c.url === '/api/roof/')).toEqual([]);
   });
 });
+
+describe('a lookup the server gave up on', () => {
+  it('says it took too long, as a timeout (Try again can work), when the host cut it off with no answer of its own', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>Gateway Timeout</html>', { status: 504 })));
+    const house = { estimateId: null, areaId: null, address: '7 Slow Ln, Newark, DE 19711' };
+    startRoofLookup(house);
+    await settle();
+    await settle();
+    const error = houseLookup(null, house.address).error;
+    expect(error?.message).toBe('The lookup took too long. Try again, or measure by hand.');
+    expect(error?.code).toBe('timeout');
+  });
+
+  it("keeps the server's own code and words", async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'Google has no roof data for this house. Measure it by hand.', code: 'no_roof_data' }), { status: 404 })));
+    const house = { estimateId: null, areaId: null, address: '5 No Roof Ln, Newark, DE 19711' };
+    startRoofLookup(house);
+    await settle();
+    await settle();
+    expect(houseLookup(null, house.address).error).toMatchObject({ code: 'no_roof_data', message: 'Google has no roof data for this house. Measure it by hand.' });
+  });
+});

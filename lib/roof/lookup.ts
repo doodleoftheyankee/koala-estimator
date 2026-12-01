@@ -35,6 +35,12 @@ export const NOT_CONFIGURED_MESSAGE = "Satellite lookup isn't set up yet. Ask th
 export const MEDIUM_PHOTO = 'Medium-detail photo: check the pitch on site.';
 /** The estimator measures by hand instead: the "Measure by hand" step beside the message. */
 export const NO_ROOF_MESSAGE = 'Google has no roof data for this house. Measure it by hand.';
+/**
+ * Why there is no attic floor when the parts left out add up to the whole outline or more while some
+ * faces still count (Roof Takeoff's faces then cover more than its outline): said instead of a bare 0,
+ * and Use and Start wait until the faces are put right.
+ */
+export const LEFT_OUT_TOO_BIG = 'The parts left out add up to more than the whole roof. Check the roof faces.';
 
 /**
  * Job types the lookup gives a number for: floor area (attic floor or roof deck), the wall run
@@ -402,6 +408,12 @@ export interface RoofFigures {
   overhangIn: number;
   /** The parts with no roof data are left out (the choice the figures were worked out with). */
   unmatchedOut: boolean;
+  /**
+   * The parts left out add up to the whole outline or more while something is still counted, so the
+   * attic floor (and roof deck) came to 0 though faces count: not a number to show or use
+   * (LEFT_OUT_TOO_BIG). Only where Roof Takeoff's faces cover more than its outline.
+   */
+  overLeftOut: boolean;
 }
 
 /** The estimator's numbers for a result: exact (unrounded) feet and square feet. */
@@ -415,6 +427,7 @@ export function roofFigures(r: RoofResult, c: RoofChoices): RoofFigures {
   const floor = atticFloorM2(r.footprintM2, r.perimeterM, d, excludedM2, r.sharedWallM);
   const deck = deckM2(floor, kept);
   const run = wallRunM(r.perimeterM, d, r.sharedWallM, excludedPerimM);
+  const counted = kept.reduce((sum, s) => sum + s.groundM2, 0) + (c.unmatchedOut ? 0 : r.unmatchedM2);
   return {
     floorSqft: floor * SQFT_PER_M2,
     deckSqft: deck === null ? null : deck * SQFT_PER_M2,
@@ -428,7 +441,19 @@ export function roofFigures(r: RoofResult, c: RoofChoices): RoofFigures {
     facesKept: kept.length,
     overhangIn: c.overhangIn,
     unmatchedOut: c.unmatchedOut,
+    overLeftOut: r.footprintM2 > 0 && counted > 0 && excludedM2 >= r.footprintM2,
   };
+}
+
+/**
+ * The floor inside the walls per m² of roof seen from above, at this overhang (square feet per m²):
+ * the whole attic floor (nothing left out) over the outline. A face's share of the attic floor is its
+ * ground times this, so the shares of the faces counted add up to the attic floor (its pill on the
+ * photo), and a face left out says what it would add.
+ */
+export function floorPerGround(r: Pick<RoofResult, 'footprintM2' | 'perimeterM' | 'sharedWallM'>, overhangIn: number): number {
+  if (!(r.footprintM2 > 0)) return 0;
+  return (atticFloorM2(r.footprintM2, r.perimeterM, overhangIn * M_PER_IN, 0, r.sharedWallM) * SQFT_PER_M2) / r.footprintM2;
 }
 
 /** Satellite figures are good to about ten square feet; say so by rounding to it. */

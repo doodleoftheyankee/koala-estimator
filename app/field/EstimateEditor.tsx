@@ -65,15 +65,16 @@ export function EstimateEditor({
   requestSync: () => void;
   /** A new estimate started before the phone's first bundle: its town and state come with the bundle (review B flow-B13). */
   fillPlace?: boolean;
-  /** Where the link that opened the estimate asked it to open (the Areas step with an area open); else Customer. */
+  /** Where the link that opened the estimate asked it to open (the Areas step with an area open, or its Measure sheet); else Customer. */
   open?: FixTarget | null;
 }) {
   const record = useLive(() => db().estimates.get(id), [id], undefined as LocalEstimate | undefined);
   const bundle = useLive(() => getCachedBundle(), [], null);
   const [draft, setDraft] = useState<EstimateDraft | null>(null);
   const [step, setStep] = useState<Step>(open?.step ?? 'customer');
-  // Where the last Fix button from the Send checklist pointed (the step opens there).
-  const [focus, setFocus] = useState<FixTarget | null>(null);
+  // Where the last Fix button from the Send checklist pointed (the step opens there); first, an
+  // area's Measure sheet a link asked for (the Roof lookup page's Measure by hand).
+  const [focus, setFocus] = useState<FixTarget | null>(open?.step === 'areas' && open.areaId && open.open === 'measure' ? open : null);
   // The area the link asked for: it is the one open when the Areas step first shows (at the top of
   // the page, as the estimate opens; no scrolling, so its header with the size and Ready is in view).
   const [linkArea, setLinkArea] = useState<string | null>(open?.step === 'areas' ? (open.areaId ?? null) : null);

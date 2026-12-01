@@ -4,7 +4,8 @@
 // <ToastProvider> is mounted once in app/layout.tsx; call useToast() anywhere below it.
 //
 //   const toast = useToast();
-//   toast.show({ message: 'Area deleted', undo: () => restore(area) });
+//   const id = toast.show({ message: 'Area deleted', undo: () => restore(area) });
+//   toast.dismiss(id);   closes that toast only (not one another screen showed since)
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { cx } from './cx';
 import { CircleCheck, Icon, OctagonAlert } from './icons';
@@ -20,8 +21,15 @@ export interface ToastInput {
 }
 
 interface ToastApi {
-  show: (t: ToastInput) => void;
-  dismiss: () => void;
+  /** Shows a toast in place of any other; returns its id, for dismiss. */
+  show: (t: ToastInput) => number;
+  /** Closes the toast with this id (if it is still up), or whichever is up when given none. */
+  dismiss: (id?: number) => void;
+}
+
+/** The toast still up after a dismiss: none, unless an id was given and another toast is up. */
+export function closeToast<T extends { id: number }>(cur: T | null, id?: number): T | null {
+  return cur && id !== undefined && cur.id !== id ? cur : null;
 }
 
 const ToastContext = createContext<ToastApi | null>(null);
@@ -30,13 +38,17 @@ const ToastContext = createContext<ToastApi | null>(null);
 export function useToast(): ToastApi {
   return useContext(ToastContext) ?? NOOP;
 }
-const NOOP: ToastApi = { show: () => undefined, dismiss: () => undefined };
+const NOOP: ToastApi = { show: () => 0, dismiss: () => undefined };
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<(ToastInput & { id: number }) | null>(null);
   const seq = useRef(0);
-  const dismiss = useCallback(() => setToast(null), []);
-  const show = useCallback((t: ToastInput) => setToast({ ...t, id: ++seq.current }), []);
+  const dismiss = useCallback((id?: number) => setToast((cur) => closeToast(cur, id)), []);
+  const show = useCallback((t: ToastInput) => {
+    const id = ++seq.current;
+    setToast({ ...t, id });
+    return id;
+  }, []);
   const api = useMemo(() => ({ show, dismiss }), [show, dismiss]);
 
   useEffect(() => {
@@ -51,7 +63,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       {/* Above the dock: 108px clears a plain one; a dock with live numbers sets --dock-h (Dock). */}
       <div data-toast-region aria-live="polite" role="status" className="pointer-events-none fixed right-0 bottom-[calc(max(108px,var(--dock-h,0px)+12px)+var(--shell-bottom)+var(--shell-safe))] left-[var(--shell-left)] z-50 flex justify-center px-4">
-        {toast ? <ToastView key={toast.id} toast={toast} onClose={dismiss} /> : null}
+        {toast ? <ToastView key={toast.id} toast={toast} onClose={() => dismiss(toast.id)} /> : null}
       </div>
     </ToastContext.Provider>
   );

@@ -737,8 +737,9 @@ async function requestLookup(req: LookupRequest, signal: AbortSignal, replaces: 
   }
   const answer = (await res.json().catch(() => ({}))) as { lookupId?: string; result?: RoofResult; reused?: boolean; lookedUpAt?: string; check?: unknown; choices?: unknown; error?: string; code?: string };
   if (!res.ok || !answer.result) {
+    // The host cut the lookup off with no answer of its own: too slow, which a second try can fix.
     const timedOut = res.status === 504 && !answer.error;
-    throw new LookupFailed(answer.error ?? (timedOut ? 'The lookup took too long. Try again, or measure by hand.' : `The lookup failed (${res.status}). Try again.`), answer.code ?? 'failed');
+    throw new LookupFailed(answer.error ?? (timedOut ? 'The lookup took too long. Try again, or measure by hand.' : `The lookup failed (${res.status}). Try again.`), answer.code ?? (timedOut ? 'timeout' : 'failed'));
   }
   return {
     lookupId: answer.lookupId ?? '',

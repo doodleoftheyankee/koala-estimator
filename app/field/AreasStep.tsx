@@ -18,7 +18,7 @@ import { PhotoRead } from './measure/PhotoRead';
 import { EXISTING_MATERIALS, type StoredPhotoRead, type Suggestion } from '@/lib/ai/photoRead';
 import { currentRFromDepth, withExistingChange } from '@/lib/pricing/rPerInch';
 import { lookupAddress, ROOF_LOOKUP_JOBS } from '@/lib/roof/lookup';
-import { applyLookup, applyRefusal, appliedToast, areaParts, undoApply } from '@/lib/roof/apply';
+import { applyBlocked, applyLookup, appliedToast, areaParts, undoApply } from '@/lib/roof/apply';
 import { ADD_JOBS, addedToast, addToEstimate, undoAdd, type MaterialInfo } from '@/lib/roof/checklist';
 import { RoofLookupButton, RoofLookupSheet, type RoofUse } from './measure/RoofLookup';
 import { HouseCard, HouseSheet, type HouseAdd } from './measure/HouseFromAbove';
@@ -78,7 +78,8 @@ export function AreasStep({
     storedNow.current = stored;
   }, [stored]);
   const address = lookupAddress(draft.property);
-  const roofRefusal = applyRefusal(stored ?? draft, stored?.syncState);
+  // Why Use waits on this estimate (signed, or its quote is out), in words for before Use is tapped.
+  const roofRefusal = applyBlocked(stored ?? draft, stored?.syncState);
   // What will be installed (the option picked, the option recipes): a spray-foam attic starts on the roof deck.
   const material: MaterialInfo | null = bundle ? { selectedTier: draft.selectedTier, templates: bundle.snapshot.tierTemplates } : null;
 

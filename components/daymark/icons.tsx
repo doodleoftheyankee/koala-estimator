@@ -86,6 +86,7 @@ export {
   LifeBuoy,
   ListChecks,
   LoaderCircle,
+  LocateFixed,
   Lock,
   LogOut,
   Mail,

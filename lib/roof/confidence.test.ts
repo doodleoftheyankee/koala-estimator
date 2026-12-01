@@ -128,7 +128,7 @@ describe('the confidence of every mock house', () => {
     expect(c.needsConfirm).toBe(true);
     expect(c.reasons.map((x) => x.text)).toEqual([
       "Google placed this address roughly, so the white outline may be on a neighbour's house.",
-      'Lower roof · 2 faces · about 580 sq ft: what is under it?',
+      'Lower roof · 520 sq ft inside the walls: what is under it?',
       'Medium-detail photo: check the pitch on site.',
     ]);
     expect(c.reasons.map((x) => [x.blocking, x.fix.action])).toEqual([
@@ -300,9 +300,19 @@ describe('on paper: what the screen still asks (review: Print and Copy said the 
     expect(text).toContain('3. 4/12, faces east, 300 sq ft, not answered yet (lower roof)');
     expect(text).toContain('4. 4/12, faces west, 300 sq ft, not answered yet (lower roof)');
     expect(text).not.toMatch(/^ {2}[34]\..*not over the attic$/m);
-    expect(text).toContain('Check on site:\n  - Not answered: Lower roof (faces 3 and 4, about 580 sq ft) is left out of these numbers; +520 sq ft if it is living space.');
+    // One number for the lower roof, as on the screen (was "about 580 sq ft" and "+520 sq ft" for the same roof).
+    expect(text).toContain('Check on site:\n  - Not answered: Lower roof (faces 3 and 4, 520 sq ft inside the walls) is left out of these numbers.');
+    expect(text).not.toContain('580');
     // The porch (left out by Roof Takeoff, never asked about) is still plainly not over the attic.
     expect(text).toMatch(/5\. 1\/12 \(low slope\), faces south, 160 sq ft, not over the attic/);
+  });
+
+  it('parts left out that add up to more than the whole roof are said first, never a silent 0 (open issue 5)', () => {
+    const r = elkton();
+    const many: RoofResult = { ...r, segments: Array.from({ length: 24 }, (_, i) => ({ ...r.segments[i % 5]!, n: i + 1 })), faces: [] };
+    const text = paper(many, '24 Test Ln, Newark, DE 19711', true);
+    expect(text).toContain('Check on site:\n  - The parts left out add up to more than the whole roof. Check the roof faces.');
+    expect(paper(r, '12 Elkton Rd, Newark, DE 19711', true)).not.toContain('add up to more than the whole roof');
   });
 
   it('another house than typed, not confirmed, is on paper too (even matched exactly)', () => {

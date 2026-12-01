@@ -6,7 +6,7 @@
 // person's own client and maps them here.
 import { addressKey, DEFAULT_OVERHANG_IN, isRoofResult, mainPitch, metersBetween, roofFigures, roundSqft, SQFT_PER_M2, type LatLng, type RoofResult, type RoofSegment } from './lookup';
 import { tappedTitle } from './roofing';
-import { defaultRoles, facesWithRole, openQuestions, roofStructures, startFaces } from './structures';
+import { defaultRoles, openQuestions, partFloorSqft, roofStructures, startFaces } from './structures';
 
 /** How many recent lookups the page lists. */
 export const RECENT_LIMIT = 10;
@@ -74,18 +74,17 @@ function pitchOf(segments: unknown): number | null {
 
 /**
  * The numbers a lookup opens on, as the dock shows them: the attic floor and roof deck at the usual
- * overhang with the starting answers (a lower roof nobody answered is out), and what those lower
- * roofs add as living space.
+ * overhang with the starting answers (a lower roof nobody answered is out), and those lower roofs by
+ * the number the screen says them by (their floor inside the walls). No attic floor or roof deck when
+ * the parts left out add up to more than the whole roof (never a bare 0).
  */
 export function openingNumbers(r: RoofResult): Pick<RecentLookup, 'atticFloorSqft' | 'deckSqft' | 'lowerRoofSqft' | 'mainPitch'> {
   const structures = roofStructures(r);
   const roles = defaultRoles(r, structures);
   const house = { overhangIn: DEFAULT_OVERHANG_IN, ...startFaces(r, structures, roles, 'house') };
   const f = roofFigures(r, house);
-  const open = openQuestions(structures, roles);
-  const living = open.reduce((c, s) => ({ ...c, ...facesWithRole(structures, c, s.id, 'living', 'house') }), house);
-  const adds = open.length ? roundSqft(roofFigures(r, living).floorSqft) - roundSqft(f.floorSqft) : 0;
-  return { atticFloorSqft: f.floorSqft, deckSqft: f.deckSqft, lowerRoofSqft: adds > 0 ? adds : null, mainPitch: f.mainPitch };
+  const lower = roundSqft(openQuestions(structures, roles).reduce((sum, s) => sum + partFloorSqft(r, s, DEFAULT_OVERHANG_IN), 0));
+  return { atticFloorSqft: f.overLeftOut ? null : f.floorSqft, deckSqft: f.overLeftOut ? null : f.deckSqft, lowerRoofSqft: lower > 0 ? lower : null, mainPitch: f.mainPitch };
 }
 
 function latLng(v: unknown): LatLng | null {

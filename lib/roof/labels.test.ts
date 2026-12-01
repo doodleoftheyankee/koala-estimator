@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
 import { mapShapes, type Pt } from './draw';
 import { frameScale, midway, pillFaces, pillText, placeEdgeLabels, placePills, PILL_DEFAULTS, segmentHitsRect, type Pill, type PillFace, type PillLayout } from './labels';
-import { compactTakeoff, SQFT_PER_M2, takeoffSchema, type RoofResult } from './lookup';
+import { compactTakeoff, floorPerGround, roofFigures, roundSqft, SQFT_PER_M2, takeoffSchema, type RoofResult } from './lookup';
 import { roofStructures, sharedSide } from './structures';
 
 const clone = <T>(v: T): T => structuredClone(v);
@@ -153,6 +153,24 @@ describe('square-feet pills on the photo', () => {
     // Ground square feet, so with every face shown the pills add up to the faces seen from above.
     const r = elkton();
     expect(two.pills.reduce((sum, p) => sum + p.value, 0)).toBeCloseTo(r.segments.reduce((sum, s) => sum + s.groundM2 * SQFT_PER_M2, 0), 6);
+  });
+
+  // Open issue 3 (wave 1): the photo said a face's size seen from above ("290", the lower roof "580")
+  // while the dock and the Garage area used the floor inside the walls (+520). On the photo a face's
+  // pill is its share of the floor inside the walls now, so the pills of the faces counted add up to
+  // the attic floor in the dock, and tapping a face takes off what its pill says.
+  it("on the photo a face's pill is its floor inside the walls: the faces counted add up to the attic floor", () => {
+    const r = elkton();
+    const shapes = mapShapes(r, [5]);
+    for (const overhangIn of [12, 18]) {
+      const faces = pillFaces(r, shapes, undefined, floorPerGround(r, overhangIn));
+      const f = roofFigures(r, { overhangIn, excluded: [5], unmatchedOut: false });
+      const kept = faces.filter((x) => x.n !== 5).reduce((sum, x) => sum + x.value, 0);
+      expect(Math.abs(kept - f.floorSqft)).toBeLessThan(2);
+      expect(roundSqft(kept)).toBe(roundSqft(f.floorSqft));
+    }
+    const at12 = pillFaces(r, shapes, undefined, floorPerGround(r, 12));
+    expect(roundSqft(at12.filter((x) => x.n === 3 || x.n === 4).reduce((sum, x) => sum + x.value, 0))).toBe(520);
   });
 
   it('3 Cross Gable at 1x: each main face has its own pill, the wing one of its own (never added to a main face); at 2x each face has its own', () => {

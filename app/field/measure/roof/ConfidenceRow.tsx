@@ -1,6 +1,8 @@
 'use client';
 // How far to trust the takeoff, in one place under the photo (lib/roof/confidence): a High / Check /
-// Low pill with the house, the photo and the pitch, and at most three reasons, each with what to do
+// Low pill with the house and the photo, the main pitch as a reading (its sign label and gauge
+// numerals, as the page's dock has it: the sheet's dock has room for its two tiles only, so this is
+// where the sheet shows the pitch), and at most three reasons, each with what to do
 // about it. When the house still needs checking the row opens in place on that question ("Is this
 // the right house?" with Right house / Tap the right roof); when Google matched another house than
 // the one typed, a hazard says so ("Google found 12 Elkton Rd, not 878."). It replaces the chip on
@@ -13,7 +15,7 @@ import { checkOnSite, imageryText, pitchText, type RoofFigures, type RoofJob, ty
 import type { Confidence, ConfidenceLevel, ConfidenceReason } from '@/lib/roof/confidence';
 import { checkedText, type LookupCheck } from '@/lib/roof/choices';
 import { HOUSE_CHIP, houseState } from '@/lib/roof/photo';
-import { Banner, Button, CircleCheck, Icon, Info, MapPin, OctagonAlert, Pointer, Tag, TriangleAlert, type LucideIcon, type TagTone } from '@/components/daymark';
+import { Banner, Button, CircleCheck, Icon, Info, MapPin, OctagonAlert, Pointer, SignLabel, Tag, TriangleAlert, type LucideIcon, type TagTone } from '@/components/daymark';
 import type { Picking } from './useTakeoff';
 import { setAdjustOpen } from './adjustOpen';
 
@@ -136,6 +138,7 @@ export function ConfidenceRow({
   check = null,
   picking,
   busy,
+  pitchInDock = false,
   heading,
   onPick,
   onConfirm,
@@ -150,6 +153,8 @@ export function ConfidenceRow({
   picking: Picking;
   /** A lookup is running for this house. */
   busy: boolean;
+  /** The dock shows the pitch (the page's): the row doesn't repeat it. */
+  pitchInDock?: boolean;
   heading?: Ref<HTMLHeadingElement>;
   onPick: (p: Picking) => void;
   onConfirm: () => void;
@@ -163,7 +168,8 @@ export function ConfidenceRow({
   const rooms = (job === 'attic' || job === 'crawlspace') && atticRoomsLikely(result, f);
   const house = houseState(result, confirmed, false, Boolean(confidence.mismatch));
   const photo = imageryText(result);
-  const tags = [pin ? (confirmed ? 'Right roof' : 'Roof you tapped') : HOUSE_CHIP[house], photo ? `Photo ${photo}` : null, f.mainPitch !== null ? `Pitch ${pitchText(f.mainPitch)}` : null].filter(Boolean);
+  const tags = [pin ? (confirmed ? 'Right roof' : 'Roof you tapped') : HOUSE_CHIP[house], photo ? `Photo ${photo}` : null].filter(Boolean);
+  const pitch = !pitchInDock && f.mainPitch !== null ? pitchText(f.mainPitch) : null;
   return (
     <section id={TARGETS.house} aria-labelledby="roof-result-head" className="plate space-y-3 p-3.5">
       <div className="flex items-start gap-2">
@@ -191,7 +197,18 @@ export function ConfidenceRow({
           <HouseAddress result={result} />
         </>
       ) : null}
-      <p className="text-[15px] font-semibold text-ink-2">{tags.join(' · ')}</p>
+      {/* The house and the photo, and the pitch beside them as a reading (as in a dock), so it reads as the pitch. */}
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="min-w-0 text-[15px] font-semibold text-ink-2">{tags.join(' · ')}</p>
+        {pitch ? (
+          <p data-pitch className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap">
+            <SignLabel size={11} tone="ink-2">
+              Pitch
+            </SignLabel>{' '}
+            <span className="gauge-m text-[22px] leading-none text-ink">{pitch}</span>
+          </p>
+        ) : null}
+      </div>
       {confirmed && check && !ask ? (
         <p data-house-checked className="flex items-start gap-2 text-[15px] leading-snug font-semibold text-ink-2">
           <Icon icon={CircleCheck} size="s" className="mt-0.5 shrink-0 text-ok" />

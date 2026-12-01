@@ -5,9 +5,9 @@
 // and faceAt are pure; paintRoofMap needs only a 2D canvas context.
 import { FT_PER_M, MAP_SIZE, mapFrame, mapZoom, type EdgeType, type RoofResult } from './lookup';
 import { EDGE_INFO } from './roofing';
-import { cased, edgeColor, MAP_COLORS, MAP_LINES } from './mapStyle';
+import { cased, edgeColor, edgeLine, MAP_COLORS, MAP_LINES } from './mapStyle';
 
-export { cased, edgeColor, MAP_COLORS, MAP_LINES } from './mapStyle';
+export { cased, EDGE_STYLE, edgeColor, edgeLine, MAP_COLORS, MAP_LINES } from './mapStyle';
 
 export interface Pt {
   x: number;
@@ -178,7 +178,6 @@ export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapSh
   const C = MAP_COLORS;
   const PRINT = MAP_LINES.print;
   const outlineLine = cased(PRINT.outline);
-  const edgeLine = cased(PRINT.edge);
   g.save();
   g.setTransform(k, 0, 0, k, 0, 0);
   g.fillStyle = C.casing;
@@ -226,19 +225,23 @@ export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapSh
     g.stroke();
   }
   if (opts.edges !== false) {
+    // Each type drawn its own way as on screen (solid, heavier, dashes or dots: EDGE_STYLE), on a solid casing.
     for (const e of s.edges) {
-      const info = EDGE_INFO[e.type];
+      const line = edgeLine(e.type, PRINT.edge);
       path(e.pts, false);
       g.setLineDash([]);
+      g.lineCap = 'round';
       g.strokeStyle = C.casing;
-      g.lineWidth = edgeLine.casing / m;
+      g.lineWidth = line.casing / m;
       g.stroke();
-      g.setLineDash(info.dash ? info.dash.map((d) => (d * PRINT.dash) / m) : []);
+      g.setLineDash(line.dash ? line.dash.map((d) => d / m) : []);
+      g.lineCap = line.cap;
       g.strokeStyle = edgeColor(e.type);
-      g.lineWidth = edgeLine.line / m;
+      g.lineWidth = line.line / m;
       g.stroke();
     }
     g.setLineDash([]);
+    g.lineCap = 'round';
   }
   g.font = `800 ${PRINT.font / m}px ${opts.font ?? 'system-ui, sans-serif'}`;
   g.textAlign = 'center';

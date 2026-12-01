@@ -9,6 +9,7 @@ import { ChipGroup, ReadoutTiles, Segmented, StatusBoard } from './choice';
 import { Banner } from './Banner';
 import { StepTrack } from './Brand';
 import { Switch } from './Form';
+import { closeToast } from './Toast';
 import { JOB_BADGE_STATUSES, QUOTE_STATUSES, STATUS_META, StatusBadge, jobBadgeStatus } from './StatusBadge';
 import { Button as LegacyButton, Chips as LegacyChips } from '../ui';
 
@@ -151,5 +152,17 @@ describe('focus and state stay visible', () => {
     expect(out).toContain(' (current step)');
     // Without `done`, passed steps count as done (a plain progress track).
     expect(html(<StepTrack steps={['Customer', 'Areas']} current={1} />)).toContain('Customer<span class="sr-only"> (done)</span>');
+  });
+});
+
+// A screen closes only its own toast (wave 1: a lookup's toast with Undo carried over into the next
+// lookup, but the area's "Square feet 1,970 from satellite" must not go when the sheet closes after Use).
+describe('toasts', () => {
+  it('dismiss closes the toast it is given, or whichever is up when given none', () => {
+    const up = { id: 7, message: 'Face 3 left out' };
+    expect(closeToast(up, 7)).toBeNull();
+    expect(closeToast(up, 6)).toBe(up);
+    expect(closeToast(up)).toBeNull();
+    expect(closeToast(null, 7)).toBeNull();
   });
 });

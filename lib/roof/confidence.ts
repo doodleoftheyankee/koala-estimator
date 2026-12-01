@@ -7,8 +7,8 @@
 // Also the one mapping of Roof Takeoff's English warnings to codes (readWarning), so the app
 // decides by code instead of matching their wording in several places. Pure.
 import { addressMismatch, type AddressMismatch } from './address';
-import { checkOnSite, imageryText, MEDIUM_PHOTO, NO_ROOF_MESSAGE, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, type RoofChoices, type RoofResult } from './lookup';
-import { defaultRoles, facesWithRole, lowerRoofQuestion, openQuestions, roofStructures, type RoofStructure, type StructureRoles } from './structures';
+import { checkOnSite, DEFAULT_OVERHANG_IN, imageryText, LEFT_OUT_TOO_BIG, MEDIUM_PHOTO, NO_ROOF_MESSAGE, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, type RoofChoices, type RoofResult } from './lookup';
+import { defaultRoles, insideWalls, lowerRoofQuestion, openQuestions, partFloorSqft, roofStructures, type RoofStructure, type StructureRoles } from './structures';
 import { koalaWording, warningCode, type WarningCode } from './warnings';
 
 // ---------------------------------------------------------------------------------------------
@@ -107,6 +107,8 @@ export interface ConfidenceInput {
   /** The structures and their roles (default: worked out from the result, with the starting roles). */
   structures?: readonly RoofStructure[];
   roles?: StructureRoles;
+  /** The overhang chosen, for a lower roof's floor inside the walls (default 12"). */
+  overhangIn?: number;
 }
 
 const FIX = {
@@ -151,7 +153,7 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
 
   // Lower roofs nobody has answered.
   const open = openQuestions(structures, roles);
-  if (open.length === 1) add('lower_unanswered', 'check', lowerRoofQuestion(open[0]!), FIX.lower, { blocking: true });
+  if (open.length === 1) add('lower_unanswered', 'check', lowerRoofQuestion(open[0]!, partFloorSqft(r, open[0]!, input.overhangIn ?? DEFAULT_OVERHANG_IN)), FIX.lower, { blocking: true });
   else if (open.length > 1) add('lower_unanswered', 'check', `${open.length} lower roofs: what is under them?`, FIX.lower, { blocking: true });
 
   // The measurements.
@@ -259,8 +261,9 @@ function facesWords(ns: readonly number[]): string {
  * "Check on site" on paper (the printed report and Copy summary), which go out without the screen's
  * house check and question, so what isn't settled yet comes first: another house than the one
  * typed, not confirmed ("Not confirmed: Google found 12 Elkton Rd, not 878."), and each lower roof
- * nobody has answered ("Not answered: Lower roof (faces 3 and 4, about 580 sq ft) is left out of
- * these numbers; +520 sq ft if it is living space."). Then checkOnSite's list in words for paper.
+ * nobody has answered ("Not answered: Lower roof (faces 3 and 4, 520 sq ft inside the walls) is left
+ * out of these numbers.", its one number). Then checkOnSite's list in words for paper. Parts left
+ * out that add up to more than the whole roof (so no attic floor) are said first.
  */
 export function paperChecks(
   r: RoofResult,
@@ -269,13 +272,11 @@ export function paperChecks(
 ): string[] {
   const f = roofFigures(r, choices);
   const out: string[] = [];
+  // No attic floor to go by (never a bare 0 without why).
+  if (f.overLeftOut) out.push(LEFT_OUT_TOO_BIG);
   if (!input.confirmed && input.mismatch) out.push(`Not confirmed: ${input.mismatch.text}`);
-  for (const s of input.open) {
-    const living = roofFigures(r, { ...choices, ...facesWithRole(input.structures, choices, s.id, 'living', 'house') });
-    const adds = roundSqft(living.floorSqft) - roundSqft(f.floorSqft);
-    const size = comma(roundSqft(s.groundM2 * SQFT_PER_M2));
-    out.push(`Not answered: ${s.name} (${facesWords(s.faces)}, about ${size} sq ft) is left out of these numbers${adds > 0 ? `; +${comma(adds)} sq ft if it is living space` : ''}.`);
-  }
+  // Each lower roof by the one number the screen says it by (its floor inside the walls).
+  for (const s of input.open) out.push(`Not answered: ${s.name} (${facesWords(s.faces)}, ${insideWalls(partFloorSqft(r, s, choices.overhangIn))}) is left out of these numbers.`);
   // Another house than typed is said above (in place of the rough placement).
   return [...out, ...checkOnSite(r, f, 'attic', input.confirmed || Boolean(input.mismatch), true)];
 }

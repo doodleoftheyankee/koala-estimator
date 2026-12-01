@@ -2,12 +2,15 @@
 // Google's aerial photo with the roof drawn on it, the place where faces are found and switched.
 // Two views, chosen in the photo's corner (Faces | Edges):
 //   Faces (the Insulation view, the default): the outline on a thin casing, each face washed faintly
-//     with its square feet on a pill (seen from above), faces left out hatched, a lower roof that
-//     needs an answer outlined in hi-vis ("580?"), and a part answered Garage washed with a dotted
-//     edge and its garage ceiling on its pill ("Garage 520": counted in the Garage area, not left
-//     out). A face's number is on its pill while its part of the roof is open in the list.
-//   Edges: each roof edge in its colour on an ink casing, with its length on it, and the map key in
-//     a strip at the foot of the photo ("Map key").
+//     with its square feet on a pill (its share of the floor inside the walls, so the faces counted
+//     add up to the attic floor in the dock), faces left out hatched, a lower roof that needs an
+//     answer outlined in hi-vis with its one number ("520?", as the question says it), and a part
+//     answered Garage washed with a dotted edge and its garage ceiling on its pill ("Garage 520":
+//     counted in the Garage area, not left out). A face's number is on its pill while its part of
+//     the roof is open in the list.
+//   Edges: each roof edge in its colour on an ink casing and drawn its own way (solid, heavier,
+//     dashes or dots, so the edges are told apart without colour too), with its length on it, and
+//     the map key in a strip at the foot of the photo ("Map key"), each type with its line.
 // A chip says north and the scale ("N↑ · 25 ft"). On a short frame (a small phone) the controls and
 // chips sit in one strip along its foot and the roof is fitted above it, so none covers the roof.
 // While the house check is open, Google's point
@@ -17,9 +20,9 @@
 // scroll keeps working while the photo is at its fit. While the estimator picks the right roof the
 // zoom stays, the photo pans, the pills step aside, and a tap marks that spot.
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
-import { MAP_SIZE, mapFrame, roundFt, roundSqft, type LatLng, type RoofResult } from '@/lib/roof/lookup';
+import { floorPerGround, MAP_SIZE, mapFrame, roundFt, roundSqft, type EdgeType, type LatLng, type RoofResult } from '@/lib/roof/lookup';
 import { EDGE_INFO, edgeFeet, presentEdges } from '@/lib/roof/roofing';
-import { cased, edgeColor, faceAt, MAP_COLORS, MAP_LINES, mapShapes, satelliteUrl, svgPoints, type MapShapes, type Pt } from '@/lib/roof/draw';
+import { cased, edgeColor, edgeLine, faceAt, MAP_COLORS, MAP_LINES, mapShapes, satelliteUrl, svgPoints, type MapShapes, type Pt } from '@/lib/roof/draw';
 import { SCREEN_HATCH } from '@/lib/roof/mapStyle';
 import { atFit, clampView, fitView, frameToPhoto, MAX_ZOOM, panView, photoToFrame, viewBox, zoomAt, type MapView } from '@/lib/roof/mapView';
 import { num } from '@/lib/format';
@@ -84,7 +87,7 @@ const SHORT_FRAME = 240;
 /** The strip's height with its margins (px): a 44 px control and 6 px either side. */
 const STRIP_PX = 56;
 
-const NO_GARAGE: ReadonlyMap<string, number> = new Map();
+const NO_PARTS: ReadonlyMap<string, number> = new Map();
 
 export function RoofMap({
   result,
@@ -92,7 +95,8 @@ export function RoofMap({
   structures,
   roles,
   garageView = false,
-  garageSqft = NO_GARAGE,
+  partSqft = NO_PARTS,
+  overhangIn,
   layer,
   onLayer,
   picking,
@@ -109,8 +113,13 @@ export function RoofMap({
   roles: StructureRoles;
   /** A garage area's photo: its faces are counted or left out like any (no Garage drawing). */
   garageView?: boolean;
-  /** The garage ceiling of each part answered Garage (by structure id), for its pill. */
-  garageSqft?: ReadonlyMap<string, number>;
+  /**
+   * Each part's one number (lib/roof/structures partFloorSqft, by structure id): the pill of a lower
+   * roof waiting for its answer ("520?") and of a part answered Garage ("Garage 520").
+   */
+  partSqft?: ReadonlyMap<string, number>;
+  /** The overhang chosen: each face's pill is its share of the floor inside the walls at it. */
+  overhangIn: number;
   layer: MapLayer;
   onLayer: (l: MapLayer) => void;
   picking: Picking;
@@ -179,8 +188,9 @@ export function RoofMap({
     const states = new Map(stateKey.split(' ').map((x) => [Number(x.replace(/\D+$/, '')), x.replace(/^\d+/, '') as FaceState]));
     const shown = new Set(numberedKey ? numberedKey.split(',').map(Number) : []);
     const group = (n: number) => `${partOf.get(n)?.id ?? `f${n}`}:${states.get(n) ?? 'in'}`;
-    // A part waiting for its answer, or answered Garage, has one pill for all its faces.
-    const faces = pillFaces(result, shapes, group).map((f) => (WHOLE.has(states.get(f.n) ?? 'in') ? { ...f, whole: true } : f));
+    // A part waiting for its answer, or answered Garage, has one pill for all its faces. Each face's
+    // pill is its share of the floor inside the walls (the faces counted add up to the attic floor).
+    const faces = pillFaces(result, shapes, group, floorPerGround(result, overhangIn)).map((f) => (WHOLE.has(states.get(f.n) ?? 'in') ? { ...f, whole: true } : f));
     const fitBox = viewBox(fit, aspect);
     const perPx = fitBox.w / Math.max(1, W);
     const avoid = zonesKey
@@ -202,9 +212,10 @@ export function RoofMap({
           const nums = ns.some((n) => plain.has(n)) ? [] : ns.filter((n) => shown.has(n));
           const ask = ns.some((n) => states.get(n) === 'ask');
           const lead = nums.length ? `${nums.join('+')} · ` : '';
-          const garage = states.get(ns[0]!) === 'garage' ? garageSqft.get(partOf.get(ns[0]!)?.id ?? '') : undefined;
-          if (garage !== undefined) return ns.some((n) => brief.has(n)) ? `${lead}Garage` : `${lead}Garage ${num(roundSqft(garage))}`;
-          return `${lead}${pillText(value)}${ask ? '?' : ''}`;
+          // A whole part's pill says the part's one number (as its question, row and the Garage area do).
+          const part = WHOLE.has(states.get(ns[0]!) ?? 'in') ? partSqft.get(partOf.get(ns[0]!)?.id ?? '') : undefined;
+          if (states.get(ns[0]!) === 'garage' && part !== undefined) return ns.some((n) => brief.has(n)) ? `${lead}Garage` : `${lead}Garage ${num(roundSqft(part))}`;
+          return `${lead}${pillText(part ?? value)}${ask ? '?' : ''}`;
         },
       });
     const none = new Set<number>();
@@ -225,7 +236,7 @@ export function RoofMap({
       L = lay(new Set([...plain, ...brief]), brief);
     }
     return L.pills;
-  }, [layoutScale, layer, result, shapes, partOf, stateKey, numberedKey, zonesKey, fit, aspect, W, garageSqft]);
+  }, [layoutScale, layer, result, shapes, partOf, stateKey, numberedKey, zonesKey, fit, aspect, W, partSqft, overhangIn]);
   const edgeLabels = useMemo(
     () => (layoutScale && layer === 'edges' ? placeEdgeLabels(shapes.edges.map((e, i) => ({ key: `e${String(i).padStart(3, '0')}`, pts: e.pts, text: feet(roundFt(e.ft)) })), { scale: layoutScale }) : []),
     [layoutScale, layer, shapes.edges],
@@ -248,7 +259,6 @@ export function RoofMap({
 
   const C = MAP_COLORS;
   const outline = cased(MAP_LINES.screen.outline);
-  const edge = cased(MAP_LINES.screen.edge);
   const mark = cased(MAP_LINES.screen.mark);
   const unit = (px: number) => (S > 0 ? px / S : 0);
   const pillUnit = (px: number) => (layoutScale > 0 ? px / layoutScale : 0);
@@ -329,21 +339,25 @@ export function RoofMap({
               </g>
             ))}
             {showEdges
-              ? shapes.edges.map((e, i) => (
-                  <g key={`e${i}`} data-edge={e.type}>
-                    <polyline points={svgPoints(e.pts)} fill="none" stroke={C.casing} strokeWidth={edge.casing} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-                    <polyline
-                      points={svgPoints(e.pts)}
-                      fill="none"
-                      stroke={edgeColor(e.type)}
-                      strokeWidth={edge.line}
-                      strokeDasharray={EDGE_INFO[e.type].dash?.join(' ')}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  </g>
-                ))
+              ? shapes.edges.map((e, i) => {
+                  // Its colour, and its own line (solid, heavier, dashes or dots) for telling it apart without colour.
+                  const line = edgeLine(e.type, MAP_LINES.screen.edge);
+                  return (
+                    <g key={`e${i}`} data-edge={e.type}>
+                      <polyline points={svgPoints(e.pts)} fill="none" stroke={C.casing} strokeWidth={line.casing} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+                      <polyline
+                        points={svgPoints(e.pts)}
+                        fill="none"
+                        stroke={edgeColor(e.type)}
+                        strokeWidth={line.line}
+                        strokeDasharray={line.dash?.join(' ')}
+                        strokeLinecap={line.cap}
+                        strokeLinejoin="round"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </g>
+                  );
+                })
               : null}
             {/* A lower roof waiting for an answer: dashed hi-vis, so the question under the photo points at it. */}
             {!picks
@@ -759,16 +773,27 @@ function SpotMarker({ at, w, h }: { at: Pt; w: number; h: number }) {
 }
 
 /** A line swatch for the map key: the colour on its ink casing (dashed for a pitch break). */
-export function Swatch({ color, dash, thin }: { color: string; dash?: boolean; thin?: boolean }) {
+export function Swatch({ color, thin }: { color: string; thin?: boolean }) {
   return (
     <span
       aria-hidden
       className={cx('inline-block w-6 shrink-0 rounded-full', thin ? 'h-1.5' : 'h-2.5')}
       style={{
-        background: dash ? `repeating-linear-gradient(90deg, ${color} 0 5px, ${MAP_COLORS.casing} 5px 8px)` : color,
+        background: color,
         boxShadow: `0 0 0 2px ${MAP_COLORS.casing}`,
       }}
     />
+  );
+}
+
+/** An edge type's key: a short piece of its line as the photo draws it (its colour on the casing, and its dashes or weight). */
+export function EdgeSwatch({ type }: { type: EdgeType }) {
+  const line = edgeLine(type, MAP_LINES.screen.edge);
+  return (
+    <svg aria-hidden data-edge-key={type} width={30} height={12} viewBox="0 0 30 12" className="shrink-0">
+      <line x1={3} y1={6} x2={27} y2={6} stroke={MAP_COLORS.casing} strokeWidth={line.casing} strokeLinecap="round" />
+      <line x1={3} y1={6} x2={27} y2={6} stroke={edgeColor(type)} strokeWidth={line.line} strokeDasharray={line.dash?.join(' ')} strokeLinecap={line.cap} />
+    </svg>
   );
 }
 
@@ -790,7 +815,7 @@ function MapLegend({ result, leftOut, garage }: { result: RoofResult; leftOut: b
   for (const k of presentEdges(ft))
     items.push(
       <li key={k} className="flex items-center gap-2">
-        <Swatch color={edgeColor(k)} dash={Boolean(EDGE_INFO[k].dash)} />
+        <EdgeSwatch type={k} />
         <span>
           {EDGE_INFO[k].label} <b className="gauge-m text-[16px] whitespace-nowrap">{feet(roundFt(ft[k]))}</b>
         </span>

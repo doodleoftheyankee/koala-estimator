@@ -107,7 +107,7 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
   const wastePct = state.wastePct ?? DEFAULT_WASTE;
   const confirmed = state.confirmed;
   // The typed address (the page's box, or the estimate's) against Google's: another house is a reason to check.
-  const confidence = useMemo(() => (result ? roofConfidence(result, { confirmed, typed: near, structures, roles }) : null), [result, confirmed, near, structures, roles]);
+  const confidence = useMemo(() => (result ? roofConfidence(result, { confirmed, typed: near, structures, roles, overhangIn }) : null), [result, confirmed, near, structures, roles, overhangIn]);
   const data = useMemo(() => {
     if (!result || !houseChoices || !last) return null;
     // The report's "Check on site" is the house's, in its words for paper, and says first what the
@@ -243,16 +243,43 @@ export function faceTap(structures: readonly RoofStructure[], roles: StructureRo
   return { kind: 'face', excluded, on };
 }
 
+/**
+ * Whether an answer or a face tapped on the photo is said in a toast with Undo. Not while the dock
+ * still waits for something on screen above it (the house check, or a lower roof still to answer
+ * after this change) or the estimator picks the right roof: the toast sits just above the dock and
+ * would cover it ("Right house" on a 375 x 667 phone). The change shows in the dock's number, which
+ * flashes and is announced, and an answer can be changed under Adjust.
+ */
+export function toastQuiet(t: { needsConfirm: boolean; picking: Picking; openAfter: number }): boolean {
+  return t.needsConfirm || t.picking !== 'off' || t.openAfter > 0;
+}
+
+/**
+ * What a toast from the takeoff belongs to: the house, the lookup on screen, and the screen it was
+ * said on (the result shown, no house check, not picking). When this changes (a new lookup starts or
+ * lands, another house, the house check opens again, the estimator picks the right roof) the toast
+ * goes, so it never carries over into the next lookup or sits over the house check.
+ */
+export function toastScope(t: { address: string; lookupId: string | null; running: boolean; needsConfirm: boolean; picking: Picking }): string {
+  const pick = t.picking === 'off' ? 'off' : t.picking === 'tap' ? 'tap' : `${t.picking.lat},${t.picking.lng}`;
+  return JSON.stringify([t.address, t.lookupId, t.running, t.needsConfirm, pick]);
+}
+
 /** What screen readers hear about the lookup: its status only (not the seconds, not every number change). */
 export function statusText(state: Pick<HouseLookup, 'running' | 'last'>, label: string): string {
   if (state.running) return state.running.pin ? 'Looking up the roof you tapped.' : `Looking up ${label}.`;
   return state.last ? `Found the roof${state.last.reused ? ': a saved lookup' : ''}.` : '';
 }
 
-/** The next steps a failed lookup offers besides Try again (each screen has its own). */
+/**
+ * The next steps a failed lookup can offer besides Try again (each screen has its own; which of
+ * them a failure shows is lib/roof/failure's).
+ */
 export interface FailedSteps {
-  /** The area sheet: measure the area by hand instead. */
+  /** Measure by hand instead: the sheet opens Measure for its area; the page starts an estimate at the address and opens Measure on its Attic. */
   onMeasure?: () => void;
   /** The page: put the cursor back in the address box. */
   onEditAddress?: () => void;
+  /** Look up the roof where the phone is (only where the browser can say where it is). */
+  onUseLocation?: () => void;
 }
