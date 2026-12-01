@@ -4,9 +4,9 @@ import { authorize } from '@/lib/server/auth';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { serverEnv } from '@/lib/env';
-import { addressKey, isRoofResult, LOOKUPS_PER_HOUR, parseLatLng, RESULT_FORMAT, roofRequestSchema } from '@/lib/roof/lookup';
+import { addressKey, isRoofResult, LOOKUPS_PER_HOUR, parseLatLng, roofRequestSchema } from '@/lib/roof/lookup';
 import { finishLookup, savedLookup } from '@/lib/roof/log';
-import { recentLookups, RECENT_LIMIT, type RecentRow } from '@/lib/roof/recent';
+import { readRecentRows, recentLookups, type RecentRow } from '@/lib/roof/recent';
 import { fetchTakeoff, NOT_CONFIGURED, RoofLookupError } from '@/lib/roof/takeoff';
 
 // Satellite roof lookup. POST: look an address (or a spot the estimator tapped on the photo) up on
@@ -22,7 +22,9 @@ import { fetchTakeoff, NOT_CONFIGURED, RoofLookupError } from '@/lib/roof/takeof
 // client, so row-level security decides what they see.
 
 export const runtime = 'nodejs';
-export const maxDuration = 60;
+// Longer than the wait on Roof Takeoff (lib/roof/lookup LOOKUP_TIMEOUT_MS, 75 s), itself longer than
+// Roof Takeoff's own 60 s, with room for the checks before the call and the log after it.
+export const maxDuration = 90;
 
 const ROLES = ['owner', 'office', 'estimator'] as const;
 
@@ -104,9 +106,6 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({ lookupId, result, reused: false, lookedUpAt: reserved.created_at as string });
 }
 
-/** The rows the recent list needs, with the stored result: its numbers are worked out here as the lookup opens (lib/roof/recent); the phone gets only those. */
-const RECENT_COLUMNS = 'id, created_at, created_by, address, pin_lat, pin_lng, matched:result->address, point:result->point, roof:result->roofM2, result';
-
 /**
  * GET → whether the lookup is switched on, so the app can say so before anyone waits.
  * ?recent=1 → { lookups }: recent finished lookups the caller may see, one per house.
@@ -119,15 +118,13 @@ export async function GET(request: NextRequest) {
 
   if (sp.has('recent')) {
     const supabase = await createClient();
-    const { data, error: readError } = await supabase
-      .from('roof_lookups')
-      .select(RECENT_COLUMNS)
-      .eq('status', 'done')
-      .eq('result->>format', String(RESULT_FORMAT))
-      .order('created_at', { ascending: false })
-      .limit(RECENT_LIMIT * 4);
-    if (readError) return fail(`Could not read recent lookups: ${readError.message}`, 500, 'failed');
-    const rows = (data ?? []) as unknown as RecentRow[];
+    // Summary columns only (the numbers saved as each lookup finished), never the stored results.
+    let rows: RecentRow[];
+    try {
+      rows = await readRecentRows(supabase);
+    } catch (e) {
+      return fail(`Could not read recent lookups: ${(e as Error).message}`, 500, 'failed');
+    }
     // The owner sees everyone's lookups: say whose they are.
     const others = [...new Set(rows.map((r) => r.created_by).filter((id) => id !== profile.userId))];
     const names: Record<string, string> = {};

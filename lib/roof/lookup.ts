@@ -20,8 +20,19 @@ export const LOOKUPS_PER_HOUR = 30;
 export const REUSE_HOURS = 24;
 /** Two map pins this close (meters) are the same spot. */
 export const SAME_PIN_M = 2;
-/** Give up on Roof Takeoff a little before the route's 60 s limit, so the phone gets a clear answer. */
-export const LOOKUP_TIMEOUT_MS = 55_000;
+/**
+ * How long Roof Takeoff may take over one lookup: its own limit (its vercel.json gives
+ * api/takeoff.js maxDuration 60). By then it has answered, or the platform has answered for it.
+ */
+export const PARTNER_BUDGET_MS = 60_000;
+/**
+ * How long this app waits on Roof Takeoff: longer than its own limit (P1-G), so a lookup it finishes
+ * near the limit (Google already paid) is used instead of thrown away, and its own timeout comes back
+ * in its words. The routes that wait (app/api/roof, app/api/roof/check: maxDuration 90) outlast this
+ * by the checks before the call and the log after it; 90 s is within what this project already runs
+ * (the photo reads and the nightly run use 300). lib/roof/takeoff.test.ts keeps the three in step.
+ */
+export const LOOKUP_TIMEOUT_MS = PARTNER_BUDGET_MS + 15_000;
 /** Roof overhang choices in inches: the attic floor and wall run come in from the roof edge by this. */
 export const OVERHANG_CHOICES = [0, 6, 12, 18, 24] as const;
 export const DEFAULT_OVERHANG_IN = 12;
@@ -545,7 +556,7 @@ export const PICK_WORDS: Record<RoofPick, { label: string; note: string }> = {
  * `paper`: in the words of the printed report and the copied summary, which have no photo below
  * and nothing to turn off.
  */
-export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirmed: boolean, paper = false): string[] {
+export function checkOnSite(r: RoofResult, f: Pick<RoofFigures, 'wallRunRough' | 'unmatchedSqft' | 'unmatchedOut'>, job: RoofJob, confirmed: boolean, paper = false): string[] {
   const out: string[] = [];
   if (r.precision !== 'ROOFTOP' && !confirmed) {
     if (paper) {

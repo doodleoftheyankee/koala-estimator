@@ -256,7 +256,16 @@ export function setLookupWaste(estimateId: string | null, address: string, waste
 export function setLookupFaces(estimateId: string | null, address: string, group: FaceGroup, faces: FaceChoices, roles?: StructureAnswers): void {
   const key = houseKey(estimateId, address);
   const h = houses.get(key) ?? EMPTY;
-  patch(key, { faces: { ...h.faces, [group]: faces }, ...(roles ? { roles: { ...h.roles, ...roles } } : {}) });
+  patch(key, { faces: { ...h.faces, [group]: faces }, ...(roles ? { roles: withAnswers(h.roles, roles) } : {}) });
+}
+
+/**
+ * The answers with these given; the same object when none of them changes one, so a face toggle
+ * (which answers nothing) leaves the answers, and everything worked out from them, as they were
+ * (P1-G: what doesn't show the faces doesn't render again).
+ */
+function withAnswers(was: StructureAnswers, answers: StructureAnswers): StructureAnswers {
+  return Object.entries(answers).some(([id, role]) => was[id] !== role) ? { ...was, ...answers } : was;
 }
 
 /**
@@ -267,7 +276,7 @@ export function setLookupFaces(estimateId: string | null, address: string, group
 export function setLookupRoles(estimateId: string | null, address: string, roles: StructureAnswers, faces: Partial<Record<FaceGroup, FaceChoices>> = {}): void {
   const key = houseKey(estimateId, address);
   const h = houses.get(key) ?? EMPTY;
-  patch(key, { roles: { ...h.roles, ...roles }, faces: { ...h.faces, ...faces } });
+  patch(key, { roles: withAnswers(h.roles, roles), faces: { ...h.faces, ...faces } });
 }
 
 /** Puts back a house's face choices and answers as they were (Undo). */

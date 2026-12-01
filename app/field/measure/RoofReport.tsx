@@ -1,12 +1,17 @@
 'use client';
 // The printed roof takeoff: one letter page, on paper colours, put straight onto <body> so that in
 // print it is the only thing shown (app/globals.css hides the rest of the app while it is there).
-// On screen it is never seen. The aerial photo is painted with the outline, the edges and the face
-// numbers onto a canvas and kept as an image, because a page's own drawing doesn't always print.
+// It is made only for paper (P1-G): nothing of it is on the page until a print, so a face toggle
+// never renders it or paints its photo. Print in the ⋯ menu (readyForPaper) puts it on with the
+// house's numbers as they are then and waits for its photo before the print dialog; the browser's
+// own print (beforeprint, which can't wait) puts it on at once, painting the photo from the copy
+// already loaded. After the print (afterprint) it goes again. The aerial photo is painted with the
+// outline, the edges and the face numbers onto a canvas and kept as an image, because a page's own
+// drawing doesn't always print.
 // Daymark on paper: ink on white (print is always the Day theme), gauge numerals for the numbers,
 // sign labels for the heads, and the photo's lines on their ink casing, as on screen.
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { createPortal } from 'react-dom';
+import { memo, useEffect, useRef, useState, type Ref } from 'react';
+import { createPortal, flushSync } from 'react-dom';
 import { pitchText, roundFt, roundSqft, type RoofResult } from '@/lib/roof/lookup';
 import { COMPANY, EDGE_INFO, EDGES_NOT_MEASURED, oneDecimal, overhangUsed, REPORT_FOOTER, reportFaceColumns, squaresLabel, type TakeoffData, type TakeoffFace } from '@/lib/roof/roofing';
 import { checkedWords } from '@/lib/roof/insulation';
@@ -18,49 +23,72 @@ const sqft = (n: number | null) => (n === null ? '–' : `${comma(roundSqft(n))}
 /** The printed photo is 960 pixels square: sharp at about 3 inches wide. */
 const PHOTO_PX = 960;
 
+/** What the report shows: the house's numbers, its lookup and the faces left out, as they are when it is printed. */
+export interface ReportSource {
+  data: TakeoffData;
+  result: RoofResult;
+  excluded: readonly number[];
+}
 
-const noSubscribe = () => () => undefined;
-/** True once on the phone (portals need the page's body). */
-const useMounted = () =>
-  useSyncExternalStore(
-    noSubscribe,
-    () => true,
-    () => false,
-  );
+/** A satellite photo, loading or loaded, once per house (the map shows the same one, so it usually comes from the browser's cache). */
+interface Photo {
+  img: HTMLImageElement;
+  state: 'loading' | 'loaded' | 'failed';
+  loaded: Promise<HTMLImageElement | null>;
+}
+const photos = new Map<string, Photo>();
+function satellitePhoto(url: string): Photo {
+  const had = photos.get(url);
+  if (had) return had;
+  const img = new Image();
+  const photo: Photo = { img, state: 'loading', loaded: Promise.resolve(null) };
+  photo.loaded = new Promise((resolve) => {
+    img.onload = () => {
+      photo.state = 'loaded';
+      resolve(img);
+    };
+    img.onerror = () => {
+      photo.state = 'failed';
+      resolve(null);
+    };
+  });
+  img.src = url;
+  // A few houses at most.
+  if (photos.size >= 4) photos.delete(photos.keys().next().value!);
+  photos.set(url, photo);
+  return photo;
+}
 
-/** The aerial photo with the outline, edges and face numbers, as an image; null until it is painted. */
-function useReportPhoto(result: RoofResult, excluded: readonly number[]): string | null {
-  const [photo, setPhoto] = useState<{ key: string; url: string } | null>(null);
-  const key = `${satelliteUrl(result)}|${result.edges.length}|${excluded.join(',')}`;
-  useEffect(() => {
-    let live = true;
-    const paint = async (img: HTMLImageElement | null) => {
-      // The face numbers in the app's number face (Archivo), once it has loaded.
-      await document.fonts?.ready;
-      if (!live) return;
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = PHOTO_PX;
-      const g = canvas.getContext('2d');
-      if (!g) return;
-      const font = getComputedStyle(document.body).getPropertyValue('--f-num').trim() || undefined;
-      paintRoofMap(g, PHOTO_PX, mapShapes(result, excluded), img, { font });
-      try {
-        setPhoto({ key, url: canvas.toDataURL('image/jpeg', 0.86) });
-      } catch {
-        // A photo the browser won't let us copy: the report goes without it.
-      }
-    };
-    const img = new Image();
-    img.onload = () => void paint(img);
-    img.onerror = () => void paint(null);
-    img.src = satelliteUrl(result);
-    return () => {
-      live = false;
-    };
-    // The key holds everything the picture depends on.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
-  return photo?.key === key ? photo.url : null;
+/** Everything the painted photo depends on. */
+const photoKey = (s: ReportSource) => `${satelliteUrl(s.result)}|${s.result.edges.length}|${s.excluded.join(',')}`;
+
+/** The photo with the outline, edges and face numbers painted on, as an image; null when the browser won't let us copy it. */
+function paintPhoto(s: ReportSource, img: HTMLImageElement | null): string | null {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = PHOTO_PX;
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  // The face numbers in the app's number face (Archivo).
+  const font = getComputedStyle(document.body).getPropertyValue('--f-num').trim() || undefined;
+  paintRoofMap(g, PHOTO_PX, mapShapes(s.result, s.excluded), img, { font });
+  try {
+    return canvas.toDataURL('image/jpeg', 0.86);
+  } catch {
+    // A photo the browser won't let us copy: the report goes without it.
+    return null;
+  }
+}
+
+/** The report on screen's way to get onto paper (one takeoff is on screen at a time). */
+let getReady: (() => Promise<void>) | null = null;
+
+/**
+ * Print in the ⋯ menu, before window.print(): puts the report on the page with the house's numbers
+ * as they are now and its photo painted (and decoded), so the print dialog captures all of it.
+ * Nothing to wait for when no report is on screen.
+ */
+export async function readyForPaper(): Promise<void> {
+  await getReady?.();
 }
 
 /**
@@ -100,10 +128,72 @@ export function reportNote(data: TakeoffData): string {
 
 const tenths = (v: number) => (Math.round(v * 10) / 10).toFixed(1);
 
-export function RoofReport({ data, result, excluded }: { data: TakeoffData; result: RoofResult; excluded: readonly number[] }) {
-  const mounted = useMounted();
-  const photo = useReportPhoto(result, excluded);
-  if (!mounted) return null;
+/**
+ * The report, only while printing. `read` gives the house's numbers as they are (it is stable, so a
+ * face toggle doesn't render this); `photoUrl` is the house's satellite photo, loaded once here so
+ * the browser's own print can paint it at once.
+ */
+export const RoofReport = memo(function RoofReport({ read, photoUrl }: { read: () => ReportSource | null; photoUrl: string }) {
+  const [paper, setPaper] = useState<{ source: ReportSource; photo: string | null } | null>(null);
+  const img = useRef<HTMLImageElement>(null);
+  const painted = useRef<{ key: string; url: string | null } | null>(null);
+  useEffect(() => {
+    satellitePhoto(photoUrl);
+  }, [photoUrl]);
+  useEffect(() => {
+    let live = true;
+    const remember = (s: ReportSource, url: string | null) => {
+      painted.current = { key: photoKey(s), url };
+      return url;
+    };
+    const kept = (s: ReportSource) => (painted.current?.key === photoKey(s) ? painted.current : null);
+    // Now, when the photo has loaded (undefined while it is still loading).
+    const paintNow = (s: ReportSource): string | null | undefined => {
+      const k = kept(s);
+      if (k) return k.url;
+      const p = satellitePhoto(satelliteUrl(s.result));
+      return p.state === 'loading' ? undefined : remember(s, paintPhoto(s, p.state === 'loaded' ? p.img : null));
+    };
+    const paintSoon = async (s: ReportSource) => {
+      const k = kept(s);
+      if (k) return k.url;
+      const loaded = await satellitePhoto(satelliteUrl(s.result)).loaded;
+      await document.fonts?.ready;
+      return remember(s, paintPhoto(s, loaded));
+    };
+    const ready = async () => {
+      const source = read();
+      if (!source) return;
+      const photo = await paintSoon(source);
+      if (!live) return;
+      flushSync(() => setPaper({ source, photo }));
+      await img.current?.decode().catch(() => undefined);
+    };
+    getReady = ready;
+    const before = () => {
+      const source = read();
+      if (!source) return;
+      const now = paintNow(source);
+      flushSync(() => setPaper({ source, photo: now ?? null }));
+      // Still loading: it follows (on paper only if the print waits; Print in the ⋯ menu does).
+      if (now === undefined) void paintSoon(source).then((photo) => live && setPaper((p) => (p?.source === source ? { source, photo } : p)));
+    };
+    const after = () => setPaper(null);
+    window.addEventListener('beforeprint', before);
+    window.addEventListener('afterprint', after);
+    return () => {
+      live = false;
+      if (getReady === ready) getReady = null;
+      window.removeEventListener('beforeprint', before);
+      window.removeEventListener('afterprint', after);
+    };
+  }, [read]);
+  if (!paper) return null;
+  return <ReportPaper {...paper.source} photo={paper.photo} imgRef={img} />;
+});
+
+/** The report itself, on <body>. */
+function ReportPaper({ data, result, excluded, photo, imgRef }: ReportSource & { photo: string | null; imgRef: Ref<HTMLImageElement> }) {
   const shaded = result.faces.some((f) => excluded.includes(f.n));
   const nums = reportNumbers(data);
   const columns = reportFaceColumns(data.faces.length);
@@ -123,7 +213,7 @@ export function RoofReport({ data, result, excluded }: { data: TakeoffData; resu
         <figure className="m-0 space-y-1">
           {photo ? (
             // eslint-disable-next-line @next/next/no-img-element -- a painted data URL
-            <img src={photo} alt="Aerial photo with the roof outline, the roof edges and the face numbers" className="block aspect-square w-full max-w-[3.1in] rounded-[4px] bg-frame" />
+            <img ref={imgRef} src={photo} alt="Aerial photo with the roof outline, the roof edges and the face numbers" className="block aspect-square w-full max-w-[3.1in] rounded-[4px] bg-frame" />
           ) : (
             <div className="flex aspect-square w-full max-w-[3.1in] items-center justify-center rounded-[4px] bg-draft-fill text-[8pt] text-ink-2">Aerial photo not loaded</div>
           )}

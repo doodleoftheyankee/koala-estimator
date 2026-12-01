@@ -7,7 +7,7 @@
 //            and the one action (Start an estimate here / Use 1,970 sq ft); when it can't be used
 //            yet, the reason is a link to what is open (the house check, a lower roof, the faces).
 // Also the source line under Adjust: the photo's month, when it was looked up, and New lookup.
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { pitchText, roundSqft, whenText, type LatLng, type RoofResult } from '@/lib/roof/lookup';
 import { bandRange } from '@/lib/roof/confidence';
 import { sourceLine } from '@/lib/roof/photo';
@@ -138,7 +138,7 @@ export function TakeoffDock({
  * looked up ("Saved lookup from today 7:30 AM" for one the server had), and New lookup (a fresh,
  * paid lookup of the same house).
  */
-export function SourceLine({ result, last, busy, onNewLookup }: { result: RoofResult; last: RoofLookup; busy: boolean; onNewLookup: () => void }) {
+export const SourceLine = memo(function SourceLine({ result, last, busy, onNewLookup }: { result: RoofResult; last: RoofLookup; busy: boolean; onNewLookup: () => void }) {
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-solid border-line pt-3 text-[15px] font-semibold text-ink-2">
       <Icon icon={Satellite} size="s" />
@@ -151,4 +151,4 @@ export function SourceLine({ result, last, busy, onNewLookup }: { result: RoofRe
       </Button>
     </div>
   );
-}
+});

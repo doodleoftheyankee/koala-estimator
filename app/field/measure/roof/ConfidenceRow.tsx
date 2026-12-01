@@ -6,7 +6,7 @@
 // the one typed, a hazard says so ("Google found 12 Elkton Rd, not 878."). It replaces the chip on
 // the photo, the green "matched" line, the photo's quality words and the always-on hazard box. Also
 // what to check on site (the on-site checklist under Adjust).
-import type { Ref } from 'react';
+import { memo, type Ref } from 'react';
 import { checkOnSite, imageryText, pitchText, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
 import type { Confidence, ConfidenceLevel, ConfidenceReason } from '@/lib/roof/confidence';
 import { HOUSE_CHIP, houseState } from '@/lib/roof/photo';
@@ -127,7 +127,7 @@ const FIX_TARGET: Partial<Record<ConfidenceReason['fix']['action'], string>> = {
  * the question while the house needs checking, else the address. While the estimator picks the
  * right roof on the photo, only the pill and the address show (the bar at the bottom says what to do).
  */
-export function ConfidenceRow({
+export const ConfidenceRow = memo(function ConfidenceRow({
   result,
   f,
   job,
@@ -140,7 +140,8 @@ export function ConfidenceRow({
   onConfirm,
 }: {
   result: RoofResult;
-  f: RoofFigures;
+  /** Only what the row says from the numbers (the pitch, and the parts with no roof data), so a face toggle leaves it be (P1-G). */
+  f: Pick<RoofFigures, 'mainPitch' | 'wallRunRough' | 'unmatchedSqft' | 'unmatchedOut'>;
   job: RoofJob;
   confidence: Confidence;
   confirmed: boolean;
@@ -226,4 +227,4 @@ export function ConfidenceRow({
       ) : null}
     </section>
   );
-}
+});

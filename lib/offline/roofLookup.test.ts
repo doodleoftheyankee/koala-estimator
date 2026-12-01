@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixture from '@/lib/roof/__fixtures__/takeoff.json';
 import { compactTakeoff, takeoffSchema } from '@/lib/roof/lookup';
 import { NO_CHECKS } from '@/lib/roof/insulation';
-import { confirmHouse, houseLookup, seedHouse, selectChecks, selectRake, setLookupChecks, setLookupRake, startRoofLookup, stopRoofLookup } from './roofLookup';
+import { confirmHouse, houseLookup, seedHouse, selectChecks, selectRake, setLookupChecks, setLookupFaces, setLookupRake, setLookupRoles, showLookup, startRoofLookup, stopRoofLookup } from './roofLookup';
 
 const result = compactTakeoff(takeoffSchema.parse(structuredClone(fixture)));
 
@@ -81,5 +81,24 @@ describe("the rakes' own overhang and the on-site checklist (P1-F)", () => {
     const b = houseLookup('00000000-0000-4000-8000-000000000002', '12 Elkton Rd, Newark, DE 19711');
     expect(selectRake(b)).toBeNull();
     expect(selectChecks(b)).toEqual(NO_CHECKS);
+  });
+});
+
+describe('a face toggle (P1-G)', () => {
+  it('keeps the answers about the roof parts as they were, so nothing worked out from them changes', () => {
+    const address = '3 Stable Answers Ln, Newark, DE 19711';
+    showLookup(null, address, { lookupId: 'stable', result, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });
+    setLookupRoles(null, address, { garage: 'garage' });
+    const answers = houseLookup(null, address).roles;
+    // A face toggle answers nothing (faceChange gives no answers): the same answers object.
+    setLookupRoles(null, address, {}, { house: { excluded: [2], unmatchedOut: false } });
+    expect(houseLookup(null, address).roles).toBe(answers);
+    expect(houseLookup(null, address).faces.house).toEqual({ excluded: [2], unmatchedOut: false });
+    setLookupFaces(null, address, 'house', { excluded: [3], unmatchedOut: false }, { garage: 'garage' });
+    expect(houseLookup(null, address).roles).toBe(answers);
+    // A real answer is a new one.
+    setLookupRoles(null, address, { garage: 'living' });
+    expect(houseLookup(null, address).roles).toEqual({ garage: 'living' });
+    expect(houseLookup(null, address).roles).not.toBe(answers);
   });
 });

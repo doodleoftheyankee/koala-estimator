@@ -137,6 +137,26 @@ end $$;
 insert into roof_lookups (id, created_by, address, address_key, status, result) values
   ('f4000000-0000-0000-0000-000000000008', :'est1', '3 Cross Gable Ct', '3 cross gable ct', 'done', '{"footprintM2": 179}');
 
+-- The numbers the recent list shows (migration ..._roof_lookups_summary, P1-G): the server saves them
+-- with a finished lookup, as an object; a lookup still running or failed has none.
+update roof_lookups set summary = '{"v": 1, "atticFloorSqft": 1450, "deckSqft": 1620, "lowerRoofSqft": 520, "mainPitch": 6}'
+ where id = 'f4000000-0000-0000-0000-000000000008';
+do $$
+begin
+  assert (select (summary->>'atticFloorSqft')::numeric from roof_lookups where id = 'f4000000-0000-0000-0000-000000000008') = 1450, 'a finished lookup keeps its summary';
+  assert (select count(*) from roof_lookups where summary is null and status = 'done') = 5, 'a lookup saved before summaries has none (the list reads its result instead)';
+  begin
+    update roof_lookups set summary = '{"v": 1}' where id = 'f4000000-0000-0000-0000-000000000002';
+    raise exception 'a lookup still running should not have a summary';
+  exception when check_violation then null;
+  end;
+  begin
+    update roof_lookups set summary = '[1450]' where id = 'f4000000-0000-0000-0000-000000000008';
+    raise exception 'a summary that is not an object should be refused';
+  exception when check_violation then null;
+  end;
+end $$;
+
 set role authenticated;
 
 select set_config('request.jwt.claim.sub', :'est1', false);
@@ -146,9 +166,15 @@ do $$ begin
   assert (select count(*) from roof_lookups where estimate_id is null and status = 'done') = 1, 'a page lookup has no estimate';
 end $$;
 
+select set_config('request.jwt.claim.sub', :'est1', false);
+do $$ begin
+  assert (select summary->>'deckSqft' from roof_lookups where id = 'f4000000-0000-0000-0000-000000000008') = '1620', 'the estimator reads the summary of their own lookup';
+end $$;
+
 select set_config('request.jwt.claim.sub', :'est2', false);
 do $$ begin
   assert (select count(*) from roof_lookups where created_by = '00000000-0000-0000-0000-0000000000d2') = 0, 'another estimator does not see them';
+  assert (select count(*) from roof_lookups where summary is not null) = 0, 'nor their summaries';
 end $$;
 
 select set_config('request.jwt.claim.sub', :'owner', false);
@@ -168,6 +194,7 @@ begin
   end;
 end $$;
 update roof_lookups set status = 'done', result = '{"footprintM2": 1}' where id = 'f4000000-0000-0000-0000-000000000002';
+update roof_lookups set summary = '{"v": 1, "atticFloorSqft": 1}' where id = 'f4000000-0000-0000-0000-000000000008';
 delete from roof_lookups where id = 'f4000000-0000-0000-0000-000000000001';
 
 select set_config('request.jwt.claim.sub', :'owner', false);
@@ -179,6 +206,7 @@ select set_config('request.jwt.claim.sub', '', false);
 do $$ begin
   assert (select count(*) from roof_lookups where created_by = '00000000-0000-0000-0000-0000000000d2') = 3, 'nobody deletes lookups through RLS';
   assert (select status from roof_lookups where id = 'f4000000-0000-0000-0000-000000000002') = 'pending', 'the creator cannot update a lookup';
+  assert (select (summary->>'atticFloorSqft')::numeric from roof_lookups where id = 'f4000000-0000-0000-0000-000000000008') = 1450, 'nor its summary';
   assert (select error is null from roof_lookups where id = 'f4000000-0000-0000-0000-000000000001'), 'the owner cannot update a lookup';
 end $$;
 \echo '  ok'

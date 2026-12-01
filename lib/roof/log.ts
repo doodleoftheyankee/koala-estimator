@@ -4,6 +4,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { matchedKey } from './address';
 import { addressKey, pickSaved, pinBox, REUSE_HOURS, type LatLng, type RoofResult, type SavedLookup } from './lookup';
+import { recentSummary } from './recent';
 
 export type LookupDb = Pick<SupabaseClient, 'from'>;
 
@@ -46,8 +47,10 @@ export async function savedLookup(db: LookupDb, address: string | null, pin: Lat
 }
 
 /**
- * Marks a paid lookup done with its result, then adds the key of the address Google matched on its
- * own, so the lookup is still saved (and used again) if that column isn't there yet.
+ * Marks a paid lookup done with its result, then adds the key of the address Google matched and
+ * the numbers the recent list shows (lib/roof/recent recentSummary) on their own, so the lookup is
+ * still saved (and used again) if those columns aren't there yet; when that fails, each is tried
+ * alone, so one missing column doesn't lose the other.
  */
 export async function finishLookup(db: LookupDb, lookupId: string, result: RoofResult): Promise<void> {
   const { error } = await db.from('roof_lookups').update({ status: 'done', result }).eq('id', lookupId);
@@ -56,7 +59,16 @@ export async function finishLookup(db: LookupDb, lookupId: string, result: RoofR
     return;
   }
   const key = matchedKey(result);
-  if (key === null) return;
-  const { error: keyError } = await db.from('roof_lookups').update({ matched_key: key }).eq('id', lookupId);
-  if (keyError) console.error('[roof] could not save the matched address (is migration 20261118000001 applied?)', keyError.message);
+  const summary = recentSummary(result);
+  const { error: bothError } = await db
+    .from('roof_lookups')
+    .update({ summary, ...(key === null ? {} : { matched_key: key }) })
+    .eq('id', lookupId);
+  if (!bothError) return;
+  if (key !== null) {
+    const { error: keyError } = await db.from('roof_lookups').update({ matched_key: key }).eq('id', lookupId);
+    if (keyError) console.error('[roof] could not save the matched address (is migration 20261118000001 applied?)', keyError.message);
+  }
+  const { error: summaryError } = await db.from('roof_lookups').update({ summary }).eq('id', lookupId);
+  if (summaryError) console.error('[roof] could not save the recent-list summary (is migration 20261201000042 applied?)', summaryError.message);
 }

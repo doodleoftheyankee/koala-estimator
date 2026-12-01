@@ -177,7 +177,11 @@ Import the repository in Vercel (framework: Next.js) and set the environment var
 `vercel.json` schedules the nightly learning run; the Hobby plan allows one run a day.
 Vercel deploys `main` as soon as it changes, but migrations are applied by hand: apply any new
 migration in Supabase **before** merging the code that uses it (each one is safe for the code
-already running). The roof takeoff on the Roof lookup page needs `20261118000001_roof_lookups_matched.sql`.
+already running). The roof takeoff on the Roof lookup page needs `20261118000001_roof_lookups_matched.sql`;
+its recent lookups read the numbers `20261201000042_roof_lookups_summary.sql` keeps with each lookup
+(before it, they still show, reading each lookup's whole result). The satellite lookup waits up to
+75 s on Roof Takeoff (its own limit is 60 s) in a 90 s function: within what the photo reads (300 s)
+already use.
 Then on your phone, open `/field` (estimators) or `/crew` (crews) once with signal and use
 **Add to Home Screen**.
 

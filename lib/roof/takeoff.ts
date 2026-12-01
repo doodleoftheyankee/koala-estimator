@@ -28,6 +28,7 @@ export interface RoofService {
 
 export const NOT_CONFIGURED = NOT_CONFIGURED_MESSAGE;
 const REFUSED = 'The lookup service turned us away. Ask the office to check the Roof Takeoff key.';
+const TOO_LONG = 'The lookup took too long. Try again, or measure by hand.';
 
 /** Roof Takeoff's own message, made safe to show: one line, no markup, not too long. */
 function theirMessage(body: unknown): string | null {
@@ -46,6 +47,8 @@ export function errorFor(status: number, body: unknown): RoofLookupError {
   if (status === 404) return new RoofLookupError(theirs ?? "Google couldn't find that address or has no roof data for it. Check the address, or measure by hand.", 404, 'not_found');
   if (status === 400) return new RoofLookupError(theirs ?? "The lookup service couldn't use that address. Check it and try again.", 400, 'invalid');
   if (status === 429) return new RoofLookupError('The lookup service is busy or reached its daily limit. Try again in a few minutes.', 429, 'busy');
+  // Roof Takeoff ran out of its own time (its message, or the platform's bare 504): a timeout, not a fault.
+  if (status === 504) return new RoofLookupError(theirs ?? TOO_LONG, 504, 'timeout');
   return new RoofLookupError('The lookup service had a problem. Try again in a minute, or measure by hand.', 502, 'failed');
 }
 
@@ -61,7 +64,7 @@ async function withDeadline<T>(signal: AbortSignal | undefined, timeoutMs: numbe
   } catch (e) {
     if (e instanceof RoofLookupError) throw e;
     if (signal?.aborted) throw new RoofLookupError('Stopped.', 499, 'aborted');
-    if (deadline.aborted) throw new RoofLookupError('The lookup took too long. Try again, or measure by hand.', 504, 'timeout');
+    if (deadline.aborted) throw new RoofLookupError(TOO_LONG, 504, 'timeout');
     console.error('[roof] Roof Takeoff unreachable', e);
     throw new RoofLookupError("Couldn't reach the lookup service. Try again in a minute.", 502, 'unreachable');
   }

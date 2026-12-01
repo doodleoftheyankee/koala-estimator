@@ -1,5 +1,8 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
+import { LOOKUP_TIMEOUT_MS, PARTNER_BUDGET_MS } from './lookup';
 import { errorFor, fetchSatellite, fetchTakeoff, RoofLookupError, type RoofService } from './takeoff';
 
 const BASE = 'https://roof.example.test';
@@ -105,6 +108,15 @@ describe('fetchTakeoff', () => {
     expect(e.message).toMatch(/took too long/);
   });
 
+  it("passes Roof Takeoff's own timeout through, in its words when it sends some (P1-G)", async () => {
+    // Its function stopped at its own limit (the platform's 504, no JSON): said as a timeout, not a fault.
+    const bare = await failure(fetchTakeoff('x', service(() => new Response('An error occurred with your deployment', { status: 504 })).svc));
+    expect([bare.status, bare.code]).toEqual([504, 'timeout']);
+    expect(bare.message).toBe('The lookup took too long. Try again, or measure by hand.');
+    const theirs = await failure(fetchTakeoff('x', service(() => json(504, { error: 'Google took too long to answer. Try again in a minute.' })).svc));
+    expect([theirs.status, theirs.code, theirs.message]).toEqual([504, 'timeout', 'Google took too long to answer. Try again in a minute.']);
+  });
+
   it('stops when the phone stops waiting', async () => {
     const stop = new AbortController();
     const p = fetchTakeoff('x', service(hang).svc, stop.signal, 10_000);
@@ -122,6 +134,39 @@ describe('fetchTakeoff', () => {
     const e = errorFor(404, { error: '<b>No\nroof</b>  here' });
     expect(e.message).toBe('b No roof /b here');
     expect(errorFor(400, { error: 42 }).message).toMatch(/couldn't use that address/);
+  });
+});
+
+/** `export const maxDuration = N` in a route file, in seconds. */
+const maxDurationOf = (file: string) => Number(/export const maxDuration = (\d+);/.exec(readFileSync(file, 'utf8'))?.[1] ?? NaN);
+/** Every route and page file under app/ (where Next reads maxDuration). */
+function appFiles(dir = join(process.cwd(), 'app')): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const p = join(dir, name);
+    return statSync(p).isDirectory() ? appFiles(p) : /^(route|page)\.tsx?$/.test(name) ? [p] : [];
+  });
+}
+
+describe('deadlines (P1-G)', () => {
+  it("waits longer than Roof Takeoff's own limit, so a lookup it finishes at the limit is not thrown away", () => {
+    // Roof Takeoff's vercel.json gives api/takeoff.js maxDuration 60: its answer (or its own timeout) comes by then.
+    expect(PARTNER_BUDGET_MS).toBe(60_000);
+    expect(LOOKUP_TIMEOUT_MS).toBeGreaterThanOrEqual(PARTNER_BUDGET_MS + 10_000);
+  });
+
+  it("gives the routes that wait on Roof Takeoff room for the checks before and the log after, within this project's own limits", () => {
+    const roof = ['app/api/roof/route.ts', 'app/api/roof/check/route.ts'].map((f) => join(process.cwd(), f));
+    // The longest any other route or page here already runs (the photo reads and the nightly run: 300 s).
+    const others = appFiles()
+      .filter((f) => !roof.includes(f))
+      .map(maxDurationOf)
+      .filter(Number.isFinite);
+    expect(Math.max(...others)).toBe(300);
+    for (const f of roof) {
+      const s = maxDurationOf(f);
+      expect(s * 1000, f).toBeGreaterThanOrEqual(LOOKUP_TIMEOUT_MS + 10_000);
+      expect(s, f).toBeLessThanOrEqual(Math.max(...others));
+    }
   });
 });
 

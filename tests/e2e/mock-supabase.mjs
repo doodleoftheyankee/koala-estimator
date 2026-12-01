@@ -296,6 +296,12 @@ http.createServer(async (req, res) => {
       fs.appendFileSync(path.join(STORE, 'roof-calls.log'), JSON.stringify({ address, pin }) + '\n');
       if (/nowhere/i.test(address)) return send(res, 404, { error: "Google couldn't find that address. Check the spelling, or add the town and state." });
       if (/no roof/i.test(address)) return send(res, 404, { error: 'Google has no roof data for this spot. Tap the right roof on the image, or measure it from photos.' });
+      // Roof Takeoff out of its own time (P1-G): its function stopped at its limit and the platform
+      // answers for it, a bare 504 with no JSON (at once here: the deadlines are checked in vitest).
+      if (/slow ln/i.test(address)) {
+        res.writeHead(504, { 'content-type': 'text/plain' });
+        return res.end('An error occurred with your deployment\n\nFUNCTION_INVOCATION_TIMEOUT\n');
+      }
       await new Promise((r) => setTimeout(r, 1500)); // long enough to see the lookup running
       const answer = structuredClone(/cross gable/i.test(address) ? CROSS_GABLE : /cape dormer/i.test(address) ? CAPE : TAKEOFF);
       // A spot tapped on the photo: no address, the pin as Google's point.

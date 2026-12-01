@@ -3,7 +3,7 @@
 // for an area's sheet or the Roof lookup page, and the small helpers the takeoff's parts share.
 // The parts take only the values they show and the actions they offer (narrow props); a part that
 // owns one piece of the house's state reads it with useHouseSelect instead.
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { DEFAULT_OVERHANG_IN, FACE_GROUPS, faceGroup, roofFigures, roundSqft, type FaceGroup, type LatLng, type RoofChoices, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
 import { DEFAULT_WASTE, takeoffData, type TakeoffData } from '@/lib/roof/roofing';
 import { paperChecks, roofConfidence, type Confidence } from '@/lib/roof/confidence';
@@ -130,6 +130,35 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     at: 'tap' | LatLng;
   } | null>(null);
   const picking: Picking = pickFor && last && pickFor.lookupId === last.lookupId ? pickFor.at : 'off';
+  // The actions are kept the same while what they act on is (P1-G): a part that takes only these
+  // and values a face toggle doesn't change (the house check, the source line) doesn't render again.
+  const lookupId = last?.lookupId ?? null;
+  const setPicking = useCallback((at: Picking) => setPickFor(at === 'off' || !lookupId ? null : { lookupId, at }), [lookupId]);
+  const start = useCallback(
+    (o: { pin?: LatLng | null; fresh?: boolean } = {}) =>
+      startRoofLookup({
+        estimateId,
+        areaId,
+        address,
+        pin: o.pin ?? null,
+        fresh: o.fresh,
+      }),
+    [estimateId, areaId, address],
+  );
+  const allFaces = state.faces;
+  const setFaces = useCallback(
+    (c: Partial<Pick<RoofChoices, 'excluded' | 'unmatchedOut'>>) => {
+      if (!choices) return;
+      const next: FaceChoices = { excluded: c.excluded ?? choices.excluded, unmatchedOut: c.unmatchedOut ?? choices.unmatchedOut };
+      const change = faceChange(structures, roles, allFaces, group, choices, next);
+      setLookupRoles(estimateId, address, change.answers, change.faces);
+    },
+    [choices, structures, roles, allFaces, group, estimateId, address],
+  );
+  const setRole = useCallback(
+    (id: string, role: StructureRole) => setLookupRoles(estimateId, address, { [id]: role }, facesForRole(structures, allFaces, id, role)),
+    [estimateId, address, structures, allFaces],
+  );
   return {
     estimateId,
     areaId,
@@ -149,22 +178,10 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     confidence,
     needsConfirm: Boolean(confidence?.needsConfirm),
     picking,
-    setPicking: (at) => setPickFor(at === 'off' || !last ? null : { lookupId: last.lookupId, at }),
-    start: (o = {}) =>
-      startRoofLookup({
-        estimateId,
-        areaId,
-        address,
-        pin: o.pin ?? null,
-        fresh: o.fresh,
-      }),
-    setFaces: (c) => {
-      if (!choices) return;
-      const next: FaceChoices = { excluded: c.excluded ?? choices.excluded, unmatchedOut: c.unmatchedOut ?? choices.unmatchedOut };
-      const change = faceChange(structures, roles, state.faces, group, choices, next);
-      setLookupRoles(estimateId, address, change.answers, change.faces);
-    },
-    setRole: (id, role) => setLookupRoles(estimateId, address, { [id]: role }, facesForRole(structures, state.faces, id, role)),
+    setPicking,
+    start,
+    setFaces,
+    setRole,
   };
 }
 

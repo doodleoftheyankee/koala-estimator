@@ -21,12 +21,13 @@
 // "Start an estimate here", the sheet with "Which number to use" and "Use 1,970 sq ft". Print,
 // Copy summary and New lookup are in the ⋯ menu (roof/ShareMenu). No number here is typed in:
 // each comes from lib/roof. The house's lookup comes from roof/useTakeoff (lib/offline/roofLookup).
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { confirmHouse, restoreLookupChoices } from '@/lib/offline/roofLookup';
 import { faceGroup, JOB_WORDS, roofFigures, whenText } from '@/lib/roof/lookup';
+import { satelliteUrl } from '@/lib/roof/draw';
 import { facesWithRole, ROLE_WORDS, type StructureRole } from '@/lib/roof/structures';
 import { Button, cx, Satellite, useToast } from '@/components/daymark';
-import { RoofReport } from './RoofReport';
+import { RoofReport, type ReportSource } from './RoofReport';
 import { faceTap, HAZARD_ROOM, QUESTION_ROOM, statusText, type FailedSteps, type HouseRef, type Takeoff } from './roof/useTakeoff';
 import { LookupSkeleton } from './roof/LookupSkeleton';
 import { LookupError } from './roof/LookupError';
@@ -63,7 +64,7 @@ export function TakeoffBody({
   steps?: FailedSteps;
 }) {
   const { state, last, result, choices, f, job } = t;
-  const house: HouseRef = { estimateId: t.estimateId, address: t.address };
+  const house: HouseRef = useMemo(() => ({ estimateId: t.estimateId, address: t.address }), [t.estimateId, t.address]);
   const toast = useToast();
   // The photo's view (Faces or Edges), the face picked out on it and in the list, and the parts open in the list.
   const [layer, setLayer] = useState<MapLayer>('faces');
@@ -91,7 +92,25 @@ export function TakeoffBody({
     seen.current = { lookupId, running };
   }, [lookupId, running, state.error]);
 
-  const newLookup = () => t.start({ pin: last?.pin ?? null, fresh: true });
+  // Kept the same while the house and its lookup are, like the parts given them (P1-G).
+  const { start, estimateId, address } = t;
+  const pin = last?.pin ?? null;
+  const newLookup = useCallback(() => start({ pin, fresh: true }), [start, pin]);
+  const confirm = useCallback(() => confirmHouse(estimateId, address), [estimateId, address]);
+  // The house check reads only these from the numbers, so a face toggle leaves it be.
+  const mainPitch = f?.mainPitch ?? null;
+  const wallRunRough = f?.wallRunRough ?? false;
+  const unmatchedSqft = f?.unmatchedSqft ?? 0;
+  const unmatchedOut = f?.unmatchedOut ?? false;
+  const checkFigures = useMemo(() => ({ mainPitch, wallRunRough, unmatchedSqft, unmatchedOut }), [mainPitch, wallRunRough, unmatchedSqft, unmatchedOut]);
+  // The printed report reads the house's numbers only as it is printed (P1-G): through a reader
+  // that stays the same, so a face toggle doesn't render it or paint its photo.
+  const paperReady = Boolean(!running && result && last && t.data && t.houseChoices);
+  const forPaper = useRef<ReportSource | null>(null);
+  useEffect(() => {
+    forPaper.current = paperReady && result && t.data && t.houseChoices ? { data: t.data, result, excluded: t.houseChoices.excluded } : null;
+  });
+  const readPaper = useCallback(() => forPaper.current, []);
   const shown = !running && result && f && choices && last && t.confidence;
   /** What the face choices and answers were, for Undo. */
   const was = () => ({ faces: state.faces, roles: state.roles });
@@ -193,7 +212,7 @@ export function TakeoffBody({
           confidence={
             <ConfidenceRow
               result={result}
-              f={f}
+              f={checkFigures}
               job={job}
               confidence={t.confidence!}
               confirmed={state.confirmed}
@@ -201,7 +220,7 @@ export function TakeoffBody({
               busy={running}
               heading={heading}
               onPick={t.setPicking}
-              onConfirm={() => confirmHouse(t.estimateId, t.address)}
+              onConfirm={confirm}
             />
           }
           question={t.picking === 'off' ? <LowerRoofQuestion open={t.open} result={result} choices={choices} f={f} job={job} onAnswer={answer} /> : null}
@@ -249,7 +268,7 @@ export function TakeoffBody({
           }
         />
       ) : null}
-      {!running && result && last && t.data && t.houseChoices ? <RoofReport data={t.data} result={result} excluded={t.houseChoices.excluded} /> : null}
+      {paperReady && result ? <RoofReport read={readPaper} photoUrl={satelliteUrl(result)} /> : null}
     </>
   );
 }
