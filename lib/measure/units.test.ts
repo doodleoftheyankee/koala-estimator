@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { degreesSuggestion, formatFeet, MAX_RISE, parseFeet, parsePitch, readPitch } from './units';
+import { degreesSuggestion, formatFeet, MAX_RISE, parseFeet, parsePitch, PITCH_RANGE, pitchFieldError, readPitch } from './units';
 
 describe('parseFeet', () => {
   it.each([
@@ -76,5 +76,15 @@ describe('formatFeet', () => {
     expect(formatFeet(24)).toBe(`24'`);
     expect(formatFeet(0.5)).toBe(`6"`);
     expect(formatFeet(11.999)).toBe(`12'`);
+  });
+});
+
+describe('pitchFieldError: the short note under the pitch box (P1-E)', () => {
+  it('says the range for any pitch that is not taken', () => {
+    for (const t of ['99', '30', '100', '25/12', '70°', 'abc', '6/0']) expect(pitchFieldError(t), t).toBe('Pitch must be 0-24/12 or 0-63°');
+    expect(PITCH_RANGE).toBe('Pitch must be 0-24/12 or 0-63°');
+  });
+  it('is null for a pitch that is taken, and for an empty box (the sheet asks for it elsewhere)', () => {
+    for (const t of ['', '  ', '6/12', '6', '24', '24/12', '30°', '63 deg', '0', '7.5/12']) expect(pitchFieldError(t), t).toBeNull();
   });
 });

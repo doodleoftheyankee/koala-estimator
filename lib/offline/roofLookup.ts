@@ -224,6 +224,11 @@ export function setAreaPick(areaId: string, pick: RoofPick): void {
   notify();
 }
 
+/** Which number an attic area uses right now (outside React); null = not chosen. */
+export function areaPick(areaId: string): RoofPick | null {
+  return picks.get(areaId) ?? null;
+}
+
 export interface RoofService {
   configured: boolean;
 }

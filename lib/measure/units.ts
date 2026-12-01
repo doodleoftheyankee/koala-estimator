@@ -123,6 +123,19 @@ export function readPitch(text: string, label = 'Pitch'): PitchRead | null {
   return { ok: true, rise, degrees: null };
 }
 
+/** The short note under a pitch box that holds a pitch this doesn't take. */
+export const PITCH_RANGE = 'Pitch must be 0-24/12 or 0-63°';
+
+/**
+ * The note under a pitch box (Measure): PITCH_RANGE for any typed pitch that isn't taken (too steep,
+ * or not a pitch at all), null for a pitch that is, and for an empty box. The full reason, with a
+ * hint, is in readPitch's error.
+ */
+export function pitchFieldError(text: string): string | null {
+  const r = readPitch(text);
+  return r && !r.ok ? PITCH_RANGE : null;
+}
+
 /**
  * Parses a roof pitch and returns the rise per 12 (inches per foot), or null when it isn't a
  * pitch or is steeper than 24/12. See readPitch for the forms taken and the messages.

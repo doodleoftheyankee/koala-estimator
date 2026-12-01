@@ -85,6 +85,47 @@ step('add attic area, measured with the Measure tool, with a photo');
 await page.getByRole('button', { name: '+ Attic' }).click();
 await page.getByRole('button', { name: /Measure this area/ }).click();
 const sheet = page.getByRole('dialog', { name: /Measure/ });
+// P1-E: a new measurement opens with no warnings (they come once a box is left, or on Done).
+await sheet.getByLabel('A · Width').waitFor();
+check((await sheet.getByTestId('measure-errors').count()) === 0 && (await sheet.getByText(/^Enter [AB] \(/).count()) === 0, 'Measure opens on a new measurement with no warning before any input');
+// P1-E: "Rectangle" fits its chip (it ran past its edge at 15 px).
+const rectFits = () =>
+  sheet.locator('[data-shape-label]').evaluateAll((els) => els.filter((e) => e.textContent === 'Rectangle').map((e) => e.scrollWidth <= e.closest('button').clientWidth && e.closest('button').scrollWidth <= e.closest('button').clientWidth));
+check((await rectFits()).every(Boolean), 'the Rectangle chip fits its word');
+// P1-E: the custom grid. The first tap no longer moves the grid down (the line above it changed height);
+// dragging a corner moves it (with a magnifier) and keeps the corners; nothing selects text.
+{
+  await sheet.getByRole('radiogroup', { name: 'Shape' }).getByRole('radio', { name: 'Custom' }).click();
+  const grid = sheet.getByTestId('shape-grid');
+  await grid.scrollIntoViewIfNeeded();
+  /** A grid point (squares from the top left) on the screen. */
+  const gridAt = async (gx, gy) => {
+    const b = await grid.boundingBox();
+    const k = b.width / 312;
+    return [b.x + (6 + gx * 12.5) * k, b.y + (6 + gy * 12.5) * k];
+  };
+  const before = await grid.boundingBox();
+  await page.touchscreen.tap(...(await gridAt(4, 4)));
+  const after = await grid.boundingBox();
+  check((await grid.getAttribute('data-corners')) === '1' && JSON.stringify(before) === JSON.stringify(after), `the grid stays put on the first tap (${JSON.stringify(before)} → ${JSON.stringify(after)})`);
+  await page.touchscreen.tap(...(await gridAt(16, 4)));
+  await page.touchscreen.tap(...(await gridAt(16, 14)));
+  check((await grid.getAttribute('data-corners')) === '3' && (await sheet.getByTestId('measure-errors').count()) === 0, 'three corners tapped, and no warning while drawing');
+  const corner = () => grid.locator('circle[data-corner="2"]').evaluate((c) => `${c.getAttribute('cx')},${c.getAttribute('cy')}`);
+  const was = await corner();
+  const from = await gridAt(16, 14);
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  await page.mouse.move(from[0] + 26, from[1] + 26, { steps: 6 });
+  check((await sheet.getByTestId('grid-loupe').count()) === 1, 'a magnifier shows while a corner is dragged');
+  await page.screenshot({ path: SHOTS + '03a0-grid-drag.png' });
+  await page.mouse.up();
+  check((await grid.getAttribute('data-corners')) === '3' && (await corner()) !== was, `dragging a corner moves it (${was} → ${await corner()}) and keeps 3 corners`);
+  check((await grid.evaluate((el) => getComputedStyle(el).userSelect)) === 'none', 'the grid never selects text');
+  await sheet.getByRole('button', { name: 'Clear', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Tap to clear' }).click();
+  await sheet.getByRole('radiogroup', { name: 'Shape' }).getByRole('radio', { name: 'Rectangle' }).click();
+}
 await sheet.getByLabel('A · Width').fill('42');
 await sheet.getByLabel('B · Depth').fill(`30'`);
 await sheet.getByRole('button', { name: '+ Add cutout' }).click();
@@ -93,6 +134,14 @@ await sheet.getByLabel('A · Width').nth(1).fill('6');
 await sheet.getByLabel('B · Depth').nth(1).fill('10');
 check((await sheet.getByText('1,200', { exact: true }).count()) > 0, 'measure sheet: 42 × 30 minus a 6 × 10 chimney → 1,200 net');
 await page.screenshot({ path: SHOTS + '03a-measure.png' });
+// P1-E: at 375 x 667 the sheet fits without scrolling sideways, and both Rectangle chips (the cutout's too) fit.
+await page.setViewportSize({ width: 375, height: 667 });
+check(
+  (await rectFits()).length === 2 && (await rectFits()).every(Boolean) && (await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth)),
+  'at 375 x 667: no sideways scroll, and the Rectangle chips fit (the cutout\'s too)',
+);
+await page.screenshot({ path: SHOTS + '03a-measure-375.png' });
+await page.setViewportSize(phone.viewport);
 await sheet.getByRole('button', { name: 'Use 1,200 sq ft' }).click();
 check((await page.getByLabel('Square feet').inputValue()) === '1200', 'measured net fills the area square feet');
 check((await page.getByText(/Floor: rectangle, 1 cutout · 1,200 sq ft net/).count()) === 1, 'area card shows what was measured');
@@ -220,6 +269,9 @@ step('pitch from a photo of the gable, in Measure');
   await pitchBox.fill('30 deg');
   check((await measure.getByText('1,260 sq ft footprint × pitch (30° = 6.93/12 → ×1.155)').count()) === 1, 'a pitch typed as "30 deg" is 6.93/12 (×1.155)');
   check((await measure.getByRole('button', { name: 'Use 1,395 sq ft' }).count()) === 1, '1,260 sq ft × 1.155 − 60 sq ft chimney → 1,395 sq ft');
+  // P1-E: a pitch out of range says so under the box.
+  await pitchBox.fill('99');
+  check((await measure.getByText('Pitch must be 0-24/12 or 0-63°', { exact: true }).count()) === 1 && (await pitchBox.getAttribute('aria-invalid')) === 'true', "pitch '99' shows the inline error 'Pitch must be 0-24/12 or 0-63°'");
   await pitchBox.fill('100');
   check(
     (await measure.getByText('Pitch "100" would be 100/12, steeper than 24/12. Type the rise per 12, e.g. 6/12, or degrees, e.g. 30°.').count()) === 1,
@@ -1291,6 +1343,58 @@ await page.screenshot({ path: SHOTS + '03i-roof-walls-applied.png', fullPage: tr
     (await page.getByLabel('Square feet').inputValue()) === '1440' && (await page.getByText(/Walls: wall run, 8 high/).count()) === 1 && roofCalls().length === paidOnce,
     'Use puts the run and the 8 ft height into Measure: 1,440 sq ft, with no new lookup',
   );
+}
+
+// P1-E: Measure on an estimate with a satellite lookup. The lookup's footprint and main pitch are
+// shown, the pitch is one tap, an attic on the roof deck (spray foam) starts on the Roofline, and a
+// gable photo that reads more than 1/12 off the satellite's pitch says so.
+step('satellite: Measure shows the lookup, and a roof-deck attic starts on the Roofline');
+{
+  await noToast();
+  const atticCard = page.getByRole('button', { name: /^Attic/ });
+  if ((await atticCard.getAttribute('aria-expanded')) !== 'true') await atticCard.click();
+  await page.getByRole('button', { name: /Measure this area/ }).click();
+  const measure = page.getByRole('dialog', { name: /^Measure/ });
+  await measure.getByTestId('satellite-hint').waitFor();
+  check((await measure.getByTestId('satellite-hint').innerText()).trim() === 'Satellite: footprint 2,340 · pitch 6/12', 'Measure shows "Satellite: footprint 2,340 · pitch 6/12"');
+  check((await measure.getByRole('radio', { name: 'Roofline' }).getAttribute('aria-checked')) === 'true', 'the attic uses the roof deck (spray foam), so its new measurement starts on the Roofline');
+  check((await measure.getByTestId('measure-errors').count()) === 0, 'and opens with no warning before any input');
+  await measure.getByRole('button', { name: 'Use 6/12 from the satellite' }).click();
+  const pitchBox = measure.getByLabel('Roof pitch (rise / 12 or degrees)');
+  check((await pitchBox.inputValue()) === '6/12' && (await measure.getByText('×1.118', { exact: true }).count()) === 1, 'one tap puts the satellite pitch in: 6/12 (×1.118), nothing retyped');
+  await page.screenshot({ path: SHOTS + '03i4-measure-satellite.png' });
+  // A photo of a 12/12 gable against the satellite's 6/12.
+  await measure.getByRole('button', { name: 'Pitch from a photo, for the roof pitch' }).click();
+  const photoSheet = page.getByRole('dialog', { name: 'Pitch from a photo for the roof pitch' });
+  await photoSheet.waitFor();
+  const steep = { W: 1600, H: 1200, L: [400, 900], P: [800, 500], R: [1200, 900], tilt: 0 };
+  await photoSheet.locator('input[type=file][capture]').setInputFiles({ name: 'steep.png', mimeType: 'image/png', buffer: Buffer.from(await page.evaluate(drawGable, steep), 'base64') });
+  const board = photoSheet.getByTestId('pitch-photo');
+  await board.waitFor();
+  for (const pt of [steep.L, steep.P, steep.R]) {
+    const box = await board.boundingBox();
+    await page.touchscreen.tap(box.x + (pt[0] * box.width) / steep.W, box.y + (pt[1] * box.height) / steep.H);
+  }
+  check((await photoSheet.getByTestId('pitch-value').innerText()).replace(/\s+/g, '') === '12.0/12', 'the photo reads 12.0/12');
+  check(
+    (await photoSheet.getByTestId('satellite-pitch-note').innerText()).trim() === 'The satellite lookup reads 6/12 for the main roof. Check this gable is on the main roof and the photo is straight on.',
+    "more than 1/12 off the satellite's 6/12: the photo sheet says to check the gable",
+  );
+  await photoSheet.getByTestId('satellite-pitch-note').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: SHOTS + '03i5-pitch-photo-vs-satellite.png' });
+  await photoSheet.getByRole('button', { name: 'Cancel' }).click();
+  await photoSheet.waitFor({ state: 'detached' });
+  check((await pitchBox.inputValue()) === '6/12', 'Cancel keeps the satellite pitch');
+  // The footprint isn't drawn yet: the first Done says what is left and keeps Measure open.
+  await measure.getByRole('button', { name: 'Done', exact: true }).click();
+  check(
+    (await measure.isVisible()) && (await measure.getByTestId('measure-errors').getByText('Enter A (width).', { exact: true }).count()) === 1,
+    'the first Done on an unfinished measurement shows what is left (the footprint sizes) and keeps Measure open',
+  );
+  // The attic as it was: no measurement, and its 1,530 sq ft from the satellite.
+  await measure.getByRole('button', { name: 'Remove this measurement' }).click();
+  await measure.waitFor({ state: 'detached' });
+  check((await page.getByLabel('Square feet').inputValue()) === '1530', 'removing the measurement leaves the 1,530 sq ft from the satellite');
 }
 
 // P0-C: the garage area starts on the part of the roof answered Garage (was: every face off, then
