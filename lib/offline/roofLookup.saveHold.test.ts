@@ -21,24 +21,36 @@ const EST = { userId: '00000000-0000-4000-8000-0000000007d1', fullName: 'Hollis 
 const E1 = 'e0000000-0000-4000-8000-0000000007d1';
 
 type Body = { confirmed?: boolean; choices?: { overhangIn?: number | null } };
-type Patch = { id: string; body: Body; keepalive: boolean; signal: AbortSignal | null; done: boolean; answer: (status: number) => void };
+/** A PATCH as the server got it: its body, and when the phone says it sent it (app/api/roof/[id]: the choices sent last are kept). */
+type Patch = { id: string; body: Body; sentAt: number | undefined; keepalive: boolean; signal: AbortSignal | null; done: boolean; answer: (status: number) => void };
 
-/** The server: POST /api/roof hands out the next id; each PATCH waits for `answer(status)` unless `auto` answers it at once (0: no answer at all). */
+/**
+ * The server: POST /api/roof hands out the next id (or `reuse`: the same lookup again, with the
+ * choices it has; a New lookup of a checked one keeps the check, as lib/roof/log inheritCheck does);
+ * each PATCH waits for `answer(status)` unless `auto` answers it at once (0: no answer at all).
+ */
 function server() {
   const patches: Patch[] = [];
-  const rows = new Map<string, { confirmed: boolean; overhangIn?: number | null }>();
+  const rows = new Map<string, { confirmed: boolean; overhangIn?: number | null; choices?: Body['choices']; sentAt?: number }>();
   const ids: string[] = [];
   const s = {
     patches,
     rows,
     ids,
+    reuse: null as string | null,
+    /** The lookup's result as the server sends it. */
+    result: result as typeof result,
     /** Status to answer a PATCH with at once, or null to hold it. */
     auto: ((): number | null => 200) as (p: Patch) => number | null,
-    /** The server saved this change (it may never answer the page). */
-    apply(id: string, body: Body) {
+    /** The server saved this change (it may never answer the page): choices sent before the ones it has stay out. */
+    apply(id: string, body: Body, sentAt?: number) {
       const r = rows.get(id) ?? { confirmed: false };
       if (body.confirmed !== undefined) r.confirmed = body.confirmed;
-      if (body.choices) r.overhangIn = body.choices.overhangIn;
+      if (body.choices && !(sentAt !== undefined && r.sentAt !== undefined && sentAt < r.sentAt)) {
+        r.overhangIn = body.choices.overhangIn;
+        r.choices = body.choices;
+        r.sentAt = sentAt;
+      }
       rows.set(id, r);
     },
   };
@@ -47,11 +59,12 @@ function server() {
     vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PATCH') {
         const id = decodeURIComponent(url.split('/').pop()!);
-        const body = JSON.parse(String(init.body)) as Body;
+        const { sentAt, ...body } = JSON.parse(String(init.body)) as Body & { sentAt?: number };
         return new Promise<Response>((resolve, reject) => {
           const p: Patch = {
             id,
             body,
+            sentAt,
             keepalive: Boolean(init.keepalive),
             signal: init.signal ?? null,
             done: false,
@@ -59,8 +72,9 @@ function server() {
               if (p.done) return;
               p.done = true;
               if (status === 0) return reject(new TypeError('Failed to fetch'));
-              if (status === 200) s.apply(id, body);
-              resolve(new Response(JSON.stringify(status === 200 ? { lookupId: id, check: null, choices: body.choices ?? null } : { error: 'No.' }), { status }));
+              if (status === 200) s.apply(id, body, sentAt);
+              const check = status === 200 && body.confirmed ? { at: '2026-12-02T12:00:00Z', by: EST.userId, byName: 'Hollis' } : null;
+              resolve(new Response(JSON.stringify(status === 200 ? { lookupId: id, check, choices: rows.get(id)?.choices ?? null } : { error: 'No.' }), { status }));
             },
           };
           p.signal?.addEventListener('abort', () => {
@@ -73,8 +87,13 @@ function server() {
           if (now !== null) p.answer(now);
         });
       }
+      const post = JSON.parse(String(init?.body ?? '{}')) as { fresh?: boolean; replaces?: string };
+      if (s.reuse) return new Response(JSON.stringify({ lookupId: s.reuse, result: s.result, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', check: null, choices: rows.get(s.reuse)?.choices ?? null }), { status: 200 });
       const lookupId = ids.shift() ?? 'look-extra';
-      return new Response(JSON.stringify({ lookupId, result, reused: false, lookedUpAt: '2026-12-01T12:00:00Z', check: null, choices: null }), { status: 200 });
+      const inherited = Boolean(post.fresh && post.replaces && rows.get(post.replaces)?.confirmed);
+      if (inherited) s.apply(lookupId, { confirmed: true });
+      const check = inherited ? { at: '2026-12-02T12:00:00Z', by: EST.userId, byName: 'Hollis' } : null;
+      return new Response(JSON.stringify({ lookupId, result: s.result, reused: false, lookedUpAt: '2026-12-01T12:00:00Z', check, choices: null }), { status: 200 });
     }),
   );
   return s;
@@ -84,9 +103,10 @@ function server() {
 async function page() {
   const win = new EventTarget();
   const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+  const nav = { onLine: true };
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', doc);
-  vi.stubGlobal('navigator', { onLine: true });
+  vi.stubGlobal('navigator', nav);
   vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
   vi.resetModules();
   const store = await import('./roofLookup');
@@ -95,6 +115,7 @@ async function page() {
   return {
     store,
     saved,
+    nav,
     hide() {
       doc.visibilityState = 'hidden';
       doc.dispatchEvent(new Event('visibilitychange'));
@@ -177,11 +198,13 @@ describe('a newer change while an older save of the same lookup is still on its 
     // Answered, but the older one has not: the newer values stay on the phone.
     await wait(50);
     expect((await pg.saved.ownRows(EST.userId)).find((r) => r.lookupId === id)?.unsent?.choices?.overhangIn).toBe(24);
-    // The page is gone (its held request never answers it); the server did take the older one, last.
-    srv.apply(id, srv.patches[0]!.body);
-    expect(srv.rows.get(id)?.overhangIn).toBe(18);
+    // The page is gone (its held request never answers it); the server takes the older one, last:
+    // it was sent first, so the newer choices stay (app/api/roof/[id]).
+    srv.apply(id, srv.patches[0]!.body, srv.patches[0]!.sentAt);
+    expect(srv.rows.get(id)?.overhangIn).toBe(24);
     await page();
-    await vi.waitFor(() => expect(srv.rows.get(id)?.overhangIn).toBe(24), { timeout: 3000 });
+    await vi.waitFor(() => expect(srv.patches.filter((p) => p.id === id)).toHaveLength(3), { timeout: 3000 });
+    expect(srv.rows.get(id)?.overhangIn).toBe(24);
   }, 10000);
 
   it('a save the server never answers is given up after a while, so the newer change goes', async () => {
@@ -265,4 +288,27 @@ describe('Wrong house while the check of the wrong one is still on its way', () 
     await page();
     await vi.waitFor(() => expect(srv.rows.get('look-wrong-killed')?.confirmed).toBe(false), { timeout: 3000 });
   }, 10000);
+});
+
+// Review (wave 2, fourth round): what the hold and the page's own bookkeeping could not cover.
+describe('a change held behind a slow save, and saves the server takes out of order', () => {
+  it('each save says when it was sent: an older one the server finishes after a newer one (given up after the timeout, or still open as the page signs out) leaves the newer choices', async () => {
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    // Given up after the timeout: the server was only slow.
+    const a = await slowThenNewer('12 Holdout Ln, Newark, DE 19711', 'look-order-timeout');
+    (timers.mock.calls.find((c) => c[1] === a.pg.store.SAVE_TIMEOUT_MS)![0] as () => void)();
+    await wait(50);
+    expect(overhangs(a.srv, 'look-order-timeout')).toEqual([18, 24]);
+    expect(a.srv.patches[1]!.sentAt).toBeGreaterThan(a.srv.patches[0]!.sentAt!);
+    a.srv.apply('look-order-timeout', a.srv.patches[0]!.body, a.srv.patches[0]!.sentAt);
+    expect(a.srv.rows.get('look-order-timeout')?.overhangIn).toBe(24);
+    // Still open as the page signs out (past the wait); the server takes it after the page has gone.
+    const b = await slowThenNewer('13 Holdout Ln, Newark, DE 19711', 'look-order-signout');
+    await b.pg.store.sendBeforeSignOut(100);
+    expect(overhangs(b.srv, 'look-order-signout')).toEqual([18, 24]);
+    const { purgeRoofLookupCopies } = await import('./roofLookupCopies');
+    await purgeRoofLookupCopies(null);
+    b.srv.apply('look-order-signout', b.srv.patches[0]!.body, b.srv.patches[0]!.sentAt);
+    expect(b.srv.rows.get('look-order-signout')?.overhangIn).toBe(24);
+  }, 15000);
 });

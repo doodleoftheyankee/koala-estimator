@@ -11,23 +11,43 @@ vi.mock('@/lib/server/auth', () => ({
 
 const db = vi.hoisted(() => ({
   updates: [] as Array<{ change: Record<string, unknown>; filters: Array<[string, unknown]> }>,
-  /** The row the update finds (null: none, as RLS hides another estimator's lookup). */
+  reads: 0,
+  /** The row the update finds (null: none, as RLS hides another estimator's lookup); an update changes it. */
   row: null as Record<string, unknown> | null,
   error: null as null | { message: string },
 }));
+/** Whether the row meets an `or` filter on its choices (choices->>key.is.null / .neq.value / .lte.value), as PostgREST reads it. */
+function meets(filters: Array<[string, unknown]>, row: Record<string, unknown>): boolean {
+  return filters.every(
+    ([col, v]) =>
+      col !== 'or' ||
+      String(v)
+        .split(',')
+        .some((term) => {
+          const [, key, op, value] = /^choices->>(\w+)\.(is|neq|lte)\.(.+)$/.exec(term)!;
+          const got = (row.choices as Record<string, unknown> | null)?.[key!];
+          const text = got === undefined || got === null ? null : String(got);
+          return op === 'is' ? text === null : op === 'neq' ? text !== null && text !== value : text !== null && text <= value!;
+        }),
+  );
+}
 function client() {
   return {
     from: (table: string) => {
       if (table !== 'roof_lookups') throw new Error(`unexpected table ${table}`);
       const filters: Array<[string, unknown]> = [];
-      let change: Record<string, unknown> = {};
+      let change: Record<string, unknown> | null = null;
       const q = {
         update: (c: Record<string, unknown>) => ((change = c), q),
         eq: (col: string, v: unknown) => (filters.push([col, v]), q),
+        or: (f: string) => (filters.push(['or', f]), q),
         select: () => q,
         maybeSingle: async () => {
-          db.updates.push({ change, filters });
-          return { data: db.row ? { ...db.row, ...change } : null, error: db.error };
+          if (change) db.updates.push({ change, filters });
+          else db.reads++;
+          if (!db.row || !meets(filters, db.row)) return { data: null, error: db.error };
+          if (change && !db.error) db.row = { ...db.row, ...change };
+          return { data: { ...db.row }, error: db.error };
         },
       };
       return q;
@@ -119,6 +139,70 @@ describe('PATCH /api/roof/[id]: the house check and the choices', () => {
     const res = await patch({ choices });
     expect(res.status).toBe(500);
     expect((await res.json()).code).toBe('failed');
+  });
+});
+
+// Review (wave 2, fourth round): a save the server takes after a newer one of the same person (two
+// crossing on a bad signal, one the phone gave up on that was only slow, another tab's, one still open
+// as the page signs out) went back over the newer choices, with nothing left on the phone to put them
+// right. Each save says when the phone sent it; the choices a person sent last are the ones kept.
+describe('saves arriving out of order: the choices a person sent last are kept', () => {
+  const T1 = 1_764_676_800_000;
+  const T2 = T1 + 500;
+  const OTHER = '11111111-1111-4111-8111-111111111111';
+  beforeEach(() => {
+    db.updates = [];
+    db.reads = 0;
+    admin.updates = [];
+    db.error = null;
+    db.row = { id: ID, confirmed_at: null, confirmed_by: null, choices: null };
+  });
+
+  it('a save says when it was sent: that is kept with the choices, with who sent them, and the answer is the choices alone', async () => {
+    const res = await patch({ choices, sentAt: T2 });
+    expect(res.status).toBe(200);
+    expect(db.updates[0]!.change).toEqual({ choices: { ...choices, sentAt: T2, sentBy: ME } });
+    expect(db.updates[0]!.filters).toContainEqual(['or', `choices->>sentAt.is.null,choices->>sentBy.neq.${ME},choices->>sentAt.lte.${T2}`]);
+    expect((await res.json()).choices).toEqual(choices);
+  });
+
+  it('an older save of theirs arriving after a newer one leaves the newer choices (and the summary) as they are; the check in it still goes', async () => {
+    await patch({ choices: { ...choices, overhangIn: 24 }, sentAt: T2 });
+    admin.updates = [];
+    const res = await patch({ confirmed: true, choices: { ...choices, overhangIn: 18 }, sentAt: T1 });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.choices.overhangIn).toBe(24);
+    expect(body.check).toMatchObject({ by: ME });
+    expect(db.row).toMatchObject({ confirmed_by: ME, choices: { overhangIn: 24, sentAt: T2 } });
+    expect(admin.updates).toEqual([]);
+    // With nothing else in it: answered with the lookup as it is.
+    const only = await patch({ choices: { ...choices, overhangIn: 12 }, sentAt: T1 });
+    expect(only.status).toBe(200);
+    expect((await only.json()).choices.overhangIn).toBe(24);
+    expect(db.row).toMatchObject({ choices: { overhangIn: 24 } });
+    // A save sent later still goes.
+    await patch({ choices: { ...choices, overhangIn: 30 }, sentAt: T2 + 1 });
+    expect(db.row).toMatchObject({ choices: { overhangIn: 30, sentAt: T2 + 1 } });
+  });
+
+  it("someone else's save sent earlier, or one from an older copy of the app (no time), is taken as it comes", async () => {
+    db.row = { id: ID, confirmed_at: null, confirmed_by: null, choices: { ...choices, overhangIn: 24, sentAt: T2, sentBy: OTHER } };
+    await patch({ choices: { ...choices, overhangIn: 18 }, sentAt: T1 });
+    expect(db.row).toMatchObject({ choices: { overhangIn: 18, sentAt: T1, sentBy: ME } });
+    await patch({ choices: { ...choices, overhangIn: 12 } });
+    expect(db.updates.at(-1)!.filters.some(([col]) => col === 'or')).toBe(false);
+    expect(db.row).toMatchObject({ choices: { overhangIn: 12 } });
+  });
+
+  it('a time that is not one is refused, without writing', async () => {
+    for (const sentAt of [12, 'soon', T1 + 0.5, 99_999_999_999_999]) expect((await patch({ choices, sentAt })).status).toBe(400);
+    expect(db.updates).toEqual([]);
+  });
+
+  it("404 still for a lookup that isn't there or isn't theirs", async () => {
+    db.row = null;
+    expect((await patch({ choices, sentAt: T2 })).status).toBe(404);
   });
 });
 

@@ -18,6 +18,10 @@ import { recentSummary } from '@/lib/roof/recent';
 // (20261202000001_roof_lookup_choices.sql). Answers { lookupId, check, choices } as saved; 404 for a
 // lookup that isn't there, isn't finished, or isn't theirs to change. Saved choices also write the
 // recent list's summary again (lib/roof/recent), so its row says what the lookup opens on.
+// A save says when the phone sent it (sentAt, ms), kept with the choices with who sent it: choices a
+// person sent before the ones the lookup has from them (two saves crossing on a bad signal, one the
+// phone gave up on that was only slow, another tab's) don't go back over them; the check in the same
+// save still does. Someone else's save, or one from an older copy of the app, is taken as it comes.
 
 export const runtime = 'nodejs';
 
@@ -38,28 +42,36 @@ export async function PATCH(request: NextRequest, ctx: { params: Promise<{ id: s
   const body = lookupPatchSchema.safeParse(await request.json().catch(() => null));
   if (!body.success) return fail("Those choices couldn't be saved.", 400);
 
-  const change: Record<string, unknown> = {};
+  const check: Record<string, unknown> = {};
   if (body.data.confirmed !== undefined) {
-    change.confirmed_at = body.data.confirmed ? new Date().toISOString() : null;
-    change.confirmed_by = body.data.confirmed ? profile.userId : null;
+    check.confirmed_at = body.data.confirmed ? new Date().toISOString() : null;
+    check.confirmed_by = body.data.confirmed ? profile.userId : null;
   }
-  if (body.data.choices) change.choices = body.data.choices;
+  const { sentAt } = body.data;
+  const choices = body.data.choices ? (sentAt ? { ...body.data.choices, sentAt, sentBy: profile.userId } : body.data.choices) : null;
 
   const supabase = await createClient();
-  const { data, error: saveError } = await supabase
-    .from('roof_lookups')
-    .update(change)
-    .eq('id', id.data)
-    .eq('status', 'done')
-    .select(SAVED_COLUMNS)
-    .maybeSingle();
+  const save = (change: Record<string, unknown>) => {
+    const q = supabase.from('roof_lookups').update(change).eq('id', id.data).eq('status', 'done');
+    // Only over choices this person sent earlier, or anyone else's (or none).
+    return (sentAt && change.choices ? q.or(`choices->>sentAt.is.null,choices->>sentBy.neq.${profile.userId},choices->>sentAt.lte.${sentAt}`) : q).select(SAVED_COLUMNS).maybeSingle();
+  };
+  let saved = await save({ ...check, ...(choices ? { choices } : {}) });
+  let choicesSaved = Boolean(choices);
+  if (!saved.error && !saved.data && choices && sentAt) {
+    // Not there, not theirs, or the choices are older than the ones it has from them: the check
+    // (if any) goes on its own, and the lookup answers as it is.
+    choicesSaved = false;
+    saved = Object.keys(check).length ? await save(check) : await supabase.from('roof_lookups').select(SAVED_COLUMNS).eq('id', id.data).eq('status', 'done').maybeSingle();
+  }
+  const { data, error: saveError } = saved;
   if (saveError) return fail(`Could not save the choices: ${saveError.message}`, 500, 'failed');
   if (!data) return fail(NOT_FOUND, 404, 'not_found');
   // The recent list says the numbers the lookup opens on, which follow its choices (a traced
   // outline, other buildings, the overhang): its summary is worked out again (the server writes it,
   // as it does when the lookup finishes; the row's update above was the person's own, under RLS).
   const row = data as { result?: unknown; choices?: unknown };
-  if (body.data.choices && isRoofResult(row.result)) {
+  if (choicesSaved && isRoofResult(row.result)) {
     const { error: summaryError } = await createAdminClient()
       .from('roof_lookups')
       .update({ summary: recentSummary(row.result, readChoices(row.choices)) })

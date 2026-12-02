@@ -591,6 +591,13 @@ const pending = new Map<string, PendingSave>();
 const sending = new Map<string, { open: number; values: UnsentSave; crossed: boolean }>();
 /** Lookups whose waiting change was due while a save was on its way: it goes once that one is answered. */
 const due = new Set<string>();
+/**
+ * When the last save was sent (ms): each save says when it was sent, later than the one before, and
+ * the server keeps the choices of the one sent last (app/api/roof/[id]), so an older save it takes
+ * late (two sent at once, one given up after SAVE_TIMEOUT_MS that was only slow, another tab's, one
+ * still open as the page signs out) never goes back over a newer one.
+ */
+let sentAt = 0;
 
 /** The same choices, whatever order their keys came in. */
 function sameChoices(a: LookupChoices, b: LookupChoices | null): boolean {
@@ -653,7 +660,8 @@ async function flushSave(lookupId: string, keepalive = false, now = false) {
   const giveUp = setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
   let res: Response | null = null;
   try {
-    res = await fetch(`/api/roof/${encodeURIComponent(lookupId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive, signal: controller.signal });
+    sentAt = Math.max(Date.now(), sentAt + 1);
+    res = await fetch(`/api/roof/${encodeURIComponent(lookupId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, sentAt }), keepalive, signal: controller.signal });
   } catch {
     res = null;
   } finally {

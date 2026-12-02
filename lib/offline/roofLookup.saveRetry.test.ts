@@ -31,7 +31,10 @@ function server(lookupId: string, statuses: number[]) {
     'fetch',
     vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method === 'PATCH') {
-        patches.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        // When the phone sent it (app/api/roof/[id] keeps the choices sent last) is left out here.
+        const { sentAt, ...body } = JSON.parse(String(init.body)) as Record<string, unknown>;
+        expect(sentAt).toEqual(expect.any(Number));
+        patches.push(body);
         const status = statuses.length ? statuses.shift()! : 200;
         if (status === 0) throw new TypeError('Failed to fetch');
         return new Response(JSON.stringify(status === 200 ? { lookupId, check: null, choices: null } : { error: 'No.' }), { status });
@@ -150,7 +153,8 @@ describe('an older save still on its way when a newer change is made', () => {
           return new Response(JSON.stringify({ lookupId, result, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', check: null, choices: null }), { status: 200 });
         }
         if (url !== `/api/roof/${lookupId}`) return new Response('{}', { status: 404 });
-        const body = JSON.parse(String(init.body)) as Body;
+        const { sentAt, ...body } = JSON.parse(String(init.body)) as Body & { sentAt?: number };
+        expect(sentAt).toEqual(expect.any(Number));
         const n = sent.push(body);
         most = Math.max(most, ++open);
         try {

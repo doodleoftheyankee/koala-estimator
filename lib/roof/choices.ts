@@ -74,14 +74,20 @@ export function readChoices(v: unknown): LookupChoices | null {
   return r.success ? r.data : null;
 }
 
+/** The earliest and latest time a save may say it was sent (ms; 13 digits, so they also compare as text). */
+const SENT_AT = { min: 1_000_000_000_000, max: 9_999_999_999_999 } as const;
+
 /**
  * PATCH /api/roof/[id]: the house check (true: "Right house"; false: not the house, Tap the right
  * roof), the choices, or both. Who checked is the person signed in, never a name sent here.
+ * `sentAt`: when the phone sent it (ms), so the choices of the save a person sent last are the ones
+ * kept, whatever order their saves arrive in (missing from an older copy of the app: taken as it comes).
  */
 export const lookupPatchSchema = z
   .strictObject({
     confirmed: z.boolean().optional(),
     choices: lookupChoicesSchema.optional(),
+    sentAt: z.number().int().min(SENT_AT.min).max(SENT_AT.max).optional(),
   })
   .refine((b) => b.confirmed !== undefined || b.choices !== undefined, { message: 'Nothing to save.' });
 export type LookupPatch = z.infer<typeof lookupPatchSchema>;

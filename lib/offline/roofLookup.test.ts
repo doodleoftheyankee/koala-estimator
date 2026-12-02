@@ -64,6 +64,11 @@ describe('the house check and the choices are remembered with the lookup', () =>
       'fetch',
       vi.fn(async (url: string, init?: RequestInit) => {
         const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
+        // A save also says when the phone sent it (app/api/roof/[id] keeps the choices sent last): left out here.
+        if (init?.method === 'PATCH') {
+          expect(body?.sentAt).toEqual(expect.any(Number));
+          delete body?.sentAt;
+        }
         calls.push({ url, method: init?.method ?? 'GET', body });
         if (init?.method === 'PATCH') return new Response(JSON.stringify(patched(url.split('/').pop()!, body!)), { status: 200 });
         const next = lookups.shift();
