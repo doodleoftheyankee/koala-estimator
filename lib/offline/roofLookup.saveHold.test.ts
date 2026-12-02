@@ -4,8 +4,13 @@
 // change goes at once, it stays on the phone until every save of the lookup is answered (the next
 // open sends it again), and once both are answered the newest values go once more, as the server may
 // have taken the two in either order. A save the server never answers is given up after a while.
-// Signing out sends what waits before the phone's copies go, and keeps nothing on the phone after. "Wrong house" un-checks the lookup it
-// replaces: that change is kept on the phone too, though no house shows that lookup any more.
+// Each save says when it was sent, and the server keeps the choices sent last, so an older save it
+// takes late never goes back over a newer one. Signing out sends what waits before the phone's copies
+// go (one that cannot go stays, parked for its owner), and keeps nothing more on the phone after.
+// The same lookup opened elsewhere meanwhile opens on the change waiting, not the server's older
+// choices. "Wrong house" un-checks the lookup it replaces: that change is kept on the phone too,
+// though no house shows that lookup any more; and New lookup of a house whose check still waits
+// carries the check over.
 //
 // Each "page" is a fresh copy of the store with its own window and document (a page that is gone
 // stays gone), on the same IndexedDB (fake-indexeddb). The server holds each PATCH until the test
@@ -338,6 +343,29 @@ describe('a change held behind a slow save, and saves the server takes out of or
     srv.patches[0]!.answer(200);
     await wait(200);
     expect({ old: srv.rows.get(id)?.confirmed ?? false, shown: pg.store.houseLookup(E1, address).confirmed, server: srv.rows.get(id2)?.confirmed ?? false }).toEqual({ old: true, shown: true, server: true });
+  }, 10000);
+
+  it('signing out with no signal: the change waiting stays on the phone for its owner, and goes when they sign in again', async () => {
+    const address = '11 Holdout Ln, Newark, DE 19711';
+    const id = 'look-hold-offline-signout';
+    const srv = server();
+    srv.ids.push(id);
+    const pg = await page();
+    pg.store.startRoofLookup({ estimateId: E1, areaId: 'a1', address });
+    await vi.waitFor(() => expect(pg.store.houseLookup(E1, address).last?.lookupId).toBe(id));
+    pg.nav.onLine = false;
+    pg.store.setLookupOverhang(E1, address, 18);
+    await wait(900);
+    expect(srv.patches).toEqual([]);
+    // components/SignOutButton: nothing can go; then the copies go and the page leaves.
+    await pg.store.sendBeforeSignOut(100);
+    const { purgeRoofLookupCopies } = await import('./roofLookupCopies');
+    await purgeRoofLookupCopies(null);
+    expect((await pg.saved.ownRows(EST.userId)).map((r) => [r.lookupId, r.unsent?.choices?.overhangIn])).toEqual([[id, 18]]);
+    // Signed in again later, with signal.
+    await page();
+    await vi.waitFor(() => expect(srv.rows.get(id)?.overhangIn).toBe(18), { timeout: 3000 });
+    await vi.waitFor(async () => expect((await pg.saved.ownRows(EST.userId)).find((r) => r.lookupId === id)?.unsent ?? null).toBeNull());
   }, 10000);
 
   it('each save says when it was sent: an older one the server finishes after a newer one (given up after the timeout, or still open as the page signs out) leaves the newer choices', async () => {

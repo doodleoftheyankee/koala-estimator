@@ -745,8 +745,10 @@ function flushAll(keepalive = false) {
 
 /**
  * Signing out (components/SignOutButton): every change waiting goes at once, while still signed in,
- * and the answers are waited for (at most `waitMs`), as the phone's copies and the page go next. From
- * then on nothing more is kept on the phone.
+ * and the answers are waited for (at most `waitMs`), as the phone's copies and the page go next. A
+ * change that could not go (no signal) or is not answered yet stays on the phone for its owner
+ * (lib/offline/roofLookupCopies keeps those copies), and goes when they sign in again. From then on
+ * nothing more is kept on the phone.
  */
 export async function sendBeforeSignOut(waitMs = 1500): Promise<void> {
   flushAll(true);

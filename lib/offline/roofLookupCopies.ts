@@ -6,15 +6,24 @@
 //  - when someone opens the field app (lib/offline/db.ts switchUser), every one but theirs;
 //  - when someone opens the crew app (lib/offline/crewDb.ts switchCrewUser), every one but theirs
 //    (a crew member has none): the crew app never runs the field app's switchUser.
+// A copy with a change still waiting to be saved with its lookup (no signal as they signed out, or
+// not answered yet) stays, parked for its owner as an unsynced estimate is: it goes once they sign in
+// again and the change is sent (lib/offline/roofLookup). Only its owner ever opens it.
 // A database the device does not have is never created, and a purge never holds anything up.
 import Dexie, { type IndexableType } from 'dexie';
 import { FIELD_DB_NAME } from './appointmentCopies';
 
 export const ROOF_LOOKUPS_TABLE = 'roofLookups';
 
+/** Whether a saved lookup has a change still waiting to be saved with it (lib/offline/savedLookups `unsent`). */
+export const changeWaiting = (row: unknown) => {
+  const unsent = (row as { unsent?: unknown } | null)?.unsent;
+  return unsent !== null && unsent !== undefined;
+};
+
 /** A database's saved lookups, as far as a purge needs them. */
 export interface RoofLookupCopies {
-  /** The keys of the rows that are not `keepUserId`'s (every row for null). */
+  /** The keys of the rows that are not `keepUserId`'s (every row for null), but for the ones with a change still waiting. */
   keysToPurge(keepUserId: string | null): Promise<unknown[]>;
   remove(keys: unknown[]): Promise<void>;
   close(): void;
@@ -41,7 +50,7 @@ export const openExistingRoofLookups: OpenRoofLookupCopies = async (name) => {
   }
   const t = d.table(ROOF_LOOKUPS_TABLE);
   return {
-    keysToPurge: (keep) => (keep === null ? t.toCollection() : t.filter((r: { ownerId?: unknown }) => r?.ownerId !== keep)).primaryKeys(),
+    keysToPurge: (keep) => t.filter((r: { ownerId?: unknown }) => !changeWaiting(r) && (keep === null || r?.ownerId !== keep)).primaryKeys(),
     remove: (keys) => t.bulkDelete(keys as IndexableType[]),
     close: () => d.close(),
   };
@@ -49,7 +58,8 @@ export const openExistingRoofLookups: OpenRoofLookupCopies = async (name) => {
 
 /**
  * Drops the satellite lookups saved on this device, every one but `keepUserId`'s (all of them for
- * null). Never throws; gives up after `timeoutMs`.
+ * null), but for the ones with a change still waiting (parked for their owner). Never throws; gives
+ * up after `timeoutMs`.
  */
 export async function purgeRoofLookupCopies(keepUserId: string | null, opts: { databaseName?: string; open?: OpenRoofLookupCopies; timeoutMs?: number } = {}): Promise<void> {
   const open = opts.open ?? openExistingRoofLookups;

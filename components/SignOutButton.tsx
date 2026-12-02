@@ -4,7 +4,8 @@
 // appointments copied into IndexedDB (customers' names, phones, addresses and the booking's notes,
 // in the field app's and the crew app's databases) go too: they are only a copy of the server's. So
 // do the satellite lookups saved on the phone (customers' addresses, P1-B), once a change to one
-// still waiting to be saved with it has gone, while still signed in.
+// still waiting to be saved with it has gone, while still signed in; one whose change could not go
+// (no signal) stays, parked for its owner like an unsynced draft, and goes when they sign in again.
 // Unsynced drafts in IndexedDB stay, parked until their owner signs back in (lib/offline/db.ts
 // switchUser).
 // The account menu (components/shell) shows it on every staff page.

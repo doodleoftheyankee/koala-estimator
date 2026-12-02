@@ -192,4 +192,12 @@ describe('the IndexedDB upgrade for saved roof lookups', () => {
     // Eddie's unsynced estimates stay (hidden) until he signs back in; his synced one goes.
     expect((await d.table('estimates').where('ownerId').equals(EST).toArray()).map((e) => e.syncState).sort()).toEqual(['conflict', 'local', 'pending']);
   });
+
+  it('a saved lookup with a change still waiting to be saved stays, parked for its owner as an unsynced estimate is', async () => {
+    const { d, mod } = await appDb();
+    const row = (key: string, ownerId: string, unsent: unknown) => ({ key, ownerId, estimateId: '', lookupId: key, addressKeys: [key], savedAt: '2026-12-01T12:10:00.000Z', unsent });
+    await d.table('roofLookups').bulkPut([row('page|12 elkton rd', EST, { choices: { overhangIn: 18 } }), row('page|14 elkton rd', EST, null)]);
+    await mod.switchUser({ userId: OTHER, fullName: 'Owen Other', role: 'estimator' });
+    expect(await d.table('roofLookups').toCollection().primaryKeys()).toEqual(['page|12 elkton rd']);
+  });
 });

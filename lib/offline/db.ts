@@ -158,10 +158,11 @@ export async function getCachedAppointments(userId: string): Promise<CachedAppoi
 
 /**
  * The satellite lookups saved on this phone (customers' addresses) of everyone but this person:
- * they are only a copy of the server's, so they go when someone else uses the phone.
+ * they are only a copy of the server's, so they go when someone else uses the phone. One with a
+ * change still waiting to be saved stays, parked for its owner as an unsynced estimate is.
  */
 export async function keepOnlyRoofLookupsOf(userId: string): Promise<void> {
-  await db().roofLookups.filter((r) => r.ownerId !== userId).delete();
+  await db().roofLookups.filter((r) => r.ownerId !== userId && !r.unsent).delete();
 }
 
 /**

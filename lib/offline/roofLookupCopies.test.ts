@@ -1,7 +1,8 @@
 // Satellite lookups saved on a shared device (P1-B) hold customers' addresses, so they go the way
 // booked-appointment copies go (lib/offline/appointmentCopies.ts): sign-out drops every one, and a
-// person opening the crew app drops everyone else's from the field app's database. A database the
-// device does not have is left alone (never created), and a stuck one never holds anything up.
+// person opening the crew app drops everyone else's from the field app's database, but for one with
+// a change still waiting to be saved (parked for its owner). A database the device does not have is
+// left alone (never created), and a stuck one never holds anything up.
 // In-memory stand-ins first, then the real thing on fake-indexeddb. Made-up people only.
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
@@ -97,6 +98,24 @@ describe('openExistingRoofLookups (IndexedDB)', () => {
     await purgeRoofLookupCopies(null);
     expect(await app.table('roofLookups').count()).toBe(0);
     expect(await app.table('estimates').count()).toBe(1);
+    app.close();
+    await Dexie.delete(FIELD_DB_NAME);
+  });
+
+  // Review (wave 2, fourth round): signing out with no signal deleted changes still waiting to be saved.
+  it('keeps a saved lookup with a change still waiting to be saved, at sign-out and when someone else opens an app: parked for its owner', async () => {
+    const app = new Dexie(FIELD_DB_NAME);
+    app.version(3).stores({ roofLookups: 'key, ownerId, estimateId, lookupId, *addressKeys, savedAt' });
+    await app.open();
+    await app.table('roofLookups').bulkPut([
+      { key: 'page|a', ownerId: EST, estimateId: '', lookupId: 'l1', addressKeys: ['a'], savedAt: '1', unsent: { choices: { overhangIn: 18 } } },
+      { key: 'page|b', ownerId: EST, estimateId: '', lookupId: 'l2', addressKeys: ['b'], savedAt: '2', unsent: null },
+      { key: 'page|c', ownerId: OWNER, estimateId: '', lookupId: 'l3', addressKeys: ['c'], savedAt: '3', unsent: { confirmed: false } },
+    ]);
+    await purgeRoofLookupCopies(CREW);
+    expect((await app.table('roofLookups').toCollection().primaryKeys()).sort()).toEqual(['page|a', 'page|c']);
+    await purgeRoofLookupCopies(null);
+    expect((await app.table('roofLookups').toCollection().primaryKeys()).sort()).toEqual(['page|a', 'page|c']);
     app.close();
     await Dexie.delete(FIELD_DB_NAME);
   });
