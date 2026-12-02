@@ -761,3 +761,76 @@ describe('a trace changes only what it changes', () => {
     expect(within(t.attic, numbers(low, ring).attic, 2), `Use ${t.attic} against ${numbers(low, ring).attic} with the boxes`).toBe(true);
   });
 });
+
+// Review (wave 2, fifth round): a twin's or a row house's lookup without contract 1.3's marks on the
+// edges along the outline (a contract 1.2 answer, or one stored by wave 1, which kept no marks) found
+// its outer sides from the faces' shapes, which run on to Google's cut (the roof goes on over the
+// party wall), so no side was the cut: the shared wall shrank with any move and the party side was
+// an outside wall. The edges along Google's outline say it as contract 1.3's marks do.
+describe("a twin or a row house without contract 1.3's marks on its edges", () => {
+  const dir13 = join(root, 'v1.3');
+  type XY = [number, number];
+  /** Contract 1.3's answer as wave 1 kept it: no edge marked on the outline, no edge's length along it. */
+  const unmarked = (r: RoofResult): RoofResult => ({
+    ...r,
+    edges: r.edges.map((e) => {
+      const kept = { ...e };
+      delete kept.onOutline;
+      delete kept.outlineM;
+      return kept;
+    }),
+  });
+  const variants = (file: string) => [
+    { name: `v1.2/${file}`, r: read(join(root, file)), marked: false },
+    { name: `v1.3/${file} stored by wave 1`, r: unmarked(read(join(dir13, file))), marked: false },
+    { name: `v1.3/${file}`, r: read(join(dir13, file)), marked: true },
+  ];
+  const D = 12 * M_PER_IN;
+  const numbers = (r: RoofResult) => {
+    const c = { overhangIn: 12, house: defaultFaces(r, 'house'), wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    const v = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : NaN);
+    return { attic: v(lookupNumber(r, c, 'attic', 'floor')), walls: v(lookupNumber(r, c, 'walls', 'floor')), rim: v(lookupNumber(r, c, 'rim_joist', 'floor')) };
+  };
+  const traced = (r: RoofResult, move: (p: XY, i: number) => XY) => {
+    const ring = startRing(r);
+    const xy = toMeters(ring, ring[0]!).map(([x, y]) => [x, y] as XY);
+    return withTrace(r, { ring: fromMeters(xy.map(move), ring[0]!), by: 'Eddie', checked: false });
+  };
+
+  for (const { name, r, marked } of variants('5-twin.json')) {
+    it(`${name}: the outside wall pulled in, the front wall pulled in and the party side pulled onto the real wall keep the shared wall and the right wall run`, () => {
+      expect(r.edges.some((e) => e.onOutline !== undefined)).toBe(marked);
+      const g = numbers(r);
+      const H = r.sharedWallM;
+      // Corners 3 and 0 are the outside west wall: 1 m in (east). The house is 1 m narrower front and back.
+      const west = traced(r, (p, i) => (i === 3 || i === 0 ? [p[0] + 1, p[1]] : p));
+      expect(west.sharedWallM, 'west wall in').toBeCloseTo(H, 1);
+      expect(within(numbers(west).walls, g.walls - 2 * FT_PER_M, 2), `west wall in: walls ${numbers(west).walls} against ${(g.walls - 2 * FT_PER_M).toFixed(1)}`).toBe(true);
+      expect(within(numbers(west).attic, g.attic - (H - 2 * D) * SQFT_PER_M2, 2), `west wall in: attic ${numbers(west).attic}`).toBe(true);
+      // Corners 0 and 1 are the front wall's: 1 m in (south). The party wall and the west wall are 1 m shorter.
+      const front = traced(r, (p, i) => (i === 0 || i === 1 ? [p[0], p[1] - 1] : p));
+      expect(front.sharedWallM, 'front wall in').toBeCloseTo(H - 1, 0);
+      expect(within(numbers(front).walls, g.walls - FT_PER_M, 2), `front wall in: walls ${numbers(front).walls} against ${(g.walls - FT_PER_M).toFixed(1)}`).toBe(true);
+      expect(numbers(front).rim).toBe(numbers(front).walls);
+      // Corners 1 and 2 are the party side: pulled in onto the real wall, the strip Google's outline runs past it.
+      const stripM = (ringAreaM2(startRing(r)) - r.footprintM2) / sideLengthsM(startRing(r))[1]!;
+      const party = traced(r, (p, i) => (i === 1 || i === 2 ? [p[0] - stripM, p[1]] : p));
+      expect(party.sharedWallM, 'party side on the wall').toBeCloseTo(H, 1);
+      expect(within(numbers(party).attic, g.attic, 2), `party side on the wall: attic ${numbers(party).attic} against Google's ${g.attic}`).toBe(true);
+      expect(within(numbers(party).walls, g.walls, 2), `party side on the wall: walls ${numbers(party).walls} against Google's ${g.walls}`).toBe(true);
+    });
+  }
+
+  for (const { name, r, marked } of variants('8-main-row.json')) {
+    it(`${name}: the front wall pulled in 1 or 3 m shortens both party walls, and the outside walls keep their length`, () => {
+      expect(r.edges.some((e) => e.onOutline !== undefined)).toBe(marked);
+      const g = numbers(r);
+      for (const d of [1, 3]) {
+        const t = traced(r, (p, i) => (i === 0 || i === 1 ? [p[0], p[1] - d] : p));
+        expect(t.sharedWallM, `${d} m`).toBeCloseTo(r.sharedWallM - 2 * d, 0);
+        expect(within(numbers(t).walls, g.walls, 2), `${d} m: walls ${numbers(t).walls} against Google's ${g.walls}`).toBe(true);
+        expect(numbers(t).rim).toBe(numbers(t).walls);
+      }
+    });
+  }
+});
