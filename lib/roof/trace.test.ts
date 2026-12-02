@@ -834,3 +834,63 @@ describe("a twin or a row house without contract 1.3's marks on its edges", () =
     });
   }
 });
+
+// Review (wave 2, fifth round): a low-detail lookup saved before the face boxes were kept spread
+// every trim over its faces and the part with no roof data by their ground, so trimming only the part
+// with no roof data (already left out) took 83% of it off the faces: the attic floor fell 2.4-4.9%,
+// and 12% with that part traced off whole. Each face's middle places the trim now.
+describe('a low-detail lookup saved before the face boxes were kept, trimmed', () => {
+  type XY = [number, number];
+  const value = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : NaN);
+  const attic = (r: RoofResult, ring: LatLng[], roles: Record<string, string> = {}) => {
+    const t = withTrace(r, { ring, by: 'Eddie', checked: false });
+    const structures = roofStructures(t);
+    return value(lookupNumber(t, { overhangIn: 12, house: startFaces(t, structures, structureRoles(t, structures, roles), 'house') }, 'attic', 'floor'));
+  };
+  for (const file of ['4-low-detail.json', 'v1.3/4-low-detail.json']) {
+    const low = read(join(root, file));
+    const stored = { ...low, segments: low.segments.map((s) => ({ ...s, box: undefined })) };
+    const ring = startRing(low);
+    const xy = toMeters(ring, ring[0]!).map(([x, y]) => [x, y] as XY);
+    const n = xy.length;
+    /** Side i (corners i and i+1) moved `d` m out (in for a negative d). */
+    const moved = (i: number, d: number) => {
+      const [p0, p1] = [xy[i]!, xy[(i + 1) % n]!];
+      const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      const ccw = xy.reduce((s, p, k) => s + p[0] * xy[(k + 1) % n]![1] - xy[(k + 1) % n]![0] * p[1], 0) > 0;
+      const out = ccw ? [(p1[1] - p0[1]) / len, -(p1[0] - p0[0]) / len] : [-(p1[1] - p0[1]) / len, (p1[0] - p0[0]) / len];
+      return fromMeters(xy.map((p, k) => (k === i || k === (i + 1) % n ? ([p[0] + out[0]! * d, p[1] + out[1]! * d] as XY) : p)), ring[0]!);
+    };
+    it(`${file}: the part with no roof data trimmed (its walls pulled in) leaves the attic floor as with the boxes`, () => {
+      expect(stored.segments.every((s) => !s.box && s.center)).toBe(true);
+      for (const [side, d] of [[2, -0.5], [3, -1], [4, -1], [3, -2], [4, -2]] as const) {
+        const t = moved(side, d);
+        expect(traceCrosses(t)).toBe(false);
+        const want = attic(low, t);
+        const got = attic(stored, t);
+        expect(Math.abs(got - want), `side ${side} ${d} m: ${got} against ${want} with the boxes`).toBeLessThanOrEqual(Math.max(10, want * 0.01));
+      }
+    });
+    it(`${file}: the part with no roof data traced off whole leaves the attic floor as with the boxes`, () => {
+      // The outline cut at the faces' east edge (the part with no roof data is east of it).
+      const X = 10.73;
+      const cut: XY[] = [];
+      for (let i = 0; i < n; i++) {
+        const a = xy[i]!;
+        const b = xy[(i + 1) % n]!;
+        if (a[0] <= X) cut.push(a);
+        if (a[0] <= X !== b[0] <= X) cut.push([X, a[1] + ((b[1] - a[1]) * (X - a[0])) / (b[0] - a[0])]);
+      }
+      const t = fromMeters(cut, ring[0]!);
+      const want = attic(low, t);
+      expect(Math.abs(attic(stored, t) - want), `${attic(stored, t)} against ${want} with the boxes`).toBeLessThanOrEqual(Math.max(10, want * 0.01));
+    });
+    it(`${file}: a face's wall pulled in still comes off the faces, as with the boxes`, () => {
+      for (const [side, d] of [[0, -1], [8, -1], [9, -1], [0, -0.5], [9, 1]] as const) {
+        const t = moved(side, d);
+        const want = attic(low, t);
+        expect(Math.abs(attic(stored, t) - want) / want, `side ${side} ${d} m: ${attic(stored, t)} against ${want} with the boxes`).toBeLessThanOrEqual(0.02);
+      }
+    });
+  }
+});

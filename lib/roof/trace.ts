@@ -637,27 +637,79 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   // out is no longer in the footprint, so left out it takes off only what of it is still inside (its
   // shape inside the traced outline over its shape inside Google's; a box, less what was taken off
   // inside it). A face with nothing to place it by (no shape and no box: a lookup saved before the
-  // boxes were kept) can't be told apart from the part with no roof data: what the trace takes off
-  // Google's outline that no placed face accounts for comes off those faces and that part alike, by
-  // their ground, so a trim never comes only out of the part with no roof data.
+  // boxes were kept) is placed by its middle: what the trace takes off Google's outline that no
+  // placed face accounts for comes off the face whose middle it is near (no further than the side of
+  // a square of the face's ground), the rest off the part with no roof data, as far as that part
+  // goes. With no middles either,
+  // it comes off those faces and that part alike, by their ground, so a trim never comes only out of
+  // the part with no roof data.
   const polyShare = (f: FaceShape) => Math.max(0, Math.min(1, insideM2(f.xy, T) / (G ? insideM2(f.xy, G) : Math.abs(signedArea(f.xy)))));
   const unplaced = r.segments.filter((s) => shapeOf.get(s.n)?.kind !== 'poly' && shapeOf.get(s.n)?.kind !== 'box');
   let unplacedLoss = 0;
+  /** What each face placed by its middle loses (m²), when every unplaced face has a middle. */
+  const middleLoss = new Map<number, number>();
   if (unplaced.length && G) {
     const removed = Math.max(0, insideM2(G, G) - insideM2(T, G));
     const placed = r.segments.reduce((sum, s) => {
       const f = shapeOf.get(s.n);
       return sum + (f?.kind === 'poly' ? s.groundM2 * (1 - polyShare(f)) : f?.kind === 'box' ? Math.min(s.groundM2, boxLoss.get(s.n) ?? 0) : 0);
     }, 0);
-    const ground = unplaced.reduce((sum, s) => sum + s.groundM2, 0) + r.unmatchedM2;
-    unplacedLoss = ground > 0 ? Math.min(1, Math.max(0, removed - placed) / ground) : 0;
+    const rest = Math.max(0, removed - placed);
+    const middles = unplaced.flatMap((s) => {
+      const f = shapeOf.get(s.n);
+      return f?.kind === 'point' ? [{ n: s.n, at: f.xy[0]!, reach: Math.sqrt(s.groundM2), ground: s.groundM2 }] : [];
+    });
+    let pts: XY[] = [];
+    if (rest > 0 && middles.length === unplaced.length) {
+      // Where the trim is: points on a fine grid inside Google's outline and out of the trace (not in a
+      // placed face, whose loss is counted already), else Google's sides the trace no longer runs along.
+      const placedShapes = shapes.filter((f) => f.kind === 'poly' || f.kind === 'box');
+      const trimmed = (p: XY) => !placedShapes.some((f) => insideRing(p, f.xy));
+      const xsG = G.map((q) => q[0]);
+      const ysG = G.map((q) => q[1]);
+      const step = GRID_M / 2;
+      for (let x = Math.min(...xsG) + step / 2; x < Math.max(...xsG); x += step) {
+        for (let y = Math.min(...ysG) + step / 2; y < Math.max(...ysG); y += step) {
+          const p: XY = [x, y];
+          if (insideRing(p, G) && !insideRing(p, T) && !strips.some((st) => insideRing(p, st.box)) && trimmed(p)) pts.push(p);
+        }
+      }
+      if (!pts.length) pts = googlePts.filter((p) => distToRing(p, T) > SAME_SIDE_M && trimmed(p));
+    }
+    if (pts.length) {
+      // Each point to the face whose middle is nearest (for its size); one within no face's reach is the
+      // part with no roof data's, as far as that part goes (past it, the nearest face's after all).
+      const near = new Map<number, number>();
+      const far = new Map<number, number>();
+      for (const p of pts) {
+        let best = middles[0]!;
+        let bestK = Infinity;
+        for (const m of middles) {
+          const k = Math.hypot(m.at[0] - p[0], m.at[1] - p[1]) / m.reach;
+          if (k < bestK) {
+            bestK = k;
+            best = m;
+          }
+        }
+        const into = bestK <= 1 ? near : far;
+        into.set(best.n, (into.get(best.n) ?? 0) + 1);
+      }
+      const farCount = [...far.values()].reduce((a, b) => a + b, 0);
+      const noData = (rest * farCount) / pts.length;
+      const over = farCount ? Math.max(0, noData - r.unmatchedM2) / farCount : 0;
+      for (const m of middles) middleLoss.set(m.n, Math.min(m.ground, (rest * (near.get(m.n) ?? 0)) / pts.length + over * (far.get(m.n) ?? 0)));
+    } else {
+      const ground = unplaced.reduce((sum, s) => sum + s.groundM2, 0) + r.unmatchedM2;
+      unplacedLoss = ground > 0 ? Math.min(1, rest / ground) : 0;
+    }
   }
   const keptGround = new Map(
     r.segments.map((s) => {
       const f = shapeOf.get(s.n);
       if (f?.kind === 'poly') return [s.n, s.groundM2 * polyShare(f)];
       if (f?.kind === 'box') return [s.n, Math.max(0, s.groundM2 - (boxLoss.get(s.n) ?? 0))];
-      return [s.n, s.groundM2 * (1 - unplacedLoss)];
+      const lost = middleLoss.get(s.n);
+      return [s.n, lost === undefined ? s.groundM2 * (1 - unplacedLoss) : Math.max(0, s.groundM2 - lost)];
     }),
   );
   const facesGround = [...keptGround.values()].reduce((a, b) => a + b, 0);
