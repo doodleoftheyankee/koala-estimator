@@ -8,6 +8,7 @@ import { solveShape } from '@/lib/measure/geometry';
 import { measuredSqft } from '@/lib/measure/measure';
 import { atticFloorM2, compactTakeoff, defaultFaces, FT_PER_M, M_PER_IN, mapFrame, roofFigures, SQFT_PER_M2, takeoffSchema, type LatLng, type RoofResult } from './lookup';
 import { lookupNumber } from './apply';
+import { roofStructures, startFaces, structureRoles } from './structures';
 import { roofConfidence } from './confidence';
 import { fromMeters, houseFaces, insetMeters, photoOnly, photoOnlyResult, readTrace, ringAreaM2, ringPerimeterM, sideLengthsM, snapTarget, startRectangle, startRing, toMeters, traceCrosses, traceMeasurement, traceSeedsMeasure, traceSizeText, withTrace } from './trace';
 
@@ -285,7 +286,9 @@ describe('when Measure starts on the traced outline', () => {
 // Review (wave 2, second round): a trace must not take the same part off twice. Google's outline of
 // a twin or a row house runs past the party wall onto the neighbour's roof, and the estimator pulls
 // that side back in to the wall: the neighbour's strip is already out of the trace, so only what of
-// it is still inside comes off, and the side is still the shared wall.
+// it is still inside comes off, and the side is still the shared wall. A part already left out (a
+// porch, a lower roof answered Garage) that the trace leaves out too comes off only for what of it
+// is still inside the trace.
 describe('a trace does not take the same part off twice', () => {
   const house = (name: string) => houses.find((h) => h.name === name)!.r;
   const numbers = (r: RoofResult) => {
@@ -364,5 +367,68 @@ describe('a trace does not take the same part off twice', () => {
       expect(n.walls, ways.join(',')).toBeLessThanOrEqual(g.walls + 1);
       expect(n.rim, ways.join(',')).toBeLessThanOrEqual(g.rim + 1);
     }
+  });
+
+  /** The house's attic floor and the Garage area's number with these answers about the roof's parts (as the screen starts them). */
+  const areas = (r: RoofResult, saved: Record<string, string> = {}) => {
+    const structures = roofStructures(r);
+    const roles = structureRoles(r, structures, saved);
+    const c = { overhangIn: 12, house: startFaces(r, structures, roles, 'house'), garage: startFaces(r, structures, roles, 'garage') };
+    const attic = lookupNumber(r, c, 'attic', 'floor');
+    const garage = lookupNumber(r, c, 'garage', 'floor');
+    return {
+      house: c.house,
+      attic: attic.ok && 'sqft' in attic ? attic.sqft : NaN,
+      garage: garage.ok && 'sqft' in garage ? garage.sqft : 0,
+      excludedSqft: roofFigures(r, { overhangIn: 12, ...c.house }).excludedSqft,
+    };
+  };
+  const insideWalls = (ring: readonly LatLng[]) => atticFloorM2(ringAreaM2(ring), ringPerimeterM(ring), 12 * M_PER_IN, 0) * SQFT_PER_M2;
+
+  it('a porch left out (as it starts) and traced out of the outline too is not taken off again: the attic floor is the floor inside the traced walls', () => {
+    for (const [name, drop, porch, saved] of [
+      ['v1.3/3-cross-gable.json', [6, 7, 8, 9], 5, {}],
+      ['v1.3/7-cape.json', [7, 8, 9], 6, { 'f3-4': 'living' }],
+    ] as const) {
+      const r = house(name);
+      const ring = startRing(r).filter((_, i) => !(drop as readonly number[]).includes(i));
+      const t = withTrace(r, trace(ring));
+      const a = areas(t, saved);
+      expect(a.house.excluded, name).toContain(porch);
+      expect(within(a.attic, insideWalls(ring), 1), `${name}: ${a.attic} against ${Math.round(insideWalls(ring))} inside the traced walls`).toBe(true);
+      // Nothing of the porch is inside the trace, so nothing comes off for it.
+      const porchSqft = r.segments.find((s) => s.n === porch)!.groundM2 * SQFT_PER_M2;
+      expect(a.excludedSqft, name).toBeLessThan(porchSqft * 0.05);
+    }
+  });
+
+  it('a porch half traced out comes off for the half still inside', () => {
+    const cross = house('v1.3/3-cross-gable.json');
+    const ring = startRing(cross);
+    const xy = toMeters(ring, ring[0]!);
+    // Corners 7 and 8 are the porch's outer corners; 6 and 9 where it meets the house. Halfway back.
+    const half = fromMeters(xy.map((p, i) => (i === 7 || i === 8 ? ([(p[0] + xy[i === 7 ? 6 : 9]![0]) / 2, (p[1] + xy[i === 7 ? 6 : 9]![1]) / 2] as [number, number]) : p)), ring[0]!);
+    const a = areas(withTrace(cross, trace(half)));
+    const porchSqft = cross.segments.find((s) => s.n === 5)!.groundM2 * SQFT_PER_M2;
+    expect(a.house.excluded).toEqual([5]);
+    expect(a.excludedSqft).toBeGreaterThan(porchSqft * 0.4);
+    expect(a.excludedSqft).toBeLessThan(porchSqft * 0.6);
+  });
+
+  it('a lower roof answered Garage and traced out of the outline: the house loses it once, and the Garage area gets only what of it is still inside', () => {
+    const cape = house('v1.3/7-cape.json');
+    const google = areas(cape, { 'f3-4': 'garage' });
+    // Corners 2 to 4 are the lower roof (the garage wing, faces 3 and 4).
+    const ring = startRing(cape).filter((_, i) => ![2, 3, 4].includes(i));
+    const t = withTrace(cape, trace(ring));
+    const garage = areas(t, { 'f3-4': 'garage' });
+    const living = areas(t, { 'f3-4': 'living' });
+    expect(garage.house.excluded).toEqual(expect.arrayContaining([3, 4, 6]));
+    // The wing is already out of the trace: the house is as it is with the wing answered Living space, and about Google's.
+    expect(within(garage.attic, living.attic, 1), `${garage.attic} against ${living.attic}`).toBe(true);
+    expect(within(garage.attic, google.attic, 3), `${garage.attic} against Google's ${google.attic}`).toBe(true);
+    // The Garage area: what of the wing is still inside the trace (a sliver), not Google's garage.
+    expect(google.garage).toBeGreaterThan(300);
+    expect(garage.garage).toBeLessThanOrEqual(google.garage * 0.05);
   });
 });

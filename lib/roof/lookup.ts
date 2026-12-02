@@ -364,6 +364,12 @@ export interface RoofResult {
    * withTrace): by whom, and whether it has been checked on site. Never stored with a lookup.
    */
   traced?: { by: string | null; checked: boolean };
+  /**
+   * With a traced outline (lib/roof/trace withTrace): each face's ground still inside it, by face
+   * number, as perimeterByFaceM is each face's outer sides still along it. A face left out takes off
+   * only this: a part the trace leaves out is no longer in the footprint. Never stored with a lookup.
+   */
+  tracedGroundM2?: Record<string, number>;
 }
 
 const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;
@@ -665,7 +671,7 @@ export function roofFigures(r: RoofResult, c: RoofChoices): RoofFigures {
   const out = new Set(c.excluded);
   const kept = r.segments.filter((s) => !out.has(s.n));
   const left = r.segments.filter((s) => out.has(s.n));
-  const excludedM2 = left.reduce((sum, s) => sum + s.groundM2, 0) + (c.unmatchedOut ? r.unmatchedM2 : 0);
+  const excludedM2 = left.reduce((sum, s) => sum + (r.tracedGroundM2?.[String(s.n)] ?? s.groundM2), 0) + (c.unmatchedOut ? r.unmatchedM2 : 0);
   const excludedPerimM = left.reduce((sum, s) => sum + (r.perimeterByFaceM[String(s.n)] ?? 0), 0);
   // A rake overhang of its own: the outline split into eaves and rakes (lib/roof/insulation). The
   // same overhang (the usual case) is the contract's formula itself, so those numbers never move.

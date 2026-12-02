@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { compactTakeoff, defaultFaces, roofFigures, takeoffSchema, type RoofResult } from './lookup';
+import { compactTakeoff, defaultFaces, roofFigures, roundSqft, takeoffSchema, type RoofResult } from './lookup';
 import { choicesFrom, hasChoices, lookupPatchSchema, readChoices, type LookupChoices } from './choices';
 import { roofSource, sourceDetail, sourceNumber, type SourceInfo } from './sources';
 import { roofConfidence } from './confidence';
@@ -186,10 +186,14 @@ describe('Add to estimate (P1-D) with a traced outline, the checklist and a buil
   });
 });
 
-// Review (wave 2, second round): a traced outline takes nothing off twice (a twin's party wall
-// pulled in to the real wall), and every place the number shows says the same: the dock, Use and
-// Add to estimate, Copy summary and print, and the recent row.
+// Review (wave 2, second round): a traced outline takes nothing off twice (a part already left out
+// and traced out too, a twin's party wall pulled in to the real wall), and every place the number
+// shows says the same: the dock, Use and Add to estimate, Copy summary and print, and the recent row.
 describe('a traced outline takes nothing off twice, wherever its numbers show', () => {
+  const cape = read('7-cape.json');
+  // Corners 2 to 4 of where tracing starts are the lower roof (the garage wing, faces 3 and 4).
+  const noWing = startRing(cape).filter((_, i) => ![2, 3, 4].includes(i));
+  const capeChoices = (role: 'garage' | 'living'): LookupChoices => ({ overhangIn: 12, roles: { 'f3-4': role }, faces: {}, wastePct: null, trace: { ring: noWing, by: 'Eddie', at: AT.toISOString(), checked: false } });
   /** The attic floor on every surface for a lookup and its saved choices. */
   const everywhere = (google: RoofResult, c: LookupChoices) => {
     const r = withTrace(google, c.trace ?? null);
@@ -200,6 +204,16 @@ describe('a traced outline takes nothing off twice, wherever its numbers show', 
     const use = lookupNumber(r, { overhangIn: 12, house: faces, garage: startFaces(r, structures, roles, 'garage') }, 'attic', 'floor');
     return { dock, use: use.ok && 'sqft' in use ? use.sqft : NaN, paper: takeoffData(r, { overhangIn: 12, ...faces }, 10, AT).atticFloorSqft, recent: openingNumbers(google, c).atticFloorSqft };
   };
+
+  it('7-cape traced without its garage wing, answered Garage: the house loses the wing once, the same on every surface', () => {
+    const garage = everywhere(cape, capeChoices('garage'));
+    const living = everywhere(cape, capeChoices('living'));
+    expect(garage.use).toBe(roundSqft(garage.dock));
+    expect(garage.paper).toBe(garage.dock);
+    expect(garage.recent).toBe(garage.dock);
+    // The wing is already out of the trace: answering it Garage takes nothing more off the house.
+    expect(Math.abs(garage.dock / living.dock - 1), `${Math.round(garage.dock)} against ${Math.round(living.dock)}`).toBeLessThan(0.01);
+  });
 
   it("a twin's party wall pulled onto the real wall: Use's attic floor is Google's, and the wall run and rim joist band are not lengthened (it is still the shared wall)", () => {
     const ring = startRing(twin);

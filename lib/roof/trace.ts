@@ -307,6 +307,8 @@ function overlapM2(p: readonly XY[], q: readonly XY[]): number {
 
 /** How far from parallel (the sine of the angle) a traced side may be to Google's cut and still be the party wall along it. */
 const PARALLEL_SIN = Math.sin(15 * RAD);
+/** A face with less of its shape than this (m²) inside Google's outline has no shape to go by. */
+const MIN_FACE_M2 = 0.01;
 
 /** Whether two outlines are the same: the same corners, none moved (an outline opened and kept as it was). */
 export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
@@ -330,7 +332,8 @@ export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
  *     roof at the cut; elsewhere a little either way), the difference, for the part kept: of the
  *     neighbour's strip, what is still inside the traced outline, so it never comes off twice.
  *   - The outer sides of each face (the porch's, the garage's) where the traced outline still runs
- *     along them, so a face left out still takes its sides off the wall run.
+ *     along them, and its ground still inside it, so a face left out still takes its sides off the
+ *     wall run and its ground off the attic floor, but not a part the trace has left out already.
  *   - The part of the outline with no roof data is at most Google's own (a carport, a flat part):
  *     what the estimator added to the outline (an addition Google missed) counts, as it was drawn
  *     on purpose; Google's own part still follows its switch.
@@ -423,6 +426,18 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   const footprintM2 = Math.max(0, Math.abs(signedArea(T)) - overA);
   const perimeterM = Math.max(0, ringPerimeterM(traced.ring) - overP);
   const ground = r.segments.reduce((sum, s) => sum + s.groundM2, 0);
+  // Each face's ground still inside the trace, as its outer sides are above: a part the trace leaves
+  // out is no longer in the footprint, so left out it takes off only what of it is still inside (its
+  // shape inside the traced outline over its shape inside Google's).
+  const shapes = new Map(r.faces.map((f) => [f.n, toMeters(f.poly, origin)]));
+  const tracedGroundM2 = Object.fromEntries(
+    r.segments.map((s) => {
+      const poly = shapes.get(s.n);
+      const was = poly ? (G ? insideM2(poly, G) : Math.abs(signedArea(poly))) : 0;
+      const share = poly && was > MIN_FACE_M2 ? Math.max(0, Math.min(1, insideM2(poly, T) / was)) : keptAll;
+      return [String(s.n), s.groundM2 * share];
+    }),
+  );
   const box = boxOf([...traced.ring, ...(r.box ? [r.box.sw, r.box.ne] : [])]);
   return {
     ...r,
@@ -431,6 +446,7 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
     perimeterSource: 'outline',
     sharedWallM: Math.min(perimeterM, r.sharedWallM * sharedKept),
     perimeterByFaceM,
+    tracedGroundM2,
     unmatchedM2: Math.min(r.unmatchedM2, Math.max(0, footprintM2 - ground)),
     outline: [traced.ring.map((p) => ({ ...p }))],
     box,
