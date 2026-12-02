@@ -7,16 +7,18 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { compactTakeoff, defaultFaces, roofFigures, takeoffSchema, type RoofResult } from './lookup';
-import { choicesFrom, hasChoices, lookupPatchSchema, readChoices } from './choices';
+import { compactTakeoff, defaultFaces, roofFigures, roundSqft, takeoffSchema, type RoofResult } from './lookup';
+import { choicesFrom, hasChoices, lookupPatchSchema, readChoices, type LookupChoices } from './choices';
 import { roofSource, sourceDetail, sourceNumber, type SourceInfo } from './sources';
 import { roofConfidence } from './confidence';
-import { roofStructures } from './structures';
+import { roofStructures, startFaces, structureRoles } from './structures';
 import { wallDefaults } from './walls';
 import { applyLookup, lookupNumber, type ApplyChoices } from './apply';
 import { buildingNumbers, type AddedBuilding } from './buildings';
 import { NO_CHECKS } from './insulation';
-import { startRectangle, withTrace, type TracedOutline } from './trace';
+import { fromMeters, startRectangle, startRing, toMeters, withTrace, type TracedOutline } from './trace';
+import { openingNumbers } from './recent';
+import { takeoffData } from './roofing';
 import { newArea, newDraft } from '@/lib/sync/draft';
 
 const dir = join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3');
@@ -181,5 +183,56 @@ describe('Add to estimate (P1-D) with a traced outline, the checklist and a buil
     expect(garage?.areaId).toBe(null);
     // An estimate with no areas yet ticks it, as it ticks the Attic.
     expect(addRows({ ...d, areas: [] }, cross, { ...choices, buildings: [SHED] }, { structures, roles }).find((x) => x.job === 'garage')?.checked).toBe(true);
+  });
+});
+
+// Review (wave 2, second round): a traced outline takes nothing off twice (a part already left out
+// and traced out too, a twin's party wall pulled in to the real wall), and every place the number
+// shows says the same: the dock, Use and Add to estimate, Copy summary and print, and the recent row.
+describe('a traced outline takes nothing off twice, wherever its numbers show', () => {
+  const cape = read('7-cape.json');
+  // Corners 2 to 4 of where tracing starts are the lower roof (the garage wing, faces 3 and 4).
+  const noWing = startRing(cape).filter((_, i) => ![2, 3, 4].includes(i));
+  const capeChoices = (role: 'garage' | 'living'): LookupChoices => ({ overhangIn: 12, roles: { 'f3-4': role }, faces: {}, wastePct: null, trace: { ring: noWing, by: 'Eddie', at: AT.toISOString(), checked: false } });
+  /** The attic floor on every surface for a lookup and its saved choices. */
+  const everywhere = (google: RoofResult, c: LookupChoices) => {
+    const r = withTrace(google, c.trace ?? null);
+    const structures = roofStructures(r);
+    const roles = structureRoles(r, structures, c.roles);
+    const faces = startFaces(r, structures, roles, 'house');
+    const dock = roofFigures(r, { overhangIn: 12, ...faces }).floorSqft;
+    const use = lookupNumber(r, { overhangIn: 12, house: faces, garage: startFaces(r, structures, roles, 'garage') }, 'attic', 'floor');
+    return { dock, use: use.ok && 'sqft' in use ? use.sqft : NaN, paper: takeoffData(r, { overhangIn: 12, ...faces }, 10, AT).atticFloorSqft, recent: openingNumbers(google, c).atticFloorSqft };
+  };
+
+  it('7-cape traced without its garage wing, answered Garage: the house loses the wing once, the same on every surface', () => {
+    const garage = everywhere(cape, capeChoices('garage'));
+    const living = everywhere(cape, capeChoices('living'));
+    expect(garage.use).toBe(roundSqft(garage.dock));
+    expect(garage.paper).toBe(garage.dock);
+    expect(garage.recent).toBe(garage.dock);
+    // The wing is already out of the trace: answering it Garage takes nothing more off the house.
+    expect(Math.abs(garage.dock / living.dock - 1), `${Math.round(garage.dock)} against ${Math.round(living.dock)}`).toBeLessThan(0.01);
+  });
+
+  it("a twin's party wall pulled onto the real wall: Use's attic floor is Google's, and the wall run and rim joist band are not lengthened (it is still the shared wall)", () => {
+    const ring = startRing(twin);
+    const xy = toMeters(ring, ring[0]!);
+    const east = xy.map((p, i) => ({ i, x: p[0] })).sort((a, b) => b.x - a.x).slice(0, 2).map((e) => e.i);
+    const pulled = fromMeters(xy.map((p, i) => (east.includes(i) ? ([p[0] - 0.6, p[1]] as [number, number]) : p)), ring[0]!);
+    const t = withTrace(twin, { ring: pulled, by: 'Eddie', checked: false });
+    const c: ApplyChoices = { overhangIn: 12, house: defaultFaces(twin, 'house'), garage: null, wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    const value = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : NaN);
+    const attic = [value(lookupNumber(twin, c, 'attic', 'floor')), value(lookupNumber(t, c, 'attic', 'floor'))] as const;
+    expect(Math.abs(attic[1] / attic[0] - 1), `${attic[1]} against Google's ${attic[0]}`).toBeLessThan(0.02);
+    for (const job of ['walls', 'rim_joist'] as const) {
+      const g = value(lookupNumber(twin, c, job, 'floor'));
+      const n = value(lookupNumber(t, c, job, 'floor'));
+      expect(n, job).toBeLessThanOrEqual(g + 1);
+      expect(n, job).toBeGreaterThan(g * 0.9);
+    }
+    const saved: LookupChoices = { ...house, trace: { ring: pulled, by: 'Eddie', at: AT.toISOString(), checked: false } };
+    expect(everywhere(twin, saved).recent).toBe(everywhere(twin, saved).dock);
+    expect(Math.abs(everywhere(twin, saved).dock / everywhere(twin, house).dock - 1)).toBeLessThan(0.02);
   });
 });
