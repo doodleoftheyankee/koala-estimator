@@ -150,7 +150,8 @@ export interface BuildingPart {
  * outline counts each whole where it counts, as before the trace.
  */
 export function buildingParts(buildings: readonly AddedBuilding[], job: RoofJob, overhangIn: number, house: BuildingsHouse | null = null): { parts: BuildingPart[]; houseLessSqft: number; houseLessWallFt: number } {
-  const traced = house?.traced ? (house.outline[0] ?? null) : null;
+  // The traced outline (withTrace puts it in place of Google's; one kept as it was is Google's own biggest ring).
+  const traced = house?.traced ? biggest(house.outline) : null;
   const perGround = traced && house ? floorPerGround(house, overhangIn) : 0;
   let houseLessSqft = 0;
   let houseLessWallFt = 0;
