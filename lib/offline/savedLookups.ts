@@ -20,8 +20,12 @@ import type { HouseLookup, RoofLookup } from './roofLookup';
 /** How many lookups a person keeps on the phone (about 10 KB each); the ones used longest ago go first. */
 export const MAX_SAVED_LOOKUPS = 200;
 
-/** A change to a lookup's check or choices not yet saved on the server (PATCH /api/roof/[id]). */
-export type UnsentSave = { confirmed?: boolean; choices?: LookupChoices };
+/**
+ * A change to a lookup's check or choices not yet saved on the server (PATCH /api/roof/[id]), and
+ * when the choices were made (ms): the server keeps the choices made last, whoever made them, so a
+ * change sent late (parked at sign-out, no signal) never goes over newer ones.
+ */
+export type UnsentSave = { confirmed?: boolean; choices?: LookupChoices; at?: number };
 
 /** What the phone keeps of a house's lookup state (lib/offline/roofLookup HouseLookup). */
 export type KeptHouse = Pick<HouseLookup, 'last' | 'overhangIn' | 'faces' | 'roles' | 'confirmed' | 'check' | 'wastePct' | 'matchedAddress'> &
@@ -105,11 +109,12 @@ export function savedRow(o: {
 
 const unsentOf = (v: unknown): UnsentSave | null => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
-  const { confirmed, choices } = v as Record<string, unknown>;
+  const { confirmed, choices, at } = v as Record<string, unknown>;
   const out: UnsentSave = {};
   if (typeof confirmed === 'boolean') out.confirmed = confirmed;
   const c = lookupChoicesSchema.safeParse(choices);
   if (c.success) out.choices = c.data;
+  if (out.choices && typeof at === 'number' && Number.isSafeInteger(at) && at > 0) out.at = at;
   return out.confirmed !== undefined || out.choices ? out : null;
 };
 
@@ -237,12 +242,16 @@ export async function ownRows(ownerId: string): Promise<SavedRoofLookup[]> {
 /**
  * The change waiting for a lookup was saved on the server (or refused): no row of it waits any more
  * (one kept only for it goes). Only `ownerId`'s rows when it is known: someone else's change parked on
- * the phone for the same lookup still waits for them.
+ * the phone for the same lookup still waits for them. `newer`: the choices the server kept instead
+ * (made after the change), which the rows open on from now on.
  */
-export async function clearUnsent(lookupId: string, ownerId: string | null = null): Promise<void> {
+export async function clearUnsent(lookupId: string, ownerId: string | null = null, newer?: LookupChoices): Promise<void> {
   await db().roofLookups.where('lookupId').equals(lookupId).filter((r) => ownerId === null || r.ownerId === ownerId).modify((r, ctx) => {
     if (r.leftBehind) delete (ctx as { value?: unknown }).value;
-    else r.unsent = null;
+    else {
+      r.unsent = null;
+      if (newer) r.lookup = { ...r.lookup, choices: newer };
+    }
   });
 }
 

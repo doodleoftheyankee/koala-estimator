@@ -162,7 +162,7 @@ describe('saves arriving out of order: the choices a person sent last are kept',
     const res = await patch({ choices, sentAt: T2 });
     expect(res.status).toBe(200);
     expect(db.updates[0]!.change).toEqual({ choices: { ...choices, sentAt: T2, sentBy: ME } });
-    expect(db.updates[0]!.filters).toContainEqual(['or', `choices->>sentAt.is.null,choices->>sentBy.neq.${ME},choices->>sentAt.lte.${T2}`]);
+    expect(db.updates[0]!.filters).toContainEqual(['or', `choices->>sentAt.is.null,choices->>sentAt.lte.${T2}`]);
     expect((await res.json()).choices).toEqual(choices);
   });
 
@@ -186,10 +186,18 @@ describe('saves arriving out of order: the choices a person sent last are kept',
     expect(db.row).toMatchObject({ choices: { overhangIn: 30, sentAt: T2 + 1 } });
   });
 
-  it("someone else's save sent earlier, or one from an older copy of the app (no time), is taken as it comes", async () => {
+  // Review (wave 2, sixth round): a change parked on the phone at sign-out (made before someone else
+  // saved theirs) went over their newer choices when it was sent later. Whoever made them, the
+  // choices made last are kept.
+  it("someone else's choices made after the ones sent are kept (the answer is theirs); later ones still go; one from an older copy of the app (no time) is taken as it comes", async () => {
     db.row = { id: ID, confirmed_at: null, confirmed_by: null, choices: { ...choices, overhangIn: 24, sentAt: T2, sentBy: OTHER } };
-    await patch({ choices: { ...choices, overhangIn: 18 }, sentAt: T1 });
-    expect(db.row).toMatchObject({ choices: { overhangIn: 18, sentAt: T1, sentBy: ME } });
+    const res = await patch({ choices: { ...choices, overhangIn: 18 }, sentAt: T1 });
+    expect(res.status).toBe(200);
+    expect((await res.json()).choices.overhangIn).toBe(24);
+    expect(db.row).toMatchObject({ choices: { overhangIn: 24, sentAt: T2, sentBy: OTHER } });
+    expect(admin.updates).toEqual([]);
+    await patch({ choices: { ...choices, overhangIn: 30 }, sentAt: T2 + 1 });
+    expect(db.row).toMatchObject({ choices: { overhangIn: 30, sentAt: T2 + 1, sentBy: ME } });
     await patch({ choices: { ...choices, overhangIn: 12 } });
     expect(db.updates.at(-1)!.filters.some(([col]) => col === 'or')).toBe(false);
     expect(db.row).toMatchObject({ choices: { overhangIn: 12 } });

@@ -80,8 +80,9 @@ const SENT_AT = { min: 1_000_000_000_000, max: 9_999_999_999_999 } as const;
 /**
  * PATCH /api/roof/[id]: the house check (true: "Right house"; false: not the house, Tap the right
  * roof), the choices, or both. Who checked is the person signed in, never a name sent here.
- * `sentAt`: when the phone sent it (ms), so the choices of the save a person sent last are the ones
- * kept, whatever order their saves arrive in (missing from an older copy of the app: taken as it comes).
+ * `sentAt`: when its choices were made on the phone (ms), so the choices made last are the ones kept,
+ * whoever made them and whatever order the saves arrive in (missing from an older copy of the app:
+ * taken as it comes).
  */
 export const lookupPatchSchema = z
   .strictObject({
