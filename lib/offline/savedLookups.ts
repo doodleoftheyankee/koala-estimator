@@ -192,14 +192,29 @@ export function recentFromRows(rows: readonly SavedRoofLookup[], limit = RECENT_
 // The rows in IndexedDB (every read is the owner's own)
 // ---------------------------------------------------------------------------------------------
 
+/** Where another person's row of a house goes while it holds a change still waiting for them (parked at sign-out). */
+const parkedKey = (key: string, ownerId: string) => `${key}@${ownerId}`;
+
+/**
+ * Keeps a house's row. Someone else's row of the same house (the phone keeps one per house) with a
+ * change still waiting for them (parked at sign-out, lib/offline/db keepOnlyRoofLookupsOf) is moved
+ * aside under a key of its own, not replaced: it goes when they sign in again.
+ */
 export async function putSaved(row: SavedRoofLookup): Promise<void> {
-  await db().roofLookups.put(row);
+  const rows = db().roofLookups;
+  await db().transaction('rw', rows, async () => {
+    const was = await rows.get(row.key);
+    if (was && was.ownerId !== row.ownerId && was.unsent) await rows.put({ ...was, key: parkedKey(was.key, was.ownerId) });
+    await rows.put(row);
+  });
 }
 
-/** A house's row, when it is this person's. */
+/** A house's row, when it is this person's (or theirs moved aside while someone else had the house). */
 export async function getSaved(key: string, ownerId: string): Promise<SavedRoofLookup | null> {
   const row = await db().roofLookups.get(key);
-  return row && row.ownerId === ownerId ? row : null;
+  if (row && row.ownerId === ownerId) return row;
+  const parked = await db().roofLookups.get(parkedKey(key, ownerId));
+  return parked && parked.ownerId === ownerId ? parked : null;
 }
 
 /** The same house saved for another estimate or on the Roof lookup page, the one used last; null when none. */
@@ -219,9 +234,13 @@ export async function ownRows(ownerId: string): Promise<SavedRoofLookup[]> {
   return db().roofLookups.where('ownerId').equals(ownerId).toArray();
 }
 
-/** The change waiting for a lookup was saved on the server (or refused): no row of it waits any more (one kept only for it goes). */
-export async function clearUnsent(lookupId: string): Promise<void> {
-  await db().roofLookups.where('lookupId').equals(lookupId).modify((r, ctx) => {
+/**
+ * The change waiting for a lookup was saved on the server (or refused): no row of it waits any more
+ * (one kept only for it goes). Only `ownerId`'s rows when it is known: someone else's change parked on
+ * the phone for the same lookup still waits for them.
+ */
+export async function clearUnsent(lookupId: string, ownerId: string | null = null): Promise<void> {
+  await db().roofLookups.where('lookupId').equals(lookupId).filter((r) => ownerId === null || r.ownerId === ownerId).modify((r, ctx) => {
     if (r.leftBehind) delete (ctx as { value?: unknown }).value;
     else r.unsent = null;
   });

@@ -667,6 +667,8 @@ async function flushSave(lookupId: string, keepalive = false, now = false) {
   s.crossed ||= Boolean(on);
   s.values = { ...s.values, ...body };
   sending.set(lookupId, s);
+  // Whose change it is (the page may sign out before the answer).
+  const owner = viewer?.id ?? null;
   const controller = new AbortController();
   const giveUp = setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
   let res: Response | null = null;
@@ -697,7 +699,7 @@ async function flushSave(lookupId: string, keepalive = false, now = false) {
     }
     // Saved, or not theirs to change (another estimator's saved lookup), gone or not valid: either
     // way nothing waits on the phone any more (this visit keeps its own copy).
-    if (!pending.has(lookupId)) void clearUnsent(lookupId).catch(() => undefined);
+    if (!pending.has(lookupId)) void clearUnsent(lookupId, owner).catch(() => undefined);
   }
   keepLookupOnPhone(lookupId);
   // The change that was due meanwhile goes now (one still being made goes with its own timer).
