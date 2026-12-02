@@ -10,7 +10,7 @@
 //   house itself as traced on the photo).
 import { useId } from 'react';
 import type { RoofJob, RoofResult } from '@/lib/roof/lookup';
-import { BUILDING_ROLE_WORDS, BUILDING_ROLES, buildingLines, candidateBuildings, type AddedBuilding, type BuildingRole } from '@/lib/roof/buildings';
+import { BUILDING_ROLE_WORDS, BUILDING_ROLES, buildingLines, candidateBuildings, type AddedBuilding, type BuildingRole, type HouseFigures } from '@/lib/roof/buildings';
 import type { TracedOutline } from '@/lib/roof/trace';
 import { addGoogleBuilding, removeBuilding, setBuildingRole } from '@/lib/offline/roofLookup';
 import { num } from '@/lib/format';
@@ -28,7 +28,7 @@ export function OutlinePlate({
   buildings,
   job,
   overhangIn,
-  houseSqft,
+  houseFigures,
   numbers,
   online,
   busy,
@@ -43,8 +43,8 @@ export function OutlinePlate({
   buildings: readonly AddedBuilding[];
   job: RoofJob;
   overhangIn: number;
-  /** This area's number from the house alone (no other buildings): the first subtotal. */
-  houseSqft: number;
+  /** This area's figures from the house alone (no other buildings): its number is the first subtotal. */
+  houseFigures: HouseFigures;
   /** The lookup the numbers use (its outline traced on the photo, when it was): a building it takes in is counted once. */
   numbers?: RoofResult | null;
   online: boolean;
@@ -59,7 +59,7 @@ export function OutlinePlate({
   const head = useId();
   // Not the house as the numbers have it (traced on the photo when it was), nor one already kept.
   const candidates = candidateBuildings(google, buildings, trace ? [trace.ring] : google.outline, overhangIn);
-  const { lines, house: houseOnly, total } = buildingLines(houseSqft, buildings, job, overhangIn, numbers ?? null);
+  const { lines, house: houseOnly, total } = buildingLines(houseFigures, buildings, job, overhangIn, numbers ?? null);
   const counted = lines.filter((l) => l.counted);
   const googleHas = google.outline.length > 0;
   return (

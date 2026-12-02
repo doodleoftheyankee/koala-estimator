@@ -297,7 +297,7 @@ export function takeoffData(
   const f = withBuildings(house, buildings, 'attic', c.overhangIn, r);
   const walls = withBuildings(house, buildings, 'walls', c.overhangIn, r);
   // Each building as the attic floor counts it: a living-space one the traced outline takes in adds only its part outside it.
-  const lines = buildingLines(house.floorSqft, buildings, 'attic', c.overhangIn, r);
+  const lines = buildingLines(house, buildings, 'attic', c.overhangIn, r);
   const insulation = insulationNumbers(r, c, { floorSqft: f.floorSqft, wallRunFt: walls.wallRunFt, mainPitch: f.mainPitch }, checks);
   const knee = insulation.kneeWallPitch !== null && checks.kneeWalls === null ? [kneeWallPrompt(insulation.kneeWallPitch)] : [];
   const roofSqft = roofSurfaceSqft(r);
