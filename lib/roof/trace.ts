@@ -393,8 +393,9 @@ export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
  * measured it:
  *   - Google's own outline kept as it was (opened, no corner moved): Google's numbers, exactly.
  *   - A neighbour's roof (a twin, a row house): the shared wall where the traced outline still runs
- *     along Google's cut (a wall pulled in past it shortens it), or was pulled in from it to the
- *     party wall, so it is not counted as an outside wall or taken off for the overhang.
+ *     along Google's cut (a wall pulled in past it shortens it by as much), was pulled in from it to
+ *     the party wall, or nudged out by less than SAME_SIDE_M (what lies past the cut is still the
+ *     neighbour's), so it is not counted as an outside wall or taken off for the overhang.
  *   - Where Google's outline and its building differ (the outline takes in a strip of a neighbour's
  *     roof at the cut; elsewhere a little either way), the difference, for the part kept: of the
  *     neighbour's strip, what is still inside the traced outline along the shared wall, so it never
@@ -446,8 +447,14 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   // the cut and the party wall (or just past it): the estimator pulled that side in to the wall. A
   // side dragged further out is the estimator's outside wall, and the strip inside it is the house.
   let sharedKept = 0;
+  /** The shared wall still traced (m). */
+  let sharedM = 0;
   let width = 0;
-  /** Each side of the cut's strip in slices SAMPLE_M long, each kept (still the neighbour's) where the cut is still shared there. */
+  /**
+   * Each side of the cut's strip in slices SAMPLE_M long, each kept (still the neighbour's) where the
+   * cut is still shared there; `share` is the part of the slices still in the house (kept, or with
+   * the cut inside the trace: the party side dragged out) that is kept.
+   */
   let strips: Array<{ box: XY[]; a: XY; u: XY; n: XY; slices: Array<{ box: XY[]; kept: boolean }>; share: number }> = [];
   /** Whether a traced point on a side running in direction `v` is on the party wall (along the cut, or pulled in to the wall). */
   let onParty: (q: XY, v: XY) => boolean = () => false;
@@ -481,14 +488,28 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
       });
     // A side of the cut is the party wall end to end (the faces' sides end at its corners).
     const cut = sides.flatMap((x) => (x.isCut ? x.pts : x.cut).map((p) => ({ p, along: x.isCut ? x : null })));
-    sharedKept = cut.length ? cut.filter(({ p, along }) => (along ? pulledIn(p, along.u, along.inward) : distToRing(p, T) <= SAME_SIDE_M)).length / cut.length : keptAll;
+    const stillShared = ({ p, along }: (typeof cut)[number]) => (along ? pulledIn(p, along.u, along.inward) : distToRing(p, T) <= SAME_SIDE_M);
+    sharedKept = cut.length ? cut.filter(stillShared).length / cut.length : keptAll;
+    // The shared wall loses the metres of the cut no longer traced (a front wall pulled in shortens
+    // each party wall by as much), side by side: Google's shared wall is its building's, a little
+    // shorter than the cut, which runs on to the drip edge. The sides of the cut are the party wall
+    // (the bits of the cut on other sides are the ends of the neighbour's strip); with none, all of it.
+    const party = sides.filter((x) => x.isCut);
+    const walls = party.length ? party.map((x) => x.pts.map((p) => ({ p, along: x, step: x.len / x.pts.length }))) : [cut.map((c) => ({ ...c, step: SAMPLE_M }))];
+    const metres = (w: ReadonlyArray<{ step: number }>) => w.reduce((sum, c) => sum + c.step, 0);
+    const cutM = metres(walls.flat());
+    sharedM = cutM > 0 ? walls.reduce((sum, w) => sum + Math.max(0, (r.sharedWallM * metres(w)) / cutM - metres(w.filter((c) => !stillShared(c)))), 0) : r.sharedWallM * sharedKept;
     if (width > 0) {
       strips = sides
         .filter((x) => x.isCut)
         .map(({ a, b, len, u, inward: n, pts }) => {
           const at = (f: number, w: number): XY => [a[0] + u[0] * len * f + n[0] * w, a[1] + u[1] * len * f + n[1] * w];
-          const slices = pts.map((p, k) => ({ box: [at(k / pts.length, 0), at((k + 1) / pts.length, 0), at((k + 1) / pts.length, width), at(k / pts.length, width)], kept: pulledIn(p, u, n) }));
-          return { box: [a, b, [b[0] + n[0] * width, b[1] + n[1] * width], [a[0] + n[0] * width, a[1] + n[1] * width]], a, u, n, slices, share: slices.filter((x) => x.kept).length / slices.length };
+          // Each slice from SAME_SIDE_M past the cut (a party side nudged out by less is still the party
+          // wall: what lies past the cut is the neighbour's too) to the strip's width.
+          const slices = pts.map((p, k) => ({ box: [at(k / pts.length, -SAME_SIDE_M), at((k + 1) / pts.length, -SAME_SIDE_M), at((k + 1) / pts.length, width), at(k / pts.length, width)], kept: pulledIn(p, u, n), inside: insideRing(p, T) }));
+          // Of the slices still in the house: a slice the trace has left out altogether (a front wall pulled in) is neither.
+          const counted = slices.filter((x) => x.kept || x.inside).length;
+          return { box: [a, b, [b[0] + n[0] * width, b[1] + n[1] * width], [a[0] + n[0] * width, a[1] + n[1] * width]], a, u, n, slices, share: counted ? slices.filter((x) => x.kept).length / counted : 0 };
         });
     }
     const cutSides = sides.filter((x) => x.isCut);
@@ -509,10 +530,11 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
       const v: XY = [d[0] - c[0], d[1] - c[1]];
       const l = Math.hypot(v[0], v[1]);
       if (!l || Math.abs(u[0] * v[1] - u[1] * v[0]) <= PARALLEL_SIN * l) return len;
-      // How far in from the cut each end is: the part from the cut to the strip's width is across it.
+      // How far in from the cut each end is: the part from the cut (or SAME_SIDE_M past it, as the
+      // slices) to the strip's width is across it.
       const s0 = (c[0] - a[0]) * n[0] + (c[1] - a[1]) * n[1];
       const s1 = (d[0] - a[0]) * n[0] + (d[1] - a[1]) * n[1];
-      const lo = Math.max(0, Math.min(s0, s1));
+      const lo = Math.max(-SAME_SIDE_M, Math.min(s0, s1));
       const hi = Math.min(width, Math.max(s0, s1));
       return hi > lo ? len + (l * (hi - lo)) / Math.abs(s1 - s0) : len;
     }, 0);
@@ -521,8 +543,8 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   // is still inside the trace (a side pulled in to the party wall has left it out already) along the
   // part of the cut still shared, and the little that is not the strip for the share of the rest of
   // Google's outline still inside; the length round likewise, by the front and back walls' ends
-  // still across the strip. With no strip, for the cut kept. Elsewhere it is all round, for an
-  // outline that is mostly Google's still (none for one drawn afresh).
+  // still across the strip where it is still the neighbour's. With no strip, for the cut kept.
+  // Elsewhere it is all round, for an outline that is mostly Google's still (none for one drawn afresh).
   const kept = r.sharedWallM > 0 ? sharedKept : Math.max(0, Math.min(1, (keptAll - 0.5) / 0.5));
   const outlineP = G !== null && r.perimeterSource === 'outline' && r.perimeterM > 0;
   const overAllP = outlineP ? ringPerimeterM(start!) - r.perimeterM : 0;
@@ -533,7 +555,15 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
     const restG = Math.abs(signedArea(G)) - stripG;
     const share = restG > 0 ? insideM2(T, G) / restG : 0;
     overA = strips.reduce((sum, s) => sum + s.slices.reduce((m, x) => m + (x.kept ? overlapM2(T, x.box) : 0), 0), 0) + (over - stripG) * share;
-    if (outlineP) overP = strips.reduce((sum, s) => sum + across(T, s) * s.share, 0) + (overAllP - strips.reduce((sum, s) => sum + across(G, s), 0)) * share;
+    if (outlineP) {
+      // Google's strip ends, and how much of them is still the neighbour's (a party side dragged out has made the strip the house).
+      const ends = strips.reduce((sum, s) => sum + across(G, s), 0);
+      const still = ends > 0 ? strips.reduce((sum, s) => sum + across(G, s) * s.share, 0) / ends : 0;
+      // The rest of the difference stays whole while the party wall does (the walls that end at it
+      // are still there, however far the trace takes the house in front to back); where it is the
+      // house now, the difference goes with the area kept, as elsewhere.
+      overP = strips.reduce((sum, s) => sum + across(T, s) * s.share, 0) + (overAllP - ends) * still + overAllP * (1 - still) * share;
+    }
   }
   const footprintM2 = Math.max(0, Math.abs(signedArea(T)) - overA);
   const perimeterM = Math.max(0, ringPerimeterM(traced.ring) - overP);
@@ -643,7 +673,7 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
     footprintM2,
     perimeterM,
     perimeterSource: 'outline',
-    sharedWallM: Math.min(perimeterM, r.sharedWallM * sharedKept),
+    sharedWallM: Math.min(perimeterM, sharedM),
     perimeterByFaceM,
     tracedGroundM2,
     unmatchedM2,

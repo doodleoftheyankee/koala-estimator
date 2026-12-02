@@ -683,4 +683,62 @@ describe('a trace changes only what it changes', () => {
     // Nothing of the strip comes off (only the little where Google's outline and building differ elsewhere).
     expect(t.footprintM2).toBeGreaterThan(ringAreaM2(ring) - 0.5);
   });
+
+  // Review (wave 2, fourth round): the party side dragged out takes no strip ends off the length round
+  // either; a twin or a row house traced shorter front to back keeps its outside walls however far; a
+  // party side nudged out by less than SAME_SIDE_M is still the party wall all through.
+  it("a twin's party side dragged 1 or 2 m out: the length round is the traced outline's, so the wall run and the rim joist are the outline less the overhang", () => {
+    const twin = house('5-twin.json');
+    const fr = frame(twin);
+    for (const out of [1, 2]) {
+      // Corners 1 and 2 are the party side (east): dragged `out` m further east.
+      const ring = fr.back(fr.xy.map((p, i) => (i === 1 || i === 2 ? ([p[0] + out, p[1]] as XY) : p)));
+      const t = numbers(twin, ring);
+      expect(t.r.sharedWallM, `${out} m`).toBeLessThan(twin.sharedWallM * 0.1);
+      expect(t.r.footprintM2, `${out} m`).toBeGreaterThan(ringAreaM2(ring) - 0.5);
+      expect(t.r.perimeterM, `${out} m: ${t.r.perimeterM.toFixed(2)} m round against ${ringPerimeterM(ring).toFixed(2)} m traced`).toBeLessThanOrEqual(ringPerimeterM(ring) + 0.05);
+      const want = (ringPerimeterM(ring) - 8 * D) * FT_PER_M;
+      expect(within(t.walls, want, 2), `${out} m: walls ${t.walls} ft against ${want.toFixed(1)}`).toBe(true);
+      expect(within(t.rim, want, 2), `${out} m: rim ${t.rim} ft against ${want.toFixed(1)}`).toBe(true);
+    }
+  });
+
+  it('a row house or a twin traced 3 to 5 m shorter front to back: each party wall is that much shorter, and the outside walls keep their length', () => {
+    const row = house('8-main-row.json');
+    const fr = frame(row);
+    const g = numbers(row, null);
+    for (const d of [3, 4, 5]) {
+      // Corners 0 and 1 are the front wall's: `d` m south (in), a porch roof traced out.
+      const t = numbers(row, fr.back(fr.xy.map((p, i) => (i === 0 || i === 1 ? ([p[0], p[1] - d] as XY) : p))));
+      expect(t.r.sharedWallM, `row ${d} m`).toBeCloseTo(row.sharedWallM - 2 * d, 0);
+      expect(within(t.walls, g.walls, 2), `row ${d} m: walls ${t.walls} ft against Google's ${g.walls}`).toBe(true);
+      expect(within(t.rim, g.rim, 2), `row ${d} m: rim ${t.rim} ft against Google's ${g.rim}`).toBe(true);
+    }
+    // The twin's party side (corners 1 and 2) pulled in to the real wall, and its back wall (corners 2 and 3) `d` m in.
+    const twin = house('5-twin.json');
+    const ft = frame(twin);
+    const gt = numbers(twin, null);
+    const stripM = (ringAreaM2(startRing(twin)) - twin.footprintM2) / sideLengthsM(startRing(twin))[1]!;
+    for (const d of [3, 4]) {
+      const t = numbers(twin, ft.back(ft.xy.map((p, i) => [p[0] - (i === 1 || i === 2 ? stripM : 0), p[1] + (i === 2 || i === 3 ? d : 0)] as XY)));
+      expect(t.r.sharedWallM, `twin ${d} m`).toBeCloseTo(twin.sharedWallM - d, 0);
+      // Only the outside west wall is shorter.
+      const want = gt.walls - d * FT_PER_M;
+      expect(within(t.walls, want, 2), `twin ${d} m: walls ${t.walls} ft against ${want.toFixed(1)}`).toBe(true);
+    }
+  });
+
+  it("a twin's party side nudged 0.3, 0.5 or 0.7 m out is still the party wall: what lies past the cut is the neighbour's, so the numbers are Google's", () => {
+    const twin = house('5-twin.json');
+    const fr = frame(twin);
+    const g = numbers(twin, null);
+    for (const out of [0.3, 0.5, 0.7]) {
+      const t = numbers(twin, fr.back(fr.xy.map((p, i) => (i === 1 || i === 2 ? ([p[0] + out, p[1]] as XY) : p))));
+      expect(t.r.sharedWallM, `${out} m`).toBeCloseTo(twin.sharedWallM, 1);
+      expect(within(t.attic, g.attic, 2), `${out} m: Use ${t.attic} against Google's ${g.attic}`).toBe(true);
+      expect(within(t.recent, g.recent, 2), `${out} m: recent row ${Math.round(t.recent)} against Google's ${Math.round(g.recent)}`).toBe(true);
+      expect(within(t.walls, g.walls, 2), `${out} m: walls ${t.walls} ft against Google's ${g.walls}`).toBe(true);
+      expect(within(t.rim, g.rim, 2), `${out} m: rim ${t.rim} ft against Google's ${g.rim}`).toBe(true);
+    }
+  });
 });
