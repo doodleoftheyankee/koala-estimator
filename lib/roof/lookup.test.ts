@@ -160,7 +160,9 @@ describe('takeoffSchema', () => {
     expect(parsed.segments).toHaveLength(5);
     expect(parsed.edges).toHaveLength(4);
     expect('_fixture' in parsed).toBe(false);
-    expect('box' in parsed.segments[0]!).toBe(false);
+    expect('heightM' in parsed.segments[0]!).toBe(false);
+    // Each face's box is kept: where a face is when Google sends no face shape (lib/roof/trace).
+    expect(parsed.segments[0]!.box).toEqual(fixture.segments[0]!.box);
   });
 
   it('reads the v1.1 additions', () => {

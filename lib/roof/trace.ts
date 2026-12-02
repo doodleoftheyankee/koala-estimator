@@ -309,6 +309,73 @@ function overlapM2(p: readonly XY[], q: readonly XY[]): number {
 const PARALLEL_SIN = Math.sin(15 * RAD);
 /** A face with less of its shape than this (m²) inside Google's outline has no shape to go by. */
 const MIN_FACE_M2 = 0.01;
+/** How far apart (m) the points are that say which face what the trace added is next to. */
+const GRID_M = 0.5;
+
+/** Points every SAMPLE_M along a line through `xy` (as samples), each with its side's direction and the length it stands for. */
+function sidePoints(xy: readonly XY[], closed: boolean): Array<{ p: XY; u: XY; l: number }> {
+  const out: Array<{ p: XY; u: XY; l: number }> = [];
+  const n = closed ? xy.length : xy.length - 1;
+  for (let i = 0; i < n; i++) {
+    const [x1, y1] = xy[i]!;
+    const [x2, y2] = xy[(i + 1) % xy.length]!;
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    if (!len) continue;
+    const u: XY = [(x2 - x1) / len, (y2 - y1) / len];
+    const steps = Math.max(1, Math.ceil(len / SAMPLE_M));
+    for (let k = 0; k < steps; k++) out.push({ p: [x1 + ((x2 - x1) * (k + 0.5)) / steps, y1 + ((y2 - y1) * (k + 0.5)) / steps], u, l: len / steps });
+  }
+  return out;
+}
+
+/**
+ * Whether a point on a side running in direction `u` lies along a side of `ring`: one near parallel
+ * to it, with the point's foot on that side (not past its corner) and no further off than SAME_SIDE_M.
+ */
+function alongRing(p: XY, u: XY, ring: readonly XY[]): boolean {
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % ring.length]!;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = Math.hypot(dx, dy);
+    if (!len || Math.abs(u[0] * dy - u[1] * dx) > PARALLEL_SIN * len) continue;
+    const t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (len * len);
+    if (t >= 0 && t <= 1 && Math.abs((p[0] - a[0]) * dy - (p[1] - a[1]) * dx) / len <= SAME_SIDE_M) return true;
+  }
+  return false;
+}
+
+/** Whether a point is inside a closed outline. */
+function insideRing(p: XY, ring: readonly XY[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i]!;
+    const [xj, yj] = ring[j]!;
+    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** Where a face is seen from above, for a trace: its shape, else Roof Takeoff's box round it, else its middle. */
+type FaceShape = { n: number; kind: 'poly' | 'box' | 'point'; xy: XY[] };
+
+/** How far a point is from a face (0 inside it). */
+const distToFace = (p: XY, f: FaceShape) => (f.kind === 'point' ? Math.hypot(f.xy[0]![0] - p[0], f.xy[0]![1] - p[1]) : insideRing(p, f.xy) ? 0 : distToRing(p, f.xy));
+
+/** The face nearest a point, or null with none to go by. */
+function nearestFace(p: XY, faces: readonly FaceShape[]): number | null {
+  let best: number | null = null;
+  let bestD = Infinity;
+  for (const f of faces) {
+    const d = distToFace(p, f);
+    if (d < bestD) {
+      bestD = d;
+      best = f.n;
+    }
+  }
+  return best;
+}
 
 /** Whether two outlines are the same: the same corners, none moved (an outline opened and kept as it was). */
 export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
@@ -326,17 +393,22 @@ export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
  * measured it:
  *   - Google's own outline kept as it was (opened, no corner moved): Google's numbers, exactly.
  *   - A neighbour's roof (a twin, a row house): the shared wall where the traced outline still runs
- *     along Google's cut, or was pulled in from it to the party wall, so it is not counted as an
- *     outside wall or taken off for the overhang.
+ *     along Google's cut (a wall pulled in past it shortens it), or was pulled in from it to the
+ *     party wall, so it is not counted as an outside wall or taken off for the overhang.
  *   - Where Google's outline and its building differ (the outline takes in a strip of a neighbour's
  *     roof at the cut; elsewhere a little either way), the difference, for the part kept: of the
- *     neighbour's strip, what is still inside the traced outline, so it never comes off twice.
+ *     neighbour's strip, what is still inside the traced outline along the shared wall, so it never
+ *     comes off twice (a party side dragged out has made it the house).
  *   - The outer sides of each face (the porch's, the garage's) where the traced outline still runs
  *     along them, and its ground still inside it, so a face left out still takes its sides off the
  *     wall run and its ground off the attic floor, but not a part the trace has left out already.
- *   - The part of the outline with no roof data is at most Google's own (a carport, a flat part):
- *     what the estimator added to the outline (an addition Google missed) counts, as it was drawn
- *     on purpose; Google's own part still follows its switch.
+ *     A face with no shape (a low-detail lookup) is placed by Roof Takeoff's box round it, else it
+ *     stays whole.
+ *   - What the trace adds (an addition Google missed, a garage traced longer), its floor and its new
+ *     sides, goes with the face it was drawn next to: in the house with the main roof, in the Garage
+ *     area with a lower roof answered Garage.
+ *   - The part of the outline with no roof data is at most Google's own (a carport, a flat part),
+ *     less what of it the trace leaves out; Google's own part still follows its switch.
  * A side moved off Google's (by more than SAME_SIDE_M) is the estimator's: an outside wall.
  */
 export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'by' | 'checked'> | null): RoofResult {
@@ -350,19 +422,18 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   const G = start ? toMeters(start, origin) : null;
   // Each face's outer sides (contract 1.3 marks the edges along the outline; before it, the sides
   // of the face's shape along Google's outline).
-  const outer = new Map<string, XY[]>();
+  const outer = new Map<string, Array<{ p: XY; u: XY }>>();
   for (const n of Object.keys(r.perimeterByFaceM)) {
-    let pts = r.edges.filter((e) => e.onOutline && e.faces.includes(Number(n)) && e.path.length >= 2).flatMap((e) => samples(toMeters(e.path, origin), false));
+    let pts = r.edges.filter((e) => e.onOutline && e.faces.includes(Number(n)) && e.path.length >= 2).flatMap((e) => sidePoints(toMeters(e.path, origin), false));
     if (!pts.length && G) {
       const face = r.faces.find((f) => String(f.n) === n);
-      pts = face && face.poly.length >= 3 ? samples(toMeters(face.poly, origin), true).filter((p) => distToRing(p, G) <= SAME_SIDE_M) : [];
+      pts = face && face.poly.length >= 3 ? sidePoints(toMeters(face.poly, origin), true).filter((s) => distToRing(s.p, G) <= SAME_SIDE_M) : [];
     }
     outer.set(n, pts);
   }
   const googlePts = G ? samples(G, true) : [];
   // The share of Google's outline the trace still runs along: for anything with no shape of its own.
   const keptAll = keptShare(googlePts, T) ?? 0;
-  const perimeterByFaceM = Object.fromEntries(Object.entries(r.perimeterByFaceM).map(([n, m]) => [n, m * (keptShare(outer.get(n) ?? [], T) ?? keptAll)]));
   // Google's outline and Google's building differ a little (the outline is traced on the photo's
   // pixels; at a neighbour's roof it is cut a little past the wall, and its length round is scaled to
   // the building).
@@ -370,14 +441,18 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   // The shared wall: Google's outline along no face's outer side (the cut at the neighbour's roof).
   // Google's outline runs past the party wall there onto the neighbour's roof: the strip inside each
   // side of the cut, as wide as the outline is bigger than the building (which no face's ground
-  // counts). The traced outline keeps the shared wall where it still runs along the cut, or where a
-  // side of it runs parallel to the cut between the cut and the party wall (or just past it): the
-  // estimator pulled that side in to the wall.
+  // counts). The traced outline keeps the shared wall where a side of it runs along the cut (not
+  // past its corner: a front wall pulled in shortens the party wall too), or parallel to it between
+  // the cut and the party wall (or just past it): the estimator pulled that side in to the wall. A
+  // side dragged further out is the estimator's outside wall, and the strip inside it is the house.
   let sharedKept = 0;
   let width = 0;
-  let strips: Array<{ box: XY[]; a: XY; u: XY; n: XY }> = [];
+  /** Each side of the cut's strip in slices SAMPLE_M long, each kept (still the neighbour's) where the cut is still shared there. */
+  let strips: Array<{ box: XY[]; a: XY; u: XY; n: XY; slices: Array<{ box: XY[]; kept: boolean }>; share: number }> = [];
+  /** Whether a traced point on a side running in direction `v` is on the party wall (along the cut, or pulled in to the wall). */
+  let onParty: (q: XY, v: XY) => boolean = () => false;
   if (r.sharedWallM > 0 && G) {
-    const faceSides = [...outer.values()].flat();
+    const faceSides = [...outer.values()].flat().map((s) => s.p);
     const onCut = (p: XY) => !faceSides.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) <= SAME_SIDE_M);
     const ccw = signedArea(G) > 0;
     const sides = G.map((a, i) => {
@@ -388,14 +463,11 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
       const inward: XY = ccw ? [-u[1], u[0]] : [u[1], -u[0]];
       const pts = samples([a, b], false);
       const cut = pts.filter(onCut);
-      return { a, b, len, u, inward, cut, isCut: cut.length > pts.length / 2 };
+      return { a, b, len, u, inward, pts, cut, isCut: cut.length > pts.length / 2 };
     });
     const cutLen = sides.filter((x) => x.isCut).reduce((sum, x) => sum + x.len, 0);
     width = cutLen > 0 && over > 0 ? over / cutLen : 0;
-    if (width > 0) {
-      strips = sides.filter((x) => x.isCut).map(({ a, b, u, inward: n }) => ({ box: [a, b, [b[0] + n[0] * width, b[1] + n[1] * width], [a[0] + n[0] * width, a[1] + n[1] * width]], a, u, n }));
-    }
-    /** A traced side parallel to this side of the cut, met going in from p no further than the strip and SAME_SIDE_M past it. */
+    /** A traced side parallel to this side of the cut, met going in from p (its foot on it) no further than the strip and SAME_SIDE_M past it, nor further out than SAME_SIDE_M. */
     const pulledIn = (p: XY, u: XY, n: XY) =>
       T.some((c, i) => {
         const d = T[(i + 1) % T.length]!;
@@ -407,37 +479,50 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
         const s = ((c[0] - p[0]) * n[1] - (c[1] - p[1]) * n[0]) / den;
         return s >= 0 && s <= 1 && t >= -SAME_SIDE_M && t <= width + SAME_SIDE_M;
       });
-    const cut = sides.flatMap((x) => x.cut.map((p) => ({ p, along: x.isCut ? x : null })));
-    sharedKept = cut.length ? cut.filter(({ p, along }) => distToRing(p, T) <= SAME_SIDE_M || (along !== null && pulledIn(p, along.u, along.inward))).length / cut.length : keptAll;
+    // A side of the cut is the party wall end to end (the faces' sides end at its corners).
+    const cut = sides.flatMap((x) => (x.isCut ? x.pts : x.cut).map((p) => ({ p, along: x.isCut ? x : null })));
+    sharedKept = cut.length ? cut.filter(({ p, along }) => (along ? pulledIn(p, along.u, along.inward) : distToRing(p, T) <= SAME_SIDE_M)).length / cut.length : keptAll;
+    if (width > 0) {
+      strips = sides
+        .filter((x) => x.isCut)
+        .map(({ a, b, len, u, inward: n, pts }) => {
+          const at = (f: number, w: number): XY => [a[0] + u[0] * len * f + n[0] * w, a[1] + u[1] * len * f + n[1] * w];
+          const slices = pts.map((p, k) => ({ box: [at(k / pts.length, 0), at((k + 1) / pts.length, 0), at((k + 1) / pts.length, width), at(k / pts.length, width)], kept: pulledIn(p, u, n) }));
+          return { box: [a, b, [b[0] + n[0] * width, b[1] + n[1] * width], [a[0] + n[0] * width, a[1] + n[1] * width]], a, u, n, slices, share: slices.filter((x) => x.kept).length / slices.length };
+        });
+    }
+    const cutSides = sides.filter((x) => x.isCut);
+    onParty = (q, v) =>
+      cutSides.some(({ a, len, u, inward: n }) => {
+        if (Math.abs(u[0] * v[1] - u[1] * v[0]) > PARALLEL_SIN) return false;
+        const along = (q[0] - a[0]) * u[0] + (q[1] - a[1]) * u[1];
+        const s = (q[0] - a[0]) * n[0] + (q[1] - a[1]) * n[1];
+        return along >= 0 && along <= len && s >= -SAME_SIDE_M && s <= width + SAME_SIDE_M;
+      });
   }
   /** The area of `poly` inside `ring`, leaving out the neighbour's strip at the cut. */
   const insideM2 = (poly: readonly XY[], ring: readonly XY[]) => overlapM2(poly, ring) - strips.reduce((sum, s) => sum + overlapM2(clipConvex(poly, s.box), ring), 0);
-  /** The length (m) of an outline's sides across the neighbour's strip (the front and back walls' ends there; not the party wall along it). */
-  const acrossStrips = (ring: readonly XY[]) =>
-    strips.reduce(
-      (sum, { a, u, n }) =>
-        sum +
-        ring.reduce((len, c, i) => {
-          const d = ring[(i + 1) % ring.length]!;
-          const v: XY = [d[0] - c[0], d[1] - c[1]];
-          const l = Math.hypot(v[0], v[1]);
-          if (!l || Math.abs(u[0] * v[1] - u[1] * v[0]) <= PARALLEL_SIN * l) return len;
-          // How far in from the cut each end is: the part from the cut to the strip's width is across it.
-          const s0 = (c[0] - a[0]) * n[0] + (c[1] - a[1]) * n[1];
-          const s1 = (d[0] - a[0]) * n[0] + (d[1] - a[1]) * n[1];
-          const lo = Math.max(0, Math.min(s0, s1));
-          const hi = Math.min(width, Math.max(s0, s1));
-          return hi > lo ? len + (l * (hi - lo)) / Math.abs(s1 - s0) : len;
-        }, 0),
-      0,
-    );
+  /** The length (m) of an outline's sides across one strip (the front and back walls' ends there; not the party wall along it). */
+  const across = (ring: readonly XY[], { a, u, n }: (typeof strips)[number]) =>
+    ring.reduce((len, c, i) => {
+      const d = ring[(i + 1) % ring.length]!;
+      const v: XY = [d[0] - c[0], d[1] - c[1]];
+      const l = Math.hypot(v[0], v[1]);
+      if (!l || Math.abs(u[0] * v[1] - u[1] * v[0]) <= PARALLEL_SIN * l) return len;
+      // How far in from the cut each end is: the part from the cut to the strip's width is across it.
+      const s0 = (c[0] - a[0]) * n[0] + (c[1] - a[1]) * n[1];
+      const s1 = (d[0] - a[0]) * n[0] + (d[1] - a[1]) * n[1];
+      const lo = Math.max(0, Math.min(s0, s1));
+      const hi = Math.min(width, Math.max(s0, s1));
+      return hi > lo ? len + (l * (hi - lo)) / Math.abs(s1 - s0) : len;
+    }, 0);
   // The difference stays with the part of Google's outline the trace keeps, so a corner nudged moves
   // the numbers only a little. At a twin's or a row house's cut, the strip comes off for what of it
-  // is still inside the trace (a side pulled in to the party wall has left it out already), and the
-  // little that is not the strip for the share of the rest of Google's outline still inside; the
-  // length round likewise, by the front and back walls' ends still across the strip. With no strip,
-  // for the cut kept. Elsewhere it is all round, for an outline that is mostly Google's still (none
-  // for one drawn afresh).
+  // is still inside the trace (a side pulled in to the party wall has left it out already) along the
+  // part of the cut still shared, and the little that is not the strip for the share of the rest of
+  // Google's outline still inside; the length round likewise, by the front and back walls' ends
+  // still across the strip. With no strip, for the cut kept. Elsewhere it is all round, for an
+  // outline that is mostly Google's still (none for one drawn afresh).
   const kept = r.sharedWallM > 0 ? sharedKept : Math.max(0, Math.min(1, (keptAll - 0.5) / 0.5));
   const outlineP = G !== null && r.perimeterSource === 'outline' && r.perimeterM > 0;
   const overAllP = outlineP ? ringPerimeterM(start!) - r.perimeterM : 0;
@@ -447,24 +532,111 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
     const stripG = strips.reduce((sum, s) => sum + overlapM2(G, s.box), 0);
     const restG = Math.abs(signedArea(G)) - stripG;
     const share = restG > 0 ? insideM2(T, G) / restG : 0;
-    overA = strips.reduce((sum, s) => sum + overlapM2(T, s.box), 0) + (over - stripG) * share;
-    if (outlineP) overP = acrossStrips(T) + (overAllP - acrossStrips(G)) * share;
+    overA = strips.reduce((sum, s) => sum + s.slices.reduce((m, x) => m + (x.kept ? overlapM2(T, x.box) : 0), 0), 0) + (over - stripG) * share;
+    if (outlineP) overP = strips.reduce((sum, s) => sum + across(T, s) * s.share, 0) + (overAllP - strips.reduce((sum, s) => sum + across(G, s), 0)) * share;
   }
   const footprintM2 = Math.max(0, Math.abs(signedArea(T)) - overA);
   const perimeterM = Math.max(0, ringPerimeterM(traced.ring) - overP);
-  const ground = r.segments.reduce((sum, s) => sum + s.groundM2, 0);
-  // Each face's ground still inside the trace, as its outer sides are above: a part the trace leaves
+  // Where each face is: its shape (inside Google's outline), else Roof Takeoff's box round it (a
+  // low-detail lookup sends no shapes), else its middle.
+  const polys = new Map(r.faces.map((f) => [f.n, toMeters(f.poly, origin)]));
+  const shapes: FaceShape[] = r.segments.flatMap((s): FaceShape[] => {
+    const poly = polys.get(s.n);
+    if (poly && poly.length >= 3 && (G ? insideM2(poly, G) : Math.abs(signedArea(poly))) > MIN_FACE_M2) return [{ n: s.n, kind: 'poly', xy: poly }];
+    if (s.box) return [{ n: s.n, kind: 'box', xy: toMeters([s.box.sw, { lat: s.box.sw.lat, lng: s.box.ne.lng }, s.box.ne, { lat: s.box.ne.lat, lng: s.box.sw.lng }], origin) }];
+    return s.center ? [{ n: s.n, kind: 'point', xy: toMeters([s.center], origin) }] : [];
+  });
+  const shapeOf = new Map(shapes.map((f) => [f.n, f]));
+  // A face with no shape but a box: what the trace took off Google's outline inside its box comes off
+  // it (the roof there is that face's; inside several boxes, split between them). The boxes cut into
+  // cells at their sides, so each cell is inside the same boxes all over.
+  const boxLoss = new Map<number, number>();
+  const boxes = shapes.filter((f) => f.kind === 'box');
+  if (boxes.length && G) {
+    const xs = [...new Set(boxes.flatMap((f) => f.xy.map((p) => p[0])))].sort((a, b) => a - b);
+    const ys = [...new Set(boxes.flatMap((f) => f.xy.map((p) => p[1])))].sort((a, b) => a - b);
+    const bounds = boxes.map((f) => ({ n: f.n, x0: Math.min(...f.xy.map((q) => q[0])), x1: Math.max(...f.xy.map((q) => q[0])), y0: Math.min(...f.xy.map((q) => q[1])), y1: Math.max(...f.xy.map((q) => q[1])) }));
+    for (let i = 0; i + 1 < xs.length; i++) {
+      for (let j = 0; j + 1 < ys.length; j++) {
+        const cell: XY[] = [
+          [xs[i]!, ys[j]!],
+          [xs[i + 1]!, ys[j]!],
+          [xs[i + 1]!, ys[j + 1]!],
+          [xs[i]!, ys[j + 1]!],
+        ];
+        const [cx, cy] = [(xs[i]! + xs[i + 1]!) / 2, (ys[j]! + ys[j + 1]!) / 2];
+        const at = bounds.filter((b) => cx >= b.x0 && cx <= b.x1 && cy >= b.y0 && cy <= b.y1);
+        if (!at.length) continue;
+        const removed = insideM2(cell, G) - insideM2(clipConvex(G, cell), T);
+        if (removed > 0) for (const f of at) boxLoss.set(f.n, (boxLoss.get(f.n) ?? 0) + removed / at.length);
+      }
+    }
+  }
+  // Each face's ground still inside the trace, as its outer sides are below: a part the trace leaves
   // out is no longer in the footprint, so left out it takes off only what of it is still inside (its
-  // shape inside the traced outline over its shape inside Google's).
-  const shapes = new Map(r.faces.map((f) => [f.n, toMeters(f.poly, origin)]));
-  const tracedGroundM2 = Object.fromEntries(
+  // shape inside the traced outline over its shape inside Google's; a box, less what was taken off
+  // inside it). A face with nothing to place it by stays whole.
+  const keptGround = new Map(
     r.segments.map((s) => {
-      const poly = shapes.get(s.n);
-      const was = poly ? (G ? insideM2(poly, G) : Math.abs(signedArea(poly))) : 0;
-      const share = poly && was > MIN_FACE_M2 ? Math.max(0, Math.min(1, insideM2(poly, T) / was)) : keptAll;
-      return [String(s.n), s.groundM2 * share];
+      const f = shapeOf.get(s.n);
+      if (f?.kind === 'poly') return [s.n, s.groundM2 * Math.max(0, Math.min(1, insideM2(f.xy, T) / (G ? insideM2(f.xy, G) : Math.abs(signedArea(f.xy)))))];
+      return [s.n, Math.max(0, s.groundM2 - (boxLoss.get(s.n) ?? 0))];
     }),
   );
+  const facesGround = [...keptGround.values()].reduce((a, b) => a + b, 0);
+  // The part with no roof data is at most Google's own and at most what of the footprint the faces
+  // still inside leave: a trace that trims a face leaves it as it was.
+  const unmatchedM2 = Math.min(r.unmatchedM2, Math.max(0, footprintM2 - facesGround));
+  // What the trace added beyond Google's faces and its part with no roof data (an addition Google
+  // missed) goes with the face it was drawn next to: with the main roof it counts in the house, with
+  // a lower roof answered Garage it goes in the Garage area, not the house. What is left over (the
+  // outline and the building differ a little) goes with every face, as its ground does.
+  const addedM2 = r.segments.length ? Math.max(0, footprintM2 - facesGround - unmatchedM2) : 0;
+  const nearM2 = G ? Math.min(addedM2, Math.max(0, Math.abs(signedArea(T)) - overlapM2(T, G))) : 0;
+  const addedTo = new Map<number, number>();
+  const tracedSides = sidePoints(T, true);
+  if (nearM2 > 0 && G && shapes.length) {
+    const xsT = T.map((p) => p[0]);
+    const ysT = T.map((p) => p[1]);
+    for (let x = Math.min(...xsT) + GRID_M / 2; x < Math.max(...xsT); x += GRID_M) {
+      for (let y = Math.min(...ysT) + GRID_M / 2; y < Math.max(...ysT); y += GRID_M) {
+        const p: XY = [x, y];
+        if (!insideRing(p, T) || insideRing(p, G)) continue;
+        const n = nearestFace(p, shapes);
+        if (n !== null) addedTo.set(n, (addedTo.get(n) ?? 0) + 1);
+      }
+    }
+    // Too thin for the points (a corner nudged out): the face nearest the traced sides off Google's.
+    if (!addedTo.size) {
+      for (const { p, u } of tracedSides) {
+        if (alongRing(p, u, G)) continue;
+        const n = nearestFace(p, shapes);
+        if (n !== null) addedTo.set(n, (addedTo.get(n) ?? 0) + 1);
+      }
+    }
+  }
+  const addedCount = [...addedTo.values()].reduce((a, b) => a + b, 0);
+  const restM2 = addedM2 - (addedCount ? nearM2 : 0);
+  const tracedGroundM2 = Object.fromEntries(
+    r.segments.map((s) => {
+      const own = keptGround.get(s.n)!;
+      const near = addedCount ? (nearM2 * (addedTo.get(s.n) ?? 0)) / addedCount : 0;
+      return [String(s.n), own + near + (facesGround > 0 ? (restM2 * own) / facesGround : 0)];
+    }),
+  );
+  // Each face's outer sides in the trace: Google's still traced (a traced side along it, not past its
+  // corner), and the traced sides off Google's outline next to the face (a garage traced shorter or
+  // longer: its new end and sides are the garage's, not the house's walls; not the party wall).
+  const newSides = new Map<number, number>();
+  if (G && shapes.length) {
+    for (const { p, u, l } of tracedSides) {
+      if (alongRing(p, u, G) || onParty(p, u)) continue;
+      const n = nearestFace(p, shapes);
+      if (n !== null) newSides.set(n, (newSides.get(n) ?? 0) + l);
+    }
+  }
+  const alongShare = (pts: ReadonlyArray<{ p: XY; u: XY }>) => (pts.length ? pts.filter((s) => alongRing(s.p, s.u, T)).length / pts.length : null);
+  const perimeterByFaceM = Object.fromEntries(Object.entries(r.perimeterByFaceM).map(([n, m]) => [n, m * (alongShare(outer.get(n) ?? []) ?? keptAll) + (newSides.get(Number(n)) ?? 0)]));
   const box = boxOf([...traced.ring, ...(r.box ? [r.box.sw, r.box.ne] : [])]);
   return {
     ...r,
@@ -474,7 +646,7 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
     sharedWallM: Math.min(perimeterM, r.sharedWallM * sharedKept),
     perimeterByFaceM,
     tracedGroundM2,
-    unmatchedM2: Math.min(r.unmatchedM2, Math.max(0, footprintM2 - ground)),
+    unmatchedM2,
     outline: [traced.ring.map((p) => ({ ...p }))],
     box,
     traced: mark,

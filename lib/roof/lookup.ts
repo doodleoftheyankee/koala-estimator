@@ -171,6 +171,7 @@ export const takeoffSchema = z.object({
         lowSlope: z.boolean().nullish(),
         lower: z.boolean().nullish(),
         center: extra(latLngSchema),
+        box: extra(boxSchema),
       }),
     )
     .max(200),
@@ -223,6 +224,12 @@ export interface RoofSegment {
   lower: boolean;
   /** Middle of the face, for its number on the map when there is no face shape. */
   center: LatLng | null;
+  /**
+   * The box round the face seen from above, when Roof Takeoff sent one: where the face is when there
+   * is no face shape (a low-detail lookup), for a traced outline (lib/roof/trace withTrace). Missing
+   * from a lookup saved before.
+   */
+  box?: Box;
 }
 
 export interface RoofEdge {
@@ -412,7 +419,17 @@ export function compactTakeoff(t: Takeoff): RoofResult {
     const exact = s.rise ?? riseFromDegrees(s.pitchDeg);
     const lowSlope = s.lowSlope ?? exact < 2;
     const rise = s.rise ?? (lowSlope ? Math.min(LOW_SLOPE_MAX_SHOWN, round(exact, 1)) : round(exact, 1));
-    return { n: s.n, rise, azimuthDeg: s.azimuthDeg, areaM2: s.areaM2, groundM2: s.groundM2, lowSlope, lower: s.lower ?? false, center: s.center ? point(s.center) : null };
+    return {
+      n: s.n,
+      rise,
+      azimuthDeg: s.azimuthDeg,
+      areaM2: s.areaM2,
+      groundM2: s.groundM2,
+      lowSlope,
+      lower: s.lower ?? false,
+      center: s.center ? point(s.center) : null,
+      ...(s.box ? { box: { sw: point(s.box.sw), ne: point(s.box.ne) } } : {}),
+    };
   });
   const known = new Set(segments.map((s) => s.n));
   const roofM2 = segments.length ? segments.reduce((sum, s) => sum + s.areaM2, 0) : (t.building.faces?.areaM2 ?? t.building.whole?.areaM2 ?? 0);
