@@ -12,7 +12,7 @@ import { openingNumbers } from '@/lib/roof/recent';
 import { buildingsText, takeoffData } from '@/lib/roof/roofing';
 import { roofStructures, startFaces, structureRoles } from '@/lib/roof/structures';
 import { fromMeters, photoOnly, startRectangle, startRing, toMeters, withTrace } from '@/lib/roof/trace';
-import { addBuildingByPin, addGoogleBuilding, addTracedBuilding, houseLookup, removeBuilding, setBuildingRole, setLookupTrace, showLookup, traceOnly } from './roofLookup';
+import { addBuildingByPin, addGoogleBuilding, addTracedBuilding, houseLookup, removeBuilding, setBuildingRole, setLookupRoles, setLookupTrace, showLookup, traceOnly } from './roofLookup';
 import { houseOf, savedRow } from './savedLookups';
 
 const read = (body: unknown): RoofResult => compactTakeoff(takeoffSchema.parse(structuredClone(body)));
@@ -227,4 +227,105 @@ describe('a building kept, then the house traced round it', () => {
     expect(within(n.attic, before.attic, 2), `attic ${n.attic} against ${before.attic} before the trace`).toBe(true);
     expect(within(n.paper.atticFloorSqft, before.attic, 2), `paper ${n.paper.atticFloorSqft} against ${before.attic}`).toBe(true);
   });
+});
+
+// Review (wave 2, fifth round): the same "kept, then traced round" next to a part that is not the
+// house (a garage wing answered Garage, a porch left out). The trace gave the building's part to the
+// nearest face, the garage wing, so it was out of the house already; it then came off the house a
+// second time, and a Garage counted it twice in the Garage area. A building's part inside the trace
+// is the building's (its answer says where it counts), whichever face is next to it.
+describe('a building kept next to a part left out of the house, then traced round', () => {
+  const cape = v13('7-cape.json');
+  const cross = v13('3-cross-gable.json');
+  const value = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : NaN);
+  /** Every place the numbers show, as the app works them out (the lookup the numbers use is traced with the buildings kept). */
+  const numbers = (google: RoofResult, h: ReturnType<typeof houseLookup>) => {
+    const r = withTrace(google, h.trace, h.buildings);
+    const structures = roofStructures(r);
+    const roles = structureRoles(r, structures, h.roles);
+    const house = h.faces.house ?? startFaces(r, structures, roles, 'house');
+    const garage = h.faces.garage ?? startFaces(r, structures, roles, 'garage');
+    const c = { overhangIn: 12, house, garage, buildings: h.buildings, wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    return {
+      attic: value(lookupNumber(r, c, 'attic', 'floor')),
+      garage: value(lookupNumber(r, c, 'garage', 'floor')),
+      walls: value(lookupNumber(r, c, 'walls', 'floor')),
+      rim: value(lookupNumber(r, c, 'rim_joist', 'floor')),
+      recent: openingNumbers(google, { overhangIn: 12, roles: h.roles, faces: h.faces, wastePct: null, trace: h.trace ?? undefined, buildings: h.buildings } as never).atticFloorSqft!,
+      paper: takeoffData(r, { overhangIn: 12, ...house }, 10, new Date('2026-12-01T12:30:00Z'), { buildings: h.buildings }).atticFloorSqft,
+    };
+  };
+  /** A building `deep` m deep against side `side` of Google's outline, its full width, kept as `role`; the outline then traced `depth` m into it. */
+  const setUp = (google: RoofResult, side: number, roles: Record<string, 'garage' | 'living'>, role: AddedBuilding['role'], depth: number, deep = 3) => {
+    server([google]);
+    const a = addr();
+    showLookup(null, a, { lookupId: `look-wing-${k}`, result: google, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });
+    if (Object.keys(roles).length) setLookupRoles(null, a, roles);
+    const ring = startRing(google);
+    const o = ring[0]!;
+    const xy = toMeters(ring, o);
+    const [p0, p1] = [xy[side]!, xy[(side + 1) % xy.length]!];
+    const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const u = [(p1[0] - p0[0]) / len, (p1[1] - p0[1]) / len] as const;
+    const ccw = xy.reduce((s, p, j) => s + p[0] * xy[(j + 1) % xy.length]![1] - xy[(j + 1) % xy.length]![0] * p[1], 0) > 0;
+    const out = ccw ? [u[1], -u[0]] : [-u[1], u[0]];
+    const at = (f: number, d: number): [number, number] => [p0[0] + (p1[0] - p0[0]) * f + out[0]! * d, p0[1] + (p1[1] - p0[1]) * f + out[1]! * d];
+    expect(addTracedBuilding(null, a, fromMeters([at(0, 0), at(0, deep), at(1, deep), at(1, 0)], o))).toMatchObject({ ok: true });
+    setBuildingRole(null, a, houseLookup(null, a).buildings[0]!.id, role);
+    const before = numbers(google, houseLookup(null, a));
+    setLookupTrace(null, a, { ring: fromMeters([...xy.slice(0, side + 1), at(0, depth), at(1, depth), ...xy.slice(side + 1)], o), by: 'Eddie', at: '2026-12-01T12:30:00.000Z', checked: false });
+    const h = houseLookup(null, a);
+    expect(h.buildings.map((b) => b.role)).toEqual([role]);
+    return { before, after: numbers(google, h) };
+  };
+  const agree = (n: ReturnType<typeof numbers>) => {
+    expect(Math.abs(n.recent - n.attic)).toBeLessThan(10);
+    expect(Math.abs(n.paper - n.attic)).toBeLessThan(10);
+    expect(n.rim).toBe(n.walls);
+  };
+
+  for (const depth of [3, 1, 0.5]) {
+    for (const role of ['garage', 'out'] as const) {
+      it(`7 Cape, the garage wing answered Garage, a ${role === 'garage' ? 'Garage' : 'left-out'} building at its end, traced ${depth} m into it: the house and the Garage area are as before the trace`, () => {
+        const { before, after } = setUp(cape, 3, { 'f3-4': 'garage' }, role, depth);
+        agree(after);
+        expect(within(after.attic, before.attic, 1.5), `attic ${after.attic} against ${before.attic}`).toBe(true);
+        expect(Math.abs(after.walls - before.walls), `walls ${after.walls} against ${before.walls}`).toBeLessThanOrEqual(2);
+        expect(within(after.garage, before.garage, 2), `Garage area ${after.garage} against ${before.garage}`).toBe(true);
+      });
+    }
+  }
+
+  it('7 Cape, the garage wing answered Garage, a living-space building at its end, traced round: in the attic floor and the walls, not in the Garage area', () => {
+    const { before, after } = setUp(cape, 3, { 'f3-4': 'garage' }, 'attic', 3);
+    agree(after);
+    // The trace has it whole, with the overhang off its three outside walls only (kept apart, off all four).
+    expect(after.attic, `attic ${after.attic} against ${before.attic}`).toBeGreaterThanOrEqual(before.attic);
+    expect(within(after.attic, before.attic, 4.5), `attic ${after.attic} against ${before.attic}`).toBe(true);
+    expect(within(after.garage, before.garage, 1), `Garage area ${after.garage} against ${before.garage}`).toBe(true);
+    // Its three outside walls, on the house's (left out, the house's walls are the same as before).
+    const ring = startRing(cape);
+    const width = Math.hypot(...([0, 1] as const).map((i) => toMeters(ring, ring[0]!)[4]![i]! - toMeters(ring, ring[0]!)[3]![i]!) as [number, number]);
+    const { after: out } = setUp(cape, 3, { 'f3-4': 'garage' }, 'out', 3);
+    expect(Math.abs(after.walls - out.walls - (width + 2 * 3) * 3.28084), `walls ${after.walls} against ${out.walls} + its outside walls`).toBeLessThanOrEqual(2);
+  });
+
+  for (const role of ['garage', 'out'] as const) {
+    it(`3-cross-gable, a ${role === 'garage' ? 'Garage' : 'left-out'} building next to the porch (left out), traced round: the house is as before the trace`, () => {
+      const { before, after } = setUp(cross, 7, {}, role, 3);
+      agree(after);
+      expect(within(after.attic, before.attic, 1.5), `attic ${after.attic} against ${before.attic}`).toBe(true);
+      expect(Math.abs(after.walls - before.walls), `walls ${after.walls} against ${before.walls}`).toBeLessThanOrEqual(2);
+    });
+  }
+
+  for (const depth of [3, 0.5]) {
+    it(`7 Cape, a Garage building against the main roof, traced ${depth} m into it: the house and the Garage area are as before the trace`, () => {
+      const { before, after } = setUp(cape, 0, { 'f3-4': 'garage' }, 'garage', depth);
+      agree(after);
+      expect(within(after.attic, before.attic, 1.5), `attic ${after.attic} against ${before.attic}`).toBe(true);
+      expect(Math.abs(after.walls - before.walls), `walls ${after.walls} against ${before.walls}`).toBeLessThanOrEqual(2);
+      expect(within(after.garage, before.garage, 2), `Garage area ${after.garage} against ${before.garage}`).toBe(true);
+    });
+  }
 });

@@ -357,6 +357,19 @@ function insideRing(p: XY, ring: readonly XY[]): boolean {
   return inside;
 }
 
+/**
+ * Whether a point on the traced outline (on a side running in direction `u`) is another building's
+ * wall: the building is on its inner side, inside the trace (not where the building only stands
+ * against the house outside it). `ccw`: the traced outline runs counter-clockwise.
+ */
+function buildingWall(p: XY, u: XY, building: readonly XY[], ccw: boolean): boolean {
+  const inward: XY = ccw ? [-u[1], u[0]] : [u[1], -u[0]];
+  return insideRing(p, building) || insideRing([p[0] + inward[0] * SAME_SIDE_M, p[1] + inward[1] * SAME_SIDE_M], building);
+}
+
+/** A building kept with the house (lib/roof/buildings AddedBuilding): its outline to the drip edge, and what it is (living space: 'attic'). */
+export type KeptBuilding = { id: string; ring: readonly LatLng[]; role: string };
+
 /** Where a face is seen from above, for a trace: its shape, else Roof Takeoff's box round it, else its middle. */
 type FaceShape = { n: number; kind: 'poly' | 'box' | 'point'; xy: XY[] };
 
@@ -411,9 +424,14 @@ export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
  *     area with a lower roof answered Garage.
  *   - The part of the outline with no roof data is at most Google's own (a carport, a flat part),
  *     less what of it the trace leaves out; Google's own part still follows its switch.
+ *   - A building kept with the house that the trace takes in (`buildings`: kept, then the house traced
+ *     round it) is the building's, whatever face it is next to: its ground and its walls go with no
+ *     face (lib/roof/buildings buildingParts counts them by its answer, `tracedBuildings`), and a
+ *     face's side it stands against stays that face's unless it is living space (then the house's
+ *     inside).
  * A side moved off Google's (by more than SAME_SIDE_M) is the estimator's: an outside wall.
  */
-export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'by' | 'checked'> | null): RoofResult {
+export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'by' | 'checked'> | null, buildings: readonly KeptBuilding[] = []): RoofResult {
   if (!traced || traced.ring.length < 3) return r;
   const mark = { by: traced.by, checked: traced.checked };
   // Google's outline as tracing starts from it (none on a photo with no roof data).
@@ -434,6 +452,13 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
     outer.set(n, pts);
   }
   const googlePts = G ? samples(G, true) : [];
+  const ccwT = signedArea(T) > 0;
+  // The buildings kept with the house that the trace takes in: their part is theirs, not a face's.
+  const apart = G ? buildings.map((b) => ({ id: b.id, living: b.role === 'attic', xy: toMeters(b.ring, origin) })).filter((b) => b.xy.length >= 3 && overlapM2(b.xy, T) > 0) : [];
+  const inApart = (p: XY) => apart.some((b) => insideRing(p, b.xy));
+  const apartWall = (p: XY, u: XY) => apart.some((b) => buildingWall(p, u, b.xy, ccwT));
+  // Their part the trace adds to Google's outline.
+  const apartAll = G ? apart.reduce((sum, b) => sum + Math.max(0, overlapM2(b.xy, T) - overlapM2(b.xy, G)), 0) : 0;
   // The share of Google's outline the trace still runs along: for anything with no shape of its own.
   const keptAll = keptShare(googlePts, T) ?? 0;
   // Google's outline and Google's building differ a little (the outline is traced on the photo's
@@ -633,22 +658,25 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   const facesGround = [...keptGround.values()].reduce((a, b) => a + b, 0);
   // The part with no roof data is at most Google's own and at most what of the footprint the faces
   // still inside leave: a trace that trims a face leaves it as it was.
-  const unmatchedM2 = Math.min(r.unmatchedM2, Math.max(0, footprintM2 - facesGround));
+  const unmatchedM2 = Math.min(r.unmatchedM2, Math.max(0, footprintM2 - apartAll - facesGround));
   // What the trace added beyond Google's faces and its part with no roof data (an addition Google
   // missed) goes with the face it was drawn next to: with the main roof it counts in the house, with
   // a lower roof answered Garage it goes in the Garage area, not the house. What is left over (the
   // outline and the building differ a little) goes with every face, as its ground does.
   const addedM2 = r.segments.length ? Math.max(0, footprintM2 - facesGround - unmatchedM2) : 0;
   const nearM2 = G ? Math.min(addedM2, Math.max(0, Math.abs(signedArea(T)) - overlapM2(T, G))) : 0;
+  // Of it, the kept buildings' part (the rest is next to a face).
+  const apartM2 = Math.min(nearM2, apartAll);
+  const faceNearM2 = nearM2 - apartM2;
   const addedTo = new Map<number, number>();
   const tracedSides = sidePoints(T, true);
-  if (nearM2 > 0 && G && shapes.length) {
+  if (faceNearM2 > 0 && G && shapes.length) {
     const xsT = T.map((p) => p[0]);
     const ysT = T.map((p) => p[1]);
     for (let x = Math.min(...xsT) + GRID_M / 2; x < Math.max(...xsT); x += GRID_M) {
       for (let y = Math.min(...ysT) + GRID_M / 2; y < Math.max(...ysT); y += GRID_M) {
         const p: XY = [x, y];
-        if (!insideRing(p, T) || insideRing(p, G)) continue;
+        if (!insideRing(p, T) || insideRing(p, G) || inApart(p)) continue;
         const n = nearestFace(p, shapes);
         if (n !== null) addedTo.set(n, (addedTo.get(n) ?? 0) + 1);
       }
@@ -656,18 +684,18 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
     // Too thin for the points (a corner nudged out): the face nearest the traced sides off Google's.
     if (!addedTo.size) {
       for (const { p, u } of tracedSides) {
-        if (alongRing(p, u, G)) continue;
+        if (alongRing(p, u, G) || apartWall(p, u)) continue;
         const n = nearestFace(p, shapes);
         if (n !== null) addedTo.set(n, (addedTo.get(n) ?? 0) + 1);
       }
     }
   }
   const addedCount = [...addedTo.values()].reduce((a, b) => a + b, 0);
-  const restM2 = addedM2 - (addedCount ? nearM2 : 0);
+  const restM2 = addedM2 - apartM2 - (addedCount ? faceNearM2 : 0);
   const tracedGroundM2 = Object.fromEntries(
     r.segments.map((s) => {
       const own = keptGround.get(s.n)!;
-      const near = addedCount ? (nearM2 * (addedTo.get(s.n) ?? 0)) / addedCount : 0;
+      const near = addedCount ? (faceNearM2 * (addedTo.get(s.n) ?? 0)) / addedCount : 0;
       return [String(s.n), own + near + (facesGround > 0 ? (restM2 * own) / facesGround : 0)];
     }),
   );
@@ -677,12 +705,16 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   const newSides = new Map<number, number>();
   if (G && shapes.length) {
     for (const { p, u, l } of tracedSides) {
-      if (alongRing(p, u, G) || onParty(p, u)) continue;
+      if (alongRing(p, u, G) || onParty(p, u) || apartWall(p, u)) continue;
       const n = nearestFace(p, shapes);
       if (n !== null) newSides.set(n, (newSides.get(n) ?? 0) + l);
     }
   }
-  const alongShare = (pts: ReadonlyArray<{ p: XY; u: XY }>) => (pts.length ? pts.filter((s) => alongRing(s.p, s.u, T)).length / pts.length : null);
+  // A face's side a kept building (not living space) stands against, inside the trace, is still that
+  // face's: with the building out of the numbers it is the face's wall again.
+  const against = apart.filter((b) => !b.living);
+  const stillOuter = (s: { p: XY; u: XY }) => alongRing(s.p, s.u, T) || (insideRing(s.p, T) && against.some((b) => alongRing(s.p, s.u, b.xy)));
+  const alongShare = (pts: ReadonlyArray<{ p: XY; u: XY }>) => (pts.length ? pts.filter(stillOuter).length / pts.length : null);
   const perimeterByFaceM = Object.fromEntries(Object.entries(r.perimeterByFaceM).map(([n, m]) => [n, m * (alongShare(outer.get(n) ?? []) ?? keptAll) + (newSides.get(Number(n)) ?? 0)]));
   const box = boxOf([...traced.ring, ...(r.box ? [r.box.sw, r.box.ne] : [])]);
   return {
@@ -697,6 +729,7 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
     outline: [traced.ring.map((p) => ({ ...p }))],
     box,
     traced: mark,
+    ...(apart.length ? { tracedBuildings: apart.map((b) => b.id) } : {}),
   };
 }
 
@@ -717,11 +750,14 @@ export function tracedOver(building: readonly LatLng[], traced: readonly LatLng[
   // A traced side is the building's where the building is on its inner side (inside the trace), not
   // where the building only stands against the house outside it.
   const ccw = signedArea(T) > 0;
-  const tracedIn = sidePoints(T, true).reduce((sum, { p, u, l }) => {
-    const inward: XY = ccw ? [-u[1], u[0]] : [u[1], -u[0]];
-    return sum + (insideRing(p, B) || insideRing([p[0] + inward[0] * SAME_SIDE_M, p[1] + inward[1] * SAME_SIDE_M], B) ? l : 0);
+  const tracedIn = sidePoints(T, true).reduce((sum, { p, u, l }) => sum + (buildingWall(p, u, B, ccw) ? l : 0), 0);
+  // The building's own sides inside the trace with the house on their other side (the wall between
+  // them), however little of the building the trace takes in; not its sides the trace runs along.
+  const ccwB = signedArea(B) > 0;
+  const ownIn = sidePoints(B, true).reduce((sum, { p, u, l }) => {
+    const outward: XY = ccwB ? [u[1], -u[0]] : [-u[1], u[0]];
+    return sum + (insideRing(p, T) && insideRing([p[0] + outward[0] * SAME_SIDE_M, p[1] + outward[1] * SAME_SIDE_M], T) ? l : 0);
   }, 0);
-  const ownIn = sidePoints(B, true).reduce((sum, { p, u, l }) => sum + (insideRing(p, T) && !alongRing(p, u, T) ? l : 0), 0);
   return { sharedM2, wallsM: tracedIn - ownIn };
 }
 

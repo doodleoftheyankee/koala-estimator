@@ -119,7 +119,7 @@ function pitchOf(segments: unknown): number | null {
  * the parts left out add up to more than the whole roof (never a bare 0).
  */
 export function openingNumbers(google: RoofResult, choices: LookupChoices | null = null): Pick<RecentLookup, 'atticFloorSqft' | 'deckSqft' | 'lowerRoofSqft' | 'mainPitch'> {
-  const r = withTrace(google, choices?.trace ?? null);
+  const r = withTrace(google, choices?.trace ?? null, choices?.buildings ?? []);
   const structures = roofStructures(r);
   const roles = structureRoles(r, structures, choices?.roles ?? {});
   const overhangIn = choices?.overhangIn ?? DEFAULT_OVERHANG_IN;

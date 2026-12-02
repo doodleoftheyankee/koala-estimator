@@ -125,7 +125,7 @@ export function buildingNumbers(b: Pick<AddedBuilding, 'ring'>, overhangIn: numb
 export const buildingCounts = (b: Pick<AddedBuilding, 'role'>, job: RoofJob) => (job === 'garage' ? b.role === 'garage' : b.role === 'attic');
 
 /** The house the buildings are counted with: the lookup the numbers use (lib/roof/trace withTrace: its outline traced on the photo, when it was). */
-export type BuildingsHouse = Pick<RoofResult, 'traced' | 'outline' | 'footprintM2' | 'perimeterM' | 'sharedWallM'>;
+export type BuildingsHouse = Pick<RoofResult, 'traced' | 'outline' | 'footprintM2' | 'perimeterM' | 'sharedWallM' | 'tracedBuildings'>;
 
 export interface BuildingPart {
   b: AddedBuilding;
@@ -147,7 +147,10 @@ export interface BuildingPart {
  * floor, the walls and the rest) adds only its part outside the trace, which has the rest; one that
  * doesn't (a Garage, or left out) takes its part inside the trace off the house, as a lower roof
  * answered so does, and a Garage still counts whole in the Garage area. Going back to Google's
- * outline counts each whole where it counts, as before the trace.
+ * outline counts each whole where it counts, as before the trace. The trace gives a kept building's
+ * part to no face (withTrace with the buildings: `house.tracedBuildings`), so it is in every area's
+ * outline: the Garage area takes it off too, whatever the building is (a Garage counts whole there).
+ * Traced without them, its part went with the face next to it, a house face as a rule.
  */
 export function buildingParts(buildings: readonly AddedBuilding[], job: RoofJob, overhangIn: number, house: BuildingsHouse | null = null): { parts: BuildingPart[]; houseLessSqft: number; houseLessWallFt: number } {
   // The traced outline (withTrace puts it in place of Google's; one kept as it was is Google's own biggest ring).
@@ -161,7 +164,10 @@ export function buildingParts(buildings: readonly AddedBuilding[], job: RoofJob,
     const over = traced ? tracedOver(b.ring, traced) : { sharedM2: 0, wallsM: 0 };
     const area = ringAreaM2(b.ring);
     const inTrace = area > 0 ? Math.min(1, over.sharedM2 / area) : 0;
-    if (job === 'garage') return { b, counts, ownSqft: own.floorSqft, addsSqft: counts ? own.floorSqft : 0, addsWallFt: counts ? own.wallRunFt : 0, inTrace };
+    if (job === 'garage') {
+      if (house?.tracedBuildings?.includes(b.id)) houseLessSqft += perGround * over.sharedM2;
+      return { b, counts, ownSqft: own.floorSqft, addsSqft: counts ? own.floorSqft : 0, addsWallFt: counts ? own.wallRunFt : 0, inTrace };
+    }
     if (counts) return { b, counts, ownSqft: own.floorSqft, addsSqft: own.floorSqft * (1 - inTrace), addsWallFt: own.wallRunFt * (1 - inTrace), inTrace };
     houseLessSqft += perGround * over.sharedM2;
     houseLessWallFt += over.wallsM * FT_PER_M;

@@ -172,8 +172,9 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
   const google = last?.result ?? null;
   // The outline traced on the photo, in place of Google's (P2-B): every number follows it.
   const trace = state.trace;
-  const result = useMemo(() => (google ? withTrace(google, trace) : null), [google, trace]);
   const buildings = state.buildings;
+  // A building kept with the house that the trace takes in is the building's (counted by its answer).
+  const result = useMemo(() => (google ? withTrace(google, trace, buildings) : null), [google, trace, buildings]);
   const overhangIn = state.overhangIn ?? DEFAULT_OVERHANG_IN;
   // The rakes' own overhang (null: as far as the eaves): every number follows it (lib/roof/insulation).
   const rakeIn = selectRake(state);

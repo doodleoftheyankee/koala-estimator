@@ -377,6 +377,12 @@ export interface RoofResult {
    * only this: a part the trace leaves out is no longer in the footprint. Never stored with a lookup.
    */
   tracedGroundM2?: Record<string, number>;
+  /**
+   * With a traced outline and buildings kept with the house (lib/roof/trace withTrace): the ones the
+   * trace takes in, whose part inside it is theirs, in no face's ground or outer sides (lib/roof/
+   * buildings buildingParts counts it by their answer). Never stored with a lookup.
+   */
+  tracedBuildings?: string[];
 }
 
 const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;

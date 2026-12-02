@@ -72,7 +72,7 @@ export function houseSummary(h: Pick<HouseLookup, 'last' | 'roles' | 'faces' | '
   const google = h.last?.result;
   if (!google) return null;
   // The outline traced on the photo in place of Google's, and the buildings kept that count as living space (P2-B).
-  const r = withTrace(google, h.trace ?? null);
+  const r = withTrace(google, h.trace ?? null, h.buildings ?? []);
   const structures = roofStructures(r);
   const roles = structureRoles(r, structures, h.roles);
   const overhangIn = h.overhangIn ?? DEFAULT_OVERHANG_IN;
