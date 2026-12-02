@@ -570,8 +570,10 @@ export function showLookup(estimateId: string | null, address: string, lookup: R
 const SAVE_DELAY_MS = 800;
 type PendingSave = { confirmed?: boolean; choices?: LookupChoices; timer: ReturnType<typeof setTimeout> | null };
 const pending = new Map<string, PendingSave>();
-/** Saves on their way to the server (kept on the phone until the server answers). */
+/** Saves on their way to the server (kept on the phone until the server answers): one per lookup at a time. */
 const sending = new Map<string, PendingSave>();
+/** Lookups whose waiting change was due while a save was on its way: it goes once that one is answered (true: the page was closing). */
+const due = new Map<string, boolean>();
 
 /** The same choices, whatever order their keys came in. */
 function sameChoices(a: LookupChoices, b: LookupChoices | null): boolean {
@@ -605,12 +607,26 @@ async function flushSave(lookupId: string, keepalive = false) {
   const p = pending.get(lookupId);
   if (!p) return;
   if (p.timer) clearTimeout(p.timer);
+  // One save per lookup at a time: a change made while one is on its way goes once the server has
+  // answered that one, so an older save never lands after a newer one, or is put back over it.
+  if (sending.has(lookupId)) {
+    pending.set(lookupId, { ...p, timer: null });
+    due.set(lookupId, keepalive || due.get(lookupId) === true);
+    return;
+  }
   pending.delete(lookupId);
+  const next = () => {
+    // The change that was due meanwhile goes now (one still being made goes with its own timer).
+    const k = due.get(lookupId);
+    due.delete(lookupId);
+    if (k !== undefined && pending.get(lookupId)?.timer === null) void flushSave(lookupId, k);
+  };
   const wait = () => {
     sending.delete(lookupId);
     // A newer change joins it (the newer values win).
     const newer = pending.get(lookupId);
     pending.set(lookupId, { ...p, ...newer, timer: newer?.timer ?? null });
+    next();
   };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return wait();
   const body = { ...(p.confirmed !== undefined ? { confirmed: p.confirmed } : {}), ...(p.choices ? { choices: p.choices } : {}) };
@@ -629,6 +645,7 @@ async function flushSave(lookupId: string, keepalive = false) {
   // way nothing waits on the phone any more (this visit keeps its own copy).
   if (!pending.has(lookupId)) void clearUnsent(lookupId).catch(() => undefined);
   keepLookupOnPhone(lookupId);
+  next();
   if (!res.ok) return;
   const answer = (await res.json().catch(() => null)) as { check?: unknown } | null;
   const check = asCheck(answer?.check);
