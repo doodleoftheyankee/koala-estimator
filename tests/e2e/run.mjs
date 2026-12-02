@@ -2278,19 +2278,28 @@ check(roofCalls().length === paidBeforeRecent, 'nor for the next one');
   await page.locator('main [data-testid="roof-frame"]').scrollIntoViewIfNeeded();
   const spot = await faceSpot(5);
   if (spot) await page.mouse.click(spot.x, spot.y);
-  const shown = await page
-    .locator('[data-toast-region]', { hasText: /^Face 5 counted · attic floor [\d,]+/ })
+  const counted = page.locator('[data-toast-region]', { hasText: /^Face 5 counted · attic floor [\d,]+/ });
+  const shown = await counted
     .getByRole('button', { name: 'Undo' })
     .waitFor({ timeout: 3000 })
     .then(() => true, () => false);
   check(Boolean(spot) && shown, 'a face tapped on a checked house is said in a toast with Undo ("Face 5 counted · attic floor …")');
+  const withPorch = shown ? /attic floor ([\d,]+)/.exec(await counted.innerText())?.[1] : null;
   await recent.getByRole('button', { name: /^12 Elkton Rd, Newark, DE 19711, USA/ }).click();
   await page.getByTestId('roof-address').filter({ hasText: '12 Elkton Rd' }).waitFor({ timeout: 15000 });
   check((await page.locator('[data-toast-region] button').count()) === 0, "opening another lookup takes the toast with it (it doesn't carry over)");
-  // Back to 3 Cross Gable: a saved lookup opens as it was saved (its porch left out again), as Start below expects.
+  // Back to 3 Cross Gable: it opens on the face just tapped, whether that change's save has landed or
+  // is still on its way (review wave 2, fourth round: it opened on the server's older copy, which the
+  // change then went over). Face 5 tapped again leaves the porch out, as Start below expects.
   await recent.getByRole('button', { name: /^3 Cross Gable Ct, Newark, DE 19711, USA/ }).click();
+  await page.getByText(`A new estimate for 3 Cross Gable Ct with an Attic area of ${withPorch} sq ft.`, { exact: true }).waitFor({ timeout: 15000 });
+  check(roofCalls().length === paidBeforeRecent && withPorch !== '1,610', `still no new lookup, and it opens on the face just tapped (attic floor ${withPorch}), not an older copy`);
+  await page.waitForFunction(() => { const i = document.querySelector('main img'); return i && i.complete && i.naturalWidth === 1280; });
+  await page.locator('main [data-testid="roof-frame"]').scrollIntoViewIfNeeded();
+  const back = await faceSpot(5);
+  if (back) await page.mouse.click(back.x, back.y);
   await page.getByText('A new estimate for 3 Cross Gable Ct with an Attic area of 1,610 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
-  check(roofCalls().length === paidBeforeRecent, 'still no new lookup');
+  check(Boolean(back), 'face 5 tapped again leaves the porch out: 1,610 sq ft again');
 }
 {
   // P1-F: an answer on the on-site checklist goes with the lookup to the new estimate (checked below).
