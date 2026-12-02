@@ -190,7 +190,7 @@ export function useTakeoff({ estimateId, areaId, address, job, near = address }:
     [result, overhangIn, rakeIn, savedFaces, structures, roles, group],
   );
   // With the other buildings kept with the house that count for this job (a detached garage in a Garage area).
-  const f = useMemo(() => (result && choices ? withBuildings(roofFigures(result, choices), buildings, job, overhangIn) : null), [result, choices, buildings, job, overhangIn]);
+  const f = useMemo(() => (result && choices ? withBuildings(roofFigures(result, choices), buildings, job, overhangIn, result) : null), [result, choices, buildings, job, overhangIn]);
   const savedHouse = state.faces.house;
   const houseChoices: RoofChoices | null = useMemo(
     () => (result ? { overhangIn, rakeIn, ...(savedHouse ?? startFaces(result, structures, roles, 'house')) } : null),

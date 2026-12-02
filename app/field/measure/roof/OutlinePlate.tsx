@@ -29,6 +29,7 @@ export function OutlinePlate({
   job,
   overhangIn,
   houseSqft,
+  numbers,
   online,
   busy,
   building,
@@ -44,6 +45,8 @@ export function OutlinePlate({
   overhangIn: number;
   /** This area's number from the house alone (no other buildings): the first subtotal. */
   houseSqft: number;
+  /** The lookup the numbers use (its outline traced on the photo, when it was): a building it takes in is counted once. */
+  numbers?: RoofResult | null;
   online: boolean;
   /** A lookup is running. */
   busy: boolean;
@@ -56,7 +59,7 @@ export function OutlinePlate({
   const head = useId();
   // Not the house as the numbers have it (traced on the photo when it was), nor one already kept.
   const candidates = candidateBuildings(google, buildings, trace ? [trace.ring] : google.outline, overhangIn);
-  const { lines, total } = buildingLines(houseSqft, buildings, job, overhangIn);
+  const { lines, house: houseOnly, total } = buildingLines(houseSqft, buildings, job, overhangIn, numbers ?? null);
   const counted = lines.filter((l) => l.counted);
   const googleHas = google.outline.length > 0;
   return (
@@ -137,8 +140,8 @@ export function OutlinePlate({
         ) : null}
         {counted.length ? (
           <p data-building-total className="text-[15.5px] leading-snug font-semibold text-ink">
-            This area: house {sqft(houseSqft)}
-            {counted.map((l) => ` + ${l.name} ${sqft(l.sqft)}`).join('')} = <span className="gauge-m">{sqft(total)}</span>
+            This area: house {sqft(houseOnly)}
+            {counted.map((l) => ` + ${l.name} ${sqft(l.addsSqft)}`).join('')} = <span className="gauge-m">{sqft(total)}</span>
           </p>
         ) : null}
       </div>

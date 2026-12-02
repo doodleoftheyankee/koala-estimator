@@ -7,7 +7,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixture from '@/lib/roof/__fixtures__/takeoff.json';
 import { compactTakeoff, defaultFaces, takeoffSchema, type RoofResult } from '@/lib/roof/lookup';
 import { lookupNumber } from '@/lib/roof/apply';
-import { buildingNumbers } from '@/lib/roof/buildings';
+import { buildingNumbers, type AddedBuilding } from '@/lib/roof/buildings';
+import { openingNumbers } from '@/lib/roof/recent';
+import { buildingsText, takeoffData } from '@/lib/roof/roofing';
+import { roofStructures, startFaces, structureRoles } from '@/lib/roof/structures';
 import { fromMeters, photoOnly, startRectangle, startRing, toMeters, withTrace } from '@/lib/roof/trace';
 import { addBuildingByPin, addGoogleBuilding, addTracedBuilding, houseLookup, removeBuilding, setBuildingRole, setLookupTrace, showLookup, traceOnly } from './roofLookup';
 import { houseOf, savedRow } from './savedLookups';
@@ -18,6 +21,7 @@ const v13 = (f: string) => read(JSON.parse(readFileSync(join(process.cwd(), 'lib
 const garageHouse = v13('9-garage.json');
 const garagePin = v13('9-garage-pin.json');
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const within = (got: number, want: number, pct: number) => Math.abs(got / want - 1) * 100 <= pct;
 type Call = { url: string; method: string; body: Record<string, unknown> | null };
 let calls: Call[] = [];
 function server(results: RoofResult[]) {
@@ -122,38 +126,105 @@ describe('another building', () => {
 
 // Review (wave 2, third round): a building kept first and then taken into the traced outline of the
 // house (an attached part Google split off) was counted twice: in the house's outline and again as a
-// building. It is the house now, as a building added after the trace is refused as the house itself.
+// building. Review (wave 2, fourth round): it stays kept, with its answer (dropping it lost a
+// Garage's answer and its Garage-area number, and going back to Google's outline left it gone); the
+// numbers count it once: living space only for its part outside the trace, a Garage whole in the
+// Garage area and not in the house.
 describe('a building kept, then the house traced round it', () => {
   const cross = v13('3-cross-gable.json');
-  it('is the house now: it goes from the buildings, so the attic floor counts it once; a building elsewhere stays', () => {
+  const sqft = (x: ReturnType<typeof lookupNumber>) => (x.ok && 'sqft' in x ? x.sqft : NaN);
+  const run = (x: ReturnType<typeof lookupNumber>) => (x.ok && 'wallRunFt' in x ? x.wallRunFt : NaN);
+  /** Every place the house's numbers show for its trace and buildings: Use (attic, Garage area, walls), the dock's buildings line, the recent row, the paper. */
+  const numbers = (h: ReturnType<typeof houseLookup>) => {
+    const r = withTrace(cross, h.trace);
+    const structures = roofStructures(r);
+    const roles = structureRoles(r, structures, {});
+    const house = startFaces(r, structures, roles, 'house');
+    const c = { overhangIn: 12, house, garage: startFaces(r, structures, roles, 'garage'), buildings: h.buildings, wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    return {
+      attic: sqft(lookupNumber(r, c, 'attic', 'floor')),
+      garage: lookupNumber(r, c, 'garage', 'floor'),
+      walls: run(lookupNumber(r, c, 'walls', 'floor')),
+      recent: openingNumbers(cross, { overhangIn: 12, roles: {}, faces: {}, wastePct: null, trace: h.trace, buildings: h.buildings } as never).atticFloorSqft!,
+      paper: takeoffData(r, { overhangIn: 12, ...house }, 10, new Date('2026-12-01T12:30:00Z'), { buildings: h.buildings }),
+    };
+  };
+  /** The house, a 4 m deep part against its east side (side 0 -> 1, over 15-75% of it) kept as `role`, and the outline traced `depth` m into the part. */
+  const setUp = (role: AddedBuilding['role'], depth = 4) => {
+    server([cross]);
     const a = addr();
-    showLookup(null, a, { lookupId: 'look-b-in', result: cross, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });
+    showLookup(null, a, { lookupId: `look-b-in-${k}`, result: cross, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });
     const ring = startRing(cross);
     const o = ring[0]!;
     const xy = toMeters(ring, o);
-    // A 4 m deep part against the east side (side 0 -> 1), over 15-75% of it, kept first as living space.
     const [p0, p1] = [xy[0]!, xy[1]!];
     const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
     const u = [(p1[0] - p0[0]) / len, (p1[1] - p0[1]) / len] as const;
-    const ccw = xy.reduce((s, p, k) => s + p[0] * xy[(k + 1) % xy.length]![1] - xy[(k + 1) % xy.length]![0] * p[1], 0) > 0;
+    const ccw = xy.reduce((s, p, j) => s + p[0] * xy[(j + 1) % xy.length]![1] - xy[(j + 1) % xy.length]![0] * p[1], 0) > 0;
     const out = ccw ? [u[1], -u[0]] : [-u[1], u[0]];
     const at = (f: number, d: number): [number, number] => [p0[0] + (p1[0] - p0[0]) * f + out[0]! * d, p0[1] + (p1[1] - p0[1]) * f + out[1]! * d];
-    const part = [at(0.15, 0), at(0.15, 4), at(0.75, 4), at(0.75, 0)];
-    expect(addTracedBuilding(null, a, fromMeters(part, o))).toMatchObject({ ok: true });
-    // And a shed well away from the house.
-    const shed = [at(0.2, 15), at(0.2, 18), at(0.5, 18), at(0.5, 15)];
-    expect(addTracedBuilding(null, a, fromMeters(shed, o))).toMatchObject({ ok: true });
-    for (const b of houseLookup(null, a).buildings) setBuildingRole(null, a, b.id, 'attic');
-    // The outline traced to take the part in.
-    const traced = fromMeters([...xy.slice(0, 1), ...part, ...xy.slice(1)], o);
-    setLookupTrace(null, a, { ring: traced, by: 'Eddie', at: '2026-12-01T12:30:00.000Z', checked: false });
+    expect(addTracedBuilding(null, a, fromMeters([at(0.15, 0), at(0.15, 4), at(0.75, 4), at(0.75, 0)], o))).toMatchObject({ ok: true });
+    setBuildingRole(null, a, houseLookup(null, a).buildings[0]!.id, role);
+    const traced = fromMeters([...xy.slice(0, 1), at(0.15, 0), at(0.15, depth), at(0.75, depth), at(0.75, 0), ...xy.slice(1)], o);
+    return { a, at, o, traced, building: houseLookup(null, a).buildings[0]! };
+  };
+  const trace = (ring: ReturnType<typeof fromMeters>) => ({ ring, by: 'Eddie', at: '2026-12-01T12:30:00.000Z', checked: false });
+
+  it('living space: it stays kept and is counted once (a building elsewhere whole); back to Google\'s outline it counts whole again, as before the trace', () => {
+    const { a, at, o, traced, building } = setUp('attic');
+    // And a shed well away from the house, kept as living space too.
+    expect(addTracedBuilding(null, a, fromMeters([at(0.2, 15), at(0.2, 18), at(0.5, 18), at(0.5, 15)], o))).toMatchObject({ ok: true });
+    const shed = houseLookup(null, a).buildings[1]!;
+    setBuildingRole(null, a, shed.id, 'attic');
+    const before = numbers(houseLookup(null, a));
+    setLookupTrace(null, a, trace(traced));
     const h = houseLookup(null, a);
-    expect(h.buildings.map((b) => b.name)).toEqual(['Building 3']);
-    // The attic floor: the traced house (with the part in it) and the shed, once each.
-    const r = withTrace(cross, h.trace);
-    const c = (buildings: typeof h.buildings) => ({ overhangIn: 12, house: defaultFaces(r, 'house'), buildings });
-    const sqft = (x: ReturnType<typeof lookupNumber>) => (x.ok && 'sqft' in x ? x.sqft : NaN);
-    const shedFloor = buildingNumbers(h.buildings[0]!, 12).floorSqft;
-    expect(Math.abs(sqft(lookupNumber(r, c(h.buildings), 'attic', 'floor')) - sqft(lookupNumber(r, c([]), 'attic', 'floor')) - shedFloor)).toBeLessThan(10);
+    expect(h.buildings.map((b) => [b.id, b.role])).toEqual([
+      [building.id, 'attic'],
+      [shed.id, 'attic'],
+    ]);
+    // The attic floor: the traced house (with the part in it) and the shed, once each, on Use, the recent row and the paper.
+    const shedFloor = buildingNumbers(shed, 12).floorSqft;
+    const houseOnly = sqft(lookupNumber(withTrace(cross, h.trace), { overhangIn: 12, house: defaultFaces(withTrace(cross, h.trace), 'house') }, 'attic', 'floor'));
+    const n = numbers(h);
+    expect(Math.abs(n.attic - houseOnly - shedFloor)).toBeLessThan(10);
+    expect(Math.abs(n.recent - n.attic)).toBeLessThan(10);
+    expect(Math.abs(n.paper.atticFloorSqft - n.attic)).toBeLessThan(10);
+    expect(within(n.attic, before.attic, 2), `traced ${n.attic} against ${before.attic} before`).toBe(true);
+    // On paper the part is said to be in the traced outline, and the shed adds to the house.
+    expect(buildingsText(n.paper)).toContain(`${building.name} (living space, in the traced outline)`);
+    expect(buildingsText(n.paper)).toContain(`+ ${shed.name} (living space)`);
+    // "Use Google's outline": the part is a building again, counted whole.
+    setLookupTrace(null, a, null);
+    const back = houseLookup(null, a);
+    expect(back.buildings.map((b) => b.id)).toEqual([building.id, shed.id]);
+    expect(numbers(back).attic).toBe(before.attic);
+  });
+
+  it('a Garage: it keeps its answer and its Garage-area number, and the attic floor and the house walls do not take it in', () => {
+    const { a, traced, building } = setUp('garage');
+    const before = numbers(houseLookup(null, a));
+    const garageFloor = buildingNumbers(building, 12).floorSqft;
+    expect(sqft(before.garage)).toBeCloseTo(garageFloor, -1);
+    setLookupTrace(null, a, trace(traced));
+    const h = houseLookup(null, a);
+    expect(h.buildings.map((b) => [b.id, b.role])).toEqual([[building.id, 'garage']]);
+    const n = numbers(h);
+    expect(n.garage, JSON.stringify(n.garage)).toMatchObject({ ok: true });
+    expect(sqft(n.garage)).toBeCloseTo(garageFloor, -1);
+    expect(within(n.attic, before.attic, 2), `attic ${n.attic} against ${before.attic} before the trace`).toBe(true);
+    expect(within(n.recent, before.attic, 2), `recent row ${n.recent} against ${before.attic}`).toBe(true);
+    expect(within(n.paper.atticFloorSqft, before.attic, 2), `paper ${n.paper.atticFloorSqft} against ${before.attic}`).toBe(true);
+    expect(within(n.walls, before.walls, 2), `walls ${n.walls} ft against ${before.walls} before the trace`).toBe(true);
+  });
+
+  it('living space, the trace taking in half of it: that half is counted once', () => {
+    const { a, traced } = setUp('attic', 2);
+    const before = numbers(houseLookup(null, a));
+    setLookupTrace(null, a, trace(traced));
+    const n = numbers(houseLookup(null, a));
+    expect(houseLookup(null, a).buildings).toHaveLength(1);
+    expect(within(n.attic, before.attic, 2), `attic ${n.attic} against ${before.attic} before the trace`).toBe(true);
+    expect(within(n.paper.atticFloorSqft, before.attic, 2), `paper ${n.paper.atticFloorSqft} against ${before.attic}`).toBe(true);
   });
 });

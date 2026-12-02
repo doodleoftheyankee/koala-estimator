@@ -369,6 +369,7 @@ export function TakeoffBody({
                     job={job}
                     overhangIn={choices.overhangIn}
                     houseSqft={houseSqft}
+                    numbers={result}
                     online={online}
                     busy={running}
                     building={t.building}

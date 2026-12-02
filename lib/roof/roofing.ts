@@ -19,7 +19,7 @@ import {
   type RoofResult,
 } from './lookup';
 import { checkedWords, insulationNumbers, kneeWallPrompt, NO_CHECKS, outlineSplit, rakeDiffers, type InsulationChecks, type InsulationNumbers } from './insulation';
-import { buildingNumbers, withBuildings, type AddedBuilding, type BuildingRole } from './buildings';
+import { buildingLines, withBuildings, type AddedBuilding, type BuildingRole } from './buildings';
 
 // ---------------------------------------------------------------------------------------------
 // Edges
@@ -249,7 +249,10 @@ export interface TakeoffData {
   checks: InsulationChecks;
   /** The house's own attic floor, before the other buildings counted with it (the same as atticFloorSqft with none). */
   houseFloorSqft: number;
-  /** Other buildings kept with the house (P2-B), each with what it is and its floor inside the walls. */
+  /**
+   * Other buildings kept with the house (P2-B), each with what it is and its floor inside the walls:
+   * a living-space one only for its part outside the traced outline (lib/roof/buildings buildingParts).
+   */
   buildings: Array<{ name: string; role: BuildingRole; floorSqft: number }>;
 }
 
@@ -291,8 +294,10 @@ export function takeoffData(
   const house = roofFigures(r, c);
   // With the other buildings kept with the house where they count, as the dock has them: living
   // space in the attic floor, the roof deck and the wall run (so the vents and the rim joist too).
-  const f = withBuildings(house, buildings, 'attic', c.overhangIn);
-  const walls = withBuildings(house, buildings, 'walls', c.overhangIn);
+  const f = withBuildings(house, buildings, 'attic', c.overhangIn, r);
+  const walls = withBuildings(house, buildings, 'walls', c.overhangIn, r);
+  // Each building as the attic floor counts it: a living-space one the traced outline takes in adds only its part outside it.
+  const lines = buildingLines(house.floorSqft, buildings, 'attic', c.overhangIn, r);
   const insulation = insulationNumbers(r, c, { floorSqft: f.floorSqft, wallRunFt: walls.wallRunFt, mainPitch: f.mainPitch }, checks);
   const knee = insulation.kneeWallPitch !== null && checks.kneeWalls === null ? [kneeWallPrompt(insulation.kneeWallPitch)] : [];
   const roofSqft = roofSurfaceSqft(r);
@@ -333,8 +338,8 @@ export function takeoffData(
     warnings: [...warnings, ...knee],
     insulation,
     checks,
-    houseFloorSqft: house.floorSqft,
-    buildings: buildings.map((b) => ({ name: b.name, role: b.role, floorSqft: buildingNumbers(b, c.overhangIn).floorSqft })),
+    houseFloorSqft: lines.house,
+    buildings: lines.lines.map((l) => ({ name: l.name, role: l.role, floorSqft: l.role === 'attic' ? l.addsSqft : l.sqft })),
   };
 }
 
@@ -348,9 +353,11 @@ const BUILDING_WORDS: Record<BuildingRole, string> = { attic: 'living space', ga
  */
 export function buildingsText(d: Pick<TakeoffData, 'buildings' | 'houseFloorSqft' | 'atticFloorSqft'>): string | null {
   if (!d.buildings.length) return null;
-  const living = d.buildings.filter((b) => b.role === 'attic');
+  // A living-space building the traced outline takes in whole is in the house's number already.
+  const living = d.buildings.filter((b) => b.role === 'attic' && roundSqft(b.floorSqft) > 0);
   const parts: string[] = [];
   if (living.length) parts.push(`house ${sqftText(d.houseFloorSqft)}${living.map((b) => ` + ${b.name} (living space) ${sqftText(b.floorSqft)}`).join('')} = ${sqftText(d.atticFloorSqft)}`);
+  for (const b of d.buildings.filter((x) => x.role === 'attic' && !living.includes(x))) parts.push(`${b.name} (living space, in the traced outline)`);
   for (const b of d.buildings.filter((x) => x.role !== 'attic')) parts.push(b.role === 'garage' ? `${b.name} (garage) ${sqftText(b.floorSqft)}, for the Garage area` : `${b.name} (${BUILDING_WORDS[b.role]})`);
   return `Other buildings: ${parts.join('; ')}`;
 }

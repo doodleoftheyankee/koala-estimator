@@ -701,6 +701,31 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
 }
 
 /**
+ * How much of another building the traced house outline takes in (P2-B: a building kept, then the
+ * house traced round it): the area they share (m²), and the walls that would change hands if the
+ * building were taken back out of the trace: the traced outline's sides inside the building or along
+ * its sides (the building's walls), less the building's own sides inside the trace (the wall
+ * between them, the house's), in meters.
+ */
+export function tracedOver(building: readonly LatLng[], traced: readonly LatLng[]): { sharedM2: number; wallsM: number } {
+  if (building.length < 3 || traced.length < 3) return { sharedM2: 0, wallsM: 0 };
+  const origin = traced[0]!;
+  const T = toMeters(traced, origin);
+  const B = toMeters(building, origin);
+  const sharedM2 = overlapM2(B, T);
+  if (!(sharedM2 > 0)) return { sharedM2: 0, wallsM: 0 };
+  // A traced side is the building's where the building is on its inner side (inside the trace), not
+  // where the building only stands against the house outside it.
+  const ccw = signedArea(T) > 0;
+  const tracedIn = sidePoints(T, true).reduce((sum, { p, u, l }) => {
+    const inward: XY = ccw ? [-u[1], u[0]] : [u[1], -u[0]];
+    return sum + (insideRing(p, B) || insideRing([p[0] + inward[0] * SAME_SIDE_M, p[1] + inward[1] * SAME_SIDE_M], B) ? l : 0);
+  }, 0);
+  const ownIn = sidePoints(B, true).reduce((sum, { p, u, l }) => sum + (insideRing(p, T) && !alongRing(p, u, T) ? l : 0), 0);
+  return { sharedM2, wallsM: tracedIn - ownIn };
+}
+
+/**
  * A stand-in lookup for a house Google has no roof data for: the photo at the place Google found (or
  * the phone's spot) and nothing measured. Tracing the outline on it gives the numbers.
  */

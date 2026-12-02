@@ -391,15 +391,12 @@ export function setLookupChecks(estimateId: string | null, address: string, chan
 
 /**
  * Keeps the outline traced on the photo for the house (null: back to Google's), saved with its lookup.
- * A building kept before that the traced outline now takes in (an attached part Google split off) is
- * the house now, as one added after it would be: it goes, so it is not counted twice.
+ * A building kept before that the traced outline now takes in (an attached part Google split off)
+ * stays kept, with its answer: the numbers count it once (lib/roof/buildings buildingParts), and it
+ * counts whole again once the outline is Google's.
  */
 export function setLookupTrace(estimateId: string | null, address: string, trace: TracedOutline | null): void {
-  const key = track(estimateId, address);
-  const traced = trace ? readTrace(trace) : null;
-  const was = houses.get(key)?.buildings ?? [];
-  const buildings = traced ? was.filter((b) => alreadyCounted(b.ring, { outline: [traced.ring] }, []) !== 'the house') : was;
-  patchChoices(key, { trace: traced, ...(buildings.length !== was.length ? { buildings } : {}) });
+  patchChoices(track(estimateId, address), { trace: trace ? readTrace(trace) : null });
 }
 
 /**

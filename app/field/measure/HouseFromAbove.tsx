@@ -76,7 +76,7 @@ export function houseSummary(h: Pick<HouseLookup, 'last' | 'roles' | 'faces' | '
   const structures = roofStructures(r);
   const roles = structureRoles(r, structures, h.roles);
   const overhangIn = h.overhangIn ?? DEFAULT_OVERHANG_IN;
-  const f = withBuildings(roofFigures(r, { overhangIn, rakeIn: h.rakeIn ?? null, ...(h.faces.house ?? startFaces(r, structures, roles, 'house')) }), h.buildings ?? [], 'attic', overhangIn);
+  const f = withBuildings(roofFigures(r, { overhangIn, rakeIn: h.rakeIn ?? null, ...(h.faces.house ?? startFaces(r, structures, roles, 'house')) }), h.buildings ?? [], 'attic', overhangIn, r);
   const open = openQuestions(structures, roles).length;
   return [
     `Attic floor ${sqftValue(f.floorSqft)}`,

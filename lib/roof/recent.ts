@@ -125,7 +125,7 @@ export function openingNumbers(google: RoofResult, choices: LookupChoices | null
   const overhangIn = choices?.overhangIn ?? DEFAULT_OVERHANG_IN;
   const house = { overhangIn, rakeIn: choices?.rakeIn ?? null, ...(choices?.faces.house ?? startFaces(r, structures, roles, 'house')) };
   const own = roofFigures(r, house);
-  const f = withBuildings(own, choices?.buildings ?? [], 'attic', overhangIn);
+  const f = withBuildings(own, choices?.buildings ?? [], 'attic', overhangIn, r);
   const lower = roundSqft(openQuestions(structures, roles).reduce((sum, s) => sum + partFloorSqft(r, s, overhangIn), 0));
   return { atticFloorSqft: own.overLeftOut ? null : f.floorSqft, deckSqft: own.overLeftOut ? null : f.deckSqft, lowerRoofSqft: lower > 0 ? lower : null, mainPitch: f.mainPitch };
 }

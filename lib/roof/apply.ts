@@ -135,7 +135,7 @@ export function lookupNumber(r: RoofResult, c: ApplyChoices, job: RoofJob, pick:
   if (photoOnly(r)) return { ok: false, reason: TRACE_FIRST };
   if (usesWallRun(job)) {
     const faces = c.wallFaces ?? c.house;
-    const f = withBuildings(roofFigures(r, { overhangIn: c.overhangIn, rakeIn: c.rakeIn, ...faces }), c.buildings ?? [], job, c.overhangIn);
+    const f = withBuildings(roofFigures(r, { overhangIn: c.overhangIn, rakeIn: c.rakeIn, ...faces }), c.buildings ?? [], job, c.overhangIn, r);
     const rim = job === 'rim_joist';
     if (f.wallRunFt === null) {
       return { ok: false, reason: rim ? "No outline was found, so there's no band length. Measure the rim joist on site." : "No outline was found, so there's no wall run. Measure the walls on site." };
@@ -153,7 +153,7 @@ export function lookupNumber(r: RoofResult, c: ApplyChoices, job: RoofJob, pick:
   // The parts left out add up to more than the whole roof: no number (never a bare 0), until fixed.
   if (house.overLeftOut) return { ok: false, reason: LEFT_OUT_TOO_BIG };
   // With the buildings kept with the house that count in this area (P2-B).
-  const f = withBuildings(house, c.buildings ?? [], job, c.overhangIn);
+  const f = withBuildings(house, c.buildings ?? [], job, c.overhangIn, r);
   if (job === 'garage' && f.facesKept === 0 && !(offersUnmatched(r, job) && !faces.unmatchedOut) && !(c.buildings ?? []).some((b) => buildingCounts(b, 'garage'))) {
     return { ok: false, reason: "Turn on the garage's roof faces." };
   }
