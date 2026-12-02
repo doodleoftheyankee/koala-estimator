@@ -162,7 +162,7 @@ describe('saves arriving out of order: the choices a person sent last are kept',
     const res = await patch({ choices, sentAt: T2 });
     expect(res.status).toBe(200);
     expect(db.updates[0]!.change).toEqual({ choices: { ...choices, sentAt: T2, sentBy: ME } });
-    expect(db.updates[0]!.filters).toContainEqual(['or', `choices->>sentAt.is.null,choices->>sentBy.neq.${ME},choices->>sentAt.lte.${T2}`]);
+    expect(db.updates[0]!.filters).toContainEqual(['or', `choices->>sentAt.is.null,choices->>sentAt.lte.${T2}`]);
     expect((await res.json()).choices).toEqual(choices);
   });
 
@@ -186,10 +186,18 @@ describe('saves arriving out of order: the choices a person sent last are kept',
     expect(db.row).toMatchObject({ choices: { overhangIn: 30, sentAt: T2 + 1 } });
   });
 
-  it("someone else's save sent earlier, or one from an older copy of the app (no time), is taken as it comes", async () => {
+  // Review (wave 2, sixth round): a change parked on the phone at sign-out (made before someone else
+  // saved theirs) went over their newer choices when it was sent later. Whoever made them, the
+  // choices made last are kept.
+  it("someone else's choices made after the ones sent are kept (the answer is theirs); later ones still go; one from an older copy of the app (no time) is taken as it comes", async () => {
     db.row = { id: ID, confirmed_at: null, confirmed_by: null, choices: { ...choices, overhangIn: 24, sentAt: T2, sentBy: OTHER } };
-    await patch({ choices: { ...choices, overhangIn: 18 }, sentAt: T1 });
-    expect(db.row).toMatchObject({ choices: { overhangIn: 18, sentAt: T1, sentBy: ME } });
+    const res = await patch({ choices: { ...choices, overhangIn: 18 }, sentAt: T1 });
+    expect(res.status).toBe(200);
+    expect((await res.json()).choices.overhangIn).toBe(24);
+    expect(db.row).toMatchObject({ choices: { overhangIn: 24, sentAt: T2, sentBy: OTHER } });
+    expect(admin.updates).toEqual([]);
+    await patch({ choices: { ...choices, overhangIn: 30 }, sentAt: T2 + 1 });
+    expect(db.row).toMatchObject({ choices: { overhangIn: 30, sentAt: T2 + 1, sentBy: ME } });
     await patch({ choices: { ...choices, overhangIn: 12 } });
     expect(db.updates.at(-1)!.filters.some(([col]) => col === 'or')).toBe(false);
     expect(db.row).toMatchObject({ choices: { overhangIn: 12 } });
@@ -198,6 +206,42 @@ describe('saves arriving out of order: the choices a person sent last are kept',
   it('a time that is not one is refused, without writing', async () => {
     for (const sentAt of [12, 'soon', T1 + 0.5, 99_999_999_999_999]) expect((await patch({ choices, sentAt })).status).toBe(400);
     expect(db.updates).toEqual([]);
+  });
+
+  // Review (wave 2, seventh round): saves were ordered by each phone's own clock, so a phone whose
+  // clock ran fast kept undoing other people's later changes for as long as it was ahead (and a slow
+  // one lost its own newer changes). The time is now put on the server's clock.
+  it("a phone whose clock is fast or slow is put on the server's clock: the choices made last are kept, and no time is later than now", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const NOW = T2 + 60_000;
+      vi.setSystemTime(NOW);
+      // A phone 10 minutes fast: its choices were made 5 s ago by its clock.
+      const fast = NOW + 600_000;
+      await patch({ choices: { ...choices, overhangIn: 24 }, sentAt: fast - 5_000, sentNow: fast });
+      expect(db.row).toMatchObject({ choices: { overhangIn: 24, sentAt: NOW - 5_000 } });
+      // Someone else, clock right, changes it 2 s later: theirs goes (it was refused before).
+      vi.setSystemTime(NOW + 2_000);
+      await patch({ choices: { ...choices, overhangIn: 30 }, sentAt: NOW + 1_000, sentNow: NOW + 2_000 });
+      expect(db.row).toMatchObject({ choices: { overhangIn: 30, sentAt: NOW + 1_000 } });
+      // A phone 10 minutes slow changes it after that: it goes too.
+      vi.setSystemTime(NOW + 10_000);
+      const slow = NOW + 10_000 - 600_000;
+      await patch({ choices: { ...choices, overhangIn: 12 }, sentAt: slow - 1_000, sentNow: slow });
+      expect(db.row).toMatchObject({ choices: { overhangIn: 12, sentAt: NOW + 9_000 } });
+      // The fast phone's older choices, sent again now, don't go back over them.
+      await patch({ choices: { ...choices, overhangIn: 24 }, sentAt: fast - 5_000, sentNow: fast + 10_000 });
+      expect(db.row).toMatchObject({ choices: { overhangIn: 12 } });
+      // An older copy of the app (no sentNow) with a time in the future: kept as now, never later.
+      await patch({ choices: { ...choices, overhangIn: 6 }, sentAt: NOW + 900_000 });
+      expect(db.row).toMatchObject({ choices: { overhangIn: 6, sentAt: NOW + 10_000 } });
+      // A clock time that is not one is refused, without writing.
+      const writes = db.updates.length;
+      expect((await patch({ choices, sentAt: NOW, sentNow: 'later' })).status).toBe(400);
+      expect(db.updates.length).toBe(writes);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("404 still for a lookup that isn't there or isn't theirs", async () => {

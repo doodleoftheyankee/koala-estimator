@@ -15,7 +15,7 @@
 // is counted once (buildingParts). Pure.
 import { z } from 'zod';
 import { outlineInside, outlineIoU, SAME_OUTLINE_IOU } from './geometry';
-import { atticFloorM2, floorPerGround, FT_PER_M, M_PER_IN, SQFT_PER_M2, usesWallRun, wallRunM, type LatLng, type OtherBuilding, type RoofFigures, type RoofJob, type RoofResult } from './lookup';
+import { atticFloorM2, FT_PER_M, M_PER_IN, SQFT_PER_M2, usesWallRun, wallRunM, type LatLng, type OtherBuilding, type RoofFigures, type RoofJob, type RoofResult } from './lookup';
 import { ringAreaM2, ringPerimeterM, tracedOver } from './trace';
 
 export const BUILDING_ROLES = ['garage', 'attic', 'out'] as const;
@@ -127,6 +127,25 @@ export const buildingCounts = (b: Pick<AddedBuilding, 'role'>, job: RoofJob) => 
 /** The house the buildings are counted with: the lookup the numbers use (lib/roof/trace withTrace: its outline traced on the photo, when it was). */
 export type BuildingsHouse = Pick<RoofResult, 'traced' | 'outline' | 'footprintM2' | 'perimeterM' | 'sharedWallM' | 'tracedBuildings'>;
 
+/** The house's own figures for an area (lib/roof/lookup roofFigures), what a building the trace takes in comes off. */
+export type HouseFigures = Pick<RoofFigures, 'floorSqft' | 'excludedSqft' | 'footprintSqft' | 'wallOverhangM'>;
+
+/**
+ * The house's floor (sq ft) less a part of its outline `m2` big whose outline is `wallM` longer than
+ * the wall it leaves (another building the trace takes in): the contract's floor on the rest, as if
+ * traced without it (its ground less the overhang along its own walls only), the parts left out still
+ * off by their share.
+ */
+function floorWithout(own: HouseFigures, m2: number, wallM: number): number {
+  const A = own.footprintSqft / SQFT_PER_M2;
+  const out = own.excludedSqft / SQFT_PER_M2;
+  if (!(m2 > 0) || !(A > out) || !(own.floorSqft > 0)) return own.floorSqft;
+  // The floor with nothing left out, then without the part.
+  const all = (own.floorSqft / SQFT_PER_M2) * (A / (A - out));
+  const rest = A - m2;
+  return rest > 0 ? Math.max(0, all - (m2 - wallM * own.wallOverhangM)) * Math.max(0, 1 - out / rest) * SQFT_PER_M2 : 0;
+}
+
 export interface BuildingPart {
   b: AddedBuilding;
   /** It counts in this area (a Garage in the garage ceiling, living space in the rest). */
@@ -150,30 +169,36 @@ export interface BuildingPart {
  * outline counts each whole where it counts, as before the trace. The trace gives a kept building's
  * part to no face (withTrace with the buildings: `house.tracedBuildings`), so it is in every area's
  * outline: the Garage area takes it off too, whatever the building is (a Garage counts whole there).
- * Traced without them, its part went with the face next to it, a house face as a rule.
+ * Traced without them, its part went with the face next to it, a house face as a rule. What comes off
+ * is what the trace added for it (floorWithout, `own`: the house's figures for this area).
  */
-export function buildingParts(buildings: readonly AddedBuilding[], job: RoofJob, overhangIn: number, house: BuildingsHouse | null = null): { parts: BuildingPart[]; houseLessSqft: number; houseLessWallFt: number } {
+export function buildingParts(buildings: readonly AddedBuilding[], job: RoofJob, own: HouseFigures, overhangIn: number, house: BuildingsHouse | null = null): { parts: BuildingPart[]; houseLessSqft: number; houseLessWallFt: number } {
   // The traced outline (withTrace puts it in place of Google's; one kept as it was is Google's own biggest ring).
   const traced = house?.traced ? biggest(house.outline) : null;
-  const perGround = traced && house ? floorPerGround(house, overhangIn) : 0;
-  let houseLessSqft = 0;
+  // The buildings' parts the house gives up: their ground and how much longer the outline is for them.
+  let takenM2 = 0;
+  let takenWallM = 0;
   let houseLessWallFt = 0;
   const parts = buildings.map((b): BuildingPart => {
-    const own = buildingNumbers(b, overhangIn);
+    const itself = buildingNumbers(b, overhangIn);
     const counts = buildingCounts(b, job);
     const over = traced ? tracedOver(b.ring, traced) : { sharedM2: 0, wallsM: 0 };
     const area = ringAreaM2(b.ring);
     const inTrace = area > 0 ? Math.min(1, over.sharedM2 / area) : 0;
     if (job === 'garage') {
-      if (house?.tracedBuildings?.includes(b.id)) houseLessSqft += perGround * over.sharedM2;
-      return { b, counts, ownSqft: own.floorSqft, addsSqft: counts ? own.floorSqft : 0, addsWallFt: counts ? own.wallRunFt : 0, inTrace };
+      if (house?.tracedBuildings?.includes(b.id)) {
+        takenM2 += over.sharedM2;
+        takenWallM += over.wallsM;
+      }
+      return { b, counts, ownSqft: itself.floorSqft, addsSqft: counts ? itself.floorSqft : 0, addsWallFt: counts ? itself.wallRunFt : 0, inTrace };
     }
-    if (counts) return { b, counts, ownSqft: own.floorSqft, addsSqft: own.floorSqft * (1 - inTrace), addsWallFt: own.wallRunFt * (1 - inTrace), inTrace };
-    houseLessSqft += perGround * over.sharedM2;
+    if (counts) return { b, counts, ownSqft: itself.floorSqft, addsSqft: itself.floorSqft * (1 - inTrace), addsWallFt: itself.wallRunFt * (1 - inTrace), inTrace };
+    takenM2 += over.sharedM2;
+    takenWallM += over.wallsM;
     houseLessWallFt += over.wallsM * FT_PER_M;
-    return { b, counts, ownSqft: own.floorSqft, addsSqft: 0, addsWallFt: 0, inTrace };
+    return { b, counts, ownSqft: itself.floorSqft, addsSqft: 0, addsWallFt: 0, inTrace };
   });
-  return { parts, houseLessSqft, houseLessWallFt };
+  return { parts, houseLessSqft: own.floorSqft - floorWithout(own, takenM2, takenWallM), houseLessWallFt };
 }
 
 /**
@@ -183,7 +208,7 @@ export function buildingParts(buildings: readonly AddedBuilding[], job: RoofJob,
  * on the photo when it was). The same figures when none counts and the trace takes none in.
  */
 export function withBuildings(f: RoofFigures, buildings: readonly AddedBuilding[], job: RoofJob, overhangIn: number, house: BuildingsHouse | null = null): RoofFigures {
-  const { parts, houseLessSqft, houseLessWallFt } = buildingParts(buildings, job, overhangIn, house);
+  const { parts, houseLessSqft, houseLessWallFt } = buildingParts(buildings, job, f, overhangIn, house);
   const counted = parts.filter((p) => p.counts);
   if (!counted.length && houseLessSqft === 0 && houseLessWallFt === 0) return f;
   const floor = counted.reduce((s, x) => s + x.addsSqft, 0);
@@ -199,19 +224,19 @@ export function withBuildings(f: RoofFigures, buildings: readonly AddedBuilding[
 }
 
 /**
- * Each building's line for the takeoff: the house's number (less what of it a building the trace
- * takes in has, buildingParts), then each building's own number, what it is ("Building 2 · Garage ·
- * 480 sq ft") and what it adds here, and the total for this area.
+ * Each building's line for the takeoff: the house's number (`own`: its figures for this area, less
+ * what of it a building the trace takes in has, buildingParts), then each building's own number,
+ * what it is ("Building 2 · Garage · 480 sq ft") and what it adds here, and the total for this area.
  */
 export function buildingLines(
-  houseSqft: number,
+  houseFigures: HouseFigures,
   buildings: readonly AddedBuilding[],
   job: RoofJob,
   overhangIn: number,
   house: BuildingsHouse | null = null,
 ): { lines: Array<{ id: string; name: string; role: BuildingRole; sqft: number; addsSqft: number; counted: boolean }>; house: number; total: number } {
-  const { parts, houseLessSqft } = buildingParts(buildings, job, overhangIn, house);
+  const { parts, houseLessSqft } = buildingParts(buildings, job, houseFigures, overhangIn, house);
   const lines = parts.map(({ b, ownSqft, addsSqft, counts }) => ({ id: b.id, name: b.name, role: b.role, sqft: ownSqft, addsSqft, counted: counts && addsSqft > 0 }));
-  const own = Math.max(0, houseSqft - houseLessSqft);
+  const own = Math.max(0, houseFigures.floorSqft - houseLessSqft);
   return { lines, house: own, total: own + lines.filter((l) => l.counted).reduce((s, l) => s + l.addsSqft, 0) };
 }

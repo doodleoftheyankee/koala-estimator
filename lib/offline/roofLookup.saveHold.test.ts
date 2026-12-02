@@ -64,7 +64,8 @@ function server() {
     vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PATCH') {
         const id = decodeURIComponent(url.split('/').pop()!);
-        const { sentAt, ...body } = JSON.parse(String(init.body)) as Body & { sentAt?: number };
+        const { sentAt, ...body } = JSON.parse(String(init.body)) as Body & { sentAt?: number; sentNow?: number };
+        delete body.sentNow;
         return new Promise<Response>((resolve, reject) => {
           const p: Patch = {
             id,
@@ -104,8 +105,8 @@ function server() {
   return s;
 }
 
-/** A page of the app (a fresh copy of the store, its own window and document), signed in. */
-async function page() {
+/** A page of the app (a fresh copy of the store, its own window and document), signed in (as `who`). */
+async function page(who: { userId: string; fullName: string } = EST) {
   const win = new EventTarget();
   const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
   const nav = { onLine: true };
@@ -116,7 +117,7 @@ async function page() {
   vi.resetModules();
   const store = await import('./roofLookup');
   const saved = await import('./savedLookups');
-  store.setLookupViewer(EST);
+  store.setLookupViewer(who);
   return {
     store,
     saved,
@@ -386,5 +387,113 @@ describe('a change held behind a slow save, and saves the server takes out of or
     await purgeRoofLookupCopies(null);
     b.srv.apply('look-order-signout', b.srv.patches[0]!.body, b.srv.patches[0]!.sentAt);
     expect(b.srv.rows.get('look-order-signout')?.overhangIn).toBe(24);
+  }, 15000);
+});
+
+// Review (wave 2, fifth round): a change parked on the phone at sign-out for its owner was lost when
+// someone else on the same phone then looked up the same house (or just opened the Roof lookup page
+// listing it): the phone keeps one row per house, and theirs replaced the parked one. Their own save
+// of that lookup cleared it too.
+describe("a change parked at sign-out, and someone else on the same phone at the same house", () => {
+  const OWNER = { userId: '00000000-0000-4000-8000-0000000007d2', fullName: 'Opal Owner' };
+  /** The overhang of each of a person's rows of this lookup with a change still waiting. */
+  const waiting = async (saved: Awaited<ReturnType<typeof page>>['saved'], ownerId: string, id: string) =>
+    (await saved.ownRows(ownerId)).filter((r) => r.lookupId === id && r.unsent).map((r) => r.unsent?.choices?.overhangIn);
+  /** The estimator's change to `address` (lookup `id`, on the Roof lookup page) can't go and stays on the phone as they sign out. */
+  const parked = async (address: string, id: string) => {
+    const srv = server();
+    srv.ids.push(id);
+    const pg = await page();
+    pg.store.startRoofLookup({ estimateId: null, areaId: null, address });
+    await vi.waitFor(() => expect(pg.store.houseLookup(null, address).last?.lookupId).toBe(id));
+    pg.nav.onLine = false;
+    pg.store.setLookupOverhang(null, address, 18);
+    await wait(900);
+    await pg.store.sendBeforeSignOut(100);
+    const { purgeRoofLookupCopies } = await import('./roofLookupCopies');
+    await purgeRoofLookupCopies(null);
+    expect(await waiting(pg.saved, EST.userId, id)).toEqual([18]);
+    // The owner signs in on the phone: everyone else's copies go, but not one with a change waiting.
+    const { keepOnlyRoofLookupsOf } = await import('./db');
+    await keepOnlyRoofLookupsOf(OWNER.userId);
+    srv.reuse = id;
+    return srv;
+  };
+  /** The estimator signs in again with signal: the change goes. */
+  const back = async (srv: ReturnType<typeof server>, id: string) => {
+    await page(EST);
+    await vi.waitFor(() => expect(srv.rows.get(id)?.overhangIn).toBe(18), { timeout: 3000 });
+  };
+
+  it('the owner looks up the same house: the change still goes when the estimator signs in again', async () => {
+    const address = '14 Holdout Ln, Newark, DE 19711';
+    const id = 'look-parked-owner';
+    const srv = await parked(address, id);
+    const owner = await page(OWNER);
+    owner.store.startRoofLookup({ estimateId: null, areaId: null, address });
+    await vi.waitFor(() => expect(owner.store.houseLookup(null, address).last?.lookupId).toBe(id));
+    await vi.waitFor(async () => expect((await owner.saved.ownRows(OWNER.userId)).map((r) => r.lookupId)).toContain(id));
+    expect(await waiting(owner.saved, EST.userId, id)).toEqual([18]);
+    await back(srv, id);
+  }, 10000);
+
+  it("the owner's Roof lookup page keeps the house from its recent list, and the owner saves a change of their own: the estimator's change still waits for them, and does not go over the owner's newer one", async () => {
+    const address = '15 Holdout Ln, Newark, DE 19711';
+    const id = 'look-parked-recent';
+    const srv = await parked(address, id);
+    const owner = await page(OWNER);
+    const fetchNow = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) =>
+      !init?.method && url.startsWith('/api/roof?id=') ? new Response(JSON.stringify({ lookupId: id, result: srv.result, lookedUpAt: '2026-12-01T12:00:00Z', pin: null, check: null, choices: null }), { status: 200 }) : fetchNow(url, init),
+    );
+    await owner.store.keepRecentOnPhone([{ id, lookedUpAt: '2026-12-01T12:00:00Z', label: address, tapped: false, by: 'Hollis', atticFloorSqft: 1450, deckSqft: 1600, lowerRoofSqft: null, roofSqft: 1900, mainPitch: 6 }], OWNER.userId);
+    expect((await owner.saved.ownRows(OWNER.userId)).map((r) => r.lookupId)).toContain(id);
+    expect(await waiting(owner.saved, EST.userId, id)).toEqual([18]);
+    // The owner opens it and changes the waste: their save goes, and the estimator's still waits.
+    owner.store.showLookup(null, address, { lookupId: id, result: srv.result, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });
+    owner.store.setLookupWaste(null, address, 15);
+    await vi.waitFor(() => expect(srv.patches.some((p) => p.id === id && p.done)).toBe(true), { timeout: 3000 });
+    await wait(100);
+    expect(await waiting(owner.saved, EST.userId, id)).toEqual([18]);
+    // The estimator signs in again: their change goes, but it was made before the owner's, which the
+    // server keeps (app/api/roof/[id]); nothing of theirs waits any more.
+    await page(EST);
+    await vi.waitFor(() => expect(srv.patches.filter((p) => p.id === id && p.done && p.body.choices?.overhangIn === 18)).toHaveLength(1), { timeout: 3000 });
+    expect(srv.rows.get(id)?.choices).toMatchObject({ overhangIn: null, wastePct: 15 });
+    await vi.waitFor(async () => expect(await waiting(owner.saved, EST.userId, id)).toEqual([]));
+  }, 10000);
+
+  // Review (wave 2, sixth round): the change parked at sign-out was sent with the time it went, so it
+  // went over a newer change the owner saved for the same lookup meanwhile. It says when it was made
+  // now, the server keeps the choices made last whoever made them, and the estimator's phone then
+  // shows the owner's choices instead of its own.
+  it("the owner saves a newer change of the same lookup: the estimator's change, made before it, does not go over it when they sign in again, and their phone shows the owner's", async () => {
+    const address = '16 Holdout Ln, Newark, DE 19711';
+    const id = 'look-parked-newer';
+    const srv = await parked(address, id);
+    const owner = await page(OWNER);
+    owner.store.startRoofLookup({ estimateId: null, areaId: null, address });
+    await vi.waitFor(() => expect(owner.store.houseLookup(null, address).last?.lookupId).toBe(id));
+    owner.store.setLookupOverhang(null, address, 24);
+    await vi.waitFor(() => expect(srv.rows.get(id)?.overhangIn).toBe(24), { timeout: 3000 });
+    const ownerSent = srv.patches.at(-1)!.sentAt!;
+    // The estimator signs in again and opens the house before their change has gone: it shows their change.
+    const est = await page(EST);
+    await vi.waitFor(async () => expect(await waiting(est.saved, EST.userId, id)).toEqual([18]));
+    await wait(50);
+    est.store.startRoofLookup({ estimateId: null, areaId: null, address });
+    await vi.waitFor(() => expect(est.store.houseLookup(null, address).last?.lookupId).toBe(id));
+    expect(est.store.houseLookup(null, address).overhangIn).toBe(18);
+    // It goes, saying when it was made (before the owner's): the server keeps the owner's.
+    await vi.waitFor(() => expect(srv.patches.filter((p) => p.id === id && p.done && p.body.choices?.overhangIn === 18)).toHaveLength(1), { timeout: 3000 });
+    expect(srv.patches.find((p) => p.id === id && p.body.choices?.overhangIn === 18)!.sentAt).toBeLessThan(ownerSent);
+    expect(srv.rows.get(id)?.overhangIn).toBe(24);
+    // The estimator's phone shows the owner's choices, and keeps them; nothing of theirs waits.
+    await vi.waitFor(() => expect(est.store.houseLookup(null, address).overhangIn).toBe(24));
+    await vi.waitFor(async () => expect(await waiting(est.saved, EST.userId, id)).toEqual([]));
+    // Every row of it (the house's, and the one parked for the estimator) opens on the owner's too.
+    await vi.waitFor(async () => expect(new Set((await est.saved.ownRows(EST.userId)).filter((r) => r.lookupId === id).map((r) => r.lookup.choices?.overhangIn))).toEqual(new Set([24])));
+    await wait(1000);
+    expect(srv.rows.get(id)?.overhangIn).toBe(24);
   }, 15000);
 });

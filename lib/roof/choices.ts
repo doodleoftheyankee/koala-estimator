@@ -75,22 +75,32 @@ export function readChoices(v: unknown): LookupChoices | null {
 }
 
 /** The earliest and latest time a save may say it was sent (ms; 13 digits, so they also compare as text). */
-const SENT_AT = { min: 1_000_000_000_000, max: 9_999_999_999_999 } as const;
+export const SENT_AT = { min: 1_000_000_000_000, max: 9_999_999_999_999 } as const;
 
 /**
  * PATCH /api/roof/[id]: the house check (true: "Right house"; false: not the house, Tap the right
  * roof), the choices, or both. Who checked is the person signed in, never a name sent here.
- * `sentAt`: when the phone sent it (ms), so the choices of the save a person sent last are the ones
- * kept, whatever order their saves arrive in (missing from an older copy of the app: taken as it comes).
+ * `sentAt`: when its choices were made on the phone (ms), so the choices made last are the ones kept,
+ * whoever made them and whatever order the saves arrive in (missing from an older copy of the app:
+ * taken as it comes). `sentNow`: the phone's own clock when it sent the save (ms): the server moves
+ * `sentAt` by how far that clock is from its own, so a phone whose clock is fast or slow can't put
+ * its choices after (or before) someone else's that were really made later.
  */
 export const lookupPatchSchema = z
   .strictObject({
     confirmed: z.boolean().optional(),
     choices: lookupChoicesSchema.optional(),
     sentAt: z.number().int().min(SENT_AT.min).max(SENT_AT.max).optional(),
+    sentNow: z.number().int().min(SENT_AT.min).max(SENT_AT.max).optional(),
   })
   .refine((b) => b.confirmed !== undefined || b.choices !== undefined, { message: 'Nothing to save.' });
 export type LookupPatch = z.infer<typeof lookupPatchSchema>;
+
+/** When a save's choices were made, on the server's clock: the phone's time moved by how far its clock was off when it sent the save (`sentNow`), never later than now. */
+export function onServerClock(sentAt: number, sentNow: number | undefined, now = Date.now()): number {
+  const t = sentNow === undefined ? sentAt : sentAt + (now - sentNow);
+  return Math.max(SENT_AT.min, Math.min(now, Math.round(t)));
+}
 
 /** A house's choices as the phone keeps them (lib/offline/roofLookup HouseLookup), as plain choices to save. */
 export function choicesFrom(h: {

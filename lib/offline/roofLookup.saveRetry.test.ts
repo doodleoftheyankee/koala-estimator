@@ -33,6 +33,7 @@ function server(lookupId: string, statuses: number[]) {
       if (init?.method === 'PATCH') {
         // When the phone sent it (app/api/roof/[id] keeps the choices sent last) is left out here.
         const { sentAt, ...body } = JSON.parse(String(init.body)) as Record<string, unknown>;
+        delete body.sentNow;
         expect(sentAt).toEqual(expect.any(Number));
         patches.push(body);
         const status = statuses.length ? statuses.shift()! : 200;
@@ -153,7 +154,8 @@ describe('an older save still on its way when a newer change is made', () => {
           return new Response(JSON.stringify({ lookupId, result, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', check: null, choices: null }), { status: 200 });
         }
         if (url !== `/api/roof/${lookupId}`) return new Response('{}', { status: 404 });
-        const { sentAt, ...body } = JSON.parse(String(init.body)) as Body & { sentAt?: number };
+        const { sentAt, ...body } = JSON.parse(String(init.body)) as Body & { sentAt?: number; sentNow?: number };
+        delete body.sentNow;
         expect(sentAt).toEqual(expect.any(Number));
         const n = sent.push(body);
         most = Math.max(most, ++open);

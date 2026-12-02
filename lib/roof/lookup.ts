@@ -673,6 +673,11 @@ export interface RoofFigures {
   mainPitch: number | null;
   /** Ground area of the faces left out (and the parts with no roof data, when left out). */
   excludedSqft: number;
+  /**
+   * What a metre more or less of outline takes off or puts back on the floor (m): the overhang, the
+   * eaves' and the rakes' by their share of the outline when the rakes have their own.
+   */
+  wallOverhangM: number;
   /** The parts with no roof data. */
   unmatchedSqft: number;
   /** How many faces are kept. */
@@ -713,6 +718,7 @@ export function roofFigures(r: RoofResult, c: RoofChoices): RoofFigures {
     wallRunRough: r.perimeterSource === 'box',
     mainPitch: mainPitch(r.segments),
     excludedSqft: excludedM2 * SQFT_PER_M2,
+    wallOverhangM: split && split.eaveM + split.rakeM > 0 ? (split.eaveM * d + split.rakeM * dr) / (split.eaveM + split.rakeM) : d,
     unmatchedSqft: r.unmatchedM2 * SQFT_PER_M2,
     facesKept: kept.length,
     overhangIn: c.overhangIn,

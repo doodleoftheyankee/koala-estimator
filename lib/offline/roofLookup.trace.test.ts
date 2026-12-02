@@ -255,8 +255,8 @@ describe('a building kept next to a part left out of the house, then traced roun
       paper: takeoffData(r, { overhangIn: 12, ...house }, 10, new Date('2026-12-01T12:30:00Z'), { buildings: h.buildings }).atticFloorSqft,
     };
   };
-  /** A building `deep` m deep against side `side` of Google's outline, its full width, kept as `role`; the outline then traced `depth` m into it. */
-  const setUp = (google: RoofResult, side: number, roles: Record<string, 'garage' | 'living'>, role: AddedBuilding['role'], depth: number, deep = 3) => {
+  /** A building `deep` m deep against side `side` of Google's outline (its full width, or between fractions `span` of it), kept as `role`; the outline then traced `depth` m into it. */
+  const setUp = (google: RoofResult, side: number, roles: Record<string, 'garage' | 'living'>, role: AddedBuilding['role'], depth: number, deep = 3, span: readonly [number, number] = [0, 1]) => {
     server([google]);
     const a = addr();
     showLookup(null, a, { lookupId: `look-wing-${k}`, result: google, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });
@@ -270,10 +270,12 @@ describe('a building kept next to a part left out of the house, then traced roun
     const ccw = xy.reduce((s, p, j) => s + p[0] * xy[(j + 1) % xy.length]![1] - xy[(j + 1) % xy.length]![0] * p[1], 0) > 0;
     const out = ccw ? [u[1], -u[0]] : [-u[1], u[0]];
     const at = (f: number, d: number): [number, number] => [p0[0] + (p1[0] - p0[0]) * f + out[0]! * d, p0[1] + (p1[1] - p0[1]) * f + out[1]! * d];
-    expect(addTracedBuilding(null, a, fromMeters([at(0, 0), at(0, deep), at(1, deep), at(1, 0)], o))).toMatchObject({ ok: true });
+    const [f0, f1] = span;
+    expect(addTracedBuilding(null, a, fromMeters([at(f0, 0), at(f0, deep), at(f1, deep), at(f1, 0)], o))).toMatchObject({ ok: true });
     setBuildingRole(null, a, houseLookup(null, a).buildings[0]!.id, role);
     const before = numbers(google, houseLookup(null, a));
-    setLookupTrace(null, a, { ring: fromMeters([...xy.slice(0, side + 1), at(0, depth), at(1, depth), ...xy.slice(side + 1)], o), by: 'Eddie', at: '2026-12-01T12:30:00.000Z', checked: false });
+    const round = f0 === 0 && f1 === 1 ? [at(0, depth), at(1, depth)] : [at(f0, 0), at(f0, depth), at(f1, depth), at(f1, 0)];
+    setLookupTrace(null, a, { ring: fromMeters([...xy.slice(0, side + 1), ...round, ...xy.slice(side + 1)], o), by: 'Eddie', at: '2026-12-01T12:30:00.000Z', checked: false });
     const h = houseLookup(null, a);
     expect(h.buildings.map((b) => b.role)).toEqual([role]);
     return { before, after: numbers(google, h) };
@@ -317,6 +319,21 @@ describe('a building kept next to a part left out of the house, then traced roun
       expect(within(after.attic, before.attic, 1.5), `attic ${after.attic} against ${before.attic}`).toBe(true);
       expect(Math.abs(after.walls - before.walls), `walls ${after.walls} against ${before.walls}`).toBeLessThanOrEqual(2);
     });
+  }
+
+  // Review (wave 2, sixth round): a building ending within 0.75 m of a step in the outline (where the
+  // garage wing meets the main house) had its end wall's probe cross the notch into the house, so
+  // part of that wall was taken as the wall between the building and the house: walls 5% up.
+  for (const [side, span] of [[4, [0.4, 0.9]], [4, [0.5, 0.95]], [2, [0.05, 0.5]], [4, [0.3, 0.8]], [2, [0.2, 0.7]]] as const) {
+    for (const role of ['garage', 'out'] as const) {
+      it(`7 Cape, the garage wing answered Garage, a ${role === 'garage' ? 'Garage' : 'left-out'} building against side ${side} between ${span.join(' and ')} of it (near the step to the main house), traced round: the house walls are as before the trace`, () => {
+        const { before, after } = setUp(cape, side, { 'f3-4': 'garage' }, role, 3, 3, span);
+        agree(after);
+        expect(Math.abs(after.walls - before.walls), `walls ${after.walls} against ${before.walls}`).toBeLessThanOrEqual(1);
+        expect(within(after.attic, before.attic, 1.5), `attic ${after.attic} against ${before.attic}`).toBe(true);
+        expect(within(after.garage, before.garage, 2), `Garage area ${after.garage} against ${before.garage}`).toBe(true);
+      });
+    }
   }
 
   for (const depth of [3, 0.5]) {

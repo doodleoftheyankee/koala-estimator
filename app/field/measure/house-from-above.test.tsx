@@ -3,14 +3,18 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import fixture from '@/lib/roof/__fixtures__/takeoff.json';
-import { NOT_CONFIGURED_MESSAGE, compactTakeoff, takeoffSchema } from '@/lib/roof/lookup';
+import { NOT_CONFIGURED_MESSAGE, compactTakeoff, roofFigures, roundFt, takeoffSchema } from '@/lib/roof/lookup';
+import garageFixture from '@/lib/roof/__fixtures__/roof-takeoff/v1.3/9-garage.json';
+import { candidateBuildings, type AddedBuilding } from '@/lib/roof/buildings';
+import { fromMeters, startRing, toMeters, withTrace } from '@/lib/roof/trace';
+import { num } from '@/lib/format';
 import { SENT_MESSAGE, SIGNED_MESSAGE, type ApplyChoices } from '@/lib/roof/apply';
 import { addRows, type AddJob } from '@/lib/roof/checklist';
-import { defaultRoles, roofStructures, startFaces } from '@/lib/roof/structures';
+import { defaultRoles, roofStructures, startFaces, structureRoles } from '@/lib/roof/structures';
 import { DEFAULT_WALL_SETUP, wallSetup } from '@/lib/roof/walls';
 import { newArea, newDraft, type EstimateDraft } from '@/lib/sync/draft';
 import type { RoofLookup } from '@/lib/offline/roofLookup';
-import { AddChecklist, houseButton, houseSummary } from './HouseFromAbove';
+import { AddChecklist, checklistRunFt, houseButton, houseSummary } from './HouseFromAbove';
 import { replaceQuestion } from './RoofLookup';
 import { wallSetupLine, WallSteppers } from './roof/WallSteppers';
 
@@ -92,6 +96,41 @@ describe('the Add to estimate checklist', () => {
     expect(out).toContain('aria-label="Number for the attic"');
     expect(text(out)).toContain('Pick the wall height for the square feet, or add it in Measure.');
   });
+});
+
+// Review (wave 2, sixth round): with a building kept as living space, the Walls and Rim joist rows
+// filled the wall run with the building, but the lines under their steppers said the house's alone
+// (184 ft against 268; traced, 211 against 266).
+describe("the walls' and the rim joist's lines say the run their rows fill", () => {
+  const google = compactTakeoff(takeoffSchema.parse(structuredClone(garageFixture)));
+  const nearest = candidateBuildings(google)[0]!;
+  const building: AddedBuilding = { id: 'b2', name: 'Building 2', ring: nearest.ring, role: 'attic', from: 'google', lookupId: null };
+  const ring = startRing(google);
+  const xy = toMeters(ring, ring[0]!);
+  // The outline traced: one corner moved half a metre.
+  const traced = { ring: fromMeters(xy.map(([x, y], i) => (i === 0 ? [x - 0.5, y + 0.5] : [x, y]) as [number, number]), ring[0]!), by: 'Eddie', checked: false };
+  for (const trace of [null, traced]) {
+    it(`9 Garage Ct, a building kept as living space${trace ? ', the outline traced' : ''}: the band line and the wall area line say the run the rows fill`, () => {
+      const r = withTrace(google, trace, [building]);
+      const structures = roofStructures(r);
+      const roles = structureRoles(r, structures, {});
+      const setup = { ...DEFAULT_WALL_SETUP, heightFt: 8 };
+      const c: ApplyChoices = { overhangIn: 12, rakeIn: null, house: startFaces(r, structures, roles, 'house'), garage: startFaces(r, structures, roles, 'garage'), wallFaces: startFaces(r, structures, roles, 'walls'), wallSetup: setup, buildings: [building] };
+      const rows = addRows(newDraft(new Date('2026-11-30T15:00:00Z')), r, c, { structures, roles });
+      const filled = (job: AddJob) => {
+        const n = rows.find((x) => x.job === job)!.number;
+        return n.ok && 'wallRunFt' in n ? n.wallRunFt : NaN;
+      };
+      const run = checklistRunFt(r, c)!;
+      // The building's walls count: more than the house's alone.
+      expect(run).toBeGreaterThan(roundFt(roofFigures(r, { overhangIn: 12, rakeIn: null, ...c.wallFaces! }).wallRunFt!) + 30);
+      expect(run).toBe(filled('walls'));
+      expect(filled('rim_joist')).toBe(run * setup.rimFloors);
+      const out = text(renderToStaticMarkup(<AddChecklist rows={rows} ticked={new Set<AddJob>(['walls', 'rim_joist'])} setup={setup} runFt={run} onTick={() => undefined} onPick={() => undefined} onSetup={() => undefined} />));
+      expect(out).toContain(`Band length = wall run × floors: ${num(run)} ft × 1 = ${num(run)} ft`);
+      expect(out).toContain(`Wall area ≈ ${num(run)} ft × 8 ft`);
+    });
+  }
 });
 
 describe('the wall steppers', () => {

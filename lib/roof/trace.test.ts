@@ -761,3 +761,206 @@ describe('a trace changes only what it changes', () => {
     expect(within(t.attic, numbers(low, ring).attic, 2), `Use ${t.attic} against ${numbers(low, ring).attic} with the boxes`).toBe(true);
   });
 });
+
+// Review (wave 2, fifth round): a twin's or a row house's lookup without contract 1.3's marks on the
+// edges along the outline (a contract 1.2 answer, or one stored by wave 1, which kept no marks) found
+// its outer sides from the faces' shapes, which run on to Google's cut (the roof goes on over the
+// party wall), so no side was the cut: the shared wall shrank with any move and the party side was
+// an outside wall. The edges along Google's outline say it as contract 1.3's marks do.
+describe("a twin or a row house without contract 1.3's marks on its edges", () => {
+  const dir13 = join(root, 'v1.3');
+  type XY = [number, number];
+  /** Contract 1.3's answer as wave 1 kept it: no edge marked on the outline, no edge's length along it. */
+  const unmarked = (r: RoofResult): RoofResult => ({
+    ...r,
+    edges: r.edges.map((e) => {
+      const kept = { ...e };
+      delete kept.onOutline;
+      delete kept.outlineM;
+      return kept;
+    }),
+  });
+  const variants = (file: string) => [
+    { name: `v1.2/${file}`, r: read(join(root, file)), marked: false },
+    { name: `v1.3/${file} stored by wave 1`, r: unmarked(read(join(dir13, file))), marked: false },
+    { name: `v1.3/${file}`, r: read(join(dir13, file)), marked: true },
+  ];
+  const D = 12 * M_PER_IN;
+  const numbers = (r: RoofResult) => {
+    const c = { overhangIn: 12, house: defaultFaces(r, 'house'), wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    const v = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : NaN);
+    return { attic: v(lookupNumber(r, c, 'attic', 'floor')), walls: v(lookupNumber(r, c, 'walls', 'floor')), rim: v(lookupNumber(r, c, 'rim_joist', 'floor')) };
+  };
+  const traced = (r: RoofResult, move: (p: XY, i: number) => XY) => {
+    const ring = startRing(r);
+    const xy = toMeters(ring, ring[0]!).map(([x, y]) => [x, y] as XY);
+    return withTrace(r, { ring: fromMeters(xy.map(move), ring[0]!), by: 'Eddie', checked: false });
+  };
+
+  for (const { name, r, marked } of variants('5-twin.json')) {
+    it(`${name}: the outside wall pulled in, the front wall pulled in and the party side pulled onto the real wall keep the shared wall and the right wall run`, () => {
+      expect(r.edges.some((e) => e.onOutline !== undefined)).toBe(marked);
+      const g = numbers(r);
+      const H = r.sharedWallM;
+      // Corners 3 and 0 are the outside west wall: 1 m in (east). The house is 1 m narrower front and back.
+      const west = traced(r, (p, i) => (i === 3 || i === 0 ? [p[0] + 1, p[1]] : p));
+      expect(west.sharedWallM, 'west wall in').toBeCloseTo(H, 1);
+      expect(within(numbers(west).walls, g.walls - 2 * FT_PER_M, 2), `west wall in: walls ${numbers(west).walls} against ${(g.walls - 2 * FT_PER_M).toFixed(1)}`).toBe(true);
+      expect(within(numbers(west).attic, g.attic - (H - 2 * D) * SQFT_PER_M2, 2), `west wall in: attic ${numbers(west).attic}`).toBe(true);
+      // Corners 0 and 1 are the front wall's: 1 m in (south). The party wall and the west wall are 1 m shorter.
+      const front = traced(r, (p, i) => (i === 0 || i === 1 ? [p[0], p[1] - 1] : p));
+      expect(front.sharedWallM, 'front wall in').toBeCloseTo(H - 1, 0);
+      expect(within(numbers(front).walls, g.walls - FT_PER_M, 2), `front wall in: walls ${numbers(front).walls} against ${(g.walls - FT_PER_M).toFixed(1)}`).toBe(true);
+      expect(numbers(front).rim).toBe(numbers(front).walls);
+      // Corners 1 and 2 are the party side: pulled in onto the real wall, the strip Google's outline runs past it.
+      const stripM = (ringAreaM2(startRing(r)) - r.footprintM2) / sideLengthsM(startRing(r))[1]!;
+      const party = traced(r, (p, i) => (i === 1 || i === 2 ? [p[0] - stripM, p[1]] : p));
+      expect(party.sharedWallM, 'party side on the wall').toBeCloseTo(H, 1);
+      expect(within(numbers(party).attic, g.attic, 2), `party side on the wall: attic ${numbers(party).attic} against Google's ${g.attic}`).toBe(true);
+      expect(within(numbers(party).walls, g.walls, 2), `party side on the wall: walls ${numbers(party).walls} against Google's ${g.walls}`).toBe(true);
+    });
+  }
+
+  for (const { name, r, marked } of variants('8-main-row.json')) {
+    it(`${name}: the front wall pulled in 1 or 3 m shortens both party walls, and the outside walls keep their length`, () => {
+      expect(r.edges.some((e) => e.onOutline !== undefined)).toBe(marked);
+      const g = numbers(r);
+      for (const d of [1, 3]) {
+        const t = traced(r, (p, i) => (i === 0 || i === 1 ? [p[0], p[1] - d] : p));
+        expect(t.sharedWallM, `${d} m`).toBeCloseTo(r.sharedWallM - 2 * d, 0);
+        expect(within(numbers(t).walls, g.walls, 2), `${d} m: walls ${numbers(t).walls} against Google's ${g.walls}`).toBe(true);
+        expect(numbers(t).rim).toBe(numbers(t).walls);
+      }
+    });
+  }
+});
+
+// Review (wave 2, fifth round): a low-detail lookup saved before the face boxes were kept spread
+// every trim over its faces and the part with no roof data by their ground, so trimming only the part
+// with no roof data (already left out) took 83% of it off the faces: the attic floor fell 2.4-4.9%,
+// and 12% with that part traced off whole. Each face's middle places the trim now.
+describe('a low-detail lookup saved before the face boxes were kept, trimmed', () => {
+  type XY = [number, number];
+  const value = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : NaN);
+  const attic = (r: RoofResult, ring: LatLng[], roles: Record<string, string> = {}) => {
+    const t = withTrace(r, { ring, by: 'Eddie', checked: false });
+    const structures = roofStructures(t);
+    return value(lookupNumber(t, { overhangIn: 12, house: startFaces(t, structures, structureRoles(t, structures, roles), 'house') }, 'attic', 'floor'));
+  };
+  for (const file of ['4-low-detail.json', 'v1.3/4-low-detail.json']) {
+    const low = read(join(root, file));
+    const stored = { ...low, segments: low.segments.map((s) => ({ ...s, box: undefined })) };
+    const ring = startRing(low);
+    const xy = toMeters(ring, ring[0]!).map(([x, y]) => [x, y] as XY);
+    const n = xy.length;
+    /** Side i (corners i and i+1) moved `d` m out (in for a negative d). */
+    const moved = (i: number, d: number) => {
+      const [p0, p1] = [xy[i]!, xy[(i + 1) % n]!];
+      const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      const ccw = xy.reduce((s, p, k) => s + p[0] * xy[(k + 1) % n]![1] - xy[(k + 1) % n]![0] * p[1], 0) > 0;
+      const out = ccw ? [(p1[1] - p0[1]) / len, -(p1[0] - p0[0]) / len] : [-(p1[1] - p0[1]) / len, (p1[0] - p0[0]) / len];
+      return fromMeters(xy.map((p, k) => (k === i || k === (i + 1) % n ? ([p[0] + out[0]! * d, p[1] + out[1]! * d] as XY) : p)), ring[0]!);
+    };
+    it(`${file}: the part with no roof data trimmed (its walls pulled in) leaves the attic floor as with the boxes`, () => {
+      expect(stored.segments.every((s) => !s.box && s.center)).toBe(true);
+      for (const [side, d] of [[2, -0.5], [3, -1], [4, -1], [3, -2], [4, -2]] as const) {
+        const t = moved(side, d);
+        expect(traceCrosses(t)).toBe(false);
+        const want = attic(low, t);
+        const got = attic(stored, t);
+        expect(Math.abs(got - want), `side ${side} ${d} m: ${got} against ${want} with the boxes`).toBeLessThanOrEqual(Math.max(10, want * 0.01));
+      }
+    });
+    it(`${file}: the part with no roof data traced off whole leaves the attic floor as with the boxes`, () => {
+      // The outline cut at the faces' east edge (the part with no roof data is east of it).
+      const X = 10.73;
+      const cut: XY[] = [];
+      for (let i = 0; i < n; i++) {
+        const a = xy[i]!;
+        const b = xy[(i + 1) % n]!;
+        if (a[0] <= X) cut.push(a);
+        if (a[0] <= X !== b[0] <= X) cut.push([X, a[1] + ((b[1] - a[1]) * (X - a[0])) / (b[0] - a[0])]);
+      }
+      const t = fromMeters(cut, ring[0]!);
+      const want = attic(low, t);
+      expect(Math.abs(attic(stored, t) - want), `${attic(stored, t)} against ${want} with the boxes`).toBeLessThanOrEqual(Math.max(10, want * 0.01));
+    });
+    it(`${file}: a face's wall pulled in still comes off the faces, as with the boxes`, () => {
+      for (const [side, d] of [[0, -1], [8, -1], [9, -1], [0, -0.5], [9, 1]] as const) {
+        const t = moved(side, d);
+        const want = attic(low, t);
+        expect(Math.abs(attic(stored, t) - want) / want, `side ${side} ${d} m: ${attic(stored, t)} against ${want} with the boxes`).toBeLessThanOrEqual(0.02);
+      }
+    });
+  }
+});
+
+// Review (wave 2, sixth round): a lookup with no onOutline marks on its edges (every contract 1.2
+// answer, and every lookup wave 1 stored) took each face's outer sides from its shape wherever the
+// house shares no wall, and a face left out (7 Cape's garage wing answered Garage) lost part of them
+// to any small move: a corner moved 10 cm put the walls and the rim joist 17% up. The edges along
+// Google's outline say it as contract 1.3's marks do, for every house.
+describe("a lookup without contract 1.3's marks on its edges gives the marked lookup's numbers", () => {
+  type XY = [number, number];
+  const dir13 = join(root, 'v1.3');
+  const unmarked = (r: RoofResult): RoofResult => ({
+    ...r,
+    edges: r.edges.map((e) => {
+      const kept = { ...e };
+      delete kept.onOutline;
+      delete kept.outlineM;
+      return kept;
+    }),
+  });
+  const value = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : null);
+  /** Every number a lookup gives, as the app starts its answers (a lower roof answered as it starts: Garage on 7 Cape). */
+  const numbers = (google: RoofResult, ring: LatLng[] | null) => {
+    const r = withTrace(google, ring ? { ring, by: 'Eddie', checked: false } : null);
+    const structures = roofStructures(r);
+    const roles = structureRoles(r, structures, {});
+    const c = { overhangIn: 12, house: startFaces(r, structures, roles, 'house'), garage: startFaces(r, structures, roles, 'garage'), wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    return { attic: value(lookupNumber(r, c, 'attic', 'floor')), walls: value(lookupNumber(r, c, 'walls', 'floor')), rim: value(lookupNumber(r, c, 'rim_joist', 'floor')), garage: value(lookupNumber(r, c, 'garage', 'floor')) };
+  };
+  const pairs = houses
+    .filter((h) => h.r.outline.some((o) => o.length >= 3))
+    .map((h) => ({ name: h.name, old: unmarked(h.r), marked: read(join(dir13, h.name.replace(/^v1\.3\//, ''))) }));
+
+  it('every fixture has a contract 1.3 answer with its marks to go by (the low-detail one has no edges at all)', () => {
+    expect(pairs.length).toBeGreaterThanOrEqual(20);
+    for (const { old, marked } of pairs) {
+      expect(old.edges.some((e) => e.onOutline !== undefined)).toBe(false);
+      expect(marked.edges.every((e) => typeof e.onOutline === 'boolean')).toBe(true);
+    }
+  });
+
+  for (const { name, old, marked } of pairs) {
+    it(`${name} with no marks: Google's outline untouched gives Google's numbers, and a corner moved 10 to 50 cm stays within 2% of the marked lookup`, () => {
+      const ring = startRing(old);
+      expect(numbers(old, ring)).toEqual(numbers(old, null));
+      const xy = toMeters(ring, ring[0]!).map(([x, y]) => [x, y] as XY);
+      const n = xy.length;
+      const ccw = xy.reduce((s, p, k) => s + p[0] * xy[(k + 1) % n]![1] - xy[(k + 1) % n]![0] * p[1], 0) > 0;
+      for (let i = 0; i < n; i++) {
+        // Out along the corner's bisector (half way between its two sides' outward directions).
+        const [a, p, b] = [xy[(i - 1 + n) % n]!, xy[i]!, xy[(i + 1) % n]!];
+        const out = (q0: XY, q1: XY): XY => {
+          const len = Math.hypot(q1[0] - q0[0], q1[1] - q0[1]);
+          return ccw ? [(q1[1] - q0[1]) / len, -(q1[0] - q0[0]) / len] : [-(q1[1] - q0[1]) / len, (q1[0] - q0[0]) / len];
+        };
+        const [o1, o2] = [out(a, p), out(p, b)];
+        const dir: XY = [(o1[0] + o2[0]) / 2, (o1[1] + o2[1]) / 2];
+        const k = Math.hypot(dir[0], dir[1]) || 1;
+        for (const d of [0.1, 0.3, 0.5, -0.1, -0.3, -0.5]) {
+          const t = fromMeters(xy.map((q, j) => (j === i ? ([q[0] + (dir[0] / k) * d, q[1] + (dir[1] / k) * d] as XY) : q)), ring[0]!);
+          if (traceCrosses(t)) continue;
+          const got = numbers(old, t);
+          const want = numbers(marked, t);
+          for (const key of ['attic', 'walls', 'rim', 'garage'] as const) {
+            if (want[key] === null) continue;
+            expect(got[key] !== null && within(got[key], want[key], 2), `corner ${i} moved ${d} m: ${key} ${got[key]} against ${want[key]} with the marks`).toBe(true);
+          }
+        }
+      }
+    });
+  }
+});

@@ -127,6 +127,17 @@ export function houseApplyChoices(t: Pick<Takeoff, 'result' | 'houseChoices' | '
   };
 }
 
+/**
+ * The wall run the walls and the rim joist go round (the wall run's own faces), with the buildings
+ * kept that count in it (living space), as the Walls and Rim joist rows fill it: their steppers'
+ * lines say this run. Rounded feet, or null with no outline.
+ */
+export function checklistRunFt(result: RoofResult, choices: ApplyChoices): number | null {
+  const own = roofFigures(result, { overhangIn: choices.overhangIn, rakeIn: choices.rakeIn, ...(choices.wallFaces ?? choices.house) });
+  const run = withBuildings(own, choices.buildings ?? [], 'walls', choices.overhangIn, result).wallRunFt;
+  return run === null ? null : roundFt(run);
+}
+
 /** What each row fills, as its title: "Attic floor" (or "Roof deck"), "Garage ceiling", "Walls", "Rim joist", "Crawlspace floor". */
 const ROW_TITLE: Record<AddJob, string> = { attic: 'Attic floor', garage: 'Garage ceiling', walls: 'Walls', rim_joist: 'Rim joist', crawlspace: 'Crawlspace floor' };
 const rowTitle = (row: AddRow) => (row.job === 'attic' && row.pick === 'deck' ? 'Roof deck' : ROW_TITLE[row.job]);
@@ -281,12 +292,8 @@ export function HouseSheet({
   const savedFaces = state.faces;
   const kept = state.buildings;
   const choices = useMemo(() => houseApplyChoices({ result, houseChoices, state: { faces: savedFaces, buildings: kept }, structures, roles }, setup), [result, houseChoices, savedFaces, kept, structures, roles, setup]);
-  // The wall run the walls and the rim joist go round (the wall run's own faces).
-  const runFt = useMemo(() => {
-    if (!result || !choices) return null;
-    const run = roofFigures(result, { overhangIn: choices.overhangIn, rakeIn: choices.rakeIn, ...(choices.wallFaces ?? choices.house) }).wallRunFt;
-    return run === null ? null : roundFt(run);
-  }, [result, choices]);
+  // The wall run the walls and the rim joist go round, as their rows fill it.
+  const runFt = useMemo(() => (result && choices ? checklistRunFt(result, choices) : null), [result, choices]);
   const rows = useMemo(
     () => (result && choices ? addRows(draft, result, choices, { structures, roles }, { material, atticPick: atticPick ?? (atticArea ? areaPick : null) }) : []),
     [draft, result, choices, structures, roles, material, atticPick, atticArea, areaPick],

@@ -589,7 +589,7 @@ export function showLookup(estimateId: string | null, address: string, lookup: R
 const SAVE_DELAY_MS = 800;
 /** A save the server has not answered in this long is given up (it goes again with the next chance), so a hung one never holds newer changes back. */
 export const SAVE_TIMEOUT_MS = 20_000;
-type PendingSave = { confirmed?: boolean; choices?: LookupChoices; timer: ReturnType<typeof setTimeout> | null };
+type PendingSave = UnsentSave & { timer: ReturnType<typeof setTimeout> | null };
 const pending = new Map<string, PendingSave>();
 /**
  * Saves on their way to the server, by lookup: how many, and the values they carry (the newer
@@ -603,12 +603,15 @@ const sending = new Map<string, { open: number; values: UnsentSave; crossed: boo
 /** Lookups whose waiting change was due while a save was on its way: it goes once that one is answered. */
 const due = new Set<string>();
 /**
- * When the last save was sent (ms): each save says when it was sent, later than the one before, and
- * the server keeps the choices of the one sent last (app/api/roof/[id]), so an older save it takes
- * late (two sent at once, one given up after SAVE_TIMEOUT_MS that was only slow, another tab's, one
- * still open as the page signs out) never goes back over a newer one.
+ * When the last change of choices was made (ms): each save says when its choices were made, later
+ * than the ones before, and the server keeps the choices made last, whoever made them
+ * (app/api/roof/[id]), so an older save it takes late (two sent at once, one given up after
+ * SAVE_TIMEOUT_MS that was only slow, another tab's, one still open as the page signs out) never goes
+ * back over a newer one, nor does a change sent late (parked at sign-out, no signal) over choices
+ * someone else saved since. A save sent again says when its choices were made, not when it went.
  */
-let sentAt = 0;
+let madeAt = 0;
+const stamp = () => (madeAt = Math.max(Date.now(), madeAt + 1));
 
 /** The same choices, whatever order their keys came in. */
 function sameChoices(a: LookupChoices, b: LookupChoices | null): boolean {
@@ -618,12 +621,13 @@ function sameChoices(a: LookupChoices, b: LookupChoices | null): boolean {
   return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 }
 
-/** Saves a change with a lookup after `delay` ms; a later change to the same lookup joins it. */
-function queueSave(lookupId: string, change: { confirmed?: boolean; choices?: LookupChoices }, delay = SAVE_DELAY_MS) {
+/** Saves a change with a lookup after `delay` ms; a later change to the same lookup joins it. Choices are stamped now unless they say when they were made (kept on the phone). */
+function queueSave(lookupId: string, change: UnsentSave, delay = SAVE_DELAY_MS) {
   if (!lookupId) return;
   const was = pending.get(lookupId);
   if (was?.timer) clearTimeout(was.timer);
   const next: PendingSave = { ...was, ...change, timer: null };
+  if (change.choices) next.at = change.at ?? stamp();
   next.timer = setTimeout(() => void flushSave(lookupId), delay);
   pending.set(lookupId, next);
   // Kept on the phone with the lookup, so a reload before there is signal doesn't lose it.
@@ -661,18 +665,20 @@ async function flushSave(lookupId: string, keepalive = false, now = false) {
   }
   pending.delete(lookupId);
   due.delete(lookupId);
-  const body: UnsentSave = { ...(p.confirmed !== undefined ? { confirmed: p.confirmed } : {}), ...(p.choices ? { choices: p.choices } : {}) };
+  const body: UnsentSave = { ...(p.confirmed !== undefined ? { confirmed: p.confirmed } : {}), ...(p.choices ? { choices: p.choices, at: p.at ?? stamp() } : {}) };
   const s = on ?? { open: 0, values: {}, crossed: false };
   s.open++;
   s.crossed ||= Boolean(on);
   s.values = { ...s.values, ...body };
   sending.set(lookupId, s);
+  // Whose change it is (the page may sign out before the answer).
+  const owner = viewer?.id ?? null;
   const controller = new AbortController();
   const giveUp = setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
   let res: Response | null = null;
   try {
-    sentAt = Math.max(Date.now(), sentAt + 1);
-    res = await fetch(`/api/roof/${encodeURIComponent(lookupId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, sentAt }), keepalive, signal: controller.signal });
+    const { at, ...sent } = body;
+    res = await fetch(`/api/roof/${encodeURIComponent(lookupId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...sent, sentAt: at ?? stamp(), sentNow: Date.now() }), keepalive, signal: controller.signal });
   } catch {
     res = null;
   } finally {
@@ -697,13 +703,20 @@ async function flushSave(lookupId: string, keepalive = false, now = false) {
     }
     // Saved, or not theirs to change (another estimator's saved lookup), gone or not valid: either
     // way nothing waits on the phone any more (this visit keeps its own copy).
-    if (!pending.has(lookupId)) void clearUnsent(lookupId).catch(() => undefined);
+    if (!pending.has(lookupId)) void clearUnsent(lookupId, owner).catch(() => undefined);
   }
   keepLookupOnPhone(lookupId);
   // The change that was due meanwhile goes now (one still being made goes with its own timer).
   if (s.open === 0 && due.has(lookupId) && pending.get(lookupId)?.timer === null) void flushSave(lookupId, pageHidden());
   if (!res?.ok) return;
-  const answer = (await res.json().catch(() => null)) as { check?: unknown } | null;
+  const answer = (await res.json().catch(() => null)) as { check?: unknown; choices?: unknown } | null;
+  // The server kept other choices than these (someone made theirs after this change was): the phone
+  // shows them, unless a newer change of its own is on its way.
+  const kept = body.choices ? readChoices(answer?.choices) : null;
+  if (kept && !sameChoices(body.choices!, kept) && !pending.has(lookupId) && !sending.has(lookupId)) {
+    takeServerChoices(lookupId, kept);
+    void clearUnsent(lookupId, owner, kept).catch(() => undefined);
+  }
   const check = asCheck(answer?.check);
   if (!body.confirmed || !check) return;
   // Who checked it, as the server has it.
@@ -716,6 +729,24 @@ async function flushSave(lookupId: string, keepalive = false, now = false) {
     }
   }
   if (changed) notify();
+}
+
+/** The houses showing a lookup open on the choices the server kept for it (newer than the ones this phone sent). */
+function takeServerChoices(lookupId: string, choices: LookupChoices) {
+  for (const [key, h] of houses) {
+    if (h.last?.lookupId !== lookupId || h.running) continue;
+    patch(key, {
+      last: { ...h.last, choices },
+      faces: choices.faces,
+      roles: choices.roles,
+      overhangIn: choices.overhangIn,
+      wastePct: choices.wastePct,
+      rakeIn: choices.rakeIn ?? null,
+      checks: choices.checks ?? storyDefault(NO_CHECKS, h.last.result),
+      trace: choices.trace ?? null,
+      buildings: choices.buildings ?? [],
+    });
+  }
 }
 
 /** Puts a save the phone kept back in line (it goes once there is signal), unless one is already waiting. */
@@ -842,7 +873,7 @@ function unsentFor(lookupId: string): UnsentSave | null {
   const b = pending.get(lookupId);
   if (!a && !b) return null;
   const merged = { ...a, ...b };
-  return { ...(merged.confirmed !== undefined ? { confirmed: merged.confirmed } : {}), ...(merged.choices ? { choices: merged.choices } : {}) };
+  return { ...(merged.confirmed !== undefined ? { confirmed: merged.confirmed } : {}), ...(merged.choices ? { choices: merged.choices, ...(merged.at ? { at: merged.at } : {}) } : {}) };
 }
 
 /** Writes a house's copy now. Never throws: without storage the visit keeps its own copy. */
