@@ -319,6 +319,27 @@ describe('a change held behind a slow save, and saves the server takes out of or
     expect({ server: srv.rows.get(id)?.overhangIn, page: pg.store.houseLookup(null, address).overhangIn, estimate: pg.store.houseLookup(E1, address).overhangIn }).toEqual({ server: 24, page: 24, estimate: 24 });
   }, 10000);
 
+  it('Right house tapped while a save of the lookup is slow, then New lookup of the same house: the new lookup comes back checked, on the server too', async () => {
+    const address = '10 Holdout Ln, Newark, DE 19711';
+    const [id, id2] = ['look-hold-check', 'look-hold-check-new'];
+    const srv = server();
+    srv.ids.push(id, id2);
+    // Only the overhang save of the first lookup is slow: the check is held behind it.
+    srv.auto = (p) => (p.id === id && p.body.choices && srv.patches.filter((q) => q.id === id).length === 1 ? null : 200);
+    const pg = await page();
+    pg.store.startRoofLookup({ estimateId: E1, areaId: 'a1', address });
+    await vi.waitFor(() => expect(pg.store.houseLookup(E1, address).last?.lookupId).toBe(id));
+    pg.store.setLookupOverhang(E1, address, 18);
+    await vi.waitFor(() => expect(srv.patches).toHaveLength(1), { timeout: 3000 });
+    pg.store.confirmHouse(E1, address);
+    await wait(100);
+    pg.store.startRoofLookup({ estimateId: E1, areaId: 'a1', address, fresh: true });
+    await vi.waitFor(() => expect(pg.store.houseLookup(E1, address).last?.lookupId).toBe(id2));
+    srv.patches[0]!.answer(200);
+    await wait(200);
+    expect({ old: srv.rows.get(id)?.confirmed ?? false, shown: pg.store.houseLookup(E1, address).confirmed, server: srv.rows.get(id2)?.confirmed ?? false }).toEqual({ old: true, shown: true, server: true });
+  }, 10000);
+
   it('each save says when it was sent: an older one the server finishes after a newer one (given up after the timeout, or still open as the page signs out) leaves the newer choices', async () => {
     const timers = vi.spyOn(globalThis, 'setTimeout');
     // Given up after the timeout: the server was only slow.

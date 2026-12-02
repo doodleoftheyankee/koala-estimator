@@ -301,6 +301,14 @@ export function startRoofLookup(req: LookupRequest): void {
       // A roof tapped instead of the lookup on screen ("Wrong house? Tap the right roof"): that one
       // is not the house, so it no longer comes back checked.
       if (pin && !fresh && before && wasConfirmed && before.lookupId !== lookup.lookupId) queueSave(before.lookupId, { confirmed: false }, 0);
+      // New lookup of the same house while "Right house" on the lookup it replaces was still waiting
+      // to be saved (held behind a slower save of it, or not answered yet): the server could not
+      // carry the check over, so it goes with the new lookup.
+      const checkWaiting = replaces !== null && unsentFor(replaces)?.confirmed === true;
+      if (checkWaiting && wasConfirmed && was?.check && before && !lookup.check && lookup.lookupId !== replaces && sameHouse(before.result, lookup.result)) {
+        patch(key, { confirmed: true, check: was.check });
+        queueSave(lookup.lookupId, { confirmed: true }, 0);
+      }
     },
     (e: unknown) => {
       const error = e instanceof LookupFailed ? e : new LookupFailed('The lookup failed. Try again.', 'failed');
