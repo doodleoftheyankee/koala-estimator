@@ -5,6 +5,7 @@ import { compactTakeoff, FT_PER_M, MAP_SIZE, mapFrame, mapZoom, metersBetween, t
 import { mapShapes } from './draw';
 import { HOUSE_CHIP, houseState, photoQuality, scaleBar, sourceLine } from './photo';
 
+const house13 = (name: string) => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3', `${name}.json`), 'utf8'))));
 const house = (name: string) => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', `${name}.json`), 'utf8'))));
 
 describe('scaleBar', () => {
@@ -35,8 +36,19 @@ describe('scaleBar', () => {
 describe('photo words', () => {
   it('says where the numbers come from and how sharp the photo is', () => {
     const r = house('3-cross-gable');
-    expect(sourceLine({ imagery: { year: 2023, month: 6 } })).toBe('Aerial photo · Jun 2023');
+    // The date of the photo actually on screen (P2-C): Google's own photo, the one the roof was
+    // measured on, has its date; the map photo behind a v1.2 answer has none of its own, so the line
+    // says so and when the roof was measured (it used to give the measuring photo's date to it).
+    const ortho = house13('9-garage');
+    expect(sourceLine(ortho, 'solar')).toBe('Aerial photo · May 2024');
+    expect(sourceLine(ortho)).toBe('Aerial photo · May 2024');
+    expect(sourceLine(ortho, 'map')).toBe('Aerial photo · date unknown · measured on May 2024 imagery');
+    expect(sourceLine({ imagery: { year: 2023, month: 6 } })).toBe('Aerial photo · date unknown · measured on Jun 2023 imagery');
+    expect(sourceLine({ imagery: { year: 2023, month: 6 } }, 'map')).toBe('Aerial photo · date unknown · measured on Jun 2023 imagery');
     expect(sourceLine({ imagery: null })).toBe('Aerial photo · date unknown');
+    // Google's photo is dated by its own capture, which can differ from the building's.
+    expect(sourceLine({ imagery: { year: 2023, month: 6 }, photo: { ...ortho.photo!, imagery: { year: 2024, month: 2 } } })).toBe('Aerial photo · Feb 2024');
+    expect(sourceLine({ imagery: { year: 2023, month: 6 }, photo: { ...ortho.photo!, imagery: null } })).toBe('Aerial photo · Jun 2023');
     expect(photoQuality({ quality: 'HIGH' })).toEqual({
       label: 'Sharp photo',
       tone: 'ok',

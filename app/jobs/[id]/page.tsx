@@ -18,11 +18,12 @@ import type { ProductCode, ProductUnit } from '@/lib/pricing';
 import { ActionForm, ToggleInput } from '../../admin/pricing/ActionForm';
 import { NumberField, TextField } from '../../admin/pricing/fields';
 import { changeStatus, saveActual, saveCrewNotes, saveSchedule, setExcluded, unverifyActuals, verifyActuals } from '../actions';
-import { loadCrewCopy, loadCrews, loadJob } from '../data';
+import { loadCrewCopy, loadCrews, loadJob, type JobDetail } from '../data';
 import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
 import type { CrewJob } from '@/lib/jobs/crew';
 import { BlowerDoorCard } from './BlowerDoorCard';
+import { SourceTag } from '../../field/measure/roof/SourceTag';
 
 export const metadata: Metadata = { title: 'Job' };
 
@@ -150,6 +151,8 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
             },
           ]}
         />
+
+        <SatelliteSources areas={job.areas} />
 
         <div className="grid gap-5 lg:grid-cols-2">
           <Card>
@@ -615,5 +618,35 @@ function ExcludeForm({ jobId, actual }: { jobId: string; actual: OfficeActual })
         <TextField label="Reason (required to exclude)" name="reason" defaultValue={actual.excludeReason} placeholder="e.g. callback to fix a missed bay" />
       </div>
     </ActionForm>
+  );
+}
+
+/**
+ * Where the estimate's satellite numbers came from (the estimate's roofSources, P1-A): each area
+ * whose size is still the lookup's, with the same tag and line the estimator saw on the area. Shown
+ * only when an area has one; a wall run or a band length is shown as kept (its height is the estimator's).
+ */
+function SatelliteSources({ areas }: { areas: JobDetail['areas'] }) {
+  // A wall run or a rim joist's band is a length in the area's Measure (its height is the estimator's to change).
+  const shown = areas.filter((a) => a.source && (a.source.pick === 'wall_run' || a.source.pick === 'band' || a.source.value === a.sqft));
+  if (!shown.length) return null;
+  return (
+    <Card aria-labelledby="sources-title">
+      <h2 id="sources-title" className="mb-1 text-lg font-semibold text-slate-900">
+        Where the sizes came from
+      </h2>
+      <p className="mb-3 text-sm text-slate-600">From the satellite lookup on the estimate.</p>
+      <ul className="space-y-4">
+        {shown.map((a) => (
+          <li key={a.id} data-area-source={a.id}>
+            <p className="font-medium text-slate-900">
+              {a.name}
+              {a.sqft !== null ? ` · ${num(a.sqft)} sq ft` : ''}
+            </p>
+            <SourceTag source={a.source!} jobType={a.jobType} className="mt-1" />
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }

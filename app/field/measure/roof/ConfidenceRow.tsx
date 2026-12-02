@@ -1,16 +1,21 @@
 'use client';
 // How far to trust the takeoff, in one place under the photo (lib/roof/confidence): a High / Check /
-// Low pill with the house, the photo and the pitch, and at most three reasons, each with what to do
+// Low pill with the house and the photo, the main pitch as a reading (its sign label and gauge
+// numerals, as the page's dock has it: the sheet's dock has room for its two tiles only, so this is
+// where the sheet shows the pitch), and at most three reasons, each with what to do
 // about it. When the house still needs checking the row opens in place on that question ("Is this
 // the right house?" with Right house / Tap the right roof); when Google matched another house than
 // the one typed, a hazard says so ("Google found 12 Elkton Rd, not 878."). It replaces the chip on
-// the photo, the green "matched" line, the photo's quality words and the always-on hazard box. Also
-// what to check on site (the on-site checklist under Adjust).
-import type { Ref } from 'react';
+// the photo, the green "matched" line, the photo's quality words and the always-on hazard box. Once
+// checked, it says who checked the house and when ("Confirmed today 7:30 AM by Pat"): the check is
+// kept with the lookup (P1-A), so a reload or a saved lookup doesn't ask again. Also what to check
+// on site (the on-site checklist under Adjust).
+import { memo, type Ref } from 'react';
 import { checkOnSite, imageryText, pitchText, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
 import type { Confidence, ConfidenceLevel, ConfidenceReason } from '@/lib/roof/confidence';
+import { checkedText, type LookupCheck } from '@/lib/roof/choices';
 import { HOUSE_CHIP, houseState } from '@/lib/roof/photo';
-import { Banner, Button, CircleCheck, Icon, Info, MapPin, OctagonAlert, Pointer, Tag, TriangleAlert, type LucideIcon, type TagTone } from '@/components/daymark';
+import { Banner, Button, CircleCheck, Icon, Info, MapPin, OctagonAlert, Pointer, SignLabel, Tag, TriangleAlert, type LucideIcon, type TagTone } from '@/components/daymark';
 import type { Picking } from './useTakeoff';
 import { setAdjustOpen } from './adjustOpen';
 
@@ -66,11 +71,14 @@ export function atticRoomsLikely(r: Pick<RoofResult, 'segments'>, f: Pick<RoofFi
   return (f.mainPitch ?? 0) >= 10 || r.segments.some((s) => !s.lower && !s.lowSlope && s.rise >= 2 && s.groundM2 < 10);
 }
 
-/** The on-site checklist for this area: what the aerial photo can't see. */
+/**
+ * What to check on site for this area: what the aerial photo can't see. For an attic the knee
+ * walls, finished rooms and attic access are asked as the on-site checklist under it (AdjustPlate).
+ */
 export function onSiteItems(result: RoofResult, f: RoofFigures, job: RoofJob): string[] {
-  if (job === 'walls' || job === 'garage') return [];
+  if (job === 'walls' || job === 'rim_joist' || job === 'garage') return [];
   if (job === 'crawlspace') return ['Crawlspace access and height: where it is and how high.'];
-  return [...(atticRoomsLikely(result, f) ? [] : [ATTIC_ROOMS]), 'Attic access: where it is and how big.'];
+  return atticRoomsLikely(result, f) ? [] : [ATTIC_ROOMS];
 }
 
 const LEVEL: Record<ConfidenceLevel, { tone: TagTone; icon: LucideIcon }> = {
@@ -124,32 +132,45 @@ const FIX_TARGET: Partial<Record<ConfidenceReason['fix']['action'], string>> = {
  * the question while the house needs checking, else the address. While the estimator picks the
  * right roof on the photo, only the pill and the address show (the bar at the bottom says what to do).
  */
-export function ConfidenceRow({
+export const ConfidenceRow = memo(function ConfidenceRow({
   result,
   f,
   job,
   confidence,
   confirmed,
+  check = null,
+  needsConfirm = confidence.needsConfirm,
+  tracing = false,
   picking,
   busy,
+  pitchInDock = false,
   heading,
   onPick,
   onConfirm,
 }: {
   result: RoofResult;
-  f: RoofFigures;
+  /** Only what the row says from the numbers (the pitch, and the parts with no roof data), so a face toggle leaves it be (P1-G). */
+  f: Pick<RoofFigures, 'mainPitch' | 'wallRunRough' | 'unmatchedSqft' | 'unmatchedOut'>;
   job: RoofJob;
   confidence: Confidence;
   confirmed: boolean;
+  /** Who checked the house and when, once it is checked. */
+  check?: LookupCheck | null;
+  /** Whether the house check is asked (the takeoff's: a photo with no roof data is checked by tracing it); default the confidence's. */
+  needsConfirm?: boolean;
+  /** The outline is being traced on the photo: that is the house check, so the row asks nothing and offers no other roof. */
+  tracing?: boolean;
   picking: Picking;
   /** A lookup is running for this house. */
   busy: boolean;
+  /** The dock shows the pitch (the page's): the row doesn't repeat it. */
+  pitchInDock?: boolean;
   heading?: Ref<HTMLHeadingElement>;
   onPick: (p: Picking) => void;
   onConfirm: () => void;
 }) {
   const pin = result.precision === 'PIN';
-  const ask = confidence.needsConfirm && picking === 'off';
+  const ask = needsConfirm && picking === 'off' && !tracing;
   const site = checkOnSite(result, f, job, true);
   // A reason in the words for this area where it has them ("… Turn it on below if it is over the attic.").
   const words = (r: ConfidenceReason) => site.find((s) => s !== r.text && s.startsWith(r.text)) ?? r.text;
@@ -157,7 +178,8 @@ export function ConfidenceRow({
   const rooms = (job === 'attic' || job === 'crawlspace') && atticRoomsLikely(result, f);
   const house = houseState(result, confirmed, false, Boolean(confidence.mismatch));
   const photo = imageryText(result);
-  const tags = [pin ? (confirmed ? 'Right roof' : 'Roof you tapped') : HOUSE_CHIP[house], photo ? `Photo ${photo}` : null, f.mainPitch !== null ? `Pitch ${pitchText(f.mainPitch)}` : null].filter(Boolean);
+  const tags = [pin ? (confirmed ? 'Right roof' : 'Roof you tapped') : HOUSE_CHIP[house], photo ? `Photo ${photo}` : null].filter(Boolean);
+  const pitch = !pitchInDock && f.mainPitch !== null ? pitchText(f.mainPitch) : null;
   return (
     <section id={TARGETS.house} aria-labelledby="roof-result-head" className="plate space-y-3 p-3.5">
       <div className="flex items-start gap-2">
@@ -185,7 +207,24 @@ export function ConfidenceRow({
           <HouseAddress result={result} />
         </>
       ) : null}
-      <p className="text-[15px] font-semibold text-ink-2">{tags.join(' · ')}</p>
+      {/* The house and the photo, and the pitch beside them as a reading (as in a dock), so it reads as the pitch. */}
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="min-w-0 text-[15px] font-semibold text-ink-2">{tags.join(' · ')}</p>
+        {pitch ? (
+          <p data-pitch className="flex shrink-0 items-baseline gap-1.5 whitespace-nowrap">
+            <SignLabel size={11} tone="ink-2">
+              Pitch
+            </SignLabel>{' '}
+            <span className="gauge-m text-[22px] leading-none text-ink">{pitch}</span>
+          </p>
+        ) : null}
+      </div>
+      {confirmed && check && !ask ? (
+        <p data-house-checked className="flex items-start gap-2 text-[15px] leading-snug font-semibold text-ink-2">
+          <Icon icon={CircleCheck} size="s" className="mt-0.5 shrink-0 text-ok" />
+          <span>{checkedText(check)}</span>
+        </p>
+      ) : null}
       {rooms ? (
         <p className="flex items-start gap-2 text-[15.5px] leading-snug font-semibold text-ink">
           <Icon icon={TriangleAlert} size="s" className="mt-0.5 shrink-0 text-warn" />
@@ -216,11 +255,11 @@ export function ConfidenceRow({
           })}
         </ul>
       ) : null}
-      {!ask && picking === 'off' ? (
+      {!ask && picking === 'off' && !tracing ? (
         <Button variant="ghost" size="sm" icon={Pointer} onClick={() => onPick('tap')} disabled={busy} className="-ml-2 px-2 text-[15px]">
           Wrong house? Tap the right roof
         </Button>
       ) : null}
     </section>
   );
-}
+});

@@ -5,10 +5,11 @@
 // wrong house: a typed house number, street or ZIP that isn't the one Google matched.
 //
 // Also the one mapping of Roof Takeoff's English warnings to codes (readWarning), so the app
-// decides by code instead of matching their wording in several places. Pure.
+// decides by code instead of matching their wording in several places: the codes Roof Takeoff sends
+// with them (contract 1.3), else read from the words. Pure.
 import { addressMismatch, type AddressMismatch } from './address';
-import { checkOnSite, imageryText, MEDIUM_PHOTO, NO_ROOF_MESSAGE, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, type RoofChoices, type RoofResult } from './lookup';
-import { defaultRoles, facesWithRole, lowerRoofQuestion, openQuestions, roofStructures, type RoofStructure, type StructureRoles } from './structures';
+import { checkOnSite, DEFAULT_OVERHANG_IN, imageryText, LEFT_OUT_TOO_BIG, MEDIUM_PHOTO, NO_ROOF_MESSAGE, resultWarnings, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, type RoofChoices, type RoofResult } from './lookup';
+import { defaultRoles, insideWalls, lowerRoofQuestion, openQuestions, partFloorSqft, roofStructures, type RoofStructure, type StructureRoles } from './structures';
 import { koalaWording, warningCode, type WarningCode } from './warnings';
 
 // ---------------------------------------------------------------------------------------------
@@ -23,14 +24,19 @@ export interface PartnerWarning {
   text: string;
 }
 
-/** One of Roof Takeoff's warnings: its code and the words to show. */
-export function readWarning(text: string): PartnerWarning {
+/** One of Roof Takeoff's warnings: its code (the one it sent, contract 1.3, else read from the words) and the words to show. */
+export function readWarning(text: string, code: WarningCode = warningCode(text.replace(/\s+/g, ' ').trim())): PartnerWarning {
   const clean = text.replace(/\s+/g, ' ').trim();
-  const code = warningCode(clean);
   return { code, text: code === 'NO_ROOF_DATA' ? NO_ROOF_MESSAGE : koalaWording(clean) };
 }
 
-export const readWarnings = (texts: readonly string[]): PartnerWarning[] => texts.filter((t) => t.trim()).map(readWarning);
+export const readWarnings = (texts: readonly string[]): PartnerWarning[] => texts.filter((t) => t.trim()).map((t) => readWarning(t));
+
+/** A result's warnings, each by the code it came with (contract 1.3) or its words (a v1.2 answer, a lookup saved before). */
+export const resultPartnerWarnings = (r: Pick<RoofResult, 'warnings' | 'warningCodes'>): PartnerWarning[] =>
+  resultWarnings(r)
+    .filter((w) => w.text.trim())
+    .map((w) => readWarning(w.text, w.code));
 
 // ---------------------------------------------------------------------------------------------
 // The level and its reasons
@@ -64,7 +70,8 @@ export type ReasonCode =
   | 'shared_wall'
   | 'mostly_flat'
   | 'partner'
-  | 'same_height_garage';
+  | 'same_height_garage'
+  | 'traced';
 
 /** What the reason's fix does: the screen turns it into a button or a link to the right place. */
 export type FixAction = 'confirm_house' | 'answer_lower' | 'open_structures' | 'check_photo' | 'check_on_site';
@@ -107,6 +114,8 @@ export interface ConfidenceInput {
   /** The structures and their roles (default: worked out from the result, with the starting roles). */
   structures?: readonly RoofStructure[];
   roles?: StructureRoles;
+  /** The overhang chosen, for a lower roof's floor inside the walls (default 12"). */
+  overhangIn?: number;
 }
 
 const FIX = {
@@ -123,6 +132,9 @@ const comma = (n: number) => n.toLocaleString('en-US');
 export function photoAgeMonths(imagery: RoofResult['imagery'], now: Date): number | null {
   return imagery ? (now.getFullYear() - imagery.year) * 12 + (now.getMonth() + 1 - imagery.month) : null;
 }
+
+/** Google matched only part of the address it was asked (contract 1.3 place.partialMatch); never for a pin. */
+const partialMatch = (r: Pick<RoofResult, 'precision' | 'match'>) => r.precision !== 'PIN' && r.match?.partial === true;
 
 /** Partner warnings that a reason of this app already covers (shown once, in this app's words). */
 const COVERED: ReadonlySet<WarningCode> = new Set<WarningCode>(['LOW_IMAGERY', 'NO_FACES', 'PARTIAL_FACES', 'NO_ROOF_DATA', 'ADDRESS_NOT_FOUND']);
@@ -148,10 +160,13 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
   if (!confirmed && mismatch) add('address_mismatch', 'check', mismatch.text, FIX.house, { blocking: true });
   else if (!confirmed && r.precision === 'PIN') add('pin_unconfirmed', 'check', 'Is the white outline on the roof you tapped?', FIX.house, { blocking: true });
   else if (!confirmed && r.precision !== 'ROOFTOP') add('rough_placement', 'check', "Google placed this address roughly, so the white outline may be on a neighbour's house.", FIX.house, { blocking: true });
+  // Contract 1.3: Google matched only part of the address (a street, not the house number), even
+  // when it then placed it on a roof.
+  else if (!confirmed && partialMatch(r)) add('rough_placement', 'check', 'Google matched only part of the address, so the white outline may be on another house.', FIX.house, { blocking: true });
 
   // Lower roofs nobody has answered.
   const open = openQuestions(structures, roles);
-  if (open.length === 1) add('lower_unanswered', 'check', lowerRoofQuestion(open[0]!), FIX.lower, { blocking: true });
+  if (open.length === 1) add('lower_unanswered', 'check', lowerRoofQuestion(open[0]!, partFloorSqft(r, open[0]!, input.overhangIn ?? DEFAULT_OVERHANG_IN)), FIX.lower, { blocking: true });
   else if (open.length > 1) add('lower_unanswered', 'check', `${open.length} lower roofs: what is under them?`, FIX.lower, { blocking: true });
 
   // The measurements.
@@ -159,6 +174,8 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
   if (r.perimeterSource === 'none') add('no_outline', 'low', "No outline was found, so the overhang can't be taken off. Check the size on site.", FIX.site);
   else if (r.perimeterSource === 'box') add('box_outline', 'low', "No outline was traced, so the overhang taken off is rough: from the building's size.", FIX.site);
   if (r.quality === 'LOW') add('blurry_photo', 'low', 'Blurry photo: check the sizes and the pitch on site.', FIX.site);
+  // An outline traced or corrected on the photo (P2-B): its size is the estimator's, until checked on site.
+  if (r.traced && !r.traced.checked) add('traced', 'check', `Outline traced on the photo${r.traced.by ? ` by ${r.traced.by}` : ''}: check its size on site.`, FIX.site);
   if (showUnmatched(r)) {
     const share = r.footprintM2 > 0 ? r.unmatchedM2 / r.footprintM2 : 0;
     add(
@@ -174,7 +191,7 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
 
   // Roof Takeoff's warnings not said above, once each.
   const seen = new Set<WarningCode>();
-  for (const w of readWarnings(r.warnings)) {
+  for (const w of resultPartnerWarnings(r)) {
     if (COVERED.has(w.code) || (w.code !== 'OTHER' && seen.has(w.code))) continue;
     seen.add(w.code);
     // An outline from the box or none is said above.
@@ -208,6 +225,7 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
     'no_faces',
     'no_outline',
     'box_outline',
+    'traced',
     'blurry_photo',
     'unmatched',
     'scaled_outline',
@@ -236,7 +254,7 @@ export function roofConfidence(r: RoofResult, input: ConfidenceInput): Confidenc
     all,
     bandPct: CONFIDENCE_BAND_PCT[level],
     mismatch,
-    needsConfirm: !confirmed && (r.precision !== 'ROOFTOP' || mismatch !== null),
+    needsConfirm: !confirmed && (r.precision !== 'ROOFTOP' || mismatch !== null || partialMatch(r)),
   };
 }
 
@@ -259,8 +277,9 @@ function facesWords(ns: readonly number[]): string {
  * "Check on site" on paper (the printed report and Copy summary), which go out without the screen's
  * house check and question, so what isn't settled yet comes first: another house than the one
  * typed, not confirmed ("Not confirmed: Google found 12 Elkton Rd, not 878."), and each lower roof
- * nobody has answered ("Not answered: Lower roof (faces 3 and 4, about 580 sq ft) is left out of
- * these numbers; +520 sq ft if it is living space."). Then checkOnSite's list in words for paper.
+ * nobody has answered ("Not answered: Lower roof (faces 3 and 4, 520 sq ft inside the walls) is left
+ * out of these numbers.", its one number). Then checkOnSite's list in words for paper. Parts left
+ * out that add up to more than the whole roof (so no attic floor) are said first.
  */
 export function paperChecks(
   r: RoofResult,
@@ -269,13 +288,11 @@ export function paperChecks(
 ): string[] {
   const f = roofFigures(r, choices);
   const out: string[] = [];
+  // No attic floor to go by (never a bare 0 without why).
+  if (f.overLeftOut) out.push(LEFT_OUT_TOO_BIG);
   if (!input.confirmed && input.mismatch) out.push(`Not confirmed: ${input.mismatch.text}`);
-  for (const s of input.open) {
-    const living = roofFigures(r, { ...choices, ...facesWithRole(input.structures, choices, s.id, 'living', 'house') });
-    const adds = roundSqft(living.floorSqft) - roundSqft(f.floorSqft);
-    const size = comma(roundSqft(s.groundM2 * SQFT_PER_M2));
-    out.push(`Not answered: ${s.name} (${facesWords(s.faces)}, about ${size} sq ft) is left out of these numbers${adds > 0 ? `; +${comma(adds)} sq ft if it is living space` : ''}.`);
-  }
+  // Each lower roof by the one number the screen says it by (its floor inside the walls).
+  for (const s of input.open) out.push(`Not answered: ${s.name} (${facesWords(s.faces)}, ${insideWalls(partFloorSqft(r, s, choices.overhangIn))}) is left out of these numbers.`);
   // Another house than typed is said above (in place of the rough placement).
   return [...out, ...checkOnSite(r, f, 'attic', input.confirmed || Boolean(input.mismatch), true)];
 }

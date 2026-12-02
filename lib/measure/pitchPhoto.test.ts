@@ -13,6 +13,7 @@ import {
   pitchFrom,
   pitchHint,
   PITCH_TIPS,
+  satellitePitchNote,
   shrunkSize,
   SIDES_AGREE,
   type PitchReading,
@@ -257,5 +258,20 @@ describe('tips', () => {
     expect(pitchCheck(read).tone).toBe('ok');
     expect(PITCH_TIPS.join(' ')).toMatch(/upright, not tipped back/);
     expect(PITCH_TIPS.join(' ')).not.toMatch(/Tilting the phone is fine/);
+  });
+});
+
+describe('satellitePitchNote: the photo against the satellite lookup (P1-E)', () => {
+  const sat = { rise: 6, text: '6/12' };
+  it('a note when the photo and the satellite differ by more than 1/12', () => {
+    expect(satellitePitchNote(7.2, sat)).toBe('The satellite lookup reads 6/12 for the main roof. Check this gable is on the main roof and the photo is straight on.');
+    expect(satellitePitchNote(4.9, sat)).not.toBeNull();
+    expect(satellitePitchNote(12, sat)).not.toBeNull();
+  });
+  it('none within 1/12, or with no satellite pitch', () => {
+    expect(satellitePitchNote(6.3, sat)).toBeNull();
+    expect(satellitePitchNote(5, sat)).toBeNull();
+    expect(satellitePitchNote(7, sat)).toBeNull();
+    expect(satellitePitchNote(7.2, null)).toBeNull();
   });
 });

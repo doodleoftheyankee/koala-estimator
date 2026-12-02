@@ -8,7 +8,7 @@ import crossGable from '@/lib/roof/__fixtures__/roof-takeoff/3-cross-gable.json'
 import { compactTakeoff, roofFigures, takeoffSchema, type RoofChoices, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
 import { facesWithRole, roofStructures, startFaces, structureRoles, type StructureRole } from '@/lib/roof/structures';
 import { answersFromFaces } from './useTakeoff';
-import { lowerRoofBlock, lowerRoofChip, LowerRoofQuestion, numberWords, partState, StructuresList, withPart } from './StructuresList';
+import { answerToastText, lowerRoofBlock, lowerRoofChip, LowerRoofQuestion, numberWords, partState, StructuresList, withPart } from './StructuresList';
 
 const read = (body: unknown): RoofResult => compactTakeoff(takeoffSchema.parse(structuredClone(body)));
 const text = (html: string) =>
@@ -49,17 +49,35 @@ describe('the lower-roof question (12 Elkton: faces 3-4 a lower roof, face 5 a p
 
   it('asks it once, in one card with three answers, the question in words with its size', () => {
     const h = house(fixture);
-    const out = renderToStaticMarkup(<LowerRoofQuestion open={h.open} result={h.r} choices={h.choices} f={h.f} job="attic" onAnswer={() => undefined} />);
+    const out = renderToStaticMarkup(<LowerRoofQuestion open={h.open} result={h.r} choices={h.choices} job="attic" onAnswer={() => undefined} />);
     const t = text(out);
-    expect(t).toMatch(/^Lower roof · 2 faces · about 580 sq ft: what is under it\?/);
-    expect(t).toContain('+520 sq ft as living space');
+    // One number, its floor inside the walls (open issue 3: was "about 580 sq ft" here and "+520" in the dock).
+    expect(t).toMatch(/^Lower roof · 520 sq ft inside the walls: what is under it\?/);
+    expect(t).not.toMatch(/580|about/);
     expect(out.match(/<button/g)).toHaveLength(3);
     expect(t).toMatch(/Garage Living space Leave out$/);
     expect(out).toContain('id="roof-lower-question"');
     // Nothing to ask: no card (and so nothing for the dock's link to wait on).
     const answered = house(fixture, 'attic', { 'f3-4': 'living' });
-    expect(renderToStaticMarkup(<LowerRoofQuestion open={answered.open} result={answered.r} choices={answered.choices} f={answered.f} job="attic" onAnswer={() => undefined} />)).toBe('');
+    expect(renderToStaticMarkup(<LowerRoofQuestion open={answered.open} result={answered.r} choices={answered.choices} job="attic" onAnswer={() => undefined} />)).toBe('');
     expect(lowerRoofBlock({ ...answered, result: answered.r })).toBeNull();
+  });
+
+  it('the same number in the question, the dock\'s line and the toast, at any overhang (open issue 3)', () => {
+    for (const [overhangIn, n] of [
+      [12, '520'],
+      [18, '490'],
+    ] as const) {
+      const h = house(fixture, 'attic', {}, overhangIn);
+      const lower = h.open[0]!;
+      expect(text(renderToStaticMarkup(<LowerRoofQuestion open={h.open} result={h.r} choices={h.choices} job="attic" onAnswer={() => undefined} />))).toContain(`Lower roof · ${n} sq ft inside the walls`);
+      expect(lowerRoofChip(h.r, h.choices, h.f, lower, 'attic')).toBe(`+${n} sq ft lower roof?`);
+      const garage = house(fixture, 'attic', { 'f3-4': 'garage' }, overhangIn);
+      expect(answerToastText(h.r, lower, 'garage', h.choices, 'attic', garage.f)).toBe(`Lower roof (${n} sq ft): Garage · attic floor ${overhangIn === 12 ? '1,450' : '1,370'}`);
+    }
+    // A crawlspace floor follows the house; a wall run says feet.
+    const crawl = house(fixture, 'crawlspace');
+    expect(lowerRoofChip(crawl.r, crawl.choices, crawl.f, crawl.open[0]!, 'crawlspace')).toBe('+520 sq ft lower roof?');
   });
 
   it('answered: Living space is today’s 1,970 / 2,170; Garage at 18" is 1,370 / 1,530, and the Garage area opens on 490', () => {
@@ -152,10 +170,11 @@ describe('the roof’s parts under Adjust', () => {
     expect(out.match(/role="switch"/g)).toHaveLength(3);
     for (const name of ['Main roof: over the attic', 'Lower roof: over the attic', 'Porch or flat roof: over the attic']) expect(out).toContain(`aria-label="${name}"`);
     expect(out).not.toContain('aria-label="Face 3: over the attic"');
-    expect(t).toContain('Main roof Attic 6/12 · 2 faces · about 1,600 sq ft');
-    expect(t).toContain('Lower roof Not answered 4/12 · 2 faces · about 580 sq ft What is under it? Answer the question under the photo.');
+    expect(t).toMatch(/Main roof Attic 6\/12 · 2 faces · 1,\d{3} sq ft inside the walls/);
+    expect(t).toContain('Lower roof Not answered 4/12 · 2 faces · 520 sq ft inside the walls What is under it? Answer the question under the photo.');
     // A porch is low slope: a neutral tag, not a warning.
-    expect(t).toContain('Porch or flat roof Left out 1 face · about 160 sq ft 1/12 · flat');
+    expect(t).toContain('Porch or flat roof Left out 1 face · 140 sq ft inside the walls 1/12 · flat');
+    expect(t).not.toContain('about');
     expect(t).not.toMatch(/Low slope: not for shingles|Lower roof: garage, porch or addition\?/);
     expect(out.match(/aria-expanded="false"/g)).toHaveLength(3);
   });
@@ -172,6 +191,9 @@ describe('the roof’s parts under Adjust', () => {
     // The face tapped on the photo is picked out in its row.
     expect(out).toMatch(/data-face-row="3" class="[^"]*hivis/);
     expect(text(out)).toContain('Low slope');
+    // Each face's own numbers are its shares of the dock's two numbers (its pill on the photo is the first).
+    expect(text(out)).toMatch(/3 4\/12 faces east 260 sq ft inside the walls · 2[6-9]0 of roof deck/);
+    expect(text(out)).not.toContain('seen from above');
   });
 
   it('in a garage area the switches say "part of the garage", and the parts with no roof data keep their name', () => {

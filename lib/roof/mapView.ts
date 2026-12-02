@@ -47,16 +47,21 @@ export function clampView(v: MapView, aspect: number, minS = 1, maxS = Infinity)
  * The view that fills the frame with the roof: its box about FILL of the frame across and down (at
  * most FIT_MAX times the photo, never less than the photo's width), centred on the roof.
  */
-export function fitView(box: FrameBox | null, aspect: number, bottom = 0): MapView {
+export function fitView(box: FrameBox | null, aspect: number, bottom = 0, top = 0): MapView {
   if (!box) return clampView({ cx: HALF, cy: HALF, s: 1 }, aspect);
   const hx = Math.max(1, (box.x1 - box.x0) / 2);
   const hy = Math.max(1, (box.y1 - box.y0) / 2);
   // `bottom`: a share of the frame's height kept clear at its foot (the controls' strip on a short
-  // frame): the roof fills the rest and is centred in it.
-  const band = 1 - Math.min(0.5, Math.max(0, bottom));
+  // frame); `top`, at its head (the outline editor's size label): the roof fills the rest and is
+  // centred in it.
+  const b = Math.max(0, bottom);
+  const t = Math.max(0, top);
+  const clear = Math.min(0.5, b + t);
+  const band = 1 - clear;
   const s = clamp(Math.min((FILL * HALF) / hx, (FILL * HALF * aspect * band) / hy), 1, FIT_MAX);
   const { h } = windowSize({ s }, aspect);
-  return clampView({ cx: (box.x0 + box.x1) / 2, cy: (box.y0 + box.y1) / 2 + ((1 - band) / 2) * h, s }, aspect);
+  const shift = b + t > 0 ? ((b - t) / (b + t)) * (clear / 2) : 0;
+  return clampView({ cx: (box.x0 + box.x1) / 2, cy: (box.y0 + box.y1) / 2 + shift * h, s }, aspect);
 }
 
 /** The part of the photo shown, as an SVG viewBox: left, top, width, height (640 frame units). */

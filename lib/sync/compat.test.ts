@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fieldsPushWouldErase, LATER_DRAFT_FIELDS, missingDraftFields, OUTDATED_APP_ERROR, type StoredEstimate } from './compat';
-import { newArea, newDraft, syncableDraftSchema, type EstimateDraft } from './draft';
+import { newArea, newDraft, syncableDraftSchema, toEstimateInput, type EstimateDraft } from './draft';
+import type { RoofSource } from '@/lib/roof/sources';
 import { newMeasurement } from '@/lib/measure/measure';
 
 let n = 0;
@@ -42,7 +43,7 @@ describe('missingDraftFields', () => {
     expect(missingDraftFields(wire(phase2Draft(), ['deviationAcks']))).toEqual(['deviationAcks']);
     expect(missingDraftFields(null)).toEqual([]);
     expect(missingDraftFields([])).toEqual([]);
-    expect(LATER_DRAFT_FIELDS).toEqual(['lineOverrides', 'deviationAcks', 'measurements', 'photoReads', 'crewNotes', 'appointmentId']);
+    expect(LATER_DRAFT_FIELDS).toEqual(['lineOverrides', 'deviationAcks', 'measurements', 'photoReads', 'crewNotes', 'appointmentId', 'roofSources']);
   });
 });
 
@@ -172,5 +173,62 @@ describe('appointmentId: the booked visit an estimate was started from', () => {
     expect(syncableDraftSchema.parse(wire(fromVisit())).appointmentId).toBe(VISIT);
     expect(syncableDraftSchema.safeParse({ ...fromVisit(), appointmentId: 'not-an-id' }).success).toBe(false);
     expect(syncableDraftSchema.safeParse({ ...fromVisit(), appointmentId: '' }).success).toBe(false);
+  });
+});
+
+describe('roofSources: where each satellite number came from (P1-A)', () => {
+  const ATTIC_SOURCE: RoofSource = {
+    lookupId: 'f3200000-0000-4000-8000-000000000001',
+    pick: 'floor',
+    value: 1000,
+    rough: false,
+    overhangIn: 12,
+    excluded: [5],
+    noRoofData: null,
+    structures: [{ id: 'f1-2', name: 'Main roof', faces: [1, 2], role: 'attic' }],
+    imagery: { year: 2023, month: 6 },
+    confidence: 'high',
+    confirmedBy: 'Eddie',
+    at: '2026-12-01T12:30:00.000Z',
+  };
+  const withSource = (): EstimateDraft => {
+    const d = phase2Draft();
+    return { ...d, roofSources: { [d.areas[0]!.id]: ATTIC_SOURCE } };
+  };
+  /** A build from before P1-A: it knows every other field, but not roofSources. */
+  const preSourcesPush = (d: EstimateDraft) => wire({ ...d, notes: 'Fixed typo' }, ['roofSources']);
+
+  it('an older client_doc without it still parses, with none', () => {
+    const old = wire(phase2Draft(), ['roofSources']);
+    const parsed = syncableDraftSchema.parse(old);
+    expect(parsed.roofSources).toEqual({});
+    expect(newDraft().roofSources).toEqual({});
+    const current = withSource();
+    expect(syncableDraftSchema.parse(wire(current)).roofSources).toEqual(current.roofSources);
+  });
+
+  it('is a later field: an older build never erases it on the server', () => {
+    const server = withSource();
+    expect(missingDraftFields(preSourcesPush(server))).toEqual(['roofSources']);
+    expect(fieldsPushWouldErase(preSourcesPush(server), stored(server))).toEqual(['roofSources']);
+    // Nothing to lose: none kept, or a doc from before P1-A; a signed estimate is left to the sync function.
+    expect(fieldsPushWouldErase(preSourcesPush(server), stored({ ...server, roofSources: {} }))).toEqual([]);
+    expect(fieldsPushWouldErase(preSourcesPush(server), stored(wire(server, ['roofSources'])))).toEqual([]);
+    expect(fieldsPushWouldErase(preSourcesPush(server), stored(server, 'signed'))).toEqual([]);
+    // A current build sends it (even empty, clearing it on purpose).
+    expect(fieldsPushWouldErase(wire(server), stored(server))).toEqual([]);
+    expect(fieldsPushWouldErase(wire({ ...server, roofSources: {} }), stored(server))).toEqual([]);
+  });
+
+  it('is information only: the same draft prices the same with or without it', () => {
+    const d = withSource();
+    const a = syncableDraftSchema.parse(wire({ ...d, roofSources: {} }));
+    const b = syncableDraftSchema.parse(wire(d));
+    expect(toEstimateInput(b)).toEqual(toEstimateInput(a));
+  });
+
+  it('a broken source makes the draft invalid (it never reaches the server as junk)', () => {
+    const d = withSource();
+    expect(syncableDraftSchema.safeParse({ ...d, roofSources: { x: { ...ATTIC_SOURCE, value: -5 } } }).success).toBe(false);
   });
 });

@@ -5,9 +5,9 @@
 // and faceAt are pure; paintRoofMap needs only a 2D canvas context.
 import { FT_PER_M, MAP_SIZE, mapFrame, mapZoom, type EdgeType, type RoofResult } from './lookup';
 import { EDGE_INFO } from './roofing';
-import { cased, edgeColor, MAP_COLORS, MAP_LINES } from './mapStyle';
+import { cased, edgeColor, edgeLine, MAP_COLORS, MAP_LINES } from './mapStyle';
 
-export { cased, edgeColor, MAP_COLORS, MAP_LINES } from './mapStyle';
+export { cased, EDGE_STYLE, edgeColor, edgeLine, MAP_COLORS, MAP_LINES } from './mapStyle';
 
 export interface Pt {
   x: number;
@@ -33,6 +33,12 @@ export interface MapShapes {
   magnify: number;
   /** The box around everything drawn for the roof (not the address point); null with nothing to draw. */
   box: FrameBox | null;
+  /**
+   * Where Google's own photo (contract 1.3, the one the roof was measured on) sits on the frame: by
+   * its outer edges, as the map photo is drawn (Web Mercator is linear in latitude to well under a
+   * millimeter over a house lot). Null without one (a v1.2 answer: the map photo is the base).
+   */
+  photo: FrameBox | null;
 }
 
 /** A box in the 640 frame. */
@@ -122,7 +128,14 @@ export function mapShapes(r: RoofResult, excluded: readonly number[]): MapShapes
   const xs = drawn.map((p) => p.x);
   const ys = drawn.map((p) => p.y);
   const box = drawn.length ? { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } : null;
-  return { zoom, faces, outline, edges, labels, point: view.toPx(r.point), magnify, box };
+  return { zoom, faces, outline, edges, labels, point: view.toPx(r.point), magnify, box, photo: r.photo ? photoBox(r.photo.bounds, view.toPx) : null };
+}
+
+/** A photo's outer edges (south-west and north-east corners) as a box on the frame. */
+function photoBox(b: NonNullable<RoofResult['photo']>['bounds'], toPx: (p: { lat: number; lng: number }) => Pt): FrameBox {
+  const nw = toPx({ lat: b.ne.lat, lng: b.sw.lng });
+  const se = toPx({ lat: b.sw.lat, lng: b.ne.lng });
+  return { x0: nw.x, y0: nw.y, x1: se.x, y1: se.y };
 }
 
 /** How far a point is from a shape's sides (0 on a side). */
@@ -170,15 +183,21 @@ export const svgPoints = (pts: readonly Pt[]) => pts.map((p) => `${p.x.toFixed(1
 
 /**
  * Paints the photo and the shapes onto a square canvas `size` pixels wide (the printed report).
- * Without a photo, a dark square stands in. `font` is the family for the face numbers (the
- * report passes the app's number face, Archivo, once it has loaded).
+ * Without a photo, a dark square stands in. `opts.photo` is Google's own photo (contract 1.3),
+ * painted where it sits (s.photo) over the map photo, under the lines. `font` is the family for the
+ * face numbers (the report passes the app's number face, Archivo, once it has loaded).
  */
-export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapShapes, img: CanvasImageSource | null, opts: { edges?: boolean; font?: string } = {}): void {
+export function paintRoofMap(
+  g: CanvasRenderingContext2D,
+  size: number,
+  s: MapShapes,
+  img: CanvasImageSource | null,
+  opts: { edges?: boolean; font?: string; photo?: CanvasImageSource | null } = {},
+): void {
   const k = size / MAP_SIZE;
   const C = MAP_COLORS;
   const PRINT = MAP_LINES.print;
   const outlineLine = cased(PRINT.outline);
-  const edgeLine = cased(PRINT.edge);
   g.save();
   g.setTransform(k, 0, 0, k, 0, 0);
   g.fillStyle = C.casing;
@@ -188,6 +207,7 @@ export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapSh
   g.translate((MAP_SIZE / 2) * (1 - m), (MAP_SIZE / 2) * (1 - m));
   g.scale(m, m);
   if (img) g.drawImage(img, 0, 0, MAP_SIZE, MAP_SIZE);
+  if (opts.photo && s.photo) g.drawImage(opts.photo, s.photo.x0, s.photo.y0, s.photo.x1 - s.photo.x0, s.photo.y1 - s.photo.y0);
   const path = (pts: readonly Pt[], close: boolean) => {
     g.beginPath();
     pts.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
@@ -226,19 +246,23 @@ export function paintRoofMap(g: CanvasRenderingContext2D, size: number, s: MapSh
     g.stroke();
   }
   if (opts.edges !== false) {
+    // Each type drawn its own way as on screen (solid, heavier, dashes or dots: EDGE_STYLE), on a solid casing.
     for (const e of s.edges) {
-      const info = EDGE_INFO[e.type];
+      const line = edgeLine(e.type, PRINT.edge);
       path(e.pts, false);
       g.setLineDash([]);
+      g.lineCap = 'round';
       g.strokeStyle = C.casing;
-      g.lineWidth = edgeLine.casing / m;
+      g.lineWidth = line.casing / m;
       g.stroke();
-      g.setLineDash(info.dash ? info.dash.map((d) => (d * PRINT.dash) / m) : []);
+      g.setLineDash(line.dash ? line.dash.map((d) => d / m) : []);
+      g.lineCap = line.cap;
       g.strokeStyle = edgeColor(e.type);
-      g.lineWidth = edgeLine.line / m;
+      g.lineWidth = line.line / m;
       g.stroke();
     }
     g.setLineDash([]);
+    g.lineCap = 'round';
   }
   g.font = `800 ${PRINT.font / m}px ${opts.font ?? 'system-ui, sans-serif'}`;
   g.textAlign = 'center';

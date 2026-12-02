@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { contrastRatio, MAP_GROUNDS, parseHex } from '@/lib/design/contrast';
-import { compactTakeoff, EDGE_TYPES, MAP_SIZE, takeoffSchema } from './lookup';
-import { cased, edgeColor, faceAt, insideShape, labelPoint, MAP_COLORS, MAP_LINES, mapShapes, paintRoofMap, satelliteUrl, shapeArea, svgPoints } from './draw';
+import { compactTakeoff, EDGE_TYPES, MAP_SIZE, mapFrame, metersBetween, takeoffSchema } from './lookup';
+import { cased, EDGE_STYLE, edgeColor, edgeLine, faceAt, insideShape, labelPoint, MAP_COLORS, MAP_LINES, mapShapes, paintRoofMap, satelliteUrl, shapeArea, svgPoints } from './draw';
 
 const house = (name: string) => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', `${name}.json`), 'utf8'))));
 const r = house('3-cross-gable');
@@ -78,6 +78,47 @@ describe('mapShapes', () => {
   it('writes SVG points and the photo address', () => {
     expect(svgPoints([{ x: 1, y: 2.25 }, { x: 3.333, y: 4 }])).toBe('1.0,2.3 3.3,4.0');
     expect(satelliteUrl(r)).toBe(`/api/roof/satellite?lat=${r.center.lat}&lng=${r.center.lng}&zoom=20`);
+  });
+});
+
+describe("Google's own photo on the map (contract 1.3, P2-C)", () => {
+  const house13 = (name: string) => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3', `${name}.json`), 'utf8'))));
+
+  it('is placed on the 640 frame by its outer edges, and the roof drawn from the same files sits on it', () => {
+    for (const name of ['1-gable', '3-cross-gable', '4-low-detail', '7-cape', '9-garage', '10-long-ranch']) {
+      const h = house13(name);
+      const s = mapShapes(h, []);
+      const box = s.photo!;
+      const p = h.photo!;
+      expect(box.x1).toBeGreaterThan(box.x0);
+      expect(box.y1).toBeGreaterThan(box.y0);
+      // Every outline point and face corner is on the photo.
+      for (const pt of [...s.outline.flat(), ...s.faces.flatMap((f) => f.pts)]) {
+        expect(pt.x, name).toBeGreaterThanOrEqual(box.x0);
+        expect(pt.x, name).toBeLessThanOrEqual(box.x1);
+        expect(pt.y, name).toBeGreaterThanOrEqual(box.y0);
+        expect(pt.y, name).toBeLessThanOrEqual(box.y1);
+      }
+      // Its size on the frame is its pixels times their meters, in the frame's own meters.
+      const view = mapFrame(h.center, s.zoom);
+      const metersPerUnit = metersBetween(view.toLatLng(0, 320), view.toLatLng(640, 320)) / 640;
+      expect(((box.x1 - box.x0) * metersPerUnit) / (p.width * p.metersPerPixel), name).toBeCloseTo(1, 1);
+      expect(((box.y1 - box.y0) * metersPerUnit) / (p.height * p.metersPerPixel), name).toBeCloseTo(1, 1);
+      // Pixel (i, j)'s centre, by the contract's formula, lands at the same share of the box (Web
+      // Mercator is linear in latitude to well under a millimeter over a house lot).
+      for (const [i, j] of [[0, 0], [p.width - 1, p.height - 1], [Math.floor(p.width / 3), Math.floor((2 * p.height) / 3)]] as const) {
+        const at = view.toPx({
+          lng: p.bounds.sw.lng + ((i + 0.5) * (p.bounds.ne.lng - p.bounds.sw.lng)) / p.width,
+          lat: p.bounds.ne.lat - ((j + 0.5) * (p.bounds.ne.lat - p.bounds.sw.lat)) / p.height,
+        });
+        expect(at.x).toBeCloseTo(box.x0 + ((i + 0.5) / p.width) * (box.x1 - box.x0), 3);
+        expect(at.y).toBeCloseTo(box.y0 + ((j + 0.5) / p.height) * (box.y1 - box.y0), 3);
+      }
+    }
+  });
+
+  it('is not there for a v1.2 answer (the map photo is the base)', () => {
+    expect(mapShapes(r, []).photo).toBeNull();
   });
 });
 
@@ -164,6 +205,66 @@ describe('map colours', () => {
     expect(contrastRatio(rgb(MAP_COLORS.light), rgb(MAP_COLORS.casing))).toBeGreaterThan(19);
   });
 
+});
+
+// The deferred review finding (wave 1): eave blue and rake violet are nearly the same to someone who
+// is red-blind, valley cyan and rake violet to someone green-blind, and ridge red and hip orange to
+// both. The palette stays (the printed report and the e2e pin it); each of these edges also differs
+// by its line: solid, heavy, long dashes, short dashes or dots, on screen, in the map key and on paper.
+describe('edges told apart without colour', () => {
+  const READ: ReadonlyArray<(typeof EDGE_TYPES)[number]> = ['eave', 'rake', 'valley', 'ridge', 'hip', 'break'];
+  const sig = (k: (typeof EDGE_TYPES)[number]) => `${EDGE_STYLE[k].dash?.join(' ') ?? 'solid'}|${EDGE_STYLE[k].weight}`;
+
+  it('eave, rake, valley, ridge and hip (and a pitch break) each have their own line', () => {
+    expect(new Set(READ.map(sig)).size).toBe(READ.length);
+    expect(sig('eave')).toBe('solid|1');
+    expect(EDGE_STYLE.ridge.dash).toBeNull();
+    expect(EDGE_STYLE.ridge.weight).toBeGreaterThanOrEqual(1.5);
+    // The pairs that look alike without full colour vision differ most: solid and dashed, dots and dashes.
+    for (const [a, b] of [['eave', 'rake'], ['valley', 'rake'], ['ridge', 'hip'], ['eave', 'valley']] as const) expect(sig(a), `${a} / ${b}`).not.toBe(sig(b));
+  });
+
+  it('a gap is a gap: square-cut dashes leave at least a line width, dots a line width between them', () => {
+    for (const k of EDGE_TYPES) {
+      const st = EDGE_STYLE[k];
+      if (!st.dash) continue;
+      const gaps = st.dash.filter((_, i) => i % 2 === 1);
+      const room = st.cap === 'round' ? 2 : 1; // round ends reach half a width into each gap
+      for (const g of gaps) expect(g, k).toBeGreaterThanOrEqual(room);
+    }
+  });
+
+  it('on screen and on paper alike, in the units of each: the width and dashes follow the line', () => {
+    const screen = edgeLine('valley', MAP_LINES.screen.edge);
+    expect(screen.line).toBe(MAP_LINES.screen.edge.width);
+    expect(screen.dash).toEqual(EDGE_STYLE.valley.dash!.map((d) => d * MAP_LINES.screen.edge.width));
+    const ridge = edgeLine('ridge', MAP_LINES.print.edge);
+    expect(ridge.line).toBeCloseTo(MAP_LINES.print.edge.width * EDGE_STYLE.ridge.weight, 9);
+    expect(ridge.casing).toBeCloseTo(ridge.line + 2 * MAP_LINES.print.edge.casing, 9);
+    expect(ridge.dash).toBeNull();
+    // An eave is drawn as before.
+    expect(edgeLine('eave', MAP_LINES.screen.edge)).toEqual({ ...cased(MAP_LINES.screen.edge), dash: null, cap: 'round' });
+  });
+
+  it('paint the printed photo with the same lines: the dots of a valley, the heavy ridge', () => {
+    const calls: string[] = [];
+    const g = new Proxy(
+      {},
+      {
+        get: (_, key) => (typeof key !== 'string' ? () => undefined : (...args: unknown[]) => calls.push(`${key}(${args.map((a) => (Array.isArray(a) ? `[${a.join(' ')}]` : a)).join(',')})`)),
+        set: (_, key, value) => (calls.push(`${String(key)}=${value}`), true),
+      },
+    ) as unknown as CanvasRenderingContext2D;
+    const shapes = mapShapes(r, []);
+    paintRoofMap(g, 960, shapes, null, {});
+    const m = shapes.magnify;
+    const valley = edgeLine('valley', MAP_LINES.print.edge);
+    expect(calls).toContain(`setLineDash([${valley.dash!.map((d) => d / m).join(' ')}])`);
+    expect(calls).toContain(`lineWidth=${edgeLine('ridge', MAP_LINES.print.edge).line / m}`);
+  });
+});
+
+describe('map colours on paper', () => {
   it('paint the printed photo: ink casing under each line, then its colour', () => {
     const calls: string[] = [];
     const g = new Proxy(
@@ -187,5 +288,29 @@ describe('map colours', () => {
     expect(strokes[at - 1]).toBe(`strokeStyle=${MAP_COLORS.casing}`);
     expect(calls).toContain(`fillStyle=${MAP_COLORS.casing}`);
     expect(calls.find((c) => c.startsWith('font='))).toMatch(/^font=800 .*px Archivo$/);
+  });
+
+  it("print Google's own photo where it sits, over the map photo and under the lines (P2-C)", () => {
+    const calls: string[] = [];
+    const g = new Proxy(
+      {},
+      {
+        get: (_, key) => (key === 'setLineDash' || typeof key !== 'string' ? () => undefined : (...args: unknown[]) => calls.push(`${key}(${args.map((a) => (typeof a === 'object' ? String((a as { id?: string }).id) : a)).join(',')})`)),
+        set: (_, key, value) => (calls.push(`${String(key)}=${value}`), true),
+      },
+    ) as unknown as CanvasRenderingContext2D;
+    const h = compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3', '9-garage.json'), 'utf8'))));
+    const shapes = mapShapes(h, []);
+    const b = shapes.photo!;
+    paintRoofMap(g, 960, shapes, { id: 'map' } as unknown as CanvasImageSource, { photo: { id: 'ortho' } as unknown as CanvasImageSource });
+    const map = calls.indexOf('drawImage(map,0,0,640,640)');
+    const ortho = calls.indexOf(`drawImage(ortho,${b.x0},${b.y0},${b.x1 - b.x0},${b.y1 - b.y0})`);
+    expect(map).toBeGreaterThan(0);
+    expect(ortho).toBeGreaterThan(map);
+    expect(calls.findIndex((c) => c.startsWith('stroke('))).toBeGreaterThan(ortho);
+    // No photo of its own (a v1.2 answer): only the map photo.
+    calls.length = 0;
+    paintRoofMap(g, 960, mapShapes(r, []), { id: 'map' } as unknown as CanvasImageSource, { photo: { id: 'ortho' } as unknown as CanvasImageSource });
+    expect(calls.filter((c) => c.startsWith('drawImage('))).toEqual(['drawImage(map,0,0,640,640)']);
   });
 });

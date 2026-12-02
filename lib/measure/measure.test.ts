@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeMeasurement, firstUnfinishedField, measuredSqft, measurementSchema, measurementSummary, newCutout, newMeasurement, pitchFactor, sqftAfterMeasurement, type Measurement } from './measure';
+import { computeMeasurement, firstUnfinishedField, measuredSqft, measurementEmpty, measurementSchema, measurementSummary, newCutout, newMeasurement, newMeasurementFor, pitchFactor, sqftAfterMeasurement, type Measurement } from './measure';
 
 function m(patch: Partial<Measurement> = {}): Measurement {
   return { ...newMeasurement('attic'), shape: { kind: 'rect', dims: { A: '40', B: '30' } }, ...patch };
@@ -151,5 +151,55 @@ describe('firstUnfinishedField (review B flow-B12): where "Finish measuring" put
   it('is null for a finished measurement; cutouts larger than the area point at the first cutout', () => {
     expect(firstUnfinishedField(m())).toBeNull();
     expect(firstUnfinishedField(m({ cutouts: [{ ...newCutout('floor', 'c9'), shape: rect('50', '50') }] }))).toBe('cutout:c9');
+  });
+});
+
+describe('the Measure sheet shows each problem at its part (P1-E)', () => {
+  it('every error carries the part of the sheet it belongs to, in the order of errors', () => {
+    const cut = { ...newCutout('floor', 'c1'), shape: rect('3', '') };
+    const r = computeMeasurement(m({ shape: rect('40', ''), cutouts: [cut] }));
+    expect(r.issues).toEqual([
+      { field: 'cutout:c1', text: 'Chimney: Enter B (depth).' },
+      { field: 'shape', text: 'Enter B (depth).' },
+    ]);
+    expect(r.errors).toEqual(r.issues.map((i) => i.text));
+    const roof = computeMeasurement(m({ mode: 'roofline', pitch: '99', twoSlope: true, pitch2: '', splitPct: '150' }));
+    expect(roof.issues.map((i) => i.field)).toEqual(['pitch', 'pitch2', 'splitPct']);
+    expect(roof.issues[0]!.text).toBe('Pitch "99" would be 99/12, steeper than 24/12. Type the rise per 12, e.g. 6/12, or degrees, e.g. 30°.');
+    const walls = computeMeasurement({ ...newMeasurement('walls'), perimeter: 'ten' });
+    expect(walls.issues).toEqual([
+      { field: 'perimeter', text: 'Wall length "ten" isn\'t a length.' },
+      { field: 'wallHeight', text: 'Enter the average wall height.' },
+    ]);
+    const outline = computeMeasurement({ ...newMeasurement('walls'), wallHeight: '8' });
+    expect(outline.issues).toEqual([
+      { field: 'shape', text: 'Enter A (width).' },
+      { field: 'shape', text: 'Enter B (depth).' },
+    ]);
+    expect(computeMeasurement(m()).issues).toEqual([]);
+  });
+
+  it('measurementEmpty: nothing typed, drawn or added yet (the mode alone is not an entry)', () => {
+    expect(measurementEmpty(newMeasurement('attic'))).toBe(true);
+    expect(measurementEmpty({ ...newMeasurement('attic'), mode: 'roofline' })).toBe(true);
+    expect(measurementEmpty({ ...newMeasurement('attic'), shape: { kind: 'L', dims: {} } })).toBe(true);
+    expect(measurementEmpty({ ...newMeasurement('attic'), shape: { kind: 'rect', dims: { A: '4' } } })).toBe(false);
+    expect(measurementEmpty({ ...newMeasurement('attic'), shape: { kind: 'rect', dims: { A: ' ' } } })).toBe(true);
+    expect(measurementEmpty({ ...newMeasurement('attic'), shape: { kind: 'custom', dims: {}, custom: { points: [[0, 0]], closed: false, sides: [] } } })).toBe(false);
+    expect(measurementEmpty({ ...newMeasurement('attic'), cutouts: [newCutout('floor', 'c1')] })).toBe(false);
+    expect(measurementEmpty({ ...newMeasurement('attic'), pitch: '6/12' })).toBe(false);
+    expect(measurementEmpty({ ...newMeasurement('walls'), perimeter: '180' })).toBe(false);
+    expect(measurementEmpty({ ...newMeasurement('walls'), wallHeight: '8' })).toBe(false);
+    expect(measurementEmpty({ ...newMeasurement('attic'), twoSlope: true })).toBe(false);
+  });
+
+  it('newMeasurementFor: an attic or commercial area on the roof deck (spray foam) starts on the Roofline', () => {
+    expect(newMeasurementFor('attic', 'deck')).toEqual({ ...newMeasurement('attic'), mode: 'roofline' });
+    expect(newMeasurementFor('commercial', 'deck').mode).toBe('roofline');
+    expect(newMeasurementFor('attic', 'floor')).toEqual(newMeasurement('attic'));
+    expect(newMeasurementFor('attic', null)).toEqual(newMeasurement('attic'));
+    // The roof deck is an attic number: other jobs keep their own start.
+    expect(newMeasurementFor('walls', 'deck').mode).toBe('walls');
+    expect(newMeasurementFor('crawlspace', 'deck').mode).toBe('floor');
   });
 });

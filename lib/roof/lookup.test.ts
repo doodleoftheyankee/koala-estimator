@@ -9,21 +9,20 @@ import {
   defaultFaces,
   faceGroup,
   facing,
+  floorPerGround,
   FT_PER_M,
   imageryText,
   isRoofResult,
   koalaWording,
+  LEFT_OUT_TOO_BIG,
   lookupAddress,
   M_PER_IN,
   mainPitch,
   mapFrame,
   mapZoom,
-  mergeNotes,
   metersBetween,
   NO_ROOF_MESSAGE,
   NOT_CONFIGURED_MESSAGE,
-  NOTES_HEADER,
-  noteLine,
   offersUnmatched,
   pickSaved,
   pinBox,
@@ -35,6 +34,7 @@ import {
   roofJob,
   parseLatLng,
   roofRequestSchema,
+  ROOF_LOOKUP_JOBS,
   roundFt,
   roundSqft,
   satelliteQuerySchema,
@@ -43,12 +43,18 @@ import {
   startPick,
   takeoffSchema,
   unproject,
+  usesWallRun,
   wallRunM,
   whenText,
   type RoofChoices,
   type RoofResult,
   type RoofSegment,
 } from './lookup';
+import { roofSource, sourceDetail, sourceNumber, type SourceInfo } from './sources';
+import { JOB_TYPES } from '@/lib/pricing';
+
+/** A lookup nobody needed to check, with no parts answered (for the source line). */
+const NO_INFO: SourceInfo = { lookupId: '', confidence: 'high', confirmedBy: null, structures: [], roles: {} };
 
 const clone = <T>(v: T): T => structuredClone(v);
 const result = (): RoofResult => compactTakeoff(takeoffSchema.parse(clone(fixture)));
@@ -154,7 +160,9 @@ describe('takeoffSchema', () => {
     expect(parsed.segments).toHaveLength(5);
     expect(parsed.edges).toHaveLength(4);
     expect('_fixture' in parsed).toBe(false);
-    expect('box' in parsed.segments[0]!).toBe(false);
+    expect('heightM' in parsed.segments[0]!).toBe(false);
+    // Each face's box is kept: where a face is when Google sends no face shape (lib/roof/trace).
+    expect(parsed.segments[0]!.box).toEqual(fixture.segments[0]!.box);
   });
 
   it('reads the v1.1 additions', () => {
@@ -437,6 +445,38 @@ describe('roofFigures', () => {
     expect(roundSqft(kept.unmatchedSqft)).toBe(270);
   });
 
+  // Open issue 5 (wave 1): with Roof Takeoff's faces covering more than its outline (the 24 Many
+  // Faces stand-in repeats a house's faces), the parts left out could add up to more than the whole
+  // roof and the attic floor bottomed out at a bare 0, with faces still counted. It is flagged.
+  it('flags parts left out that add up to the whole outline or more while faces still count, never a silent 0', () => {
+    const r = result();
+    const many: RoofResult = { ...r, segments: Array.from({ length: 24 }, (_, i) => ({ ...r.segments[i % 5]!, n: i + 1 })) };
+    const lowerOut = many.segments.filter((s) => s.lower || s.lowSlope).map((s) => s.n);
+    const f = roofFigures(many, choices(12, lowerOut));
+    expect(f.facesKept).toBeGreaterThan(0);
+    expect(f.floorSqft).toBe(0);
+    expect(f.overLeftOut).toBe(true);
+    expect(LEFT_OUT_TOO_BIG).toBe('The parts left out add up to more than the whole roof. Check the roof faces.');
+    // Every face off is no number at all (nothing counted), not this; nor is an ordinary house.
+    expect(roofFigures(many, choices(12, many.segments.map((s) => s.n))).overLeftOut).toBe(false);
+    expect(roofFigures(r, choices(12, r.defaultExcluded)).overLeftOut).toBe(false);
+    expect(roofFigures(r, choices(12, [1, 2, 3, 4, 5])).overLeftOut).toBe(false);
+  });
+
+  it("gives each m² of roof seen from above its share of the floor inside the walls (each face's pill on the photo)", () => {
+    const r = result();
+    for (const overhangIn of [0, 12, 18]) {
+      const all = roofFigures(r, choices(overhangIn, [], false));
+      const per = floorPerGround(r, overhangIn);
+      // The faces kept add up to the attic floor (within the 0.1 m² Roof Takeoff's faces are over its outline).
+      const kept = r.segments.filter((s) => s.n !== 5);
+      const f = roofFigures(r, choices(overhangIn, [5]));
+      expect(Math.abs(kept.reduce((sum, s) => sum + s.groundM2 * per, 0) - f.floorSqft)).toBeLessThan(2);
+      expect(per * r.footprintM2).toBeCloseTo(all.floorSqft, 6);
+    }
+    expect(floorPerGround({ ...r, footprintM2: 0 }, 12)).toBe(0);
+  });
+
   it('takes no overhang off along a neighbour, for the floor and the wall run', () => {
     const r = { ...result(), sharedWallM: 10 };
     const f = roofFigures(r, choices(12, []));
@@ -461,6 +501,8 @@ describe('the parts with no roof data', () => {
     expect(showUnmatched({ ...r, segments: [], unmatchedM2: 217 })).toBe(false);
     expect(offersUnmatched(withCarport(), 'attic')).toBe(true);
     expect(offersUnmatched(withCarport(), 'walls')).toBe(false);
+    // The rim joist runs along the walls (P1-D): no carport either.
+    expect(offersUnmatched(withCarport(), 'rim_joist')).toBe(false);
   });
 });
 
@@ -475,8 +517,8 @@ describe('the parts with no roof data start switched off (L28, RF-15)', () => {
     expect(roundSqft(start.floorSqft)).toBe(1990);
     expect(start.unmatchedOut).toBe(true);
     expect(roundSqft(start.excludedSqft - counted.excludedSqft)).toBe(270);
-    // The prep note says it was left out.
-    expect(noteLine(r, start, defaultFaces(r, 'house'), 'attic')).toMatch(/, face 5 and 270 sq ft with no roof data left out\. /);
+    // Where the number came from says it was left out (it was a prep-note line: lib/roof/sources).
+    expect(sourceDetail(roofSource(r, sourceNumber(r, start, defaultFaces(r, 'house'), 'attic', 'floor'), NO_INFO, new Date()), 'attic')).toMatch(/, face 5 and 270 sq ft with no roof data left out\.$/);
   });
 
   it('a part too small to offer stays counted, as Roof Takeoff counts it; the wall run never uses it', () => {
@@ -496,7 +538,10 @@ describe('what each area uses', () => {
     expect(roofJob('crawlspace')).toBe('crawlspace');
     expect(roofJob('garage')).toBe('garage');
     expect(roofJob('walls')).toBe('walls');
-    expect(roofJob('rim_joist')).toBeNull();
+    // P1-D: the rim joist takes the band length (wall run × floors); every job type has a number now.
+    expect(roofJob('rim_joist')).toBe('rim_joist');
+    expect(JOB_TYPES.every((j) => ROOF_LOOKUP_JOBS.has(j) && roofJob(j) !== null)).toBe(true);
+    expect(usesWallRun('walls') && usesWallRun('rim_joist') && !usesWallRun('attic') && !usesWallRun('garage')).toBe(true);
   });
 
   it('starts on the roof deck when the area is measured on the roofline, else the attic floor', () => {
@@ -514,6 +559,8 @@ describe('what each area uses', () => {
     expect(faceGroup('walls')).toBe('walls');
     expect(defaultFaces(r, 'walls')).toEqual(defaultFaces(r, 'house'));
     expect(faceGroup('crawlspace')).toBe('house');
+    // The rim joist goes round the walls: it shares the wall run's faces.
+    expect(faceGroup('rim_joist')).toBe('walls');
     expect(defaultFaces(r, 'garage')).toEqual({ excluded: [1, 2, 3, 4, 5], unmatchedOut: true });
     expect(defaultFaces(r, 'house')).toEqual({ excluded: [5], unmatchedOut: false });
     const none = roofFigures(r, { overhangIn: 12, ...defaultFaces(r, 'garage') });
@@ -653,66 +700,6 @@ describe('applying', () => {
     expect(lookupAddress({ street: '12 Elkton Rd', city: 'Newark', state: 'D', zip: '19711' })).toBeNull();
     expect(lookupAddress({ street: '12 Elkton Rd', city: 'Newark', state: 'DE', zip: '1971' })).toBeNull();
     expect(lookupAddress({ street: 'x'.repeat(200), city: 'Newark', state: 'DE', zip: '19711' })).toBeNull();
-  });
-
-  it('writes one short prep-note line: the number, the eaves taken off and what was left out', () => {
-    const r = result();
-    const at = (c: RoofChoices) => roofFigures(r, c);
-    const c12 = choices(12, [5]);
-    expect(noteLine(r, at(c12), c12, 'attic', 'floor')).toBe('• Satellite (Google imagery Jun 2023): attic floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
-    expect(noteLine(r, at(c12), c12, 'attic', 'deck')).toBe('• Satellite (Google imagery Jun 2023): roof deck about 2,170 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
-    const c18 = choices(18, [3, 4, 5]);
-    expect(noteLine(r, at(c18), c18, 'attic', 'floor')).toBe('• Satellite (Google imagery Jun 2023): attic floor about 1,370 sq ft, 18-inch eaves off, faces 3, 4 and 5 left out. Check on site.');
-    expect(noteLine(r, at(c12), c12, 'crawlspace')).toBe('• Satellite (Google imagery Jun 2023): crawlspace floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site.');
-    expect(noteLine(r, at(c12), c12, 'walls')).toBe('• Satellite (Google imagery Jun 2023): wall run about 184 ft, 12-inch eaves off, face 5 left out. Check on site.');
-    const garage = choices(12, [1, 2, 5], true);
-    expect(noteLine(r, at(garage), garage, 'garage')).toBe('• Satellite (Google imagery Jun 2023): garage ceiling about 520 sq ft, 12-inch eaves off, from faces 3 and 4. Check on site.');
-    const none = choices(0, []);
-    expect(noteLine({ ...r, imagery: null }, at(none), none, 'attic')).toBe('• Satellite (Google imagery): attic floor about 2,340 sq ft, no eaves taken off. Check on site.');
-    // One line, short enough to read in the prep notes box (it was 200+ characters, in three sentences).
-    for (const [c, job, pick] of [[c12, 'attic', 'floor'], [c12, 'attic', 'deck'], [c18, 'attic', 'floor'], [c12, 'walls', 'floor'], [garage, 'garage', 'floor']] as const) {
-      const line = noteLine(r, at(c), c, job, pick);
-      expect(line).not.toContain('\n');
-      expect(line.length).toBeLessThanOrEqual(130);
-    }
-  });
-
-  it('says in the note when the wall run is rough and the parts with no roof data', () => {
-    const box = { ...result(), perimeterSource: 'box' };
-    const c = choices(12, [5]);
-    expect(noteLine(box, roofFigures(box, c), c, 'walls')).toMatch(/: wall run about 184 ft \(rough\), 12-inch eaves off, /);
-    const carport = withCarport();
-    const out = choices(12, [5], true);
-    expect(noteLine(carport, roofFigures(carport, out), out, 'attic')).toMatch(/, face 5 and 270 sq ft with no roof data left out\. Check on site\.$/);
-    expect(noteLine(carport, roofFigures(carport, out), out, 'walls')).toMatch(/, face 5 left out\. Check on site\.$/);
-    const garageWith = choices(12, [1, 2, 5], false);
-    expect(noteLine(carport, roofFigures(carport, garageWith), garageWith, 'garage')).toMatch(/, from faces 3 and 4 and 270 sq ft with no roof data\. Check on site\.$/);
-  });
-});
-
-describe('mergeNotes', () => {
-  const line = '• Satellite (Google imagery Jun 2023): attic floor about 1,970 sq ft inside the walls (12-inch eaves removed; left out face 5 at 1/12). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.';
-  const later = '• Satellite (Google imagery Jun 2023): roof deck about 2,170 sq ft over the attic floor (12-inch eaves removed; left out face 5 at 1/12). Whole roof 2,560 sq ft incl. overhangs, main pitch 6/12. Check on site.';
-  const older = '• Satellite (Google, Jun 2023): attic floor about 1,970 sq ft with a 12-inch overhang; roof surface about 2,560 sq ft at 6/12.';
-
-  it('adds the header and the line to empty or existing notes', () => {
-    expect(mergeNotes(null, line)).toBe(`${NOTES_HEADER}\n${line}`);
-    expect(mergeNotes('Dog in the yard.\n\n', line)).toBe(`Dog in the yard.\n${NOTES_HEADER}\n${line}`);
-  });
-
-  it('replaces the earlier satellite line under the same header and keeps everything else', () => {
-    const notes = ['Dog in the yard.', NOTES_HEADER, line, 'From photo read:', '• Caution: Recessed lights'].join('\n');
-    expect(mergeNotes(notes, later)).toBe(['Dog in the yard.', NOTES_HEADER, later, 'From photo read:', '• Caution: Recessed lights'].join('\n'));
-    expect(mergeNotes(mergeNotes(notes, line), line)).toBe(notes);
-    expect(mergeNotes(notes, later).split(NOTES_HEADER)).toHaveLength(2);
-  });
-
-  it('replaces a line in the earlier wording too', () => {
-    expect(mergeNotes(`${NOTES_HEADER}\n${older}`, line)).toBe(`${NOTES_HEADER}\n${line}`);
-  });
-
-  it('stays within the notes limit', () => {
-    expect(mergeNotes('x'.repeat(1990), line)).toHaveLength(2000);
   });
 });
 

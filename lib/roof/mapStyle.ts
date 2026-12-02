@@ -22,7 +22,7 @@ export const MAP_COLORS = {
   casing: '#0C0E10',
   /** The roof outline, the face numbers and the ring around their discs. */
   light: '#FFFFFF',
-  /** Each edge type. A pitch break is also dashed (EDGE_INFO.break.dash). */
+  /** Each edge type. Each is also drawn its own way (EDGE_STYLE), so they are told apart without colour too. */
   edges: { ridge: '#FF453A', hip: '#FF9F0A', valley: '#2FD0FF', eave: '#6B8CFF', rake: '#C58BFF', step: '#FF7AD0', headwall: '#4CD07D', break: '#FFE14D' } satisfies Record<EdgeType, string>,
   /** Faces left out: ink shading under the white hatch. */
   leftOut: 'rgba(12,14,16,0.55)',
@@ -76,10 +76,46 @@ export const MAP_LINES = {
     label: 17,
     font: 19,
     ring: 3,
-    /** Dashes (a pitch break) are this much longer on paper than on screen. */
-    dash: 1.6,
   },
 } as const satisfies { screen: { outline: LineStyle; edge: LineStyle; mark: LineStyle; side: number }; print: { outline: LineStyle; edge: LineStyle } & Record<string, unknown> };
 
 /** The hatch on a face left out, on screen: a line this wide every this many pixels. */
 export const SCREEN_HATCH = { width: 2, gap: 9 } as const;
+
+/**
+ * How each edge type's line is drawn besides its colour, so the edges an estimator reads are told
+ * apart without colour too (eave blue and rake violet look alike to someone red-blind, valley cyan
+ * and rake violet to someone green-blind, ridge red and hip orange to both): solid, heavier,
+ * long dashes, short dashes or dots. The same on screen, in the map key and on paper. Dashes and
+ * gaps are in widths of the line, so they keep their look at any line width; dashes are cut square
+ * (a round end would fill a gap), dots are round ends with nothing between. Step and headwall
+ * flashing run along walls and keep plain lines.
+ */
+export interface EdgeStyle {
+  /** Dash, gap, dash, gap… in line widths; null for a solid line. */
+  dash: readonly number[] | null;
+  /** The line's width, in edge widths. */
+  weight: number;
+  cap: 'round' | 'butt';
+}
+
+export const EDGE_STYLE: Record<EdgeType, EdgeStyle> = {
+  ridge: { dash: null, weight: 1.5, cap: 'round' },
+  hip: { dash: [4, 1.6], weight: 1, cap: 'butt' },
+  valley: { dash: [0, 2.4], weight: 1, cap: 'round' },
+  eave: { dash: null, weight: 1, cap: 'round' },
+  rake: { dash: [1.6, 1.6], weight: 1, cap: 'butt' },
+  step: { dash: null, weight: 1, cap: 'round' },
+  headwall: { dash: null, weight: 1, cap: 'round' },
+  break: { dash: [3, 1.2, 0.6, 1.2], weight: 1, cap: 'butt' },
+};
+
+/**
+ * An edge's line on its casing, in the units of `base` (CSS pixels on screen, the 640 frame on
+ * paper): the casing's and the colour's widths, the dashes, and the ends.
+ */
+export function edgeLine(type: EdgeType, base: LineStyle): { casing: number; line: number; dash: number[] | null; cap: EdgeStyle['cap'] } {
+  const st = EDGE_STYLE[type];
+  const line = base.width * st.weight;
+  return { casing: line + 2 * base.casing, line, dash: st.dash ? st.dash.map((d) => d * line) : null, cap: st.cap };
+}

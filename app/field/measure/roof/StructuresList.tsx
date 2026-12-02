@@ -2,9 +2,11 @@
 // The roof's parts (lib/roof/structures): the main roof, each lower roof, a porch or flat roof, and
 // the parts of the outline with no roof data. Two pieces of the takeoff:
 //   LowerRoofQuestion  the card under the confidence row while a lower roof has no answer yet:
-//                      "Lower roof · 2 faces · about 580 sq ft: what is under it?" [Garage]
+//                      "Lower roof · 520 sq ft inside the walls: what is under it?" [Garage]
 //                      [Living space] [Leave out]. Until it is answered the lower roof is out of
-//                      the house's numbers, and Use and Start wait.
+//                      the house's numbers, and Use and Start wait. A part is known by one number
+//                      everywhere (its pill on the photo, the question, its row, the dock's line,
+//                      the toast, the Garage area): its floor inside the walls (partFloorSqft).
 //   StructuresList     under Adjust ("Roof faces"): one row per part with one switch (all its faces
 //                      on or off for this area), what is under it (a chip), and at most one hint.
 //                      Opening a part shows what is under it (to change the answer) and today's
@@ -12,14 +14,15 @@
 //                      to do what a tap on the photo does. Touching a face row picks the face out on
 //                      the photo, and a face tapped on the photo is picked out here.
 import { useId, type ReactNode } from 'react';
-import { facing, JOB_WORDS, offersUnmatched, pitchText, roofFigures, roundFt, roundSqft, SQFT_PER_M2, type RoofChoices, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
-import { asksAbout, LOWER_ROOF_ANSWERS, lowerRoofQuestion, ROLE_WORDS, structureLine, type RoofStructure, type StructureRole, type StructureRoles } from '@/lib/roof/structures';
+import { facing, floorPerGround, JOB_WORDS, offersUnmatched, pitchText, roofFigures, roundFt, roundSqft, usesWallRun, type RoofChoices, type RoofFigures, type RoofJob, type RoofResult } from '@/lib/roof/lookup';
+import { asksAbout, insideWalls, LOWER_ROOF_ANSWERS, lowerRoofQuestion, partFloorSqft, ROLE_WORDS, structureLine, type RoofStructure, type StructureRole, type StructureRoles } from '@/lib/roof/structures';
 import { feet, num } from '@/lib/format';
 import { Button, ChevronDown, cx, Icon, Segmented, SectionHead, SwitchTrack, Tag, type TagTone } from '@/components/daymark';
 import { TARGETS } from './ConfidenceRow';
 import { sqftValue } from './useTakeoff';
 
-const switchWord = (job: RoofJob) => (job === 'walls' ? 'Count its walls' : job === 'garage' ? 'Part of the garage' : `Over the ${JOB_WORDS[job].space}`);
+// A rim joist goes round the walls: its switches count a part's walls, as the wall run's do.
+const switchWord = (job: RoofJob) => (usesWallRun(job) ? 'Count its walls' : job === 'garage' ? 'Part of the garage' : `Over the ${JOB_WORDS[job].space}`);
 
 /** How a part's answer looks as a chip. */
 const ROLE_TONE: Record<StructureRole, TagTone> = { attic: 'line', living: 'line', garage: 'line', out: 'draft', unanswered: 'warn' };
@@ -43,24 +46,33 @@ export function partState(choices: FaceChoices, s: Pick<RoofStructure, 'kind' | 
 
 /** This area's number in words for a toast: "attic floor 1,710", "wall run 108 ft". */
 export function numberWords(job: RoofJob, f: RoofFigures): string {
-  if (job === 'walls') return `wall run ${f.wallRunFt === null ? '—' : feet(roundFt(f.wallRunFt))}`;
+  if (usesWallRun(job)) return `wall run ${f.wallRunFt === null ? '—' : feet(roundFt(f.wallRunFt))}`;
   return `${JOB_WORDS[job].number.toLowerCase()} ${sqftValue(f.floorSqft)}`;
 }
 
 /**
- * What a lower roof waiting for an answer would add to this area's number if it is living space,
- * as a chip: "+520 sq ft lower roof?" ("+76 ft lower roof?" for a wall run). In a garage area it is
- * counted already (it is likely the garage), so it asks that instead. Null when it adds nothing.
+ * A lower roof waiting for an answer, as the dock's chip: "+520 sq ft lower roof?", its one number
+ * (its floor inside the walls, as the question and its pill say it), which it adds to the attic or
+ * crawlspace floor as living space ("+76 ft lower roof?" for a wall run). In a garage area it is
+ * counted already (it is likely the garage), so it asks that instead.
  */
-export function lowerRoofChip(result: RoofResult, choices: RoofChoices, f: RoofFigures, s: Pick<RoofStructure, 'kind' | 'faces'>, job: RoofJob): string {
+export function lowerRoofChip(result: RoofResult, choices: RoofChoices, f: RoofFigures, s: Pick<RoofStructure, 'kind' | 'faces' | 'groundM2'>, job: RoofJob): string {
   if (job === 'garage') return 'Lower roof: is it the garage?';
-  const g = roofFigures(result, { ...choices, ...withPart(choices, s, true) });
-  if (job === 'walls') {
+  if (usesWallRun(job)) {
+    const g = roofFigures(result, { ...choices, ...withPart(choices, s, true) });
     const d = f.wallRunFt === null || g.wallRunFt === null ? 0 : roundFt(g.wallRunFt) - roundFt(f.wallRunFt);
     return d > 0 ? `+${num(d)} ft lower roof?` : 'Lower roof?';
   }
-  const d = roundSqft(g.floorSqft) - roundSqft(f.floorSqft);
+  const d = roundSqft(partFloorSqft(result, s, choices.overhangIn));
   return d > 0 ? `+${num(d)} sq ft lower roof?` : 'Lower roof?';
+}
+
+/**
+ * The toast after a part of the roof is answered: the part by its one number, the answer, and the
+ * area's number it gives ("Lower roof (520 sq ft): Garage · attic floor 1,450").
+ */
+export function answerToastText(result: RoofResult, s: Pick<RoofStructure, 'name' | 'kind' | 'faces' | 'groundM2'>, role: StructureRole, choices: Pick<RoofChoices, 'overhangIn'>, job: RoofJob, next: RoofFigures): string {
+  return `${s.name} (${num(roundSqft(partFloorSqft(result, s, choices.overhangIn)))} sq ft): ${ROLE_WORDS[role]} · ${numberWords(job, next)}`;
 }
 
 /**
@@ -82,14 +94,12 @@ export function LowerRoofQuestion({
   open,
   result,
   choices,
-  f,
   job,
   onAnswer,
 }: {
   open: readonly RoofStructure[];
   result: RoofResult;
   choices: RoofChoices;
-  f: RoofFigures;
   job: RoofJob;
   onAnswer: (id: string, role: StructureRole) => void;
 }) {
@@ -98,16 +108,14 @@ export function LowerRoofQuestion({
   return (
     <section id={TARGETS.question} tabIndex={-1} aria-labelledby={head} className="plate space-y-3 p-3.5 outline-none shadow-[inset_4px_0_0_var(--warn)]">
       {open.map((s, i) => {
-        const chip = lowerRoofChip(result, choices, f, s, job);
         return (
           <div key={s.id} className={cx('space-y-2.5', i > 0 && 'border-t border-solid border-line pt-3')}>
+            {/* Its one number (as on its pill, in the dock and in the Garage area), not also its size seen from above. */}
             <h3 id={i === 0 ? head : undefined} className="text-[17.5px] leading-snug font-extrabold text-ink">
-              {lowerRoofQuestion(s)}
+              {lowerRoofQuestion(s, partFloorSqft(result, s, choices.overhangIn))}
             </h3>
             <p className="text-[15px] leading-snug font-medium text-ink-2">
-              {job === 'garage'
-                ? 'Dashed on the photo. This garage ceiling counts it until you answer.'
-                : `Dashed on the photo. It is out of the numbers until you answer (${chip.replace(/ lower roof\?$/, '').replace(/^Lower roof\?$/, 'nothing')} as living space).`}
+              {job === 'garage' ? 'Dashed on the photo. This garage ceiling counts it until you answer.' : 'Dashed on the photo. It is out of the numbers until you answer.'}
             </p>
             {/* One line of answers, each on one line (wrapped, "Living space" made the card a line taller);
                 on a very narrow phone they wrap to a second row rather than leave the card. */}
@@ -158,6 +166,8 @@ export function StructuresList({
 }) {
   const total = result.segments.length;
   const segs = new Map(result.segments.map((s) => [s.n, s]));
+  // A face's own numbers are its shares of the dock's two (as its pill on the photo): floor and roof deck.
+  const per = floorPerGround(result, choices.overhangIn);
   const word = switchWord(job).toLowerCase();
   const parts = structures.filter((s) => (s.kind === 'unmatched' ? offersUnmatched(result, job) : s.faces.length > 0));
   return (
@@ -191,7 +201,7 @@ export function StructuresList({
                     ) : (
                       <>
                         {s.rise !== null && !s.flat ? `${pitchText(s.rise)} · ` : ''}
-                        {structureLine({ ...s, name: '' }).replace(/^ · /, '')}
+                        {structureLine({ ...s, name: '' }, partFloorSqft(result, s, choices.overhangIn)).replace(/^ · /, '')}
                         {s.flat && s.rise !== null ? (
                           <>
                             {' '}
@@ -250,7 +260,7 @@ export function StructuresList({
                                 <span className="gauge-m text-[21px]">{pitchText(seg.rise)}</span> {facing(seg.azimuthDeg, seg.rise)}
                               </>
                             }
-                            detail={`${sqftValue(seg.groundM2 * SQFT_PER_M2)} sq ft seen from above · ${sqftValue(seg.areaM2 * SQFT_PER_M2)} of roof`}
+                            detail={`${insideWalls(seg.groundM2 * per)} · ${sqftValue(seg.areaM2 * per)} of roof deck`}
                             tag={seg.lowSlope ? 'Low slope' : null}
                             ariaLabel={`Face ${n}: ${word}`}
                             onFocus={() => onHighlight(n)}

@@ -1,0 +1,17 @@
+{
+  "status": 404,
+  "body": {
+    "error": "Google has no roof data for this spot. Tap the right roof on the image, or measure it from photos.",
+    "code": "NO_ROOF_DATA",
+    "place": {
+      "address": "12 No Roof Rd, Newark, DE 19711, USA",
+      "lat": 39.683,
+      "lng": -75.753,
+      "precision": "GEOMETRIC_CENTER",
+      "partialMatch": false,
+      "types": [
+        "route"
+      ]
+    }
+  }
+}

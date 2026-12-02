@@ -7,6 +7,7 @@ import type { ProductCode, ProductUnit } from '@/lib/pricing';
 import type { CrewJob } from '@/lib/jobs/crew';
 import { crewAppointmentKeysToPurge, crewAppointmentsKey, readCachedCrewAppointments, type CachedCrewAppointments } from '@/lib/jobs/crewAppointments';
 import { CREW_DB_NAME, FIELD_DB_NAME, purgeAppointmentCopies } from './appointmentCopies';
+import { purgeRoofLookupCopies } from './roofLookupCopies';
 import type { CachedProfile } from './db';
 
 export type ActualsSyncState =
@@ -127,7 +128,8 @@ export async function getCachedCrewAppointments(userId: string): Promise<CachedC
  * Booked installs are only ever a copy of the server's: every user's but the one signing in goes
  * (customers' names, phones and addresses never stay on a shared phone for the next person), here
  * and in the field app's database (an estimator's visits, with the booking's notes, left on a tablet
- * a crew member now uses: the field app's own purge never runs here).
+ * a crew member now uses: the field app's own purge never runs here). The satellite lookups an
+ * estimator saved there (customers' addresses, P1-B) go too.
  */
 export async function switchCrewUser(profile: CachedProfile): Promise<void> {
   const prev = (await crewDb().meta.get(PROFILE_KEY))?.value as CachedProfile | undefined;
@@ -145,5 +147,6 @@ export async function switchCrewUser(profile: CachedProfile): Promise<void> {
   const others = crewAppointmentKeysToPurge((await crewDb().meta.toCollection().primaryKeys()) as string[], profile.userId);
   if (others.length) await crewDb().meta.bulkDelete(others);
   await purgeAppointmentCopies(profile.userId, { databases: [FIELD_DB_NAME] });
+  await purgeRoofLookupCopies(profile.userId);
   await crewDb().meta.put({ key: PROFILE_KEY, value: profile });
 }

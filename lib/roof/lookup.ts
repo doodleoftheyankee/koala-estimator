@@ -1,5 +1,5 @@
 // Satellite roof lookup: what the field app takes from the Roof Takeoff service's GET /api/takeoff
-// (its CONTRACT.md, v1 with the v1.1 and v1.2 additions), the contract's formulas (attic floor, roof
+// (its CONTRACT.md, v1 with the v1.1, v1.2 and contract 1.3 additions), the contract's formulas (attic floor, roof
 // deck, wall run) recomputed for the estimator's own overhang and roof faces, and the map math for
 // drawing the roof on the aerial photo. Pure (no network, no DOM): app/api/roof calls Roof Takeoff,
 // app/field/measure/RoofLookup and app/field/roof show the result (lib/roof/roofing has the roofing
@@ -8,11 +8,11 @@
 import { z } from 'zod';
 import type { JobType } from '@/lib/pricing';
 import type { Measurement } from '@/lib/measure/measure';
-import { koalaWording, warningCode } from './warnings';
+import { codedWarnings, koalaWording, type WarningCode } from './warnings';
+import { FT_PER_M, M_PER_IN, SQFT_PER_M2 } from './units';
+import { outlineSplit, splitFloorM2, splitWallRunM } from './insulation';
 
-export const FT_PER_M = 3.28084;
-export const SQFT_PER_M2 = 10.7639;
-export const M_PER_IN = 0.0254;
+export { FT_PER_M, M_PER_IN, SQFT_PER_M2 };
 
 /** Lookups per person per hour: each one costs several Google calls, so cap it if something loops. */
 export const LOOKUPS_PER_HOUR = 30;
@@ -20,8 +20,25 @@ export const LOOKUPS_PER_HOUR = 30;
 export const REUSE_HOURS = 24;
 /** Two map pins this close (meters) are the same spot. */
 export const SAME_PIN_M = 2;
-/** Give up on Roof Takeoff a little before the route's 60 s limit, so the phone gets a clear answer. */
-export const LOOKUP_TIMEOUT_MS = 55_000;
+/**
+ * How long Roof Takeoff may take over one lookup: its own limit (its vercel.json gives
+ * api/takeoff.js maxDuration 60). By then it has answered, or the platform has answered for it.
+ */
+export const PARTNER_BUDGET_MS = 60_000;
+/**
+ * How long this app waits on Roof Takeoff: longer than its own limit (P1-G), so a lookup it finishes
+ * near the limit (Google already paid) is used instead of thrown away, and its own timeout comes back
+ * in its words. The routes that wait (app/api/roof, app/api/roof/check: maxDuration 90) outlast this
+ * by the checks before the call and the log after it; 90 s is within what this project already runs
+ * (the photo reads and the nightly run use 300). lib/roof/takeoff.test.ts keeps the three in step.
+ */
+export const LOOKUP_TIMEOUT_MS = PARTNER_BUDGET_MS + 15_000;
+/**
+ * How far around the building (meters) Google's files should reach (contract 1.3 aroundM, 12 to
+ * 60): far enough to see a detached garage or a shed on the lot (otherBuildings), in the same one
+ * paid call. A v1.2 server ignores it.
+ */
+export const TAKEOFF_AROUND_M = 30;
 /** Roof overhang choices in inches: the attic floor and wall run come in from the roof edge by this. */
 export const OVERHANG_CHOICES = [0, 6, 12, 18, 24] as const;
 export const DEFAULT_OVERHANG_IN = 12;
@@ -35,9 +52,18 @@ export const NOT_CONFIGURED_MESSAGE = "Satellite lookup isn't set up yet. Ask th
 export const MEDIUM_PHOTO = 'Medium-detail photo: check the pitch on site.';
 /** The estimator measures by hand instead: the "Measure by hand" step beside the message. */
 export const NO_ROOF_MESSAGE = 'Google has no roof data for this house. Measure it by hand.';
+/**
+ * Why there is no attic floor when the parts left out add up to the whole outline or more while some
+ * faces still count (Roof Takeoff's faces then cover more than its outline): said instead of a bare 0,
+ * and Use and Start wait until the faces are put right.
+ */
+export const LEFT_OUT_TOO_BIG = 'The parts left out add up to more than the whole roof. Check the roof faces.';
 
-/** Job types the lookup gives a number for: floor area (attic floor or roof deck) or wall run. */
-export const ROOF_LOOKUP_JOBS: ReadonlySet<JobType> = new Set<JobType>(['attic', 'crawlspace', 'garage', 'commercial', 'walls']);
+/**
+ * Job types the lookup gives a number for: floor area (attic floor or roof deck), the wall run
+ * (exterior walls) or the band length, the wall run × floors (a rim joist, P1-D).
+ */
+export const ROOF_LOOKUP_JOBS: ReadonlySet<JobType> = new Set<JobType>(['attic', 'crawlspace', 'garage', 'commercial', 'walls', 'rim_joist']);
 
 // ---------------------------------------------------------------------------------------------
 // The takeoff response (the parts used here)
@@ -52,6 +78,36 @@ const areasSchema = z.object({ areaM2: nonNegative, groundM2: nonNegative });
 /** For the parts that only help (map, dates, labels): a broken one is dropped, not fatal. */
 const extra = <T extends z.ZodType>(s: T) => s.nullish().catch(null);
 
+/** Google's own colour photo as Roof Takeoff sends it (contract 1.3 photo.image): a picture a browser draws, inline. */
+export const MAX_PHOTO_CHARS = 2_100_000;
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+const base64 = z.string().min(16).max(MAX_PHOTO_CHARS).regex(/^[A-Za-z0-9+/]+={0,2}$/);
+/** A box on the earth around a house lot: north of its south side, east of its west side, under about a kilometer. */
+const lotBoxSchema = boxSchema.refine((b) => b.ne.lat > b.sw.lat && b.ne.lng > b.sw.lng && b.ne.lat - b.sw.lat < 0.01 && b.ne.lng - b.sw.lng < 0.02);
+const photoImageSchema = z.object({
+  mime: z.enum(PHOTO_TYPES),
+  data: base64,
+  width: z.number().int().min(8).max(4000),
+  height: z.number().int().min(8).max(4000),
+  bounds: lotBoxSchema,
+  metersPerPixel: finite.gt(0).max(2),
+});
+const otherBuildingSchema = z.object({
+  center: latLngSchema,
+  areaM2: nonNegative,
+  polys: z.array(z.array(latLngSchema).min(3)).min(1).max(8),
+  distanceM: nonNegative.nullish(),
+  partial: z.boolean().nullish(),
+  heightM: finite.nullish(),
+});
+const faceHeightSchema = z.object({ eaveM: finite, ridgeM: finite });
+const heightsSchema = z.object({
+  faces: z.record(z.string().regex(/^\d{1,4}$/), faceHeightSchema),
+  structures: z
+    .array(z.object({ faces: z.array(z.number().int().min(1)).max(200), eaveM: finite, ridgeM: finite, headroomM: finite, stories: z.number().int().min(1).max(30) }).nullable().catch(null))
+    .max(200),
+});
+
 /** Roof edge types, in the order the contract lists them. */
 export const EDGE_TYPES = ['ridge', 'hip', 'valley', 'eave', 'rake', 'step', 'headwall', 'break'] as const;
 export type EdgeType = (typeof EDGE_TYPES)[number];
@@ -63,6 +119,9 @@ const edgeSchema = z.object({
   lengthM: nonNegative,
   planM: nonNegative.nullish().catch(null),
   path: z.array(latLngSchema).min(2),
+  /** Contract 1.3: the edge is on the outline (the drip edge), and its plan length along it. */
+  onOutline: z.boolean().nullish().catch(null),
+  outlineM: nonNegative.nullish().catch(null),
 });
 /** A total that is missing or broken counts as 0. */
 const edgeTotal = nonNegative.nullish().catch(null);
@@ -73,16 +132,25 @@ const edgeTotalsSchema = z.object(Object.fromEntries(EDGE_TYPES.map((k) => [k, e
  * Roof Takeoff can add to its answer freely; the numbers the attic floor is worked out from are
  * required and checked, so a changed or broken answer fails here instead of giving a wrong number.
  * The v1.1 additions (lower, sharedWallM, unmatchedM2, perimeterByFaceM, deckM2) are optional, so a
- * v1 answer still works; when they are sent they are checked like the rest.
+ * v1 answer still works; when they are sent they are checked like the rest. So are contract 1.3's
+ * (December 2026: Google's own photo, other buildings, heights, warning codes, the outline length
+ * of each edge, how Google matched the address): each only helps, so a broken one is dropped, and
+ * a v1.2 answer reads exactly as before.
  */
+export const placeSchema = z.object({
+  address: z.string().max(300).nullable(),
+  lat: latLngSchema.shape.lat,
+  lng: latLngSchema.shape.lng,
+  precision: z.string().max(40),
+  partialMatch: extra(z.boolean()),
+  types: extra(z.array(z.string().max(60)).max(20)),
+  roofDistanceM: extra(nonNegative),
+});
 export const takeoffSchema = z.object({
   version: z.literal(1),
-  place: z.object({
-    address: z.string().max(300).nullable(),
-    lat: latLngSchema.shape.lat,
-    lng: latLngSchema.shape.lng,
-    precision: z.string().max(40),
-  }),
+  /** "1.3" from a contract 1.3 server; not sent before. */
+  contract: extra(z.string().max(20)),
+  place: placeSchema,
   building: z.object({
     center: extra(latLngSchema),
     box: extra(boxSchema),
@@ -103,10 +171,11 @@ export const takeoffSchema = z.object({
         lowSlope: z.boolean().nullish(),
         lower: z.boolean().nullish(),
         center: extra(latLngSchema),
+        box: extra(boxSchema),
       }),
     )
     .max(200),
-  photo: extra(z.object({ imageryDate: extra(monthSchema) })),
+  photo: extra(z.object({ imageryDate: extra(monthSchema), image: extra(photoImageSchema) })),
   outline: extra(z.object({ polys: z.array(z.array(latLngSchema)), areaM2: nonNegative, perimeterM: nonNegative })),
   faces: z
     .array(z.object({ n: z.number().int().min(1), poly: z.array(latLngSchema) }))
@@ -130,6 +199,10 @@ export const takeoffSchema = z.object({
   edges: z.array(edgeSchema.nullable().catch(null)).max(2000).nullish().catch(null),
   edgeTotalsM: extra(edgeTotalsSchema),
   warnings: z.array(z.string()).nullish().catch(null),
+  /** Contract 1.3: one code per warning, in order (lib/roof/warnings). */
+  warningCodes: extra(z.array(z.string().max(60)).max(50)),
+  otherBuildings: extra(z.array(otherBuildingSchema.nullable().catch(null)).max(50)),
+  heights: extra(heightsSchema),
 });
 export type Takeoff = z.infer<typeof takeoffSchema>;
 
@@ -151,6 +224,12 @@ export interface RoofSegment {
   lower: boolean;
   /** Middle of the face, for its number on the map when there is no face shape. */
   center: LatLng | null;
+  /**
+   * The box round the face seen from above, when Roof Takeoff sent one: where the face is when there
+   * is no face shape (a low-detail lookup), for a traced outline (lib/roof/trace withTrace). Missing
+   * from a lookup saved before.
+   */
+  box?: Box;
 }
 
 export interface RoofEdge {
@@ -162,6 +241,70 @@ export interface RoofEdge {
   /** Length seen from above; null when not sent. */
   planM: number | null;
   path: LatLng[];
+  /** Contract 1.3 (absent before): the edge runs along the outline, the drip edge seen from above. */
+  onOutline?: boolean;
+  /** Contract 1.3: its plan length along the outline (0 between two faces), so the outline splits exactly into eaves and rakes. */
+  outlineM?: number;
+}
+
+/**
+ * Google's own colour photo of the house (contract 1.3), the one the outline, faces and edges were
+ * measured on: north up, linear in latitude and longitude, placed on the map by its outer edges.
+ */
+export interface OrthoPhoto {
+  /** The picture, as a data: URL (Roof Takeoff draws it during the lookup: Google's file ids last an hour). */
+  src: string;
+  width: number;
+  height: number;
+  /** Its outer edges (not pixel centres). */
+  bounds: Box;
+  metersPerPixel: number;
+  /** When Google took it: the same capture as the measurements. */
+  imagery: { year: number; month: number } | null;
+}
+
+/** Another building in Google's files (contract 1.3): a detached garage, a shed, the house next door. */
+export interface OtherBuilding {
+  /** Its middle: a lookup of this spot measures it. */
+  center: LatLng;
+  /** Seen from above. */
+  areaM2: number;
+  /** Its outline (one outer ring), to the drip edge. */
+  polys: LatLng[][];
+  /** Plan gap from this house's outline (0: touching); null when this house has no outline. */
+  distanceM: number | null;
+  /** The edge of Google's files cuts it: it is bigger than shown. */
+  partial: boolean;
+  /** Its roof's height above the ground; null without surface heights. */
+  heightM: number | null;
+}
+
+/** Eave and ridge heights above the ground, from Google's surface heights (contract 1.3). */
+export interface RoofHeights {
+  /** Each traced face's lowest and highest corner on its plane, by face number. */
+  faces: Record<string, { eaveM: number; ridgeM: number }>;
+  /** Roof Takeoff's own parts of the roof (faces joined by a ridge, hip, valley or break), biggest first. */
+  structures: Array<{ faces: number[]; eaveM: number; ridgeM: number; headroomM: number; stories: number }>;
+}
+
+/** How Google matched the address (contract 1.3). */
+export interface PlaceMatch {
+  /** Google matched only part of the address. */
+  partial: boolean;
+  /** Google's result types: street_address, premise, route, ... ([] for a pin). */
+  types: string[];
+  /** Plan distance from Google's point to the traced outline (0 on the roof); null without an outline. */
+  roofDistanceM: number | null;
+}
+
+/**
+ * Where Google put the address (or the pin) when it has no roof data there (contract 1.3, a 404
+ * NO_ROOF_DATA): kept so a later step can show the photo at that spot and offer tracing it.
+ */
+export interface FoundPlace {
+  address: string | null;
+  point: LatLng;
+  precision: string;
 }
 
 /** Bumped whenever RoofResult changes shape, so a saved lookup in the old shape isn't used again. */
@@ -210,6 +353,36 @@ export interface RoofResult {
   warnings: string[];
   /** Roof Takeoff's own figures at its overhang, kept for the record. */
   takeoff: { overhangM: number; floorM2: number; wallRunM: number; deckM2: number | null };
+  // Contract 1.3 (each absent from a v1.2 answer and from a lookup saved before; lib/roof/extras reads them).
+  /** The contract version that answered ("1.3"). */
+  contract?: string;
+  /** One code per warning, in order: Roof Takeoff's, or read from the wording where it sent one this app doesn't know. */
+  warningCodes?: WarningCode[];
+  /** Google's own photo the roof was measured on: the map's base photo when there. */
+  photo?: OrthoPhoto;
+  /** Other buildings in Google's files, nearest first. */
+  otherBuildings?: OtherBuilding[];
+  /** Eave and ridge heights; null when Google's surface heights didn't give them. */
+  heights?: RoofHeights | null;
+  /** How Google matched the address. */
+  match?: PlaceMatch;
+  /**
+   * The outline is one the estimator traced or corrected on the photo (P2-B, lib/roof/trace
+   * withTrace): by whom, and whether it has been checked on site. Never stored with a lookup.
+   */
+  traced?: { by: string | null; checked: boolean };
+  /**
+   * With a traced outline (lib/roof/trace withTrace): each face's ground still inside it, by face
+   * number, as perimeterByFaceM is each face's outer sides still along it. A face left out takes off
+   * only this: a part the trace leaves out is no longer in the footprint. Never stored with a lookup.
+   */
+  tracedGroundM2?: Record<string, number>;
+  /**
+   * With a traced outline and buildings kept with the house (lib/roof/trace withTrace): the ones the
+   * trace takes in, whose part inside it is theirs, in no face's ground or outer sides (lib/roof/
+   * buildings buildingParts counts it by their answer). Never stored with a lookup.
+   */
+  tracedBuildings?: string[];
 }
 
 const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;
@@ -252,7 +425,17 @@ export function compactTakeoff(t: Takeoff): RoofResult {
     const exact = s.rise ?? riseFromDegrees(s.pitchDeg);
     const lowSlope = s.lowSlope ?? exact < 2;
     const rise = s.rise ?? (lowSlope ? Math.min(LOW_SLOPE_MAX_SHOWN, round(exact, 1)) : round(exact, 1));
-    return { n: s.n, rise, azimuthDeg: s.azimuthDeg, areaM2: s.areaM2, groundM2: s.groundM2, lowSlope, lower: s.lower ?? false, center: s.center ? point(s.center) : null };
+    return {
+      n: s.n,
+      rise,
+      azimuthDeg: s.azimuthDeg,
+      areaM2: s.areaM2,
+      groundM2: s.groundM2,
+      lowSlope,
+      lower: s.lower ?? false,
+      center: s.center ? point(s.center) : null,
+      ...(s.box ? { box: { sw: point(s.box.sw), ne: point(s.box.ne) } } : {}),
+    };
   });
   const known = new Set(segments.map((s) => s.n));
   const roofM2 = segments.length ? segments.reduce((sum, s) => sum + s.areaM2, 0) : (t.building.faces?.areaM2 ?? t.building.whole?.areaM2 ?? 0);
@@ -264,7 +447,23 @@ export function compactTakeoff(t: Takeoff): RoofResult {
   const edges: RoofEdge[] = (t.edges ?? [])
     .filter((e) => e !== null)
     .slice(0, MAX_EDGES)
-    .map((e) => ({ type: e.type, faces: e.faces, lengthM: e.lengthM, planM: e.planM ?? null, path: thin(e.path, 100) }));
+    .map((e) => ({
+      type: e.type,
+      faces: e.faces,
+      lengthM: e.lengthM,
+      planM: e.planM ?? null,
+      path: thin(e.path, 100),
+      ...(typeof e.onOutline === 'boolean' ? { onOutline: e.onOutline } : {}),
+      ...(typeof e.outlineM === 'number' ? { outlineM: e.outlineM } : {}),
+    }));
+  // Each warning with its code, kept together through the clean-up so they stay in step.
+  const warnings = codedWarnings(
+    (t.warnings ?? []).map((w) => w.replace(/\s+/g, ' ').trim()),
+    t.warningCodes,
+  )
+    .map((w) => ({ code: w.code, text: koalaWording(w.text).slice(0, 300) }))
+    .filter((w) => w.text)
+    .slice(0, 10);
   return {
     format: RESULT_FORMAT,
     address: t.place.address,
@@ -287,12 +486,88 @@ export function compactTakeoff(t: Takeoff): RoofResult {
     faces: (t.faces ?? []).filter((f) => known.has(f.n) && f.poly.length >= 3).map((f) => ({ n: f.n, poly: thin(f.poly, 200) })),
     edges,
     edgeTotalsM: edgeTotals(t, edges),
-    warnings: (t.warnings ?? [])
-      .map((w) => koalaWording(w.replace(/\s+/g, ' ').trim()).slice(0, 300))
-      .filter(Boolean)
-      .slice(0, 10),
+    warnings: warnings.map((w) => w.text),
     takeoff: { overhangM: t.attic.overhangM, floorM2: t.attic.floorM2, wallRunM: t.attic.wallRunM, deckM2: t.attic.deckM2 ?? null },
+    ...contractExtras(t, known, warnings.map((w) => w.code)),
   };
+}
+
+const MAX_OTHER_BUILDINGS = 12;
+
+/** Contract 1.3's additions to the result, each only when Roof Takeoff sent it (a v1.2 answer adds nothing). */
+function contractExtras(t: Takeoff, known: ReadonlySet<number>, codes: WarningCode[]): Partial<RoofResult> {
+  const out: Partial<RoofResult> = {};
+  if (t.contract) out.contract = t.contract;
+  if (t.warningCodes) out.warningCodes = codes;
+  const img = t.photo?.image;
+  if (img) {
+    const date = t.photo?.imageryDate ?? null;
+    out.photo = {
+      src: `data:${img.mime};base64,${img.data}`,
+      width: img.width,
+      height: img.height,
+      bounds: { sw: point(img.bounds.sw), ne: point(img.bounds.ne) },
+      metersPerPixel: img.metersPerPixel,
+      imagery: date ? { year: date.year, month: date.month } : null,
+    };
+  }
+  if (t.otherBuildings) {
+    out.otherBuildings = t.otherBuildings
+      .filter((o) => o !== null)
+      .slice(0, MAX_OTHER_BUILDINGS)
+      .map((o) => ({
+        center: point(o.center),
+        areaM2: o.areaM2,
+        polys: o.polys.slice(0, 1).map((ring) => thin(ring, 200)),
+        distanceM: o.distanceM ?? null,
+        partial: o.partial ?? false,
+        heightM: o.heightM ?? null,
+      }));
+  }
+  if (t.heights !== undefined) {
+    const h = t.heights;
+    out.heights = h
+      ? {
+          faces: Object.fromEntries(Object.entries(h.faces).filter(([n]) => known.has(Number(n)))),
+          structures: h.structures.filter((x) => x !== null).map((x) => ({ ...x, faces: x.faces.filter((n) => known.has(n)) })).filter((x) => x.faces.length),
+        }
+      : null;
+  }
+  const p = t.place;
+  if (typeof p.partialMatch === 'boolean' || p.types) out.match = { partial: p.partialMatch ?? false, types: p.types ?? [], roofDistanceM: p.roofDistanceM ?? null };
+  return out;
+}
+
+/** Each of a result's warnings with its code: the codes it kept (contract 1.3), else read from the wording (a v1.2 answer, or a lookup saved before). */
+export const resultWarnings = (r: Pick<RoofResult, 'warnings' | 'warningCodes'>) => codedWarnings(r.warnings, r.warningCodes);
+
+/** A photo kept with a saved lookup, as compactTakeoff made it. */
+const orthoPhotoSchema = z.object({
+  src: z
+    .string()
+    .max(MAX_PHOTO_CHARS + 40)
+    .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/),
+  width: photoImageSchema.shape.width,
+  height: photoImageSchema.shape.height,
+  bounds: lotBoxSchema,
+  metersPerPixel: photoImageSchema.shape.metersPerPixel,
+  imagery: monthSchema.nullable(),
+});
+
+/** Whether a photo kept with a saved lookup is one this app can show (a picture inline, placed on a lot). */
+export const isOrthoPhoto = (v: unknown): v is OrthoPhoto => orthoPhotoSchema.safeParse(v).success;
+
+const foundPlaceSchema = z.object({ address: placeSchema.shape.address, point: latLngSchema, precision: placeSchema.shape.precision });
+/** A FoundPlace as this app's route sends it to the phone, or null. */
+export function asFoundPlace(v: unknown): FoundPlace | null {
+  const p = foundPlaceSchema.safeParse(v);
+  return p.success ? { address: p.data.address, point: point(p.data.point), precision: p.data.precision } : null;
+}
+
+/** The place in a no-roof-data answer (contract 1.3), or null when none was sent or it is broken. */
+export function readFoundPlace(v: unknown): FoundPlace | null {
+  const p = placeSchema.safeParse(v);
+  return p.success ? { address: p.data.address, point: point({ lat: p.data.lat, lng: p.data.lng }), precision: p.data.precision } : null;
 }
 
 /** Whether a saved roof_lookups result is one this version of the app can show (used before reusing it). */
@@ -369,6 +644,12 @@ export function showUnmatched(r: Pick<RoofResult, 'unmatchedM2' | 'footprintM2' 
 
 export interface RoofChoices {
   overhangIn: number;
+  /**
+   * How far the rakes (the sloped edges at the gable ends) overhang, when it isn't the eaves'
+   * overhang; null or missing: as far as the eaves. lib/roof/insulation splits the outline into
+   * eaves and rakes; with the same overhang the numbers are the contract's, to the digit.
+   */
+  rakeIn?: number | null;
   /** Face numbers left out. */
   excluded: readonly number[];
   /** Leave out the parts of the outline with no roof data. */
@@ -399,6 +680,12 @@ export interface RoofFigures {
   overhangIn: number;
   /** The parts with no roof data are left out (the choice the figures were worked out with). */
   unmatchedOut: boolean;
+  /**
+   * The parts left out add up to the whole outline or more while something is still counted, so the
+   * attic floor (and roof deck) came to 0 though faces count: not a number to show or use
+   * (LEFT_OUT_TOO_BIG). Only where Roof Takeoff's faces cover more than its outline.
+   */
+  overLeftOut: boolean;
 }
 
 /** The estimator's numbers for a result: exact (unrounded) feet and square feet. */
@@ -407,11 +694,16 @@ export function roofFigures(r: RoofResult, c: RoofChoices): RoofFigures {
   const out = new Set(c.excluded);
   const kept = r.segments.filter((s) => !out.has(s.n));
   const left = r.segments.filter((s) => out.has(s.n));
-  const excludedM2 = left.reduce((sum, s) => sum + s.groundM2, 0) + (c.unmatchedOut ? r.unmatchedM2 : 0);
+  const excludedM2 = left.reduce((sum, s) => sum + (r.tracedGroundM2?.[String(s.n)] ?? s.groundM2), 0) + (c.unmatchedOut ? r.unmatchedM2 : 0);
   const excludedPerimM = left.reduce((sum, s) => sum + (r.perimeterByFaceM[String(s.n)] ?? 0), 0);
-  const floor = atticFloorM2(r.footprintM2, r.perimeterM, d, excludedM2, r.sharedWallM);
+  // A rake overhang of its own: the outline split into eaves and rakes (lib/roof/insulation). The
+  // same overhang (the usual case) is the contract's formula itself, so those numbers never move.
+  const dr = c.rakeIn === null || c.rakeIn === undefined ? d : c.rakeIn * M_PER_IN;
+  const split = dr === d ? null : outlineSplit(r);
+  const floor = split ? splitFloorM2(r.footprintM2, split, d, dr, excludedM2) : atticFloorM2(r.footprintM2, r.perimeterM, d, excludedM2, r.sharedWallM);
   const deck = deckM2(floor, kept);
-  const run = wallRunM(r.perimeterM, d, r.sharedWallM, excludedPerimM);
+  const run = split ? splitWallRunM(r.perimeterM, split, d, dr, r.sharedWallM, excludedPerimM) : wallRunM(r.perimeterM, d, r.sharedWallM, excludedPerimM);
+  const counted = kept.reduce((sum, s) => sum + s.groundM2, 0) + (c.unmatchedOut ? 0 : r.unmatchedM2);
   return {
     floorSqft: floor * SQFT_PER_M2,
     deckSqft: deck === null ? null : deck * SQFT_PER_M2,
@@ -425,7 +717,19 @@ export function roofFigures(r: RoofResult, c: RoofChoices): RoofFigures {
     facesKept: kept.length,
     overhangIn: c.overhangIn,
     unmatchedOut: c.unmatchedOut,
+    overLeftOut: r.footprintM2 > 0 && counted > 0 && excludedM2 >= r.footprintM2,
   };
+}
+
+/**
+ * The floor inside the walls per m² of roof seen from above, at this overhang (square feet per m²):
+ * the whole attic floor (nothing left out) over the outline. A face's share of the attic floor is its
+ * ground times this, so the shares of the faces counted add up to the attic floor (its pill on the
+ * photo), and a face left out says what it would add.
+ */
+export function floorPerGround(r: Pick<RoofResult, 'footprintM2' | 'perimeterM' | 'sharedWallM'>, overhangIn: number): number {
+  if (!(r.footprintM2 > 0)) return 0;
+  return (atticFloorM2(r.footprintM2, r.perimeterM, overhangIn * M_PER_IN, 0, r.sharedWallM) * SQFT_PER_M2) / r.footprintM2;
 }
 
 /** Satellite figures are good to about ten square feet; say so by rounding to it. */
@@ -474,7 +778,9 @@ export function whenText(at: Date, now: Date = new Date()): string {
 // ---------------------------------------------------------------------------------------------
 
 /** The kind of number an area takes from a lookup. Attic and commercial areas choose floor or deck. */
-export type RoofJob = 'attic' | 'crawlspace' | 'garage' | 'walls';
+export type RoofJob = 'attic' | 'crawlspace' | 'garage' | 'walls' | 'rim_joist';
+/** The jobs whose number is along the walls (the wall run; a rim joist's band length), not a floor. */
+export const usesWallRun = (job: RoofJob): job is 'walls' | 'rim_joist' => job === 'walls' || job === 'rim_joist';
 /** For attic and commercial areas: the attic floor (blown-in) or the roof deck (spray foam under the roof). */
 export type RoofPick = 'floor' | 'deck';
 /**
@@ -496,7 +802,8 @@ export function startPick(measurement: Pick<Measurement, 'mode'> | undefined): R
   return measurement?.mode === 'roofline' ? 'deck' : 'floor';
 }
 
-export const faceGroup = (job: RoofJob): FaceGroup => (job === 'garage' ? 'garage' : job === 'walls' ? 'walls' : 'house');
+/** The faces an area counts: the house's, the garage's, or the wall run's (walls and a rim joist, which goes round the walls). */
+export const faceGroup = (job: RoofJob): FaceGroup => (job === 'garage' ? 'garage' : usesWallRun(job) ? 'walls' : 'house');
 
 /**
  * The starting face choices. For the house: the faces Roof Takeoff leaves out (attic.excluded), and
@@ -522,6 +829,7 @@ export const JOB_WORDS: Record<RoofJob, { number: string; space: string; facesHi
   crawlspace: { number: 'Crawlspace floor', space: 'crawlspace', facesHint: 'Answer what is under a lower roof (a garage has no crawlspace), and turn off the porch.' },
   garage: { number: 'Garage ceiling', space: 'garage', facesHint: "Turn on the garage's roof faces." },
   walls: { number: 'Wall run', space: 'house', facesHint: 'Porch and garage walls count unless their faces are off.' },
+  rim_joist: { number: 'Band length', space: 'house', facesHint: 'A garage or porch on a slab has no rim joist: leave its faces off.' },
 };
 
 /** The two numbers an attic or commercial area can use. */
@@ -535,7 +843,7 @@ export const PICK_WORDS: Record<RoofPick, { label: string; note: string }> = {
  * `paper`: in the words of the printed report and the copied summary, which have no photo below
  * and nothing to turn off.
  */
-export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirmed: boolean, paper = false): string[] {
+export function checkOnSite(r: RoofResult, f: Pick<RoofFigures, 'wallRunRough' | 'unmatchedSqft' | 'unmatchedOut'>, job: RoofJob, confirmed: boolean, paper = false): string[] {
   const out: string[] = [];
   if (r.precision !== 'ROOFTOP' && !confirmed) {
     if (paper) {
@@ -554,9 +862,9 @@ export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirm
   }
   if (r.quality === 'LOW') out.push('Blurry photo: check the sizes and the pitch on site.');
   if (r.perimeterSource === 'none') out.push("No outline was found, so the overhang can't be taken off. Check the size on site.");
-  if (job === 'walls' && f.wallRunRough) out.push("No outline was traced, so the wall run is rough: from the building's size. Measure it on site.");
+  if (usesWallRun(job) && f.wallRunRough) out.push("No outline was traced, so the wall run is rough: from the building's size. Measure it on site.");
   if (!r.segments.length) out.push('Google has no roof faces for this house, so no faces can be left out.');
-  if (showUnmatched(r) && job !== 'walls') {
+  if (showUnmatched(r) && !usesWallRun(job)) {
     const what = `${comma(roundSqft(f.unmatchedSqft))} sq ft of the outline has no roof data (a carport or flat part?).`;
     const space = JOB_WORDS[job].space;
     const turn =
@@ -571,14 +879,14 @@ export function checkOnSite(r: RoofResult, f: RoofFigures, job: RoofJob, confirm
   }
   // Roof Takeoff says "Lower-detail imagery. Check the pitch on site." for a blurry photo (said
   // above, once is enough) and for a medium-detail one, which this app calls that (lib/roof/confidence).
-  const theirs = r.warnings
-    .filter((w) => !(r.quality === 'LOW' && warningCode(w) === 'LOW_IMAGERY'))
-    .map((w) => (r.quality === 'MEDIUM' && warningCode(w) === 'LOW_IMAGERY' ? MEDIUM_PHOTO : w));
+  const theirs = resultWarnings(r)
+    .filter((w) => !(r.quality === 'LOW' && w.code === 'LOW_IMAGERY'))
+    .map((w) => (r.quality === 'MEDIUM' && w.code === 'LOW_IMAGERY' ? MEDIUM_PHOTO : w.text));
   return [...out, ...theirs];
 }
 
-/** Whether the "Parts with no roof data" switch matters for this kind of area (the wall run doesn't use it). */
-export const offersUnmatched = (r: Pick<RoofResult, 'unmatchedM2' | 'footprintM2' | 'segments'>, job: RoofJob) => job !== 'walls' && showUnmatched(r);
+/** Whether the "Parts with no roof data" switch matters for this kind of area (the wall run and the band don't use it). */
+export const offersUnmatched = (r: Pick<RoofResult, 'unmatchedM2' | 'footprintM2' | 'segments'>, job: RoofJob) => !usesWallRun(job) && showUnmatched(r);
 
 // ---------------------------------------------------------------------------------------------
 // Applying a result to an area
@@ -637,60 +945,6 @@ export function pickSaved(rows: readonly SavedLookup[], pin: LatLng | null): (Sa
   return null;
 }
 
-export const NOTES_HEADER = 'From satellite lookup:';
-const LINE_START = '• Satellite (';
-
-/** "face 5", "faces 3 and 4", "faces 3, 4 and 5" (the numbers on the photo), or ''. */
-const faceWords = (r: RoofResult, ns: readonly number[]) => {
-  const items = r.segments.filter((s) => ns.includes(s.n)).map((s) => String(s.n));
-  if (!items.length) return '';
-  const list = items.length === 1 ? items[0] : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
-  return `${items.length === 1 ? 'face' : 'faces'} ${list}`;
-};
-
-/**
- * The prep-note line for what was applied, one short line: the number, the eaves taken off and what
- * was left out (or, for a garage, the faces it came from), e.g. "• Satellite (Google imagery Jun
- * 2023): attic floor about 1,970 sq ft, 12-inch eaves off, face 5 left out. Check on site." The
- * whole roof, the pitches and the neighbour wall are on the lookup itself (P1-A keeps the rest of
- * where a number came from with the estimate).
- */
-export function noteLine(r: RoofResult, f: RoofFigures, choices: Pick<RoofChoices, 'excluded' | 'unmatchedOut'>, job: RoofJob, pick: RoofPick = 'floor'): string {
-  const when = imageryText(r);
-  const head = `${LINE_START}Google imagery${when ? ` ${when}` : ''}):`;
-  const showsUnmatched = offersUnmatched(r, job);
-  const noData = `${comma(roundSqft(f.unmatchedSqft))} sq ft with no roof data`;
-  let number: string;
-  if (job === 'walls') number = `wall run about ${comma(roundFt(f.wallRunFt ?? 0))} ft${f.wallRunRough ? ' (rough)' : ''}`;
-  else if (job === 'attic' && pick === 'deck') number = `roof deck about ${comma(roundSqft(f.deckSqft ?? 0))} sq ft`;
-  else number = `${JOB_WORDS[job].number.toLowerCase()} about ${comma(roundSqft(f.floorSqft))} sq ft`;
-  const parts = [number, f.overhangIn > 0 ? `${f.overhangIn}-inch eaves off` : 'no eaves taken off'];
-  if (job === 'garage') {
-    const kept = r.segments.filter((s) => !choices.excluded.includes(s.n)).map((s) => s.n);
-    parts.push(`from ${[faceWords(r, kept) || 'no faces', showsUnmatched && !choices.unmatchedOut ? noData : ''].filter(Boolean).join(' and ')}`);
-  } else {
-    const leftOut = [faceWords(r, choices.excluded), showsUnmatched && choices.unmatchedOut ? noData : ''].filter(Boolean);
-    if (leftOut.length) parts.push(`${leftOut.join(' and ')} left out`);
-  }
-  return `${head} ${parts.join(', ')}. Check on site.`;
-}
-
-/**
- * Prep notes with a satellite line merged in under "From satellite lookup:". An earlier satellite
- * line is replaced (the notes should match the number applied last), the header appears once,
- * the estimator's own lines are kept, and the result stays within the notes' 2,000 characters.
- */
-export function mergeNotes(existing: string | null, line: string): string {
-  const lines = (existing ?? '').split('\n').filter((l) => !l.trim().startsWith(LINE_START));
-  const at = lines.findIndex((l) => l.trim() === NOTES_HEADER);
-  if (at >= 0) lines.splice(at + 1, 0, line);
-  else {
-    while (lines.length && !lines.at(-1)!.trim()) lines.pop();
-    lines.push(NOTES_HEADER, line);
-  }
-  return lines.join('\n').trim().slice(0, 2000);
-}
-
 // ---------------------------------------------------------------------------------------------
 // The map: Web Mercator, as Google's static maps draw it
 // ---------------------------------------------------------------------------------------------
@@ -736,12 +990,14 @@ export function mapFrame(center: LatLng, zoom: number) {
 // Requests to the app's own routes
 // ---------------------------------------------------------------------------------------------
 
-const lookupIds = { estimateId: z.uuid().optional(), areaId: z.uuid().optional(), fresh: z.boolean().optional() };
+const lookupIds = { estimateId: z.uuid().optional(), areaId: z.uuid().optional(), fresh: z.boolean().optional(), replaces: z.uuid().optional() };
 
 /**
  * POST /api/roof: an address, or a spot on the map (the estimator tapped the right roof).
  * estimateId and areaId say which area it is for; both are left out on the Roof lookup page.
- * `fresh` skips a saved lookup of the same house and pays for a new one ("Look up again").
+ * `fresh` skips a saved lookup of the same house and pays for a new one ("Look up again", New
+ * lookup); `replaces` is the lookup it replaces on screen, whose house check the new one keeps when
+ * both found the same house (lib/roof/log inheritCheck).
  */
 export const roofRequestSchema = z.union([
   z.strictObject({ ...lookupIds, address: z.string().trim().min(5).max(200) }),

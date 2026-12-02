@@ -6,6 +6,7 @@ import { fieldAppointmentSchema, type FieldAppointment } from '@/lib/appointment
 import type { PricingBundle, Role, Tier } from '@/lib/pricing';
 import type { EstimateDraft } from '@/lib/sync/draft';
 import { CREW_DB_NAME, FIELD_DB_NAME, purgeAppointmentCopies } from './appointmentCopies';
+import type { SavedRoofLookup } from './savedLookups';
 
 export type SyncState =
   | 'local' // incomplete; not ready to sync yet
@@ -83,6 +84,7 @@ class KoalaDB extends Dexie {
   estimates!: Table<LocalEstimate, string>;
   meta!: Table<MetaRow, string>;
   photos!: Table<LocalPhoto, string>;
+  roofLookups!: Table<SavedRoofLookup, string>;
 
   constructor() {
     super(FIELD_DB_NAME);
@@ -92,6 +94,12 @@ class KoalaDB extends Dexie {
     });
     this.version(2).stores({
       photos: 'id, estimateId, areaId, ownerId, state',
+    });
+    // P1-B: satellite lookups saved on the phone (lib/offline/savedLookups), one per house: the
+    // estimate (none on the Roof lookup page) and its address. Only adds a table: a phone holding
+    // unsynced estimates and photos keeps every row and index it had (db.upgrade.test.ts).
+    this.version(3).stores({
+      roofLookups: 'key, ownerId, estimateId, lookupId, *addressKeys, savedAt',
     });
   }
 }
@@ -149,13 +157,22 @@ export async function getCachedAppointments(userId: string): Promise<CachedAppoi
 }
 
 /**
+ * The satellite lookups saved on this phone (customers' addresses) of everyone but this person:
+ * they are only a copy of the server's, so they go when someone else uses the phone. One with a
+ * change still waiting to be saved stays, parked for its owner as an unsynced estimate is.
+ */
+export async function keepOnlyRoofLookupsOf(userId: string): Promise<void> {
+  await db().roofLookups.filter((r) => r.ownerId !== userId && !r.unsent).delete();
+}
+
+/**
  * When a different user signs in on this device, drop the previous user's *synced* copies
  * (they are safe on the server) and the cached bundle. Unsynced work is kept, hidden, until
  * its owner signs back in, so nothing typed in an attic is ever lost. Booked visits are only ever
  * a copy of the server's: every user's but the one signing in goes (customer names, phones and
  * addresses never stay on a shared phone for the next person), here and in the crew app's database
  * (a crew member's installs left on a tablet the estimator now uses: the crew app's own purge never
- * runs here).
+ * runs here). The satellite lookups saved on the phone (P1-B) go the same way: everyone's but theirs.
  */
 export async function switchUser(profile: CachedProfile): Promise<void> {
   const prev = await getMeta<CachedProfile>(META.profile);
@@ -169,6 +186,7 @@ export async function switchUser(profile: CachedProfile): Promise<void> {
   }
   const mine = appointmentsKey(profile.userId);
   await db().meta.where('key').startsWith(APPOINTMENTS_PREFIX).and((r) => r.key !== mine).delete();
+  await keepOnlyRoofLookupsOf(profile.userId);
   await purgeAppointmentCopies(profile.userId, { databases: [CREW_DB_NAME] });
   await setMeta(META.profile, profile);
 }

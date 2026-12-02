@@ -85,6 +85,47 @@ step('add attic area, measured with the Measure tool, with a photo');
 await page.getByRole('button', { name: '+ Attic' }).click();
 await page.getByRole('button', { name: /Measure this area/ }).click();
 const sheet = page.getByRole('dialog', { name: /Measure/ });
+// P1-E: a new measurement opens with no warnings (they come once a box is left, or on Done).
+await sheet.getByLabel('A · Width').waitFor();
+check((await sheet.getByTestId('measure-errors').count()) === 0 && (await sheet.getByText(/^Enter [AB] \(/).count()) === 0, 'Measure opens on a new measurement with no warning before any input');
+// P1-E: "Rectangle" fits its chip (it ran past its edge at 15 px).
+const rectFits = () =>
+  sheet.locator('[data-shape-label]').evaluateAll((els) => els.filter((e) => e.textContent === 'Rectangle').map((e) => e.scrollWidth <= e.closest('button').clientWidth && e.closest('button').scrollWidth <= e.closest('button').clientWidth));
+check((await rectFits()).every(Boolean), 'the Rectangle chip fits its word');
+// P1-E: the custom grid. The first tap no longer moves the grid down (the line above it changed height);
+// dragging a corner moves it (with a magnifier) and keeps the corners; nothing selects text.
+{
+  await sheet.getByRole('radiogroup', { name: 'Shape' }).getByRole('radio', { name: 'Custom' }).click();
+  const grid = sheet.getByTestId('shape-grid');
+  await grid.scrollIntoViewIfNeeded();
+  /** A grid point (squares from the top left) on the screen. */
+  const gridAt = async (gx, gy) => {
+    const b = await grid.boundingBox();
+    const k = b.width / 312;
+    return [b.x + (6 + gx * 12.5) * k, b.y + (6 + gy * 12.5) * k];
+  };
+  const before = await grid.boundingBox();
+  await page.touchscreen.tap(...(await gridAt(4, 4)));
+  const after = await grid.boundingBox();
+  check((await grid.getAttribute('data-corners')) === '1' && JSON.stringify(before) === JSON.stringify(after), `the grid stays put on the first tap (${JSON.stringify(before)} → ${JSON.stringify(after)})`);
+  await page.touchscreen.tap(...(await gridAt(16, 4)));
+  await page.touchscreen.tap(...(await gridAt(16, 14)));
+  check((await grid.getAttribute('data-corners')) === '3' && (await sheet.getByTestId('measure-errors').count()) === 0, 'three corners tapped, and no warning while drawing');
+  const corner = () => grid.locator('circle[data-corner="2"]').evaluate((c) => `${c.getAttribute('cx')},${c.getAttribute('cy')}`);
+  const was = await corner();
+  const from = await gridAt(16, 14);
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  await page.mouse.move(from[0] + 26, from[1] + 26, { steps: 6 });
+  check((await sheet.getByTestId('grid-loupe').count()) === 1, 'a magnifier shows while a corner is dragged');
+  await page.screenshot({ path: SHOTS + '03a0-grid-drag.png' });
+  await page.mouse.up();
+  check((await grid.getAttribute('data-corners')) === '3' && (await corner()) !== was, `dragging a corner moves it (${was} → ${await corner()}) and keeps 3 corners`);
+  check((await grid.evaluate((el) => getComputedStyle(el).userSelect)) === 'none', 'the grid never selects text');
+  await sheet.getByRole('button', { name: 'Clear', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Tap to clear' }).click();
+  await sheet.getByRole('radiogroup', { name: 'Shape' }).getByRole('radio', { name: 'Rectangle' }).click();
+}
 await sheet.getByLabel('A · Width').fill('42');
 await sheet.getByLabel('B · Depth').fill(`30'`);
 await sheet.getByRole('button', { name: '+ Add cutout' }).click();
@@ -93,6 +134,14 @@ await sheet.getByLabel('A · Width').nth(1).fill('6');
 await sheet.getByLabel('B · Depth').nth(1).fill('10');
 check((await sheet.getByText('1,200', { exact: true }).count()) > 0, 'measure sheet: 42 × 30 minus a 6 × 10 chimney → 1,200 net');
 await page.screenshot({ path: SHOTS + '03a-measure.png' });
+// P1-E: at 375 x 667 the sheet fits without scrolling sideways, and both Rectangle chips (the cutout's too) fit.
+await page.setViewportSize({ width: 375, height: 667 });
+check(
+  (await rectFits()).length === 2 && (await rectFits()).every(Boolean) && (await sheet.evaluate((el) => el.scrollWidth <= el.clientWidth)),
+  'at 375 x 667: no sideways scroll, and the Rectangle chips fit (the cutout\'s too)',
+);
+await page.screenshot({ path: SHOTS + '03a-measure-375.png' });
+await page.setViewportSize(phone.viewport);
 await sheet.getByRole('button', { name: 'Use 1,200 sq ft' }).click();
 check((await page.getByLabel('Square feet').inputValue()) === '1200', 'measured net fills the area square feet');
 check((await page.getByText(/Floor: rectangle, 1 cutout · 1,200 sq ft net/).count()) === 1, 'area card shows what was measured');
@@ -220,6 +269,9 @@ step('pitch from a photo of the gable, in Measure');
   await pitchBox.fill('30 deg');
   check((await measure.getByText('1,260 sq ft footprint × pitch (30° = 6.93/12 → ×1.155)').count()) === 1, 'a pitch typed as "30 deg" is 6.93/12 (×1.155)');
   check((await measure.getByRole('button', { name: 'Use 1,395 sq ft' }).count()) === 1, '1,260 sq ft × 1.155 − 60 sq ft chimney → 1,395 sq ft');
+  // P1-E: a pitch out of range says so under the box.
+  await pitchBox.fill('99');
+  check((await measure.getByText('Pitch must be 0-24/12 or 0-63°', { exact: true }).count()) === 1 && (await pitchBox.getAttribute('aria-invalid')) === 'true', "pitch '99' shows the inline error 'Pitch must be 0-24/12 or 0-63°'");
   await pitchBox.fill('100');
   check(
     (await measure.getByText('Pitch "100" would be 100/12, steeper than 24/12. Type the rise per 12, e.g. 6/12, or degrees, e.g. 30°.').count()) === 1,
@@ -662,6 +714,30 @@ const roofCalls = () => {
   }
 };
 const roofImageLoaded = () => page.waitForFunction(() => { const i = document.querySelector('[role=dialog] img'); return i && i.complete && i.naturalWidth === 1280; });
+// P1-G: the printed report is made only for paper. The browser's own print (beforeprint) puts it on
+// the page with the numbers as they are then, and afterprint takes it off again; so every check of
+// the paper puts it on first (and again after a change: it is not kept up to date between prints).
+const onPaper = () => page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
+const offPaper = () => page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+const paperPhoto = () => page.waitForFunction(() => document.querySelector('#roof-report img')?.getAttribute('src')?.startsWith('data:image/jpeg'), null, { timeout: 15000 });
+/**
+ * window.print as a stand-in: what the print dialog would capture (the page title for the PDF's
+ * name, and whether the report was on the page with its photo painted), then afterprint.
+ */
+const stubPrint = () =>
+  page.evaluate(() => {
+    window.__printedAs = undefined;
+    window.print = () => {
+      window.__printedAs = document.title;
+      const img = document.querySelector('#roof-report img');
+      window.__paperAtPrint = Boolean(img && img.getAttribute('src')?.startsWith('data:image/jpeg') && img.complete && img.naturalWidth === 960);
+      window.dispatchEvent(new Event('afterprint'));
+    };
+  });
+const printedAs = async () => {
+  await page.waitForFunction(() => window.__printedAs !== undefined, null, { timeout: 15000 });
+  return page.evaluate(() => window.__printedAs);
+};
 await page.goto(BASE + '/field');
 await page.getByRole('heading', { name: 'Estimates' }).waitFor();
 await page.getByRole('button', { name: 'New estimate', exact: true }).click();
@@ -727,6 +803,34 @@ const faceSpot = (n) =>
     });
     return ok ? { x: ok.x, y: ok.y } : null;
   }, n);
+/**
+ * The photo under the roof lines (P2-C): with a contract 1.3 answer, Google's own photo (the one the
+ * roof was measured on), inline with the lookup and placed by its outer edges, the outline on it;
+ * else the map photo alone. `scope` is the sheet or the page.
+ */
+const basePhoto = async (scope, within = '[role=dialog]') => {
+  // Google's photo loads from the lookup itself, then the lines go on.
+  await page
+    .waitForFunction((w) => {
+      const frame = document.querySelector(`${w} [data-testid="roof-frame"]`);
+      const own = frame?.querySelector('img[data-testid="roof-orthophoto"]');
+      return frame && frame.querySelector('svg [data-outline] polygon') && (!own || (own.complete && own.naturalWidth > 0));
+    }, within, { timeout: 10000 })
+    .catch(() => undefined);
+  return scope.locator('[data-testid="roof-frame"]').first().evaluate((frame) => {
+    const own = frame.querySelector('img[data-testid="roof-orthophoto"]');
+    const ring = frame.querySelector('svg [data-outline] polygon');
+    const a = own?.getBoundingClientRect();
+    const b = ring?.getBoundingClientRect();
+    return {
+      base: frame.getAttribute('data-base'),
+      own: own ? { loaded: own.complete && own.naturalWidth > 0, inline: /^data:image\/(jpeg|png);base64,/.test(own.getAttribute('src') ?? '') } : null,
+      // The outline lies on Google's photo (its bounds hold the roof).
+      under: Boolean(a && b && b.left >= a.left - 1 && b.right <= a.right + 1 && b.top >= a.top - 1 && b.bottom <= a.bottom + 1),
+      mapPhoto: frame.querySelector('img[alt^="Aerial photo"]')?.naturalWidth ?? 0,
+    };
+  });
+};
 /** Opens a part of the roof in the list under Adjust, so its face switches show (P0-C). */
 const openPart = async (scope, name) => {
   const b = scope.getByRole('button', { name: `${name}: each face` });
@@ -751,6 +855,16 @@ check((await roof.locator('[role=status]').innerText()) === 'Found the roof.', '
 check(await focusIs(() => document.activeElement?.id === 'roof-result-head'), 'after the lookup, focus is on the result heading (P0-A)');
 const roofLast = JSON.parse(execSync(`cat ${process.env.E2E_STORAGE}/roof-last.json`).toString());
 check(roofLast.address === '12 Elkton Rd, Newark, DE 19711' && roofLast.key, 'Roof Takeoff is asked for the whole address with the partner key: ' + roofLast.address);
+check(roofLast.aroundM === '30', `and for Google's files 30 m around the house, to see a detached garage (contract 1.3 aroundM): ${roofLast.aroundM}`);
+{
+  // P2-C: the stand-in answers 12 Elkton Rd the contract 1.3 way, with Google's own photo of it.
+  const b = await basePhoto(roof);
+  check(
+    b.base === 'solar' && b.own?.loaded && b.own.inline && b.under && b.mapPhoto === 1280,
+    `contract 1.3: Google's own photo is the base under the lines, inline with the lookup and placed by its bounds (the outline on it), the map photo behind it (P2-C): ${JSON.stringify(b)}`,
+  );
+  check((await roof.locator('[data-source-photo="solar"]').innerText()) === 'Aerial photo · Jun 2023', "the source line gives that photo's date");
+}
 const paidOnce = roofCalls().length;
 // The numbers are in the dock now (P0-A): "Which number to use" above Use.
 const roofDock = roof.locator('[data-dock]');
@@ -795,8 +909,20 @@ check(
   /ATTIC FLOOR 1,450 SQ FT/.test(await dockText()) && /ROOF DECK 1,620 SQ FT/.test(await dockText()),
   'the first readout leaves the lower roof out until it is answered: attic floor 1,450, roof deck 1,620',
 );
-const lowerQuestion = roof.getByRole('heading', { name: 'Lower roof · 2 faces · about 580 sq ft: what is under it?' });
-check((await lowerQuestion.count()) === 1 && (await roof.getByText('Lower roof: garage, porch or addition?').count()) === 0, 'one question card for the lower roof, under the house check: "Lower roof · 2 faces · about 580 sq ft: what is under it?"');
+// Open issue 3 (wave 2): the lower roof is said by one number, its floor inside the walls (was "about
+// 580 sq ft" here and on its pill, "+520 sq ft" in the dock and the Garage area).
+const lowerQuestion = roof.getByRole('heading', { name: 'Lower roof · 520 sq ft inside the walls: what is under it?' });
+check((await lowerQuestion.count()) === 1 && (await roof.getByText('Lower roof: garage, porch or addition?').count()) === 0, 'one question card for the lower roof, under the house check: "Lower roof · 520 sq ft inside the walls: what is under it?"');
+// The dock says one thing at a time, the house first (RoofLookup.tsx: the house, then a lower roof
+// nobody has answered): its "+520 sq ft lower roof?" line is checked against the pill once the house
+// is checked (the tapped roof below).
+check(
+  (await roof.locator('svg [data-pill][data-state="ask"]').allTextContents()).join('|') === '520?' &&
+    (await roof.locator('[data-dock]').getByRole('button', { name: 'Check the house first: tap Right house.' }).count()) === 1 &&
+    (await roof.locator('[data-dock]').getByRole('button', { name: /lower roof\?/ }).count()) === 0 &&
+    !/580/.test(await roof.locator('#roof-lower-question').innerText()),
+  'the same one number on its pill on the photo ("520?") and in the question, never 580 beside it; the dock asks for the house check first',
+);
 check(
   (await roof.locator('#roof-lower-question').getByRole('button').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Garage | Living space | Leave out',
   'with three answers: Garage, Living space, Leave out',
@@ -825,19 +951,14 @@ await page.screenshot({ path: SHOTS + '03e1-roof-lower-question.png' });
   check(link && link.height >= 44, `the dock's "why not yet" link is 44 px tall to tap (${link?.height})`);
 }
 await roof.getByRole('button', { name: 'Living space', exact: true }).click();
-// The answer's toast offers Undo, and Tab reaches it from inside the modal sheet (review: it was outside its focus trap).
-{
-  await page.getByText('Lower roof: Living space · attic floor 1,970', { exact: true }).waitFor({ timeout: 3000 });
-  let reached = false;
-  for (let i = 0; i < 80 && !reached; i++) {
-    await page.keyboard.press('Tab');
-    reached = await page.evaluate(() => document.activeElement?.textContent === 'Undo' && document.activeElement.closest('[data-toast-region]') !== null);
-  }
-  const inSheet = await page.evaluate(() => document.activeElement?.closest('[role=dialog]') !== null || document.activeElement?.closest('[data-toast-region]') !== null);
-  check(reached && inSheet, "Tab in the sheet reaches the toast's Undo (and stays in the sheet and its toast)");
-  await page.keyboard.press('Tab');
-  check(await page.evaluate(() => document.activeElement?.closest('[role=dialog]') !== null), 'and goes on into the sheet from there');
-}
+// Open issue 2 (wave 2): answered while the house check is open, no toast comes up over it (its Undo
+// toast covered "Right house" at 375x667); the dock's number shows the change. The toast with Undo,
+// and Tab reaching it in the sheet, are checked below once the house is checked (a face tapped).
+await page.waitForTimeout(600);
+check(
+  (await page.locator('[data-toast-region]', { hasText: /Lower roof|Living space/ }).count()) === 0 && (await page.locator('[data-toast-region] button').count()) === 0 && /ATTIC FLOOR 1,970 SQ FT/.test(await dockText()),
+  'answered while the house check is open: no toast over it; the dock goes to 1,970',
+);
 check(
   /ATTIC FLOOR 1,970 SQ FT Blown-in/.test(await dockText()) && /ROOF DECK 2,170 SQ FT Spray foam/.test(await dockText()),
   'answered Living space: readout tiles in the dock read 1,970 and 2,170 sq ft at a 12" overhang (today\'s numbers), porch left out',
@@ -858,13 +979,29 @@ const roofText = await roof.innerText();
 check((await roofDock.getByRole('radiogroup', { name: 'Which number to use' }).count()) === 1 && (await roofDock.locator('[aria-live=polite]').count()) >= 1, 'the dock holds "Which number to use", announced politely when it changes');
 check((await roof.getByRole('radio', { name: /Attic floor/ }).getAttribute('aria-checked')) === 'true', 'an attic measured on the floor starts on the attic floor');
 check(roofText.includes('Finished attic rooms, cathedral ceilings and knee walls are not in these numbers. Measure them on site.'), 'says the attic numbers leave out finished rooms, cathedral ceilings and knee walls');
+// P1-F: an attic's "Check on site" holds the on-site checklist (was the line "Attic access: where it
+// is and how big."); a 6/12 roof has no knee-wall prompt, and a roof with no rakes no rake overhang.
+check(
+  (await roof.locator('[data-checklist]').count()) === 1 &&
+    (await roof.getByRole('radiogroup', { name: 'Knee walls' }).count()) === 1 &&
+    (await roof.getByRole('radiogroup', { name: 'Finished or cathedral rooms' }).count()) === 1 &&
+    (await roof.getByRole('radiogroup', { name: 'Attic access' }).count()) === 1 &&
+    !roofText.includes('Attic access: where it is') &&
+    !roofText.includes('Steep roof') &&
+    (await roof.getByRole('button', { name: /^Rake overhang/ }).count()) === 0,
+  "Check on site holds the on-site checklist (knee walls, finished or cathedral rooms, attic access); no knee-wall prompt at 6/12 and no rake overhang on a roof without rakes (P1-F)",
+);
 // P0-F: roofing squares, bundles, waste, edges and materials left the field screens (they stay on the
 // report and in Copy summary). The waste checks that were here (hip 15% to start, cut-up 20%: 29
 // squares and 87 bundles, a typed 0%: 24 and 72, a typed 80 kept to 50) are in lib/roof/roofing.test.ts.
 check((await roof.getByRole('button', { name: /^More details/ }).count()) === 0 && !/Drip edge|Bundles|Order with/.test(roofText), 'no roofing squares, bundles, drip edge or order on the sheet');
+// Open issue 4 (wave 2): the sheet's dock holds its two tiles only at 375 px, so the pitch is under the
+// photo, drawn as a reading (sign label and gauge numerals, as in the page's dock), not the end of a line.
 check(
-  /Footprint 2,340 sq ft · Around the house 184 ft/.test(roofText) && /Pitch 6\/12/.test(await roof.locator('#roof-house-check').innerText()),
-  'Insulation details: footprint 2,340 sq ft, 184 ft around the house (porch walls left out); main pitch 6/12 under the photo (the sheet\'s dock holds the two tiles)',
+  /Footprint 2,340 sq ft · Around the house 184 ft/.test(roofText) &&
+    /^PITCH\s*6\/12$/i.test((await roof.locator('#roof-house-check [data-pitch]').innerText()).trim()) &&
+    (await roof.locator('#roof-house-check [data-pitch] .gauge-m').count()) === 1,
+  'Insulation details: footprint 2,340 sq ft, 184 ft around the house (porch walls left out); main pitch 6/12 under the photo as a reading (the sheet\'s dock holds the two tiles)',
 );
 check(
   (await roof.locator('#roof-house-check').getByText("Google placed this address roughly, so the white outline may be on a neighbour's house.").count()) === 1,
@@ -872,12 +1009,13 @@ check(
 );
 check((await roof.getByText('Medium-detail photo: check the pitch on site.').count()) === 1 && (await roof.getByText(/Lower-detail imagery/).count()) === 0, "Roof Takeoff's warnings become the confidence reasons, a medium-detail photo said once (P0-E)");
 check((await roof.getByText('Confidence: Check', { exact: true }).count()) === 1, 'one confidence level: Check');
-// Answered: the same layout (the answer's toast with Undo is still up, so only the boxes are checked).
+// Answered: the same layout, and nothing over "Right house": a tap on its middle reaches it at both
+// sizes (open issue 2: the answer's toast covered it at 375x667, so only the boxes were checked).
 await roof.evaluate((d) => d.scrollTo(0, 0));
-await firstScreen(roof, 'the area sheet, answered', { tappable: false });
+await firstScreen(roof, 'the area sheet, answered');
 await page.setViewportSize({ width: 375, height: 667 });
 await roof.evaluate((d) => d.scrollTo(0, 0));
-await firstScreen(roof, 'the area sheet, answered', { tappable: false });
+await firstScreen(roof, 'the area sheet, answered');
 await page.screenshot({ path: SHOTS + '03e0-roof-result-375x667.png' });
 await page.setViewportSize(phone.viewport);
 await roof.evaluate((d) => d.scrollTo(0, 0));
@@ -887,7 +1025,10 @@ const facesBox = await roof.getByRole('heading', { name: 'Roof faces' }).boundin
 const onSiteBox = await roof.getByRole('heading', { name: 'Check on site' }).boundingBox();
 check(adjustBox && facesBox && onSiteBox && rightHouseBox.y < adjustBox.y && adjustBox.y < facesBox.y && facesBox.y < onSiteBox.y, 'then Adjust: the overhang, the faces, what to check on site');
 check((await roof.getByText('12 Elkton Rd, Newark, DE 19711, USA').count()) === 1 && (await roof.getByText('Aerial photo · Jun 2023').count()) === 1, "shows the address Google matched, and the photo's month in the source line");
-check((await roof.getByText('Good photo', { exact: true }).count()) === 0 && /Photo Jun 2023 · Pitch 6\/12/.test(roofText), 'no "Good photo" beside "check the pitch": one confidence row (P0-E)');
+check(
+  (await roof.getByText('Good photo', { exact: true }).count()) === 0 && /Photo Jun 2023/.test(await roof.locator('#roof-house-check').innerText()) && (await roof.locator('#roof-house-check [data-pitch]').count()) === 1,
+  'no "Good photo" beside "check the pitch": one confidence row (P0-E), the photo and the pitch in it',
+);
 // P0-C: one row per part of the roof under Adjust, each with one switch; a part's faces show when it is opened.
 check(
   (await roof.getByRole('switch', { name: 'Porch or flat roof: over the attic' }).getAttribute('aria-checked')) === 'false' &&
@@ -935,6 +1076,26 @@ check(
   'the four edges are drawn on the photo in their colours, each on an ink casing (the eave blue, not the outline\'s white)',
 );
 check((await roof.locator('svg [data-edge-label]').evaluateAll((els) => els.map((e) => e.getAttribute('data-edge-label')))).includes('50 ft'), 'with their lengths on them (the ridge: 50 ft)');
+// The deferred review finding (wave 2): each edge type is also told apart without colour (eave blue and
+// rake violet look alike when red-blind): solid, heavier, dashes or dots, the same in the map key.
+{
+  const lines = await roof.locator('svg [data-edge]').evaluateAll((gs) =>
+    gs.map((g) => {
+      const line = g.querySelectorAll('polyline')[1];
+      return { type: g.getAttribute('data-edge'), dash: line.getAttribute('stroke-dasharray') ?? 'solid', width: line.getAttribute('stroke-width') };
+    }),
+  );
+  const byType = new Map(lines.map((l) => [l.type, `${l.dash}|${l.width}`]));
+  const keys = await mapKey.locator('svg[data-edge-key]').evaluateAll((svgs) => svgs.map((v) => `${v.getAttribute('data-edge-key')}=${v.querySelectorAll('line')[1].getAttribute('stroke-dasharray') ?? 'solid'}`));
+  check(
+    byType.size === 4 && new Set(byType.values()).size === 4 && byType.get('eave') === 'solid|2.5' && /^solid\|3\.75$/.test(byType.get('ridge')) && byType.get('valley') !== 'solid|2.5' && byType.get('break') !== 'solid|2.5',
+    `each edge type has its own line, not only its colour (the ridge heavier, the valley dotted, the pitch break dashed): ${[...byType].map(([k, v]) => `${k} ${v}`).join(', ')}`,
+  );
+  check(
+    keys.length === 4 && keys.every((k) => { const [type, dash] = k.split('='); return (byType.get(type) ?? '').startsWith(`${dash}|`); }),
+    `and the map key draws each type with the line it has on the photo: ${keys.join(', ')}`,
+  );
+}
 await page.screenshot({ path: SHOTS + '03e3b-roof-edges-view.png' });
 await roof.getByRole('radio', { name: 'Faces' }).click();
 check((await roof.locator('svg [data-edge]').count()) === 0 && (await mapKey.count()) === 0, 'Faces again: the edges and their key go');
@@ -956,7 +1117,9 @@ await page.setViewportSize(phone.viewport);
 // Print: the one-page report is the only thing on the page.
 const report = page.getByTestId('roof-report');
 check(!(await report.isVisible()), 'the report is not on the screen');
-await page.waitForFunction(() => document.querySelector('#roof-report img')?.getAttribute('src')?.startsWith('data:image/jpeg'), null, { timeout: 15000 });
+check((await report.count()) === 0, 'nor on the page at all until a print: a face toggle never renders it or paints its photo (P1-G)');
+await onPaper();
+await paperPhoto();
 await page.emulateMedia({ media: 'print' });
 check((await report.isVisible()) && !(await roof.isVisible()), 'in print, only the report shows');
 const reportText = (await report.innerText()).replace(/\s+/g, ' ');
@@ -998,17 +1161,16 @@ const areaPdf = await page.pdf({ path: SHOTS + 'roof-report-area.pdf', format: '
 check(PDF_PAGES(areaPdf) === 1, 'the report prints on one letter page');
 await page.emulateMedia({ media: 'screen' });
 check(!(await report.isVisible()) && (await roof.isVisible()), 'back on screen, the sheet shows again');
+await offPaper();
+check((await report.count()) === 0, 'after the print the report leaves the page again (P1-G)');
 // Print or save PDF: the page is named after the house while printing (the saved PDF's file name), then back.
-await page.evaluate(() => {
-  window.print = () => {
-    window.__printedAs = document.title;
-    window.dispatchEvent(new Event('afterprint'));
-  };
-});
+await stubPrint();
 const titleBefore = await page.title();
 await roof.getByRole('button', { name: 'More actions' }).click();
 await roof.getByRole('menuitem', { name: 'Print or save PDF' }).click();
-check((await page.evaluate(() => window.__printedAs)) === 'Roof takeoff - 12 Elkton Rd, Newark, DE 19711, USA' && (await page.title()) === titleBefore, 'Print names the PDF after the house, then puts the page title back');
+check((await printedAs()) === 'Roof takeoff - 12 Elkton Rd, Newark, DE 19711, USA' && (await page.title()) === titleBefore, 'Print names the PDF after the house, then puts the page title back');
+check((await page.evaluate(() => window.__paperAtPrint)) === true, 'Print puts the report on the page with its photo painted before the print dialog opens (P1-G)');
+check((await report.count()) === 0, 'and takes it off after');
 
 await roof.getByRole('button', { name: 'More actions' }).click();
 await roof.getByRole('menuitem', { name: 'Copy summary' }).click();
@@ -1028,6 +1190,17 @@ check(
 await roof.getByRole('button', { name: 'Right house', exact: true }).click();
 check(!(await useFloor.isDisabled()), 'Use works once the estimator says it is the house');
 check((await roof.getByText(/Google placed this address roughly/).count()) === 0, 'and the rough-placement warning goes');
+// P1-A: the check is kept with the lookup, with who made it and when.
+check(
+  /Right house · Photo Jun 2023/.test(await roof.locator('#roof-house-check').innerText()) &&
+    /^Confirmed today \d{1,2}:\d{2} [AP]M by Eddie$/.test((await roof.locator('[data-house-checked]').innerText()).trim()),
+  'the house check says who checked it and when: "Confirmed today 7:30 AM by Eddie"',
+);
+await waitForDb(
+  `select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711' and confirmed_by = '${EST.id}' and confirmed_at > now() - interval '10 minutes'`,
+  '1',
+  'and it is saved with the lookup, as the estimator who checked it',
+);
 // P0-B: a face tapped on the photo counts it or leaves it out, the dock follows, and a toast offers Undo.
 await roof.evaluate((d) => d.scrollTo(0, 0));
 {
@@ -1042,6 +1215,22 @@ await roof.evaluate((d) => d.scrollTo(0, 0));
   check((await roof.locator('svg [data-highlight="3"]').count()) === 1, 'and face 3 is picked out on the photo');
   await roof.evaluate((d) => d.scrollTo(0, 0));
   await page.screenshot({ path: SHOTS + '03e1b-roof-face-tapped.png' });
+  // The toast offers Undo, and Tab reaches it from inside the modal sheet (review: it was outside its
+  // focus trap). Moved here from the lower roof's answer, which no longer has a toast while the house
+  // check is open (open issue 2).
+  {
+    // From the dock's Use (the sheet's last control), so the toast is still up when Tab gets there.
+    await roof.getByRole('button', { name: /^Use / }).focus();
+    let reached = false;
+    for (let i = 0; i < 80 && !reached; i++) {
+      await page.keyboard.press('Tab');
+      reached = await page.evaluate(() => document.activeElement?.textContent === 'Undo' && document.activeElement.closest('[data-toast-region]') !== null);
+    }
+    const inSheet = await page.evaluate(() => document.activeElement?.closest('[role=dialog]') !== null || document.activeElement?.closest('[data-toast-region]') !== null);
+    check(reached && inSheet, "Tab in the sheet reaches the toast's Undo (and stays in the sheet and its toast)");
+    await page.keyboard.press('Tab');
+    check(await page.evaluate(() => document.activeElement?.closest('[role=dialog]') !== null), 'and goes on into the sheet from there');
+  }
   await page.getByRole('button', { name: 'Undo' }).click();
   check(
     (await roof.getByRole('switch', { name: 'Face 3: over the attic' }).getAttribute('aria-checked')) === 'true' && /ATTIC FLOOR 1,970 SQ FT/.test(await dockText()),
@@ -1090,12 +1279,25 @@ check(
   'the area is scrolled to what was set (it was below the fold)',
 );
 await page.screenshot({ path: SHOTS + '03e4b-roof-used-toast.png' });
-// P0-D: the prep-note line is one short line (was three sentences, 230 characters, with every face's pitch).
-check(
-  (await page.getByLabel('Prep notes / obstructions').inputValue()) ===
-    'From satellite lookup:\n• Satellite (Google imagery Jun 2023): roof deck about 1,530 sq ft, 18-inch eaves off, faces 3, 4 and 5 left out. Check on site.',
-  'a line goes into the prep notes: what the number is and what was left out',
-);
+// P1-A: the prep notes stay the estimator's own (Use wrote a machine line into them); where the number
+// came from is a small tag on the area and one short line: the number, the eaves, what was left out
+// and who checked the house.
+check((await page.getByLabel('Prep notes / obstructions').inputValue()) === '', 'the prep notes are unchanged after Use (still empty)');
+{
+  const source = page.locator('[data-roof-source]');
+  const said = ((await source.textContent()) ?? '').replace(/\s+/g, ' ');
+  check(
+    (await source.count()) === 1 &&
+      said.includes('Satellite · Check · Jun 2023') &&
+      said.includes('Roof deck 1,530 sq ft, 18" eaves off, faces 3, 4 and 5 left out. House checked by Eddie.'),
+    `the area says where its number came from: "Satellite · Check · Jun 2023" and what the number is, what was left out and who checked the house (${said})`,
+  );
+  await source.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: SHOTS + '03e4c-roof-source-tag.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: SHOTS + '03e4d-roof-source-tag-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+}
 await lookupButton.click();
 check(
   /ATTIC FLOOR 1,370 SQ FT/.test(await dockText()) &&
@@ -1105,6 +1307,11 @@ check(
 );
 await roof.getByRole('button', { name: 'Close' }).click();
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and (result->>'footprintM2')::numeric = 217 and address_key = '12 elkton rd newark de 19711'`, '1', 'the lookup is logged with its result and match key');
+await waitForDb(
+  `select (choices->>'overhangIn') || ' ' || (choices #>> '{roles,f3-4}') from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711'`,
+  '18 garage',
+  'and with the choices: the 18" eaves and the lower roof answered Garage (P1-A)',
+);
 
 step('satellite: another area of the same house shares the lookup');
 await page.getByRole('button', { name: '+ Walls' }).click();
@@ -1155,6 +1362,84 @@ await page.screenshot({ path: SHOTS + '03i-roof-walls-applied.png', fullPage: tr
   await wallSheet.getByRole('button', { name: 'Use 1,440 sq ft' }).click();
   check((await page.getByLabel('Square feet').inputValue()) === '1440' && (await page.getByText(unfinishedText).count()) === 0, '"Finish measuring" opens Measure; 8 ft again is 1,440 sq ft');
 }
+// P1-D: the walls sheet has a wall height (8, 9 or 10 ft) and stories: 8 ft gives what typing 8 ft in
+// Measure gave, 1,440 sq ft, and goes into Measure the same way (no new lookup).
+{
+  await page.getByRole('button', { name: /Look up from the address/ }).click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 5000 });
+  check(
+    (await roof.getByRole('button', { name: 'Use 180 ft as the wall run' }).count()) === 1 && (await roof.getByRole('radiogroup', { name: 'Wall height' }).getByRole('radio', { checked: true }).count()) === 0,
+    'with no wall height picked, the walls sheet still offers the wall run (the path above)',
+  );
+  await roof.getByRole('radiogroup', { name: 'Wall height' }).getByRole('radio', { name: '8 ft', exact: true }).click();
+  check(
+    ((await roof.locator('[data-wall-setup]').innerText()).replace(/\s+/g, ' ')).includes('Wall area ≈ 180 ft × 8 ft = 1,440 sq ft') && (await roof.getByRole('button', { name: 'Use 1,440 sq ft' }).isEnabled()),
+    'the wall height at 8 ft: "Wall area ≈ 180 ft × 8 ft = 1,440 sq ft" and Use 1,440 sq ft, what typing 8 ft in Measure gave',
+  );
+  {
+    const steppers = await roof.locator('[data-wall-setup] [role=radio]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
+    check(steppers.length === 6 && steppers.every((h) => h >= 44), `the height and stories steppers are full tap targets (${steppers.map(Math.round).join(', ')} px)`);
+  }
+  await page.screenshot({ path: SHOTS + '03i4-roof-walls-height.png' });
+  await roof.getByRole('button', { name: 'Use 1,440 sq ft' }).click();
+  await roof.waitFor({ state: 'detached' });
+  check(
+    (await page.getByLabel('Square feet').inputValue()) === '1440' && (await page.getByText(/Walls: wall run, 8 high/).count()) === 1 && roofCalls().length === paidOnce,
+    'Use puts the run and the 8 ft height into Measure: 1,440 sq ft, with no new lookup',
+  );
+}
+
+// P1-E: Measure on an estimate with a satellite lookup. The lookup's footprint and main pitch are
+// shown, the pitch is one tap, an attic on the roof deck (spray foam) starts on the Roofline, and a
+// gable photo that reads more than 1/12 off the satellite's pitch says so.
+step('satellite: Measure shows the lookup, and a roof-deck attic starts on the Roofline');
+{
+  await noToast();
+  const atticCard = page.getByRole('button', { name: /^Attic/ });
+  if ((await atticCard.getAttribute('aria-expanded')) !== 'true') await atticCard.click();
+  await page.getByRole('button', { name: /Measure this area/ }).click();
+  const measure = page.getByRole('dialog', { name: /^Measure/ });
+  await measure.getByTestId('satellite-hint').waitFor();
+  check((await measure.getByTestId('satellite-hint').innerText()).trim() === 'Satellite: footprint 2,340 · pitch 6/12', 'Measure shows "Satellite: footprint 2,340 · pitch 6/12"');
+  check((await measure.getByRole('radio', { name: 'Roofline' }).getAttribute('aria-checked')) === 'true', 'the attic uses the roof deck (spray foam), so its new measurement starts on the Roofline');
+  check((await measure.getByTestId('measure-errors').count()) === 0, 'and opens with no warning before any input');
+  await measure.getByRole('button', { name: 'Use 6/12 from the satellite' }).click();
+  const pitchBox = measure.getByLabel('Roof pitch (rise / 12 or degrees)');
+  check((await pitchBox.inputValue()) === '6/12' && (await measure.getByText('×1.118', { exact: true }).count()) === 1, 'one tap puts the satellite pitch in: 6/12 (×1.118), nothing retyped');
+  await page.screenshot({ path: SHOTS + '03i4-measure-satellite.png' });
+  // A photo of a 12/12 gable against the satellite's 6/12.
+  await measure.getByRole('button', { name: 'Pitch from a photo, for the roof pitch' }).click();
+  const photoSheet = page.getByRole('dialog', { name: 'Pitch from a photo for the roof pitch' });
+  await photoSheet.waitFor();
+  const steep = { W: 1600, H: 1200, L: [400, 900], P: [800, 500], R: [1200, 900], tilt: 0 };
+  await photoSheet.locator('input[type=file][capture]').setInputFiles({ name: 'steep.png', mimeType: 'image/png', buffer: Buffer.from(await page.evaluate(drawGable, steep), 'base64') });
+  const board = photoSheet.getByTestId('pitch-photo');
+  await board.waitFor();
+  for (const pt of [steep.L, steep.P, steep.R]) {
+    const box = await board.boundingBox();
+    await page.touchscreen.tap(box.x + (pt[0] * box.width) / steep.W, box.y + (pt[1] * box.height) / steep.H);
+  }
+  check((await photoSheet.getByTestId('pitch-value').innerText()).replace(/\s+/g, '') === '12.0/12', 'the photo reads 12.0/12');
+  check(
+    (await photoSheet.getByTestId('satellite-pitch-note').innerText()).trim() === 'The satellite lookup reads 6/12 for the main roof. Check this gable is on the main roof and the photo is straight on.',
+    "more than 1/12 off the satellite's 6/12: the photo sheet says to check the gable",
+  );
+  await photoSheet.getByTestId('satellite-pitch-note').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: SHOTS + '03i5-pitch-photo-vs-satellite.png' });
+  await photoSheet.getByRole('button', { name: 'Cancel' }).click();
+  await photoSheet.waitFor({ state: 'detached' });
+  check((await pitchBox.inputValue()) === '6/12', 'Cancel keeps the satellite pitch');
+  // The footprint isn't drawn yet: the first Done says what is left and keeps Measure open.
+  await measure.getByRole('button', { name: 'Done', exact: true }).click();
+  check(
+    (await measure.isVisible()) && (await measure.getByTestId('measure-errors').getByText('Enter A (width).', { exact: true }).count()) === 1,
+    'the first Done on an unfinished measurement shows what is left (the footprint sizes) and keeps Measure open',
+  );
+  // The attic as it was: no measurement, and its 1,530 sq ft from the satellite.
+  await measure.getByRole('button', { name: 'Remove this measurement' }).click();
+  await measure.waitFor({ state: 'detached' });
+  check((await page.getByLabel('Square feet').inputValue()) === '1530', 'removing the measurement leaves the 1,530 sq ft from the satellite');
+}
 
 // P0-C: the garage area starts on the part of the roof answered Garage (was: every face off, then
 // "Turn on the garage's roof faces" twice). Its readout and Use need no face switching.
@@ -1184,13 +1469,20 @@ check(/^GARAGE CEILING\s+From the roof faces turned on below\.\s+490\s+SQUARE FE
 await roof.getByRole('button', { name: 'Use 490 sq ft' }).click();
 await roof.waitFor({ state: 'detached' });
 check((await page.getByLabel('Square feet').inputValue()) === '490', 'Use puts the garage ceiling into the garage');
-check((await page.getByLabel('Prep notes / obstructions').inputValue()).includes('garage ceiling about 490 sq ft, 18-inch eaves off, from faces 3 and 4.'), 'the note says which faces the garage ceiling came from');
+// P1-A: was a line in the prep notes; now the area's source says it (the prep notes are unchanged).
+check(
+  ((await page.locator('[data-roof-source]').textContent()) ?? '').includes('Garage ceiling 490 sq ft, 18" eaves off, from faces 3 and 4.') && (await page.getByLabel('Prep notes / obstructions').inputValue()) === '',
+  "the area's source tag says which faces the garage ceiling came from (the prep notes stay empty)",
+);
 // P0-D: Undo on the toast puts the area back as it was (no size, no note), then Use again.
 await page.locator('[role=status]', { hasText: 'Square feet 490 from satellite' }).getByRole('button', { name: 'Undo' }).click();
 await page.waitForFunction(() => !document.body.innerText.includes('Square feet set to 490'), null, { timeout: 3000 }).catch(() => undefined);
 check(
-  (await page.getByLabel('Square feet').inputValue()) === '' && (await page.getByLabel('Prep notes / obstructions').inputValue()) === '' && (await page.getByText(/Square feet set to 490/).count()) === 0,
-  'Undo takes the garage ceiling back out: no size, no note, no "set to" line',
+  (await page.getByLabel('Square feet').inputValue()) === '' &&
+    (await page.getByLabel('Prep notes / obstructions').inputValue()) === '' &&
+    (await page.getByText(/Square feet set to 490/).count()) === 0 &&
+    (await page.locator('[data-roof-source]').count()) === 0,
+  'Undo takes the garage ceiling back out: no size, no note, no source, no "set to" line',
 );
 await page.getByRole('button', { name: /Look up from the address/ }).click();
 await roof.getByRole('button', { name: 'Use 490 sq ft' }).click();
@@ -1206,8 +1498,26 @@ if ((await atticHeader.getAttribute('aria-expanded')) !== 'true') await atticHea
 await page.getByRole('button', { name: /Look up from the address/ }).click();
 await roof.getByText(/Saved lookup from today/).waitFor({ timeout: 15000 });
 check(roofCalls().length === paidOnce, 'the server sends back its saved lookup instead of paying Google again');
+{
+  // Google's photo is kept apart from the saved result (roof_lookups.photo) and comes back with it.
+  const b = await basePhoto(roof);
+  check(b.base === 'solar' && b.own?.loaded && b.under, `the saved lookup brings Google's own photo back with it: ${JSON.stringify(b)}`);
+  await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711' and photo is not null and not (result ? 'photo')`, '1', 'the photo is kept in its own column, not in the result');
+}
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711'`, '1', 'and logs no second lookup');
 check((await roof.locator('[role=status]').innerText()) === 'Found the roof: a saved lookup.', 'screen readers hear it is a saved lookup');
+// P1-A: the house check and the choices come back with the saved lookup (it asked again before).
+{
+  const houseRow = (await roof.locator('#roof-house-check').innerText()).replace(/\s+/g, ' ');
+  check(
+    /Right house · Photo Jun 2023/.test(houseRow) && /Confirmed today \d{1,2}:\d{2} [AP]M by Eddie/.test(houseRow) && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 0,
+    'after a reload the house tag still reads Right house, with who checked it and when, and the house is not asked again',
+  );
+  check(
+    /ATTIC FLOOR 1,370 SQ FT/.test(await dockText()) && (await roof.locator('#roof-lower-question').count()) === 0 && (await roof.getByRole('button', { name: 'Use 1,370 sq ft' }).isEnabled()),
+    'the choices come back too (18" eaves, the lower roof answered Garage): attic floor 1,370, and Use is ready with no extra tap',
+  );
+}
 await page.screenshot({ path: SHOTS + '03l-roof-saved.png' });
 // "Look up again" is now New lookup, in the source line (and the ⋯ menu).
 await roof.getByRole('button', { name: 'New lookup' }).click();
@@ -1223,10 +1533,22 @@ await roof.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', ti
 check(roofCalls().length === paidOnce + 1 && (await roof.getByText(/Saved lookup from/).count()) === 0, 'Look up again pays for a fresh lookup');
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711'`, '2', 'which is logged');
 
+// P1-A: New lookup told the server which lookup it replaces; the same outline keeps the house check
+// (it was asked again before). Its lower roof is asked again (its faces may be numbered differently).
+check(
+  /Confirmed today \d{1,2}:\d{2} [AP]M by Eddie/.test(await roof.locator('#roof-house-check').innerText()) && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 0,
+  'a New lookup of the same house keeps the house check: nothing to tap again',
+);
+await waitForDb(
+  `select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711' and confirmed_by = '${EST.id}'`,
+  '2',
+  'and the new lookup is saved as checked, by who checked the first one',
+);
+
 step('satellite: wrong house, tap the right roof');
 await roofImageLoaded();
-// A fresh lookup asks about the house again: the second choice is to tap the right roof.
-await roof.getByRole('button', { name: 'Tap the right roof', exact: true }).click();
+// The house is checked, so the way to the right roof is "Wrong house? Tap the right roof".
+await roof.getByRole('button', { name: 'Wrong house? Tap the right roof' }).click();
 const photo = roof.getByRole('button', { name: 'Tap the right roof on the photo' });
 const photoBox = await photo.boundingBox();
 await photo.click({ position: { x: photoBox.width * 0.72, y: photoBox.height * 0.3 } });
@@ -1248,10 +1570,41 @@ await page.screenshot({ path: SHOTS + '03n-roof-wrong-house-result.png' });
 check((await roof.getByText('You tapped here', { exact: false }).count()) === 1, 'the tapped spot stays marked on the new result while the house check is open');
 await roof.getByRole('button', { name: 'Right house', exact: true }).click();
 check(await usePin.isDisabled() && (await roof.locator('[data-dock]').getByRole('button', { name: /^\+\d[\d,]* sq ft lower roof\? Say what is under it\.$/ }).count()) === 1, 'a new result asks about its lower roof again: Use waits, and the dock says why ("+520 sq ft lower roof?"), as a link');
+{
+  // Open issue 3 (wave 2): the dock's line and the pill on the photo say the lower roof by the same one number.
+  const pill = (await roof.locator('svg [data-pill][data-state="ask"]').allTextContents()).join('|');
+  const line = await roof.locator('[data-dock] [data-blocked-link]').innerText();
+  check(/^[\d,]+\?$/.test(pill) && line.trim() === `+${pill.slice(0, -1)} sq ft lower roof? Say what is under it.`, `the same one number on its pill on the photo (${pill}) and in the dock's line (${line.trim()})`);
+}
 await roof.getByRole('button', { name: 'Living space', exact: true }).click();
 check(!(await usePin.isDisabled()), 'then Use works');
+// The house checked and nothing else open, the answer is said in a toast with Undo, by the lower
+// roof's one number (open issue 3): "Lower roof (520 sq ft): Living space · attic floor 1,970".
+check(
+  await page
+    .locator('[data-toast-region]', { hasText: /^Lower roof \([\d,]+ sq ft\): Living space · attic floor [\d,]+/ })
+    .getByRole('button', { name: 'Undo' })
+    .waitFor({ timeout: 3000 })
+    .then(() => true, () => false),
+  'with the house checked, the answer is said in a toast with Undo, by the lower roof\'s number',
+);
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address is null and pin_lat is not null and abs(pin_lat - ${pinLast.pin.lat}) < 1e-9`, '1', 'the tapped lookup is logged with its pin');
+// P1-A: the roof tapped instead says the lookup it replaced was not the house: it no longer comes back
+// checked (the first lookup keeps its own check).
+await waitForDb(
+  `select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address_key = '12 elkton rd newark de 19711' and confirmed_at is not null`,
+  '1',
+  'the tapped roof takes the check off the lookup it replaced',
+);
 await roof.getByRole('button', { name: 'Close' }).click();
+// Open issue 2 (wave 2): the toast goes with its sheet; it no longer carries over into the next
+// lookup (it covered the next house's "Right house"; that failed run4). It goes as the sheet's
+// effects are cleaned up, a moment after the tap (wave 2 run: counted in the same tick, it was
+// sometimes still there), so this waits 1.5 s for it, well inside a toast's 8 s.
+check(
+  await page.waitForFunction(() => !document.querySelector('[data-toast-region] button'), null, { timeout: 1500 }).then(() => true, () => false),
+  "closing the sheet takes its toast with it: nothing carries over into the next lookup",
+);
 
 step('satellite: what an unknown address, a house with no roof data, an older Roof Takeoff and a carport look like');
 const lookUpAddress = async (street) => {
@@ -1266,15 +1619,157 @@ roofNotFoundStep = true;
 await lookUpAddress('1 Nowhere Ln');
 await roof.getByRole('alert').waitFor({ timeout: 30000 });
 check((await roof.getByRole('alert').innerText()).includes("Google couldn't find that address. Check the spelling, or add the town and state."), "Google's not-found message reaches the estimator");
-check((await roof.getByRole('button', { name: 'Try again' }).count()) === 1 && (await roof.getByRole('button', { name: 'Measure by hand' }).count()) === 1, 'with two next steps: Measure by hand, and Try again');
+// P1-C: not found is not fixed by asking again (was: Measure by hand and Try again).
+check(
+  (await roof.getByRole('button', { name: 'Try again' }).count()) === 0 &&
+    (await roof.getByRole('button', { name: 'Measure by hand' }).count()) === 1 &&
+    (await roof.getByRole('button', { name: 'Use my location' }).count()) === 1,
+  'with its next steps: Use my location and Measure by hand, and no Try again (asking again finds nothing)',
+);
 check((await roof.locator('[role=status] [role=alert], [role=alert] [role=status]').count()) === 0, 'the alert is not inside the status line');
 await page.screenshot({ path: SHOTS + '03j-roof-not-found.png' });
 await roof.getByRole('button', { name: 'Close' }).click();
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'failed' and error like 'not_found:%'`, '1', 'the failed lookup is logged with its reason');
+const noRoofAnswer = page.waitForResponse((r) => r.url().endsWith('/api/roof') && r.request().method() === 'POST', { timeout: 30000 });
 await lookUpAddress('5 No Roof Ln');
 await roof.getByRole('alert').waitFor({ timeout: 30000 });
 check((await roof.getByRole('alert').innerText()).trim() === 'Google has no roof data for this house. Measure it by hand.', "no roof data, in this app's words (no image to tap, no photo steps)");
+check(
+  (await roof.locator('[data-lookup-error]').getByRole('button').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Measure by hand | Trace it on the photo',
+  'and its next steps are Measure by hand, then Trace it on the photo where Google found the house (P2-B); no Try again',
+);
+{
+  // Contract 1.3: Roof Takeoff says where Google put the house; the app keeps that point (for the photo and tracing).
+  const body = await (await noRoofAnswer).json();
+  check(
+    body.code === 'no_roof_data' && body.place?.address === '5 No Roof Ln, Newark, DE 19711, USA' && body.place.point?.lat === 39.6841 && body.place.point?.lng === -75.7512 && body.place.precision === 'GEOMETRIC_CENTER',
+    `no roof data: the point Google found comes back with the message: ${JSON.stringify(body.place)}`,
+  );
+}
+step('no roof data: trace a rectangle on the photo, Use, and Square feet is filled (P2-B)');
+{
+  const paidBeforeTrace = roofCalls().length;
+  await roof.getByRole('button', { name: 'Trace it on the photo' }).click();
+  const editor = roof.locator('[data-testid="outline-editor"]');
+  await editor.waitFor({ timeout: 10000 });
+  check(
+    (await editor.getAttribute('data-corners')) === '4' && ((await editor.locator('image').first().getAttribute('href')) ?? '').includes('/api/roof/satellite?lat=39.6841&lng=-75.7512') && roofCalls().length === paidBeforeTrace,
+    'the photo where Google found the house, with a rectangle to start from (4 corners), and no new lookup',
+  );
+  const sizeText = async () => (await editor.locator('[data-trace-size]').innerText()).trim();
+  const before = await sizeText();
+  check(/^[\d,]+ sq ft · [\d,]+ ft around$/.test(before) && (await roof.locator('[data-trace-bar]').innerText()).replace(/\s+/g, ' ').includes(before), `its size on the photo and in the dock: ${before}`);
+  // Drag the two right-hand corners out the same way: still a rectangle, bigger.
+  const handle = async (i) => {
+    const b = await editor.locator(`[data-trace-corner="${i}"] circle`).last().boundingBox();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const target = await editor.locator('[data-trace-corner="1"] circle').first().boundingBox();
+  check(target && target.height >= 44 && target.width >= 44, `each corner has a full 44 px target (${Math.round(target?.height ?? 0)} px)`);
+  const right = [await handle(1), await handle(2)];
+  let loupeSeen = false;
+  for (const c of right) {
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await page.mouse.move(c.x + 18, c.y, { steps: 4 });
+    await page.mouse.move(c.x + 36, c.y, { steps: 4 });
+    loupeSeen ||= (await roof.locator('[data-testid="trace-loupe"]').count()) === 1;
+    await page.mouse.up();
+  }
+  const after = await sizeText();
+  const sqftOf = (t) => Number(t.split(' sq ft')[0].replace(/,/g, ''));
+  check(loupeSeen && sqftOf(after) > sqftOf(before) && (await editor.getAttribute('data-corners')) === '4', `dragging a corner moves it (a magnifier shows the photo under it), live: ${before} → ${after}`);
+  // Review (wave 2): the size label over the photo steps aside while a corner is dragged (the
+  // magnifier can sit in that corner), and at rest no corner is under it.
+  {
+    const c = await handle(2);
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await page.mouse.move(c.x + 6, c.y + 6, { steps: 3 });
+    await page.mouse.move(c.x + 10, c.y + 10, { steps: 3 });
+    const labelVisible = await editor.locator('[data-trace-size]').isVisible();
+    const loupeOn = (await roof.locator('[data-testid="trace-loupe"]').count()) === 1;
+    await page.mouse.up();
+    const label = await editor.locator('[data-trace-size]').boundingBox();
+    const corners = await Promise.all([0, 1, 2, 3].map(async (i) => editor.locator(`[data-trace-corner="${i}"] circle`).last().boundingBox()));
+    const under = corners.filter((b) => b && label && b.x < label.x + label.width && b.x + b.width > label.x && b.y < label.y + label.height && b.y + b.height > label.y).length;
+    check(loupeOn && !labelVisible && (await editor.locator('[data-trace-size]').isVisible()) && under === 0, `while a corner is dragged the size label steps aside for the magnifier, and back at rest no corner is under it (${under})`);
+  }
+  // While tracing, the house check waits (tracing is the check): Done is the only main action, and
+  // Adjust says the outline being traced (not "Footprint 0 sq ft").
+  {
+    const right = await roof.getByRole('button', { name: 'Right house', exact: true }).count();
+    const tapRoof = await roof.getByRole('button', { name: /Tap the right roof/ }).count();
+    // Adjust's closed line, or (open) its Insulation details line.
+    const adjustOpen = (await roof.getByRole('button', { name: /^Adjust/ }).getAttribute('aria-expanded')) === 'true';
+    const line = adjustOpen ? await roof.getByRole('button', { name: /^Insulation details/ }).innerText() : await roof.getByRole('button', { name: /^Adjust/ }).innerText();
+    const zero = /Footprint 0 sq ft/.test(await roof.innerText());
+    check(
+      right === 0 && tapRoof === 0 && /Outline [\d,]+ sq ft · [\d,]+ ft around/.test(line) && !zero,
+      `while tracing: no Right house or Tap the right roof beside Done (${right}, ${tapRoof}), and Adjust says the outline being traced ("${line.replace(/\s+/g, ' ')}"${zero ? ', "Footprint 0 sq ft" still shown' : ''})`,
+    );
+  }
+  check(await page.evaluate(() => document.querySelector('[role=dialog]').scrollWidth <= window.innerWidth), 'nothing runs off the side while tracing');
+  await page.screenshot({ path: SHOTS + '03t1-trace-no-roof-data.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: SHOTS + '03t1-trace-no-roof-data-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await roof.locator('[data-trace-bar]').getByRole('button', { name: 'Done', exact: true }).click();
+  await editor.waitFor({ state: 'detached', timeout: 5000 });
+  const useTraced = roof.getByRole('button', { name: /^Use [\d,]+ sq ft$/ });
+  await useTraced.waitFor({ timeout: 5000 });
+  const tracedSqft = /^Use ([\d,]+) sq ft$/.exec((await useTraced.innerText()).replace(/\s+/g, ' ').trim())?.[1]?.replace(/,/g, '');
+  check(Boolean(tracedSqft) && (await useTraced.isEnabled()) && roofCalls().length === paidBeforeTrace, `Done: the traced outline gives the attic floor and Use is ready (${tracedSqft} sq ft), with no lookup`);
+  await page.screenshot({ path: SHOTS + '03t2-trace-use.png' });
+  await useTraced.click();
+  // This Attic already has the 1,530 sq ft used above, so Use asks before it replaces them (P1-D).
+  {
+    const ask = `Attic has 1,530 sq ft. Replace it with ${Number(tracedSqft).toLocaleString('en-US')}?`;
+    await roof.getByRole('button', { name: 'Replace', exact: true }).waitFor({ timeout: 5000 });
+    check(((await roofDock.innerText()).replace(/\s+/g, ' ')).includes(ask), `the Attic has a size already, so Use asks first: "${ask}"`);
+    await roof.getByRole('button', { name: 'Replace', exact: true }).click();
+  }
+  await roof.waitFor({ state: 'detached' });
+  check((await page.getByLabel('Square feet').inputValue()) === tracedSqft, `Use fills Square feet from the traced outline (${tracedSqft})`);
+  {
+    const said = ((await page.locator('[data-roof-source]').textContent()) ?? '').replace(/\s+/g, ' ');
+    check(said.includes('Outline traced on the photo by Eddie.'), `and the area keeps that the outline was traced, by whom: ${said}`);
+  }
+  // Review (wave 2): Measure on a new area starts on the traced outline, but nothing is the area's
+  // until Use: looked at and closed, the area is as it was; Use puts the outline's size in.
+  await noToast();
+  await page.getByRole('button', { name: '+ Crawlspace' }).click();
+  const crawl = page.locator('[id^="area-"]:not([id$="-roof"]):not([id$="-sqft"])').last();
+  await crawl.getByRole('button', { name: /Measure this area/ }).click();
+  const measure = page.getByRole('dialog', { name: /^Measure/ });
+  const useIt = measure.getByRole('button', { name: /^Use [\d,]+ sq ft$/ });
+  await useIt.waitFor({ timeout: 10000 });
+  const net = /^Use ([\d,]+) sq ft$/.exec((await useIt.innerText()).trim())?.[1]?.replace(/,/g, '');
+  check(
+    (await measure.getByRole('radiogroup', { name: 'Shape' }).getByRole('radio', { name: 'Custom' }).getAttribute('aria-checked')) === 'true' && (await measure.locator('[data-measure-seed]').count()) === 1,
+    `Measure starts on the traced outline (a custom outline, ${net} sq ft), and says nothing is put in until Use`,
+  );
+  await page.keyboard.press('Escape');
+  await measure.waitFor({ state: 'detached' });
+  check(
+    (await crawl.getByLabel('Square feet').inputValue()) !== net && !/, measured/.test(await crawl.locator('button[aria-expanded]').first().innerText()),
+    'closed without Use: the crawlspace has no size and no measurement from it',
+  );
+  await crawl.getByRole('button', { name: /Measure this area/ }).click();
+  await useIt.click();
+  await measure.waitFor({ state: 'detached' });
+  check((await crawl.getByLabel('Square feet').inputValue()) === net, `Use puts the outline's size in (${net} sq ft)`);
+  await crawl.getByRole('button', { name: 'Delete area' }).click();
+}
+// P1-G: Roof Takeoff ran out of its own time (its function stops at 60 s and the platform answers a
+// bare 504). This app waits longer than that (75 s), so it hears it, and says so as a timeout.
+await lookUpAddress('1 Slow Ln');
+await roof.getByRole('alert').waitFor({ timeout: 30000 });
+check((await roof.getByRole('alert').innerText()).includes('The lookup took too long. Try again, or measure by hand.'), "Roof Takeoff running out of its own time is said as a timeout, not as a fault of the service");
 await roof.getByRole('button', { name: 'Close' }).click();
+await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'failed' and error like 'timeout:%'`, '1', 'and logged as a timeout');
+// Out of this hour's count, so the rest of the run stays under the hourly cap.
+psql(`update roof_lookups set created_at = now() - interval '2 hours' where created_by = '${EST.id}' and status = 'failed' and error like 'timeout:%'`);
 roofNotFoundStep = false;
 await lookUpAddress('7 Old Rd');
 await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
@@ -1292,9 +1787,9 @@ check(
 );
 await roofImageLoaded();
 await roof.evaluate((d) => d.scrollTo(0, 0));
-// The photo makes room for the hazard, so "Right house" is still on the first screen (once the
-// toast from the tapped roof's answer, a few lookups ago, has gone).
-await noToast();
+// The photo makes room for the hazard, so "Right house" is still on the first screen, with no toast
+// from an earlier lookup over it (the wait that was here for the tapped roof's toast to go is gone).
+check((await page.locator('[data-toast-region] button').count()) === 0, 'no toast from an earlier lookup over this one');
 await firstScreen(roof, 'another house (the hazard open)');
 await page.screenshot({ path: SHOTS + '03o0-roof-another-house.png' });
 // The lower roof answered first, so the house is all Use waits for.
@@ -1321,6 +1816,173 @@ check(/\b2,230\b/.test(await roof.getByRole('radio', { name: /Attic floor/ }).in
 await roof.getByRole('switch', { name: 'Parts with no roof data: over the attic' }).scrollIntoViewIfNeeded();
 await page.screenshot({ path: SHOTS + '03o-roof-carport.png' });
 await roof.getByRole('button', { name: 'Close' }).click();
+// Contract 1.3: Roof Takeoff's own answer for its mock house with a detached garage, with Google's
+// JPEG photo of the lot (the garage and a shed on it too).
+await lookUpAddress('9 Garage Ct');
+await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+await roofImageLoaded();
+{
+  const b = await basePhoto(roof);
+  check(b.base === 'solar' && b.own?.loaded && b.own.inline && b.under, `the house with a detached garage: Google's own photo is the base, the outline on it (P2-C): ${JSON.stringify(b)}`);
+  check(/^data:image\/jpeg;base64,/.test(await roof.locator('img[data-testid="roof-orthophoto"]').getAttribute('src')), "it is Roof Takeoff's JPEG");
+  check((await roof.locator('[data-source-photo="solar"]').innerText()) === 'Aerial photo · May 2024', "the source line gives that photo's date: May 2024");
+  check(/ATTIC FLOOR 1,970 SQ FT/.test(await dockText()) && /ROOF DECK 2,200 SQ FT/.test(await dockText()), 'with its numbers, as Roof Takeoff measured them: attic floor 1,970, roof deck 2,200');
+  check((await roof.locator('svg [data-veil]').count()) === 1, 'the map photo around Google\'s photo is dimmed');
+  await roof.evaluate((d) => d.scrollTo(0, 0));
+  await page.screenshot({ path: SHOTS + '03o2-roof-own-photo-garage.png' });
+}
+step('a detached garage: add a building Google found, say what it is, tap another; correct the outline on the photo (P2-B)');
+{
+  const paidBeforeBuildings = roofCalls().length;
+  const adjust = roof.getByRole('button', { name: /^Adjust/ });
+  if ((await adjust.getAttribute('aria-expanded')) !== 'true') await adjust.click();
+  const plate = roof.locator('[data-outline-plate]');
+  await plate.scrollIntoViewIfNeeded();
+  const atticFloor = async () => Number(/ATTIC FLOOR ([\d,]+) SQ FT/.exec(await dockText())?.[1]?.replace(/,/g, '') ?? NaN);
+  const houseFloor = await atticFloor();
+  check(
+    (await plate.locator('[data-outline-source]').innerText()) === "Google's outline." &&
+      /^Google also found a building 6 ft away \(floor about 440 sq ft\)\. Add \| Google also found a building 12 ft away \(floor about [\d,]+ sq ft\)\. Add$/.test(
+        (await plate.locator('[data-building-candidate]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()).join(' | '),
+      ),
+    "under Adjust, Outline and buildings: Google's outline, and the two buildings Google found on the lot (the garage and a shed) to add, each with how far and the floor it adds (440, as its row says once added)",
+  );
+  await plate.getByRole('button', { name: 'Add the building 6 ft away' }).click();
+  const garageRow = plate.locator('[data-building="Building 2"]');
+  await garageRow.waitFor({ timeout: 5000 });
+  const role = (name) => plate.getByRole('radiogroup', { name: 'What is Building 2?' }).getByRole('radio', { name, exact: true });
+  check(
+    /^Building 2 · 440 sq ft/.test((await garageRow.innerText()).replace(/\s+/g, ' ').trim()) &&
+      (await role('Garage').getAttribute('aria-checked')) === 'true' &&
+      (await plate.locator('[data-building-candidate]').count()) === 1 &&
+      (await roof.locator('svg [data-other-building]').count()) === 1 &&
+      (await atticFloor()) === houseFloor,
+    `added: "Building 2 · 440 sq ft", a Garage to start (so the attic floor stays ${houseFloor}), drawn dashed on the photo, and no longer offered`,
+  );
+  await role('Living space').click();
+  {
+    const total = (await plate.locator('[data-building-total]').innerText()).replace(/\s+/g, ' ').trim();
+    const sum = Number(/= ([\d,]+) sq ft$/.exec(total)?.[1]?.replace(/,/g, '') ?? NaN);
+    check(
+      total.startsWith(`This area: house ${houseFloor.toLocaleString('en-US')} sq ft + Building 2 440 sq ft = `) && sum >= houseFloor + 430 && sum <= houseFloor + 450 && (await atticFloor()) === sum,
+      `answered Living space, it counts with the attic: "${total}", and the dock says the same (${await atticFloor()})`,
+    );
+  }
+  await page.screenshot({ path: SHOTS + '03o3-roof-building-added.png' });
+  // Copy summary says what the dock does: the building counted in the attic floor, and named.
+  {
+    await roof.getByRole('button', { name: 'More actions' }).click();
+    await roof.getByRole('menuitem', { name: 'Copy summary' }).click();
+    await page.getByText('Summary copied. Paste it into a note, text or email.').waitFor();
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    await page.getByText('Summary copied. Paste it into a note, text or email.').waitFor({ state: 'detached', timeout: 15000 }).catch(() => undefined);
+    const dock = await atticFloor();
+    check(
+      copied.includes(`Attic floor: ${dock.toLocaleString('en-US')} sq ft`) && copied.includes(`Other buildings: house ${houseFloor.toLocaleString('en-US')} sq ft + Building 2 (living space) 440 sq ft = ${dock.toLocaleString('en-US')} sq ft`),
+      `Copy summary says the dock's attic floor (${dock}) with Building 2 in it, and names it (review wave 2)`,
+    );
+  }
+  // A roof tapped on the photo is looked up and kept with the house (the stand-in answers any spot
+  // with its 12 Elkton Rd house); the same building tapped again is not counted twice.
+  /** Tap another building, a tap on the photo, Add it; whether the plate then says `said`. */
+  const tapBuilding = async (said) => {
+    await plate.getByRole('button', { name: 'Tap another building' }).click();
+    await roof.getByText('Tap the other building on the photo', { exact: true }).waitFor();
+    const photo = roof.getByRole('button', { name: 'Tap the right roof on the photo' });
+    const box = await photo.boundingBox();
+    await photo.click({ position: { x: box.width * 0.5, y: box.height * 0.12 } });
+    await roof.getByText('Add this building?', { exact: true }).waitFor();
+    await roof.getByRole('button', { name: 'Add it', exact: true }).click();
+    return plate
+      .locator('[role=status]', { hasText: said })
+      .waitFor({ timeout: 30000 })
+      .then(() => true, () => false);
+  };
+  check((await tapBuilding('Building 3 added.')) && roofCalls().length === paidBeforeBuildings + 1 && (await plate.locator('[data-building="Building 3"]').count()) === 1, 'Tap another building: one lookup of the roof tapped, kept as Building 3 with the house (the house stays)');
+  check(
+    (await tapBuilding('Building 3 is already counted.')) && roofCalls().length === paidBeforeBuildings + 1 && (await plate.locator('[data-building]').count()) === 2,
+    'the same building tapped again: "Building 3 is already counted.", with no new lookup and nothing added',
+  );
+  await plate.getByRole('button', { name: 'Remove Building 3' }).click();
+  check((await plate.locator('[data-building]').count()) === 1, 'Remove takes Building 3 off');
+  // Correcting Google's outline on the photo: the traced outline gives the numbers, says who traced
+  // it, keeps the level at Check until its size is checked on site, and Google's comes back in one tap.
+  const before = await atticFloor();
+  // Opened and kept as it was (review wave 2): Done says "Keep Google's outline" and keeps it:
+  // nothing is traced, the numbers and the confidence stay as they were.
+  {
+    // The level pill's own text ("Confidence: High"; the words before the level are for screen readers).
+    const levelNow = async () => (await roof.getByText(/^Confidence: (High|Check|Low)$/).first().textContent())?.trim() ?? '';
+    const level = await levelNow();
+    await plate.getByRole('button', { name: 'Correct the outline on the photo' }).click();
+    const bar = roof.locator('[data-trace-bar]');
+    await bar.waitFor({ timeout: 10000 });
+    const keep = bar.getByRole('button', { name: "Keep Google's outline", exact: true });
+    check((await keep.count()) === 1 && (await bar.getByRole('button', { name: 'Done', exact: true }).count()) === 0, "with no corner moved, the dock's Done says what it does: Keep Google's outline");
+    await keep.click();
+    await roof.locator('[data-testid="outline-editor"]').waitFor({ state: 'detached', timeout: 5000 });
+    check(
+      (await plate.locator('[data-outline-source]').innerText()) === "Google's outline." &&
+        (await atticFloor()) === before &&
+        /^Confidence: (High|Check|Low)$/.test(level) &&
+        (await levelNow()) === level &&
+        (await roof.getByText(/Outline traced on the photo/).count()) === 0,
+      `kept as it was: still Google's outline, the attic floor still ${before}, the confidence as it was (${level.replace('Confidence: ', '')}), nothing "traced"`,
+    );
+  }
+  await plate.getByRole('button', { name: 'Correct the outline on the photo' }).click();
+  const editor = roof.locator('[data-testid="outline-editor"]');
+  await editor.waitFor({ timeout: 10000 });
+  const corners = Number(await editor.getAttribute('data-corners'));
+  check(corners === 4 && roofCalls().length === paidBeforeBuildings + 1, `the editor starts on Google's outline (${corners} corners), with no lookup`);
+  // It scrolls into view (smoothly) from Adjust, where the button is: on the screen and still.
+  check(
+    await page
+      .waitForFunction(
+        () => {
+          const r = document.querySelector('[data-testid="outline-editor"]')?.getBoundingClientRect();
+          const still = r && window.__editorTop === r.top;
+          window.__editorTop = r?.top;
+          return Boolean(still && r.top >= 0 && r.bottom <= window.innerHeight);
+        },
+        null,
+        { polling: 150, timeout: 5000 },
+      )
+      .then(() => true, () => false),
+    'Correct the outline on the photo brings the photo into view to edit (it was off the screen above Adjust)',
+  );
+  for (const i of [1, 2]) {
+    const b = await editor.locator(`[data-trace-corner="${i}"] circle`).last().boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width / 2 + 24, b.y + b.height / 2, { steps: 6 });
+    await page.mouse.up();
+  }
+  await roof.locator('[data-trace-bar]').getByRole('button', { name: 'Done', exact: true }).click();
+  await editor.waitFor({ state: 'detached', timeout: 5000 });
+  const traced = await atticFloor();
+  check(
+    (await plate.locator('[data-outline-source]').innerText()) === 'Outline traced on the photo by Eddie.' &&
+      traced > before &&
+      (await roof.locator('#roof-house-check').getByText('Outline traced on the photo by Eddie: check its size on site.').count()) === 1 &&
+      // At Check for the size to check on site, not Low: the strip added to the outline counts
+      // (review wave 2), it is not "no roof data" left out.
+      (await roof.getByText(/^Confidence: Check$/).count()) === 1 &&
+      (await roof.getByText(/has no roof data/).count()) === 0,
+    `Done: the traced outline gives the numbers (attic floor ${before} → ${traced}, the strip added counted), says who traced it, and asks for its size to be checked on site (Check, not Low)`,
+  );
+  // Review (wave 2): the recent list's row says what the lookup opens on: its summary follows the
+  // trace (and the building counted) as they are saved.
+  await waitForDb(
+    `select round((summary->>'atticFloorSqft')::numeric / 10) * 10 from roof_lookups where status = 'done' and address ilike '9 Garage Ct%' and pin_lat is null order by created_at desc limit 1`,
+    String(traced),
+    `the recent list's row follows the traced outline as it is saved (attic floor ${traced}, as the dock)`,
+  );
+  await page.screenshot({ path: SHOTS + '03o4-roof-outline-corrected.png' });
+  await plate.getByRole('button', { name: "Use Google's outline" }).click();
+  check((await plate.locator('[data-outline-source]').innerText()) === "Google's outline." && (await atticFloor()) === before, `Use Google's outline puts Google's back: ${before}`);
+}
+await roof.getByRole('button', { name: 'Close' }).click();
 
 step('Roof lookup page: from the estimate list, filled in from a link without a lookup');
 await page.goto(BASE + '/field');
@@ -1338,22 +2000,93 @@ check((await page.getByText(/paid Google request|no new charge/).count()) === 0,
 await page.setViewportSize({ width: 375, height: 812 });
 await page.screenshot({ path: SHOTS + '03p-roof-page-prefilled-375.png' });
 
+step('Roof lookup page: what to add, said under the box, with no lookup (P1-C)');
+const addressBox = page.getByRole('combobox', { name: /^Address/ });
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+await page.getByText('Add the town or ZIP.', { exact: true }).waitFor({ timeout: 5000 });
+check(
+  (await addressBox.getAttribute('aria-invalid')) === 'true' && (await page.getByRole('button', { name: 'Stop' }).count()) === 0 && roofCalls().length === paidBeforePage,
+  'a street with no town or ZIP says "Add the town or ZIP." (not the hint in red), and looks nothing up',
+);
+check((await page.getByText('The street and town, or the whole address with the ZIP.').count()) === 0, 'the message takes the hint\'s place');
+// Open issue 6 (wave 2): the box is named "Address" alone (was "Address The street and town, …"); the
+// hint, or what to add, describes it.
+check(
+  (await page.getByRole('combobox', { name: 'Address', exact: true }).count()) === 1 &&
+    (await addressBox.evaluate((el) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent?.trim())) === 'Add the town or ZIP.',
+  'the address box is named "Address", and what to add describes it',
+);
+await page.screenshot({ path: SHOTS + '03p0-roof-page-add-town-375.png' });
+
+step('Roof lookup page: the box suggests houses this phone knows as the estimator types, with no lookup (P1-C)');
+await addressBox.fill('');
+await addressBox.pressSequentially('12 E', { delay: 40 });
+const suggestionList = page.getByRole('listbox', { name: 'Suggestions' });
+const elktonSuggestion = suggestionList.getByRole('option').filter({ hasText: '12 Elkton Rd, Newark, DE 19711' });
+await elktonSuggestion.first().waitFor({ timeout: 10000 });
+check(
+  (await elktonSuggestion.count()) === 1 && (await elktonSuggestion.innerText()).includes('Estimate · Pat Lee') && (await addressBox.getAttribute('aria-expanded')) === 'true',
+  "typing '12 E' lists 12 Elkton Rd, Newark, DE 19711 from the estimate on this phone (once, though it was looked up too)",
+);
+check(roofCalls().length === paidBeforePage, 'with no roof lookup while typing');
+check(
+  await suggestionList.getByRole('option').evaluateAll((els) => els.every((el) => el.getBoundingClientRect().height >= 44)) && (await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)),
+  'each suggestion is at least 44 px tall, and the page fits 375 px',
+);
+await page.screenshot({ path: SHOTS + '03p1-roof-page-suggestions-375.png' });
+await addressBox.press('ArrowDown');
+{
+  const first = suggestionList.getByRole('option').first();
+  check(
+    (await addressBox.getAttribute('aria-activedescendant')) === (await first.getAttribute('id')) && (await first.getAttribute('aria-selected')) === 'true' && (await page.evaluate(() => document.activeElement?.getAttribute('role'))) === 'combobox',
+    'ArrowDown points at the first suggestion (aria-activedescendant); the cursor stays in the box',
+  );
+}
+await addressBox.press('Escape');
+check((await addressBox.getAttribute('aria-expanded')) === 'false' && !(await suggestionList.isVisible()), 'Escape closes the list');
+await addressBox.press('ArrowDown');
+check((await addressBox.getAttribute('aria-expanded')) === 'true', 'ArrowDown opens it again');
+await addressBox.press('Enter');
+check(
+  (await addressBox.inputValue()) === '12 Elkton Rd, Newark, DE 19711' && (await addressBox.getAttribute('aria-expanded')) === 'false' && roofCalls().length === paidBeforePage,
+  'Enter fills the box with the house and closes the list: still no lookup',
+);
+await addressBox.fill('');
+await addressBox.pressSequentially('12 E', { delay: 40 });
+await elktonSuggestion.click();
+check((await addressBox.inputValue()) === '12 Elkton Rd, Newark, DE 19711' && roofCalls().length === paidBeforePage, 'a tap on a suggestion fills the box too, with no lookup');
+// The street from the link, now with its town: the business profile's state is added (Newark, DE in the settings).
+await addressBox.fill('3 Cross Gable Ct, Newark');
+
 step('Roof lookup page: Look up');
 await page.getByRole('button', { name: 'Look up', exact: true }).click();
 // P0-A: the address box folds into a bar; the dock holds only Stop, above the tab bar.
 await page.getByRole('button', { name: 'Stop' }).waitFor();
 check((await hitAtCentre(page.getByRole('button', { name: 'Stop' }))) === 'Stop', 'the page: a tap on the middle of Stop reaches Stop (not the tab bar under it)');
 check(await nothingStale(page.locator('body')), 'the page: while the lookup runs there are no numbers and no enabled Start');
-check((await page.getByTestId('roof-address').innerText()) === '3 Cross Gable Ct' && (await page.getByLabel('Address', { exact: true }).count()) === 0, 'the address box folds into a bar with the address');
+check((await page.getByTestId('roof-address').innerText()) === '3 Cross Gable Ct, Newark, DE' && (await page.getByLabel('Address', { exact: true }).count()) === 0, 'the address box folds into a bar with the address (the state added)');
 await page.screenshot({ path: SHOTS + '03p2-roof-page-running-375.png' });
 await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
 await page.waitForFunction(() => { const i = document.querySelector('main img'); return i && i.complete && i.naturalWidth === 1280; });
-check(roofCalls().length === paidBeforePage + 1 && JSON.parse(execSync(`cat ${process.env.E2E_STORAGE}/roof-last.json`).toString()).address === '3 Cross Gable Ct', 'Look up pays for one lookup of what was typed');
-await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and estimate_id is null and area_id is null and address = '3 Cross Gable Ct' and matched_key = '3 cross gable ct newark de 19711'`, '1', 'logged with no estimate, and with the key of the address Google matched');
+check(
+  roofCalls().length === paidBeforePage + 1 && JSON.parse(execSync(`cat ${process.env.E2E_STORAGE}/roof-last.json`).toString()).address === '3 Cross Gable Ct, Newark, DE',
+  "Look up pays for one lookup of what was typed, with the business profile's state added (no state or ZIP was typed)",
+);
+{
+  // The stand-in answers the cross gable as a v1.2 server: no photo of Google's own, so the map photo is the base, undated.
+  const b = await basePhoto(page.locator('main'), 'main');
+  check(b.base === 'map' && b.own === null && b.mapPhoto === 1280, `a v1.2 answer still works: the map photo is the base, as before (P2-C): ${JSON.stringify(b)}`);
+  check(
+    (await page.locator('[data-source-photo="map"]').innerText()) === 'Aerial photo · date unknown · measured on May 2024 imagery',
+    'and the source line no longer gives the map photo a date it does not have',
+  );
+}
+await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and estimate_id is null and area_id is null and address = '3 Cross Gable Ct, Newark, DE' and matched_key = '3 cross gable ct newark de 19711'`, '1', 'logged with no estimate, and with the key of the address Google matched');
 check(await page.evaluate(() => document.activeElement?.id === 'roof-result-head'), 'after the lookup, focus is on the result heading');
 check((await page.getByRole('button', { name: /^More details/ }).count()) === 0, 'no More details on the page either (P0-F)');
 const pageText = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
 const pageDockText = (await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ');
+await onPaper();
 const pageDeck = /Roof deck over the attic \(spray foam\)\s*([\d,]+) sq ft/.exec(await page.getByTestId('roof-report').textContent())?.[1];
 check(
   Boolean(pageDeck) && new RegExp(`ATTIC FLOOR 1,610 SQ FT ROOF DECK ${pageDeck} SQ FT PITCH 6/12`).test(pageDockText),
@@ -1382,7 +2115,81 @@ await page.screenshot({ path: SHOTS + '03q0-roof-page-edges-375.png' });
 await page.getByRole('radio', { name: 'Faces' }).click();
 await page.screenshot({ path: SHOTS + '03q-roof-page-result-375.png' });
 await page.screenshot({ path: SHOTS + '03r-roof-page-full-375.png', fullPage: true });
-await page.waitForFunction(() => document.querySelector('#roof-report img')?.getAttribute('src')?.startsWith('data:image/jpeg'), null, { timeout: 15000 });
+// P1-F: the insulation numbers the roof edges support, under Insulation details: the outline's eaves
+// and rakes, three gable ends (two on the main roof, one on the wing), the rim joist, the baffles and
+// the attic vents, "about" where they come from the edge lengths (the math is in
+// lib/roof/insulation.test.ts).
+await page.getByRole('button', { name: /^Insulation details/ }).click();
+const insulationText = async () => (await page.locator('main [data-insulation]').innerText()).replace(/\s+/g, ' ').trim();
+{
+  const t = await insulationText();
+  check(
+    /Eaves · rakes of the outline about 126 · 85 ft/.test(t) &&
+      /Gable-end walls \(3\) about 210 sq ft/.test(t) &&
+      /Rim joist \(band\), 1 floor 171 ft/.test(t) &&
+      /Baffles at the eaves, rafters 16" apart about 91/.test(t) &&
+      /Attic vents, net free area \(1\/150 of the floor\) 5\.4 sq ft at 1\/300, with balanced high and low vents\. 10\.7 sq ft/.test(t),
+    'Insulation details (P1-F): eaves · rakes about 126 · 85 ft, 3 gable ends about 210 sq ft, rim joist 171 ft, about 91 baffles at 16", vents 10.7 sq ft (5.4 at 1/300): ' + t,
+  );
+}
+await page.getByRole('radiogroup', { name: 'Floors with a rim joist' }).getByRole('radio', { name: '2', exact: true }).click();
+await page.getByRole('radiogroup', { name: 'Rafter spacing' }).getByRole('radio', { name: '24"' }).click();
+{
+  const t = await insulationText();
+  check(/Rim joist \(band\), 2 floors 341 ft/.test(t) && /Baffles at the eaves, rafters 24" apart about 61/.test(t), 'two floors double the rim joist (341 ft); rafters 24" apart need about 61 baffles');
+}
+// The on-site checklist under "Check on site": nothing answered to start, one tap per answer.
+const pageChecklist = page.locator('main [data-checklist]');
+check(
+  (await pageChecklist.innerText()).replace(/\s+/g, ' ').trim() === 'Knee walls? Yes No Finished or cathedral rooms? Yes No Attic access Ceiling hatch Pull-down stairs Walk-in door None found' &&
+    (await pageChecklist.locator('[aria-checked="true"]').count()) === 0,
+  'Check on site asks about knee walls, finished or cathedral rooms and the attic access, nothing answered yet (no knee-wall prompt at 6/12)',
+);
+await page.getByRole('radiogroup', { name: 'Knee walls' }).getByRole('radio', { name: 'No', exact: true }).click();
+await page.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Pull-down stairs' }).click();
+check(
+  (await page.getByRole('radiogroup', { name: 'Knee walls' }).getByRole('radio', { name: 'No', exact: true }).getAttribute('aria-checked')) === 'true' &&
+    (await page.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Pull-down stairs' }).getAttribute('aria-checked')) === 'true',
+  'answered: no knee walls, pull-down stairs',
+);
+check(
+  await page
+    .locator('main [data-checklist] [role=radio], main [role=radiogroup][aria-label="Floors with a rim joist"] [role=radio], main [role=radiogroup][aria-label="Rafter spacing"] [role=radio]')
+    .evaluateAll((els) => els.length === 13 && els.every((e) => e.getBoundingClientRect().height >= 44)),
+  'every answer on the checklist and every floors and rafter-spacing choice is 44 px tall to tap',
+);
+// The rakes' own overhang, under the eaves overhang (a roof with rakes): Same keeps today's numbers;
+// rakes with none add about 70 sq ft of attic floor here, said in the dock, beside the choice and on
+// paper, and Same puts 1,610 back.
+{
+  const rakeToggle = page.getByRole('button', { name: /^Rake overhang: same as the eaves/ });
+  check((await rakeToggle.count()) === 1 && (await rakeToggle.getAttribute('aria-expanded')) === 'false', 'under the eaves overhang, "Rake overhang: same as the eaves" waits closed');
+  await rakeToggle.click();
+  const rakeGroup = page.getByRole('radiogroup', { name: 'Rake overhang' });
+  check((await rakeGroup.getByRole('radio', { name: 'Same' }).getAttribute('aria-checked')) === 'true', 'opened, it is on Same');
+  await rakeGroup.getByRole('radio', { name: 'None' }).click();
+  const dock = (await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ');
+  const main = (await page.locator('main').innerText()).replace(/\s+/g, ' ');
+  await onPaper();
+  const paperText = ((await page.getByTestId('roof-report').textContent()) ?? '').replace(/\s+/g, ' ');
+  check(
+    /ATTIC FLOOR 1,680 SQ FT/.test(dock) &&
+      main.includes('Attic floor +70 sq ft against the same as the eaves.') &&
+      main.includes('They are about 85 ft of the outline.') &&
+      (await page.getByRole('radiogroup', { name: 'Eaves overhang' }).getByRole('radio', { name: '12"' }).getAttribute('aria-checked')) === 'true',
+    'rakes with no overhang: attic floor 1,680 (+70 against the same as the eaves, the rakes about 85 ft of the outline), the eaves still 12"',
+  );
+  check(
+    paperText.includes('Attic floor: Roof outline minus a 12" overhang at the eaves and none at the rakes (about: from the roof edges), without face 5.') && paperText.includes('Overhang used: 12" (rakes none)'),
+    'and the report says how the attic floor was worked out: 12" at the eaves, none at the rakes (about)',
+  );
+  await rakeGroup.getByRole('radio', { name: 'Same' }).click();
+  check(/ATTIC FLOOR 1,610 SQ FT/.test((await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ')), 'Same puts 1,610 back');
+}
+await page.locator('main [data-insulation]').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+await page.screenshot({ path: SHOTS + '03r1-roof-page-insulation-details-375.png' });
+await onPaper();
+await paperPhoto();
 await page.emulateMedia({ media: 'print' });
 const pageReport = page.getByTestId('roof-report');
 check((await pageReport.isVisible()) && !(await page.locator('main').isVisible()), 'printing from the page shows only the report');
@@ -1390,23 +2197,63 @@ check((await pageReport.innerText()).includes('Headwall (apron) flashing') && (a
 {
   const paper = (await pageReport.innerText()).replace(/\s+/g, ' ');
   check(/Roof surface 2,140 sq ft/.test(paper) && /Order with 15% waste 23⅓ sq · 70 bundles/.test(paper) && /Drip edge Eaves \+ rakes 238/.test(paper), 'the roofing numbers stay on the report: 2,140 sq ft of roof, 70 bundles (not the 1/12 porch), 238 ft of drip edge');
+  // P1-F: the insulation numbers beside the photo, the vents and what was checked on site under them.
+  check(
+    /Gable-end walls 3 · 210 sq ft/.test(paper) &&
+      /Rim joist \(2 floors\) 341 ft/.test(paper) &&
+      /Baffles \(rafters 24" apart\) 61/.test(paper) &&
+      paper.includes('Attic vents (net free area): 10.7 sq ft at 1/150, or 5.4 sq ft at 1/300.') &&
+      paper.includes('Gable ends and baffles are about: from the roof edges.') &&
+      paper.includes('Checked on site: knee walls, no; attic access, pull-down stairs.') &&
+      paper.includes('Overhang used: 12"') &&
+      !paper.includes('rakes none'),
+    'the report has the gable-end walls (3 · 210 sq ft), rim joist (2 floors, 341 ft), baffles (61 at 24"), the attic vents and what was checked on site; the rakes back to the eaves\' overhang',
+  );
 }
 await page.screenshot({ path: SHOTS + '03s-roof-page-print-375.png', fullPage: true });
 const pagePdf = await page.pdf({ path: SHOTS + 'roof-report-page.pdf', format: 'Letter', printBackground: true });
 check(PDF_PAGES(pagePdf) === 1, 'on one letter page');
 await page.emulateMedia({ media: 'screen' });
+await offPaper();
 await page.getByRole('button', { name: 'More actions' }).click();
 await page.getByRole('menuitem', { name: 'Copy summary' }).click();
 await page.getByText('Summary copied. Paste it into a note, text or email.').waitFor();
 check((await page.evaluate(() => navigator.clipboard.readText())).includes('Order with 15% waste: 23⅓ squares (70 bundles)'), 'Copy summary works on the page too');
+{
+  // P1-F: the insulation numbers follow the wall run, before the roofing lines.
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  const block =
+    'Wall run: 171 ft\nGable-end walls: 3, about 210 sq ft\nRim joist (band): 341 ft (2 floors)\nBaffles: about 61 (rafters 24" apart)\nAttic vents (net free area): 10.7 sq ft at 1/150, or 5.4 sq ft at 1/300\nChecked on site: knee walls, no; attic access, pull-down stairs.\nRoof surface: 2,140 sq ft';
+  check(text.includes(block), 'and the summary has the gable-end walls, rim joist, baffles, attic vents and what was checked on site, after the wall run and before the roofing lines');
+}
 await page.setViewportSize(phone.viewport);
 
 step('Roof lookup page: a recent lookup opens without a new lookup');
+// P1-G: each finished lookup keeps the numbers the list shows (its summary), so the list reads those
+// and never the stored results; one saved before summaries still shows its numbers, from its result.
+await waitForDb(`select count(*) from roof_lookups where status = 'done' and summary is null`, '0', 'every finished lookup keeps the numbers the recent list shows (P1-G)');
+check(
+  // The page looked it up as typed with the business profile's state added (P1-C): "3 Cross Gable Ct, Newark, DE".
+  psql(`select (summary->>'v')::int = 2 and (summary->>'atticFloorSqft')::numeric > 0 from roof_lookups where status = 'done' and address = '3 Cross Gable Ct, Newark, DE' and estimate_id is null order by created_at desc limit 1`) === 't',
+  "the page's lookup of 3 Cross Gable Ct among them, with its attic floor",
+);
+check(
+  psql(`with x as (update roof_lookups set summary = null where status = 'done' and address = '3 Cross Gable Ct, Newark, DE' and estimate_id is null returning 1) select count(*) from x`) === '1',
+  "its summary taken away here, as a lookup saved before summaries has none",
+);
 await page.reload();
 const recent = page.locator('section', { has: page.getByRole('heading', { name: 'Recent lookups' }) });
 await recent.getByRole('button', { name: /^12 Elkton Rd, Newark, DE 19711, USA/ }).waitFor({ timeout: 15000 });
 const recentText = (await recent.innerText()).replace(/\s+/g, ' ');
 check(/3 Cross Gable Ct, Newark, DE 19711, USA today .* attic floor 1,610 sq ft · roof deck 1,800 sq ft · 6\/12/.test(recentText), 'recent lookups list each house with when and its insulation numbers (attic floor, roof deck, pitch): ' + recentText.slice(0, 220));
+{
+  // The newest lookup of 12 Elkton Rd (whatever was typed) is its row: its attic floor is its summary's.
+  const kept = Number(psql(`select round((summary->>'atticFloorSqft')::numeric / 10) * 10 from roof_lookups where status = 'done' and matched_key = '12 elkton rd newark de 19711' order by created_at desc limit 1`));
+  check(
+    kept > 0 && new RegExp(`12 Elkton Rd, Newark, DE 19711, USA today [^·]*·? ?attic floor ${kept.toLocaleString('en-US')} sq ft`).test(recentText),
+    `12 Elkton Rd's numbers come from the summary kept with its lookup (attic floor ${kept}), 3 Cross Gable Ct's (summary taken away above) from its result (P1-G)`,
+  );
+}
 check(
   (recentText.match(/(?<!near )12 Elkton Rd, Newark, DE 19711, USA/g) ?? []).length === 1 && /Roof tapped near 12 Elkton Rd, Newark, DE 19711, USA today/.test(recentText) && !/Roof tapped at 39\.683/.test(recentText),
   'one row per house, and the roof tapped on the photo titled by the house it is near, not by its coordinates',
@@ -1416,10 +2263,50 @@ await recent.getByRole('button', { name: /^12 Elkton Rd, Newark, DE 19711, USA/ 
 await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 15000 });
 await page.getByText(/Saved lookup from today/).waitFor();
 check(roofCalls().length === paidBeforeRecent && (await page.getByTestId('roof-address').innerText()) === '12 Elkton Rd, Newark, DE 19711, USA', 'opening one shows the saved lookup, with no new lookup');
+{
+  const b = await basePhoto(page.locator('main'), 'main');
+  check(b.base === 'solar' && b.own?.loaded && b.under, `with Google's own photo, read back with the saved lookup: ${JSON.stringify(b)}`);
+}
 await recent.getByRole('button', { name: /^3 Cross Gable Ct, Newark, DE 19711, USA/ }).click();
 // P0-D: the note says what Start makes (was "…with an Attic area that already has these numbers.", which it hadn't).
 await page.getByText('A new estimate for 3 Cross Gable Ct with an Attic area of 1,610 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
 check(roofCalls().length === paidBeforeRecent, 'nor for the next one');
+// Open issue 2 (wave 2): a toast belongs to its lookup. Face 5 (the porch) tapped on this house's photo
+// says so with Undo; opening another lookup takes the toast away (it carried over before).
+{
+  await page.waitForFunction(() => { const i = document.querySelector('main img'); return i && i.complete && i.naturalWidth === 1280; });
+  await page.locator('main [data-testid="roof-frame"]').scrollIntoViewIfNeeded();
+  const spot = await faceSpot(5);
+  if (spot) await page.mouse.click(spot.x, spot.y);
+  const counted = page.locator('[data-toast-region]', { hasText: /^Face 5 counted · attic floor [\d,]+/ });
+  const shown = await counted
+    .getByRole('button', { name: 'Undo' })
+    .waitFor({ timeout: 3000 })
+    .then(() => true, () => false);
+  check(Boolean(spot) && shown, 'a face tapped on a checked house is said in a toast with Undo ("Face 5 counted · attic floor …")');
+  const withPorch = shown ? /attic floor ([\d,]+)/.exec(await counted.innerText())?.[1] : null;
+  await recent.getByRole('button', { name: /^12 Elkton Rd, Newark, DE 19711, USA/ }).click();
+  await page.getByTestId('roof-address').filter({ hasText: '12 Elkton Rd' }).waitFor({ timeout: 15000 });
+  check((await page.locator('[data-toast-region] button').count()) === 0, "opening another lookup takes the toast with it (it doesn't carry over)");
+  // Back to 3 Cross Gable: it opens on the face just tapped, whether that change's save has landed or
+  // is still on its way (review wave 2, fourth round: it opened on the server's older copy, which the
+  // change then went over). Face 5 tapped again leaves the porch out, as Start below expects.
+  await recent.getByRole('button', { name: /^3 Cross Gable Ct, Newark, DE 19711, USA/ }).click();
+  await page.getByText(`A new estimate for 3 Cross Gable Ct with an Attic area of ${withPorch} sq ft.`, { exact: true }).waitFor({ timeout: 15000 });
+  check(roofCalls().length === paidBeforeRecent && withPorch !== '1,610', `still no new lookup, and it opens on the face just tapped (attic floor ${withPorch}), not an older copy`);
+  await page.waitForFunction(() => { const i = document.querySelector('main img'); return i && i.complete && i.naturalWidth === 1280; });
+  await page.locator('main [data-testid="roof-frame"]').scrollIntoViewIfNeeded();
+  const back = await faceSpot(5);
+  if (back) await page.mouse.click(back.x, back.y);
+  await page.getByText('A new estimate for 3 Cross Gable Ct with an Attic area of 1,610 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
+  check(Boolean(back), 'face 5 tapped again leaves the porch out: 1,610 sq ft again');
+}
+{
+  // P1-F: an answer on the on-site checklist goes with the lookup to the new estimate (checked below).
+  const pageAdjust = page.getByRole('button', { name: /^Adjust/ });
+  if ((await pageAdjust.getAttribute('aria-expanded')) !== 'true') await pageAdjust.click();
+  await page.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Ceiling hatch' }).click();
+}
 
 step('Roof lookup page: Start an estimate here');
 await page.getByRole('button', { name: 'Start an estimate here' }).click();
@@ -1434,10 +2321,17 @@ check((await steps.getByRole('button', { name: 'Areas' }).getAttribute('aria-cur
 check(await crossAttic.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; }), "the Attic's header (its size and Ready) is in view as it opens");
 check((await page.getByLabel('Square feet').inputValue()) === '1610', 'Square feet is 1,610: the attic floor the page showed');
 check((await crossAttic.getByText('Ready', { exact: true }).count()) === 1 && /Attic · 1,610 sq ft/.test(await crossAttic.innerText()), 'the Attic says Ready');
-check(
-  (await page.getByLabel('Prep notes / obstructions').inputValue()) === 'From satellite lookup:\n• Satellite (Google imagery May 2024): attic floor about 1,610 sq ft, 12-inch eaves off, face 5 left out. Check on site.',
-  'with the one-line note of where it came from',
-);
+// P1-A: where it came from is the area's source tag and line (was a line in the prep notes).
+{
+  const said = ((await page.locator('[data-roof-source]').textContent()) ?? '').replace(/\s+/g, ' ');
+  check(
+    (await page.getByLabel('Prep notes / obstructions').inputValue()) === '' &&
+      said.includes('Satellite · High · May 2024') &&
+      said.includes('Attic floor 1,610 sq ft, 12" eaves off, face 5 left out.') &&
+      !said.includes('House checked by'),
+    `with where it came from on the area, and empty prep notes (Google matched the house itself: nobody needed to check it): ${said}`,
+  );
+}
 check(roofCalls().length === paidBeforeRecent, 'with no new lookup');
 check(/\/field\?e=[0-9a-f-]{36}$/.test(page.url()), 'and the address is the plain estimate link again: ' + page.url().replace(BASE, ''));
 check((await page.getByRole('button', { name: /^Attic/ }).count()) === 1, 'one Attic area (no lower roof was answered Garage, so no Garage)');
@@ -1459,11 +2353,21 @@ await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 5000 });
 check(roofCalls().length === paidBeforeRecent && (await roof.getByText(/Saved lookup from today/).count()) === 1, "the attic's lookup opens at once, with no new lookup");
 check(/ATTIC FLOOR 1,610 SQ FT/.test(await dockText()) && (await roof.getByRole('button', { name: 'Use 1,610 sq ft' }).isEnabled()), 'with the same numbers, ready to use (Google matched the house itself)');
 check((await roof.getByText('Confidence: High', { exact: true }).count()) === 1, 'a house Google matched itself, on a sharp photo: High');
+{
+  const sheetAdjust = roof.getByRole('button', { name: /^Adjust/ });
+  if ((await sheetAdjust.getAttribute('aria-expanded')) !== 'true') await sheetAdjust.click();
+  check(
+    (await roof.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Ceiling hatch' }).getAttribute('aria-checked')) === 'true',
+    "the on-site checklist answered on the page (attic access: ceiling hatch) came with the lookup to the estimate's attic (P1-F)",
+  );
+}
 await page.setViewportSize({ width: 375, height: 812 });
 await page.screenshot({ path: SHOTS + '03t-roof-sheet-cross-gable-375.png' });
+await onPaper();
 await page.emulateMedia({ media: 'print' });
 check(/Headwall \(apron\) flashing Headwalls 16/.test((await page.getByTestId('roof-report').innerText()).replace(/\s+/g, ' ')), 'and the materials of this roof, on its report (P0-F)');
 await page.emulateMedia({ media: 'screen' });
+await offPaper();
 await page.setViewportSize(phone.viewport);
 await roof.getByRole('button', { name: 'Close' }).click();
 await page.reload();
@@ -1486,7 +2390,9 @@ const pinCall = roofCalls().at(-1);
 check(roofCalls().length === paidBeforePin + 1 && !pinCall.address && pinCall.pin?.lat === 39.6829 && pinCall.pin?.lng === -75.7509, `Roof Takeoff is asked for that spot, not for "39.6829,-75.7509" as an address: ${JSON.stringify(pinCall)}`);
 await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address is null and abs(pin_lat - 39.6829) < 1e-9 and abs(pin_lng + 75.7509) < 1e-9`, '1', 'logged as a pin lookup');
 check((await page.getByText('Is the white outline on the roof you tapped?').count()) === 1, 'and the estimator is asked to check the roof');
+await onPaper();
 check((await page.getByTestId('roof-report').textContent()).includes('Roof tapped at 39.68290, -75.75090'), 'the report names the spot');
+await offPaper();
 
 step('Roof lookup page: the right roof tapped, then Start an estimate here');
 await page.goto(BASE + '/field/roof');
@@ -1502,11 +2408,19 @@ await page.evaluate(() => window.scrollTo(0, 0));
 await firstScreen(page.locator('body'), 'the page');
 await page.screenshot({ path: SHOTS + '03w2-roof-page-first-screen-375x667.png' });
 await page.setViewportSize(phone.viewport);
+// P1-A: the page opens the house's saved lookup with the choices saved with it: the 18" eaves the
+// estimator chose for this house on the estimate. (Its house check came off when the estimator
+// tapped another roof there, so it is asked here.)
+check(
+  /ATTIC FLOOR 1,370 SQ FT/.test((await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ')),
+  'the page opens the house with the 18" eaves chosen for it on the estimate: attic floor 1,370 (its lower roof not answered here)',
+);
 await page.getByRole('button', { name: 'Tap the right roof', exact: true }).click();
 check((await page.getByRole('region', { name: 'Actions' }).count()) === 0 && (await page.getByText('Tap the right roof on the photo', { exact: true }).count()) === 1, 'the page: picking the right roof hides the dock for its own bar');
 const pagePhoto = page.getByRole('button', { name: 'Tap the right roof on the photo' });
 const pagePhotoBox = await pagePhoto.boundingBox();
-await pagePhoto.click({ position: { x: pagePhotoBox.width * 0.72, y: pagePhotoBox.height * 0.3 } });
+// Another spot than the one tapped in the area sheet (more than 2 m from it), so this is a new lookup to check.
+await pagePhoto.click({ position: { x: pagePhotoBox.width * 0.6, y: pagePhotoBox.height * 0.36 } });
 await page.getByText('Look up this roof instead?').locator('..').getByRole('button', { name: 'Look up', exact: true }).click();
 await page.getByText('The roof you tapped on the photo').waitFor({ timeout: 30000 });
 await page.evaluate(() => window.scrollTo(0, 0));
@@ -1524,9 +2438,12 @@ check(await page.getByRole('button', { name: 'Start an estimate here' }).isDisab
   await page.screenshot({ path: SHOTS + '03w1-roof-page-question-first.png' });
 }
 await page.getByRole('button', { name: 'Living space', exact: true }).click();
-await page.getByText('A new estimate for 12 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
+// 1,870 at the house's 18" eaves (1,970 at 12").
+await page.getByText('A new estimate for 12 Elkton Rd with an Attic area of 1,870 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
 check(await page.getByRole('button', { name: 'Start an estimate here' }).isEnabled(), "a roof tapped on the photo can start an estimate, with the address the house was looked up by");
+await onPaper();
 check((await page.getByTestId('roof-report').textContent()).includes('Roof tapped near 12 Elkton Rd, Newark, DE 19711 (39.683'), 'and the report says which house the tapped roof is');
+await offPaper();
 const paidBeforeTappedStart = roofCalls().length;
 // P0-D: Start writes only the phone's copy, so it works with no signal (the lookup is already on screen):
 // the field app's cached shell opens the new estimate from the link, its Attic filled.
@@ -1536,9 +2453,10 @@ await page.getByRole('button', { name: 'Start an estimate here' }).click();
 await page.waitForURL(/\/field\?e=[0-9a-f-]{36}(&step=areas&area=[0-9a-f-]{36})?$/, { timeout: 30000 });
 await page.getByLabel('Square feet').waitFor();
 check(
-  (await page.getByLabel('Square feet').inputValue()) === '1970' && roofCalls().length === paidBeforeTappedStart,
-  "with no signal too: the Attic opens filled with the tapped roof's attic floor, its lower roof counted (1,970), with no new lookup",
+  (await page.getByLabel('Square feet').inputValue()) === '1870' && roofCalls().length === paidBeforeTappedStart,
+  "with no signal too: the Attic opens filled with the tapped roof's attic floor, its lower roof counted (1,870 at the house's 18\" eaves), with no new lookup",
 );
+check(((await page.locator('[data-roof-source]').textContent()) ?? '').includes('Attic floor 1,870 sq ft, 18" eaves off, face 5 left out. House checked by Eddie.'), 'and the Attic keeps where it came from, with who checked the tapped roof');
 await page.screenshot({ path: SHOTS + '03w3-roof-started-offline.png' });
 await ctx.setOffline(false);
 offlineStep = false;
@@ -1557,30 +2475,53 @@ await roof.getByText('The roof you tapped on the photo').waitFor({ timeout: 5000
 check(roofCalls().length === paidBeforeTappedStart && (await roof.getByRole('button', { name: /^Use / }).isEnabled()), "the attic opens on the tapped roof, already checked and its lower roof answered, with no new lookup");
 await roof.getByRole('button', { name: 'Close' }).click();
 
-step('Roof lookup page: Google matched another house, then Start an estimate here');
-// The stand-in answers 12 Elkton Rd (exactly, ROOFTOP) for 878 Elkton Rd. Once the estimator says
-// Right house, the house is the one they typed: Start gives the new estimate 878 Elkton Rd, with
-// Google's 12 Elkton Rd one tap away (was: always Google's, the house the hazard warned about).
+step('Roof lookup page: a house checked on an estimate opens checked (P1-A)');
+// 878 Elkton Rd was looked up on an estimate's Attic earlier, checked (Right house) and its lower
+// roof answered Living space: the page reuses that lookup with its check and answers.
 await page.goto(BASE + '/field/roof');
 await page.getByLabel('Address').fill('878 Elkton Rd, Newark, DE 19711');
+const paidBefore878Page = roofCalls().length;
 await page.getByRole('button', { name: 'Look up', exact: true }).click();
 await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
 {
   const houseRow = (await page.locator('#roof-house-check').innerText()).replace(/\s+/g, ' ');
   check(
-    /Google found 12 Elkton Rd, not 878\./.test(houseRow) && /Check the house · Photo Jun 2023/.test(houseRow) && !/House found/.test(houseRow),
+    roofCalls().length === paidBefore878Page && /Right house · Photo Jun 2023/.test(houseRow) && /Confirmed today \d{1,2}:\d{2} [AP]M by Eddie/.test(houseRow) && !/Google found 12 Elkton Rd, not 878/.test(houseRow),
+    'the saved lookup opens checked: Right house, who checked it and when, no hazard, and no new lookup',
+  );
+}
+await page.getByText('A new estimate for 878 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
+check(
+  (await page.getByRole('button', { name: 'Start an estimate here' }).isEnabled()) && (await page.locator('#roof-lower-question').count()) === 0,
+  'Start is ready with no extra tap: the lower roof keeps its answer (Living space)',
+);
+await page.screenshot({ path: SHOTS + '03x0-roof-page-remembered.png' });
+
+step('Roof lookup page: Google matched another house, then Start an estimate here');
+// The stand-in answers 12 Elkton Rd (exactly, ROOFTOP) for 880 Elkton Rd (as for 878, which the
+// estimator checked on an estimate earlier). Once the estimator says Right house, the house is the
+// one they typed: Start gives the new estimate 880 Elkton Rd, with Google's 12 Elkton Rd one tap
+// away (was: always Google's, the house the hazard warned about).
+await page.goto(BASE + '/field/roof');
+await page.getByLabel('Address').fill('880 Elkton Rd, Newark, DE 19711');
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+{
+  const houseRow = (await page.locator('#roof-house-check').innerText()).replace(/\s+/g, ' ');
+  check(
+    /Google found 12 Elkton Rd, not 880\./.test(houseRow) && /Check the house · Photo Jun 2023/.test(houseRow) && !/House found/.test(houseRow),
     'the page: the hazard for another house, and the house tag says "Check the house", never "House found" under it',
   );
 }
 await page.getByRole('button', { name: 'Living space', exact: true }).click();
 await page.getByRole('button', { name: 'Right house', exact: true }).click();
-await page.getByText('A new estimate for 878 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
+await page.getByText('A new estimate for 880 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 15000 });
 check((await page.locator('#roof-house-check').innerText()).includes('Right house · Photo Jun 2023'), 'checked: the tag says Right house');
 await page.getByRole('button', { name: 'Use 12 Elkton Rd instead' }).click();
 await page.getByText('A new estimate for 12 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 5000 });
-await page.getByRole('button', { name: 'Use 878 Elkton Rd instead' }).click();
-await page.getByText('A new estimate for 878 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 5000 });
-check(true, "Start would make the typed house's estimate (878 Elkton Rd), with Google's 12 Elkton Rd one tap away and back");
+await page.getByRole('button', { name: 'Use 880 Elkton Rd instead' }).click();
+await page.getByText('A new estimate for 880 Elkton Rd with an Attic area of 1,970 sq ft.', { exact: true }).waitFor({ timeout: 5000 });
+check(true, "Start would make the typed house's estimate (880 Elkton Rd), with Google's 12 Elkton Rd one tap away and back");
 const paidBefore878 = roofCalls().length;
 await page.getByRole('button', { name: 'Start an estimate here' }).click();
 await page.waitForURL(/\/field\?e=[0-9a-f-]{36}(&step=areas&area=[0-9a-f-]{36})?$/, { timeout: 30000 });
@@ -1589,8 +2530,8 @@ check((await page.getByLabel('Square feet').inputValue()) === '1970' && roofCall
 await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Customer' }).click();
 await page.getByLabel('Street address').waitFor();
 check(
-  (await page.getByLabel('Street address').inputValue()) === '878 Elkton Rd' && (await page.getByLabel('City').inputValue()) === 'Newark' && (await page.getByLabel('ZIP').inputValue()) === '19711',
-  'the new estimate is for 878 Elkton Rd, the house the estimator checked (not Google\'s 12 Elkton Rd)',
+  (await page.getByLabel('Street address').inputValue()) === '880 Elkton Rd' && (await page.getByLabel('City').inputValue()) === 'Newark' && (await page.getByLabel('ZIP').inputValue()) === '19711',
+  'the new estimate is for 880 Elkton Rd, the house the estimator checked (not Google\'s 12 Elkton Rd)',
 );
 
 step('Roof lookup page: a roof with 24 faces still prints on one page');
@@ -1599,8 +2540,18 @@ await page.setViewportSize({ width: 360, height: 780 });
 await page.getByLabel('Address').fill('24 Many Faces Ln, Newark, DE 19711');
 await page.getByRole('button', { name: 'Look up', exact: true }).click();
 await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
-// Every lower roof answered Living space (P0-C), so the dock has its numbers (unanswered, the stand-in's
-// repeated lower roofs leave nothing: 0 and 0), with their change chips.
+// Open issue 5 (wave 2): while its lower roofs are unanswered, the stand-in's repeated faces leave
+// out more than the whole roof. The dock says so instead of a bare 0 (was ATTIC FLOOR 0 / ROOF DECK 0),
+// and Start waits.
+{
+  const before = (await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ');
+  check(
+    /ATTIC FLOOR — Check the faces ROOF DECK — Check the faces/i.test(before) && !/\b0 SQ FT/i.test(before) && (await page.getByRole('button', { name: 'Start an estimate here' }).isDisabled()),
+    'parts left out adding up to more than the whole roof: a dash and "Check the faces", never a bare 0; Start waits: ' + before.slice(0, 90),
+  );
+  await page.screenshot({ path: SHOTS + '03u0-roof-page-left-out-too-big-360.png' });
+}
+// Every lower roof answered Living space (P0-C), so the dock has its numbers, with their change chips.
 check(
   await page.locator('#roof-lower-question').evaluate((el) => {
     const c = el.getBoundingClientRect();
@@ -1660,7 +2611,8 @@ check(await fitsAt360(), "the dock's three cells and the faces table stay inside
   await put(was);
 }
 await page.setViewportSize(phone.viewport);
-await page.waitForFunction(() => document.querySelector('#roof-report img')?.getAttribute('src')?.startsWith('data:image/jpeg'), null, { timeout: 15000 });
+await onPaper();
+await paperPhoto();
 await page.emulateMedia({ media: 'print' });
 const manyReport = page.getByTestId('roof-report');
 check((await manyReport.locator('[data-columns]').getAttribute('data-columns')) === '2' && (await manyReport.locator('table').count()) >= 3, 'the 24 faces go in two tables side by side');
@@ -1670,15 +2622,467 @@ await page.setViewportSize(phone.viewport);
 const manyPdf = await page.pdf({ path: SHOTS + 'roof-report-many-faces.pdf', format: 'Letter', printBackground: true });
 check(PDF_PAGES(manyPdf) === 1, 'and the report still prints on one letter page');
 await page.emulateMedia({ media: 'screen' });
-await page.evaluate(() => {
-  window.print = () => {
-    window.__printedAs = document.title;
-    window.dispatchEvent(new Event('afterprint'));
-  };
-});
+await offPaper();
+await stubPrint();
 await page.getByRole('button', { name: 'More actions' }).click();
 await page.getByRole('menuitem', { name: 'Print or save PDF' }).click();
-check((await page.evaluate(() => window.__printedAs)) === 'Roof takeoff - 24 Many Faces Ln, Newark, DE 19711, USA', 'Print names the PDF after the house on the page too');
+check((await printedAs()) === 'Roof takeoff - 24 Many Faces Ln, Newark, DE 19711, USA', 'Print names the PDF after the house on the page too');
+check((await page.evaluate(() => window.__paperAtPrint)) === true && (await page.getByTestId('roof-report').count()) === 0, 'with the 24-face report and its photo on the page as it prints, gone after (P1-G)');
+
+step('Roof lookup page: a Cape (12/12 main roof) asks about knee walls (P1-F)');
+// The stand-in answers with Roof Takeoff's own Cape (a 12/12 main roof with a shed dormer, a lower
+// garage roof and a porch): a main roof of 10/12 or more puts the knee-wall prompt first on the
+// on-site checklist, under Insulation details and on paper, until knee walls are answered.
+await page.goto(BASE + '/field/roof');
+await page.setViewportSize(phone.viewport);
+await page.getByLabel('Address').fill('7 Cape Dormer Way, Newark, DE 19711');
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+{
+  const KNEE = 'Steep roof (12/12): look for knee walls and rooms in the attic.';
+  const capeAdjust = page.getByRole('button', { name: /^Adjust/ });
+  if ((await capeAdjust.getAttribute('aria-expanded')) !== 'true') await capeAdjust.click();
+  const capeList = page.locator('main [data-checklist]');
+  check(
+    (await capeList.innerText()).replace(/\s+/g, ' ').trim().startsWith(`${KNEE} Knee walls? Yes No`),
+    "the Cape's main roof is 12/12: Check on site starts with the knee-wall prompt, then asks about knee walls",
+  );
+  await page.getByRole('button', { name: /^Insulation details/ }).click();
+  const capeRows = (await page.locator('main [data-insulation]').innerText()).replace(/\s+/g, ' ');
+  check(
+    /Gable-end walls \(2\) about 340 sq ft/.test(capeRows) && /Baffles at the eaves, rafters 16" apart about 55/.test(capeRows),
+    'Insulation details: the two gable ends of the main roof (about 340 sq ft; the garage waits for its answer) and about 55 baffles: ' + capeRows,
+  );
+  check((await page.locator('main').getByText(KNEE, { exact: true }).count()) === 2, 'the prompt is under Insulation details too');
+  // It fits a phone with everything open, both sizes, light and dark.
+  for (const [width, height] of [
+    [390, 844],
+    [375, 667],
+  ]) {
+    await page.setViewportSize({ width, height });
+    check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `at ${width}x${height} the checklist and Insulation details fit without scrolling sideways`);
+  }
+  await capeList.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await page.screenshot({ path: SHOTS + '03w-roof-page-cape-checklist-375x667.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: SHOTS + '03w1-roof-page-cape-checklist-dark.png' });
+  await page.locator('main [data-insulation]').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await page.screenshot({ path: SHOTS + '03w2-roof-page-cape-insulation-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize(phone.viewport);
+  await onPaper();
+  await paperPhoto();
+  await page.emulateMedia({ media: 'print' });
+  // The paper as it is now: put on again, since it isn't kept up to date between prints (P1-G).
+  const capePaper = async () => {
+    await onPaper();
+    return (await page.getByTestId('roof-report').innerText()).replace(/\s+/g, ' ');
+  };
+  check(/Check on site: .*Steep roof \(12\/12\): look for knee walls and rooms in the attic\./.test(await capePaper()) && /Gable-end walls 2 · 340 sq ft/.test(await capePaper()), 'on paper the prompt is one of the checks on site, beside the two gable ends');
+  await page.emulateMedia({ media: 'screen' });
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: 'Copy summary' }).click();
+  await page.getByText('Summary copied. Paste it into a note, text or email.').first().waitFor();
+  check((await page.evaluate(() => navigator.clipboard.readText())).includes(`\n  - ${KNEE}`), 'and in the copied summary');
+  // Answered: the prompt goes everywhere, and paper says what was checked.
+  await page.getByRole('radiogroup', { name: 'Knee walls' }).getByRole('radio', { name: 'Yes', exact: true }).click();
+  await page.getByRole('radiogroup', { name: 'Finished or cathedral rooms' }).getByRole('radio', { name: 'Yes', exact: true }).click();
+  await page.getByRole('radiogroup', { name: 'Attic access' }).getByRole('radio', { name: 'Walk-in door' }).click();
+  check(
+    (await page.locator('main').getByText(KNEE, { exact: true }).count()) === 0 &&
+      (await page.getByRole('radiogroup', { name: 'Knee walls' }).getByRole('radio', { name: 'Yes', exact: true }).getAttribute('aria-checked')) === 'true',
+    'knee walls answered Yes: the prompt goes from the screen, the answer stays on the checklist',
+  );
+  await page.emulateMedia({ media: 'print' });
+  check(
+    !(await capePaper()).includes('Steep roof') && (await capePaper()).includes('Checked on site: knee walls, yes; finished or cathedral rooms, yes; attic access, walk-in door.'),
+    'on paper: "Checked on site: knee walls, yes; finished or cathedral rooms, yes; attic access, walk-in door." in place of the prompt',
+  );
+  await page.setViewportSize({ width: 816, height: 1056 });
+  await page.screenshot({ path: SHOTS + '03w3-roof-print-cape-letter.png', fullPage: true });
+  await page.setViewportSize(phone.viewport);
+  const capePdf = await page.pdf({ path: SHOTS + 'roof-report-cape.pdf', format: 'Letter', printBackground: true });
+  check(PDF_PAGES(capePdf) === 1, 'and the report prints on one letter page');
+  await page.emulateMedia({ media: 'screen' });
+  await offPaper();
+}
+
+/** The satellite lookups kept on a phone (P1-B: IndexedDB koala-estimator, roofLookups): house key, lookup, whose, and any save still waiting. */
+const phoneRoofLookups = (p) =>
+  p.evaluate(async () => {
+    if (!(await indexedDB.databases()).some((d) => d.name === 'koala-estimator')) return [];
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('koala-estimator');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      if (!db.objectStoreNames.contains('roofLookups')) return [];
+      const rows = await new Promise((res, rej) => {
+        const r = db.transaction('roofLookups').objectStore('roofLookups').getAll();
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      return rows.map((r) => ({ key: r.key, lookupId: r.lookupId, ownerId: r.ownerId, unsent: r.unsent ?? null }));
+    } finally {
+      db.close();
+    }
+  });
+/** Waits (up to `ms`) for the phone's saved lookups to pass `test`; the last read either way. */
+const phoneRoofLookupsUntil = async (p, test, ms = 10000) => {
+  const until = Date.now() + ms;
+  let rows = await phoneRoofLookups(p);
+  while (!test(rows) && Date.now() < until) {
+    await p.waitForTimeout(200);
+    rows = await phoneRoofLookups(p);
+  }
+  return rows;
+};
+
+step('a saved lookup opens with no signal (P1-B)');
+{
+  // With signal: a new estimate's Attic is looked up once. The house is not checked yet and its
+  // lower roof not answered: both are done with no signal below.
+  await page.goto(BASE + '/field');
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  await page.getByRole('button', { name: 'New estimate', exact: true }).click();
+  await page.getByLabel('First name').fill('Dana');
+  await page.getByLabel('Last name').fill('Signal');
+  await page.getByLabel('Street address').fill('16 Elkton Rd');
+  await page.getByLabel('ZIP').fill('19711');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('button', { name: '+ Attic' }).click();
+  const paidBeforeSaved = roofCalls().length;
+  await page.getByRole('button', { name: /Look up from the address/ }).click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+  check(roofCalls().length === paidBeforeSaved + 1 && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 1, 'with signal: one paid lookup of 16 Elkton Rd, the house not checked yet');
+  await roof.getByRole('button', { name: 'Close' }).click();
+  const savedEstimate = new URL(page.url()).searchParams.get('e');
+  const savedKey = `${savedEstimate}|16 elkton rd newark de 19711`;
+  const kept = await phoneRoofLookupsUntil(page, (rows) => rows.some((r) => r.key === savedKey));
+  const savedLookupId = kept.find((r) => r.key === savedKey)?.lookupId;
+  check(Boolean(savedLookupId) && kept.find((r) => r.key === savedKey)?.ownerId === EST.id, "the lookup is kept on the phone, for the estimate and its address, as the estimator's own");
+
+  // No signal, and the app opened again (as after a phone restart): the estimate and its lookup come from the phone.
+  await ctx.setOffline(true);
+  offlineStep = true;
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Areas' }).click();
+  const savedAttic = page.getByRole('button', { name: /^Attic/ });
+  await savedAttic.waitFor({ timeout: 15000 });
+  if ((await savedAttic.getAttribute('aria-expanded')) !== 'true') await savedAttic.click();
+  const openSaved = page.getByRole('button', { name: 'Open saved lookup' });
+  await openSaved.waitFor({ timeout: 10000 });
+  check(
+    (await openSaved.isEnabled()) && (await page.getByText(/^No signal\. Opens the lookup of 16 Elkton Rd saved on this phone \(today \d{1,2}:\d{2} [AP]M\)\.$/).count()) === 1,
+    'with no signal, an area whose estimate has a lookup keeps its button: "Open saved lookup", saved on this phone',
+  );
+  check((await page.getByText('No signal. The satellite lookup needs a connection.').count()) === 0, 'and does not say the lookup needs a connection');
+  {
+    // The button and its line fit a 375 px phone (no sideways scroll), and the button is a full tap target.
+    await page.setViewportSize({ width: 375, height: 667 });
+    const box = await openSaved.boundingBox();
+    check(box && box.height >= 44 && (await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)), `"Open saved lookup" is at least 44 px tall and the page fits 375 px (${Math.round(box?.height ?? 0)} px)`);
+    await page.screenshot({ path: SHOTS + '03y-roof-open-saved-offline-375.png', fullPage: true });
+    await page.setViewportSize(phone.viewport);
+  }
+  await openSaved.click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 10000 });
+  check(
+    (await roof.getByText(/Saved lookup from today/).count()) === 1 && (await roof.locator('[role=status]').innerText()) === 'Found the roof: a saved lookup.' && roofCalls().length === paidBeforeSaved + 1,
+    'the sheet opens on the saved lookup at once, with no new lookup',
+  );
+  check((await roof.getByText('New lookup needs a connection').count()) === 1 && (await roof.getByRole('button', { name: 'New lookup' }).count()) === 0, 'only a new lookup needs a connection, and says so');
+  // The house check and the lower-roof question work with no signal; then Use.
+  check(await roof.getByRole('button', { name: /^Use / }).isDisabled(), 'Use waits for the house check, as with signal');
+  await roof.getByRole('button', { name: 'Right house', exact: true }).click();
+  await roof.locator('#roof-lower-question').getByRole('button', { name: 'Living space', exact: true }).click();
+  const useSaved = roof.getByRole('button', { name: 'Use 1,970 sq ft' });
+  await useSaved.waitFor({ timeout: 5000 });
+  check(await useSaved.isEnabled(), 'with no signal: Right house, then the lower roof answered Living space, and Use is ready (1,970 sq ft)');
+  await page.screenshot({ path: SHOTS + '03y2-roof-saved-sheet-offline.png' });
+  await useSaved.click();
+  await roof.waitFor({ state: 'detached' });
+  check((await page.getByLabel('Square feet').inputValue()) === '1970' && roofCalls().length === paidBeforeSaved + 1, 'Use fills Square feet (1,970) with no signal, and no new lookup');
+  check(((await page.locator('[data-roof-source]').textContent()) ?? '').includes('House checked by Eddie.'), 'and the Attic keeps where it came from, with who checked the house');
+  {
+    const rows = await phoneRoofLookupsUntil(page, (rs) => rs.some((r) => r.key === savedKey && r.unsent?.confirmed === true && r.unsent?.choices?.roles?.['f3-4'] === 'living'));
+    check(
+      rows.some((r) => r.key === savedKey && r.unsent?.confirmed === true && r.unsent?.choices?.roles?.['f3-4'] === 'living'),
+      'the house check and the answer wait on the phone to be saved with the lookup',
+    );
+  }
+
+  // Another area of the same house: it shares the saved lookup, already checked.
+  await page.getByRole('button', { name: '+ Crawlspace' }).click();
+  await page.getByRole('button', { name: 'Open saved lookup' }).click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 10000 });
+  const useCrawl = roof.getByRole('button', { name: /^Use [\d,]+ sq ft$/ });
+  await useCrawl.waitFor({ timeout: 5000 });
+  const crawlSqft = /^Use ([\d,]+) sq ft$/.exec((await useCrawl.innerText()).replace(/\s+/g, ' ').trim())?.[1]?.replace(/,/g, '');
+  check(Boolean(crawlSqft) && (await useCrawl.isEnabled()) && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 0, `another area opens the same saved lookup, already checked: Use ${crawlSqft} sq ft`);
+  await useCrawl.click();
+  await roof.waitFor({ state: 'detached' });
+  check((await page.getByLabel('Square feet').inputValue()) === crawlSqft && roofCalls().length === paidBeforeSaved + 1, 'and Use fills the crawlspace too, with no new lookup');
+
+  // Opened again with no signal: still checked and answered (from the phone).
+  await page.reload();
+  await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Areas' }).click();
+  await savedAttic.waitFor({ timeout: 15000 });
+  if ((await savedAttic.getAttribute('aria-expanded')) !== 'true') await savedAttic.click();
+  await page.getByRole('button', { name: 'Open saved lookup' }).click();
+  await roof.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 10000 });
+  {
+    const houseRow = (await roof.locator('#roof-house-check').innerText()).replace(/\s+/g, ' ');
+    check(
+      /Confirmed today \d{1,2}:\d{2} [AP]M by Eddie/.test(houseRow) && (await roof.getByRole('button', { name: 'Right house', exact: true }).count()) === 0 && (await roof.locator('#roof-lower-question').count()) === 0,
+      'after another restart with no signal the house is still checked and its lower roof answered',
+    );
+  }
+  await roof.getByRole('button', { name: 'Close' }).click();
+
+  // Signal again: the check and the answer made with no signal reach the server.
+  await ctx.setOffline(false);
+  offlineStep = false;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await waitForDb(
+    `select count(*) from roof_lookups where id = '${savedLookupId}' and confirmed_by = '${EST.id}' and confirmed_at is not null and choices #>> '{roles,f3-4}' = 'living'`,
+    '1',
+    'once there is signal, the house check and the answer made with no signal are saved with the lookup (after two restarts)',
+  );
+  {
+    const rows = await phoneRoofLookupsUntil(page, (rs) => rs.some((r) => r.key === savedKey && r.unsent === null));
+    check(rows.some((r) => r.key === savedKey && r.unsent === null), 'and nothing waits on the phone any more');
+  }
+}
+
+step('House from above: one lookup fills the attic, garage and rim joist (P1-D)');
+{
+  await page.goto(BASE + '/field');
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  await page.getByRole('button', { name: 'New estimate', exact: true }).click();
+  await page.getByLabel('First name').fill('Alex');
+  await page.getByLabel('Last name').fill('Onepass');
+  await page.getByLabel('Street address').fill('20 Elkton Rd');
+  await page.getByLabel('ZIP').fill('19711');
+  await page.getByRole('button', { name: 'Next' }).click();
+  // The estimate has an Attic and a Rim joist, both with no size yet.
+  await page.getByRole('button', { name: '+ Attic' }).click();
+  await page.getByRole('button', { name: '+ Rim joist' }).click();
+  const houseCard = page.locator('[data-house-card]');
+  check(
+    (await houseCard.getByRole('heading', { name: 'House from above' }).count()) === 1 &&
+      (await houseCard.getByText('One lookup fills the attic, garage, walls and rim joist.').count()) === 1 &&
+      (await houseCard.evaluate((el) => { const first = el.parentElement?.querySelector('[id^="area-"], [data-house-card]'); return first === el; })),
+    'the Areas step starts with House from above, above the areas: one lookup for every area',
+  );
+  const paidBeforeHouse = roofCalls().length;
+  await houseCard.getByRole('button', { name: 'Look up the house' }).click();
+  const houseSheet = page.getByRole('dialog', { name: 'House from above' });
+  await houseSheet.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+  check(roofCalls().length === paidBeforeHouse + 1, 'opening it looks the house up: one paid lookup');
+  check(
+    (await houseSheet.getByRole('button', { name: /^Fill \d areas?$/ }).isDisabled()) && (await houseSheet.getByRole('button', { name: 'Check the house first: tap Right house.' }).count()) === 1,
+    'Fill waits for the house check, as Use does, and says so as a link',
+  );
+  await houseSheet.evaluate((d) => d.scrollTo(0, 0));
+  await firstScreen(houseSheet, 'House from above');
+  await page.screenshot({ path: SHOTS + '03z1-house-from-above-first.png' });
+  await houseSheet.getByRole('button', { name: 'Right house', exact: true }).click();
+  await houseSheet.locator('#roof-lower-question').getByRole('button', { name: 'Garage', exact: true }).click();
+  // The checklist is built from the roof's parts and ticked from the areas the estimate has.
+  const ticks = () => houseSheet.locator('[data-add-row] [role=checkbox]').evaluateAll((els) => els.map((e) => `${e.closest('[data-add-row]').getAttribute('data-add-row')}=${e.getAttribute('aria-checked')}`).join(','));
+  check((await ticks()) === 'attic=true,garage=false,walls=false,rim_joist=true,crawlspace=false', `ticked from the estimate's areas (Attic, Rim joist); the garage answered Garage is offered: ${await ticks()}`);
+  const row = (name) => houseSheet.getByRole('checkbox', { name });
+  check(
+    /^Attic floor Fills Attic 1,450 sq ft$/i.test((await row(/^Attic floor/).innerText()).replace(/\s+/g, ' ').trim()) &&
+      /^Garage ceiling New area: Garage 520 sq ft$/i.test((await row(/^Garage ceiling/).innerText()).replace(/\s+/g, ' ').trim()) &&
+      /^Rim joist Fills Basement rim joist 112 sq ft$/i.test((await row(/^Rim joist/).innerText()).replace(/\s+/g, ' ').trim()),
+    'each row says what it fills or makes and its number: attic floor 1,450, garage ceiling 520, rim joist 112 sq ft (the band, 112 ft × 1 floor, at 1 ft)',
+  );
+  check(((await houseSheet.locator('[data-wall-setup]').innerText()).replace(/\s+/g, ' ')).includes('Band length = wall run × floors: 112 ft × 1 = 112 ft'), 'the rim joist says how its band is worked out: wall run × floors');
+  await row(/^Garage ceiling/).click();
+  const houseDock = houseSheet.locator('[data-dock]');
+  check(
+    ((await houseDock.innerText()).replace(/\s+/g, ' ')).includes('Fills Attic and Basement rim joist; adds Garage.') && (await houseSheet.getByRole('button', { name: 'Fill 3 areas' }).isEnabled()),
+    'the dock says what Fill does: "Fills Attic and Basement rim joist; adds Garage." and Fill 3 areas is ready',
+  );
+  {
+    const boxes = await houseSheet.locator('[data-add-row] [role=checkbox]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
+    check(boxes.every((h) => h >= 44) && (await page.evaluate(() => document.querySelector('[role=dialog]').scrollWidth <= window.innerWidth)), 'every row is a full tap target and nothing runs off the side at 390 px');
+  }
+  await houseSheet.locator('[data-add-row="attic"]').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: SHOTS + '03z2-house-from-above-checklist.png' });
+  await page.setViewportSize({ width: 375, height: 667 });
+  check(await page.evaluate(() => document.querySelector('[role=dialog]').scrollWidth <= window.innerWidth), 'and at 375 px');
+  await page.screenshot({ path: SHOTS + '03z3-house-from-above-checklist-375.png' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: SHOTS + '03z4-house-from-above-checklist-dark.png' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize(phone.viewport);
+  await houseSheet.getByRole('button', { name: 'Fill 3 areas' }).click();
+  await houseSheet.waitFor({ state: 'detached' });
+  check(roofCalls().length === paidBeforeHouse + 1, 'attic, garage and rim joist filled from one lookup: exactly one paid lookup for the whole pass');
+  const filledToast = page.locator('[role=status]', { hasText: 'Attic 1,450, Garage 520 and Basement rim joist 112 sq ft from satellite' });
+  check((await filledToast.count()) === 1 && (await filledToast.getByRole('button', { name: 'Undo' }).count()) === 1, 'one toast says what was filled, with Undo');
+  const header = (re) => page.getByRole('button', { name: re }).first();
+  check(
+    /Attic · 1,450 sq ft/.test(await header(/^Attic/).innerText()) &&
+      /Garage · 520 sq ft/.test(await header(/^Garage Garage/).innerText()) &&
+      /Rim joist · 112 sq ft, measured/.test(await header(/^Basement rim joist/).innerText()),
+    'the Attic has 1,450 sq ft, a Garage area 520 sq ft, and the Rim joist 112 sq ft from its measurement',
+  );
+  check(
+    (await header(/^Attic/).getAttribute('aria-expanded')) === 'true' &&
+      (await header(/^Attic/).evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; })),
+    'the first area filled (the Attic) is open and in view',
+  );
+  {
+    const said = ((await page.locator('[data-roof-source]').textContent()) ?? '').replace(/\s+/g, ' ');
+    check(
+      /Satellite · \w+ · Jun 2023/.test(said) && said.includes('Attic floor 1,450 sq ft, 12" eaves off, faces 3, 4 and 5 left out. House checked by Eddie.'),
+      `the Attic keeps where its number came from: ${said}`,
+    );
+  }
+  await page.screenshot({ path: SHOTS + '03z5-house-from-above-filled.png' });
+  await waitForDb(
+    "select count(*) from estimates e join customers c on c.id = e.customer_id, jsonb_object_keys(e.client_doc->'roofSources') k where c.last_name = 'Onepass'",
+    '3',
+    'the three areas sync with where their numbers came from',
+  );
+  // Undo takes the pass back: the Garage made goes, the Attic and the Rim joist have no size again.
+  await filledToast.getByRole('button', { name: 'Undo' }).click();
+  await page.waitForFunction(() => ![...document.querySelectorAll('[id^="area-"] button')].some((b) => /^Garage/.test(b.textContent ?? '')), null, { timeout: 3000 }).catch(() => undefined);
+  check(
+    (await page.getByRole('button', { name: /^Garage Garage/ }).count()) === 0 && /no size yet/.test(await header(/^Attic/).innerText()) && /no size yet|0 sq ft/.test(await header(/^Basement rim joist/).innerText()),
+    'Undo takes the whole pass back: no Garage, and the Attic and the Rim joist have no size',
+  );
+  // A size the estimator put in is replaced only when they say so.
+  await page.getByLabel('Square feet').fill('1200');
+  await houseCard.getByRole('button', { name: 'Add to estimate' }).click();
+  await houseSheet.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 5000 });
+  check(roofCalls().length === paidBeforeHouse + 1 && (await houseSheet.getByRole('button', { name: 'Right house', exact: true }).count()) === 0, 'Add to estimate opens the same lookup at once: no new lookup, no second house check');
+  check(
+    (await row(/^Attic floor/).getAttribute('aria-checked')) === 'false' && /Has 1,200 sq ft now/.test(await row(/^Attic floor/).innerText()),
+    'an Attic with a size typed by hand starts unticked and says what it has',
+  );
+  await row(/^Attic floor/).click();
+  await houseSheet.getByRole('button', { name: /^Fill \d areas?$/ }).click();
+  check(
+    ((await houseDock.innerText()).replace(/\s+/g, ' ')).includes('Attic has 1,200 sq ft. Replace it with 1,450?') && (await houseSheet.getByRole('button', { name: 'Replace', exact: true }).count()) === 1,
+    'Fill asks before it replaces it: "Attic has 1,200 sq ft. Replace it with 1,450?"',
+  );
+  await page.screenshot({ path: SHOTS + '03z6-house-from-above-replace.png' });
+  await houseSheet.getByRole('button', { name: 'Replace', exact: true }).click();
+  await houseSheet.waitFor({ state: 'detached' });
+  check(/Attic · 1,450 sq ft/.test(await header(/^Attic/).innerText()) && roofCalls().length === paidBeforeHouse + 1, 'Replace puts the lookup in: 1,450 sq ft, still one lookup');
+  await noToast();
+
+  // A signed estimate: House from above says why, and nothing can be filled.
+  await page.goto(BASE + '/field');
+  await page.locator('button[data-status=signed]', { hasText: 'Pat Lee' }).click();
+  await page.getByText('The customer signed this quote.').waitFor({ timeout: 15000 });
+  await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Areas' }).click();
+  const signedCard = page.locator('[data-house-card]');
+  await signedCard.waitFor();
+  check(
+    (await signedCard.getByText('This estimate is signed, so it is read-only.', { exact: true }).count()) === 1 && (await signedCard.getByRole('button').isDisabled()),
+    'a signed estimate refuses: House from above says it is read-only, and its button is off',
+  );
+  await page.screenshot({ path: SHOTS + '03z7-house-from-above-signed.png' });
+}
+
+step('Roof lookup page: Use my location looks up the roof where the phone is (P1-C)');
+// A spot a few hundred metres from the earlier pins, so the server has no saved lookup within 2 m of it.
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write', 'geolocation'], { origin: BASE });
+await ctx.setGeolocation({ latitude: 39.6855, longitude: -75.748 });
+await page.goto(BASE + '/field/roof');
+await page.getByRole('heading', { name: 'Recent lookups' }).waitFor();
+const paidBeforeHere = roofCalls().length;
+await page.getByRole('button', { name: 'Use my location' }).click();
+await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 30000 });
+{
+  const hereLast = JSON.parse(execSync(`cat ${process.env.E2E_STORAGE}/roof-last.json`).toString());
+  check(
+    roofCalls().length === paidBeforeHere + 1 && !hereLast.address && hereLast.pin?.lat === 39.6855 && hereLast.pin?.lng === -75.748,
+    `Use my location makes one pin lookup at the phone's spot: ${JSON.stringify(hereLast.pin)}`,
+  );
+}
+check((await page.getByTestId('roof-address').innerText()) === 'your location (39.68550, -75.74800)', 'the bar says it is your location');
+check((await page.getByText('Is the white outline on the roof you tapped?').count()) === 1, 'and asks to check the roof, as for any spot');
+await waitForDb(`select count(*) from roof_lookups where created_by = '${EST.id}' and status = 'done' and address is null and abs(pin_lat - 39.6855) < 1e-9 and abs(pin_lng + 75.748) < 1e-9`, '1', 'logged as a pin lookup');
+{
+  // Location turned off for the site: a plain message, and no lookup (the browser's answer stood in for).
+  const offPage = await ctx.newPage();
+  await offPage.addInitScript(() => {
+    navigator.geolocation.getCurrentPosition = (_ok, err) => err({ code: 1, message: 'User denied Geolocation', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 });
+  });
+  await offPage.goto(BASE + '/field/roof');
+  const paidBeforeOff = roofCalls().length;
+  await offPage.getByRole('button', { name: 'Use my location' }).click();
+  await offPage.getByRole('alert').filter({ hasText: "Location is off for this site. Turn it on in the browser's settings, or type the address." }).waitFor({ timeout: 10000 });
+  check(roofCalls().length === paidBeforeOff && (await offPage.getByRole('combobox', { name: /^Address/ }).count()) === 1, 'location turned off: a plain message, the address box still there, and no lookup');
+  await offPage.setViewportSize({ width: 375, height: 812 });
+  await offPage.screenshot({ path: SHOTS + '03x0-roof-page-location-off-375.png' });
+  await offPage.close();
+}
+
+step('Roof lookup page: not found offers Edit address, Use my location and Measure by hand, never Try again (P1-C)');
+roofNotFoundStep = true;
+await page.goto(BASE + '/field/roof');
+await page.getByLabel('Address').fill('1 Nowhere Ln, Newark');
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+const pageFail = page.locator('[data-lookup-error]');
+await pageFail.waitFor({ timeout: 30000 });
+check((await pageFail.getByRole('alert').innerText()).includes("Google couldn't find that address."), "Google's not-found message reaches the page");
+check(
+  (await pageFail.getByRole('button').allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Edit address | Use my location | Measure by hand',
+  'with Edit address first, then Use my location and Measure by hand, and no Try again',
+);
+check(!/paid|no new charge|cost/i.test(await page.locator('main').innerText()), 'an estimator is not told about Google costs here either');
+check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'the page fits the phone');
+await page.screenshot({ path: SHOTS + '03x1-roof-page-not-found.png' });
+await pageFail.getByRole('button', { name: 'Edit address' }).click();
+await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'combobox');
+check((await page.getByRole('combobox', { name: /^Address/ }).inputValue()) === '1 Nowhere Ln, Newark, DE', 'Edit address opens the box on what was looked up (the state added), with the cursor in it');
+const paidBeforeByHand = roofCalls().length;
+await pageFail.getByRole('button', { name: 'Measure by hand' }).click();
+await page.waitForURL(/\/field\?e=[0-9a-f-]{36}(&step=areas&area=[0-9a-f-]{36}&open=measure)?$/, { timeout: 30000 });
+const byHandSheet = page.getByRole('dialog', { name: /^Measure/ });
+await byHandSheet.waitFor({ timeout: 15000 });
+check((await byHandSheet.getAttribute('aria-label')) === 'Measure Attic' && roofCalls().length === paidBeforeByHand, 'Measure by hand starts an estimate and opens Measure on its Attic, with no new lookup');
+await page.screenshot({ path: SHOTS + '03x2-roof-page-measure-by-hand.png' });
+await byHandSheet.getByRole('button', { name: 'Done', exact: true }).click();
+await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Customer' }).click();
+await page.getByLabel('Street address').waitFor();
+check(
+  (await page.getByLabel('Street address').inputValue()) === '1 Nowhere Ln' && (await page.getByLabel('City').inputValue()) === 'Newark' && (await page.getByLabel('State').inputValue()) === 'DE',
+  'the new estimate is at the address that was looked up',
+);
+
+step('Roof lookup page: no roof data offers Measure by hand on the page too (P1-C)');
+await page.goto(BASE + '/field/roof');
+await page.getByLabel('Address').fill('5 No Roof Ln, Newark, DE 19711');
+await page.getByRole('button', { name: 'Look up', exact: true }).click();
+await pageFail.waitFor({ timeout: 30000 });
+check((await pageFail.getByRole('alert').innerText()).trim() === 'Google has no roof data for this house. Measure it by hand.', "no roof data, in this app's words");
+{
+  const buttons = pageFail.getByRole('button');
+  check(
+    (await buttons.allInnerTexts()).map((t) => t.trim()).join(' | ') === 'Measure by hand | Trace it on the photo | Edit address' && /bg-hivis/.test((await buttons.first().getAttribute('class')) ?? ''),
+    'Measure by hand is the main step (Trace it on the photo and Edit address beside it, P2-B), and there is no Try again',
+  );
+}
+await page.screenshot({ path: SHOTS + '03x3-roof-page-no-roof-data.png' });
+await pageFail.getByRole('button', { name: 'Measure by hand' }).click();
+await byHandSheet.waitFor({ timeout: 30000 });
+await byHandSheet.getByRole('button', { name: 'Done', exact: true }).click();
+await page.getByRole('navigation', { name: 'Estimate steps' }).getByRole('button', { name: 'Customer' }).click();
+check(
+  (await page.getByLabel('Street address').inputValue()) === '5 No Roof Ln' && (await page.getByLabel('ZIP').inputValue()) === '19711',
+  'and the estimate it starts is at that house, its Attic to measure by hand',
+);
+roofNotFoundStep = false;
 
 step('offline estimate');
 await page.goto(BASE + '/field');
@@ -1695,6 +3099,26 @@ await page.setViewportSize({ width: 375, height: 812 });
 await page.waitForTimeout(400); // the Look up button fades to grey
 await page.screenshot({ path: SHOTS + '08a-roof-page-offline-375.png' });
 await page.setViewportSize(phone.viewport);
+// P1-B: with no signal the recent lookups are the ones saved on this phone, and each opens as saved.
+{
+  const onPhone = page.getByTestId('recent-on-phone');
+  await onPhone.waitFor({ timeout: 10000 });
+  check(
+    (await page.getByText(/No signal: these are the lookups saved on this phone\./).count()) === 1 && /3 Cross Gable Ct, Newark, DE 19711, USA/.test(await onPhone.innerText()),
+    'offline, the recent lookups list the lookups saved on this phone',
+  );
+  const paidBeforeOfflineOpen = roofCalls().length;
+  await onPhone.getByRole('button', { name: /^3 Cross Gable Ct, Newark, DE 19711, USA/ }).click();
+  await page.getByRole('heading', { name: /^Adjust/ }).waitFor({ timeout: 10000 });
+  check(
+    /ATTIC FLOOR 1,610 SQ FT/.test((await page.locator('[data-dock]').innerText()).replace(/\s+/g, ' ')) && (await page.getByRole('button', { name: 'Start an estimate here' }).isEnabled()) && roofCalls().length === paidBeforeOfflineOpen,
+    'a saved lookup opens offline as it was saved (attic floor 1,610), ready for Start an estimate here, with no new lookup',
+  );
+  await page.getByRole('button', { name: 'More actions' }).click();
+  check(await page.getByRole('menuitem', { name: 'New lookup' }).isDisabled(), 'New lookup waits for a connection');
+  await page.keyboard.press('Escape');
+  await page.screenshot({ path: SHOTS + '08b-roof-page-saved-offline.png' });
+}
 await page.goto(BASE + '/field');
 await page.getByRole('heading', { name: 'Estimates' }).waitFor({ timeout: 15000 });
 await page.getByRole('button', { name: 'New estimate', exact: true }).click();
@@ -3576,6 +5000,16 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
   await sp.getByRole('heading', { name: 'Estimates' }).waitFor();
   await sp.locator(`li[data-appointment="${visitId}"]`).waitFor({ timeout: 20000 });
   check(JSON.stringify(await apptCopies(sp, 'koala-estimator')) === JSON.stringify([`appointments:${EST.id}`]), "the estimator's phone keeps his booked visits (customers' names, phones and notes)");
+  // P1-B: the Roof lookup page keeps his recent lookups on the phone, for no signal (customers' addresses too).
+  await sp.goto(BASE + '/field/roof');
+  await sp.getByRole('heading', { name: 'Recent lookups' }).waitFor();
+  // Every listed lookup with numbers is kept (one at a time, in the background): wait for them all,
+  // so none is still being fetched when the next person's session takes over this page.
+  const listed = sp.locator('section', { has: sp.getByRole('heading', { name: 'Recent lookups' }) }).locator('li', { hasText: /attic floor/ });
+  await listed.first().waitFor({ timeout: 15000 });
+  const want = await listed.count();
+  const kept = await phoneRoofLookupsUntil(sp, (rows) => rows.length >= want, 30000);
+  check(kept.length >= want && want > 0 && kept.every((r) => r.ownerId === EST.id), `the estimator's recent lookups are kept on the shared phone, as his own (${kept.length} of ${want} listed)`);
   // His session ends without Sign out; a crew member signs in on the same phone and opens the crew app.
   await sx.clearCookies();
   await sx.addCookies([sessionCookie(CREW)]);
@@ -3583,6 +5017,7 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
   await sp.getByRole('heading', { name: 'Jobs' }).waitFor();
   await sp.getByTestId('crew-appointments').waitFor({ timeout: 20000 });
   check((await apptCopies(sp, 'koala-estimator')).length === 0, "opening the crew app drops the estimator's booked visits from the field app's copy");
+  check((await phoneRoofLookupsUntil(sp, (rows) => rows.length === 0, 5000)).length === 0, 'and the satellite lookups he saved on the phone (P1-B)');
   check(JSON.stringify(await apptCopies(sp, 'koala-crew')) === JSON.stringify([`appointments:${CREW.id}`]), "the crew's own booked installs are on the phone");
   await sp.getByRole('button', { name: 'Me', exact: true }).click();
   await sp.getByRole('dialog', { name: 'Menu' }).getByRole('button', { name: 'Sign out' }).click();

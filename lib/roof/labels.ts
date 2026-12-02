@@ -258,15 +258,18 @@ export function placePills(input: readonly PillFace[], o: PillOptions): PillLayo
 }
 
 /**
- * The faces of a result as pills: each face's shape on the photo and its ground square feet.
- * `group` puts faces in groups that may share a pill (their structure and whether they count).
+ * The faces of a result as pills: each face's shape on the photo and its square feet, `per` square
+ * feet for each m² of it seen from above (its ground square feet by default; the screen passes
+ * lib/roof/lookup floorPerGround, so a face's pill is its share of the floor inside the walls and the
+ * faces counted add up to the attic floor). `group` puts faces in groups that may share a pill
+ * (their structure and whether they count).
  */
-export function pillFaces(r: Pick<RoofResult, 'segments'>, shapes: Pick<MapShapes, 'faces' | 'labels'>, group?: (n: number) => string): PillFace[] {
+export function pillFaces(r: Pick<RoofResult, 'segments'>, shapes: Pick<MapShapes, 'faces' | 'labels'>, group?: (n: number) => string, per: number = SQFT_PER_M2): PillFace[] {
   const shape = new Map(shapes.faces.map((f) => [f.n, f.pts]));
   const label = new Map(shapes.labels.map((l) => [l.n, l.at]));
   return r.segments
     .filter((s) => shape.has(s.n) || label.has(s.n))
-    .map((s) => ({ n: s.n, pts: shape.get(s.n) ?? [], at: label.get(s.n) ?? null, value: s.groundM2 * SQFT_PER_M2, ...(group ? { group: group(s.n) } : {}) }));
+    .map((s) => ({ n: s.n, pts: shape.get(s.n) ?? [], at: label.get(s.n) ?? null, value: s.groundM2 * per, ...(group ? { group: group(s.n) } : {}) }));
 }
 
 // ---------------------------------------------------------------------------------------------

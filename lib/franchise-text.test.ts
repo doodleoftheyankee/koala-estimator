@@ -94,5 +94,7 @@ describe('hard rule 3: no franchise text in code', () => {
         .map((l) => `${f}: ${JSON.stringify(l.length > 120 ? `${l.slice(0, 120)}…` : l)}`),
     );
     expect(hits).toEqual([]);
-  });
+    // It parses every source file, so it takes longer as the code grows (over 5 s on a busy CI
+    // runner): it gets the time a whole-code scan needs, not the default per-test limit.
+  }, 60_000);
 });

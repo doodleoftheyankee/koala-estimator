@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
-import { compactTakeoff, koalaWording, NO_ROOF_MESSAGE, takeoffSchema, type RoofResult } from './lookup';
+import { checkOnSite, compactTakeoff, koalaWording, NO_ROOF_MESSAGE, roofFigures, takeoffSchema, type RoofResult } from './lookup';
 import {
   bandRange,
   CONFIDENCE_BAND_PCT,
@@ -80,6 +80,55 @@ describe("Roof Takeoff's warnings as codes", () => {
   });
 });
 
+describe("Roof Takeoff's warning codes (contract 1.3)", () => {
+  const v13 = (file: string) => JSON.parse(readFileSync(join(dir, 'v1.3', file), 'utf8'));
+
+  it('decides by the code sent with each warning, not by its wording', () => {
+    const body = v13('8-main-row.json');
+    expect(body.warningCodes).toEqual(['SHARED_WALL', 'OUTLINE_SCALED', 'MOSTLY_FLAT']);
+    const said = roofConfidence(read(body), { confirmed: false, typed: null, now: NOW });
+    // Roof Takeoff words its sentences differently one day: the codes still say what each is.
+    body.warnings = ['Joined to the next roof.', 'Edge length adjusted to the building.', 'Nearly flat.'];
+    const reworded = roofConfidence(read(body), { confirmed: false, typed: null, now: NOW });
+    expect(codes(reworded.all)).toEqual(codes(said.all));
+    expect(reworded.all.filter((x) => x.warning).map((x) => [x.warning, x.text])).toEqual([
+      ['OUTLINE_SCALED', 'Edge length adjusted to the building.'],
+      ['SHARED_WALL', 'Joined to the next roof.'],
+      ['MOSTLY_FLAT', 'Nearly flat.'],
+    ]);
+    // And a code wins over wording that reads like another warning.
+    body.warnings = ['Mostly flat or low-slope roof. Check whether there is an attic at all.', 'x', 'y'];
+    expect(read(body).warningCodes).toEqual(['SHARED_WALL', 'OUTLINE_SCALED', 'MOSTLY_FLAT']);
+    expect(roofConfidence(read(body), { confirmed: false, typed: null, now: NOW }).all.find((x) => x.code === 'shared_wall')?.text).toBe('Mostly flat or low-slope roof. Check whether there is an attic at all.');
+  });
+
+  it("says a blurry or medium photo once, by the code (lookup.ts checkOnSite)", () => {
+    const low = v13('4-low-detail.json');
+    expect(low.warningCodes[0]).toBe('LOW_IMAGERY');
+    low.warnings[0] = 'Soft photo here.';
+    const r = read(low);
+    const f = roofFigures(r, { overhangIn: 12, excluded: [], unmatchedOut: false });
+    const site = checkOnSite(r, f, 'attic', true);
+    expect(site).toContain('Blurry photo: check the sizes and the pitch on site.');
+    expect(site).not.toContain('Soft photo here.');
+    const medium = { ...r, quality: 'MEDIUM' };
+    expect(checkOnSite(medium, f, 'attic', true)).toContain('Medium-detail photo: check the pitch on site.');
+    expect(checkOnSite(medium, f, 'attic', true)).not.toContain('Soft photo here.');
+  });
+
+  it('reads a code it does not know, or codes that do not line up, from the wording (as from a v1.2 answer)', () => {
+    const body = v13('6-flat.json');
+    body.warningCodes = ['SOMETHING_NEW'];
+    expect(read(body).warningCodes).toEqual(['MOSTLY_FLAT']);
+    body.warningCodes = ['MOSTLY_FLAT', 'SHARED_WALL'];
+    expect(read(body).warningCodes).toEqual(['MOSTLY_FLAT']);
+    // A saved result from before contract 1.3 (no codes): read from its words, as always.
+    const saved = read(v13('6-flat.json'));
+    delete saved.warningCodes;
+    expect(codes(roofConfidence(saved, { confirmed: false, typed: null, now: NOW }).all)).toContain('mostly_flat');
+  });
+});
+
 describe('the confidence of every mock house', () => {
   // Not confirmed, each looked up by its own address, the starting roles.
   const table: Array<[string, ConfidenceLevel, ReasonCode[]]> = [
@@ -128,7 +177,7 @@ describe('the confidence of every mock house', () => {
     expect(c.needsConfirm).toBe(true);
     expect(c.reasons.map((x) => x.text)).toEqual([
       "Google placed this address roughly, so the white outline may be on a neighbour's house.",
-      'Lower roof · 2 faces · about 580 sq ft: what is under it?',
+      'Lower roof · 520 sq ft inside the walls: what is under it?',
       'Medium-detail photo: check the pitch on site.',
     ]);
     expect(c.reasons.map((x) => [x.blocking, x.fix.action])).toEqual([
@@ -300,9 +349,19 @@ describe('on paper: what the screen still asks (review: Print and Copy said the 
     expect(text).toContain('3. 4/12, faces east, 300 sq ft, not answered yet (lower roof)');
     expect(text).toContain('4. 4/12, faces west, 300 sq ft, not answered yet (lower roof)');
     expect(text).not.toMatch(/^ {2}[34]\..*not over the attic$/m);
-    expect(text).toContain('Check on site:\n  - Not answered: Lower roof (faces 3 and 4, about 580 sq ft) is left out of these numbers; +520 sq ft if it is living space.');
+    // One number for the lower roof, as on the screen (was "about 580 sq ft" and "+520 sq ft" for the same roof).
+    expect(text).toContain('Check on site:\n  - Not answered: Lower roof (faces 3 and 4, 520 sq ft inside the walls) is left out of these numbers.');
+    expect(text).not.toContain('580');
     // The porch (left out by Roof Takeoff, never asked about) is still plainly not over the attic.
     expect(text).toMatch(/5\. 1\/12 \(low slope\), faces south, 160 sq ft, not over the attic/);
+  });
+
+  it('parts left out that add up to more than the whole roof are said first, never a silent 0 (open issue 5)', () => {
+    const r = elkton();
+    const many: RoofResult = { ...r, segments: Array.from({ length: 24 }, (_, i) => ({ ...r.segments[i % 5]!, n: i + 1 })), faces: [] };
+    const text = paper(many, '24 Test Ln, Newark, DE 19711', true);
+    expect(text).toContain('Check on site:\n  - The parts left out add up to more than the whole roof. Check the roof faces.');
+    expect(paper(r, '12 Elkton Rd, Newark, DE 19711', true)).not.toContain('add up to more than the whole roof');
   });
 
   it('another house than typed, not confirmed, is on paper too (even matched exactly)', () => {

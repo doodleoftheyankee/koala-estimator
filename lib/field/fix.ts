@@ -49,15 +49,16 @@ export function fixElementId(t: FixTarget): string | null {
 
 /**
  * The field app's link to an estimate: /field?e=<id>, plus the area to open on the Areas step
- * (&step=areas&area=<id>) when there is one. The service worker serves the one /field shell for
- * every query, and a copy of the app from before these params ignores them (it opens the estimate
- * as it always did).
+ * (&step=areas&area=<id>) when there is one, and its Measure sheet (&open=measure: the Roof lookup
+ * page's Measure by hand). The service worker serves the one /field shell for every query, and a
+ * copy of the app from before these params ignores them (it opens the estimate as it always did).
  */
-export function estimateHref(id: string, open?: { step: 'areas'; areaId: string } | null): string {
+export function estimateHref(id: string, open?: { step: 'areas'; areaId: string; open?: 'measure' } | null): string {
   const q = new URLSearchParams({ e: id });
   if (open) {
     q.set('step', open.step);
     q.set('area', open.areaId);
+    if (open.open === 'measure') q.set('open', 'measure');
   }
   return `/field?${q.toString()}`;
 }
@@ -68,5 +69,6 @@ const AREA_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export function openFromSearch(params: URLSearchParams): FixTarget | null {
   if (params.get('step') !== 'areas') return null;
   const areaId = params.get('area');
-  return areaId && AREA_ID.test(areaId) ? { step: 'areas', areaId } : { step: 'areas' };
+  if (!areaId || !AREA_ID.test(areaId)) return { step: 'areas' };
+  return params.get('open') === 'measure' ? { step: 'areas', areaId, open: 'measure' } : { step: 'areas', areaId };
 }

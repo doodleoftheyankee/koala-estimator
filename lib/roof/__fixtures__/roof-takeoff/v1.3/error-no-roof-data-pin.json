@@ -1,0 +1,15 @@
+{
+  "status": 404,
+  "body": {
+    "error": "Google has no roof data for this spot. Tap the right roof on the image, or measure it from photos.",
+    "code": "NO_ROOF_DATA",
+    "place": {
+      "address": null,
+      "lat": 39.683,
+      "lng": -75.753,
+      "precision": "PIN",
+      "partialMatch": false,
+      "types": []
+    }
+  }
+}

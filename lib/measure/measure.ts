@@ -86,9 +86,40 @@ export function newCutout(mode: MeasureMode, id: string = crypto.randomUUID()): 
   return { id, label: CUTOUT_NAMES[mode][0] ?? 'Cutout', shape: newShape(), qty: '1' };
 }
 
+/**
+ * A new measurement for an area: newMeasurement, except that an attic or commercial area whose
+ * satellite lookup uses the roof deck (spray foam under the roof, lib/roof/lookup RoofPick 'deck')
+ * starts on the Roofline, where the roof deck is measured.
+ */
+export function newMeasurementFor(jobType: string, pick: 'floor' | 'deck' | null | undefined): Measurement {
+  const m = newMeasurement(jobType);
+  return pick === 'deck' && (jobType === 'attic' || jobType === 'commercial') ? { ...m, mode: 'roofline' } : m;
+}
+
+const typed = (t: string | undefined) => !!t?.trim();
+const shapeEmpty = (s: ShapeInput) => !Object.values(s.dims).some(typed) && !s.custom?.points.length && !s.custom?.sides.some(typed);
+
+/**
+ * Nothing typed, drawn or added yet: no sizes, corners, cutouts, pitch or walls, and one slope.
+ * The mode and the shape picked are not entries. The Measure sheet shows no problems for an empty
+ * measurement until a box is left or Done is tapped.
+ */
+export function measurementEmpty(m: Measurement): boolean {
+  return shapeEmpty(m.shape) && !m.cutouts.length && !m.twoSlope && ![m.pitch, m.pitch2, m.wallHeight, m.perimeter].some(typed);
+}
+
 /** Rise/12 → slope length per foot of run. 6/12 → 1.118. */
 export function pitchFactor(rise: number): number {
   return Math.sqrt(1 + (rise / 12) ** 2);
+}
+
+/** A part of the Measure sheet (app/field/measure/MeasureSheet.tsx data-measure-field). */
+export type MeasureField = 'shape' | 'pitch' | 'pitch2' | 'splitPct' | 'wallHeight' | 'perimeter' | `cutout:${string}`;
+
+/** A problem that stops the measurement, with the part of the sheet it is about. */
+export interface MeasureIssue {
+  field: MeasureField;
+  text: string;
 }
 
 export interface MeasureResult {
@@ -97,6 +128,8 @@ export interface MeasureResult {
   net: number;
   /** Problems that stop the measurement from having a number. */
   errors: string[];
+  /** The same problems, each with the part of the sheet it is about (the sheet shows them once that part is touched). */
+  issues: MeasureIssue[];
   /** How gross was worked out, e.g. "1,200 sq ft footprint × pitch (6/12 → ×1.118)". */
   basis: string;
   notes: string[];
@@ -121,13 +154,19 @@ const pitchWords = (p: Extract<PitchRead, { ok: true }>) => (p.degrees === null 
 
 /** Gross, cutouts and net square feet. Any error leaves all three at zero. */
 export function computeMeasurement(m: Measurement): MeasureResult {
-  const result: MeasureResult = { gross: 0, cutouts: 0, net: 0, errors: [], basis: '', notes: [], cutoutResults: [] };
+  const result: MeasureResult = { gross: 0, cutouts: 0, net: 0, errors: [], issues: [], basis: '', notes: [], cutoutResults: [] };
+  const fail = (field: MeasureField, ...texts: string[]) => {
+    for (const text of texts) {
+      result.errors.push(text);
+      result.issues.push({ field, text });
+    }
+  };
   const shape = solveShape(m.shape);
 
   for (const c of m.cutouts) {
     const r = cutoutArea(c);
     result.cutoutResults.push({ id: c.id, area: r.area, errors: r.errors });
-    if (r.errors.length) result.errors.push(`${c.label || 'Cutout'}: ${r.errors[0]}`);
+    if (r.errors.length) fail(`cutout:${c.id}`, `${c.label || 'Cutout'}: ${r.errors[0]}`);
     result.cutouts += r.area;
   }
 
@@ -136,23 +175,23 @@ export function computeMeasurement(m: Measurement): MeasureResult {
     let run = 0;
     if (m.perimeter.trim()) {
       const p = parseFeet(m.perimeter);
-      if (p === null || p <= 0) result.errors.push(`Wall length "${m.perimeter}" isn't a length.`);
+      if (p === null || p <= 0) fail('perimeter', `Wall length "${m.perimeter}" isn't a length.`);
       else run = p;
     } else if (shape.ok) {
       run = shape.shape.perimeter;
       result.footprint = shape.shape;
     } else {
-      result.errors.push(...shape.errors);
+      fail('shape', ...shape.errors);
     }
     const h = parseFeet(m.wallHeight);
-    if (!m.wallHeight.trim()) result.errors.push('Enter the average wall height.');
-    else if (h === null || h <= 0) result.errors.push(`Wall height "${m.wallHeight}" isn't a length.`);
+    if (!m.wallHeight.trim()) fail('wallHeight', 'Enter the average wall height.');
+    else if (h === null || h <= 0) fail('wallHeight', `Wall height "${m.wallHeight}" isn't a length.`);
     if (result.errors.length || h === null) return zeroed(result);
     result.gross = run * h;
     result.basis = `${formatFeet(run)} of wall × ${formatFeet(h)} high`;
   } else {
     if (!shape.ok) {
-      result.errors.push(...shape.errors);
+      fail('shape', ...shape.errors);
       return zeroed(result);
     }
     result.footprint = shape.shape;
@@ -162,8 +201,8 @@ export function computeMeasurement(m: Measurement): MeasureResult {
     if (m.mode === 'roofline') {
       // Rise per 12 or degrees, nothing steeper than 24/12 (lib/measure/units readPitch).
       const p1 = readPitch(m.pitch, 'Pitch');
-      if (!p1) result.errors.push('Enter the roof pitch (e.g. 6/12 or 30°).');
-      else if (!p1.ok) result.errors.push(p1.error);
+      if (!p1) fail('pitch', 'Enter the roof pitch (e.g. 6/12 or 30°).');
+      else if (!p1.ok) fail('pitch', p1.error);
       const r1 = p1?.ok ? p1 : null;
       let factor = r1 ? pitchFactor(r1.rise) : 0;
       let how = r1 ? `${pitchWords(r1)} → ×${factor.toFixed(3)}` : '';
@@ -172,9 +211,9 @@ export function computeMeasurement(m: Measurement): MeasureResult {
       if (m.twoSlope) {
         const p2 = readPitch(m.pitch2, 'Second pitch');
         const split = m.splitPct.trim() ? Number(m.splitPct) : NaN;
-        if (!p2) result.errors.push('Enter the second pitch.');
-        else if (!p2.ok) result.errors.push(p2.error);
-        if (!(split >= 0 && split <= 100)) result.errors.push('Split must be a percentage from 0 to 100.');
+        if (!p2) fail('pitch2', 'Enter the second pitch.');
+        else if (!p2.ok) fail('pitch2', p2.error);
+        if (!(split >= 0 && split <= 100)) fail('splitPct', 'Split must be a percentage from 0 to 100.');
         const steep2 = steepPitchNote(m.pitch2, 'Second pitch');
         if (steep2) result.notes.push(steep2);
         if (r1 && p2?.ok && split >= 0 && split <= 100) {
@@ -228,8 +267,6 @@ export function unfinishedReason(m: Measurement): string | null {
   return null;
 }
 
-/** A part of the Measure sheet (app/field/measure/MeasureSheet.tsx data-measure-field). */
-export type MeasureField = 'shape' | 'pitch' | 'pitch2' | 'splitPct' | 'wallHeight' | 'perimeter' | `cutout:${string}`;
 
 /**
  * The part of the Measure sheet that holds unfinishedReason's first thing to finish, in the order

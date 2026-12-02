@@ -44,6 +44,7 @@
     "@vitest/coverage-v8": "^5.0.5",
     "eslint": "^9.39.5",
     "eslint-config-next": "^16.4.2",
+    "fake-indexeddb": "^6.2.8",
     "fast-check": "^4.10.2",
     "postcss": "^8.5.31",
     "tailwindcss": "^4.3.3",

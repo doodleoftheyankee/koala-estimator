@@ -5,6 +5,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { reportFileTitle, summaryText, type TakeoffData } from '@/lib/roof/roofing';
 import { Copy, cx, Ellipsis, Icon, IconButton, Printer, RefreshCw, useToast, type LucideIcon } from '@/components/daymark';
+import { readyForPaper } from '../RoofReport';
 
 /** Copies text, with a fallback for browsers that don't allow the clipboard here. */
 async function copyText(text: string): Promise<boolean> {
@@ -31,8 +32,12 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 let titleBeforePrint: string | null = null;
-/** Prints the report with the house as the page title, so a saved PDF is named after it; the title comes back after. */
-function printReport(data: TakeoffData) {
+/**
+ * Prints the report with the house as the page title, so a saved PDF is named after it; the title
+ * comes back after. The report is made only for paper (P1-G): it is put on the page, with its photo
+ * painted, before the print dialog opens.
+ */
+async function printReport(data: TakeoffData) {
   titleBeforePrint ??= document.title;
   document.title = reportFileTitle(data);
   const restore = () => {
@@ -40,6 +45,7 @@ function printReport(data: TakeoffData) {
     titleBeforePrint = null;
   };
   window.addEventListener('afterprint', restore, { once: true });
+  await readyForPaper().catch(() => undefined);
   window.print();
 }
 
@@ -65,7 +71,7 @@ export function menuItems(data: TakeoffData | null, busy: boolean, onNewLookup: 
       icon: Printer,
       disabled: !ready,
       run: () => {
-        if (data && !busy) printReport(data);
+        if (data && !busy) void printReport(data);
       },
     },
     {

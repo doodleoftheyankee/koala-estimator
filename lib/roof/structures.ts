@@ -11,7 +11,8 @@
 // are alike (both lower or not, both low slope or not); faces with no edge and no shape at all join
 // the others like them. Each structure's share of the attic floor and roof deck is worked out so the
 // structures add up to the headline numbers exactly.
-import { mainPitch, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, type EdgeType, type FaceGroup, type LatLng, type RoofChoices, type RoofResult, type RoofSegment } from './lookup';
+import { floorPerGround, mainPitch, roofFigures, roundSqft, showUnmatched, SQFT_PER_M2, type EdgeType, type FaceGroup, type LatLng, type RoofChoices, type RoofResult, type RoofSegment } from './lookup';
+import { heightsFor, type StructureHeights } from './extras';
 
 export const STRUCTURE_ROLES = ['attic', 'living', 'garage', 'out', 'unanswered'] as const;
 /**
@@ -59,9 +60,14 @@ export interface RoofStructure {
   rise: number | null;
   /** Shown with its own switch. The parts with no roof data only when the app offers that switch today (showUnmatched). */
   offered: boolean;
+  /**
+   * Its eave and ridge heights above the ground from Google's surface heights (contract 1.3): its
+   * stories and the most headroom an attic under it can have. Missing when Google didn't measure them.
+   */
+  heights?: StructureHeights;
 }
 
-type Rec = Pick<RoofResult, 'segments' | 'edges' | 'faces' | 'center' | 'unmatchedM2' | 'footprintM2' | 'defaultExcluded'>;
+type Rec = Pick<RoofResult, 'segments' | 'edges' | 'faces' | 'center' | 'unmatchedM2' | 'footprintM2' | 'defaultExcluded' | 'heights'>;
 
 // ---------------------------------------------------------------------------------------------
 // Grouping
@@ -243,7 +249,8 @@ export function roofStructures(r: Rec): RoofStructure[] {
   const out: RoofStructure[] = built
     .map((g): RoofStructure => {
       const kind: StructureKind = g === main ? 'main' : g.flat ? 'porch' : g.lower ? 'lower' : 'part';
-      return { id: `f${g.faces.join('-')}`, kind, name: KIND_NAMES[kind], ...g, offered: true };
+      const heights = heightsFor(r, g.faces);
+      return { id: `f${g.faces.join('-')}`, kind, name: KIND_NAMES[kind], ...g, offered: true, ...(heights ? { heights } : {}) };
     })
     .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || b.groundM2 - a.groundM2 || a.faces[0]! - b.faces[0]!);
   // "Lower roof 1", "Lower roof 2" when there are more of a kind.
@@ -422,7 +429,7 @@ export function structureFigures(r: RoofResult, structures: readonly RoofStructu
   const segs = new Map(r.segments.map((s) => [s.n, s]));
   const all = r.segments.map((s) => s.n);
   const shares = structures.map((s): StructureShare => {
-    const alone = roofFigures(r, { overhangIn: choices.overhangIn, excluded: all.filter((n) => !s.faces.includes(n)), unmatchedOut: s.kind !== 'unmatched' });
+    const alone = roofFigures(r, { overhangIn: choices.overhangIn, rakeIn: choices.rakeIn, excluded: all.filter((n) => !s.faces.includes(n)), unmatchedOut: s.kind !== 'unmatched' });
     if (s.kind === 'unmatched') {
       return {
         id: s.id,
@@ -472,11 +479,29 @@ export const LOWER_ROOF_ANSWERS: ReadonlyArray<{ role: Extract<StructureRole, 'g
 
 const comma = (n: number) => n.toLocaleString('en-US');
 
-/** "Lower roof · 2 faces · about 580 sq ft" (seen from above). */
-export function structureLine(s: Pick<RoofStructure, 'name' | 'faces' | 'groundM2'>): string {
-  const faces = s.faces.length ? ` · ${s.faces.length === 1 ? '1 face' : `${s.faces.length} faces`}` : '';
-  return `${s.name}${faces} · about ${comma(roundSqft(s.groundM2 * SQFT_PER_M2))} sq ft`;
+/**
+ * The one number a part of the roof is known by, wherever it shows (its pill on the photo, the
+ * question, its row, the dock's line, the toast and paper): its floor inside the walls at this
+ * overhang, in square feet. That is the Garage ceiling a Garage area gets for it (roofFigures with
+ * only it on) and, as living space, what it adds to the attic floor; not its size seen from above
+ * (to the drip edge), which read as a second number for the same roof. Where Roof Takeoff's faces
+ * cover more than its outline, so that comes to nothing, it is the part's share of the floor
+ * (floorPerGround), never a bare 0.
+ */
+export function partFloorSqft(r: RoofResult, s: Pick<RoofStructure, 'kind' | 'faces' | 'groundM2'>, overhangIn: number): number {
+  const others = r.segments.map((x) => x.n).filter((n) => !s.faces.includes(n));
+  const alone = roofFigures(r, { overhangIn, excluded: others, unmatchedOut: s.kind !== 'unmatched' }).floorSqft;
+  return alone > 0 ? alone : s.groundM2 * floorPerGround(r, overhangIn);
 }
 
-/** The question card for a lower roof: "Lower roof · 2 faces · about 580 sq ft: what is under it?" */
-export const lowerRoofQuestion = (s: Pick<RoofStructure, 'name' | 'faces' | 'groundM2'>): string => `${structureLine(s)}: what is under it?`;
+/** Square feet inside the walls, as a part is said: "520 sq ft inside the walls". */
+export const insideWalls = (sqft: number): string => `${comma(roundSqft(sqft))} sq ft inside the walls`;
+
+/** "Lower roof · 2 faces · 520 sq ft inside the walls": its name, its faces and its one number (partFloorSqft). */
+export function structureLine(s: Pick<RoofStructure, 'name' | 'faces'>, floorSqft: number): string {
+  const faces = s.faces.length ? ` · ${s.faces.length === 1 ? '1 face' : `${s.faces.length} faces`}` : '';
+  return `${s.name}${faces} · ${insideWalls(floorSqft)}`;
+}
+
+/** The question card for a lower roof: "Lower roof · 520 sq ft inside the walls: what is under it?" (partFloorSqft). */
+export const lowerRoofQuestion = (s: Pick<RoofStructure, 'name'>, floorSqft: number): string => `${s.name} · ${insideWalls(floorSqft)}: what is under it?`;
