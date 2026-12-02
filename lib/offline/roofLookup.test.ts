@@ -68,6 +68,7 @@ describe('the house check and the choices are remembered with the lookup', () =>
         if (init?.method === 'PATCH') {
           expect(body?.sentAt).toEqual(expect.any(Number));
           delete body?.sentAt;
+          delete body?.sentNow;
         }
         calls.push({ url, method: init?.method ?? 'GET', body });
         if (init?.method === 'PATCH') return new Response(JSON.stringify(patched(url.split('/').pop()!, body!)), { status: 200 });

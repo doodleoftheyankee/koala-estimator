@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { authorize } from '@/lib/server/auth';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
-import { lookupPatchSchema, readCheck, readChoices } from '@/lib/roof/choices';
+import { lookupPatchSchema, onServerClock, readCheck, readChoices } from '@/lib/roof/choices';
 import { profileNames } from '@/lib/roof/log';
 import { isRoofResult } from '@/lib/roof/lookup';
 import { recentSummary } from '@/lib/roof/recent';
@@ -23,6 +23,9 @@ import { recentSummary } from '@/lib/roof/recent';
 // bad signal, one the phone gave up on that was only slow, another tab's, a change parked on the
 // phone at sign-out and sent after someone else saved theirs), don't go back over them; the check in
 // the same save still does. A save from an older copy of the app (no time) is taken as it comes.
+// The time is the phone's, put on the server's clock (onServerClock): moved by how far the phone's
+// clock was off when it sent the save (sentNow), and never later than now, so a phone whose clock
+// runs fast or slow can't keep or undo other people's later changes.
 
 export const runtime = 'nodejs';
 
@@ -48,7 +51,7 @@ export async function PATCH(request: NextRequest, ctx: { params: Promise<{ id: s
     check.confirmed_at = body.data.confirmed ? new Date().toISOString() : null;
     check.confirmed_by = body.data.confirmed ? profile.userId : null;
   }
-  const { sentAt } = body.data;
+  const sentAt = body.data.sentAt === undefined ? undefined : onServerClock(body.data.sentAt, body.data.sentNow);
   const choices = body.data.choices ? (sentAt ? { ...body.data.choices, sentAt, sentBy: profile.userId } : body.data.choices) : null;
 
   const supabase = await createClient();

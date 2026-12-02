@@ -64,7 +64,8 @@ function server() {
     vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PATCH') {
         const id = decodeURIComponent(url.split('/').pop()!);
-        const { sentAt, ...body } = JSON.parse(String(init.body)) as Body & { sentAt?: number };
+        const { sentAt, ...body } = JSON.parse(String(init.body)) as Body & { sentAt?: number; sentNow?: number };
+        delete body.sentNow;
         return new Promise<Response>((resolve, reject) => {
           const p: Patch = {
             id,

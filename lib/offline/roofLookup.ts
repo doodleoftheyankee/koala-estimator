@@ -678,7 +678,7 @@ async function flushSave(lookupId: string, keepalive = false, now = false) {
   let res: Response | null = null;
   try {
     const { at, ...sent } = body;
-    res = await fetch(`/api/roof/${encodeURIComponent(lookupId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...sent, sentAt: at ?? stamp() }), keepalive, signal: controller.signal });
+    res = await fetch(`/api/roof/${encodeURIComponent(lookupId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...sent, sentAt: at ?? stamp(), sentNow: Date.now() }), keepalive, signal: controller.signal });
   } catch {
     res = null;
   } finally {
