@@ -263,6 +263,51 @@ function distToRing(p: XY, ring: readonly XY[]): number {
 /** The share of these points (0–1) the traced outline still runs along; null with no points. */
 const keptShare = (pts: readonly XY[], ring: readonly XY[]) => (pts.length ? pts.filter((p) => distToRing(p, ring) <= SAME_SIDE_M).length / pts.length : null);
 
+/** The part of a closed outline on the left of the line through a and b (one step of Sutherland–Hodgman). */
+function clipLeft(poly: readonly XY[], a: XY, b: XY): XY[] {
+  const side = (p: XY) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+  const out: XY[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i]!;
+    const q = poly[(i + 1) % poly.length]!;
+    const sp = side(p);
+    const sq = side(q);
+    if (sp >= 0) out.push(p);
+    if ((sp >= 0) !== (sq >= 0)) out.push([p[0] + ((q[0] - p[0]) * sp) / (sp - sq), p[1] + ((q[1] - p[1]) * sp) / (sp - sq)]);
+  }
+  return out;
+}
+
+/**
+ * A closed outline clipped to a convex one (any turning): what of it lies inside. Its signed area is
+ * that of the overlap whatever the outline's shape (a bend in it leaves only lines with no area).
+ */
+function clipConvex(poly: readonly XY[], convex: readonly XY[]): XY[] {
+  const c = signedArea(convex) < 0 ? [...convex].reverse() : convex;
+  let out: XY[] = [...poly];
+  for (let i = 0; i < c.length && out.length; i++) out = clipLeft(out, c[i]!, c[(i + 1) % c.length]!);
+  return out;
+}
+
+/**
+ * The area two closed outlines share (m²), any shape: `q` cut into triangles from its first corner,
+ * each clipped convexly, a triangle turning the other way taken away again.
+ */
+function overlapM2(p: readonly XY[], q: readonly XY[]): number {
+  if (p.length < 3 || q.length < 3) return 0;
+  const pp = signedArea(p) < 0 ? [...p].reverse() : p;
+  let sum = 0;
+  for (let i = 1; i + 1 < q.length; i++) {
+    const tri: XY[] = [q[0]!, q[i]!, q[i + 1]!];
+    const turn = signedArea(tri);
+    if (turn !== 0) sum += Math.sign(turn) * signedArea(clipConvex(pp, tri));
+  }
+  return Math.max(0, signedArea(q) < 0 ? -sum : sum);
+}
+
+/** How far from parallel (the sine of the angle) a traced side may be to Google's cut and still be the party wall along it. */
+const PARALLEL_SIN = Math.sin(15 * RAD);
+
 /** Whether two outlines are the same: the same corners, none moved (an outline opened and kept as it was). */
 export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
   if (a.length !== b.length || a.length < 3) return false;
@@ -279,9 +324,11 @@ export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
  * measured it:
  *   - Google's own outline kept as it was (opened, no corner moved): Google's numbers, exactly.
  *   - A neighbour's roof (a twin, a row house): the shared wall where the traced outline still runs
- *     along Google's cut, so it is not counted as an outside wall or taken off for the overhang.
+ *     along Google's cut, or was pulled in from it to the party wall, so it is not counted as an
+ *     outside wall or taken off for the overhang.
  *   - Where Google's outline and its building differ (the outline takes in a strip of a neighbour's
- *     roof at the cut; elsewhere a little either way), the difference, for the part kept.
+ *     roof at the cut; elsewhere a little either way), the difference, for the part kept: of the
+ *     neighbour's strip, what is still inside the traced outline, so it never comes off twice.
  *   - The outer sides of each face (the porch's, the garage's) where the traced outline still runs
  *     along them, so a face left out still takes its sides off the wall run.
  *   - The part of the outline with no roof data is at most Google's own (a carport, a flat part):
@@ -313,21 +360,65 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   // The share of Google's outline the trace still runs along: for anything with no shape of its own.
   const keptAll = keptShare(googlePts, T) ?? 0;
   const perimeterByFaceM = Object.fromEntries(Object.entries(r.perimeterByFaceM).map(([n, m]) => [n, m * (keptShare(outer.get(n) ?? [], T) ?? keptAll)]));
-  // The shared wall: Google's outline along no face's outer side (the cut at the neighbour's roof).
-  let sharedKept = 0;
-  if (r.sharedWallM > 0 && G) {
-    const faceSides = [...outer.values()].flat();
-    const cut = googlePts.filter((p) => !faceSides.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) <= SAME_SIDE_M));
-    sharedKept = keptShare(cut, T) ?? keptAll;
-  }
   // Google's outline and Google's building differ a little (the outline is traced on the photo's
   // pixels; at a neighbour's roof it is cut a little past the wall, and its length round is scaled to
-  // the building): the difference stays with the part of Google's outline the trace keeps, so a
-  // corner nudged moves the numbers only a little. At a twin's or a row house's cut, for the cut
-  // kept; elsewhere it is all round, for an outline that is mostly Google's still (none for one
-  // drawn afresh).
+  // the building).
+  const over = G && r.footprintM2 > 0 ? Math.abs(signedArea(G)) - r.footprintM2 : 0;
+  // The shared wall: Google's outline along no face's outer side (the cut at the neighbour's roof).
+  // Google's outline runs past the party wall there onto the neighbour's roof: the strip inside each
+  // side of the cut, as wide as the outline is bigger than the building (which no face's ground
+  // counts). The traced outline keeps the shared wall where it still runs along the cut, or where a
+  // side of it runs parallel to the cut between the cut and the party wall (or just past it): the
+  // estimator pulled that side in to the wall.
+  let sharedKept = 0;
+  let strips: XY[][] = [];
+  if (r.sharedWallM > 0 && G) {
+    const faceSides = [...outer.values()].flat();
+    const onCut = (p: XY) => !faceSides.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) <= SAME_SIDE_M);
+    const ccw = signedArea(G) > 0;
+    const sides = G.map((a, i) => {
+      const b = G[(i + 1) % G.length]!;
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const u: XY = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+      // Inward: to the left of each side on a counter-clockwise outline.
+      const inward: XY = ccw ? [-u[1], u[0]] : [u[1], -u[0]];
+      const pts = samples([a, b], false);
+      const cut = pts.filter(onCut);
+      return { a, b, len, u, inward, cut, isCut: cut.length > pts.length / 2 };
+    });
+    const cutLen = sides.filter((x) => x.isCut).reduce((sum, x) => sum + x.len, 0);
+    const width = cutLen > 0 && over > 0 ? over / cutLen : 0;
+    if (width > 0) strips = sides.filter((x) => x.isCut).map(({ a, b, inward: n }) => [a, b, [b[0] + n[0] * width, b[1] + n[1] * width], [a[0] + n[0] * width, a[1] + n[1] * width]]);
+    /** A traced side parallel to this side of the cut, met going in from p no further than the strip and SAME_SIDE_M past it. */
+    const pulledIn = (p: XY, u: XY, n: XY) =>
+      T.some((c, i) => {
+        const d = T[(i + 1) % T.length]!;
+        const v: XY = [d[0] - c[0], d[1] - c[1]];
+        const len = Math.hypot(v[0], v[1]);
+        const den = n[0] * v[1] - n[1] * v[0];
+        if (!len || Math.abs(u[0] * v[1] - u[1] * v[0]) > PARALLEL_SIN * len || !den) return false;
+        const t = ((c[0] - p[0]) * v[1] - (c[1] - p[1]) * v[0]) / den;
+        const s = ((c[0] - p[0]) * n[1] - (c[1] - p[1]) * n[0]) / den;
+        return s >= 0 && s <= 1 && t >= -SAME_SIDE_M && t <= width + SAME_SIDE_M;
+      });
+    const cut = sides.flatMap((x) => x.cut.map((p) => ({ p, along: x.isCut ? x : null })));
+    sharedKept = cut.length ? cut.filter(({ p, along }) => distToRing(p, T) <= SAME_SIDE_M || (along !== null && pulledIn(p, along.u, along.inward))).length / cut.length : keptAll;
+  }
+  /** The area of `poly` inside `ring`, leaving out the neighbour's strip at the cut. */
+  const insideM2 = (poly: readonly XY[], ring: readonly XY[]) => overlapM2(poly, ring) - strips.reduce((sum, s) => sum + overlapM2(clipConvex(poly, s), ring), 0);
+  // The difference stays with the part of Google's outline the trace keeps, so a corner nudged moves
+  // the numbers only a little. At a twin's or a row house's cut, the strip comes off for what of it
+  // is still inside the trace (a side pulled in to the party wall has left it out already), and the
+  // little that is not the strip for the share of the rest of Google's outline still inside; with no
+  // strip, for the cut kept. Elsewhere it is all round, for an outline that is mostly Google's still
+  // (none for one drawn afresh).
   const kept = r.sharedWallM > 0 ? sharedKept : Math.max(0, Math.min(1, (keptAll - 0.5) / 0.5));
-  const overA = G && r.footprintM2 > 0 ? (Math.abs(signedArea(G)) - r.footprintM2) * kept : 0;
+  let overA = over * kept;
+  if (strips.length && G) {
+    const stripG = strips.reduce((sum, s) => sum + overlapM2(G, s), 0);
+    const restG = Math.abs(signedArea(G)) - stripG;
+    overA = strips.reduce((sum, s) => sum + overlapM2(T, s), 0) + (restG > 0 ? ((over - stripG) * insideM2(T, G)) / restG : 0);
+  }
   const overP = G && r.perimeterSource === 'outline' && r.perimeterM > 0 ? (ringPerimeterM(start!) - r.perimeterM) * kept : 0;
   const footprintM2 = Math.max(0, Math.abs(signedArea(T)) - overA);
   const perimeterM = Math.max(0, ringPerimeterM(traced.ring) - overP);

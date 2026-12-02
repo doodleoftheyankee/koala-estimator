@@ -281,3 +281,88 @@ describe('when Measure starts on the traced outline', () => {
     expect(traceSeedsMeasure(nudged(twin), { excluded: [], unmatchedOut: false })).toBe(false);
   });
 });
+
+// Review (wave 2, second round): a trace must not take the same part off twice. Google's outline of
+// a twin or a row house runs past the party wall onto the neighbour's roof, and the estimator pulls
+// that side back in to the wall: the neighbour's strip is already out of the trace, so only what of
+// it is still inside comes off, and the side is still the shared wall.
+describe('a trace does not take the same part off twice', () => {
+  const house = (name: string) => houses.find((h) => h.name === name)!.r;
+  const numbers = (r: RoofResult) => {
+    const c = { overhangIn: 12, house: defaultFaces(r, 'house'), wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    const v = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : NaN);
+    return { attic: v(lookupNumber(r, c, 'attic', 'floor')), walls: v(lookupNumber(r, c, 'walls', 'floor')), rim: v(lookupNumber(r, c, 'rim_joist', 'floor')) };
+  };
+  /**
+   * Google's outline with its side farthest east (1) or west (-1), the party wall, moved `d` m in:
+   * each of its two corners dragged along the front or back wall it ends.
+   */
+  const pullIn = (r: RoofResult, ways: ReadonlyArray<1 | -1>, d: number) => {
+    const ring = startRing(r);
+    const xy = toMeters(ring, ring[0]!);
+    const out = xy.map(([x, y]) => [x, y] as [number, number]);
+    for (const way of ways) {
+      const ends = xy.map((p, i) => ({ i, x: p[0] * way })).sort((a, b) => b.x - a.x).slice(0, 2).map((e) => e.i);
+      for (const i of ends) {
+        const j = [(i + 1) % xy.length, (i - 1 + xy.length) % xy.length].find((k) => !ends.includes(k))!;
+        const [[x1, y1], [x2, y2]] = [xy[i]!, xy[j]!];
+        const len = Math.hypot(x2 - x1, y2 - y1);
+        out[i] = [x1 + ((x2 - x1) * d) / len, y1 + ((y2 - y1) * d) / len];
+      }
+    }
+    return fromMeters(out, ring[0]!);
+  };
+  const trace = (ring: LatLng[]) => ({ ring, by: 'Eddie', checked: false });
+
+  it("a twin's party-wall side pulled in 0.3 m, 0.6 m (onto the real wall) or 1 m: the neighbour's strip comes off once, and the side stays the shared wall", () => {
+    const twin = house('v1.3/5-twin.json');
+    const g = numbers(twin);
+    const ring = startRing(twin);
+    const xy = toMeters(ring, ring[0]!);
+    // The party wall is the east side: Google's outline runs this far past it onto the neighbour's roof.
+    const sideM = Math.max(...xy.map((p) => p[1])) - Math.min(...xy.map((p) => p[1]));
+    const stripM = (ringAreaM2(ring) - twin.footprintM2) / sideM;
+    expect(stripM).toBeGreaterThan(0.5);
+    expect(stripM).toBeLessThan(0.7);
+    for (const d of [0.3, 0.6, 1]) {
+      const t = withTrace(twin, trace(pullIn(twin, [1], d)));
+      const n = numbers(t);
+      // Still the shared wall: not an outside wall in the wall run or the rim joist's band, and no overhang taken off along it.
+      expect(t.sharedWallM, `${d} m`).toBeCloseTo(twin.sharedWallM, 6);
+      expect(n.walls, `${d} m`).toBeLessThanOrEqual(g.walls + 1);
+      expect(n.rim, `${d} m`).toBeLessThanOrEqual(g.rim + 1);
+      // The footprint loses only what the trace took off past the strip, never the strip again, and never grows.
+      const pastM2 = Math.max(0, d - stripM) * sideM;
+      expect(t.footprintM2, `${d} m`).toBeLessThanOrEqual(twin.footprintM2 + 1e-9);
+      expect(t.footprintM2, `${d} m`).toBeGreaterThan(twin.footprintM2 - pastM2 - 0.5);
+      expect(n.attic, `${d} m`).toBeGreaterThanOrEqual(g.attic - pastM2 * SQFT_PER_M2 - 0.02 * g.attic);
+      expect(n.attic, `${d} m`).toBeLessThanOrEqual(g.attic * 1.02);
+      if (d <= stripM) expect(within(n.attic, g.attic, 2), `${d} m`).toBe(true);
+    }
+  });
+
+  it('a row house with one or both party walls pulled in: the footprint never grows as the outline shrinks, and a wall pulled onto the real wall is still shared', () => {
+    const row = house('v1.3/8-main-row.json');
+    const g = numbers(row);
+    for (const ways of [[-1], [1], [1, -1]] as const) {
+      let outline = ringAreaM2(startRing(row));
+      let footprint = row.footprintM2;
+      for (let k = 1; k <= 30; k++) {
+        const ring = pullIn(row, ways, k / 10);
+        const t = withTrace(row, trace(ring));
+        expect(ringAreaM2(ring)).toBeLessThan(outline);
+        expect(t.footprintM2, `${ways.join(',')} in ${k / 10} m`).toBeLessThanOrEqual(footprint + 1e-9);
+        outline = ringAreaM2(ring);
+        footprint = t.footprintM2;
+      }
+      // Onto the real wall (Google's box: its outline runs about 0.5 to 0.6 m past it on each side).
+      const t = withTrace(row, trace(pullIn(row, ways, 0.6)));
+      expect(t.sharedWallM, ways.join(',')).toBeCloseTo(row.sharedWallM, 6);
+      expect(t.footprintM2, ways.join(',')).toBeCloseTo(row.footprintM2, 1);
+      const n = numbers(t);
+      expect(within(n.attic, g.attic, 2), ways.join(',')).toBe(true);
+      expect(n.walls, ways.join(',')).toBeLessThanOrEqual(g.walls + 1);
+      expect(n.rim, ways.join(',')).toBeLessThanOrEqual(g.rim + 1);
+    }
+  });
+});
