@@ -357,6 +357,17 @@ function insideRing(p: XY, ring: readonly XY[]): boolean {
   return inside;
 }
 
+/** Whether the line from a to b crosses a side of a closed outline (touching one, as a point on it does, is not crossing). */
+function crossesRing(a: XY, b: XY, ring: readonly XY[]): boolean {
+  const cross = (o: XY, p: XY, q: XY) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+  const eps = 1e-9;
+  const opp = (s: number, t: number) => (s > eps && t < -eps) || (s < -eps && t > eps);
+  return ring.some((c, i) => {
+    const d = ring[(i + 1) % ring.length]!;
+    return opp(cross(c, d, a), cross(c, d, b)) && opp(cross(a, b, c), cross(a, b, d));
+  });
+}
+
 /**
  * Whether a point on the traced outline (on a side running in direction `u`) is another building's
  * wall: the building is on its inner side, inside the trace (not where the building only stands
@@ -809,11 +820,13 @@ export function tracedOver(building: readonly LatLng[], traced: readonly LatLng[
   const ccw = signedArea(T) > 0;
   const tracedIn = sidePoints(T, true).reduce((sum, { p, u, l }) => sum + (buildingWall(p, u, B, ccw) ? l : 0), 0);
   // The building's own sides inside the trace with the house on their other side (the wall between
-  // them), however little of the building the trace takes in; not its sides the trace runs along.
+  // them), however little of the building the trace takes in; not its sides the trace runs along
+  // (going out from one the probe leaves the trace, and near a step in the outline crosses back in).
   const ccwB = signedArea(B) > 0;
   const ownIn = sidePoints(B, true).reduce((sum, { p, u, l }) => {
     const outward: XY = ccwB ? [u[1], -u[0]] : [-u[1], u[0]];
-    return sum + (insideRing(p, T) && insideRing([p[0] + outward[0] * SAME_SIDE_M, p[1] + outward[1] * SAME_SIDE_M], T) ? l : 0);
+    const q: XY = [p[0] + outward[0] * SAME_SIDE_M, p[1] + outward[1] * SAME_SIDE_M];
+    return sum + (insideRing(p, T) && insideRing(q, T) && !crossesRing(p, q, T) ? l : 0);
   }, 0);
   return { sharedM2, wallsM: tracedIn - ownIn };
 }
