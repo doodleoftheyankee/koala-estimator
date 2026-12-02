@@ -5,9 +5,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fixture from '@/lib/roof/__fixtures__/takeoff.json';
-import { compactTakeoff, takeoffSchema, type RoofResult } from '@/lib/roof/lookup';
-import { photoOnly, startRectangle } from '@/lib/roof/trace';
-import { addBuildingByPin, addGoogleBuilding, houseLookup, removeBuilding, setBuildingRole, setLookupTrace, showLookup, traceOnly } from './roofLookup';
+import { compactTakeoff, defaultFaces, takeoffSchema, type RoofResult } from '@/lib/roof/lookup';
+import { lookupNumber } from '@/lib/roof/apply';
+import { buildingNumbers } from '@/lib/roof/buildings';
+import { fromMeters, photoOnly, startRectangle, startRing, toMeters, withTrace } from '@/lib/roof/trace';
+import { addBuildingByPin, addGoogleBuilding, addTracedBuilding, houseLookup, removeBuilding, setBuildingRole, setLookupTrace, showLookup, traceOnly } from './roofLookup';
 import { houseOf, savedRow } from './savedLookups';
 
 const read = (body: unknown): RoofResult => compactTakeoff(takeoffSchema.parse(structuredClone(body)));
@@ -115,5 +117,43 @@ describe('another building', () => {
     // Tapping the house itself: it is the house.
     server([garageHouse]);
     expect(await addBuildingByPin({ estimateId: null, areaId: null, address: a }, { lat: 39.68, lng: -75.75 })).toEqual({ ok: false, message: 'That is the house itself.' });
+  });
+});
+
+// Review (wave 2, third round): a building kept first and then taken into the traced outline of the
+// house (an attached part Google split off) was counted twice: in the house's outline and again as a
+// building. It is the house now, as a building added after the trace is refused as the house itself.
+describe('a building kept, then the house traced round it', () => {
+  const cross = v13('3-cross-gable.json');
+  it('is the house now: it goes from the buildings, so the attic floor counts it once; a building elsewhere stays', () => {
+    const a = addr();
+    showLookup(null, a, { lookupId: 'look-b-in', result: cross, reused: true, lookedUpAt: '2026-12-01T12:00:00Z', pin: null });
+    const ring = startRing(cross);
+    const o = ring[0]!;
+    const xy = toMeters(ring, o);
+    // A 4 m deep part against the east side (side 0 -> 1), over 15-75% of it, kept first as living space.
+    const [p0, p1] = [xy[0]!, xy[1]!];
+    const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const u = [(p1[0] - p0[0]) / len, (p1[1] - p0[1]) / len] as const;
+    const ccw = xy.reduce((s, p, k) => s + p[0] * xy[(k + 1) % xy.length]![1] - xy[(k + 1) % xy.length]![0] * p[1], 0) > 0;
+    const out = ccw ? [u[1], -u[0]] : [-u[1], u[0]];
+    const at = (f: number, d: number): [number, number] => [p0[0] + (p1[0] - p0[0]) * f + out[0]! * d, p0[1] + (p1[1] - p0[1]) * f + out[1]! * d];
+    const part = [at(0.15, 0), at(0.15, 4), at(0.75, 4), at(0.75, 0)];
+    expect(addTracedBuilding(null, a, fromMeters(part, o))).toMatchObject({ ok: true });
+    // And a shed well away from the house.
+    const shed = [at(0.2, 15), at(0.2, 18), at(0.5, 18), at(0.5, 15)];
+    expect(addTracedBuilding(null, a, fromMeters(shed, o))).toMatchObject({ ok: true });
+    for (const b of houseLookup(null, a).buildings) setBuildingRole(null, a, b.id, 'attic');
+    // The outline traced to take the part in.
+    const traced = fromMeters([...xy.slice(0, 1), ...part, ...xy.slice(1)], o);
+    setLookupTrace(null, a, { ring: traced, by: 'Eddie', at: '2026-12-01T12:30:00.000Z', checked: false });
+    const h = houseLookup(null, a);
+    expect(h.buildings.map((b) => b.name)).toEqual(['Building 3']);
+    // The attic floor: the traced house (with the part in it) and the shed, once each.
+    const r = withTrace(cross, h.trace);
+    const c = (buildings: typeof h.buildings) => ({ overhangIn: 12, house: defaultFaces(r, 'house'), buildings });
+    const sqft = (x: ReturnType<typeof lookupNumber>) => (x.ok && 'sqft' in x ? x.sqft : NaN);
+    const shedFloor = buildingNumbers(h.buildings[0]!, 12).floorSqft;
+    expect(Math.abs(sqft(lookupNumber(r, c(h.buildings), 'attic', 'floor')) - sqft(lookupNumber(r, c([]), 'attic', 'floor')) - shedFloor)).toBeLessThan(10);
   });
 });
