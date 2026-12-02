@@ -440,13 +440,13 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   const origin = traced.ring[0]!;
   const T = toMeters(traced.ring, origin);
   const G = start ? toMeters(start, origin) : null;
-  // Each face's outer sides (contract 1.3 marks the edges along the outline; before it, the sides
-  // of the face's shape along Google's outline). Next to a neighbour's roof the faces' shapes run on
-  // to Google's cut (the roof goes on over the party wall), so their sides can't tell the cut from an
-  // outside wall: there an answer with no marks (contract 1.2, or kept without them) takes the edges
-  // that run along Google's outline, as contract 1.3 marks them.
+  // Each face's outer sides (contract 1.3 marks the edges along the outline). An answer with no marks
+  // (contract 1.2, or kept without them) takes the edges that run along Google's outline, as contract
+  // 1.3 marks them: the sides of a face's shape don't say it (next to a neighbour's roof they run on
+  // to Google's cut, and elsewhere a face's shape is not quite the outline, so a face left out lost
+  // part of its sides to any move). A face with no edge along the outline goes by its shape's sides.
   const marked = r.edges.some((e) => typeof e.onOutline === 'boolean');
-  const onOutline = (e: RoofResult['edges'][number]) => (marked || !(r.sharedWallM > 0) || !G ? e.onOutline === true : (keptShare(samples(toMeters(e.path, origin), false), G) ?? 0) > 0.5);
+  const onOutline = (e: RoofResult['edges'][number]) => (marked || !G ? e.onOutline === true : (keptShare(samples(toMeters(e.path, origin), false), G) ?? 0) > 0.5);
   const outer = new Map<string, Array<{ p: XY; u: XY }>>();
   for (const n of Object.keys(r.perimeterByFaceM)) {
     let pts = r.edges.filter((e) => e.faces.includes(Number(n)) && e.path.length >= 2 && onOutline(e)).flatMap((e) => sidePoints(toMeters(e.path, origin), false));

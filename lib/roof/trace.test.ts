@@ -894,3 +894,73 @@ describe('a low-detail lookup saved before the face boxes were kept, trimmed', (
     });
   }
 });
+
+// Review (wave 2, sixth round): a lookup with no onOutline marks on its edges (every contract 1.2
+// answer, and every lookup wave 1 stored) took each face's outer sides from its shape wherever the
+// house shares no wall, and a face left out (7 Cape's garage wing answered Garage) lost part of them
+// to any small move: a corner moved 10 cm put the walls and the rim joist 17% up. The edges along
+// Google's outline say it as contract 1.3's marks do, for every house.
+describe("a lookup without contract 1.3's marks on its edges gives the marked lookup's numbers", () => {
+  type XY = [number, number];
+  const dir13 = join(root, 'v1.3');
+  const unmarked = (r: RoofResult): RoofResult => ({
+    ...r,
+    edges: r.edges.map((e) => {
+      const kept = { ...e };
+      delete kept.onOutline;
+      delete kept.outlineM;
+      return kept;
+    }),
+  });
+  const value = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : null);
+  /** Every number a lookup gives, as the app starts its answers (a lower roof answered as it starts: Garage on 7 Cape). */
+  const numbers = (google: RoofResult, ring: LatLng[] | null) => {
+    const r = withTrace(google, ring ? { ring, by: 'Eddie', checked: false } : null);
+    const structures = roofStructures(r);
+    const roles = structureRoles(r, structures, {});
+    const c = { overhangIn: 12, house: startFaces(r, structures, roles, 'house'), garage: startFaces(r, structures, roles, 'garage'), wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    return { attic: value(lookupNumber(r, c, 'attic', 'floor')), walls: value(lookupNumber(r, c, 'walls', 'floor')), rim: value(lookupNumber(r, c, 'rim_joist', 'floor')), garage: value(lookupNumber(r, c, 'garage', 'floor')) };
+  };
+  const pairs = houses
+    .filter((h) => h.r.outline.some((o) => o.length >= 3))
+    .map((h) => ({ name: h.name, old: unmarked(h.r), marked: read(join(dir13, h.name.replace(/^v1\.3\//, ''))) }));
+
+  it('every fixture has a contract 1.3 answer with its marks to go by (the low-detail one has no edges at all)', () => {
+    expect(pairs.length).toBeGreaterThanOrEqual(20);
+    for (const { old, marked } of pairs) {
+      expect(old.edges.some((e) => e.onOutline !== undefined)).toBe(false);
+      expect(marked.edges.every((e) => typeof e.onOutline === 'boolean')).toBe(true);
+    }
+  });
+
+  for (const { name, old, marked } of pairs) {
+    it(`${name} with no marks: Google's outline untouched gives Google's numbers, and a corner moved 10 to 50 cm stays within 2% of the marked lookup`, () => {
+      const ring = startRing(old);
+      expect(numbers(old, ring)).toEqual(numbers(old, null));
+      const xy = toMeters(ring, ring[0]!).map(([x, y]) => [x, y] as XY);
+      const n = xy.length;
+      const ccw = xy.reduce((s, p, k) => s + p[0] * xy[(k + 1) % n]![1] - xy[(k + 1) % n]![0] * p[1], 0) > 0;
+      for (let i = 0; i < n; i++) {
+        // Out along the corner's bisector (half way between its two sides' outward directions).
+        const [a, p, b] = [xy[(i - 1 + n) % n]!, xy[i]!, xy[(i + 1) % n]!];
+        const out = (q0: XY, q1: XY): XY => {
+          const len = Math.hypot(q1[0] - q0[0], q1[1] - q0[1]);
+          return ccw ? [(q1[1] - q0[1]) / len, -(q1[0] - q0[0]) / len] : [-(q1[1] - q0[1]) / len, (q1[0] - q0[0]) / len];
+        };
+        const [o1, o2] = [out(a, p), out(p, b)];
+        const dir: XY = [(o1[0] + o2[0]) / 2, (o1[1] + o2[1]) / 2];
+        const k = Math.hypot(dir[0], dir[1]) || 1;
+        for (const d of [0.1, 0.3, 0.5, -0.1, -0.3, -0.5]) {
+          const t = fromMeters(xy.map((q, j) => (j === i ? ([q[0] + (dir[0] / k) * d, q[1] + (dir[1] / k) * d] as XY) : q)), ring[0]!);
+          if (traceCrosses(t)) continue;
+          const got = numbers(old, t);
+          const want = numbers(marked, t);
+          for (const key of ['attic', 'walls', 'rim', 'garage'] as const) {
+            if (want[key] === null) continue;
+            expect(got[key] !== null && within(got[key], want[key], 2), `corner ${i} moved ${d} m: ${key} ${got[key]} against ${want[key]} with the marks`).toBe(true);
+          }
+        }
+      }
+    });
+  }
+});
