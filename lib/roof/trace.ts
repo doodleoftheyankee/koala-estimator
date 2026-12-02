@@ -378,6 +378,9 @@ function buildingWall(p: XY, u: XY, building: readonly XY[], ccw: boolean): bool
   return insideRing(p, building) || insideRing([p[0] + inward[0] * SAME_SIDE_M, p[1] + inward[1] * SAME_SIDE_M], building);
 }
 
+/** A building sharing less ground than this (m²) with the traced outline is not in it (one that only touches it shares rounding noise). */
+const MIN_SHARED_M2 = 0.01;
+
 /** A building kept with the house (lib/roof/buildings AddedBuilding): its outline to the drip edge, and what it is (living space: 'attic'). */
 export type KeptBuilding = { id: string; ring: readonly LatLng[]; role: string };
 
@@ -470,7 +473,7 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   const googlePts = G ? samples(G, true) : [];
   const ccwT = signedArea(T) > 0;
   // The buildings kept with the house that the trace takes in: their part is theirs, not a face's.
-  const apart = G ? buildings.map((b) => ({ id: b.id, living: b.role === 'attic', xy: toMeters(b.ring, origin) })).filter((b) => b.xy.length >= 3 && overlapM2(b.xy, T) > 0) : [];
+  const apart = G ? buildings.map((b) => ({ id: b.id, living: b.role === 'attic', xy: toMeters(b.ring, origin) })).filter((b) => b.xy.length >= 3 && overlapM2(b.xy, T) > MIN_SHARED_M2) : [];
   const inApart = (p: XY) => apart.some((b) => insideRing(p, b.xy));
   const apartWall = (p: XY, u: XY) => apart.some((b) => buildingWall(p, u, b.xy, ccwT));
   // Their part the trace adds to Google's outline.
@@ -814,7 +817,7 @@ export function tracedOver(building: readonly LatLng[], traced: readonly LatLng[
   const T = toMeters(traced, origin);
   const B = toMeters(building, origin);
   const sharedM2 = overlapM2(B, T);
-  if (!(sharedM2 > 0)) return { sharedM2: 0, wallsM: 0 };
+  if (!(sharedM2 > MIN_SHARED_M2)) return { sharedM2: 0, wallsM: 0 };
   // A traced side is the building's where the building is on its inner side (inside the trace), not
   // where the building only stands against the house outside it.
   const ccw = signedArea(T) > 0;

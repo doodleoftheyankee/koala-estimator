@@ -9,7 +9,7 @@ import { alreadyCounted, buildingFromLookup, buildingLines, buildingNumbers, can
 import { openingNumbers } from './recent';
 import { takeoffData } from './roofing';
 import { roofStructures, startFaces, structureRoles } from './structures';
-import { fromMeters, ringAreaM2, startRectangle, startRing, toMeters, withTrace } from './trace';
+import { fromMeters, ringAreaM2, startRectangle, startRing, toMeters, tracedOver, withTrace } from './trace';
 
 const dir = join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3');
 const read = (f: string): RoofResult => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(dir, f), 'utf8'))));
@@ -174,5 +174,38 @@ describe('a building kept, the house traced round it, and an overhang of its own
         }
       });
     }
+  }
+
+  // Review (wave 2, sixth round): a building whose outline shares a side of the house's exactly, not
+  // traced in, was taken as traced in once a corner elsewhere was moved: the two outlines' shared
+  // area came out as rounding noise (about 3e-15 m²), and the walls along the shared side went the
+  // wrong way: walls 14-17% up.
+  for (const [file, side, corner] of [['10-long-ranch.json', 0, 3], ['3-cross-gable.json', 11, 2], ['3-cross-gable.json', 11, 7]] as const) {
+    it(`${file}, a building against side ${side} sharing it exactly, corner ${corner} moved 0.3 m: the numbers are the same trace's with no building kept`, () => {
+      const google = read(file);
+      const ring = startRing(google);
+      const o = ring[0]!;
+      const xy = toMeters(ring, o);
+      const n = xy.length;
+      const ccw = xy.reduce((s, p, j) => s + p[0] * xy[(j + 1) % n]![1] - xy[(j + 1) % n]![0] * p[1], 0) > 0;
+      const out = (i: number) => {
+        const [p0, p1] = [xy[i]!, xy[(i + 1) % n]!];
+        const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        return ccw ? [(p1[1] - p0[1]) / len, -(p1[0] - p0[0]) / len] : [-(p1[1] - p0[1]) / len, (p1[0] - p0[0]) / len];
+      };
+      const [p0, p1] = [xy[side]!, xy[(side + 1) % n]!];
+      const os = out(side);
+      for (const role of ['garage', 'out'] as const) {
+        const building: AddedBuilding = { id: 'b2', name: 'Building 2', ring: fromMeters([p0, p1, [p1[0] + os[0]! * 3, p1[1] + os[1]! * 3], [p0[0] + os[0]! * 3, p0[1] + os[1]! * 3]], o), role, from: 'traced', lookupId: null };
+        const oc = out(corner);
+        const traced = fromMeters(xy.map((p, k) => (k === corner ? [p[0] + oc[0]! * 0.3, p[1] + oc[1]! * 0.3] : p) as [number, number]), o);
+        expect(tracedOver(building.ring, traced)).toEqual({ sharedM2: 0, wallsM: 0 });
+        expect(withTrace(google, { ring: traced, by: 'Eddie', checked: false }, [building]).tracedBuildings).toBeUndefined();
+        const kept = attic(google, [building], traced, 12, null);
+        const alone = attic(google, [], traced, 12, null);
+        expect(kept.walls, `${role}: walls ${kept.walls} against ${alone.walls} with no building`).toBe(alone.walls);
+        expect(kept.use, `${role}: attic ${kept.use} against ${alone.use} with no building`).toBe(alone.use);
+      }
+    });
   }
 });
