@@ -32,6 +32,7 @@ import { failureKind } from '@/lib/roof/failure';
 import { photoOnly } from '@/lib/roof/trace';
 import { faceGroup, JOB_WORDS, roofFigures, usesWallRun, whenText, type LatLng } from '@/lib/roof/lookup';
 import { facesWithRole, partFloorSqft, type StructureRole } from '@/lib/roof/structures';
+import type { HouseFigures } from '@/lib/roof/buildings';
 import { Button, cx, PenTool, Satellite, useToast, type ToastInput } from '@/components/daymark';
 import { satelliteUrl } from '@/lib/roof/draw';
 import type { PhotoShown } from '@/lib/roof/photo';
@@ -55,6 +56,9 @@ export { Section, Tile } from './roof/AdjustPlate';
 export { BlockedLink, HouseReadout, TakeoffDock } from './roof/ReadoutDock';
 export { ShareMenu } from './roof/ShareMenu';
 export { TARGETS } from './roof/ConfidenceRow';
+
+/** No house figures yet (nothing looked up): the buildings' subtotals start from nothing. */
+const NO_FIGURES: HouseFigures = { floorSqft: 0, excludedSqft: 0, footprintSqft: 0, wallOverhangM: 0 };
 
 /**
  * Everything about the house on screen: the lookup running or failed, the photo, how far to trust
@@ -228,7 +232,7 @@ export function TakeoffBody({
   const google = t.google;
   const snapCorners = useMemo(() => (google ? thinRing([...google.outline].sort((a, b) => b.length - a.length)[0] ?? [], 160) : []), [google]);
   const buildingRings = useMemo(() => t.buildings.map((b) => b.ring), [t.buildings]);
-  const houseSqft = useMemo(() => (result && choices ? roofFigures(result, choices).floorSqft : 0), [result, choices]);
+  const houseFigures = useMemo(() => (result && choices ? roofFigures(result, choices) : NO_FIGURES), [result, choices]);
   // Once the house needs no check, an open lower-roof question takes its place under the photo (Arranged).
   const questionFirst = !t.needsConfirm && t.open.length > 0 && t.picking === 'off';
 
@@ -368,7 +372,7 @@ export function TakeoffBody({
                     buildings={t.buildings}
                     job={job}
                     overhangIn={choices.overhangIn}
-                    houseSqft={houseSqft}
+                    houseFigures={houseFigures}
                     numbers={result}
                     online={online}
                     busy={running}

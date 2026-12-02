@@ -3,9 +3,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { compactTakeoff, defaultFaces, M_PER_IN, roofFigures, SQFT_PER_M2, takeoffSchema, atticFloorM2, type RoofResult } from './lookup';
+import { compactTakeoff, defaultFaces, M_PER_IN, roofFigures, SQFT_PER_M2, takeoffSchema, atticFloorM2, type LatLng, type RoofResult } from './lookup';
+import { lookupNumber } from './apply';
 import { alreadyCounted, buildingFromLookup, buildingLines, buildingNumbers, candidateBuildings, nextBuildingName, readBuildings, withBuildings, type AddedBuilding } from './buildings';
-import { ringAreaM2, startRectangle, withTrace } from './trace';
+import { openingNumbers } from './recent';
+import { takeoffData } from './roofing';
+import { roofStructures, startFaces, structureRoles } from './structures';
+import { fromMeters, ringAreaM2, startRectangle, startRing, toMeters, withTrace } from './trace';
 
 const dir = join(import.meta.dirname, '__fixtures__', 'roof-takeoff', 'v1.3');
 const read = (f: string): RoofResult => compactTakeoff(takeoffSchema.parse(JSON.parse(readFileSync(join(dir, f), 'utf8'))));
@@ -95,7 +99,7 @@ describe("each building's number, and the area's total", () => {
   });
 
   it('the subtotals: each building and the total for the area', () => {
-    const { lines, total } = buildingLines(1450, [b('garage'), b('out', 'Building 3')], 'garage', 12);
+    const { lines, total } = buildingLines({ floorSqft: 1450, excludedSqft: 0, footprintSqft: 0, wallOverhangM: 0 }, [b('garage'), b('out', 'Building 3')], 'garage', 12);
     expect(lines.map((l) => [l.name, l.role, l.counted])).toEqual([
       ['Building 2', 'garage', true],
       ['Building 3', 'out', false],
@@ -107,4 +111,68 @@ describe("each building's number, and the area's total", () => {
     expect(readBuildings([b('garage'), { id: 'x' }, 'shed'])).toEqual([b('garage')]);
     expect(readBuildings(null)).toEqual([]);
   });
+});
+
+// Review (wave 2, fifth round): a Garage (or a building left out) the house's traced outline takes
+// in came off the house at the house's average floor per square metre of outline, which carries the
+// overhang all round it (and ignored the rakes' own overhang). The trace added the building's ground
+// less the overhang along its new walls only, so too little came off: at a 24" overhang the attic
+// floor came out 3-5% above the house alone. It comes off as the trace added it now.
+describe('a building kept, the house traced round it, and an overhang of its own', () => {
+  const value = (x: ReturnType<typeof lookupNumber>) => (x.ok ? ('wallRunFt' in x ? x.wallRunFt : x.sqft) : NaN);
+  /** Every place the attic floor shows (Use, the dock, the paper, the buildings' lines, the recent row), as the app works it out. */
+  const attic = (google: RoofResult, buildings: AddedBuilding[], ring: LatLng[] | null, overhangIn: number, rakeIn: number | null) => {
+    const trace = ring ? { ring, by: 'Eddie', at: '2026-12-01T12:30:00.000Z', checked: false } : null;
+    const r = withTrace(google, trace, buildings);
+    const structures = roofStructures(r);
+    const roles = structureRoles(r, structures, {});
+    const house = startFaces(r, structures, roles, 'house');
+    const c = { overhangIn, rakeIn, house, garage: startFaces(r, structures, roles, 'garage'), buildings, wallSetup: { heightFt: 8, stories: 1, rimFloors: 1 } };
+    const own = roofFigures(r, { overhangIn, rakeIn, ...house });
+    return {
+      use: value(lookupNumber(r, c, 'attic', 'floor')),
+      walls: value(lookupNumber(r, c, 'walls', 'floor')),
+      dock: withBuildings(own, buildings, 'attic', overhangIn, r).floorSqft,
+      paper: takeoffData(r, { overhangIn, rakeIn, ...house }, 10, new Date('2026-12-01T12:30:00Z'), { buildings }).atticFloorSqft,
+      lines: buildingLines(own, buildings, 'attic', overhangIn, r).total,
+      recent: openingNumbers(google, { overhangIn, rakeIn, roles: {}, faces: {}, wastePct: null, ...(trace ? { trace } : {}), buildings } as never).atticFloorSqft!,
+    };
+  };
+  /** A building against side `side` of Google's outline, `w` m wide (centred) and `deep` m deep, and the outline traced round it. */
+  const setUp = (google: RoofResult, side: number, w: number | null, deep: number, role: AddedBuilding['role']) => {
+    const ring = startRing(google);
+    const o = ring[0]!;
+    const xy = toMeters(ring, o);
+    const [p0, p1] = [xy[side]!, xy[(side + 1) % xy.length]!];
+    const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const u = [(p1[0] - p0[0]) / len, (p1[1] - p0[1]) / len] as const;
+    const ccw = xy.reduce((s, p, j) => s + p[0] * xy[(j + 1) % xy.length]![1] - xy[(j + 1) % xy.length]![0] * p[1], 0) > 0;
+    const out = ccw ? [u[1], -u[0]] : [-u[1], u[0]];
+    const [a, b] = w === null ? [0, 1] : [(1 - w / len) / 2, (1 + w / len) / 2];
+    const at = (f: number, d: number): [number, number] => [p0[0] + (p1[0] - p0[0]) * f + out[0]! * d, p0[1] + (p1[1] - p0[1]) * f + out[1]! * d];
+    const building: AddedBuilding = { id: 'b2', name: 'Building 2', ring: fromMeters([at(a, 0), at(a, deep), at(b, deep), at(b, 0)], o), role, from: 'traced', lookupId: null };
+    const traced = fromMeters(w === null ? [...xy.slice(0, side + 1), at(a, deep), at(b, deep), ...xy.slice(side + 1)] : [...xy.slice(0, side + 1), at(a, 0), at(a, deep), at(b, deep), at(b, 0), ...xy.slice(side + 1)], o);
+    return { building, traced };
+  };
+  const cases: Array<{ file: string; side: number; w: number | null; deep: number }> = [
+    { file: '1-gable.json', side: 0, w: null, deep: 3 },
+    { file: '1-gable.json', side: 0, w: 7.3, deep: 7 },
+    { file: '2-hip.json', side: 0, w: null, deep: 3 },
+    { file: '4-low-detail.json', side: 0, w: null, deep: 3 },
+  ];
+  for (const { file, side, w, deep } of cases) {
+    for (const [overhangIn, rakeIn] of [[24, null], [24, 6], [18, 6], [12, 0]] as const) {
+      it(`${file}, a ${w ?? 'side-long'} m by ${deep} m Garage against side ${side}, at ${overhangIn}" eaves and ${rakeIn ?? overhangIn}" rakes: the attic floor is the house's alone, on every surface`, () => {
+        const google = read(file);
+        for (const role of ['garage', 'out'] as const) {
+          const { building, traced } = setUp(google, side, w, deep, role);
+          const before = attic(google, [building], null, overhangIn, rakeIn);
+          const after = attic(google, [building], traced, overhangIn, rakeIn);
+          expect(Math.abs(after.use - before.use), `${role}: attic ${after.use} against ${before.use} before the trace`).toBeLessThanOrEqual(Math.max(10, before.use * 0.01));
+          expect(Math.abs(after.walls - before.walls), `${role}: walls ${after.walls} against ${before.walls}`).toBeLessThanOrEqual(1);
+          for (const k of ['dock', 'paper', 'lines', 'recent'] as const) expect(Math.abs(after[k] - after.use), `${k} ${after[k]} against Use ${after.use}`).toBeLessThan(10);
+        }
+      });
+    }
+  }
 });

@@ -86,7 +86,7 @@ describe('the outline and buildings under Adjust', () => {
           buildings={o.buildings ?? []}
           job="garage"
           overhangIn={12}
-          houseSqft={400}
+          houseFigures={{ floorSqft: 400, excludedSqft: 0, footprintSqft: 0, wallOverhangM: 0 }}
           online={o.online ?? true}
           busy={false}
           building={{ busy: false, note: null }}
@@ -114,7 +114,7 @@ describe('the outline and buildings under Adjust', () => {
   it('each Add and Remove button says which building (its name starts with the word on it)', () => {
     const b: AddedBuilding = { id: 'b1', name: 'Building 2', ring: startRectangle({ lat: garage.center.lat + 0.0003, lng: garage.center.lng }), role: 'garage', from: 'tap', lookupId: 'l2' };
     const html = renderToStaticMarkup(
-      <OutlinePlate house={house} google={garage} trace={null} buildings={[b]} job="garage" overhangIn={12} houseSqft={400} online busy={false} building={{ busy: false, note: null }} tracer={tracer} onPickBuilding={() => undefined} />,
+      <OutlinePlate house={house} google={garage} trace={null} buildings={[b]} job="garage" overhangIn={12} houseFigures={{ floorSqft: 400, excludedSqft: 0, footprintSqft: 0, wallOverhangM: 0 }} online busy={false} building={{ busy: false, note: null }} tracer={tracer} onPickBuilding={() => undefined} />,
     );
     const labels = [...html.matchAll(/aria-label="([^"]+)"/g)].map((m) => m[1]);
     expect(labels).toContain('Remove Building 2');
