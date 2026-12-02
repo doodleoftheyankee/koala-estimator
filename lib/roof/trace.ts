@@ -374,7 +374,8 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   // side of it runs parallel to the cut between the cut and the party wall (or just past it): the
   // estimator pulled that side in to the wall.
   let sharedKept = 0;
-  let strips: XY[][] = [];
+  let width = 0;
+  let strips: Array<{ box: XY[]; a: XY; u: XY; n: XY }> = [];
   if (r.sharedWallM > 0 && G) {
     const faceSides = [...outer.values()].flat();
     const onCut = (p: XY) => !faceSides.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) <= SAME_SIDE_M);
@@ -390,8 +391,10 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
       return { a, b, len, u, inward, cut, isCut: cut.length > pts.length / 2 };
     });
     const cutLen = sides.filter((x) => x.isCut).reduce((sum, x) => sum + x.len, 0);
-    const width = cutLen > 0 && over > 0 ? over / cutLen : 0;
-    if (width > 0) strips = sides.filter((x) => x.isCut).map(({ a, b, inward: n }) => [a, b, [b[0] + n[0] * width, b[1] + n[1] * width], [a[0] + n[0] * width, a[1] + n[1] * width]]);
+    width = cutLen > 0 && over > 0 ? over / cutLen : 0;
+    if (width > 0) {
+      strips = sides.filter((x) => x.isCut).map(({ a, b, u, inward: n }) => ({ box: [a, b, [b[0] + n[0] * width, b[1] + n[1] * width], [a[0] + n[0] * width, a[1] + n[1] * width]], a, u, n }));
+    }
     /** A traced side parallel to this side of the cut, met going in from p no further than the strip and SAME_SIDE_M past it. */
     const pulledIn = (p: XY, u: XY, n: XY) =>
       T.some((c, i) => {
@@ -408,21 +411,45 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
     sharedKept = cut.length ? cut.filter(({ p, along }) => distToRing(p, T) <= SAME_SIDE_M || (along !== null && pulledIn(p, along.u, along.inward))).length / cut.length : keptAll;
   }
   /** The area of `poly` inside `ring`, leaving out the neighbour's strip at the cut. */
-  const insideM2 = (poly: readonly XY[], ring: readonly XY[]) => overlapM2(poly, ring) - strips.reduce((sum, s) => sum + overlapM2(clipConvex(poly, s), ring), 0);
+  const insideM2 = (poly: readonly XY[], ring: readonly XY[]) => overlapM2(poly, ring) - strips.reduce((sum, s) => sum + overlapM2(clipConvex(poly, s.box), ring), 0);
+  /** The length (m) of an outline's sides across the neighbour's strip (the front and back walls' ends there; not the party wall along it). */
+  const acrossStrips = (ring: readonly XY[]) =>
+    strips.reduce(
+      (sum, { a, u, n }) =>
+        sum +
+        ring.reduce((len, c, i) => {
+          const d = ring[(i + 1) % ring.length]!;
+          const v: XY = [d[0] - c[0], d[1] - c[1]];
+          const l = Math.hypot(v[0], v[1]);
+          if (!l || Math.abs(u[0] * v[1] - u[1] * v[0]) <= PARALLEL_SIN * l) return len;
+          // How far in from the cut each end is: the part from the cut to the strip's width is across it.
+          const s0 = (c[0] - a[0]) * n[0] + (c[1] - a[1]) * n[1];
+          const s1 = (d[0] - a[0]) * n[0] + (d[1] - a[1]) * n[1];
+          const lo = Math.max(0, Math.min(s0, s1));
+          const hi = Math.min(width, Math.max(s0, s1));
+          return hi > lo ? len + (l * (hi - lo)) / Math.abs(s1 - s0) : len;
+        }, 0),
+      0,
+    );
   // The difference stays with the part of Google's outline the trace keeps, so a corner nudged moves
   // the numbers only a little. At a twin's or a row house's cut, the strip comes off for what of it
   // is still inside the trace (a side pulled in to the party wall has left it out already), and the
-  // little that is not the strip for the share of the rest of Google's outline still inside; with no
-  // strip, for the cut kept. Elsewhere it is all round, for an outline that is mostly Google's still
-  // (none for one drawn afresh).
+  // little that is not the strip for the share of the rest of Google's outline still inside; the
+  // length round likewise, by the front and back walls' ends still across the strip. With no strip,
+  // for the cut kept. Elsewhere it is all round, for an outline that is mostly Google's still (none
+  // for one drawn afresh).
   const kept = r.sharedWallM > 0 ? sharedKept : Math.max(0, Math.min(1, (keptAll - 0.5) / 0.5));
+  const outlineP = G !== null && r.perimeterSource === 'outline' && r.perimeterM > 0;
+  const overAllP = outlineP ? ringPerimeterM(start!) - r.perimeterM : 0;
   let overA = over * kept;
+  let overP = overAllP * kept;
   if (strips.length && G) {
-    const stripG = strips.reduce((sum, s) => sum + overlapM2(G, s), 0);
+    const stripG = strips.reduce((sum, s) => sum + overlapM2(G, s.box), 0);
     const restG = Math.abs(signedArea(G)) - stripG;
-    overA = strips.reduce((sum, s) => sum + overlapM2(T, s), 0) + (restG > 0 ? ((over - stripG) * insideM2(T, G)) / restG : 0);
+    const share = restG > 0 ? insideM2(T, G) / restG : 0;
+    overA = strips.reduce((sum, s) => sum + overlapM2(T, s.box), 0) + (over - stripG) * share;
+    if (outlineP) overP = acrossStrips(T) + (overAllP - acrossStrips(G)) * share;
   }
-  const overP = G && r.perimeterSource === 'outline' && r.perimeterM > 0 ? (ringPerimeterM(start!) - r.perimeterM) * kept : 0;
   const footprintM2 = Math.max(0, Math.abs(signedArea(T)) - overA);
   const perimeterM = Math.max(0, ringPerimeterM(traced.ring) - overP);
   const ground = r.segments.reduce((sum, s) => sum + s.groundM2, 0);

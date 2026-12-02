@@ -369,6 +369,39 @@ describe('a trace does not take the same part off twice', () => {
     }
   });
 
+  it("the length round loses the neighbour's strip once too: a party wall pulled in no further than the strip keeps Google's wall run and attic floor, and the attic floor never grows as the outline shrinks", () => {
+    const exact = (x: RoofResult) => {
+      const f = roofFigures(x, { overhangIn: 12, ...defaultFaces(x, 'house') });
+      return { attic: f.floorSqft, walls: f.wallRunFt! };
+    };
+    for (const [name, cuts, pulls] of [
+      ['v1.3/5-twin.json', 1, [[1]]],
+      ['v1.3/8-main-row.json', 2, [[-1], [1], [1, -1]]],
+    ] as const) {
+      const r = house(name);
+      const g = exact(r);
+      const ring = startRing(r);
+      const xy = toMeters(ring, ring[0]!);
+      // How far Google's outline runs past each party wall: its strip of the neighbour's roof, across the house's depth.
+      const depthM = Math.max(...xy.map((p) => p[1])) - Math.min(...xy.map((p) => p[1]));
+      const stripM = (ringAreaM2(ring) - r.footprintM2) / (cuts * depthM);
+      for (const ways of pulls) {
+        let attic = g.attic;
+        for (let k = 1; k <= 25; k++) {
+          const d = k / 10;
+          const t = exact(withTrace(r, trace(pullIn(r, ways, d))));
+          const at = `${name} ${ways.join(',')} in ${d} m`;
+          // To a hundredth of a square foot: Google's front and back walls are not quite parallel.
+          expect(t.attic, at).toBeLessThanOrEqual(attic + 0.01);
+          attic = t.attic;
+          if (d > stripM) continue;
+          expect(t.walls, at).toBeCloseTo(g.walls, 0);
+          expect(t.attic, at).toBeCloseTo(g.attic, 0);
+        }
+      }
+    }
+  });
+
   /** The house's attic floor and the Garage area's number with these answers about the roof's parts (as the screen starts them). */
   const areas = (r: RoofResult, saved: Record<string, string> = {}) => {
     const structures = roofStructures(r);
