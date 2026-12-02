@@ -48,6 +48,11 @@ export interface SavedRoofLookup {
   tapped: boolean;
   by: string | null;
   unsent: UnsentSave | null;
+  /**
+   * A lookup the house no longer shows (Wrong house replaced it), kept only for its change not sent
+   * yet: never found by its address or listed, and gone once the change is sent.
+   */
+  leftBehind?: boolean;
   /** When the phone last kept it (ISO): the ones used longest ago go first. */
   savedAt: string;
 }
@@ -164,7 +169,7 @@ export function houseOf(lookup: RoofLookup, matchedAddress: string | null = look
  * them, lib/roof/recent). Each comes with the lookup to open. Pure.
  */
 export function recentFromRows(rows: readonly SavedRoofLookup[], limit = RECENT_LIMIT): Array<{ item: RecentLookup; lookup: RoofLookup }> {
-  const read = rows.map((r) => ({ row: r, got: fromRow(r) })).filter((x): x is { row: SavedRoofLookup; got: NonNullable<ReturnType<typeof fromRow>> } => x.got !== null);
+  const read = rows.filter((r) => !r.leftBehind).map((r) => ({ row: r, got: fromRow(r) })).filter((x): x is { row: SavedRoofLookup; got: NonNullable<ReturnType<typeof fromRow>> } => x.got !== null);
   read.sort((a, b) => b.got.lookup.lookedUpAt.localeCompare(a.got.lookup.lookedUpAt) || b.row.savedAt.localeCompare(a.row.savedAt));
   const seen = new Set<string>();
   const out: Array<{ item: RecentLookup; lookup: RoofLookup }> = [];
@@ -214,10 +219,11 @@ export async function ownRows(ownerId: string): Promise<SavedRoofLookup[]> {
   return db().roofLookups.where('ownerId').equals(ownerId).toArray();
 }
 
-/** The change waiting for a lookup was saved on the server (or refused): no row of it waits any more. */
+/** The change waiting for a lookup was saved on the server (or refused): no row of it waits any more (one kept only for it goes). */
 export async function clearUnsent(lookupId: string): Promise<void> {
-  await db().roofLookups.where('lookupId').equals(lookupId).modify((r) => {
-    r.unsent = null;
+  await db().roofLookups.where('lookupId').equals(lookupId).modify((r, ctx) => {
+    if (r.leftBehind) delete (ctx as { value?: unknown }).value;
+    else r.unsent = null;
   });
 }
 

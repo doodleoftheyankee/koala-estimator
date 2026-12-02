@@ -173,6 +173,9 @@ function patch(key: string, change: Partial<HouseLookup>) {
   const was = houses.get(key) ?? EMPTY;
   const next = { ...was, stopped: false, ...change };
   houses.set(key, next);
+  // Another lookup replaces the one the house showed (Wrong house, New lookup): a change of the old
+  // one still waiting is kept on the phone by a row of its own (keepLookupOnPhone).
+  if (was.last?.lookupId && next.last?.lookupId !== was.last.lookupId) leftBehind.set(was.last.lookupId, { key, house: was });
   if (next.last && KEPT.some((k) => was[k] !== next[k])) keepOnPhone(key);
   notify();
 }
@@ -576,12 +579,21 @@ export function showLookup(estimateId: string | null, address: string, lookup: R
 
 /** Choices are saved this long after the last change (taps come in runs). */
 const SAVE_DELAY_MS = 800;
+/** A save the server has not answered in this long is given up (it goes again with the next chance), so a hung one never holds newer changes back. */
+export const SAVE_TIMEOUT_MS = 20_000;
 type PendingSave = { confirmed?: boolean; choices?: LookupChoices; timer: ReturnType<typeof setTimeout> | null };
 const pending = new Map<string, PendingSave>();
-/** Saves on their way to the server (kept on the phone until the server answers): one per lookup at a time. */
-const sending = new Map<string, PendingSave>();
-/** Lookups whose waiting change was due while a save was on its way: it goes once that one is answered (true: the page was closing). */
-const due = new Map<string, boolean>();
+/**
+ * Saves on their way to the server, by lookup: how many, and the values they carry (the newer
+ * winning), kept on the phone until every one is answered. One at a time as a rule: a change made
+ * while one is on its way waits for its answer, so an older save never lands after a newer one. The
+ * page going to the background or closing, or the signal coming back, sends it at once all the same
+ * (the page may never hear that answer): `crossed`, and once both are answered the newest values go
+ * once more, as the server may have taken the two in either order.
+ */
+const sending = new Map<string, { open: number; values: UnsentSave; crossed: boolean }>();
+/** Lookups whose waiting change was due while a save was on its way: it goes once that one is answered. */
+const due = new Set<string>();
 
 /** The same choices, whatever order their keys came in. */
 function sameChoices(a: LookupChoices, b: LookupChoices | null): boolean {
@@ -610,54 +622,74 @@ function queueSave(lookupId: string, change: { confirmed?: boolean; choices?: Lo
  */
 export const retryLater = (status: number) => status === 401 || status === 408 || status === 429 || status >= 500;
 
-/** Sends what is waiting for a lookup. With no connection it waits for one (a newer change joins it). */
-async function flushSave(lookupId: string, keepalive = false) {
+/** The page is out of sight (it may be killed at any time): a save sent now outlives it (keepalive). */
+const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+/**
+ * Sends what is waiting for a lookup. With no connection it waits for one (a newer change joins it).
+ * While a save of the lookup is on its way it waits for that one's answer, unless `now` (a chance
+ * that may be the last: the page going to the background or closing, the signal back, signing out).
+ */
+async function flushSave(lookupId: string, keepalive = false, now = false) {
   const p = pending.get(lookupId);
   if (!p) return;
   if (p.timer) clearTimeout(p.timer);
-  // One save per lookup at a time: a change made while one is on its way goes once the server has
-  // answered that one, so an older save never lands after a newer one, or is put back over it.
-  if (sending.has(lookupId)) {
+  const on = sending.get(lookupId);
+  if (on && !now) {
     pending.set(lookupId, { ...p, timer: null });
-    due.set(lookupId, keepalive || due.get(lookupId) === true);
+    due.add(lookupId);
+    return;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    pending.set(lookupId, { ...p, timer: null });
     return;
   }
   pending.delete(lookupId);
-  const next = () => {
-    // The change that was due meanwhile goes now (one still being made goes with its own timer).
-    const k = due.get(lookupId);
-    due.delete(lookupId);
-    if (k !== undefined && pending.get(lookupId)?.timer === null) void flushSave(lookupId, k);
-  };
-  const wait = () => {
-    sending.delete(lookupId);
-    // A newer change joins it (the newer values win).
-    const newer = pending.get(lookupId);
-    pending.set(lookupId, { ...p, ...newer, timer: newer?.timer ?? null });
-    next();
-  };
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return wait();
-  const body = { ...(p.confirmed !== undefined ? { confirmed: p.confirmed } : {}), ...(p.choices ? { choices: p.choices } : {}) };
-  sending.set(lookupId, p);
-  let res: Response;
+  due.delete(lookupId);
+  const body: UnsentSave = { ...(p.confirmed !== undefined ? { confirmed: p.confirmed } : {}), ...(p.choices ? { choices: p.choices } : {}) };
+  const s = on ?? { open: 0, values: {}, crossed: false };
+  s.open++;
+  s.crossed ||= Boolean(on);
+  s.values = { ...s.values, ...body };
+  sending.set(lookupId, s);
+  const controller = new AbortController();
+  const giveUp = setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
+  let res: Response | null = null;
   try {
-    res = await fetch(`/api/roof/${encodeURIComponent(lookupId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive });
+    res = await fetch(`/api/roof/${encodeURIComponent(lookupId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive, signal: controller.signal });
   } catch {
-    return wait();
+    res = null;
+  } finally {
+    clearTimeout(giveUp);
   }
-  // A server error, a sign-in that lapsed, too slow or too many: the save stays on the phone and
-  // goes with the next chance (back online, the page going to the background, the next open).
-  if (retryLater(res.status)) return wait();
-  sending.delete(lookupId);
-  // Saved, or not theirs to change (another estimator's saved lookup), gone or not valid: either
-  // way nothing waits on the phone any more (this visit keeps its own copy).
-  if (!pending.has(lookupId)) void clearUnsent(lookupId).catch(() => undefined);
+  s.open--;
+  // No answer, a server error, a sign-in that lapsed, too slow or too many: the save stays on the
+  // phone and goes with the next chance (back online, the page going to the background, the next
+  // open), with every value sent since and a newer change joining it (the newer values win), so
+  // nothing older goes again over newer.
+  const failed = res === null || retryLater(res.status);
+  if (failed) {
+    const newer = pending.get(lookupId);
+    pending.set(lookupId, { ...s.values, ...newer, timer: newer?.timer ?? null });
+  }
+  if (s.open === 0) {
+    sending.delete(lookupId);
+    // Two went at once: the newest values once more, now that neither can land after it.
+    if (s.crossed && !failed && !pending.has(lookupId)) {
+      pending.set(lookupId, { ...s.values, timer: null });
+      due.add(lookupId);
+    }
+    // Saved, or not theirs to change (another estimator's saved lookup), gone or not valid: either
+    // way nothing waits on the phone any more (this visit keeps its own copy).
+    if (!pending.has(lookupId)) void clearUnsent(lookupId).catch(() => undefined);
+  }
   keepLookupOnPhone(lookupId);
-  next();
-  if (!res.ok) return;
+  // The change that was due meanwhile goes now (one still being made goes with its own timer).
+  if (s.open === 0 && due.has(lookupId) && pending.get(lookupId)?.timer === null) void flushSave(lookupId, pageHidden());
+  if (!res?.ok) return;
   const answer = (await res.json().catch(() => null)) as { check?: unknown } | null;
   const check = asCheck(answer?.check);
-  if (!p.confirmed || !check) return;
+  if (!body.confirmed || !check) return;
   // Who checked it, as the server has it.
   let changed = false;
   for (const [key, h] of houses) {
@@ -690,9 +722,21 @@ async function resumeWaitingSaves(ownerId: string) {
   }
 }
 
-/** Sends every save waiting (back online; the page closing or going to the background). */
+/** Sends every save waiting at once (back online; the page closing or going to the background). */
 function flushAll(keepalive = false) {
-  for (const id of [...pending.keys()]) void flushSave(id, keepalive);
+  for (const id of [...pending.keys()]) void flushSave(id, keepalive, true);
+}
+
+/**
+ * Signing out (components/SignOutButton): every change waiting goes at once, while still signed in,
+ * and the answers are waited for (at most `waitMs`), as the phone's copies and the page go next. From
+ * then on nothing more is kept on the phone.
+ */
+export async function sendBeforeSignOut(waitMs = 1500): Promise<void> {
+  flushAll(true);
+  const end = Date.now() + waitMs;
+  while (sending.size && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  viewer = null;
 }
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => flushAll());
@@ -720,9 +764,27 @@ function keepOnPhone(key: string) {
   scheduleWrite();
 }
 
-/** Keeps every house on screen that shows this lookup (its waiting save changed). */
+/** Lookups a house showed before another replaced it (Wrong house, New lookup), with the house as it was. */
+const leftBehind = new Map<string, { key: string; house: HouseLookup }>();
+/** Lookups no house shows any more whose waiting change changed. */
+const dirtyLeft = new Set<string>();
+
+/**
+ * Keeps every house on screen that shows this lookup (its waiting save changed). None does (Wrong
+ * house replaced it while its un-check waited): the lookup is kept by a row of its own until its
+ * change goes, so a page killed meanwhile still sends it the next time the app opens.
+ */
 function keepLookupOnPhone(lookupId: string) {
-  for (const [key, h] of houses) if (h.last?.lookupId === lookupId) keepOnPhone(key);
+  let shown = false;
+  for (const [key, h] of houses) {
+    if (h.last?.lookupId !== lookupId) continue;
+    keepOnPhone(key);
+    shown = true;
+  }
+  if (!shown && leftBehind.has(lookupId)) {
+    dirtyLeft.add(lookupId);
+    scheduleWrite();
+  }
 }
 
 function scheduleWrite() {
@@ -733,12 +795,32 @@ function scheduleWrite() {
     const keys = [...dirty];
     dirty.clear();
     for (const key of keys) void writeHouse(key);
+    const left = [...dirtyLeft];
+    dirtyLeft.clear();
+    for (const id of left) void writeLeftBehind(id);
   }, 0);
+}
+
+/** Writes the row of a lookup no house shows any more, while a change of it waits (it goes once the change is sent). Never throws. */
+async function writeLeftBehind(lookupId: string): Promise<void> {
+  const left = leftBehind.get(lookupId);
+  const unsent = unsentFor(lookupId);
+  const place = left ? places.get(left.key) : undefined;
+  if (!viewer || !left || !unsent || !place || !phoneStorage()) return;
+  const house = unsent.confirmed === false ? { ...left.house, confirmed: false, check: null } : left.house;
+  const row = savedRow({ key: `${left.key}#${lookupId}`, ownerId: viewer.id, estimateId: place.estimateId, address: place.address, house, unsent });
+  if (!row) return;
+  try {
+    // Not the house's own copy: never found by its address, nor listed as a recent lookup.
+    await putSaved({ ...row, addressKeys: [], leftBehind: true });
+  } catch {
+    // No storage: the visit keeps the change until it goes.
+  }
 }
 
 /** The change waiting (or on its way) for a lookup, as the phone keeps it. */
 function unsentFor(lookupId: string): UnsentSave | null {
-  const a = sending.get(lookupId);
+  const a = sending.get(lookupId)?.values;
   const b = pending.get(lookupId);
   if (!a && !b) return null;
   const merged = { ...a, ...b };

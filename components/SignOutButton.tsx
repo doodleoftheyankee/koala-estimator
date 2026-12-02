@@ -3,7 +3,8 @@
 // they embed the signed-in user's profile, and the /field shell shows prices. The booked
 // appointments copied into IndexedDB (customers' names, phones, addresses and the booking's notes,
 // in the field app's and the crew app's databases) go too: they are only a copy of the server's. So
-// do the satellite lookups saved on the phone (customers' addresses, P1-B).
+// do the satellite lookups saved on the phone (customers' addresses, P1-B), once a change to one
+// still waiting to be saved with it has gone, while still signed in.
 // Unsynced drafts in IndexedDB stay, parked until their owner signs back in (lib/offline/db.ts
 // switchUser).
 // The account menu (components/shell) shows it on every staff page.
@@ -28,8 +29,14 @@ async function clearAppointmentCopies(): Promise<void> {
   await purgeAppointmentCopies(null);
 }
 
-/** Every satellite lookup saved on this device (lib/offline/roofLookupCopies.ts, loaded only now). */
+/**
+ * Every satellite lookup saved on this device (lib/offline/roofLookupCopies.ts, loaded only now),
+ * after the changes to them still waiting are sent (lib/offline/roofLookup.ts: it gives up after a
+ * moment).
+ */
 async function clearRoofLookupCopies(): Promise<void> {
+  const { sendBeforeSignOut } = await import('@/lib/offline/roofLookup');
+  await sendBeforeSignOut().catch(() => undefined);
   const { purgeRoofLookupCopies } = await import('@/lib/offline/roofLookupCopies');
   await purgeRoofLookupCopies(null);
 }
