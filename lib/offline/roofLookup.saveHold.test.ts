@@ -292,6 +292,33 @@ describe('Wrong house while the check of the wrong one is still on its way', () 
 
 // Review (wave 2, fourth round): what the hold and the page's own bookkeeping could not cover.
 describe('a change held behind a slow save, and saves the server takes out of order', () => {
+  it('the same lookup opened elsewhere (an estimate for the house) meanwhile opens on the change, and the server ends on it: its older choices never go back over it', async () => {
+    const address = '9 Holdout Ln, Newark, DE 19711';
+    const id = 'look-hold-reused';
+    const srv = server();
+    // A two-story house: the checklist starts on two floors, which the estimate's copy saves with the lookup.
+    srv.result = { ...result, heights: { structures: [{ faces: result.faces.map((_, k) => k), eaveM: 6, ridgeM: 9, headroomM: 2, stories: 2 }] } } as typeof result;
+    srv.reuse = id;
+    srv.auto = (p) => (p.id === id && srv.patches.filter((q) => q.id === id).length === 1 ? null : 200);
+    const pg = await page();
+    // The Roof lookup page: 18, held by a slow save, then 24 held behind it.
+    pg.store.startRoofLookup({ estimateId: null, areaId: null, address });
+    await vi.waitFor(() => expect(pg.store.houseLookup(null, address).last?.lookupId).toBe(id));
+    pg.store.setLookupOverhang(null, address, 18);
+    await vi.waitFor(() => expect(srv.patches).toHaveLength(1), { timeout: 3000 });
+    pg.store.setLookupOverhang(null, address, 24);
+    await wait(900);
+    // An estimate for the same house looks it up: the server answers with the lookup as it has it (no choices yet).
+    pg.store.startRoofLookup({ estimateId: E1, areaId: 'a1', address });
+    await vi.waitFor(() => expect(pg.store.houseLookup(E1, address).last?.lookupId).toBe(id));
+    expect(pg.store.houseLookup(E1, address).overhangIn).toBe(24);
+    await wait(900);
+    srv.patches[0]!.answer(200);
+    await wait(300);
+    expect(overhangs(srv, id).at(-1)).toBe(24);
+    expect({ server: srv.rows.get(id)?.overhangIn, page: pg.store.houseLookup(null, address).overhangIn, estimate: pg.store.houseLookup(E1, address).overhangIn }).toEqual({ server: 24, page: 24, estimate: 24 });
+  }, 10000);
+
   it('each save says when it was sent: an older one the server finishes after a newer one (given up after the timeout, or still open as the page signs out) leaves the newer choices', async () => {
     const timers = vi.spyOn(globalThis, 'setTimeout');
     // Given up after the timeout: the server was only slow.

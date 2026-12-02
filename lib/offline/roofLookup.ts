@@ -320,11 +320,14 @@ export function stopRoofLookup(estimateId: string | null, address: string): void
  * A house's lookup as it comes back: its result, and the check and the choices saved with it put
  * back (none saved: the faces and the answers about the parts start over, as the face numbers may
  * differ; the overhang and the waste stay, the same house). Choices the house has that the lookup
- * doesn't (the overhang kept from the last result) are saved with it.
+ * doesn't (the overhang kept from the last result) are saved with it. A change of the lookup still
+ * waiting to be saved (held behind a slower save, on its way, or with no signal) is newer than the
+ * choices the server sent with it: those are what it opens on, so the server's older ones never go
+ * back over it.
  */
 function adoptResult(key: string, lookup: RoofLookup) {
   const h = houses.get(key) ?? EMPTY;
-  const saved = lookup.choices ?? null;
+  const saved = unsentFor(lookup.lookupId)?.choices ?? lookup.choices ?? null;
   const check = lookup.check ?? null;
   patch(key, {
     running: null,
