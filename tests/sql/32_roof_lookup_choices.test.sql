@@ -225,6 +225,63 @@ do $$ begin
          'the server copies the check as it was';
 end $$;
 
+-- Deleting a user who checked someone else's lookup clears who checked it (on delete set null) and
+-- keeps the check, also from a session that carries a signed-in user's claims (a function the API
+-- calls, or SQL run as someone): who checked goes only with the user it names.
+\set office2 '00000000-0000-0000-0000-0000000003a6'
+\set office3 '00000000-0000-0000-0000-0000000003a7'
+insert into auth.users (id) values (:'office2'), (:'office3');
+insert into profiles (id, role, full_name) values (:'office2', 'office', 'Office Check Two'), (:'office3', 'office', 'Office Check Three');
+insert into roof_lookups (id, created_by, address, address_key, status, result) values
+  ('f3200000-0000-0000-0000-000000000005', :'est2', '44 Test Ln, Newark, DE 19711', '44 test ln newark de 19711', 'done', '{"footprintM2": 150}'),
+  ('f3200000-0000-0000-0000-000000000006', :'est2', '45 Test Ln, Newark, DE 19711', '45 test ln newark de 19711', 'done', '{"footprintM2": 160}');
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'office2', false);
+update roof_lookups set confirmed_at = now() where id = 'f3200000-0000-0000-0000-000000000005';
+select set_config('request.jwt.claim.sub', :'office3', false);
+update roof_lookups set confirmed_at = now() where id = 'f3200000-0000-0000-0000-000000000006';
+reset role;
+do $$ begin
+  assert (select confirmed_by from roof_lookups where id = 'f3200000-0000-0000-0000-000000000005') = '00000000-0000-0000-0000-0000000003a6', 'the office checked est2''s lookup';
+  assert (select confirmed_by from roof_lookups where id = 'f3200000-0000-0000-0000-000000000006') = '00000000-0000-0000-0000-0000000003a7', 'and another office user another';
+end $$;
+-- The owner's claims on the session, as the per-claim setting: the first office user is deleted.
+select set_config('request.jwt.claim.sub', :'owner', false);
+delete from auth.users where id = :'office2';
+-- As the JSON claims PostgREST sets: the second is deleted.
+select set_config('request.jwt.claim.sub', '', false);
+select set_config('request.jwt.claims', json_build_object('sub', :'owner', 'role', 'authenticated')::text, false);
+delete from auth.users where id = :'office3';
+select set_config('request.jwt.claims', '', false);
+do $$ begin
+  assert not exists (select 1 from auth.users where id in ('00000000-0000-0000-0000-0000000003a6', '00000000-0000-0000-0000-0000000003a7')), 'both users are deleted';
+  assert (select confirmed_by is null and confirmed_at is not null from roof_lookups where id = 'f3200000-0000-0000-0000-000000000005'),
+         'who checked is cleared with the user, and the check stays';
+  assert (select confirmed_by is null and confirmed_at is not null from roof_lookups where id = 'f3200000-0000-0000-0000-000000000006'),
+         'with the claims as JSON too';
+end $$;
+-- The other guarantees hold. Signed in as the owner: a check whose checker is gone can't be claimed
+-- without checking again; who checked can't be erased or replaced while that user exists; and a
+-- check made again (with a backdated time and someone else's name sent) is now, by who saved it.
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'owner', false);
+update roof_lookups set confirmed_by = :'owner' where id = 'f3200000-0000-0000-0000-000000000005';
+update roof_lookups set confirmed_by = null, choices = '{"overhangIn": 9}' where id = 'f3200000-0000-0000-0000-000000000002';
+update roof_lookups set confirmed_by = :'est2' where id = 'f3200000-0000-0000-0000-000000000002';
+update roof_lookups set confirmed_at = '2019-01-01T00:00:00Z', confirmed_by = :'est2' where id = 'f3200000-0000-0000-0000-000000000006';
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+do $$ begin
+  assert (select confirmed_by is null and confirmed_at is not null from roof_lookups where id = 'f3200000-0000-0000-0000-000000000005'),
+         'a check whose checker is gone can''t be claimed without checking again';
+  assert (select confirmed_by from roof_lookups where id = 'f3200000-0000-0000-0000-000000000002') = '00000000-0000-0000-0000-0000000003a1'
+     and (select choices->>'overhangIn' from roof_lookups where id = 'f3200000-0000-0000-0000-000000000002') = '9',
+         'who checked stays while that user exists (the choices are saved)';
+  assert (select confirmed_at > now() - interval '1 minute' and confirmed_by = '00000000-0000-0000-0000-0000000003a1'
+          from roof_lookups where id = 'f3200000-0000-0000-0000-000000000006'),
+         'checked again: dated when saved, by who saved it';
+end $$;
+
 -- The grants as production will have them (every new object is granted to the API roles).
 do $$ begin
   assert not has_table_privilege('anon', 'roof_lookups', 'select'), 'the public cannot read lookups';

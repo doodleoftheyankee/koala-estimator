@@ -41,11 +41,13 @@ alter table roof_lookups add constraint roof_lookups_choices_object check (choic
 -- Who checked the house is whoever saved the check, and when is when it was saved. For a signed-in
 -- user: a new check is dated now and is theirs (whatever time or name was sent), a check cleared
 -- clears who checked it, and any other change keeps both as they were, whatever was sent (who
--- checked it may only be cleared with the check, or when the user it names is deleted). The service
--- role (no signed-in user) writes them as given: the server copies a check to a New lookup of the
--- same outline.
+-- checked it may only be cleared with the check, or when the user it names is deleted: on delete
+-- set null, also from a session that carries a signed-in user's claims, as that user is then
+-- already gone from auth.users; only such a clearing reads auth.users, as the function's owner).
+-- The service role (no signed-in user) writes them as given: the server copies a check to a New
+-- lookup of the same outline.
 create or replace function tg_roof_lookups_checked_by() returns trigger
-language plpgsql set search_path = public as $$
+language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is not null then
     if new.confirmed_at is distinct from old.confirmed_at then
@@ -55,6 +57,9 @@ begin
         new.confirmed_at := now();
         new.confirmed_by := auth.uid();
       end if;
+    elsif new.confirmed_by is null and old.confirmed_by is not null
+      and not exists (select 1 from auth.users where id = old.confirmed_by) then
+      null; -- the user who checked is being deleted: who checked goes with them, the check stays
     else
       new.confirmed_by := old.confirmed_by;
     end if;
