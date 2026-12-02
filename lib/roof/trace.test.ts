@@ -686,7 +686,8 @@ describe('a trace changes only what it changes', () => {
 
   // Review (wave 2, fourth round): the party side dragged out takes no strip ends off the length round
   // either; a twin or a row house traced shorter front to back keeps its outside walls however far; a
-  // party side nudged out by less than SAME_SIDE_M is still the party wall all through.
+  // party side nudged out by less than SAME_SIDE_M is still the party wall all through; and a
+  // low-detail lookup saved before the boxes were kept still leaves the part with no roof data out.
   it("a twin's party side dragged 1 or 2 m out: the length round is the traced outline's, so the wall run and the rim joist are the outline less the overhang", () => {
     const twin = house('5-twin.json');
     const fr = frame(twin);
@@ -740,5 +741,23 @@ describe('a trace changes only what it changes', () => {
       expect(within(t.walls, g.walls, 2), `${out} m: walls ${t.walls} ft against Google's ${g.walls}`).toBe(true);
       expect(within(t.rim, g.rim, 2), `${out} m: rim ${t.rim} ft against Google's ${g.rim}`).toBe(true);
     }
+  });
+
+  it('a low-detail lookup saved before the boxes were kept: a wall pulled in across its faces still leaves the part with no roof data out, as with the boxes', () => {
+    const low = house('4-low-detail.json');
+    // As roof_lookups stored it before: no box round each face (and no face shapes).
+    const stored = { ...low, segments: low.segments.map((s) => ({ ...s, box: undefined })) };
+    const fr = frame(stored);
+    // Corners 9 and 0 (the west side) moved 1 m east, far from the lobe with no roof data in the east.
+    const ring = fr.back(fr.xy.map((p, i) => (i === 9 || i === 0 ? ([p[0] + 1, p[1]] as XY) : p)));
+    const g = numbers(stored, null);
+    const t = numbers(stored, ring);
+    expect(g.faces.unmatchedOut).toBe(true);
+    // The trim comes off the faces too, not only off the part with no roof data.
+    expect(t.r.unmatchedM2).toBeGreaterThan(low.unmatchedM2 * 0.9);
+    const want = floorOf(t.r, low.unmatchedM2);
+    expect(within(t.attic, want, 2), `Use ${t.attic} against ${Math.round(want)} (Google's ${g.attic})`).toBe(true);
+    expect(within(t.recent, want, 2), `recent row ${Math.round(t.recent)} against ${Math.round(want)}`).toBe(true);
+    expect(within(t.attic, numbers(low, ring).attic, 2), `Use ${t.attic} against ${numbers(low, ring).attic} with the boxes`).toBe(true);
   });
 });

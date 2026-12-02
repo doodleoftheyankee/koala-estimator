@@ -403,8 +403,9 @@ export function sameRing(a: readonly LatLng[], b: readonly LatLng[]): boolean {
  *   - The outer sides of each face (the porch's, the garage's) where the traced outline still runs
  *     along them, and its ground still inside it, so a face left out still takes its sides off the
  *     wall run and its ground off the attic floor, but not a part the trace has left out already.
- *     A face with no shape (a low-detail lookup) is placed by Roof Takeoff's box round it, else it
- *     stays whole.
+ *     A face with no shape (a low-detail lookup) is placed by Roof Takeoff's box round it; with no
+ *     box either (saved before the boxes were kept), what the trace takes off comes off it and the
+ *     part with no roof data alike, by their ground.
  *   - What the trace adds (an addition Google missed, a garage traced longer), its floor and its new
  *     sides, goes with the face it was drawn next to: in the house with the main roof, in the Garage
  *     area with a lower roof answered Garage.
@@ -605,12 +606,28 @@ export function withTrace(r: RoofResult, traced: Pick<TracedOutline, 'ring' | 'b
   // Each face's ground still inside the trace, as its outer sides are below: a part the trace leaves
   // out is no longer in the footprint, so left out it takes off only what of it is still inside (its
   // shape inside the traced outline over its shape inside Google's; a box, less what was taken off
-  // inside it). A face with nothing to place it by stays whole.
+  // inside it). A face with nothing to place it by (no shape and no box: a lookup saved before the
+  // boxes were kept) can't be told apart from the part with no roof data: what the trace takes off
+  // Google's outline that no placed face accounts for comes off those faces and that part alike, by
+  // their ground, so a trim never comes only out of the part with no roof data.
+  const polyShare = (f: FaceShape) => Math.max(0, Math.min(1, insideM2(f.xy, T) / (G ? insideM2(f.xy, G) : Math.abs(signedArea(f.xy)))));
+  const unplaced = r.segments.filter((s) => shapeOf.get(s.n)?.kind !== 'poly' && shapeOf.get(s.n)?.kind !== 'box');
+  let unplacedLoss = 0;
+  if (unplaced.length && G) {
+    const removed = Math.max(0, insideM2(G, G) - insideM2(T, G));
+    const placed = r.segments.reduce((sum, s) => {
+      const f = shapeOf.get(s.n);
+      return sum + (f?.kind === 'poly' ? s.groundM2 * (1 - polyShare(f)) : f?.kind === 'box' ? Math.min(s.groundM2, boxLoss.get(s.n) ?? 0) : 0);
+    }, 0);
+    const ground = unplaced.reduce((sum, s) => sum + s.groundM2, 0) + r.unmatchedM2;
+    unplacedLoss = ground > 0 ? Math.min(1, Math.max(0, removed - placed) / ground) : 0;
+  }
   const keptGround = new Map(
     r.segments.map((s) => {
       const f = shapeOf.get(s.n);
-      if (f?.kind === 'poly') return [s.n, s.groundM2 * Math.max(0, Math.min(1, insideM2(f.xy, T) / (G ? insideM2(f.xy, G) : Math.abs(signedArea(f.xy)))))];
-      return [s.n, Math.max(0, s.groundM2 - (boxLoss.get(s.n) ?? 0))];
+      if (f?.kind === 'poly') return [s.n, s.groundM2 * polyShare(f)];
+      if (f?.kind === 'box') return [s.n, Math.max(0, s.groundM2 - (boxLoss.get(s.n) ?? 0))];
+      return [s.n, s.groundM2 * (1 - unplacedLoss)];
     }),
   );
   const facesGround = [...keptGround.values()].reduce((a, b) => a + b, 0);
