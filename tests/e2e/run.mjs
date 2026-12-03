@@ -3649,6 +3649,43 @@ check((await op.getByRole('button', { name: 'Unverify' }).count()) === 1, 'the o
 await op.screenshot({ path: SHOTS + '18b-job-verified.png', fullPage: true });
 check(psql(`select count(*) from audit_log where table_name = 'job_actuals'`) !== '0', 'actuals changes are audited');
 
+step('demo off: no demo sign-in or seed route, a demo estimate cannot come back, the estimator filter lists active people only');
+{
+  // The one-tap demo sign-in and the demo seed route are gone (removed, not merely switched off).
+  const login = await (await fetch(BASE + '/login')).text();
+  check(!login.includes('/auth/demo') && !/tap to sign in as/i.test(login), 'the sign-in page has no demo accounts');
+  for (const [method, url] of [['GET', '/auth/demo?as=owner'], ['POST', '/auth/demo']]) {
+    const res = await fetch(BASE + url, { method, redirect: 'manual' });
+    check(res.status === 404, `${method} ${url} is gone: ${res.status}`);
+  }
+  const seedOut = await fetch(BASE + '/api/demo/seed?key=' + process.env.CRON_SECRET, { redirect: 'manual' });
+  check(seedOut.status === 401, `/api/demo/seed is no longer public: signed out, ${seedOut.status}`);
+  const seedIn = await octx.request.get(BASE + '/api/demo/seed?key=' + process.env.CRON_SECRET, { maxRedirects: 0 });
+  check(seedIn.status() === 404, `and signed in as the owner it does not exist: ${seedIn.status()}`);
+  // A phone still holding a copy of a deleted demo estimate (id de000000-…) cannot bring it back.
+  const demoSync = await ctx.request.post(BASE + '/api/sync', {
+    data: { mutationId: crypto.randomUUID(), baseRowVersion: null, draft: { id: 'de000000-0000-4000-8000-0000000000e2' } },
+  });
+  const demoBody = await demoSync.json();
+  check(demoSync.status() === 409 && demoBody.status === 'invalid' && /demo/i.test(demoBody.error), `the sync of a demo estimate is refused with a 409: ${demoSync.status()} ${JSON.stringify(demoBody)}`);
+  check(psql("select count(*) from estimates where id::text like 'de000000-%'") === '0', 'and no demo estimate is in the database');
+  // A deactivated person (as the old demo logins are) is not offered in the estimator filter.
+  const FORMER = '44444444-4444-4444-8444-444444444444';
+  psql(`insert into auth.users (id, email) values ('${FORMER}', 'former.estimator@example.com'); insert into profiles (id, role, full_name, email, active) values ('${FORMER}', 'estimator', 'Fran Former', 'former.estimator@example.com', false)`);
+  await op.goto(BASE + '/estimates');
+  const filter = op.getByRole('group', { name: 'Estimator' });
+  await filter.waitFor();
+  const offered = await filter.innerText();
+  check(offered.includes('Eddie Estimator') && !offered.includes('Fran Former'), `the estimator filter offers active people only: ${offered.replace(/\s+/g, ' ')}`);
+  psql(`delete from profiles where id = '${FORMER}'; delete from auth.users where id = '${FORMER}'`);
+  // Insights before the first learning run: one plain line, not a page of empty sections.
+  check(psql('select count(*) from learning_runs') === '0', 'no learning run yet');
+  await op.goto(BASE + '/admin/learning');
+  await op.getByRole('heading', { name: 'Learning starts once real jobs are verified' }).waitFor();
+  check(true, 'Insights says "Learning starts once real jobs are verified"');
+  await op.screenshot({ path: SHOTS + '18c-learning-empty.png', fullPage: true });
+}
+
 step('nightly learning run (cron)');
 const unauth = await fetch(BASE + '/api/cron/nightly', { method: 'POST' });
 check(unauth.status === 401, 'cron refuses a request without the secret');
@@ -3661,6 +3698,7 @@ check(psql('select count(*) from learning_runs') !== '0', 'learning run recorded
 step('owner learning dashboard');
 await op.goto(BASE + '/admin/learning');
 await op.getByRole('heading', { name: 'Insights' }).waitFor();
+check((await op.getByText('Learning starts once real jobs are verified').count()) === 0, 'after the first learning run, the empty state is gone');
 await op.screenshot({ path: SHOTS + '19-learning.png', fullPage: true });
 await op.getByRole('button', { name: 'Run learning now' }).click();
 await op.getByRole('button', { name: 'Run learning now' }).waitFor({ timeout: 120000 });
