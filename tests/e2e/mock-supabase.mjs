@@ -1,7 +1,8 @@
 // Minimal Supabase gateway for local E2E: /auth/v1/user (JWT check), password sign-in and the
 // admin users API (PIN sign-in, lib/auth/pin.ts), /rest/v1 -> PostgREST, /storage/v1 -> files on
-// disk. Also stands in for the Anthropic Messages API (photo reads) and the Roof Takeoff site
-// (satellite lookups). Not for production.
+// disk. Also stands in for the Anthropic Messages API (photo reads), the Roof Takeoff site
+// (satellite lookups) and ServiceMinder's API under /serviceminder (tests/mocks/serviceminder.mjs,
+// the same stand-in the unit tests use). Not for production.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { sign, verify } from './jwt.mjs';
+import { createServiceMinderMock } from '../mocks/serviceminder.mjs';
 const PGRST = process.env.POSTGREST_URL ?? 'http://127.0.0.1:3001';
 const STORE = process.env.E2E_STORAGE ?? new URL('./storage/', import.meta.url).pathname;
 
@@ -191,8 +193,13 @@ function session(u) {
 // when PostgREST cannot be reached, while sign-in keeps working. POST /__e2e/rest {"down": true|false}.
 let restDown = false;
 
+// ServiceMinder's API (the automatic appointment updates): SERVICEMINDER_API_URL points here. The
+// e2e flow sets its appointments and its scenario with POST /serviceminder/__e2e/serviceminder.
+const serviceMinder = createServiceMinderMock();
+
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname.startsWith('/serviceminder/') && serviceMinder.handle(req, res, '/serviceminder')) return;
   const auth = (req.headers.authorization || '').replace(/^Bearer /, '');
   try {
     if (url.pathname === '/__e2e/rest' && req.method === 'POST') {
