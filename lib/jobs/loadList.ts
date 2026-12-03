@@ -205,7 +205,17 @@ export function isBookedOnly(job: Pick<LoadSourceJob, 'areas' | 'booking'>): boo
   return job.areas.length === 0 && Boolean(job.booking);
 }
 
-const asLoadJob = (job: LoadSourceJob, day: number): LoadJob => ({
+/**
+ * The parts a booked-only job needs on `date`: those of its booking for that day (a day 2 booked as
+ * its own appointment lists its own parts), else the booking's (a job cached before the phone had
+ * each booking, or a day with none of its own).
+ */
+export function bookedPartsOn(job: Pick<LoadSourceJob, 'booking'>, date: string): Array<{ name: string; count: number }> {
+  const ofDay = job.booking?.perBooking?.find((b) => b.days.includes(date));
+  return (ofDay?.parts ?? job.booking?.parts ?? []).map((p) => ({ name: withoutPrices(p.name), count: p.count })).filter((p) => p.name !== '');
+}
+
+const asLoadJob = (job: LoadSourceJob, day: number, date: string): LoadJob => ({
   jobId: job.jobId,
   status: job.status,
   customer: job.customer.name,
@@ -213,7 +223,7 @@ const asLoadJob = (job: LoadSourceJob, day: number): LoadJob => ({
   day,
   days: jobDays(job),
   notes: notesOf(job),
-  parts: isBookedOnly(job) ? (job.booking?.parts ?? []).map((p) => ({ name: withoutPrices(p.name), count: p.count })).filter((p) => p.name !== '') : [],
+  parts: isBookedOnly(job) ? bookedPartsOn(job, date) : [],
   bookedOnly: isBookedOnly(job),
 });
 
@@ -239,9 +249,9 @@ export function dayLoadList(jobs: readonly LoadSourceJob[], date: string): DayLo
   const continuing = onSite.filter((x) => x.day !== null && x.day > 1).sort((a, b) => order(a.job, b.job));
   return {
     date,
-    jobs: starting.map((j) => asLoadJob(j, 1)),
+    jobs: starting.map((j) => asLoadJob(j, 1, date)),
     lines: sumMaterials(starting),
-    continuing: continuing.map((x) => asLoadJob(x.job, x.day!)),
+    continuing: continuing.map((x) => asLoadJob(x.job, x.day!, date)),
   };
 }
 

@@ -12,15 +12,15 @@
 import { z } from 'zod';
 import { customFieldsInput, minutesOrNull } from '@/lib/appointments/wire';
 import { parseCrewPart } from '@/lib/appointments/plan';
-import { BOOKING_FLAGS, crewCustomFields, notesWithoutPrices, withoutPrices, type CrewJob, type CrewJobBooking } from './crew';
-import { isYmd } from './dates';
+import { BOOKING_FLAGS, crewCustomFields, notesWithoutPrices, withoutPrices, type CrewJob, type CrewJobBooking, type CrewJobBookingItem } from './crew';
+import { formatYmd, isYmd } from './dates';
 import { JOB_STATUSES } from './status';
 
 /** Columns of crew_booked_job_view the crew app reads (never crew_id: the crew app does not learn it). */
 export const CREW_BOOKED_VIEW_COLUMNS =
   'job_id, status, scheduled_start, scheduled_days, started_at, completed_at, signed, booking_flag, booking_days, appointment_ids, ' +
   'starts_at, duration_minutes, duration_text, timeframe, service, customer_name, phone, street, street2, city, state, zip, ' +
-  'crew_parts, notes, flash_message, custom_fields, job_crew_notes';
+  'crew_parts, notes, flash_message, custom_fields, job_crew_notes, bookings';
 
 const textOrNull = z
   .string()
@@ -32,6 +32,30 @@ const numOrNull = z
   .optional()
   .transform((v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') ? null : Number(v)))
   .pipe(z.number().finite().nullable());
+
+const crewPartsInput = z
+  .array(z.string().nullable())
+  .nullable()
+  .optional()
+  .transform((v) => (v ?? []).filter((x): x is string => x !== null));
+
+/** One booking of the job as the view gives it (booking_crew_card). */
+const viewBookingSchema = z.object({
+  starts_at: textOrNull,
+  days: z
+    .array(z.string())
+    .nullable()
+    .optional()
+    .transform((v) => (v ?? []).filter(isYmd)),
+  duration_minutes: minutesOrNull,
+  duration_text: textOrNull,
+  timeframe: textOrNull,
+  service: textOrNull,
+  crew_parts: crewPartsInput,
+  notes: textOrNull,
+  flash_message: textOrNull,
+  custom_fields: customFieldsInput,
+});
 
 export const crewBookedViewRowSchema = z.object({
   job_id: z.guid(),
@@ -69,15 +93,17 @@ export const crewBookedViewRowSchema = z.object({
   city: textOrNull,
   state: textOrNull,
   zip: textOrNull,
-  crew_parts: z
-    .array(z.string().nullable())
-    .nullable()
-    .optional()
-    .transform((v) => (v ?? []).filter((x): x is string => x !== null)),
+  crew_parts: crewPartsInput,
   notes: textOrNull,
   flash_message: textOrNull,
   custom_fields: customFieldsInput,
   job_crew_notes: textOrNull,
+  /** Each booking still booked, in day order, as the reading crew may read it. */
+  bookings: z
+    .array(viewBookingSchema)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
 });
 export type CrewBookedViewRow = z.output<typeof crewBookedViewRowSchema>;
 
@@ -87,25 +113,48 @@ const words = (v: string | null) => (v === null ? '' : withoutPrices(v));
 const wordsOrNull = (v: string | null) => (v === null ? null : withoutPrices(v) || null);
 const note = (v: string | null) => (v === null ? null : notesWithoutPrices(v));
 
+const instant = (v: string | null) => {
+  const at = v === null ? NaN : Date.parse(v);
+  return Number.isFinite(at) ? new Date(at).toISOString() : null;
+};
+const partsOf = (crewParts: readonly string[]) =>
+  crewParts
+    .map(parseCrewPart)
+    .map((p) => ({ name: withoutPrices(p.name), count: p.count }))
+    .filter((p) => p.name !== '');
+
+/** One booking of the job, as the crew app carries it: its own days, arrival and words. */
+function toCrewJobBookingItem(b: z.output<typeof viewBookingSchema>): CrewJobBookingItem {
+  return {
+    days: b.days,
+    startsAt: instant(b.starts_at),
+    durationMinutes: b.duration_minutes,
+    durationText: wordsOrNull(b.duration_text),
+    timeframe: wordsOrNull(b.timeframe),
+    service: words(b.service),
+    parts: partsOf(b.crew_parts),
+    notes: note(b.notes),
+    flashMessage: note(b.flash_message),
+    customFields: crewCustomFields(b.custom_fields),
+  };
+}
+
 /** A booked job's booking as the crew app carries it. */
 export function toCrewJobBooking(r: CrewBookedViewRow): CrewJobBooking {
-  const at = r.starts_at === null ? NaN : Date.parse(r.starts_at);
   return {
     appointmentIds: r.appointment_ids,
     days: r.booking_days,
-    startsAt: Number.isFinite(at) ? new Date(at).toISOString() : null,
+    startsAt: instant(r.starts_at),
     durationMinutes: r.duration_minutes,
     durationText: wordsOrNull(r.duration_text),
     timeframe: wordsOrNull(r.timeframe),
     service: words(r.service),
-    parts: r.crew_parts
-      .map(parseCrewPart)
-      .map((p) => ({ name: withoutPrices(p.name), count: p.count }))
-      .filter((p) => p.name !== ''),
+    parts: partsOf(r.crew_parts),
     notes: note(r.notes),
     flashMessage: note(r.flash_message),
     customFields: crewCustomFields(r.custom_fields),
     flag: r.booking_flag,
+    perBooking: r.bookings.map(toCrewJobBookingItem),
   };
 }
 
@@ -152,16 +201,34 @@ export function readsBookings(headers: Pick<Headers, 'get'>): boolean {
   return headers.get(CREW_APP_HEADER) === CREW_APP_READS_BOOKINGS;
 }
 
-/** A booking in words, for the notes an older crew app shows; null with nothing to say. */
-export function bookingSummary(b: CrewJobBooking): string | null {
-  const lines = [
-    b.service ? `From the ServiceMinder booking: ${b.service}` : 'From the ServiceMinder booking',
-    b.parts.length ? `Parts: ${b.parts.map((p) => (p.count > 1 ? `${p.name} ×${p.count}` : p.name)).join(', ')}` : null,
+const partsLine = (parts: CrewJobBooking['parts']) => `Parts: ${parts.map((p) => (p.count > 1 ? `${p.name} ×${p.count}` : p.name)).join(', ')}`;
+
+/** What one booking says, line by line (its parts, heads-up, notes and answers). */
+function bookingLines(b: Pick<CrewJobBooking, 'parts' | 'flashMessage' | 'notes' | 'customFields'>): string[] {
+  return [
+    b.parts.length ? partsLine(b.parts) : null,
     b.flashMessage ? `Heads up: ${b.flashMessage}` : null,
     b.notes,
     ...b.customFields.map((f) => `${f.label}: ${f.value}`),
   ].filter((l): l is string => !!l);
-  return lines.length > 1 || b.service ? lines.join('\n') : null;
+}
+
+/**
+ * A booking in words, for the notes an older crew app shows; null with nothing to say. A job of
+ * several bookings says each one's, under its day ("Tue, Jan 5: Parts: ...").
+ */
+export function bookingSummary(b: CrewJobBooking): string | null {
+  const each = b.perBooking ?? [];
+  const lines =
+    each.length > 1
+      ? each.flatMap((x) => {
+          const said = bookingLines(x);
+          const day = x.days.length ? x.days.map((d) => formatYmd(d)).join(', ') : null;
+          return said.length && day ? [`${day}: ${said[0]}`, ...said.slice(1)] : said;
+        })
+      : bookingLines(b);
+  const all = [b.service ? `From the ServiceMinder booking: ${b.service}` : 'From the ServiceMinder booking', ...lines];
+  return all.length > 1 || b.service ? all.join('\n') : null;
 }
 
 /** A booked job with no areas as an older crew app needs it: its booking in the estimator's notes. */

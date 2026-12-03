@@ -376,6 +376,49 @@ do $$ begin
 end $$;
 \echo '  ok R3 two jobs of one install that come within 7 days become one'
 
+-- ---------------------------------------------------------------------------
+-- R3 "A crew card shows only the first booking's parts and notes; a second day's or second crew's
+-- booking never reaches the crew". The crew view gives each booking still booked, with its own
+-- days, parts and notes, and shows the reading crew's own booking first.
+-- ---------------------------------------------------------------------------
+select pg_temp.put('r3g', '83800001', 'R3-31', 14, 'Oz Sample', '555-010-0131', '72 Example Rd', :'ca',
+                   '{"crew_parts": ["Home Air Sealing", "Fiberglass"], "parts": ["Home Air Sealing", "Fiberglass"], "notes": "Day 1: attic air sealing and blow"}');
+select pg_temp.put('r3g', '83800002', 'R3-31', 15, 'Oz Sample', '555-010-0131', '72 Example Rd', :'ca',
+                   '{"crew_parts": ["Closed Cell 2\" LP", "Closed Cell 2\" LP"], "parts": ["Closed Cell 2\" LP", "Closed Cell 2\" LP"], "notes": "Day 2: spray the crawlspace walls, bring the rig"}');
+-- 70 Example Rd: two crews the same morning, crew B on the rim joists (listed first), crew A in the attic.
+select pg_temp.put('r3g', '83800011', 'R3-32', 9, 'Ned Sample', '555-010-0132', '70 Example Rd', :'cb',
+                   '{"crew_parts": ["Closed Cell 2\" LP"], "parts": ["Closed Cell 2\" LP"], "notes": "Rim joists only, basement door on the left"}');
+select pg_temp.put('r3g', '83800012', 'R3-32', 9, 'Ned Sample', '555-010-0132', '70 Example Rd', :'ca',
+                   '{"crew_parts": ["Fiberglass", "Attic-Hatch Master"], "parts": ["Fiberglass", "Attic-Hatch Master"], "notes": "Attic: pull-down stairs in the hall closet"}');
+select pg_temp.import('r3g');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare v record; begin
+  select * into v from crew_booked_job_view where job_id = pg_temp.job_of('r3g', '83800001');
+  assert jsonb_array_length(v.bookings) = 2, 'both days'' bookings: ' || v.bookings::text;
+  assert v.bookings->0->'days' = to_jsonb(array[pg_temp.day(14)]) and v.bookings->0->>'notes' = 'Day 1: attic air sealing and blow'
+     and v.bookings->0->'crew_parts' = '["Home Air Sealing", "Fiberglass"]', 'day 1 says what its booking says';
+  assert v.bookings->1->'days' = to_jsonb(array[pg_temp.day(15)]) and v.bookings->1->>'notes' = 'Day 2: spray the crawlspace walls, bring the rig'
+     and v.bookings->1->'crew_parts' = '["Closed Cell 2\" LP", "Closed Cell 2\" LP"]', 'and day 2 what its own says';
+  select * into v from crew_booked_job_view where job_id = pg_temp.job_of('r3g', '83800012');
+  assert v.notes = 'Attic: pull-down stairs in the hall closet' and v.crew_parts = array['Fiberglass', 'Attic-Hatch Master'],
+    'crew A''s card shows crew A''s own booking: ' || row_to_json(v)::text;
+  assert jsonb_array_length(v.bookings) = 1 and v.bookings->0->>'notes' = 'Attic: pull-down stairs in the hall closet', 'and only crew A''s';
+  assert not (v.bookings::text ~ '\$'), 'never a price';
+end $$;
+select pg_temp.as_who(:'crewb');
+do $$ declare v record; begin
+  select * into v from crew_booked_job_view where job_id = pg_temp.job_of('r3g', '83800011');
+  assert v.notes = 'Rim joists only, basement door on the left' and jsonb_array_length(v.bookings) = 1, 'crew B''s card shows crew B''s booking';
+end $$;
+select pg_temp.as_who(:'office');
+do $$ begin
+  assert jsonb_array_length((select bookings from crew_booked_job_view where job_id = pg_temp.job_of('r3g', '83800011'))) = 2, 'the office reads both';
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R3 a crew card has each booking''s days, parts and notes, its own crew''s first'
+
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

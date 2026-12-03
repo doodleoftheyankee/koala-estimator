@@ -132,7 +132,35 @@ describe('crew_booked_job_view rows', () => {
       flashMessage: null,
       customFields: [{ label: 'Attic access', value: 'Pull-down stairs' }],
       flag: null,
+      perBooking: [],
     });
+  });
+
+  it('each booking still booked keeps its own days, parts and notes (a second day, a second crew)', () => {
+    const row = bookedRow({
+      bookings: [
+        { appointment_id: APPT1, starts_at: '2027-01-04T13:00:00+00:00', days: ['2027-01-04'], duration_minutes: 480, duration_text: '8 hours', timeframe: '8:00 AM - 9:00 AM',
+          service: 'Attic Insulation', crew_parts: ['Home Air Sealing', 'Fiberglass'], notes: 'Day 1: attic air sealing and blow', flash_message: null, custom_fields: {} },
+        { appointment_id: APPT2, starts_at: '2027-01-05T13:00:00+00:00', days: ['2027-01-05'], duration_minutes: 480, duration_text: null, timeframe: null,
+          service: 'Attic Insulation', crew_parts: ['Closed Cell 2" LP ×2', 'Baffles ($90)'], notes: 'Day 2: spray the crawlspace walls ($1,200 balance)', flash_message: 'Bring the rig', custom_fields: { 'Price quoted': '$2,450', Gate: '4411' } },
+      ],
+    });
+    const job = bookedJobFromRow(crewBookedViewRowSchema.parse(row));
+    expect(job.booking?.perBooking).toEqual([
+      { days: ['2027-01-04'], startsAt: '2027-01-04T13:00:00.000Z', durationMinutes: 480, durationText: '8 hours', timeframe: '8:00 AM - 9:00 AM', service: 'Attic Insulation',
+        parts: [{ name: 'Home Air Sealing', count: 1 }, { name: 'Fiberglass', count: 1 }], notes: 'Day 1: attic air sealing and blow', flashMessage: null, customFields: [] },
+      { days: ['2027-01-05'], startsAt: '2027-01-05T13:00:00.000Z', durationMinutes: 480, durationText: null, timeframe: null, service: 'Attic Insulation',
+        parts: [{ name: 'Closed Cell 2" LP', count: 2 }, { name: 'Baffles', count: 1 }], notes: 'Day 2: spray the crawlspace walls', flashMessage: 'Bring the rig', customFields: [{ label: 'Gate', value: '4411' }] },
+    ]);
+    expect(JSON.stringify(job)).not.toMatch(/\$/);
+    // The phone reads it, and an older phone's notes have both days.
+    const parsed = crewJobsResponseSchema.parse(JSON.parse(JSON.stringify({ jobs: [{ ...job, actuals: [], verified: false }], fetchedAt: '2027-01-04T12:00:00.000Z' })));
+    expect(parsed.jobs[0]!.booking?.perBooking?.[1]?.notes).toBe('Day 2: spray the crawlspace walls');
+    expect(forOlderCrewApp(job).notes?.estimator).toBe(
+      'From the ServiceMinder booking: Attic Insulation\n' +
+        'Mon, Jan 4: Parts: Home Air Sealing, Fiberglass\nDay 1: attic air sealing and blow\n' +
+        'Tue, Jan 5: Parts: Closed Cell 2" LP ×2, Baffles\nHeads up: Bring the rig\nDay 2: spray the crawlspace walls\nGate: 4411',
+    );
   });
 
   it('never carries a price: $ amounts out of every text, money questions left out, no money key', () => {

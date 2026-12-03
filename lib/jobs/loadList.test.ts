@@ -410,6 +410,17 @@ describe('a job booked in ServiceMinder with no Koala quote yet', () => {
     expect(dayLoadList([signed], TOMORROW).continuing).toEqual([]);
   });
 
+  it('a day of its own booking lists that day\'s parts: day 2 never shows day 1\'s', () => {
+    const day1 = { days: [TODAY], startsAt: '2026-11-20T13:00:00.000Z', durationMinutes: 480, durationText: null, timeframe: null, service: 'Attic Insulation',
+                   parts: [{ name: 'Home Air Sealing', count: 1 }, { name: 'Fiberglass', count: 1 }], notes: 'Day 1: attic air sealing and blow', flashMessage: null, customFields: [] };
+    const day2 = { ...day1, days: [MONDAY], startsAt: '2026-11-23T13:00:00.000Z', parts: [{ name: 'Closed Cell 2" LP', count: 2 }], notes: 'Day 2: spray the crawlspace walls, bring the rig' };
+    const j = job({ areas: [], booking: { ...friMon, parts: day1.parts, perBooking: [day1, day2] }, scheduledDays: 2 });
+    expect(dayLoadList([j], TODAY).jobs[0]).toMatchObject({ day: 1, parts: day1.parts });
+    expect(dayLoadList([j], MONDAY).continuing[0]).toMatchObject({ day: 2, parts: day2.parts });
+    // A job cached before the phone had each booking: the booking's parts, as before.
+    expect(dayLoadList([job({ areas: [], booking: friMon, scheduledDays: 2 })], MONDAY).continuing[0]).toMatchObject({ day: 2, parts: booking.parts });
+  });
+
   it('says the days when they are not in a row, and nothing more when they are', () => {
     expect(splitDaysText(job({ areas: [], booking: friMon, scheduledDays: 2 }), TODAY)).toBe('Today + Mon, Nov 23');
     expect(splitDaysText(job({ areas: [], booking: { ...booking, days: [TODAY, TOMORROW] }, scheduledDays: 2 }), TODAY)).toBeNull();

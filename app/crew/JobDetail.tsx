@@ -249,8 +249,9 @@ const FLAG_TEXT: Record<NonNullable<CrewJobBooking['flag']>, string> = {
 
 /**
  * The ServiceMinder booking the job follows: when, the arrival window, the days booked, and what
- * the booking says (service, parts, notes, answers). For a job with no Koala quote yet, its parts
- * are the scope: the booking gives no amounts, so nothing is added up.
+ * the booking says (service, parts, notes, answers): with more than one booking (a day booked on
+ * its own, or a second crew), what each one says, under its day. For a job with no Koala quote yet,
+ * its parts are the scope: the booking gives no amounts, so nothing is added up.
  */
 function BookingCard({ booking, bookedOnly, today }: { booking: CrewJobBooking; bookedOnly: boolean; today: string }) {
   const arrival = arrivalLine(booking);
@@ -274,7 +275,24 @@ function BookingCard({ booking, bookedOnly, today }: { booking: CrewJobBooking; 
           </p>
         ) : null}
         {days ? <p className="text-[15.5px] font-semibold text-ink-2">Booked on {days}</p> : null}
-        <BookingWords booking={booking} />
+        {(booking.perBooking?.length ?? 0) > 1 ? (
+          <ul className="space-y-3" aria-label="Each booking">
+            {booking.perBooking!.map((b, i) => (
+              <li key={`${i}:${b.days.join(',')}`} className="space-y-2 border-t border-line pt-3 first:border-t-0 first:pt-0" data-booking-day={b.days[0] ?? ''}>
+                <p className="text-[16px] font-extrabold text-ink">
+                  {b.days.length ? b.days.map((d) => dayLabel(d, today)).join(', ') : 'Booked'}
+                  {b.startsAt ? (
+                    <span className="font-semibold text-ink-2"> · {crewWhenLine({ startsAt: b.startsAt, durationMinutes: b.durationMinutes, durationText: b.durationText })}</span>
+                  ) : null}
+                  {arrivalLine(b) ? <span className="font-semibold text-ink-2"> · {arrivalLine(b)}</span> : null}
+                </p>
+                <BookingWords booking={b} showService={b.service !== booking.service} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <BookingWords booking={booking} />
+        )}
       </div>
     </Card>
   );

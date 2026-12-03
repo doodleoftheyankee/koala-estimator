@@ -127,7 +127,7 @@ begin
            where table_schema = 'public' and table_name = 'crew_booked_job_view') =
          'job_id,status,scheduled_start,scheduled_days,crew_id,started_at,completed_at,signed,booking_flag,booking_days,'
          'appointment_ids,appointment_id,starts_at,duration_minutes,duration_text,timeframe,service,customer_name,phone,'
-         'street,street2,city,state,zip,crew_parts,notes,flash_message,custom_fields,job_crew_notes',
+         'street,street2,city,state,zip,crew_parts,notes,flash_message,custom_fields,job_crew_notes,bookings',
     'crew_booked_job_view: the columns the crew app reads';
   -- Only the import's trigger, signing and the office's two functions run the booking functions.
   foreach f in array array['sync_booked_jobs()', 'refresh_booked_job(uuid, boolean)', 'attach_booked_quotes(uuid[], uuid[])',

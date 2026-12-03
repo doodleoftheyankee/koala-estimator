@@ -136,11 +136,35 @@ const crewNoteOrNull = z
   .nullable()
   .transform((v) => (v === null ? null : notesWithoutPrices(v)));
 
+const bookingParts = z
+  .array(z.object({ name: crewWords, count: z.number().int().min(1) }))
+  .transform((parts) => parts.filter((p) => p.name !== ''));
+
+/**
+ * One booking still booked of a job (crew_booked_job_view bookings): its own days and arrival, and
+ * what it says, so a second day's parts and notes, or the reading crew's own booking beside a second
+ * crew's, reach the crew. Never a price.
+ */
+export const crewJobBookingItemSchema = z.object({
+  days: z.array(z.string()),
+  startsAt: z.string().nullable(),
+  durationMinutes: z.number().int().min(0).nullable(),
+  durationText: crewWordsOrNull,
+  timeframe: crewWordsOrNull,
+  service: crewWords,
+  parts: bookingParts,
+  notes: crewNoteOrNull,
+  flashMessage: crewNoteOrNull,
+  customFields: z.array(customFieldSchema).transform(crewCustomFields),
+});
+export type CrewJobBookingItem = z.output<typeof crewJobBookingItemSchema>;
+
 /**
  * The ServiceMinder booking a job is made of, as the crew reads it (crew_booked_job_view): the one
- * it shows (the earliest still booked, else the latest), the days still booked, and every booking's
- * id, so the phone never shows a booking that is a job as a second card. Every text goes through
- * the price stripper again on the phone. Never a price.
+ * it shows (the earliest still booked, the crew's own first, else the latest), the days still
+ * booked, each booking still booked with its own words, and every booking's id, so the phone never
+ * shows a booking that is a job as a second card. Every text goes through the price stripper again
+ * on the phone. Never a price.
  */
 export const crewJobBookingSchema = z.object({
   /** Every booking of the job (the booked installs list leaves these out). */
@@ -154,14 +178,17 @@ export const crewJobBookingSchema = z.object({
   timeframe: crewWordsOrNull,
   service: crewWords,
   /** The parts the office shows crews, each once with how many times the booking lists it. */
-  parts: z
-    .array(z.object({ name: crewWords, count: z.number().int().min(1) }))
-    .transform((parts) => parts.filter((p) => p.name !== '')),
+  parts: bookingParts,
   notes: crewNoteOrNull,
   flashMessage: crewNoteOrNull,
   customFields: z.array(customFieldSchema).transform(crewCustomFields),
   /** Moved after the job started, or no longer booked: the office sorts it out. */
   flag: z.enum(BOOKING_FLAGS).nullable(),
+  /**
+   * Each booking still booked, in day order, with its own days, parts and notes (the crew's own and
+   * those with no crew). Absent from a job a phone cached before the server sent it.
+   */
+  perBooking: z.array(crewJobBookingItemSchema).optional(),
 });
 export type CrewJobBooking = z.output<typeof crewJobBookingSchema>;
 

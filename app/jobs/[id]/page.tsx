@@ -466,7 +466,13 @@ function CrewLoadCard({
   const lines = copy.job ? jobLoadList(copy.job) : [];
   const days = copy.job ? jobDays(copy.job) : 1;
   const bookedOnly = copy.job ? isBookedOnly(copy.job) : false;
-  const parts = bookedOnly ? (copy.job?.booking?.parts ?? []) : [];
+  // Each booking's own parts under its day when the job has more than one (a day booked on its own).
+  const each = copy.job?.booking?.perBooking ?? [];
+  const groups = bookedOnly
+    ? each.length > 1
+      ? each.map((b) => ({ day: b.days.length ? b.days.map((d) => formatYmd(d, today)).join(', ') : null, parts: b.parts }))
+      : [{ day: null, parts: copy.job?.booking?.parts ?? [] }]
+    : [];
   return (
     <Card aria-labelledby="crew-load-title">
       <h2 id="crew-load-title" className="mb-1 text-lg font-semibold text-slate-900">
@@ -481,18 +487,23 @@ function CrewLoadCard({
       {!copy.error && bookedOnly ? (
         <div data-testid="crew-load-booking-parts">
           <p className="text-sm text-slate-600">No quote on this job yet: the crew sees the booking&apos;s parts, by name (the booking gives no amounts).</p>
-          {parts.length ? (
-            <ul className="mt-1 divide-y divide-slate-100" aria-label="Parts on the booking">
-              {parts.map((p, i) => (
-                <li key={`${i}:${p.name}`} className="flex items-baseline justify-between gap-3 py-2">
-                  <span className="text-slate-900 [overflow-wrap:anywhere]">{p.name}</span>
-                  {p.count > 1 ? <span className="shrink-0 font-semibold tabular-nums text-slate-900">×{p.count}</span> : null}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-1 text-sm text-slate-500">No parts on the booking.</p>
-          )}
+          {groups.map((g, gi) => (
+            <div key={gi}>
+              {g.day ? <p className="mt-2 text-sm font-semibold text-slate-900">{g.day}</p> : null}
+              {g.parts.length ? (
+                <ul className="mt-1 divide-y divide-slate-100" aria-label={g.day ? `Parts on the booking for ${g.day}` : 'Parts on the booking'}>
+                  {g.parts.map((p, i) => (
+                    <li key={`${i}:${p.name}`} className="flex items-baseline justify-between gap-3 py-2">
+                      <span className="text-slate-900 [overflow-wrap:anywhere]">{p.name}</span>
+                      {p.count > 1 ? <span className="shrink-0 font-semibold tabular-nums text-slate-900">×{p.count}</span> : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-sm text-slate-500">No parts on the booking.</p>
+              )}
+            </div>
+          ))}
         </div>
       ) : null}
       {!copy.error && !bookedOnly && lines.length === 0 ? (
