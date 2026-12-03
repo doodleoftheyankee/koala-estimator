@@ -1,0 +1,64 @@
+// The crew's actuals form on a booked job whose quote the office took off (Unlink) after the phone
+// had its scope: the whole job asks for the person-hours again, and numbers typed for the old
+// quote's areas show as not part of the job any more (never sent), with a way to clear them.
+// Made-up job and numbers only.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import type { CrewJob } from '@/lib/jobs/crew';
+import type { LocalActuals } from '@/lib/offline/crewDb';
+import { emptyRow, valuesOf } from '@/lib/offline/crewSyncCore';
+import { ActualsForm } from './ActualsForm';
+
+const JOB = '11111111-1111-4111-8111-1111111111d1';
+const AREA = '22222222-2222-4222-8222-2222222222d1';
+
+const job: CrewJob = {
+  jobId: JOB,
+  status: 'in_progress',
+  scheduledStart: '2026-12-08',
+  scheduledDays: 1,
+  startedAt: '2026-12-08T13:00:00Z',
+  completedAt: null,
+  address: { street: '60 Example Rd', city: 'Newark', zip: '19711', lat: null, lng: null },
+  customer: { name: 'Mo Sample', phone: '(555) 010-0171' },
+  signedTier: null,
+  areas: [],
+  actuals: [],
+  verified: false,
+};
+
+function draft(hours: number | null): LocalActuals {
+  return {
+    jobId: JOB,
+    ownerId: 'u1',
+    rows: [
+      { ...emptyRow('33333333-3333-4333-8333-3333333333d1', AREA, 'cellulose', 'bag'), hours, materialQty: hours === null ? null : 64 },
+      { ...emptyRow('33333333-3333-4333-8333-3333333333d2', null, null, null), driveMinutes: 20, days: 1, crewSize: 2 },
+    ],
+    syncState: 'synced',
+    mutationId: '44444444-4444-4444-8444-4444444444d1',
+    lastError: null,
+    updatedAt: '2026-12-08T15:00:00Z',
+    syncedAt: null,
+  };
+}
+
+const render = (d: LocalActuals) => renderToStaticMarkup(<ActualsForm job={job} draft={d} values={valuesOf(d)} setRow={() => {}} />);
+
+describe('ActualsForm after the office unlinked the quote', () => {
+  it('shows the old area numbers as not part of the job, never as an area to fill in, and asks for the whole job’s person-hours', () => {
+    const html = render(draft(11));
+    expect(html).toContain('Not part of this job any more');
+    expect(html).toMatch(/Cellulose:<\/span> 11 person-hours · 64 bags/);
+    expect(html).toContain('Clear these');
+    expect(html).not.toContain('Other area');
+    expect(html).toContain('The whole job, all days: no Koala quote on it yet, so the hours go here.');
+    expect(html).toContain('Needed to complete the job: person-hours.');
+  });
+
+  it('an empty row of the old scope shows nothing', () => {
+    const html = render(draft(null));
+    expect(html).not.toContain('Not part of this job any more');
+    expect(html).not.toContain('Other area');
+  });
+});

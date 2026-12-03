@@ -3,9 +3,9 @@
 // job-level row. Estimates appear as placeholders. Never shows prices or costs.
 import { naturalKey, PRODUCT_LABELS, UNIT_LABELS, type CrewJob } from '@/lib/jobs/crew';
 import type { LocalActuals } from '@/lib/offline/crewDb';
-import { expectedRows, missingFor, type ExpectedRow, type RowValues } from '@/lib/offline/crewSyncCore';
+import { expectedRows, missingFor, notInJob, rowHasValue, type ExpectedRow, type RowValues } from '@/lib/offline/crewSyncCore';
 import { num } from '@/lib/format';
-import { Card, Field, Input, Textarea } from '@/components/ui';
+import { Button, Card, Field, Input, Textarea } from '@/components/ui';
 import { NumberInput } from '@/components/NumberInput';
 
 const EMPTY: RowValues = { materialQty: null, hours: null, crewSize: null, driveMinutes: null, days: null, notes: null };
@@ -24,9 +24,11 @@ export function ActualsForm({
   const locked = draft.syncState === 'locked';
   const expected = expectedRows(job);
   const known = new Set(expected.map((e) => e.key));
-  // Rows beyond the signed scope (entered by the office, or an older scope): still editable.
+  // Rows of an area the job no longer has (the office took its quote off): kept here, never sent.
+  const gone = draft.rows.filter((r) => notInJob(job, r) && rowHasValue(values[naturalKey(r.areaId, r.product)] ?? r));
+  // Rows beyond the signed scope (entered by the office, or another product of an area): still editable.
   const extras: ExpectedRow[] = draft.rows
-    .filter((r) => !known.has(naturalKey(r.areaId, r.product)) && r.areaId !== null && r.product !== null)
+    .filter((r) => !known.has(naturalKey(r.areaId, r.product)) && r.areaId !== null && r.product !== null && !notInJob(job, r))
     .map((r) => ({
       key: naturalKey(r.areaId, r.product),
       areaId: r.areaId,
@@ -58,6 +60,35 @@ export function ActualsForm({
           </div>
         </Card>
       ))}
+
+      {gone.length ? (
+        <Card aria-labelledby="actuals-gone-title" data-testid="actuals-not-in-job">
+          <h3 id="actuals-gone-title" className="mb-1 font-semibold text-slate-900">
+            Not part of this job any more
+          </h3>
+          <p className="mb-3 text-sm text-slate-600">
+            The office took the quote these areas came from off this job, so these numbers are not sent. Put the person-hours where they belong below, then clear these.
+          </p>
+          <ul className="mb-3 space-y-1 text-sm text-slate-800">
+            {gone.map((r) => {
+              const v = values[naturalKey(r.areaId, r.product)] ?? r;
+              const said = [
+                v.hours !== null ? `${num(v.hours, 1)} person-hours` : null,
+                v.materialQty !== null ? `${num(v.materialQty, 1)} ${r.materialUnit ? UNIT_LABELS[r.materialUnit] : 'used'}` : null,
+                v.notes?.trim() || null,
+              ].filter(Boolean);
+              return (
+                <li key={r.id} className="[overflow-wrap:anywhere]">
+                  <span className="font-medium">{r.product ? PRODUCT_LABELS[r.product] : 'Other'}:</span> {said.join(' · ')}
+                </li>
+              );
+            })}
+          </ul>
+          <Button variant="secondary" size="sm" onClick={() => gone.forEach((r) => setRow(naturalKey(r.areaId, r.product), EMPTY))}>
+            Clear these
+          </Button>
+        </Card>
+      ) : null}
 
       <Card>
         <h3 className="mb-1 font-semibold text-slate-900">Whole job</h3>

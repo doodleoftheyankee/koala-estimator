@@ -190,6 +190,21 @@ export function isDirty(r: Pick<DraftActualRow, ValueKey | 'base'>): boolean {
   return VALUE_KEYS.some((k) => norm(k, r[k]) !== norm(k, r.base![k]));
 }
 
+/**
+ * A row of an area the job no longer has: the office took the quote off the booked job (Unlink), or
+ * linked another, after this phone had the old scope. It is never sent (the server would skip it)
+ * and never holds the job's sync back: the crew sees its numbers as not part of the job any more,
+ * and puts the hours on the whole job.
+ */
+export function notInJob(job: Pick<CrewJob, 'areas'>, r: { areaId: string | null; product: ProductCode | null }): boolean {
+  return r.areaId !== null && r.product !== null && !job.areas.some((a) => a.areaId === r.areaId);
+}
+
+/** The rows still to send: changed, and part of the job (when the job is known). */
+export function unsentRows<T extends DraftActualRow>(rows: readonly T[], job?: Pick<CrewJob, 'areas'>): T[] {
+  return rows.filter((r) => isDirty(r) && !(job && notInJob(job, r)));
+}
+
 const FIELD_NAMES: Record<ValueKey, string> = {
   materialQty: 'material used',
   hours: 'person-hours',
@@ -260,8 +275,9 @@ export function reconcileRows(local: readonly DraftActualRow[], job: CrewJob, ne
       if (!mine || serverWins || !isDirty(mine)) out.push({ ...fromServer(theirs, unit), changedElsewhere: serverWins ? null : (mine?.changedElsewhere ?? null) });
       else if (mine.baseVersion === theirs.rowVersion) out.push({ ...mine, id: theirs.id, materialUnit: unit, onServer: true });
       else out.push(mergeRow(mine, theirs, unit));
-    } else if (mine && (mine.baseVersion === null || isDirty(mine))) {
-      // Only on the phone: keep it (it is sent as a new row).
+    } else if (mine && (isDirty(mine) || (exp && mine.baseVersion === null))) {
+      // Only on the phone: keep it (it is sent as a new row), or an empty row of the scope (its id
+      // kept). An empty row the job no longer expects (a quote taken off the job) goes.
       out.push({ ...mine, materialUnit: unit, onServer: false, base: null, baseVersion: null });
     } else if (exp) {
       // Never entered, or removed on the server without changes here: start empty.
@@ -313,8 +329,8 @@ export function mergeServerJob(
   if (job.verified) {
     syncState = 'locked';
     lastError = LOCKED_MESSAGE;
-  } else if (!rows.some(isDirty)) {
-    // Nothing left to send (the server already has it all).
+  } else if (unsentRows(rows, job).length === 0) {
+    // Nothing left to send (the server already has it all, or a row is not part of the job any more).
     syncState = 'synced';
     lastError = null;
   } else if (local.syncState === 'locked' || local.syncState === 'synced') {
@@ -354,12 +370,15 @@ export function applyEdits(current: LocalActuals, values: Record<string, RowValu
 // Push
 // ---------------------------------------------------------------------------
 
-/** Rows to send: only rows the crew changed since the server's version they are based on. */
-export function payloadRows(draft: Pick<LocalActuals, 'rows'>): ActualsRow[] {
-  // A job with no areas (booked in ServiceMinder, no Koala quote yet) has its person-hours on the
-  // whole-job row; any other job's whole-job row has none.
-  const noAreas = draft.rows.every((r) => r.areaId === null || r.product === null);
-  return draft.rows.filter(isDirty).map((r) => {
+/**
+ * Rows to send: only rows the crew changed since the server's version they are based on, and, with
+ * the job, only rows of the job (never a row of an area the job no longer has). The whole-job row
+ * carries its person-hours as the phone holds them: the job's own (a job booked in ServiceMinder with
+ * no Koala quote, whose form asks for them), or the server's, sent back as they are, so a job a quote
+ * was linked to never loses them (its form no longer shows the field). Never sent as blank.
+ */
+export function payloadRows(draft: Pick<LocalActuals, 'rows'>, job?: Pick<CrewJob, 'areas'>): ActualsRow[] {
+  return unsentRows(draft.rows, job).map((r) => {
     const jobRow = r.areaId === null || r.product === null;
     return {
       id: r.id,
@@ -367,7 +386,7 @@ export function payloadRows(draft: Pick<LocalActuals, 'rows'>): ActualsRow[] {
       product: jobRow ? null : r.product,
       materialQty: jobRow ? null : r.materialQty,
       materialUnit: jobRow ? null : r.materialUnit,
-      hours: jobRow && !noAreas ? null : r.hours,
+      hours: r.hours,
       crewSize: jobRow ? r.crewSize : null,
       driveMinutes: jobRow ? r.driveMinutes : null,
       days: jobRow ? r.days : null,
@@ -378,11 +397,12 @@ export function payloadRows(draft: Pick<LocalActuals, 'rows'>): ActualsRow[] {
 }
 
 /** The request body, checked with the server's own schema so bad input fails on the phone with a clear message. */
-export function buildActualsBody(draft: LocalActuals): { ok: true; body: ActualsBody } | { ok: false; error: string } {
-  const r = actualsBodySchema.safeParse({ mutationId: draft.mutationId, jobId: draft.jobId, rows: payloadRows(draft) });
+export function buildActualsBody(draft: LocalActuals, job?: Pick<CrewJob, 'areas'>): { ok: true; body: ActualsBody } | { ok: false; error: string } {
+  const rows = payloadRows(draft, job);
+  const r = actualsBodySchema.safeParse({ mutationId: draft.mutationId, jobId: draft.jobId, rows });
   if (r.success) return { ok: true, body: r.data };
   const issue = r.error.issues[0]!;
-  const row = typeof issue.path[1] === 'number' ? draft.rows.find((x) => x.id === payloadRows(draft)[issue.path[1] as number]?.id) : undefined;
+  const row = typeof issue.path[1] === 'number' ? draft.rows.find((x) => x.id === rows[issue.path[1] as number]?.id) : undefined;
   const field = typeof issue.path[2] === 'string' ? FIELD_LABELS[issue.path[2]] ?? issue.path[2] : null;
   const where = row ? (row.product ? PRODUCT_LABELS[row.product] : 'Whole job') : null;
   return { ok: false, error: [where, field, issue.message].filter(Boolean).join(': ') };
@@ -419,6 +439,7 @@ export function applyActualsResult(
   res: ActualsSyncResponse,
   now: string,
   newId: () => string,
+  job?: Pick<CrewJob, 'areas'>,
 ): LocalActuals {
   const editedSince = current.mutationId !== sent.mutationId;
   switch (res.status) {
@@ -426,6 +447,8 @@ export function applyActualsResult(
       const sentByKey = new Map(sent.rows.map((r) => [naturalKey(r.areaId, r.product), r]));
       const saved = new Map(res.saved.map((r) => [naturalKey(r.areaId, r.product), r]));
       const conflicts = new Map(res.conflicts.map((r) => [naturalKey(r.areaId, r.product), r]));
+      // Rows of an area the job no longer has (the server skipped them): not part of the job any more.
+      const skipped = new Set((res.skipped ?? []).map((r) => naturalKey(r.areaId, r.product)));
       const rows = current.rows.map((r) => {
         const key = naturalKey(r.areaId, r.product);
         const s = saved.get(key);
@@ -435,7 +458,7 @@ export function applyActualsResult(
         if (c) return mergeRow(r, c, r.materialUnit);
         return r;
       });
-      const more = rows.some(isDirty);
+      const more = unsentRows(rows, job).some((r) => !skipped.has(naturalKey(r.areaId, r.product)));
       return {
         ...current,
         rows,

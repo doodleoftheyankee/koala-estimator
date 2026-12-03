@@ -3,7 +3,7 @@
 // and changes job status (online only). Safe to call often; one full sync runs at a time.
 import { z } from 'zod';
 import { crewAppointmentsResponseSchema } from '@/lib/appointments/wire';
-import { crewJobsResponseSchema, savedActualSchema, serverActualSchema, type ActualsSyncResponse } from '@/lib/jobs/crew';
+import { crewJobsResponseSchema, savedActualSchema, serverActualSchema, skippedActualSchema, type ActualsSyncResponse } from '@/lib/jobs/crew';
 import { CREW_APP_HEADER, CREW_APP_READS_BOOKINGS } from '@/lib/jobs/crewBooked';
 import { crewAppointmentsCopy, crewAppointmentsKey } from '@/lib/jobs/crewAppointments';
 import type { JobStatus } from '@/lib/jobs/status';
@@ -26,7 +26,13 @@ export const isCrewSyncing = () => running !== null;
 export class CrewAuthRequiredError extends Error {}
 
 const responseSchema = z.union([
-  z.object({ status: z.literal('applied'), rows: z.number(), saved: z.array(savedActualSchema), conflicts: z.array(serverActualSchema) }),
+  z.object({
+    status: z.literal('applied'),
+    rows: z.number(),
+    saved: z.array(savedActualSchema),
+    conflicts: z.array(serverActualSchema),
+    skipped: z.array(skippedActualSchema).optional(),
+  }),
   z.object({ status: z.enum(['locked', 'conflict', 'invalid', 'error', 'rejected']), error: z.string() }),
 ]);
 
@@ -55,7 +61,9 @@ export async function syncActuals(
 ): Promise<{ record: LocalActuals | undefined; status: ActualsSyncResponse['status'] | null }> {
   const record = await crewDb().actuals.get(jobId);
   if (!record || record.ownerId !== ownerId || (record.syncState !== 'pending' && record.syncState !== 'error')) return { record, status: null };
-  const built = buildActualsBody(record);
+  // The phone's copy of the job: a row of an area it no longer has is never sent.
+  const job = (await crewDb().jobs.get(jobId))?.job;
+  const built = buildActualsBody(record, job);
   if (built.ok && built.body.rows.length === 0) {
     // Nothing differs from the server (e.g. a value typed and then put back).
     const synced: LocalActuals = { ...record, syncState: 'synced', lastError: null };
@@ -72,7 +80,7 @@ export async function syncActuals(
   await crewDb().transaction('rw', crewDb().actuals, async () => {
     const current = await crewDb().actuals.get(jobId);
     if (!current) return;
-    result = applyActualsResult(current, { mutationId: record.mutationId, rows: built.body.rows }, res, new Date().toISOString(), uuid);
+    result = applyActualsResult(current, { mutationId: record.mutationId, rows: built.body.rows }, res, new Date().toISOString(), uuid, job);
     await crewDb().actuals.put(result);
   });
   return { record: result, status: res.status };
