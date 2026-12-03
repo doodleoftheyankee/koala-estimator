@@ -1,7 +1,9 @@
 // POST /api/crew/jobs/:id/status {status}: start or complete a job (office/owner may also cancel
 // or reopen). The transition rules and the crew-membership check live in crew_set_job_status().
 // Completing from the crew app also requires complete actuals, so a job never reaches the
-// office without hours and quantities.
+// office without hours and quantities. A job booked in ServiceMinder with no Koala quote yet is not
+// in crew_job_view (no signed scope): it is read from crew_booked_job_view, with no areas, so it
+// needs the whole-job numbers (person-hours included), as the crew app asks.
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import {
@@ -12,6 +14,7 @@ import {
   groupViewRows,
   toServerActual,
 } from '@/lib/jobs/crew';
+import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, withBookedJobs } from '@/lib/jobs/crewBooked';
 import { JOB_STATUS_LABELS, JOB_STATUSES, isJobStatus } from '@/lib/jobs/status';
 import { completionBlockers } from '@/lib/offline/crewSyncCore';
 import { authorize } from '@/lib/server/auth';
@@ -69,10 +72,15 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
 
 /** What is still missing from the job's stored actuals; null when the user cannot see the job. */
 async function completionCheck(supabase: Awaited<ReturnType<typeof createClient>>, jobId: string): Promise<string[] | null> {
-  const view = await supabase.from('crew_job_view').select(CREW_VIEW_COLUMNS).eq('job_id', jobId);
+  const [view, bookedView] = await Promise.all([
+    supabase.from('crew_job_view').select(CREW_VIEW_COLUMNS).eq('job_id', jobId),
+    supabase.from('crew_booked_job_view').select(CREW_BOOKED_VIEW_COLUMNS).eq('job_id', jobId),
+  ]);
   const rows = z.array(crewViewRowSchema).safeParse(view.data ?? []);
   if (view.error || !rows.success) throw new Error(view.error?.message ?? 'Unexpected job data');
-  const job = groupViewRows(rows.data)[0];
+  const bookedRows = z.array(crewBookedViewRowSchema).safeParse(bookedView.data ?? []);
+  if (bookedView.error || !bookedRows.success) throw new Error(bookedView.error?.message ?? 'Unexpected booked job data');
+  const job = withBookedJobs(groupViewRows(rows.data), bookedRows.data).find((j) => j.jobId === jobId);
   if (!job) return null;
   const actuals = await supabase.from('crew_actuals_view').select(CREW_ACTUAL_COLUMNS).eq('job_id', jobId);
   const parsed = z.array(actualDbRowSchema).safeParse(actuals.data ?? []);
