@@ -157,9 +157,10 @@ export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps):
     result = failed('error', `The update stopped: ${safeWords(e, creds)}.`);
   }
   try {
-    await deps.store.finish(run, result);
-  } catch {
-    // The lock frees itself after its time; the next run records its own outcome.
+    if (!(await deps.store.finish(run, result))) console.error('[appointments sync] the result could not be recorded: the run no longer held the lock');
+  } catch (e) {
+    // Seen in the server's log; the lock frees itself after its time and the next run records its own outcome.
+    console.error(`[appointments sync] the result could not be recorded: ${safeWords(e, creds)}`);
   }
   return { ran: true, status: result.status, result };
 }

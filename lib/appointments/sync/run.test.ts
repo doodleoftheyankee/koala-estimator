@@ -253,6 +253,19 @@ describe('runServiceMinderSync', () => {
     expect(mock.state.calls).toHaveLength(0);
   });
 
+  it('a result the database will not record is logged (without the key), and still answered', async () => {
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => void errors.push(a.map(String).join(' ')));
+    store.finish = async () => {
+      throw new Error('counts must be an object');
+    };
+    const out = await runServiceMinderSync('now', deps());
+    spy.mockRestore();
+    expect(out).toMatchObject({ ran: true, status: 'ok' });
+    expect(errors.join(' ')).toMatch(/could not be recorded: counts must be an object/);
+    expect(errors.join(' ')).not.toContain(MOCK_API_KEY);
+  });
+
   it('the database refusing the import is recorded, never thrown', async () => {
     store.applyFails = true;
     const out = await runServiceMinderSync('now', deps());
