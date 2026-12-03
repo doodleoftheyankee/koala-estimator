@@ -226,6 +226,21 @@ describe('runServiceMinderSync', () => {
     expect(last()).toMatchObject({ status: 'ok', counts: { row_count: 0, added: 0, removed: 0 } });
   });
 
+  it('data not complete with nothing in the window: says so, applies nothing and marks nothing removed', async () => {
+    // Page 1 (three appointments, all on other days) is full; page 2 is not ready in time.
+    const lines = SAMPLE.split(/\r?\n(?=\d{5},C\d{3},)/);
+    const row = (id: string) => lines.find((l) => l.startsWith(`${id},`))!.trimEnd();
+    const csv = [lines[0], row('90007'), row('90008'), row('90008').replace(/^90008,C508/, '90009,C509'), row('90001').replace(/^90001,C501/, '90010,C510')].join('\r\n') + '\r\n';
+    mock.set({ csv, scenario: { pageSize: 3 } });
+    let waits = 0;
+    store.scheduledInWindow = 5;
+    await runServiceMinderSync('now', deps({ pageRecords: 3, sleep: async (ms: number) => void (t += ++waits > 1 ? 60_000 : ms) }));
+    expect(store.applied).toHaveLength(0);
+    expect(last()).toMatchObject({ status: 'partial', complete: false, error_kind: 'incomplete', counts: { row_count: 0, removed: 0 } });
+    expect(last().error).toMatch(/page 2/);
+    expect(last().error).toMatch(/none was marked removed/);
+  });
+
   it('cannot run without the server\'s secret, with another secret, or with no key saved', async () => {
     await runServiceMinderSync('open', deps({ keySecret: null }));
     expect(last()).toMatchObject({ status: 'failed', error_kind: 'not_set_up' });

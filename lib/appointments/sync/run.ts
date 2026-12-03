@@ -198,8 +198,11 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
     problems: plan.header.problems.length,
   });
 
+  const partialWords = () => notes(`${got.incomplete ?? `${SOURCE_LABEL}'s data was not complete.`} New and changed appointments were brought in; none was marked removed.`);
   if (plan.rows.length === 0) {
-    const booked = got.complete ? await deps.store.countScheduled(window) : 0;
+    const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0 });
+    if (!got.complete) return { ...NOTHING, ...base, status: 'partial', error_kind: 'incomplete', error: partialWords(), counts: zero, needs_choice: plan.needsChoice };
+    const booked = await deps.store.countScheduled(window);
     if (booked > 0) {
       return failed(
         'empty',
@@ -207,7 +210,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
         base,
       );
     }
-    return { ...NOTHING, ...base, status: got.complete ? 'ok' : 'partial', error_kind: fallback ? 'download_fallback' : null, error: notes(null), counts: counts({ added: 0, updated: 0, unchanged: 0, removed: 0 }), needs_choice: plan.needsChoice };
+    return { ...NOTHING, ...base, status: 'ok', error_kind: fallback ? 'download_fallback' : null, error: notes(null), counts: zero, needs_choice: plan.needsChoice };
   }
 
   let applied: ApplyAnswer;
@@ -224,7 +227,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
     ...base,
     status: 'partial',
     error_kind: 'incomplete',
-    error: notes(`${got.incomplete ?? `${SOURCE_LABEL}'s data was not complete.`} New and changed appointments were brought in; none was marked removed.`),
+    error: partialWords(),
     counts: counts(n),
     needs_choice: plan.needsChoice,
     import_id,
