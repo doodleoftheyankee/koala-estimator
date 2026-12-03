@@ -680,6 +680,57 @@ reset role;
 select pg_temp.as_crew('');
 
 -- ---------------------------------------------------------------------------
+-- An install booked, cancelled in ServiceMinder, the quote signed while it is cancelled, then booked
+-- again: the house's one job is the signed job. A new appointment within 7 days of the cancelled
+-- one, or the cancelled one coming back on another day, goes to the signed job, and the job the
+-- cancellation closed goes into it (not reopened beside it).
+-- ---------------------------------------------------------------------------
+select pg_temp.put('bro', '91000001', 'K-95', '2027-04-05T12:00:00Z', 'Bo Sample', '(555) 010-0195', '260 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('bro', '91000011', 'K-96', '2027-04-05T12:00:00Z', 'Cy Sample', '(555) 010-0196', '262 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('bro');
+select set_config('br.bo_booked', pg_temp.job_of('bro', '91000001')::text, false);
+select set_config('br.cy_booked', pg_temp.job_of('bro', '91000011')::text, false);
+delete from br_file where src = 'bro';
+select pg_temp.import('bro');
+select pg_temp.quote(28, 'Bo', 'Sample', '(555) 010-0195', null, '260 Example Rd');
+select pg_temp.quote(29, 'Cy', 'Sample', '(555) 010-0196', null, '262 Example Rd');
+select set_config('br.bo', pg_temp.sign(28)::text, false);
+select set_config('br.cy', pg_temp.sign(29)::text, false);
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+do $$ begin
+  assert (select status from jobs where id = current_setting('br.bo_booked')::uuid) = 'cancelled'
+     and (select scheduled_start from jobs where id = current_setting('br.bo')::uuid) is null, 'cancelled, then signed: a signed job waiting for its booking';
+end $$;
+-- Bo books again 4 days after the cancelled day (a new appointment); Cy's cancelled one comes back on Apr 7.
+select pg_temp.put('bro', '91000002', 'K-95', '2027-04-09T12:00:00Z', 'Bo Sample', '(555) 010-0195', '260 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('bro', '91000011', 'K-96', '2027-04-07T12:00:00Z', 'Cy Sample', '(555) 010-0196', '262 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('bro');
+do $$ declare j jobs; begin
+  j := pg_temp.job('bro', '91000002');
+  assert j.id = current_setting('br.bo')::uuid, 'the new booking goes to the signed job: ' || row_to_json(j)::text;
+  assert j.status = 'scheduled' and j.scheduled_start = '2027-04-09' and j.booking_flag is null, 'on its day: ' || row_to_json(j)::text;
+  j := pg_temp.job('bro', '91000011');
+  assert j.id = current_setting('br.cy')::uuid and j.status = 'scheduled' and j.scheduled_start = '2027-04-07',
+    'the booking back goes to the signed job: ' || row_to_json(j)::text;
+  assert pg_temp.job_of('bro', '91000001') = current_setting('br.bo')::uuid, 'with the cancelled booking';
+  assert not exists (select 1 from jobs where id in (current_setting('br.bo_booked')::uuid, current_setting('br.cy_booked')::uuid)),
+    'the jobs the cancellation closed went into them';
+  assert (select count(*) from audit_log where action = 'job.merged_into' and row_id = current_setting('br.cy_booked')
+            and context->>'job_id' = current_setting('br.cy') and context->>'rule' = 'signed_job') = 1, 'audited';
+  assert cardinality(pg_temp.jobs_of('bro')) = 2, 'one job per house';
+  assert pg_temp.quotes_md5() = current_setting('br.quotes'), 'the import writes no quote';
+end $$;
+set role authenticated;
+select pg_temp.as_crew(:'crewa');
+do $$ begin
+  assert (select count(*) from crew_booked_job_view where street = '260 Example Rd') = 1
+     and (select count(*) from crew_booked_job_view where street = '262 Example Rd') = 1
+     and (select bool_and(signed) from crew_booked_job_view where street in ('260 Example Rd', '262 Example Rd')), 'crew A: one signed card per house';
+end $$;
+reset role;
+select pg_temp.as_crew('');
+
+-- ---------------------------------------------------------------------------
 -- The end: no quote written by anything above but the signing (as the sign route writes it), every
 -- install still booked is on a job.
 -- ---------------------------------------------------------------------------

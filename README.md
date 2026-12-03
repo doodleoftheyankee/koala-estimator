@@ -93,7 +93,9 @@ estimate.
   started, the job keeps its dates and the office sees "Booking moved". A booking no longer in
   ServiceMinder cancels a job with no quote that has not started (it reopens if the booking comes
   back) and takes the date off a signed one, which then waits for its booking again: the install
-  booked again for the house joins it, as a new ServiceMinder appointment on any day too. The job page's Link and Unlink correct a wrong
+  booked again for the house joins it, as a new ServiceMinder appointment on any day too. A quote
+  signed while the house's install is cancelled is that house's job: the install booked again, or
+  the cancelled booking back, joins the signed job, and the cancelled job goes into it. The job page's Link and Unlink correct a wrong
   grouping, audited; a signed job not started whose last booking is taken off has no date again
   (the quote's crew days, the estimate's crew), so no crew goes there until the office dates it.
 - **The crew app** shows each house once: a booking that is part of a job is that job's card,

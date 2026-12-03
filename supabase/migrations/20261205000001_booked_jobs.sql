@@ -24,7 +24,10 @@
 --            booked later falls between days already on two jobs), it joins the first (one not
 --            started, a signed one first, else the earliest) and the others merge into it unless
 --            something is recorded on them or the office put them together: the same bookings
---            make the same jobs whatever order they arrive in, as the backfill makes them; else
+--            make the same jobs whatever order they arrive in, as the backfill makes them. When
+--            every one is a job with no quote its booking's removal cancelled, the signed job of
+--            rule (ii) takes the booking instead and they go into it (the customer signed while
+--            the install was cancelled); else
 --       (ii) the one job signed in Koala with no booking still booked (never had one, or it was
 --            cancelled) for the same house
 --            (booking_matches_estimate: a visit of the same contact linked to its estimate at the
@@ -41,7 +44,9 @@
 --     scheduled: a started job keeps its dates and gets booking_flag 'changed_after_start'. With
 --     no booking left: a job with no quote not started is cancelled (cancelled_by_booking); a
 --     signed job not started loses its date ('booking_removed', the crews no longer see it); a
---     started job only gets the flag. A booking that comes back reopens what it cancelled. A
+--     started job only gets the flag. A booking that comes back reopens what it cancelled, unless
+--     that is a job with no quote and the house has a signed job waiting for its booking (rule
+--     (ii)): the cancelled job then goes into the signed job. A
 --     signed job not started whose last booking the office takes off (unlink, or link to another
 --     job) is as signing made it: no date, the quote's crew days, the estimate's crew.
 --   * Date and crew of a job with a booking still booked are read-only for signed-in users
@@ -385,6 +390,37 @@ end $$;
 revoke all on function merge_booked_job(uuid, uuid, uuid, text) from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
+-- The signed jobs at a booking's house waiting for their booking (rule (ii) in the header): signed
+-- in Koala, with no booking still booked (never had one, or ServiceMinder cancelled it and the
+-- customer booked again), not cancelled; not yet started, or started (or finished) by the crew on
+-- a day the office typed within 7 days of the booking (the booking was downloaded late; later on,
+-- the house is booked for new work).
+-- -----------------------------------------------------------------------------
+create or replace function booked_job_waiting_signed(a appointments) returns uuid[]
+language sql stable set search_path = public as $$
+  select coalesce(array_agg(j.id order by j.id), '{}')
+    from jobs j
+   where j.quote_id is not null
+     and (j.status = 'scheduled'
+          or (j.status in ('in_progress', 'completed')
+              and abs((a.starts_at at time zone business_time_zone())::date
+                      - coalesce(j.scheduled_start,
+                                 (j.started_at at time zone business_time_zone())::date,
+                                 (j.completed_at at time zone business_time_zone())::date)) <= 7))
+     and not exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
+                      where b.job_id = j.id and booking_is_active(o))
+     and booking_matches_estimate(a, j.estimate_id)
+$$;
+revoke all on function booked_job_waiting_signed(appointments) from public, anon, authenticated;
+
+-- A job with no quote that its bookings' removal cancelled: nothing of it is still booked.
+create or replace function booked_job_closed_by_booking(p_job uuid) returns boolean
+language sql stable set search_path = public as $$
+  select exists (select 1 from jobs j where j.id = p_job and j.quote_id is null and j.status = 'cancelled' and j.cancelled_by_booking)
+$$;
+revoke all on function booked_job_closed_by_booking(uuid) from public, anon, authenticated;
+
+-- -----------------------------------------------------------------------------
 -- A booking's job (see the header): link a booked install not yet on a job, then bring its job's
 -- schedule up to date. Returns the job (null: not an install still booked, nor on a job). Only
 -- reads the appointment.
@@ -393,7 +429,7 @@ create or replace function sync_booked_job(p_appointment uuid) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   a appointments; v_job uuid; v_cands uuid[]; v_day date; v_street text; v_rule text;
-  v_other uuid; v_live boolean;
+  v_other uuid; v_live boolean; v_waiting uuid[];
 begin
   -- One at a time: two imports at once must not both make a job for the same house.
   perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
@@ -401,7 +437,19 @@ begin
   if not found then return null; end if;
 
   select b.job_id into v_job from job_bookings b where b.appointment_id = a.id;
-  if v_job is null then
+  if v_job is not null then
+    -- A booking back in ServiceMinder whose removal had cancelled its job (no quote): when the
+    -- customer signed a Koala quote for the house meanwhile, the signed job waiting for its booking
+    -- is the house's job. The cancelled job goes into it, with its bookings, instead of reopening
+    -- beside it.
+    if booking_is_active(a) and booked_job_closed_by_booking(v_job) and booked_job_mergeable(v_job) then
+      v_waiting := booked_job_waiting_signed(a);
+      if cardinality(v_waiting) = 1 then
+        perform merge_booked_job(v_job, v_waiting[1], null, 'signed_job');
+        v_job := v_waiting[1];
+      end if;
+    end if;
+  else
     if not booking_is_active(a) then return null; end if;
     v_day := (a.starts_at at time zone business_time_zone())::date;
     v_street := booking_street_key(a.street, a.zip);
@@ -428,35 +476,36 @@ begin
                                      or booking_street_key(o.street, o.zip) = v_street)
                                 and abs((o.starts_at at time zone business_time_zone())::date - v_day) <= 7)) c;
       if cardinality(v_cands) > 0 then
-        v_job := v_cands[1]; v_rule := 'same_booking';
-        select (j.status = 'scheduled' or (j.status = 'cancelled' and j.cancelled_by_booking)) into v_live from jobs j where j.id = v_job;
-        -- Only into a job whose schedule still follows its bookings: a started job keeps its days.
-        if v_live then
-          foreach v_other in array v_cands[2:] loop
-            if booked_job_mergeable(v_other) then perform merge_booked_job(v_other, v_job, null, 'same_booking'); end if;
-          end loop;
+        -- Every one a job with no quote that its booking's removal cancelled, and the customer
+        -- signed a Koala quote for the house meanwhile: the install booked again is the signed
+        -- job's (rule (ii)), and the cancelled jobs go into it.
+        if not exists (select 1 from unnest(v_cands) c(id) where not booked_job_closed_by_booking(c.id)) then
+          v_waiting := booked_job_waiting_signed(a);
+          if cardinality(v_waiting) = 1 then
+            v_job := v_waiting[1]; v_rule := 'signed_job';
+            foreach v_other in array v_cands loop
+              if booked_job_mergeable(v_other) then perform merge_booked_job(v_other, v_job, null, 'signed_job'); end if;
+            end loop;
+          end if;
+        end if;
+        if v_job is null then
+          v_job := v_cands[1]; v_rule := 'same_booking';
+          select (j.status = 'scheduled' or (j.status = 'cancelled' and j.cancelled_by_booking)) into v_live from jobs j where j.id = v_job;
+          -- Only into a job whose schedule still follows its bookings: a started job keeps its days.
+          if v_live then
+            foreach v_other in array v_cands[2:] loop
+              if booked_job_mergeable(v_other) then perform merge_booked_job(v_other, v_job, null, 'same_booking'); end if;
+            end loop;
+          end if;
         end if;
       end if;
     end if;
 
-    -- (ii) The one job signed in Koala for this house that is waiting for its booking (it has none
-    -- still booked: never had one, or ServiceMinder cancelled it and the customer booked again):
-    -- one not yet started, or one the crew started (or finished) on a day the office typed, within
-    -- 7 days of this booking (the booking was downloaded late; later on, the house is booked for
-    -- new work).
+    -- (ii) The one job signed in Koala for this house that is waiting for its booking
+    -- (booked_job_waiting_signed).
     if v_job is null then
-      select array_agg(j.id) into v_cands
-        from jobs j
-       where j.quote_id is not null
-         and (j.status = 'scheduled'
-              or (j.status in ('in_progress', 'completed')
-                  and abs(v_day - coalesce(j.scheduled_start,
-                                           (j.started_at at time zone business_time_zone())::date,
-                                           (j.completed_at at time zone business_time_zone())::date)) <= 7))
-         and not exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
-                          where b.job_id = j.id and booking_is_active(o))
-         and booking_matches_estimate(a, j.estimate_id);
-      if cardinality(v_cands) = 1 then v_job := v_cands[1]; v_rule := 'signed_job'; end if;
+      v_waiting := booked_job_waiting_signed(a);
+      if cardinality(v_waiting) = 1 then v_job := v_waiting[1]; v_rule := 'signed_job'; end if;
     end if;
 
     if v_job is null then
