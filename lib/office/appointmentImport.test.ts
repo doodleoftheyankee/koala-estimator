@@ -250,6 +250,16 @@ describe('buildPreview', () => {
     expect(noWindow.cannotSave).toBe('Choose the first and last day this file covers.');
   });
 
+  it('counts the rows the download lists as cancelled (left out, not problems)', () => {
+    const text = ['Id,Service,ScheduledStart,Name,Status', '1,Evaluation,12/1/2026 8:15:00 AM,Alex Sample,Scheduled', '2,Evaluation,12/2/2026 9:00:00 AM,Sam Placeholder,Cancelled'].join('\n');
+    const withStatus = parseServiceMinderExport(text, { timeZone: NY });
+    const p = buildPreview({ filename: null, parse: withStatus, plan: applyMappings(withStatus, NO_SETTINGS, TEAM, MEMBERS, [CREW_A]), diff: null, window, windowFrom: 'rows', profiles: TEAM, choices: {}, dayOf });
+    expect(p.rowCount).toBe(1);
+    expect(p.cancelled).toBe(1);
+    expect(p.problems).toEqual([]);
+    expect(buildPreview({ filename: null, parse, plan, diff: null, window, windowFrom: 'rows', profiles: TEAM, choices: {}, dayOf }).cancelled).toBe(0);
+  });
+
   it(`lists at most ${MAX_PREVIEW_ROWS} rows; the counts cover them all`, () => {
     const header = SAMPLE.split(/\r?\n/)[0]!.replace(/^﻿/, '');
     const lines = Array.from({ length: MAX_PREVIEW_ROWS + 20 }, (_, i) => `${100000 + i},,Evaluation,,12/${(i % 28) + 1}/2026 9:00:00 AM,1 hour,,,,Pat Example ${i},,,,,,,,,,,,,,,,`);
