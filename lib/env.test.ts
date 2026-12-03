@@ -38,3 +38,35 @@ describe('the PIN secret', () => {
     expect(serverEnv.pinSecret()).toBe('a-long-random-string');
   });
 });
+
+// ServiceMinder automatic updates: the key is sealed with the server's own secret, and the API is
+// ServiceMinder's own host unless a test points it at the stand-in.
+describe('the ServiceMinder settings', () => {
+  const was = { secret: process.env.SERVICEMINDER_KEY_SECRET, url: process.env.SERVICEMINDER_API_URL };
+  afterEach(() => {
+    if (was.secret === undefined) delete process.env.SERVICEMINDER_KEY_SECRET;
+    else process.env.SERVICEMINDER_KEY_SECRET = was.secret;
+    if (was.url === undefined) delete process.env.SERVICEMINDER_API_URL;
+    else process.env.SERVICEMINDER_API_URL = was.url;
+  });
+  it('has no key secret when it is missing, blank or shorter than 32 characters', () => {
+    delete process.env.SERVICEMINDER_KEY_SECRET;
+    expect(serverEnv.serviceMinderKeySecret()).toBeNull();
+    process.env.SERVICEMINDER_KEY_SECRET = '   ';
+    expect(serverEnv.serviceMinderKeySecret()).toBeNull();
+    process.env.SERVICEMINDER_KEY_SECRET = 'too-short-a-secret';
+    expect(serverEnv.serviceMinderKeySecret()).toBeNull();
+  });
+  it("uses the deployment's own key secret when set", () => {
+    process.env.SERVICEMINDER_KEY_SECRET = ' 0123456789abcdef0123456789abcdef0123 ';
+    expect(serverEnv.serviceMinderKeySecret()).toBe('0123456789abcdef0123456789abcdef0123');
+  });
+  it('talks to ServiceMinder itself unless told otherwise', () => {
+    delete process.env.SERVICEMINDER_API_URL;
+    expect(serverEnv.serviceMinderApiUrl()).toBe('https://serviceminder.com');
+    process.env.SERVICEMINDER_API_URL = 'http://localhost:55000/serviceminder/';
+    expect(serverEnv.serviceMinderApiUrl()).toBe('http://localhost:55000/serviceminder');
+    process.env.SERVICEMINDER_API_URL = 'not a url';
+    expect(serverEnv.serviceMinderApiUrl()).toBe('https://serviceminder.com');
+  });
+});
