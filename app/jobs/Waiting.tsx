@@ -82,7 +82,9 @@ export function WaitingSection({ quotes, jobs, today }: { quotes: readonly Waiti
                             .join(' · ')}
                         </p>
                         <p className="mt-1">
-                          <Tag tone="info">Possible match: {matchText(m.reasons)}</Tag>
+                          <Tag tone="info" wrap>
+                            Possible match: {matchText(m.reasons)}
+                          </Tag>
                         </p>
                       </div>
                       <ActionForm action={linkQuote} readOnly={false} submitLabel="Link">

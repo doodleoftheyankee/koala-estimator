@@ -273,7 +273,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         </div>
 
         {job.bookings.length ? (
-          <div className="grid gap-5 lg:grid-cols-2">
+          <div className="grid gap-5 lg:grid-cols-2 [&>*]:min-w-0">
             <QuoteCard job={job} possible={possible} />
             <BookingCard job={job} today={today} />
           </div>
@@ -578,7 +578,9 @@ function QuoteCard({ job, possible }: { job: JobDetail; possible: Array<Possible
                       {m.item.signedPrice != null ? ` · ${formatMoney(m.item.signedPrice)}` : ''}
                     </p>
                     <p className="mt-1">
-                      <Tag tone="info">Possible match: {matchText(m.reasons)}</Tag>
+                      <Tag tone="info" wrap>
+                        Possible match: {matchText(m.reasons)}
+                      </Tag>
                     </p>
                   </div>
                   <ActionForm action={linkQuote} readOnly={false} submitLabel="Link">

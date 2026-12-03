@@ -46,19 +46,38 @@ const TONE: Record<TagTone, string> = {
   bad: 'bg-bad-fill text-bad',
 };
 
-/** A 28px tag: icon + caps word on a tinted fill. */
-export function Tag({ tone, icon, children, className, title }: { tone: TagTone; icon?: LucideIcon; children: ReactNode; className?: string; title?: string }) {
+/**
+ * A 28px tag: icon + caps word on a tinted fill. One line, cut short when it does not fit; `wrap`:
+ * the whole of it on as many lines as it needs (a tag that says why, such as a Possible match's
+ * reason, never loses its words on a phone, and never widens the page).
+ */
+export function Tag({
+  tone,
+  icon,
+  children,
+  className,
+  title,
+  wrap = false,
+}: {
+  tone: TagTone;
+  icon?: LucideIcon;
+  children: ReactNode;
+  className?: string;
+  title?: string;
+  wrap?: boolean;
+}) {
   return (
     <span
       title={title}
       className={cx(
-        'inline-flex h-7 max-w-full shrink-0 items-center gap-1.5 whitespace-nowrap rounded-tag pr-2.5 pl-2 font-num text-[12.5px] leading-none font-bold tracking-[0.06em] uppercase [font-stretch:112%]',
+        'inline-flex max-w-full items-center gap-1.5 rounded-tag pr-2.5 pl-2 font-num text-[12.5px] font-bold tracking-[0.06em] uppercase [font-stretch:112%]',
+        wrap ? 'h-auto min-h-7 min-w-0 py-1 leading-tight whitespace-normal [overflow-wrap:anywhere]' : 'h-7 shrink-0 leading-none whitespace-nowrap',
         TONE[tone],
         className,
       )}
     >
       {icon ? <Icon icon={icon} size="xs" /> : null}
-      <span className="truncate">{children}</span>
+      <span className={wrap ? 'min-w-0' : 'truncate'}>{children}</span>
     </span>
   );
 }

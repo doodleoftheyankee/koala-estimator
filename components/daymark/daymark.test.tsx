@@ -10,7 +10,7 @@ import { Banner } from './Banner';
 import { StepTrack } from './Brand';
 import { Switch } from './Form';
 import { closeToast } from './Toast';
-import { JOB_BADGE_STATUSES, QUOTE_STATUSES, STATUS_META, StatusBadge, jobBadgeStatus } from './StatusBadge';
+import { JOB_BADGE_STATUSES, QUOTE_STATUSES, STATUS_META, StatusBadge, Tag, jobBadgeStatus } from './StatusBadge';
 import { Button as LegacyButton, Chips as LegacyChips } from '../ui';
 
 const html = (el: React.ReactElement) => renderToStaticMarkup(el);
@@ -124,6 +124,19 @@ describe('one status vocabulary', () => {
     expect(jobBadgeStatus({ status: 'completed', actualsCount: 3, verifiedCount: 1 })).toBe('job.needs_check');
     expect(jobBadgeStatus({ status: 'completed', actualsCount: 3, verifiedCount: 3 })).toBe('job.verified');
     expect(jobBadgeStatus({ status: 'cancelled' })).toBe('job.cancelled');
+  });
+});
+
+describe('a tag that says why', () => {
+  it('cuts a long tag short on one line by default, and wraps the whole of it when asked (a phone never loses the reason)', () => {
+    const short = html(<Tag tone="info">Possible match: same phone, email and address</Tag>);
+    expect(short).toMatch(/whitespace-nowrap/);
+    expect(short).toMatch(/class="truncate"/);
+    const wrapped = html(<Tag tone="info" wrap>Possible match: same phone, email and address</Tag>);
+    expect(wrapped).not.toMatch(/whitespace-nowrap|truncate/);
+    expect(wrapped).toMatch(/whitespace-normal/);
+    expect(wrapped).toMatch(/h-auto/);
+    expect(wrapped).toContain('Possible match: same phone, email and address');
   });
 });
 
