@@ -330,5 +330,35 @@ select pg_temp.as_who('');
 \echo '  ok R1 a Friday and Monday job is on site Friday and Monday'
 
 -- ---------------------------------------------------------------------------
+-- R1 "A single ServiceMinder appointment of 'Duration 2 days' or '3 days' becomes a 1-day job;
+-- joining it overwrites the signed quote's crew days". A booking covers as many days as it lasts,
+-- and a quote linked to the job leaves its days to the bookings.
+-- ---------------------------------------------------------------------------
+select pg_temp.put('d4', '84100001', 'K-41', '2027-03-15T12:00:00Z', 'Max Sample', '555-010-0141', '16 Example Rd', 'a8200000-0000-0000-0000-000000000001',
+                   '{"duration_minutes": 2880, "duration_text": "2 days"}');
+select pg_temp.quote(41, 'Ana', 'Sample', '(555) 010-0142', null, '18 Example Rd');
+select pg_temp.visit('d4', '84100010', 'K-42', '2027-03-02T15:00:00Z', 'Ana Sample', '555-010-0142', '18 Example Rd');
+select pg_temp.put('d4', '84100002', 'K-42', '2027-03-16T12:00:00Z', 'Ana Sample', '555-010-0142', '18 Example Rd', 'a8200000-0000-0000-0000-000000000001',
+                   '{"duration_minutes": 4320, "duration_text": "3 days"}');
+select pg_temp.import('d4');
+select pg_temp.link_visit('d4', '84100010', 41);
+select pg_temp.sign(41);
+do $$ declare j jobs; begin
+  j := pg_temp.job('d4', '84100001');
+  assert j.scheduled_start = '2027-03-15' and j.scheduled_days = 2, 'a "2 days" booking is a 2-day job: ' || row_to_json(j)::text;
+  j := pg_temp.job('d4', '84100002');
+  assert j.quote_id = pg_temp.qid(41) and j.scheduled_days = 3, 'a "3 days" booking with a quote of 2 crew days on it stays 3 days: ' || row_to_json(j)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert (select booking_days from crew_booked_job_view where job_id = pg_temp.job_of('d4', '84100002'))
+         = array['2027-03-16', '2027-03-17', '2027-03-18']::date[], 'the crew reads its three days';
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R1 a booking lasting days is that many days, quote or not'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
