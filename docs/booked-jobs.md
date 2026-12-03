@@ -29,7 +29,20 @@ A job is an install booked in ServiceMinder. Nothing else makes one.
   the file never changes the result, and the first import of a file gives the same jobs as the
   migration's backfill.
 - A completed job, or one the office cancelled, never takes a new booking: a return visit after an
-  install is a job of its own, with its own card.
+  install is a job of its own, with its own card. Neither does a job under way take a booking that
+  came in after it: a job the crew started, or one whose booked days were all over when the new
+  booking was imported (production's past installs nobody taps Complete on), takes only a day that
+  carries the install on, within 2 days after its last booked day. A return visit is its own job.
+- Completing or cancelling a job lets go of a booking more than 2 days after the work (the last day
+  booked up to today; for Complete, today at least): it becomes a job of its own, so the crew keeps a
+  card for it. A cancelled job none of whose days has come keeps all of them (the whole install is
+  off), and a job always keeps at least one booking.
+- Two jobs of one install become one, as a first import would make them, when ServiceMinder moves a
+  booking so they are within 7 days of one another, or when a job comes back (Reopen job, or a change
+  in ServiceMinder) beside a job of the install booked meanwhile: while neither is started and at
+  most one has a quote. The later job's bookings go on the earlier one (on the one with the quote; on
+  the one the office reopened), its notes for the crew with them, and the emptied job, which has no
+  actuals and no blower door test, is removed. Audited ("job.merged").
 - The date, the days and the crew follow the bookings and are read-only in Koala ("change them in
   ServiceMinder, then import"). A booking that lasts "2 days" covers two days; a Friday and a Monday
   are a Friday and a Monday on the crew's card and load list.
@@ -44,6 +57,8 @@ A job is an install booked in ServiceMinder. Nothing else makes one.
 | The booking is removed, the job started | Flagged "The booking is no longer in ServiceMinder" |
 | The removed booking comes back, or the install is booked again within 7 days | The same job comes back (with its quote) |
 | The install is booked again later, as a new appointment | A new job; the waiting quote goes on it (by itself or with Link) |
+| A day moves within 7 days of another job of the install | The two jobs become one (neither started) |
+| A return visit is booked after the install began | A job of its own |
 
 A job the office cancels in Koala while ServiceMinder still has it booked shows a warning and a
 **Reopen job** button. If the customer really cancelled, cancel the booking in ServiceMinder too:
@@ -61,12 +76,16 @@ It goes on its booked job by itself only through an exact chain:
    Start estimate, linked on the Schedule, or linked by itself on the estimate's first sync), and
 2. the install is booked for the same ServiceMinder customer, at the same house as that visit (both
    as ServiceMinder writes them, so a unit's Address2 or a street the estimator corrected does not
-   matter), and starts on the visit's day or later, and
+   matter), and starts on the visit's day or later, and the estimate's own house is that house too
+   (the same house number, ZIP and unit: a street name spelled another way still matches, a
+   landlord's other house never does, even through a visit linked to the wrong estimate), and
 3. it is the only such open job (scheduled or in progress, with no quote), and the quote is the only
    such quote.
 
-Koala checks when the quote is signed, when the visit is linked, and when an import makes or
-reopens a job. Anything less certain is left to the office.
+Koala checks when the quote is signed, when the visit is linked, and when an import makes, moves or
+reopens a job. Anything less certain is left to the office. On the Schedule, Link an estimate lists
+the estimates for the same house first and picks one only when it is for the visit's house: a phone
+or an email alone picks nothing, as a visit's link cannot be undone.
 
 **Possible match.** Each waiting quote lists the booked jobs it may be for: the same ServiceMinder
 customer as its visit, or the same phone, email or house. A phone or an email alone is only a
@@ -75,8 +94,21 @@ then tap **Link**.
 
 **Link** puts the quote on the job: its scope, estimate and price. **Unlink** (on the job's page)
 takes it off again: the quote waits again, and Koala never puts it back on that job by itself. The
-job keeps its booking, date and crew either way. No job is ever merged, deleted or cancelled by a
-link, so a crew phone's job never disappears, and actuals the crew typed offline still arrive.
+job keeps its booking, date and crew either way. No booked job is ever merged, deleted or cancelled
+by a link, so a crew phone's job never disappears, and actuals the crew typed offline still arrive.
+A crew phone that had the quote's scope when it was unlinked keeps what the crew typed for its areas,
+shown as "Not part of this job any more" and never sent (the server skips such a row); the rest of
+its actuals arrive, and its whole job asks for the person-hours again. Once a quote is linked, the
+whole job's person-hours the crew entered before stay on the job (the phone sends them back as they
+are, never blank).
+
+**Signed before installs followed ServiceMinder.** A quote signed in Koala before the release (or
+while the setting was "koala") made a job with no booking. Until a crew starts it (and while it has
+no actuals), its quote still waits on Jobs, which links to that job: Link, or the visit's chain at
+the release, puts the quote on the booked job, which takes the old job's place with its notes for
+the crew and any blower door test, so the crew has the house once. Its page says so; giving it a date
+instead would show the crew the house twice. A job the crew already started keeps its quote, and the
+office sorts it out by hand; the release prints how many of each there are (expected 0 and 0).
 
 A quote can be linked to a job the crew already started (signed at the door, or by link that
 afternoon). A quote the crew already entered area actuals against cannot be unlinked.
@@ -84,7 +116,10 @@ afternoon). A quote the crew already entered area actuals against cannot be unli
 ## The crew app
 
 - One card per house, with what the booking says (service, parts with how many, flash message,
-  notes, answers), never a price; the signed scope once a quote is linked.
+  notes, answers), never a price; the signed scope once a quote is linked. A job of several bookings
+  (a day booked on its own, or a second crew) shows what each one says under its day; a crew reads
+  its own crew's bookings (and those with no crew) and sees its own first. The load list gives a
+  booked job's parts for the day from that day's booking.
 - A job with no quote takes the whole job's person-hours, drive minutes, days and crew size. The
   office sees the person-hours on the job page, and Verify actuals waits until they are in.
 - Phones still running the app from before (a crew can keep it open for hours after a release):
@@ -126,3 +161,17 @@ street, and merged jobs) found 20 defects. Each is now fixed by the design above
 | The office's merge deleted a job holding offline actuals | Design: a link never deletes a job | 82 R2 a link never deletes the crew's job |
 | The documented remedy was refused | Design: Link and Unlink on the started job | 82 R2 Link and Unlink work on the started job |
 | The office did not see a booked job's person-hours | Whole job person-hours row; Verify waits | `lib/jobs/office.test.ts` |
+
+A third review found 9 more, each fixed at its cause:
+
+| Defect | How | Test |
+|---|---|---|
+| A return visit booked before the install was tapped Complete joined that job, and the crew lost it | A job under way takes only a day that carries the install on; Complete or Cancel lets a later booking go to a job of its own | `tests/sql/83_booked_job_round3.test.sql` R3 a return visit |
+| The Schedule picked another house's estimate on a phone alone; the chain then put that quote on this house's install | The chain also needs the estimate's own house; the picker picks only the same house | 83 R3 a visit linked to another house's estimate; `lib/office/visitLinks.test.ts`, `app/appointments/parts.test.tsx` |
+| One install split across two jobs after a move or a Reopen | Two jobs of one install within 7 days become one (merge_booked_job) | 83 R3 two jobs of one install |
+| A crew card showed only the first booking's parts and notes | Each booking on the card, the crew's own first; the load list per day | 83 R3 a crew card; `lib/jobs/crewBooked.test.ts`, `lib/jobs/loadList.test.ts` |
+| A quote signed before the release could never be joined to its booked job | Its quote still waits, and Link replaces the old job | 83 R3 a quote signed before the release; `app/jobs/data.test.ts` |
+| Unlink while a crew phone held area actuals offline: the whole batch was refused | Such a row is skipped and named, the rest saved | 83 R3 a row of an area the job no longer has; `lib/jobs/crew.test.ts` |
+| After Unlink, the whole job's person-hours were never sent, and the phone re-sent forever | The phone sends from the job: empty rows of the old scope go, the old areas' numbers stay on the phone | `lib/offline/crewSyncCore.test.ts`, `app/crew/ActualsForm.test.tsx`, e2e |
+| After Link, the crew's next edit wiped the person-hours on the server | The whole-job row is sent as the phone holds it, never blank | `lib/offline/crewSyncCore.test.ts`, e2e |
+| On a phone, a job page with a Possible match scrolled sideways; the reason was cut off on Jobs | Tags that say why wrap; the cards never widen the page | `components/daymark/daymark.test.tsx`, e2e at 390 px |

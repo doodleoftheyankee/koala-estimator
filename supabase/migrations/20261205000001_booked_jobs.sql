@@ -11,7 +11,12 @@
 --     job (a multi-day install, a weekend or a holiday between its days, a second crew, the same
 --     booking read twice). The bookings of an import are put on jobs at commit, oldest first, so a
 --     file gives the same jobs whatever order its rows are in. A completed job or one the office
---     cancelled never takes a new booking: a return visit is a job of its own.
+--     cancelled never takes a new booking, and a job under way (started, or its booked days over
+--     when the booking came in) takes only a day that carries the install on (booked_job_takes): a
+--     return visit is a job of its own. Completing or cancelling a job lets a booking after the work
+--     go to a job of its own (split_booked_job). Two jobs of one install that come within 7 days of
+--     one another (a moved day, a job reopened beside one booked meanwhile) become one while neither
+--     is started (merge_booked_job), as a first import makes them.
 --   * The job's date, days and crew follow its bookings still booked (read-only in Koala): the first
 --     New York day, every day they cover (a booking lasting "2 days" covers two), the crew of the
 --     earliest one that names a crew. A started job keeps its dates and is flagged
@@ -27,11 +32,14 @@
 --     same house as that visit (both as ServiceMinder writes them), its job has no quote, is
 --     scheduled or in progress and starts on the visit's day or later, and that is the only such job
 --     for the quote and the only such quote for the job. Checked when the quote is signed, when the
---     visit is linked, and when a booked job is made or reopened. Otherwise the office links it
---     (link_job_quote; Jobs suggests the possible matches by phone, email and house) and can unlink
---     it (unlink_job_quote; Koala never puts that quote back on that job by itself). Linking only
---     sets the job's quote, estimate and price; unlinking only clears them. No job is ever merged,
---     deleted or cancelled by linking, so a crew phone's job never disappears.
+--     visit is linked, and when a booked job is made, moved or reopened; the estimate's own house
+--     must be the install's too (booking_house_close). Otherwise the office links it (link_job_quote;
+--     Jobs suggests the possible matches by phone, email and house) and can unlink it
+--     (unlink_job_quote; Koala never puts that quote back on that job by itself). Linking only sets
+--     the job's quote, estimate and price; unlinking only clears them. No booked job is ever merged,
+--     deleted or cancelled by linking, so a crew phone's job never disappears. A job signed in Koala
+--     before installs followed ServiceMinder (no booking, never started, no actuals) still lets its
+--     quote wait: putting it on the booked job takes that job's place (job_signed_before_bookings).
 --
 -- Not scheduled in ServiceMinder (the setting unset, or "koala"): signing makes the job as before
 -- (no date; the office dates it). A job signed in Koala reaches the crews only once it has a date
@@ -46,9 +54,11 @@
 --     ways from jobs to quotes, and the app's quote:quotes(...) embed, main's code too, would fail.)
 --   * Crews: is_crew_job and crew_set_job_status also count the crew of a booking still booked (a
 --     second crew); crew_booked_job_view is every job with a booking as a crew reads it (its words
---     through the booking strippers, never a price or the revenue); crew_appointment_view gains
---     job_id, so the crew app shows a booking that is a job as the job only. The owner and the
---     office may reopen a cancelled job ServiceMinder still has booked.
+--     through the booking strippers, each booking's own, the crew's first, never a price or the
+--     revenue); crew_appointment_view gains job_id, so the crew app shows a booking that is a job as
+--     the job only. The owner and the office may reopen a cancelled job ServiceMinder still has
+--     booked. sync_job_actuals skips (and names) a row of an area of a quote the office took off the
+--     job, and saves the rest of the batch.
 --   * blower_door_tests: a test-out on a booked job with no estimate is kept on the job alone.
 --
 -- Appointments and quotes are only read here: no statement in this file, and no function it makes,
