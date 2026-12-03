@@ -70,8 +70,11 @@ estimate.
   app, with no quote yet ("Booked in ServiceMinder"). Its date, days and crew follow the booking:
   the first booked day (New York date), the number of days booked, and the crew of the earliest
   booking that names one. They are read-only in Koala; change them in ServiceMinder and import.
-  Bookings of the same ServiceMinder contact and service, at the same street, within 3 days are
-  one job (a multi-day install, a second crew, the same booking read twice).
+  Bookings of the same ServiceMinder contact and service, at the same street, within 7 days of
+  each other are one job (a multi-day install, a weekend or holiday between its days too, a second
+  crew, the same booking read twice), whatever order the download lists them in and whichever
+  download brings them: a day booked later between two jobs of that install joins them into one,
+  unless work was recorded on one or the office split them.
 - **A Koala quote joins the job.** A quote signed in Koala for a customer whose install is booked
   (same phone, email, or street and ZIP) joins that job if it has not started: it gets the quote,
   the estimate and the price, and the date and crew still follow the booking. An install booked

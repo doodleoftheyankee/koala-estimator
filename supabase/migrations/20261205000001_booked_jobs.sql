@@ -17,9 +17,14 @@
 --   * sync_booked_job(appointment): runs after every insert of an appointment and every change of
 --     its kind, status, start or crew (the import), and once over every install below. An install
 --     still booked and not yet on a job joins
---       (i)  the one job that already has a booking of the same ServiceMinder contact and service,
---            at the same street (or one of the two has none), within 3 days: a multi-day install,
---            a second crew, the same booking read twice; else
+--       (i)  the job that already has a booking of the same ServiceMinder contact and service, at
+--            the same street (or one of the two has none), within 7 days: a multi-day install
+--            (a weekend or a holiday between its days too), a second crew, the same booking read
+--            twice. When several jobs are that install (its days came out of order, or a day
+--            booked later falls between days already on two jobs), it joins the first (one not
+--            started, a signed one first, else the earliest) and the others merge into it unless
+--            something is recorded on them or the office put them together: the same bookings
+--            make the same jobs whatever order they arrive in, as the backfill makes them; else
 --       (ii) the one job signed in Koala, still scheduled and without a booking, whose customer
 --            matches the booking (phone, email, street and ZIP, or a visit of the same contact
 --            linked to its estimate); else
@@ -275,6 +280,40 @@ end $$;
 revoke all on function refresh_booked_job(uuid) from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
+-- Merging one booked job into another: its bookings and the office's notes move, it goes, audited.
+-- Mergeable without the office: a job with no quote, not started, nothing recorded on it (actuals,
+-- a test), and not put together by the office (no booking it linked or unlinked).
+-- -----------------------------------------------------------------------------
+create or replace function booked_job_mergeable(p_job uuid) returns boolean
+language sql stable set search_path = public as $$
+  select exists (select 1 from jobs j
+                  where j.id = p_job and j.quote_id is null and j.started_at is null
+                    and (j.status = 'scheduled' or (j.status = 'cancelled' and j.cancelled_by_booking)))
+     and not exists (select 1 from job_actuals x where x.job_id = p_job)
+     and not exists (select 1 from blower_door_tests t where t.job_id = p_job)
+     and not exists (select 1 from job_bookings b where b.job_id = p_job and b.linked_by is not null)
+$$;
+revoke all on function booked_job_mergeable(uuid) from public, anon, authenticated;
+
+create or replace function merge_booked_job(p_from uuid, p_into uuid, p_by uuid, p_rule text default null) returns uuid[]
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare k jobs; v_moved uuid[];
+begin
+  select * into k from jobs where id = p_from for update;
+  select array_agg(b.appointment_id order by b.appointment_id) into v_moved from job_bookings b where b.job_id = p_from;
+  update job_bookings set job_id = p_into, linked_at = now(), linked_by = p_by where job_id = p_from;
+  if k.crew_notes is not null then
+    update jobs set crew_notes = left(concat_ws(E'\n', crew_notes, k.crew_notes), 2000) where id = p_into;
+  end if;
+  delete from jobs where id = p_from;
+  perform log_event('job.merged_into', 'jobs', p_from::text,
+                    jsonb_build_object('job_id', p_into, 'appointments', to_jsonb(v_moved))
+                    || case when p_rule is null then '{}'::jsonb else jsonb_build_object('rule', p_rule) end);
+  return v_moved;
+end $$;
+revoke all on function merge_booked_job(uuid, uuid, uuid, text) from public, anon, authenticated;
+
+-- -----------------------------------------------------------------------------
 -- A booking's job (see the header): link a booked install not yet on a job, then bring its job's
 -- schedule up to date. Returns the job (null: not an install still booked, nor on a job). Only
 -- reads the appointment.
@@ -283,6 +322,7 @@ create or replace function sync_booked_job(p_appointment uuid) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   a appointments; v_job uuid; v_cands uuid[]; v_day date; v_street text; v_keys text[]; v_rule text;
+  v_other uuid; v_live boolean;
 begin
   -- One at a time: two imports at once must not both make a job for the same house.
   perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
@@ -295,21 +335,37 @@ begin
     v_day := (a.starts_at at time zone business_time_zone())::date;
     v_street := booking_street_key(a.street, a.zip);
 
-    -- (i) The same booking: same contact and service, the same street, within 3 days of one of the
-    -- job's bookings. Not a job the office cancelled.
+    -- (i) The same install: same contact and service, the same street, within 7 days of one of a
+    -- job's bookings. Not a job the office cancelled. Several such jobs are one install whose days
+    -- arrived out of order: the first (not started, signed, still scheduled, earliest booked) takes
+    -- the booking, and the others merge into it when they may (booked_job_mergeable).
     if nullif(btrim(a.external_contact_id), '') is not null then
-      select array_agg(distinct j.id) into v_cands
-        from jobs j
-        join job_bookings b on b.job_id = j.id
-        join appointments o on o.id = b.appointment_id
-       where (j.status <> 'cancelled' or j.cancelled_by_booking)
-         and o.kind = 'install'
-         and split_part(o.source, '.', 1) = split_part(a.source, '.', 1)
-         and btrim(o.external_contact_id) = btrim(a.external_contact_id)
-         and lower(btrim(o.service)) = lower(btrim(a.service))
-         and (v_street is null or booking_street_key(o.street, o.zip) is null or booking_street_key(o.street, o.zip) = v_street)
-         and abs((o.starts_at at time zone business_time_zone())::date - v_day) <= 3;
-      if cardinality(v_cands) = 1 then v_job := v_cands[1]; v_rule := 'same_booking'; end if;
+      select array_agg(c.id order by c.live desc, c.signed desc, c.scheduled desc, c.first_at, c.id) into v_cands
+        from (select j.id, j.quote_id is not null as signed, j.status = 'scheduled' as scheduled,
+                     (j.status = 'scheduled' or (j.status = 'cancelled' and j.cancelled_by_booking)) as live,
+                     (select min(x.starts_at) from job_bookings xb join appointments x on x.id = xb.appointment_id
+                       where xb.job_id = j.id) as first_at
+                from jobs j
+               where (j.status <> 'cancelled' or j.cancelled_by_booking)
+                 and exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
+                              where b.job_id = j.id
+                                and o.kind = 'install'
+                                and split_part(o.source, '.', 1) = split_part(a.source, '.', 1)
+                                and btrim(o.external_contact_id) = btrim(a.external_contact_id)
+                                and lower(btrim(o.service)) = lower(btrim(a.service))
+                                and (v_street is null or booking_street_key(o.street, o.zip) is null
+                                     or booking_street_key(o.street, o.zip) = v_street)
+                                and abs((o.starts_at at time zone business_time_zone())::date - v_day) <= 7)) c;
+      if cardinality(v_cands) > 0 then
+        v_job := v_cands[1]; v_rule := 'same_booking';
+        select (j.status = 'scheduled' or (j.status = 'cancelled' and j.cancelled_by_booking)) into v_live from jobs j where j.id = v_job;
+        -- Only into a job whose schedule still follows its bookings: a started job keeps its days.
+        if v_live then
+          foreach v_other in array v_cands[2:] loop
+            if booked_job_mergeable(v_other) then perform merge_booked_job(v_other, v_job, null, 'same_booking'); end if;
+          end loop;
+        end if;
+      end if;
     end if;
 
     -- (ii) The one job signed in Koala for this customer that is waiting for its booking.
@@ -462,13 +518,7 @@ begin
          or exists (select 1 from blower_door_tests t where t.job_id = k.id) then
         raise exception 'the booking''s job has work recorded on it' using errcode = '22023';
       end if;
-      select array_agg(b.appointment_id order by b.appointment_id) into v_moved from job_bookings b where b.job_id = k.id;
-      update job_bookings set job_id = p_job, linked_at = now(), linked_by = auth.uid() where job_id = k.id;
-      if k.crew_notes is not null then
-        update jobs set crew_notes = left(concat_ws(E'\n', crew_notes, k.crew_notes), 2000) where id = p_job;
-      end if;
-      delete from jobs where id = k.id;
-      perform log_event('job.merged_into', 'jobs', k.id::text, jsonb_build_object('job_id', p_job, 'appointments', to_jsonb(v_moved)));
+      v_moved := merge_booked_job(k.id, p_job, auth.uid());
     else
       update job_bookings set job_id = p_job, linked_at = now(), linked_by = auth.uid() where appointment_id = a.id;
       v_moved := array[a.id];
