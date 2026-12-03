@@ -835,5 +835,48 @@ end $$;
 \echo '  ok R2 a link never deletes the crew''s job: actuals typed offline still arrive'
 
 -- ---------------------------------------------------------------------------
+-- R2 "Quote signed after the crew started a booked job: the README/UI remedy (link the booking to
+-- the signed job) is refused, there is no Unlink, and dating the signed job gives the crew two
+-- cards". The remedy now works: Link puts the signed quote on the started job; Unlink takes it off
+-- again; there is no signed job to date, so the crew has one card throughout.
+-- ---------------------------------------------------------------------------
+select pg_temp.quote(47, 'Alex', 'Sample 3', '(555) 010-0147', null, '13 Example Rd');
+select pg_temp.put('d18', '81800001', 'K-181', '2027-04-26T12:00:00Z', 'Alex Sample 3', '555-010-0147', '13 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d18');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('d18', '81800001'), 'in_progress'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.sign(47, '2027-04-26T18:00:00Z');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('d18') = 1 and not exists (select 1 from crew_job_view where street = '13 Example Rd'),
+    'signed: still one card for 13 Example Rd (the started job), no signed job beside it';
+end $$;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := link_job_quote(pg_temp.job_of('d18', '81800001'), pg_temp.qid(47));
+  assert (pg_temp.job('d18', '81800001')).quote_id = pg_temp.qid(47) and (pg_temp.job('d18', '81800001')).status = 'in_progress',
+    'Link: the started job has the quote, still in progress';
+  r := unlink_job_quote(pg_temp.job_of('d18', '81800001'));
+  assert (pg_temp.job('d18', '81800001')).quote_id is null and (pg_temp.job('d18', '81800001')).status = 'in_progress', 'Unlink: taken off again';
+  r := link_job_quote(pg_temp.job_of('d18', '81800001'), pg_temp.qid(47));
+end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('d18') = 1, 'crew A: one card throughout';
+  assert (select count(distinct job_id) from crew_job_view where street = '13 Example Rd') = 1, 'with the signed scope on it';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select count(*) from jobs where estimate_id = pg_temp.estimate(47)) = 1, 'one job for the house';
+  assert not exists (select 1 from job_quote_unlinks where job_id = pg_temp.job_of('d18', '81800001')), 'linked again: Koala no longer keeps it off';
+end $$;
+\echo '  ok R2 signed after the crew started: Link and Unlink work on the started job'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
