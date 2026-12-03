@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
-import { listRowSchema, toListItem } from './data';
+import { listRowSchema, openJobRowSchema, toListItem, toOpenBookedJob, toWaitingQuote, waitingRowSchema } from './data';
 
 const JOB = '11111111-1111-4111-8111-1111111111c1';
 const APPT1 = '33333333-3333-4333-8333-3333333333c1';
@@ -90,5 +90,69 @@ describe('the office jobs list: a job booked in ServiceMinder', () => {
     });
     expect(toListItem(listRowSchema.parse(signed))).toMatchObject({ customer: 'Robin Sample', address: '14 Example Rd, Newark 19711', signedPrice: 3200, noQuote: false, booked: true });
     expect(toListItem(listRowSchema.parse({ ...signed, bookings: [] }))).toMatchObject({ booked: false, service: null, noQuote: false });
+  });
+});
+
+describe('signed, waiting for a booking', () => {
+  const QUOTE = '44444444-4444-4444-8444-4444444444c1';
+  const EST = '55555555-5555-4555-8555-5555555555c1';
+  const quoteRow = (over: Record<string, unknown> = {}) => ({
+    id: QUOTE,
+    version: 2,
+    estimate_id: EST,
+    signed_at: '2027-01-06T15:00:00Z',
+    signed_price: '5200',
+    signed_tier: 'better',
+    estimate: {
+      customer: { first_name: 'Quinn', last_name: 'Sample', phone: '(555) 010-0141', email: null },
+      property: { street: '40 Example Rd', city: 'Newark', zip: '19711' },
+      visits: [
+        { source: 'serviceminder', external_contact_id: ' 80000041 ', kind: 'estimate' },
+        { source: 'serviceminder', external_contact_id: '80000099', kind: 'install' },
+      ],
+    },
+    job: null,
+    ...over,
+  });
+
+  it('a signed quote on no job waits, with what its visits say about its ServiceMinder customer', () => {
+    expect(toWaitingQuote(waitingRowSchema.parse(quoteRow()))).toMatchObject({
+      quoteId: QUOTE,
+      version: 2,
+      customer: 'Quinn Sample',
+      address: '40 Example Rd, Newark 19711',
+      signedPrice: 5200,
+      visitContacts: ['serviceminder:80000041'],
+      cancelledJobId: null,
+      match: { phone: '(555) 010-0141', street: '40 Example Rd', zip: '19711' },
+    });
+  });
+
+  it('one on a job does not wait, unless ServiceMinder’s cancellation closed that job', () => {
+    expect(toWaitingQuote(waitingRowSchema.parse(quoteRow({ job: { id: JOB, status: 'scheduled', cancelled_by_booking: false } })))).toBeNull();
+    expect(toWaitingQuote(waitingRowSchema.parse(quoteRow({ job: [{ id: JOB, status: 'cancelled', cancelled_by_booking: false }] })))).toBeNull();
+    expect(toWaitingQuote(waitingRowSchema.parse(quoteRow({ job: { id: JOB, status: 'cancelled', cancelled_by_booking: true } }))))
+      .toMatchObject({ cancelledJobId: JOB });
+  });
+
+  it('a booked job with no quote is offered by its booking, with its ServiceMinder customers', () => {
+    const job = toOpenBookedJob(
+      openJobRowSchema.parse({
+        id: JOB,
+        status: 'scheduled',
+        scheduled_start: '2027-01-04',
+        crew: { name: 'Crew A' },
+        bookings: [{ appointment_id: APPT1, linked_at: null, appointment: appointment({ external_contact_id: '80000041' }) }],
+      }),
+    );
+    expect(job).toMatchObject({
+      jobId: JOB,
+      customer: 'Alex Sample',
+      address: '12 Example Rd, Newark 19711',
+      crew: 'Crew A',
+      service: 'Attic Insulation',
+      contacts: ['serviceminder:80000041'],
+      match: { phone: '(555) 010-0142', email: 'alex.sample@example.com', street: '12 Example Rd', zip: '19711' },
+    });
   });
 });

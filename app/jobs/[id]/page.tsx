@@ -17,9 +17,10 @@ import { formatVariance, varianceTone } from '@/lib/jobs/variance';
 import type { ProductCode, ProductUnit } from '@/lib/pricing';
 import { ActionForm, ToggleInput } from '../../admin/pricing/ActionForm';
 import { NumberField, TextField } from '../../admin/pricing/fields';
-import { changeStatus, linkBooking, saveActual, saveCrewNotes, saveSchedule, setExcluded, unlinkBooking, unverifyActuals, verifyActuals } from '../actions';
-import { loadCrewCopy, loadCrews, loadJob, loadLinkCandidates, type JobDetail, type LinkCandidate } from '../data';
-import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, followsBooking, FOLLOWS_BOOKING_TEXT, rankLinkCandidates, type JobBooking } from '@/lib/jobs/booked';
+import { changeStatus, linkQuote, saveActual, saveCrewNotes, saveSchedule, setExcluded, unlinkQuote, unverifyActuals, verifyActuals } from '../actions';
+import { loadCrewCopy, loadCrews, loadJob, loadPossibleQuotes, type JobDetail } from '../data';
+import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, followsBooking, FOLLOWS_BOOKING_TEXT, type JobBooking } from '@/lib/jobs/booked';
+import { matchText, type PossibleMatch, type WaitingQuote } from '@/lib/jobs/waiting';
 import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
 import type { CrewJob } from '@/lib/jobs/crew';
@@ -43,7 +44,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   const { id } = await params;
   if (!z.guid().safeParse(id).success) notFound();
   const db = await createClient();
-  const [{ job, error }, crews, crewCopy, candidates] = await Promise.all([loadJob(db, id), loadCrews(db), loadCrewCopy(db, id), loadLinkCandidates(db, id)]);
+  const [{ job, error }, crews, crewCopy] = await Promise.all([loadJob(db, id), loadCrews(db), loadCrewCopy(db, id)]);
   if (!job && !error) notFound();
 
   if (!job) {
@@ -65,6 +66,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
     );
   }
 
+  const possible = await loadPossibleQuotes(db, job);
   const today = nyDate(new Date());
   const option = signedOption(job.quote?.snapshot, job.quote?.signedTier ?? null, job.quote?.signedPrice ?? job.revenue);
   const { rows, job: jobCmp } = compareActuals({
@@ -156,7 +158,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
                   </a>
                 </span>
               ) : (
-                <span className="text-[15px] font-medium text-ink-2">None yet. A quote signed in Koala for this customer joins this job.</span>
+                <span className="text-[15px] font-medium text-ink-2">None linked yet. Link the customer’s signed quote below.</span>
               ),
             },
             { key: 'estimator', label: 'Estimator', value: job.estimator ?? '—' },
@@ -245,7 +247,12 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           </Card>
         </div>
 
-        <BookingCard job={job} candidates={rankLinkCandidates(candidates, job.matchFields)} today={today} />
+        {job.bookings.length ? (
+          <div className="grid gap-5 lg:grid-cols-2">
+            <QuoteCard job={job} possible={possible} />
+            <BookingCard job={job} today={today} />
+          </div>
+        ) : null}
 
         {/* Clear direction to the crew, and exactly what they load at the shop (the crew app's own list). */}
         <div className="grid gap-5 lg:grid-cols-2">
@@ -474,65 +481,82 @@ function CrewLoadCard({
 }
 
 /**
- * The ServiceMinder bookings the job is made of: each with its day, time, crew and service, and
- * whether ServiceMinder still has it; Unlink takes one off (it becomes a job of its own), and Link
- * adds an install booking from Schedule (a booking on a job with no quote and no work brings that
- * job's other bookings and notes with it, and that job goes). Owner and office only.
+ * The signed quote on a booked job: Unlink takes it off (it waits on Jobs for its booking again), and
+ * with none, the customer's possible signed quotes, each with Link. Linking sets only the job's
+ * quote, estimate and price: the job, its booking, date and crew stay as they are. Owner and office.
  */
-function BookingCard({ job, candidates, today }: { job: JobDetail; candidates: LinkCandidate[]; today: string }) {
-  const lastOfBookedJob = job.quote === null && job.bookings.length <= 1;
+function QuoteCard({ job, possible }: { job: JobDetail; possible: Array<PossibleMatch<WaitingQuote>> }) {
+  return (
+    <Card aria-labelledby="quote-link-title" data-testid="job-quote-link">
+      <h2 id="quote-link-title" className="mb-1 text-lg font-semibold text-slate-900">
+        Signed quote
+      </h2>
+      {job.quote ? (
+        <>
+          <p className="mb-3 text-sm text-slate-600">
+            Quote v{job.quote.version} is on this job: the crew works to its signed scope. If it is the wrong customer or house, unlink it. The job keeps its booking, date and crew, and the quote waits on Jobs for its own booking.
+          </p>
+          <ActionForm action={unlinkQuote} readOnly={false} submitLabel="Unlink quote" submitVariant="danger">
+            <input type="hidden" name="job_id" value={job.id} />
+          </ActionForm>
+        </>
+      ) : (
+        <>
+          <p className="mb-3 text-sm text-slate-600">
+            No quote on this job yet. Koala links the customer’s signed quote by itself only when the estimate was made from their ServiceMinder estimate visit. Otherwise check the house, then tap Link.
+          </p>
+          {possible.length ? (
+            <ul className="divide-y divide-slate-100" aria-label="Possible matches">
+              {possible.map((m) => (
+                <li key={m.item.quoteId} className="flex flex-wrap items-center justify-between gap-3 py-3" data-quote={m.item.quoteId}>
+                  <div className="min-w-0 flex-1 text-sm">
+                    <p className="font-semibold text-slate-900 [overflow-wrap:anywhere]">
+                      {m.item.customer} · {m.item.address}
+                    </p>
+                    <p className="text-slate-700">
+                      Quote v{m.item.version}
+                      {m.item.signedAt ? `, signed ${formatDateTime(m.item.signedAt)}` : ''}
+                      {m.item.signedPrice != null ? ` · ${formatMoney(m.item.signedPrice)}` : ''}
+                    </p>
+                    <p className="mt-1">
+                      <Tag tone="info">Possible match: {matchText(m.reasons)}</Tag>
+                    </p>
+                  </div>
+                  <ActionForm action={linkQuote} readOnly={false} submitLabel="Link">
+                    <input type="hidden" name="job_id" value={job.id} />
+                    <input type="hidden" name="quote_id" value={m.item.quoteId} />
+                  </ActionForm>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-slate-500">No signed quote matches this booking’s customer, phone, email or address.</p>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * The ServiceMinder bookings the job is made of: each with its day, time, crew and service, and
+ * whether ServiceMinder still has it. Read-only: each import keeps them up to date (a job booked in
+ * ServiceMinder is its bookings; the office never moves one).
+ */
+function BookingCard({ job, today }: { job: JobDetail; today: string }) {
   return (
     <Card aria-labelledby="bookings-title">
       <h2 id="bookings-title" className="mb-1 text-lg font-semibold text-slate-900">
         ServiceMinder booking
       </h2>
-      <p className="mb-3 text-sm text-slate-600">
-        {job.bookings.length
-          ? 'The install booked in ServiceMinder. The date, days and crew follow it; each import updates them.'
-          : 'No booking yet. Link the install booked in ServiceMinder for this customer, and the date and crew follow it.'}
-      </p>
-      {job.bookings.length ? (
-        <ul className="divide-y divide-slate-100" aria-label="Bookings of this job" data-testid="job-bookings">
-          {job.bookings.map((b) => (
-            <li key={b.id} className="flex flex-wrap items-center justify-between gap-3 py-3" data-booking={b.id}>
-              <BookingLine booking={b} today={today} />
-              {lastOfBookedJob ? null : (
-                <ActionForm action={unlinkBooking} readOnly={false} submitLabel="Unlink" submitVariant="danger">
-                  <input type="hidden" name="job_id" value={job.id} />
-                  <input type="hidden" name="appointment_id" value={b.id} />
-                </ActionForm>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {job.status !== 'cancelled' ? (
-        <details className="mt-3">
-          <summary className="flex min-h-12 cursor-pointer list-none items-center text-sm font-semibold text-brand-800 underline underline-offset-4">
-            {job.bookings.length ? 'Link another booking' : 'Link a booking'}
-          </summary>
-          {candidates.length ? (
-            <ActionForm action={linkBooking} readOnly={false} submitLabel="Link booking" className="mt-2">
-              <input type="hidden" name="job_id" value={job.id} />
-              <Field
-                label="Install booking"
-                hint="Installs from the last 30 days on, still in ServiceMinder, this customer's first: check the house before linking. One on another job moves here."
-              >
-                <Select name="appointment_id" defaultValue="">
-                  <option value="">Pick a booking</option>
-                  {candidates.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {candidateLabel(c, today)}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </ActionForm>
-          ) : (
-            <p className="mt-2 text-sm text-slate-500">No other install booking from the last 30 days on. Import the latest download on Schedule.</p>
-          )}
-        </details>
-      ) : null}
+      <p className="mb-3 text-sm text-slate-600">The install booked in ServiceMinder. The date, days and crew follow it; each import updates them.</p>
+      <ul className="divide-y divide-slate-100" aria-label="Bookings of this job" data-testid="job-bookings">
+        {job.bookings.map((b) => (
+          <li key={b.id} className="py-3" data-booking={b.id}>
+            <BookingLine booking={b} today={today} />
+          </li>
+        ))}
+      </ul>
     </Card>
   );
 }
@@ -559,12 +583,6 @@ function BookingLine({ booking: b, today }: { booking: JobBooking; today: string
       )}
     </div>
   );
-}
-
-function candidateLabel(c: LinkCandidate, today: string): string {
-  const when = `${formatYmd(nyDate(c.startsAt), today)}, ${formatTime(c.startsAt)}`;
-  const same = c.matches?.length ? `same ${c.matches.join(' and ')}` : null;
-  return [when, c.customer, c.address, c.crew, c.jobId ? 'on another job' : null, same].filter(Boolean).join(' · ');
 }
 
 function Item({ label, children }: { label: string; children: ReactNode }) {

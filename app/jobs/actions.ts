@@ -2,7 +2,6 @@
 // Office/owner actions on jobs. Every action re-checks the caller's role, validates with zod,
 // and writes with the signed-in user's client so staff RLS and the audit triggers apply.
 import { revalidatePath } from 'next/cache';
-import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { getSessionProfile, type SessionProfile } from '@/lib/server/auth';
 import { actionRefusal } from '@/lib/server/actionAuth';
@@ -14,10 +13,10 @@ import {
   crewNotesForm,
   excludeForm,
   jobIdForm,
-  linkBookingForm,
+  linkQuoteForm,
   scheduleForm,
   statusForm,
-  unlinkBookingForm,
+  unlinkQuoteForm,
   valuesChanged,
 } from '@/lib/jobs/forms';
 import { FOLLOWS_BOOKING_TEXT } from '@/lib/jobs/booked';
@@ -89,67 +88,57 @@ export async function changeStatus(_prev: ActionResult | null, fd: FormData): Pr
 }
 
 /**
- * Links a ServiceMinder install booking to this job (link_job_booking: owner and office, audited).
- * A booking on a job with no quote and no work moves with that job's other bookings and notes, and
- * that job goes; a booking on a signed job moves alone. The job's date, days and crew then follow
- * its bookings. A booking on a job the crew already started, linked on a signed job with nothing of
- * its own (signed after the crew started), puts this quote on the started job and this job goes:
- * the page then opens that job.
+ * Puts a signed quote on a booked job (link_job_quote: owner and office, audited): the job's quote,
+ * estimate and price only. Its date, days and crew keep following the booking, and no job is made,
+ * merged or deleted, so the crew's phone keeps the same job.
  */
-export async function linkBooking(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+export async function linkQuote(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
   const s = await staff();
   if (!s) return failure(await actionRefusal(NOT_STAFF));
-  const parsed = parseWith(linkBookingForm, formToObject(fd));
+  const parsed = parseWith(linkQuoteForm, formToObject(fd));
   if (!parsed.ok) return failure(parsed.error);
-  const { job_id, appointment_id } = parsed.data;
-  const res = await s.db.rpc('link_job_booking', { p_job: job_id, p_appointment: appointment_id });
+  const { job_id, quote_id } = parsed.data;
+  const res = await s.db.rpc('link_job_quote', { p_job: job_id, p_quote: quote_id });
   if (res.error) {
-    if (res.error.code === 'P0002') return failure('That job or booking was not found. Reload the page.');
+    if (res.error.code === 'P0002') return failure('That job or quote was not found. Reload the page.');
     if (res.error.code === '42501') return failure(NOT_STAFF);
     if (res.error.code === '22023') {
-      if (/work recorded/.test(res.error.message)) return failure('That booking’s job already has work recorded (started, actuals or a blower door test), so it cannot be merged. Unlink the booking there first.');
-      if (/cancelled/.test(res.error.message)) return failure('This job is cancelled. A booking cannot be linked to it.');
-      return failure('Only an install booking can be linked to a job.');
+      if (/already has a quote/.test(res.error.message)) return failure('This job already has a quote. Unlink it on the job’s page first.');
+      if (/on another job/.test(res.error.message)) return failure('That quote is on another job already. Unlink it there first.');
+      if (/cancelled/.test(res.error.message)) return failure('This job is cancelled. Reopen it first, or link the quote to the job booked now.');
+      return failure('Only a signed quote can go on a job.');
     }
-    return failure(`Linking the booking failed: ${res.error.message}`);
+    return failure(`Linking the quote failed: ${res.error.message}`);
   }
-  const answer = res.data as { job_id?: string | null; from_job?: string | null } | null;
-  const from = answer?.from_job ?? null;
-  const now = answer?.job_id ?? job_id;
+  const from = (res.data as { from_job?: string | null } | null)?.from_job ?? null;
   refresh(job_id);
   if (from) revalidatePath(`/jobs/${from}`);
-  revalidatePath('/appointments');
-  if (now !== job_id) {
-    // The quote went on the job the crew already works; this job is gone.
-    revalidatePath(`/jobs/${now}`);
-    redirect(`/jobs/${now}`);
-  }
-  return success('Booking linked. The date, days and crew now follow it.');
+  return success('Quote linked. The crew sees the signed scope on this job after their next sync.');
 }
 
 /**
- * Takes a booking off this job (unlink_job_booking: owner and office, audited): it becomes a job of
- * its own, so every install booked in ServiceMinder is still a job. The only booking of a job with
- * no quote cannot be taken off.
+ * Takes the quote off a booked job (unlink_job_quote: owner and office, audited). The job keeps its
+ * booking, date and crew; the signed quote waits on Jobs for its booking again, and Koala never
+ * puts it back on this job by itself.
  */
-export async function unlinkBooking(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+export async function unlinkQuote(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
   const s = await staff();
   if (!s) return failure(await actionRefusal(NOT_STAFF));
-  const parsed = parseWith(unlinkBookingForm, formToObject(fd));
+  const parsed = parseWith(unlinkQuoteForm, formToObject(fd));
   if (!parsed.ok) return failure(parsed.error);
-  const { job_id, appointment_id } = parsed.data;
-  const res = await s.db.rpc('unlink_job_booking', { p_appointment: appointment_id });
+  const { job_id } = parsed.data;
+  const res = await s.db.rpc('unlink_job_quote', { p_job: job_id });
   if (res.error) {
-    if (res.error.code === 'P0002') return failure('That booking was not found. Reload the page.');
+    if (res.error.code === 'P0002') return failure('That job was not found. Reload the page.');
     if (res.error.code === '42501') return failure(NOT_STAFF);
-    if (res.error.code === '22023') return failure('This is the job’s only booking and it has no Koala quote: the booking is the job. Cancel the job instead if it will not go ahead.');
-    return failure(`Unlinking the booking failed: ${res.error.message}`);
+    if (res.error.code === '22023') {
+      if (/areas/.test(res.error.message)) return failure('The crew already entered actuals on this quote’s areas, so it stays on this job.');
+      return failure('A job signed in Koala with no booking keeps its quote.');
+    }
+    return failure(`Unlinking the quote failed: ${res.error.message}`);
   }
-  const to = (res.data as { job_id?: string | null } | null)?.job_id ?? null;
   refresh(job_id);
-  if (to) revalidatePath(`/jobs/${to}`);
-  revalidatePath('/appointments');
-  return success('Booking unlinked. It is now a job of its own on Jobs.');
+  return success('Quote unlinked. It waits on Jobs for its booking again; this job keeps its booking, date and crew.');
 }
 
 /**

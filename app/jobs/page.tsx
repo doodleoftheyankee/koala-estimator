@@ -29,7 +29,8 @@ import {
   type OpenStage,
 } from '@/lib/office/jobs';
 import type { MoneyGroup } from '@/lib/office/figures';
-import { loadJobList, type JobListItem } from './data';
+import { loadJobList, loadWaiting, type JobListItem } from './data';
+import { WaitingSection } from './Waiting';
 
 export const metadata: Metadata = { title: 'Jobs' };
 
@@ -83,7 +84,8 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   const sp = await searchParams;
   const showAll = parseShowAll(sp.all);
   const stage = parseStage(sp.stage);
-  const { jobs, partial, error } = await loadJobList(db, showAll);
+  const [{ jobs, partial, error }, waiting] = await Promise.all([loadJobList(db, showAll), loadWaiting(db)]);
+  const sm = waiting.followsServiceMinder;
   const today = nyDate(new Date());
   const rows = jobs.map((j) => toRow(j, today));
   const groups = byStage(rows);
@@ -97,7 +99,11 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
     <main className="@container mx-auto max-w-6xl space-y-6 px-4 py-6 md:px-6">
       <PageHeader
         title="Jobs"
-        description="A job starts when a customer signs in Koala or an install is booked in ServiceMinder. A booked job takes its date and crew from ServiceMinder; give any other job a start date and a crew. Check the crew’s numbers when they finish."
+        description={
+          sm
+            ? 'Each install booked in ServiceMinder is a job: its date and crew come from ServiceMinder. A quote signed in Koala waits below until it is on its booked job. Check the crew’s numbers when they finish.'
+            : 'A job starts when a customer signs. Give it a start date and a crew, then check the crew’s numbers when they finish.'
+        }
         actions={
           <ButtonLink href="/crew" variant="ghost" size="sm" icon={Smartphone} prefetch={false}>
             Open the crew app
@@ -109,7 +115,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         <KpiStrip
           title="Figures for open jobs"
           items={OPEN_STAGES.map((s) => kpiItem(s, kpis[s]))}
-          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices; a job booked in ServiceMinder has none until its quote is signed in Koala.`}
+          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? '; a job booked in ServiceMinder has none until its signed quote is on it' : ''}.`}
         />
       ) : null}
 
@@ -135,8 +141,24 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         </Banner>
       ) : null}
 
+      {waiting.error ? (
+        <Banner tone="bad" title="Could not load the signed quotes waiting for a booking">
+          {waiting.error}
+        </Banner>
+      ) : sm ? (
+        <WaitingSection quotes={waiting.quotes} jobs={waiting.jobs} today={today} />
+      ) : null}
+
       {!error && jobs.length === 0 ? (
-        <EmptyState icon={Hammer} title="No jobs yet" hint="A job appears here as soon as a customer signs a quote, or an install booked in ServiceMinder is imported on Schedule." />
+        <EmptyState
+          icon={Hammer}
+          title="No jobs yet"
+          hint={
+            sm
+              ? 'A job appears here as soon as an install booked in ServiceMinder is imported on Schedule.'
+              : 'A job appears here as soon as a customer signs a quote.'
+          }
+        />
       ) : null}
       {!error && jobs.length > 0 && shown.length === 0 && stage ? (
         <EmptyState

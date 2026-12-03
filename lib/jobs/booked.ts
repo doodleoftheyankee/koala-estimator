@@ -4,12 +4,12 @@
 // that moved or went away. The database keeps a booked job's date, days and crew following its
 // bookings (supabase/migrations/20261205000001_booked_jobs.sql); here they are only read. Pure.
 import { z } from 'zod';
-import { matchedOn, type MatchFields } from '@/lib/appointments/matchKeys';
 import { BOOKING_FLAGS, type BookingFlag } from './crew';
+import { contactKey } from './waiting';
 
 /** The embed of a job's bookings on a jobs select (PostgREST: job_bookings, then its appointment). */
 export const BOOKINGS_EMBED =
-  'bookings:job_bookings(appointment_id, linked_at, appointment:appointments(id, source, external_id, kind, status, starts_at, service, customer_name, phone, email, street, street2, city, state, zip, crew:crews(name)))';
+  'bookings:job_bookings(appointment_id, linked_at, appointment:appointments(id, source, external_id, external_contact_id, kind, status, starts_at, service, customer_name, phone, email, street, street2, city, state, zip, crew:crews(name)))';
 
 const textOrNull = z
   .string()
@@ -26,6 +26,7 @@ export const jobBookingSchema = z.object({
       id: z.guid(),
       source: z.string(),
       external_id: z.string(),
+      external_contact_id: z.string().nullable().optional(),
       kind: z.enum(['estimate', 'install', 'other']),
       status: z.enum(['scheduled', 'removed']),
       starts_at: z.string(),
@@ -55,6 +56,8 @@ export interface JobBooking {
   /** "serviceminder" (the download) or "serviceminder.email" (the email feed). */
   source: string;
   externalId: string;
+  /** Its ServiceMinder customer (lib/jobs/waiting.ts contactKey), when the booking names one. */
+  contact: string | null;
   /** Still booked: an install, scheduled (not removed from ServiceMinder). */
   active: boolean;
   removed: boolean;
@@ -70,6 +73,7 @@ function toBooking(a: NonNullable<z.output<typeof jobBookingSchema>['appointment
     id: a.id,
     source: a.source,
     externalId: a.external_id,
+    contact: contactKey(a.source, a.external_contact_id),
     active: a.kind === 'install' && a.status === 'scheduled',
     removed: a.status === 'removed',
     startsAt: a.starts_at,
@@ -124,7 +128,7 @@ export const BOOKING_FLAG_TEXT: Record<BookingFlag, { title: string; body: strin
   },
   booking_removed: {
     title: 'The booking is no longer in ServiceMinder',
-    body: 'The last import no longer lists this install. Book it again in ServiceMinder, or cancel the job here if it will not go ahead.',
+    body: 'The last import no longer lists this install, and the crew had already started it. Book it again in ServiceMinder, or finish or cancel the job here.',
   },
 };
 
@@ -134,17 +138,3 @@ export function isBookingFlag(v: unknown): v is BookingFlag {
 
 /** Why the date and crew cannot be changed in Koala. */
 export const FOLLOWS_BOOKING_TEXT = 'The date, days and crew follow the ServiceMinder booking. Change them in ServiceMinder, then import.';
-
-/** What a booking has in common with a job's customer, in words. */
-export type LinkMatch = 'phone' | 'email' | 'address';
-
-/**
- * The install bookings the office may link to a job, those for the job's customer first (the same
- * phone, email, or street and ZIP), each saying what matches; the others after, each group in the
- * order given. Only a suggestion: the database joins a quote and a booking by itself only at the
- * same house, never on a phone or an email alone (a landlord or a family books several houses).
- */
-export function rankLinkCandidates<T extends { match: MatchFields }>(candidates: readonly T[], customer: MatchFields): Array<T & { matches: LinkMatch[] }> {
-  const scored = candidates.map((c) => ({ ...c, matches: matchedOn(c.match, customer) }));
-  return [...scored.filter((c) => c.matches.length > 0), ...scored.filter((c) => c.matches.length === 0)];
-}

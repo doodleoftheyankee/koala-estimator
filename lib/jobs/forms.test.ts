@@ -8,14 +8,14 @@ import {
   crewFieldName,
   crewNotesForm,
   excludeForm,
-  linkBookingForm,
+  linkQuoteForm,
   markLostForm,
   membershipChanges,
   parseCrewChoices,
   parseMembershipForm,
   scheduleForm,
   statusForm,
-  unlinkBookingForm,
+  unlinkQuoteForm,
   valuesChanged,
 } from './forms';
 
@@ -182,14 +182,12 @@ describe('crew membership', () => {
   });
 });
 
-describe('linking and unlinking a ServiceMinder booking', () => {
-  const APPT = '33333333-3333-4333-8333-3333333333e1';
-  it('needs a job and a booking picked', () => {
-    expect(parseWith(linkBookingForm, { job_id: JOB, appointment_id: APPT })).toEqual({ ok: true, data: { job_id: JOB, appointment_id: APPT } });
-    const none = parseWith(linkBookingForm, { job_id: JOB, appointment_id: '' });
-    expect(none.ok).toBe(false);
-    if (!none.ok) expect(none.error).toMatch(/Pick a booking to link/);
-    expect(parseWith(unlinkBookingForm, { job_id: JOB, appointment_id: APPT }).ok).toBe(true);
-    expect(parseWith(unlinkBookingForm, { job_id: JOB, appointment_id: 'x' }).ok).toBe(false);
+describe('linking and unlinking a signed quote on a booked job', () => {
+  const QUOTE = '33333333-3333-4333-8333-3333333333e1';
+  it('needs the job and the quote', () => {
+    expect(parseWith(linkQuoteForm, { job_id: JOB, quote_id: QUOTE })).toEqual({ ok: true, data: { job_id: JOB, quote_id: QUOTE } });
+    expect(parseWith(linkQuoteForm, { job_id: JOB, quote_id: '' }).ok).toBe(false);
+    expect(parseWith(unlinkQuoteForm, { job_id: JOB }).ok).toBe(true);
+    expect(parseWith(unlinkQuoteForm, { job_id: 'x' }).ok).toBe(false);
   });
 });

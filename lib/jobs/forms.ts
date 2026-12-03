@@ -26,16 +26,15 @@ export const scheduleForm = z.object({
   scheduled_days: optionalNumberField('Scheduled days', { gt: 0, max: 99 }),
 });
 
-/** Link a ServiceMinder install booking to a job (link_job_booking). */
-export const linkBookingForm = z.object({
+/** Put a signed quote on a booked job (link_job_quote). */
+export const linkQuoteForm = z.object({
   job_id: uuidField('Job'),
-  appointment_id: blankToNull.pipe(z.guid({ error: 'Pick a booking to link' })),
+  quote_id: uuidField('Quote'),
 });
 
-/** Take a booking off its job (unlink_job_booking): it becomes a job of its own. */
-export const unlinkBookingForm = z.object({
+/** Take the quote off a booked job (unlink_job_quote): it waits for a booking again. */
+export const unlinkQuoteForm = z.object({
   job_id: uuidField('Job'),
-  appointment_id: uuidField('Booking'),
 });
 
 export const statusForm = z.object({
