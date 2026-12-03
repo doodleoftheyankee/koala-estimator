@@ -99,6 +99,7 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
       try {
         const mine = await db().estimates.where('ownerId').equals(profile.userId).toArray();
         const action = appointmentAction(appt, localEstimatesByAppointment(mine));
+        if (action.kind === 'elsewhere') return; // its card offers no button
         if (action.kind === 'start') {
           await createEstimate(appt);
           return;

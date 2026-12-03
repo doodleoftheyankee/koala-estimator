@@ -141,11 +141,12 @@ describe('GET /api/field/appointments', () => {
         flashMessage: null,
         customFields: [{ label: 'How did you hear about us?', value: 'Neighbor' }],
         estimateId: null,
+        estimateElsewhere: false,
       },
     ]);
   });
 
-  it("a visit linked to an estimate the caller cannot read (another estimator's) is sent without it, so the phone offers Start estimate", async () => {
+  it("a visit linked to an estimate the caller cannot read (the owner's, the office's, or another estimator's) is sent without it, saying someone else made one", async () => {
     const MINE = 'c7000000-0000-0000-0000-000000000001';
     const THEIRS = 'c7000000-0000-0000-0000-000000000002';
     db.result = {
@@ -158,7 +159,9 @@ describe('GET /api/field/appointments', () => {
     };
     const body = fieldAppointmentsResponseSchema.parse(await (await GET(req())).json());
     expect(body.appointments.map((a) => a.estimateId)).toEqual([null, MINE]);
+    expect(body.appointments.map((a) => a.estimateElsewhere)).toEqual([true, false]);
     expect(db.calls.find((c) => c[0] === 'select')![1]).toContain('estimate:estimates(id)');
+    expect(db.calls.find((c) => c[0] === 'select')![1]).toContain('estimate_id');
   });
 
   it('none booked: an empty list (the phone replaces its copy with it)', async () => {

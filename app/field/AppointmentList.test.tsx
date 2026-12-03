@@ -170,3 +170,23 @@ describe('booked visits on the field app home', () => {
     expect(headings.some((h) => /estimates/i.test(h))).toBe(false);
   });
 });
+
+describe('a visit whose estimate the owner or the office made', () => {
+  it('says so with no Start estimate, and is not under Visited, no estimate yet', () => {
+    const html = render({
+      cache: {
+        fetchedAt: cache.fetchedAt,
+        items: [
+          visit(8, '2026-11-30T15:00:00.000Z', '2026-11-30', { estimateElsewhere: true }), // visited, the owner's estimate
+          visit(9, '2026-12-02T15:00:00.000Z', '2026-12-02', { estimateElsewhere: true }), // tomorrow, the office's estimate
+        ],
+      },
+    });
+    const t = text(html);
+    expect(t).not.toContain('Visited, no estimate yet');
+    expect(t).not.toContain('Pat Example8');
+    expect(t).toContain('Pat Example9');
+    expect(t).toContain('Someone else started the estimate for this visit.');
+    expect(t).not.toContain('Start estimate');
+  });
+});

@@ -12,6 +12,7 @@ import {
   callUrl,
   directionsUrl,
   durationLabel,
+  ELSEWHERE_TEXT,
   fieldAppointmentWindow,
   groupAppointments,
   localEstimatesByAppointment,
@@ -212,5 +213,29 @@ describe('as of', () => {
     expect(asOfLine(fetchedAt, { online: true, now: at + STALE_AFTER_MS + 1 })).toBe('Booked visits as of Dec 1 · 8:02 AM');
     expect(asOfLine(null, { online: false, now: at })).toBeNull();
     expect(asOfLine('garbage', { online: false, now: at })).toBeNull();
+  });
+});
+
+describe('a visit whose estimate someone else made (the owner or the office linked it)', () => {
+  const elsewhere = visit(id(9), '2026-11-30T15:00:00.000Z', '2026-11-30', { estimateId: null, estimateElsewhere: true });
+
+  it('is not "Visited, no estimate yet", and offers no second estimate', () => {
+    expect(groupAppointments([elsewhere], TODAY)).toEqual([]);
+    expect(upcomingCount([elsewhere], TODAY)).toBe(0);
+    expect(appointmentAction(elsewhere, new Map())).toEqual({ kind: 'elsewhere' });
+  });
+
+  it('upcoming, it stays on the list, saying so', () => {
+    const later = { ...elsewhere, startsAt: '2026-12-03T15:00:00.000Z', localDay: '2026-12-03' };
+    expect(groupAppointments([later], TODAY).map((g) => g.key)).toEqual(['week']);
+    expect(appointmentAction(later, new Map())).toEqual({ kind: 'elsewhere' });
+    expect(ELSEWHERE_TEXT).toBe('Someone else started the estimate for this visit.');
+  });
+
+  it('a phone that started its own estimate from it opens that one', () => {
+    expect(appointmentAction(elsewhere, new Map([[elsewhere.id, 'b7000000-0000-4000-8000-000000000009']]))).toEqual({
+      kind: 'open',
+      estimateId: 'b7000000-0000-4000-8000-000000000009',
+    });
   });
 });

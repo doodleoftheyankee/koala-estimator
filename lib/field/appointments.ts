@@ -7,9 +7,11 @@
 //  - Groups: This week (today and the next 6 days), Later (to 30 days ahead: the server sends
 //    today and the next 30, so the phone has every visit the Schedule's Next 30 days lists), and
 //    Visited, no estimate yet (the past 7 days, the visits with no estimate linked or started on
-//    this phone). A past visit with an estimate is not shown.
+//    this phone). A past visit with an estimate is not shown, whoever's estimate it is.
 //  - The button opens the estimate started from the visit when this phone has one (its draft's
-//    appointmentId), or the one the office's copy is linked to; otherwise it starts one.
+//    appointmentId), or the one the office's copy is linked to; with an estimate this phone cannot
+//    open (the owner's or the office's, linked on the Schedule) there is no button, only a line
+//    saying so: a second estimate for the house would never be linked; otherwise it starts one.
 import { formatShortDateTime, formatTime } from '@/lib/format';
 import { addDays, dayLabel, isYmd, nyDate, nyStartOfDay } from '@/lib/jobs/dates';
 import { mapsUrl, telUrl } from '@/lib/jobs/crew';
@@ -58,8 +60,9 @@ export function appointmentGroupOf(day: string, today: string, hasEstimate = fal
   return day < addDays(today, WEEK_DAYS) ? 'week' : 'later';
 }
 
-/** True when the visit has an estimate: linked on the server, or started from it on this phone. */
-const hasEstimate = (a: Pick<FieldAppointment, 'id' | 'estimateId'>, local: ReadonlyMap<string, string>) => a.estimateId !== null || local.has(a.id);
+/** True when the visit has an estimate: linked on the server (this phone's to open or not), or started from it on this phone. */
+const hasEstimate = (a: Pick<FieldAppointment, 'id' | 'estimateId' | 'estimateElsewhere'>, local: ReadonlyMap<string, string>) =>
+  a.estimateId !== null || a.estimateElsewhere === true || local.has(a.id);
 
 /**
  * The visits by group, in time order, leaving out what is not shown and empty groups. `local` is
@@ -123,17 +126,25 @@ export function callLabel(a: Pick<FieldAppointment, 'customer'>): string {
   return `Call ${a.customer.firstName.trim() || 'the customer'}`;
 }
 
-/** What the card's button does. */
-export type AppointmentAction = { kind: 'open'; estimateId: string } | { kind: 'start' };
+/** What the card's button does ('elsewhere': no button, someone else made the visit's estimate). */
+export type AppointmentAction = { kind: 'open'; estimateId: string } | { kind: 'start' } | { kind: 'elsewhere' };
+
+/** What a visit's card says when someone else made its estimate (as the Schedule says it). */
+export const ELSEWHERE_TEXT = 'Someone else started the estimate for this visit.';
 
 /**
  * Open the estimate started from this visit: this phone's (by its draft's appointmentId), else the
- * one the office's copy is linked to; otherwise start one.
+ * one the office's copy is linked to; none when the visit's estimate is one this phone cannot open;
+ * otherwise start one.
  */
-export function appointmentAction(a: Pick<FieldAppointment, 'id' | 'estimateId'>, localByAppointment: ReadonlyMap<string, string>): AppointmentAction {
+export function appointmentAction(
+  a: Pick<FieldAppointment, 'id' | 'estimateId' | 'estimateElsewhere'>,
+  localByAppointment: ReadonlyMap<string, string>,
+): AppointmentAction {
   const local = localByAppointment.get(a.id);
   if (local) return { kind: 'open', estimateId: local };
   if (a.estimateId) return { kind: 'open', estimateId: a.estimateId };
+  if (a.estimateElsewhere) return { kind: 'elsewhere' };
   return { kind: 'start' };
 }
 

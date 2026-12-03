@@ -15,6 +15,7 @@ import type { FieldAppointment } from '@/lib/appointments/wire';
 import {
   addressLine,
   appointmentAction,
+  ELSEWHERE_TEXT,
   asOfLine,
   callLabel,
   callUrl,
@@ -162,15 +163,21 @@ function AppointmentCard({
           <span className="inline-flex min-h-12 items-center justify-center rounded-control px-3 text-center text-[15px] font-semibold text-ink-2">No address</span>
         )}
       </div>
-      <Button
-        variant={action.kind === 'start' ? 'ink' : 'secondary'}
-        size="sm"
-        block
-        icon={FilePenLine}
-        onClick={() => onAppointment(appt)}
-      >
-        {action.kind === 'start' ? 'Start estimate' : 'Open estimate'}
-      </Button>
+      {action.kind === 'elsewhere' ? (
+        <p className="text-[15px] font-semibold text-ink-2" data-testid="estimate-elsewhere">
+          {ELSEWHERE_TEXT}
+        </p>
+      ) : (
+        <Button
+          variant={action.kind === 'start' ? 'ink' : 'secondary'}
+          size="sm"
+          block
+          icon={FilePenLine}
+          onClick={() => onAppointment(appt)}
+        >
+          {action.kind === 'start' ? 'Start estimate' : 'Open estimate'}
+        </Button>
+      )}
     </div>
   );
 }

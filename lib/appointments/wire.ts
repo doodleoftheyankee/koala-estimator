@@ -63,6 +63,12 @@ export const fieldAppointmentSchema = z.object({
    * another estimator's: a visit moved to someone else keeps the first one's estimate).
    */
   estimateId: z.guid().nullable(),
+  /**
+   * The visit has an estimate the caller cannot open: the owner or the office linked one of theirs,
+   * or the visit moved from another estimator. The phone offers no second estimate for it. Absent
+   * from a phone's copy made before it was sent: none.
+   */
+  estimateElsewhere: z.boolean().optional(),
 });
 export type FieldAppointment = z.infer<typeof fieldAppointmentSchema>;
 
@@ -186,7 +192,7 @@ export function splitName(name: string | null | undefined): { firstName: string;
  * cannot open.
  */
 export const FIELD_APPOINTMENT_COLUMNS =
-  'id, starts_at, duration_minutes, duration_text, timeframe, service, customer_name, email, phone, street, street2, city, state, zip, notes, flash_message, custom_fields, estimate:estimates(id)';
+  'id, starts_at, duration_minutes, duration_text, timeframe, service, customer_name, email, phone, street, street2, city, state, zip, notes, flash_message, custom_fields, estimate_id, estimate:estimates(id)';
 
 export const fieldAppointmentDbRowSchema = z.object({
   id: z.guid(),
@@ -206,6 +212,8 @@ export const fieldAppointmentDbRowSchema = z.object({
   notes: textOrNull,
   flash_message: textOrNull,
   custom_fields: customFieldsInput,
+  /** The visit's estimate link, whoever's estimate it is (the column: the caller reads the visit). */
+  estimate_id: z.guid().nullable().optional(),
   /** The visit's estimate when the caller may read it (an embedded to-one row: an object, a one-item list or null). */
   estimate: z.preprocess(
     (v) => (Array.isArray(v) ? (v[0] ?? null) : v),
@@ -237,6 +245,7 @@ export function toFieldAppointment(r: FieldAppointmentDbRow, timeZone: string = 
     flashMessage: r.flash_message,
     customFields: fieldCustomFields(r.custom_fields),
     estimateId: r.estimate?.id ?? null,
+    estimateElsewhere: (r.estimate_id ?? null) !== null && !r.estimate,
   };
 }
 
