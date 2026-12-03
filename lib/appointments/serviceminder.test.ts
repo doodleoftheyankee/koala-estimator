@@ -221,6 +221,13 @@ describe('parseServiceMinderExport: rows', () => {
       { line: 6, message: 'Appointment 5 has no ScheduledStart. Left out.' },
       { line: 7, message: 'Alex Sample: appointment 1 is also on row 2; only that row is used.' },
     ]);
+    // The rows left out that have an Id: an automatic update keeps what Koala has for them (never
+    // marks it removed for a row it could not read). Row 7's Id is used by row 2.
+    expect(r.leftOut).toEqual([
+      { line: 4, externalId: '3' },
+      { line: 5, externalId: '4' },
+      { line: 6, externalId: '5' },
+    ]);
   });
 
   it('keeps a row whose length is not a real one, with no length, and says so (one bad cell never stops the import)', () => {
@@ -242,6 +249,10 @@ describe('parseServiceMinderExport: rows', () => {
     expect(r.problems[0]!.message).toContain('4 values but the header has 3 columns');
     // Too few values: the missing cells are empty, so this one has no start.
     expect(r.problems[1]).toEqual({ line: 4, message: 'Appointment 3 has no ScheduledStart. Left out.' });
+    expect(r.leftOut).toEqual([
+      { line: 3, externalId: '2' },
+      { line: 4, externalId: '3' },
+    ]);
   });
 
   it('skips blank rows silently and counts rows as a spreadsheet does', () => {

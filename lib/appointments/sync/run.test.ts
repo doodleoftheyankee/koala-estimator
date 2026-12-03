@@ -211,7 +211,7 @@ describe('runServiceMinderSync', () => {
 
   it('applies what it read holding every appointment changed in Koala since this run started', async () => {
     await runServiceMinderSync('now', deps());
-    expect(store.applied[0]!.hold).toEqual({ as_of: NOW.toISOString(), fields: [] });
+    expect(store.applied[0]!.hold).toEqual({ as_of: NOW.toISOString(), fields: [], keep: [] });
   });
 
   it('a download kept from an earlier run never takes back what Koala has newer: what changed since it was asked for is held', async () => {
@@ -230,8 +230,21 @@ describe('runServiceMinderSync', () => {
     await runServiceMinderSync('open', deps());
     expect(last()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
     const run2 = store.applied[1]!;
-    expect(run2.hold).toEqual({ as_of: kept.asOf, fields: [] });
+    expect(run2.hold).toEqual({ as_of: kept.asOf, fields: [], keep: [] });
     expect(Date.parse(run2.hold.as_of)).toBeLessThan(run1.at);
+  });
+
+  it('a row ServiceMinder sends that cannot be read: its booking is kept as Koala has it, never marked removed, and the status says so', async () => {
+    mock.set({ csv: SAMPLE.replace('12/2/2026 7:00:00 AM', '12/2/2026 7:00 AM EST') });
+    await runServiceMinderSync('open', deps());
+    expect(store.applied[0]!.complete).toBe(true);
+    expect(store.applied[0]!.rows.map((r) => r.external_id)).not.toContain('90003');
+    expect(store.applied[0]!.hold.keep).toEqual(['90003']);
+    expect(last()).toMatchObject({ status: 'ok', error_kind: 'left_out', counts: { problems: 1 } });
+    expect(last().error).toMatch(/1 appointment ServiceMinder sent could not be read \(90003\)/);
+    expect(last().error).toMatch(/kept as it was/);
+    // Nothing in the status names the customer.
+    expect(last().error).not.toMatch(/Sample|Example|Placeholder/);
   });
 
   it('a download not ready in time is kept for the next run', async () => {

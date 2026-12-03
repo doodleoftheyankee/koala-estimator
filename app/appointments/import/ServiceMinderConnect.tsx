@@ -222,7 +222,7 @@ export function ServiceMinderConnect({ role, secretSet, here = true, connection,
   );
 }
 
-/** Connected or not, on or off, last updated and the last problem, in plain words. */
+/** Connected or not, on or off, last updated, the last problem and any rows with a problem, in plain words. */
 export function StatusLines({ words, connection }: { words: SyncWords | null; connection: ConnectProps['connection'] }) {
   if (!words) return null;
   return (
@@ -243,6 +243,7 @@ export function StatusLines({ words, connection }: { words: SyncWords | null; co
           {words.problem.text}
         </Banner>
       ) : null}
+      {words.problems ? <p className="text-[15px] font-medium text-ink-2">{words.problems}</p> : null}
     </div>
   );
 }

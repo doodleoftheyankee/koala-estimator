@@ -507,6 +507,38 @@ begin
   assert a.status = 'scheduled' and a.notes is null and a.custom_fields = '{}', 'S-6 is new, as the list has it';
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- Complete data with a row that could not be read (its Id kept): that appointment is kept as it is,
+-- never marked removed; without the Id kept, the same data marks it removed
+-- ---------------------------------------------------------------------------
+select set_config('sm.before_keep', (select string_agg(external_id || ':' || status || ':' || content_hash, ',' order by external_id) from appointments where source = 'smsynctest'), false);
+set role service_role;
+select set_config('sm.a10', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('S-1', '2027-03-02T16:00:00Z', 'Alex Sample', 'Side gate, dog in yard') || '{"custom_fields": {"Attic access": "Attic hatch in closet"}}',
+  pg_temp.sm_row('S-3', '2027-03-06T14:00:00Z', 'Pat Example'), pg_temp.sm_row('S-5', '2027-03-07T14:00:00Z', 'Robin Example')),
+  true, '{"keep": ["S-6", "S-1", "S-404"]}')::text, false);
+reset role;
+do $$
+declare r jsonb := current_setting('sm.a10')::jsonb;
+begin
+  assert r - 'import_id' = '{"added": 0, "updated": 0, "unchanged": 3, "removed": 0, "complete": true, "held": 1}',
+    'S-6 (not readable) is held, S-1 is in the data anyway, S-404 is not stored: ' || r::text;
+  assert (select string_agg(external_id || ':' || status || ':' || content_hash, ',' order by external_id) from appointments where source = 'smsynctest')
+         = current_setting('sm.before_keep'), 'nothing changed: S-6 is still booked as it was';
+end $$;
+set role service_role;
+select set_config('sm.a11', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('S-1', '2027-03-02T16:00:00Z', 'Alex Sample', 'Side gate, dog in yard') || '{"custom_fields": {"Attic access": "Attic hatch in closet"}}',
+  pg_temp.sm_row('S-3', '2027-03-06T14:00:00Z', 'Pat Example'), pg_temp.sm_row('S-5', '2027-03-07T14:00:00Z', 'Robin Example')),
+  true)::text, false);
+reset role;
+do $$
+declare r jsonb := current_setting('sm.a11')::jsonb;
+begin
+  assert r - 'import_id' = '{"added": 0, "updated": 0, "unchanged": 3, "removed": 1, "complete": true, "held": 0}', 'without it, S-6 is removed: ' || r::text;
+  assert (select status from appointments where source = 'smsynctest' and external_id = 'S-6') = 'removed', 'S-6 removed';
+end $$;
+
 -- Bad input is refused as the import refuses it, and stores nothing.
 set role service_role;
 do $$ begin
@@ -538,6 +570,11 @@ do $$ begin
   begin
     perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"fields": "notes"}');
     assert false, 'fields that are not a list were taken';
+  exception when sqlstate '22023' then null;
+  end;
+  begin
+    perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"keep": {"S-1": true}}');
+    assert false, 'Ids to keep that are not a list were taken';
   exception when sqlstate '22023' then null;
   end;
 end $$;

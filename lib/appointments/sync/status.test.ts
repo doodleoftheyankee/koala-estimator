@@ -85,6 +85,19 @@ describe('describeSync', () => {
     expect(s.problem).toMatchObject({ tone: 'info', title: "Read ServiceMinder's appointment list instead of the download" });
   });
 
+  it('says when a row ServiceMinder sent could not be read (its booking kept as it was)', () => {
+    const s = say({ last_error_kind: 'left_out', last_error: '1 appointment ServiceMinder sent could not be read (90003), so it was left out and kept as it was.', last_counts: { problems: 1 } });
+    expect(s.problem).toEqual({ tone: 'warn', title: 'Some appointments from ServiceMinder could not be read', text: '1 appointment ServiceMinder sent could not be read (90003), so it was left out and kept as it was.' });
+  });
+
+  it('says how many rows had a problem whenever there were any', () => {
+    expect(say().problems).toBeNull();
+    expect(say({ last_counts: { problems: 2 } }).problems).toBe(
+      '2 rows ServiceMinder sent had a problem in the last update (left out, or an install with no crew). Importing a download of the same days by hand lists each one.',
+    );
+    expect(say({ last_status: 'partial', last_error_kind: 'incomplete', last_error: 'x', last_counts: { problems: 1 } }).problems).toMatch(/^1 row ServiceMinder sent had a problem/);
+  });
+
   it('lists the names that need a choice', () => {
     expect(say({ needs_choice: { services: ['Attic Plus'], people: ['Jordan Placeholder', 'Sam Placeholder'] } }).needsChoice).toBe(
       'New in ServiceMinder, waiting for your choice: 1 service (Attic Plus) and 2 people (Jordan Placeholder, Sam Placeholder). Their appointments are listed as Other, or with nobody assigned, until you choose.',

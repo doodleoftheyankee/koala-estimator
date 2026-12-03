@@ -12,11 +12,12 @@ import 'server-only';
 //      are marked removed only when the data is complete, and an appointment Koala changed after the
 //      data was asked for (by the office's import or another update, from newer data) is held as it
 //      is, so data kept from an earlier run never takes anything back;
-//   6. record the outcome (appointment_sync_finish): counts, the names that need a choice, and any
-//      error in plain words. Never the key; the audit log gets counts only.
+//   6. record the outcome (appointment_sync_finish): counts, the names that need a choice, any row
+//      that could not be read (kept as it was: never marked removed for it), and any error in plain
+//      words. Never the key; the audit log gets counts only.
 // Nothing here throws: every failure is recorded and answered.
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
+import { BUSINESS_TIME_ZONE, businessDate, plural } from '@/lib/format';
 import { addDays, nyStartOfDay } from '@/lib/jobs/dates';
 import { buildPreview, type ImportPreview } from '@/lib/office/appointmentImport';
 import { loadExisting, loadImportContext, type ImportContext } from '../importData';
@@ -42,6 +43,7 @@ export type SyncErrorKind =
   | 'apply_failed'
   | 'context_failed'
   | 'download_fallback'
+  | 'left_out'
   | 'incomplete'
   | 'error';
 
@@ -74,6 +76,8 @@ export interface SyncHold {
   as_of: string;
   /** Fields the data does not carry (the appointment list's): a stored appointment keeps its own. */
   fields: HeldField[];
+  /** Ids of rows the data has but that could not be read: kept as Koala has them, never marked removed. */
+  keep: string[];
 }
 
 /** What a run reads and writes in Koala's database (the server's client: supabaseSyncStore). */
@@ -145,6 +149,9 @@ async function credentials(deps: RunDeps): Promise<Credentials> {
   return { ok: true, apiKey, userId: c.sm_user_id };
 }
 
+/** "90003", "90003, 90004 and 3 more" (at most five Ids). */
+const idList = (ids: readonly string[]) => (ids.length <= 5 ? ids.join(', ') : `${ids.slice(0, 5).join(', ')} and ${ids.length - 5} more`);
+
 /** "a", "a or b", "a, b or c". */
 const orList = (items: readonly string[]) => (items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`);
 
@@ -215,7 +222,15 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const fallback = got.downloadProblem
     ? `${SOURCE_LABEL}'s download could not be used, so Koala read its appointment list instead: ${got.downloadProblem.message} The list does not carry ${orList(lacks)}, so every appointment already in Koala keeps what it had for ${lacks.length === 1 ? 'it' : 'them'}.`
     : null;
-  const notes = (extra: string | null) => [extra, fallback].filter(Boolean).join(' ') || null;
+  // Rows ServiceMinder sent that could not be read: what Koala has for them is kept (never marked
+  // removed for want of a row), and the owner and the office are told which (Ids only: no customer).
+  const leftOut = [...new Set(plan.parse.leftOut.map((r) => r.externalId))];
+  const one = leftOut.length === 1;
+  const leftOutWords = leftOut.length
+    ? `${plural(leftOut.length, 'appointment')} ${SOURCE_LABEL} sent could not be read (${idList(leftOut)}), so ${one ? 'it was' : 'they were'} left out and kept as ${one ? 'it was' : 'they were'} in Koala, not marked removed. Check ${one ? 'it' : 'them'} in ${SOURCE_LABEL}.`
+    : null;
+  const notes = (extra: string | null) => [extra, leftOutWords, fallback].filter(Boolean).join(' ') || null;
+  const okKind: SyncErrorKind | null = leftOut.length ? 'left_out' : fallback ? 'download_fallback' : null;
   const counts = (a: Omit<ApplyAnswer, 'import_id'>) => ({
     row_count: plan.rows.length,
     ...a,
@@ -235,18 +250,18 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
         base,
       );
     }
-    return { ...NOTHING, ...base, status: 'ok', error_kind: fallback ? 'download_fallback' : null, error: notes(null), counts: zero, needs_choice: plan.needsChoice };
+    return { ...NOTHING, ...base, status: 'ok', error_kind: okKind, error: notes(null), counts: zero, needs_choice: plan.needsChoice };
   }
 
   let applied: ApplyAnswer;
   try {
-    applied = await deps.store.apply(plan.header, plan.rows, got.complete, { as_of: got.asOf, fields: plan.notCarried.fields });
+    applied = await deps.store.apply(plan.header, plan.rows, got.complete, { as_of: got.asOf, fields: plan.notCarried.fields, keep: leftOut });
   } catch (e) {
     return failed('apply_failed', `Koala could not save the update: ${safeWords(e, c)}. Nothing was changed.`, base);
   }
   const { import_id, ...n } = applied;
   if (got.complete) {
-    return { ...base, status: 'ok', error_kind: fallback ? 'download_fallback' : null, error: notes(null), counts: counts(n), needs_choice: plan.needsChoice, import_id };
+    return { ...base, status: 'ok', error_kind: okKind, error: notes(null), counts: counts(n), needs_choice: plan.needsChoice, import_id };
   }
   return {
     ...base,

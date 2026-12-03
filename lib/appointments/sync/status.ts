@@ -120,6 +120,8 @@ export interface SyncWords {
   problem: { tone: 'bad' | 'warn' | 'info'; title: string; text: string } | null;
   /** The names waiting for a choice, in a sentence; null when none. */
   needsChoice: string | null;
+  /** How many rows of the last update had a problem, in a sentence; null when none. */
+  problems: string | null;
   /** On, and the last success is older than the 15 minutes an open app waits (or there is none). */
   due: boolean;
   /** A run holds the lock (and has not been holding it longer than a run can take). */
@@ -140,9 +142,16 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
     problem = { tone: 'bad', title: s.lastFinishedAt ? `The ${at(s.lastFinishedAt, now, tz)} update did not work: ${title}` : title, text };
   } else if (s.lastStatus === 'partial') {
     problem = { tone: 'warn', title: 'Only new and changed appointments came in', text };
+  } else if (s.lastErrorKind === 'left_out') {
+    problem = { tone: 'warn', title: `Some appointments from ${SOURCE_LABEL} could not be read`, text };
   } else if (s.lastErrorKind === 'download_fallback') {
     problem = { tone: 'info', title: `Read ${SOURCE_LABEL}'s appointment list instead of the download`, text };
   }
+  const n = Number(s.lastCounts.problems);
+  const problems =
+    Number.isFinite(n) && n > 0
+      ? `${plural(n, 'row')} ${SOURCE_LABEL} sent had a problem in the last update (left out, or an install with no crew). Importing a download of the same days by hand lists each one.`
+      : null;
 
   const svc = s.needsChoice.services;
   const ppl = s.needsChoice.people;
@@ -161,6 +170,7 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
     updated,
     problem,
     needsChoice,
+    problems,
     due: on && (!s.lastSuccessAt || t - Date.parse(s.lastSuccessAt) > freshSeconds * 1000),
     running: !!s.runningSince && t - Date.parse(s.runningSince) < lockSeconds * 1000,
   };

@@ -56,7 +56,8 @@ updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner
 - **Removed appointments.** An appointment that ServiceMinder no longer lists on those days (or lists
   as cancelled, if its download has a status column) is marked **Removed from ServiceMinder**,
   exactly as a manual import marks it, but only when Koala knows it read everything (every page of
-  the download, no error). When it could not read everything (a download only partly fetched, or the
+  the download, no error). An appointment whose row ServiceMinder sent but Koala could not read is
+  never marked removed: it is kept as it was, and the status says which. When it could not read everything (a download only partly fetched, or the
   appointment list used instead and it came in more than one part), Koala brings in only new and
   changed appointments, marks nothing removed, and says so.
 
@@ -70,6 +71,8 @@ updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner
 | ServiceMinder was still preparing the download | Big accounts take time. Koala waits on the same download next time instead of asking for another. That download is as old as when it was asked for, so whatever changed in Koala since (an import by hand, or an update that read the appointment list meanwhile) is newer and is left as it is: a booking is never moved back to an older time or marked removed by it. |
 | ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on (it would clear it). Nothing was updated. Test the connection again; turn on again if the preview is right. (Only the download is checked this way: when the appointment list is read instead, a column it lacks is kept as it was on each appointment, and the status says which.) |
 | ServiceMinder sent no appointments | An empty download while appointments are booked: nothing was changed (it would have marked them all removed). |
+| Some appointments from ServiceMinder could not be read | ServiceMinder sent a row Koala cannot read (a start that is not a date and time, no service, a comma out of place). That appointment was left out and kept as it was in Koala (never marked removed for it); the message gives its ServiceMinder Id. Fix it in ServiceMinder; the next update reads it. |
+| "… rows ServiceMinder sent had a problem in the last update" | The count of rows that were left out or used without something (for example an install with no crew, which crews do not see). Importing a download of the same days by hand lists each one in its preview. |
 | Automatic updates are not set up on the server | `SERVICEMINDER_KEY_SECRET` is missing in Vercel (see below). |
 | Not on this copy of the app | A preview (or another copy that shares the live database) never connects, tests or runs updates. Use the live app. |
 | The saved ServiceMinder key cannot be read | `SERVICEMINDER_KEY_SECRET` was changed. Paste the key again (**Replace key**), test, turn on. |
@@ -134,7 +137,8 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   for complete data and adds and changes only otherwise; its `p_hold` says what it leaves as it is:
   `as_of`, when the data was asked for by the database's clock (the run's lock time, carried by a
   kept download), so an appointment changed after it is neither changed nor marked removed;
-  `fields`, the fields the appointment list does not carry, which a stored appointment keeps).
+  `fields`, the fields the appointment list does not carry, which a stored appointment keeps;
+  `keep`, the Ids of rows that could not be read, which complete data does not mark removed).
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
   (HTTP 200 errors with a ResultCode, a download not ready yet, paging by RowId, a missing column, a
   status column, JSON and zip downloads, the appointment list with Skip and Take). The unit tests

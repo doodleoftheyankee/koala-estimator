@@ -72,9 +72,21 @@ export interface CancelledRow {
   localDay: string;
 }
 
+/**
+ * A row left out as a problem that has an Id (no Service, a start that is not a date and time, a
+ * comma out of place): the appointment is in the file, only not readable. An automatic update keeps
+ * what Koala has for it, never marking it removed for want of a row it could not read.
+ */
+export interface LeftOutRow {
+  line: number;
+  externalId: string;
+}
+
 export interface ServiceMinderParse {
   rows: ParsedAppointment[];
   problems: ImportProblem[];
+  /** Rows left out (each is also a problem) that have an Id. */
+  leftOut: LeftOutRow[];
   /** Rows left out because the file's status column calls them cancelled, deleted or void. */
   cancelled: CancelledRow[];
   /** The standard columns the file has, in STANDARD_COLUMNS order (none when it could not be read). */
@@ -185,11 +197,12 @@ function distinct(values: Iterable<string>): string[] {
   return [...seen.values()];
 }
 
-function result(rows: ParsedAppointment[], problems: ImportProblem[], cancelled: CancelledRow[] = [], columns: StandardColumn[] = []): ServiceMinderParse {
+function result(rows: ParsedAppointment[], problems: ImportProblem[], cancelled: CancelledRow[] = [], columns: StandardColumn[] = [], leftOut: LeftOutRow[] = []): ServiceMinderParse {
   const days = rows.map((r) => r.localDay).sort();
   return {
     rows,
     problems,
+    leftOut,
     cancelled,
     columns,
     serviceNames: distinct(rows.map((r) => r.service)),
@@ -247,6 +260,7 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
 
   const rows: ParsedAppointment[] = [];
   const problems: ImportProblem[] = [];
+  const leftOut: LeftOutRow[] = [];
   const cancelled: CancelledRow[] = [];
   const seenIds = new Map<string, number>();
   const isCancelled = (fields: string[]) =>
@@ -262,9 +276,15 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
     const who = oneLine(cell('Name'));
     const problem = (message: string) =>
       problems.push({ line, message: who ? `${who}: ${message}` : `${message[0]!.toUpperCase()}${message.slice(1)}` });
+    // Left out, though the file lists it: the update keeps what Koala has for this Id.
+    const leaveOut = (externalId: string | null, message: string) => {
+      problem(message);
+      if (externalId) leftOut.push({ line, externalId });
+    };
 
     if (fields.slice(header.fields.length).some((f) => f.trim() !== '')) {
-      problem(
+      leaveOut(
+        oneLine(cell('Id')),
         `this row has ${fields.length} values but the header has ${header.fields.length} columns (a comma or quote out of place?). Left out.`,
       );
       continue;
@@ -276,13 +296,14 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
     }
     const service = oneLine(cell('Service'));
     if (!service) {
-      problem(`appointment ${externalId} has no Service. Left out.`);
+      leaveOut(externalId, `appointment ${externalId} has no Service. Left out.`);
       continue;
     }
     const startText = oneLine(cell('ScheduledStart'));
     const start = parseServiceMinderDateTime(startText, timeZone);
     if (!start) {
-      problem(
+      leaveOut(
+        externalId,
         startText
           ? `appointment ${externalId} starts at "${startText}", which is not a date and time. Left out.`
           : `appointment ${externalId} has no ScheduledStart. Left out.`,
@@ -340,14 +361,15 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
       customFields,
     });
   }
-  return result(rows, problems, cancelled, columns);
+  return result(rows, problems, cancelled, columns, leftOut);
 }
 
 /**
  * The same parse kept to the business days `keepDay` accepts: their rows and cancelled rows, the
  * names and days of those rows, the problems of kept rows and of rows that have no day (a row that
- * could not be read is never known to be on another day). The automatic update downloads the whole
- * account and keeps the days it speaks for, as a download of only those days would read.
+ * could not be read is never known to be on another day, so every row left out stays). The automatic
+ * update downloads the whole account and keeps the days it speaks for, as a download of only those
+ * days would read.
  */
 export function narrowParse(parse: ServiceMinderParse, keepDay: (localDay: string) => boolean): ServiceMinderParse {
   const rows = parse.rows.filter((r) => keepDay(r.localDay));
@@ -357,5 +379,6 @@ export function narrowParse(parse: ServiceMinderParse, keepDay: (localDay: strin
     parse.problems.filter((p) => !otherDays.has(p.line)),
     parse.cancelled.filter((c) => keepDay(c.localDay)),
     parse.columns,
+    parse.leftOut,
   );
 }

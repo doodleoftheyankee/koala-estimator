@@ -1,6 +1,7 @@
 'use client';
 // Automatic updates from ServiceMinder on the Schedule page (/appointments), for the owner and the
-// office: "Last updated 10:32 AM", what went wrong in plain words, the names that need a choice
+// office: "Last updated 10:32 AM", what went wrong in plain words, how many rows had a problem, the
+// names that need a choice
 // (with the way to choose), and Sync now. An update that is due or running when the page opens is
 // started by the server (lib/appointments/sync/server.ts startAutoSync); the page reloads its list
 // a little later, a few times at most, to show what came in.
@@ -64,6 +65,7 @@ export function SyncBar({ words, canSync }: { words: SyncWords; canSync: boolean
           {words.problem.text}
         </Banner>
       ) : null}
+      {words.problems ? <p className="text-[15px] font-medium text-ink-2" data-testid="sync-problems">{words.problems}</p> : null}
       {words.needsChoice ? (
         <Banner
           tone="warn"

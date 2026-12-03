@@ -22,8 +22,8 @@ vi.mock('./actions', () => ({ previewAppointmentImport: async () => null, saveAp
 const { pickChoice, ServiceMinderConnect, SyncChoices } = await import('./ServiceMinderConnect');
 const { SyncBar } = await import('../SyncBar');
 
-const ON: SyncWords = { connected: true, on: true, updated: 'Last updated 10:32 AM', problem: null, needsChoice: null, due: false, running: false };
-const OFF: SyncWords = { connected: false, on: false, updated: null, problem: null, needsChoice: null, due: false, running: false };
+const ON: SyncWords = { connected: true, on: true, updated: 'Last updated 10:32 AM', problem: null, needsChoice: null, problems: null, due: false, running: false };
+const OFF: SyncWords = { connected: false, on: false, updated: null, problem: null, needsChoice: null, problems: null, due: false, running: false };
 const SAVED = { last4: 'WXYZ', userId: '4242', savedAt: '2026-12-03T15:00:00Z' };
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
@@ -152,6 +152,13 @@ describe('the Schedule page', () => {
     expect(text(html)).toContain('ServiceMinder could not be reached. Koala tries again later.');
     expect(text(html)).toContain('New in ServiceMinder, waiting for your choice: 1 service (Attic Plus).');
     expect(html).toContain('href="/appointments/import#choices"');
+  });
+
+  it('says how many rows of the last update had a problem, on the Schedule page and the import page', () => {
+    const problems = '1 row ServiceMinder sent had a problem in the last update (left out, or an install with no crew). Importing a download of the same days by hand lists each one.';
+    expect(text(renderToStaticMarkup(<SyncBar words={{ ...ON, problems }} canSync />))).toContain(problems);
+    expect(text(renderToStaticMarkup(<ServiceMinderConnect role="office" secretSet connection={null} words={{ ...ON, problems }} tested statusError={null} />))).toContain(problems);
+    expect(text(renderToStaticMarkup(<SyncBar words={ON} canSync />))).not.toContain('had a problem');
   });
 
   it('says when an update is running, and offers no Sync now while off', () => {
