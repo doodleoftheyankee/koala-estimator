@@ -96,7 +96,7 @@ describe('/api/sync links the booked visit an estimate was started from', () => 
     expect(db.rpcs[1]![1]).toEqual({ p_appointment: VISIT, p_estimate: d.id });
     expect(db.reads).toEqual([
       ['from', 'appointments'],
-      ['select', 'id, phone, email, street, zip'],
+      ['select', 'id, phone, email, street, street2, zip'],
       ['eq', 'kind', 'estimate'],
       ['eq', 'status', 'scheduled'],
       ['is', 'estimate_id', null],

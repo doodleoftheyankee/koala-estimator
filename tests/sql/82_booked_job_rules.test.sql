@@ -534,6 +534,96 @@ reset role;
 select pg_temp.as_crew('');
 
 -- ---------------------------------------------------------------------------
+-- A house with an Address2, or whose street the estimator corrected, joins its quote and its
+-- booking: the estimate started from the visit (Start estimate writes the street as "street,
+-- Address2", and the estimator may fix a typo), the install booked at the contact's address as
+-- ServiceMinder has it. Whichever comes first. Another unit, or the contact's other house, does not.
+-- ---------------------------------------------------------------------------
+-- 240 Example Rd, Apt 2 (contact K-81): the visit, the estimate from it, signed; then the install.
+select pg_temp.put('brm', '89000001', 'K-81', '2027-04-05T14:00:00Z', 'Uma Sample', '(555) 010-0181', '240 Example Rd', null,
+  '{"kind": "estimate", "street2": "Apt 2"}', 'Home Evaluation');
+-- 242 Example Rd, Unit 4 (K-82): the visit and the install are booked before the quote is signed.
+select pg_temp.put('brm', '89000011', 'K-82', '2027-04-05T16:00:00Z', 'Val Sample', '(555) 010-0182', '242 Example Rd', null,
+  '{"kind": "estimate", "street2": "Unit 4"}', 'Home Evaluation');
+select pg_temp.put('brm', '89000012', 'K-82', '2027-04-21T12:00:00Z', 'Val Sample', '(555) 010-0182', '242 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"street2": "Unit 4"}');
+-- 244 Example Rd (K-83): ServiceMinder has "244 Exmaple Rd"; the estimator corrected it on the estimate.
+select pg_temp.put('brm', '89000021', 'K-83', '2027-04-06T14:00:00Z', 'Wes Sample', '(555) 010-0183', '244 Exmaple Rd', null,
+  '{"kind": "estimate"}', 'Home Evaluation');
+select pg_temp.import('brm');
+select pg_temp.quote(23, 'Uma', 'Sample', '(555) 010-0181', null, '240 Example Rd, Apt 2');
+select pg_temp.quote(24, 'Val', 'Sample', '(555) 010-0182', null, '242 Example Rd, Unit 4');
+select pg_temp.quote(25, 'Wes', 'Sample', '(555) 010-0183', null, '244 Example Rd');
+set role authenticated;
+select pg_temp.as_crew(:'office');
+select link_appointment_estimate(pg_temp.appt('brm', '89000001'), pg_temp.estimate(23));
+select link_appointment_estimate(pg_temp.appt('brm', '89000011'), pg_temp.estimate(24));
+select link_appointment_estimate(pg_temp.appt('brm', '89000021'), pg_temp.estimate(25));
+reset role;
+select pg_temp.as_crew('');
+select set_config('br.appts', pg_temp.appts_md5(), false);
+select set_config('br.uma', pg_temp.sign(23)::text, false);
+select set_config('br.val', pg_temp.sign(24)::text, false);
+select set_config('br.wes', pg_temp.sign(25)::text, false);
+do $$ begin
+  assert pg_temp.job_of('brm', '89000012') = current_setting('br.val')::uuid,
+    'signing joins the install booked at the house with an Address2: ' || row_to_json(pg_temp.job('brm', '89000012'))::text;
+  assert (select count(*) from jobs where estimate_id = pg_temp.estimate(24)) = 1 and cardinality(pg_temp.jobs_of('brm')) = 1, 'one job for it';
+  assert pg_temp.appts_md5() = current_setting('br.appts'), 'signing writes no appointment';
+end $$;
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+-- The download brings Uma's and Wes's installs, each after a booking at a house next to it: another
+-- tenant's unit of Uma's building (Apt 3), and Wes's other house (246, the same contact).
+select pg_temp.put('brm', '89000031', 'K-84', '2027-04-19T12:00:00Z', 'Yul Sample', '(555) 010-0184', '240 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"street2": "Apt 3"}');
+select pg_temp.put('brm', '89000002', 'K-81', '2027-04-19T12:00:00Z', 'Uma Sample', '(555) 010-0181', '240 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"street2": "Apt 2"}');
+select pg_temp.put('brm', '89000023', 'K-83', '2027-04-28T12:00:00Z', 'Wes Sample', '(555) 010-0183', '246 Exmaple Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('brm', '89000022', 'K-83', '2027-04-20T12:00:00Z', 'Wes Sample', '(555) 010-0183', '244 Exmaple Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('brm');
+do $$ declare j jobs; begin
+  j := pg_temp.job('brm', '89000002');
+  assert j.id = current_setting('br.uma')::uuid and j.scheduled_start = '2027-04-19' and j.crew_id = 'a8200000-0000-0000-0000-000000000002',
+    'Uma''s install joins her signed job, on its day and crew: ' || row_to_json(j)::text;
+  j := pg_temp.job('brm', '89000022');
+  assert j.id = current_setting('br.wes')::uuid and j.scheduled_start = '2027-04-20',
+    'Wes''s install joins his signed job (the visit''s street, as ServiceMinder writes it): ' || row_to_json(j)::text;
+  assert (pg_temp.job('brm', '89000031')).quote_id is null, 'the other unit of the building is a job of its own';
+  assert (pg_temp.job('brm', '89000023')).quote_id is null, 'and the contact''s other house';
+  assert cardinality(pg_temp.jobs_of('brm')) = 5 and (select count(*) from jobs where estimate_id in (pg_temp.estimate(23), pg_temp.estimate(24), pg_temp.estimate(25))) = 3,
+    'five bookings, three quotes: five jobs';
+  assert pg_temp.quotes_md5() = current_setting('br.quotes'), 'the import writes no quote';
+end $$;
+-- Crew B has one card for each house.
+set role authenticated;
+select pg_temp.as_crew(:'crewb');
+do $$ begin
+  assert (select count(*) from crew_booked_job_view where street = '240 Example Rd' and street2 = 'Apt 2') = 1
+     and (select count(*) from crew_booked_job_view where street = '244 Exmaple Rd') = 1, 'one card for each house';
+end $$;
+reset role;
+select pg_temp.as_crew('');
+-- A house and its unit, apart: the unit is Address2, or what follows a comma, a "#", or apt,
+-- apartment, unit, suite or ste. One house when both units are the same, or one side has none.
+do $$ begin
+  assert booking_house_key('34 Fictional Ave, Apt 2', '19713') = '34 fictional ave|19713'
+     and booking_house_key('34 Fictional Avenue #2', '19713-0001') = '34 fictional ave|19713'
+     and booking_house_key('34 Fictional Ave Apt2', '19713') = '34 fictional ave|19713'
+     and booking_house_key('12 Aptos Rd', '19713') = '12 aptos rd|19713'
+     and booking_house_key('Unit 4', '19713') is null, 'the house: the street before its unit';
+  assert booking_unit_key('34 Fictional Ave, Apt 2', null) = '2' and booking_unit_key('34 Fictional Ave', 'Apt. 2') = '2'
+     and booking_unit_key('34 Fictional Ave #2', '') = '2' and booking_unit_key('34 Fictional Ave Suite 200', null) = '200'
+     and booking_unit_key('34 Fictional Ave', null) is null and booking_unit_key('12 Aptos Rd', ' ') is null, 'the unit, its word left out';
+  assert booking_same_house('34 Fictional Ave', 'Apt 2', '19713', '34 Fictional Ave, Apt 2', null, '19713')
+     and booking_same_house('34 Fictional Ave', 'Apt 2', '19713', '34 Fictional Ave #2', null, '19713'), 'the same unit, written two ways';
+  assert booking_same_house('34 Fictional Ave', 'Apt 2', '19713', '34 Fictional Ave', null, '19713'), 'no unit on one side: the house';
+  assert not booking_same_house('34 Fictional Ave', 'Apt 3', '19713', '34 Fictional Ave, Apt 2', null, '19713'), 'another unit';
+  assert not booking_same_house('36 Fictional Ave', null, '19713', '34 Fictional Ave', null, '19713')
+     and not booking_same_house('34 Fictional Ave', null, '19702', '34 Fictional Ave', null, '19713'), 'another street or ZIP';
+  assert booking_same_house('34 Fictional Ave', null, null, '34 Fictional Ave', null, '19713') is null, 'nothing to match on: unknown';
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- The end: no quote written by anything above but the signing (as the sign route writes it), every
 -- install still booked is on a job.
 -- ---------------------------------------------------------------------------

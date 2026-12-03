@@ -31,6 +31,8 @@ export interface VisitCustomer {
   phone: string | null;
   email: string | null;
   street: string | null;
+  /** The visit's Address2 (a unit of the street's house). */
+  street2?: string | null;
   zip: string | null;
 }
 

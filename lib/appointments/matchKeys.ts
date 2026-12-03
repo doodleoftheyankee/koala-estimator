@@ -1,8 +1,10 @@
 // Matching a booking to a customer, the same way the database does (booking_phone_key,
-// booking_email_key and booking_street_key in supabase/migrations/20261205000001_booked_jobs.sql):
-// the last 10 digits of a phone, an email in lower case, a street (lower case, punctuation out,
-// common words shortened) with the first 5 digits of the ZIP. Null when there is too little to
-// match on. Two records match when they share any key. Pure.
+// booking_email_key, booking_street_key, booking_house_key, booking_unit_key and booking_same_house
+// in supabase/migrations/20261205000001_booked_jobs.sql): the last 10 digits of a phone, an email in
+// lower case, a street (lower case, punctuation out, common words shortened) with the first 5 digits
+// of the ZIP. Null when there is too little to match on. Two records match when they share a phone
+// or an email, or are at the same house (sameHouse: the street without its unit and the ZIP, and
+// the same unit or a unit on one side only). Pure.
 
 const STREET_WORDS: Readonly<Record<string, string>> = {
   street: 'st',
@@ -52,11 +54,48 @@ export function streetKey(street: string | null | undefined, zip: string | null 
   return s !== '' && z !== null ? `${s}|${z}` : null;
 }
 
+/**
+ * Where a unit starts in a street: a comma, a "#", or the word apt, apartment, unit, suite or ste
+ * (also run into its number, "Apt2"), as booking_house_key and booking_unit_key.
+ */
+const UNIT_START = /(,|#|\b(?:apt|apartment|unit|suite|ste)(?:\b|(?=[0-9]))).*$/s;
+const UNIT_WORDS = /\b(?:apt|apartment|unit|suite|ste)(?:\b|(?=[0-9]))|#/g;
+
+/** The house: the street before its unit, with the ZIP. "34 Fictional Ave, Apt 2", "19713" -> "34 fictional ave|19713". */
+export function houseKey(street: string | null | undefined, zip: string | null | undefined): string | null {
+  return streetKey((street ?? '').toLowerCase().replace(UNIT_START, ''), zip);
+}
+
+/** The unit: what follows the house in the street, and Address2, without its word. ("34 Fictional Ave", "Apt. 2") -> "2"; null when none. */
+export function unitKey(street: string | null | undefined, street2?: string | null): string | null {
+  const inStreet = UNIT_START.exec((street ?? '').toLowerCase())?.[0] ?? '';
+  const u = `${inStreet} ${(street2 ?? '').toLowerCase()}`
+    .replace(UNIT_WORDS, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  return u === '' ? null : u;
+}
+
 export interface MatchFields {
   phone?: string | null;
   email?: string | null;
   street?: string | null;
+  /** A booking's Address2 (ServiceMinder), a unit of the street's house. */
+  street2?: string | null;
   zip?: string | null;
+}
+
+/**
+ * True when the two are the same house: the same street without its unit and the same ZIP, and the
+ * same unit, or a unit on one side only. False when either has no house to match on.
+ */
+export function sameHouse(a: MatchFields, b: MatchFields): boolean {
+  const ha = houseKey(a.street, a.zip);
+  const hb = houseKey(b.street, b.zip);
+  if (ha === null || hb === null || ha !== hb) return false;
+  const ua = unitKey(a.street, a.street2);
+  const ub = unitKey(b.street, b.street2);
+  return ua === null || ub === null || ua === ub;
 }
 
 /** A record's keys as 'p:', 'e:' and 's:' strings (as the database's booking_keys). */
@@ -71,19 +110,18 @@ export function matchKeys(r: MatchFields): string[] {
   return keys;
 }
 
-/** True when the two share a phone, an email or a street and ZIP. */
+/** True when the two share a phone or an email, or are at the same house (sameHouse). */
 export function sameCustomer(a: MatchFields, b: MatchFields): boolean {
-  const theirs = new Set(matchKeys(b));
-  return matchKeys(a).some((k) => theirs.has(k));
+  return matchedOn(a, b).length > 0;
 }
 
 /** What the two have in common, in words ("phone", "email", "address"); empty when nothing. */
 export function matchedOn(a: MatchFields, b: MatchFields): Array<'phone' | 'email' | 'address'> {
-  const theirs = new Set(matchKeys(b));
-  const shared = matchKeys(a).filter((k) => theirs.has(k));
   const out: Array<'phone' | 'email' | 'address'> = [];
-  if (shared.some((k) => k.startsWith('p:'))) out.push('phone');
-  if (shared.some((k) => k.startsWith('e:'))) out.push('email');
-  if (shared.some((k) => k.startsWith('s:'))) out.push('address');
+  const pa = phoneKey(a.phone);
+  const ea = emailKey(a.email);
+  if (pa !== null && pa === phoneKey(b.phone)) out.push('phone');
+  if (ea !== null && ea === emailKey(b.email)) out.push('email');
+  if (sameHouse(a, b)) out.push('address');
   return out;
 }

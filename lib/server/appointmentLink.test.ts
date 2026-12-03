@@ -71,6 +71,9 @@ describe('a new estimate finds its visit by the customer', () => {
     expect(pickVisit([v(A), v(B, { phone: '555-010-0181' })], customer)).toBe(B);
     expect(pickVisit([v(A, { street: '12 example rd', zip: '19711' }), v(B)], customer)).toBe(A);
     expect(pickVisit([v(A, { email: 'ALEX.SAMPLE@EXAMPLE.COM' })], customer)).toBe(A);
+    // The visit's Address2 is the unit the estimate's street names.
+    const unit = { phone: null, email: null, street: '12 Example Rd, Apt 2', zip: '19711' };
+    expect(pickVisit([v(A, { street: '12 Example Road', street2: 'Apt 2' }), v(B, { street: '12 Example Road', street2: 'Apt 3' })], unit)).toBe(A);
   });
 
   it('none, or two or more: no visit', () => {

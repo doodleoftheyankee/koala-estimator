@@ -38,8 +38,8 @@ export async function linkAppointmentEstimate(supabase: RpcClient, appointmentId
 // When a phone first syncs an estimate that names no visit (started from New estimate, not from a
 // booked visit), the visit it is for is found by the customer: the one estimate visit still booked,
 // with no estimate yet, from 7 days before the estimate was started to 30 days after, whose phone,
-// email, or street and ZIP match the estimate's (lib/appointments/matchKeys.ts, the database's
-// rule). None, or two or more: nothing is linked (the office links it on the Schedule). The visits
+// email, or house (street, Address2 and ZIP) match the estimate's (lib/appointments/matchKeys.ts,
+// the database's rule). None, or two or more: nothing is linked (the office links it on the Schedule). The visits
 // are read with the signed-in user's client, so an estimator only ever finds their own visits; the
 // link itself goes through link_appointment_estimate, which checks the rights again.
 
@@ -86,6 +86,7 @@ const visitRows = z.array(
     phone: z.string().nullable().optional(),
     email: z.string().nullable().optional(),
     street: z.string().nullable().optional(),
+    street2: z.string().nullable().optional(),
     zip: z.string().nullable().optional(),
   }),
 );
@@ -103,7 +104,7 @@ export async function autoLinkVisit(
   if (!range || matchKeys(customer).length === 0) return null;
   try {
     const { data, error } = await (supabase.from('appointments') as VisitTable)
-      .select('id, phone, email, street, zip')
+      .select('id, phone, email, street, street2, zip')
       .eq('kind', 'estimate')
       .eq('status', 'scheduled')
       .is('estimate_id', null)

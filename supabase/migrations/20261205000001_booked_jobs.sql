@@ -26,9 +26,11 @@
 --            something is recorded on them or the office put them together: the same bookings
 --            make the same jobs whatever order they arrive in, as the backfill makes them; else
 --       (ii) the one job signed in Koala without a booking for the same house
---            (booking_matches_estimate: the street and ZIP, or, when one of the two has no
---            street to match, a visit of the same contact linked to its estimate; never a phone
---            or an email alone, which a landlord or a family shares across houses), not
+--            (booking_matches_estimate: a visit of the same contact linked to its estimate at the
+--            booking's street, Address2 and ZIP; else the estimate's street and ZIP, a unit on
+--            one side only still the house; or, when one of the two has no street to match, a
+--            visit of the same contact linked to its estimate; never a phone or an email alone,
+--            which a landlord or a family shares across houses), not
 --            cancelled, and, when the crew already started it on a day the office typed, within
 --            7 days of that day (it keeps its dates; "Booking moved" if they differ); else
 --       a new job with no quote (scheduled, no revenue).
@@ -158,18 +160,60 @@ language sql immutable set search_path = public as $$
             substring(regexp_replace(coalesce(p_zip, ''), '[^0-9]', '', 'g') from '^[0-9]{5}') as z) x
 $$;
 
+-- A house and its unit, apart. The unit is ServiceMinder's Address2 (street2), and what follows a
+-- comma, a "#" or the word apt, apartment, unit, suite or ste in the street: "34 Fictional Ave, Apt
+-- 2" (as Start estimate writes a visit's street and Address2), "34 Fictional Ave #2" and "34
+-- Fictional Ave" with Address2 "Apt 2" are the house "34 fictional ave|19713", unit "2". Two
+-- addresses are one house when the house is the same and so is the unit, or one of the two has no
+-- unit; null when one of them has no house to match on (booking_street_key). The same in
+-- lib/appointments/matchKeys.ts (houseKey, unitKey, sameHouse).
+create or replace function booking_house_key(p_street text, p_zip text) returns text
+language sql immutable set search_path = public as $$
+  select booking_street_key(regexp_replace(lower(coalesce(p_street, '')),
+                                           '(,|#|\m(apt|apartment|unit|suite|ste)(\M|(?=[0-9]))).*$', ''), p_zip)
+$$;
+
+create or replace function booking_unit_key(p_street text, p_street2 text) returns text
+language sql immutable set search_path = public as $$
+  select nullif(btrim(regexp_replace(regexp_replace(u, '\m(apt|apartment|unit|suite|ste)(\M|(?=[0-9]))|#', ' ', 'g'),
+                                     '[^a-z0-9]+', ' ', 'g')), '')
+    from (select coalesce(substring(lower(coalesce(p_street, '')) from '(?:,|#|\m(?:apt|apartment|unit|suite|ste)(?:\M|(?=[0-9]))).*$'), '')
+                 || ' ' || lower(coalesce(p_street2, '')) as u) x
+$$;
+
+create or replace function booking_same_house(p_street text, p_street2 text, p_zip text,
+                                              q_street text, q_street2 text, q_zip text) returns boolean
+language sql immutable set search_path = public as $$
+  select case when h1 is null or h2 is null then null
+              else h1 = h2 and (u1 is null or u2 is null or u1 = u2) end
+    from (select booking_house_key(p_street, p_zip) as h1, booking_unit_key(p_street, p_street2) as u1,
+                 booking_house_key(q_street, q_zip) as h2, booking_unit_key(q_street, q_street2) as u2) x
+$$;
+
 revoke all on function booking_phone_key(text) from public, anon;
 revoke all on function booking_email_key(text) from public, anon;
 revoke all on function booking_street_key(text, text) from public, anon;
+revoke all on function booking_house_key(text, text) from public, anon;
+revoke all on function booking_unit_key(text, text) from public, anon;
+revoke all on function booking_same_house(text, text, text, text, text, text) from public, anon;
 grant execute on function booking_phone_key(text) to authenticated, service_role;
 grant execute on function booking_email_key(text) to authenticated, service_role;
 grant execute on function booking_street_key(text, text) to authenticated, service_role;
+grant execute on function booking_house_key(text, text) to authenticated, service_role;
+grant execute on function booking_unit_key(text, text) to authenticated, service_role;
+grant execute on function booking_same_house(text, text, text, text, text, text) to authenticated, service_role;
 
 -- Is a booking at the house an estimate is for? A quote and a booking join on their house only:
--- the street and ZIP (booking_street_key) when both have them; when one of the two has none, the
--- ServiceMinder contact of a visit linked to the estimate. A phone or an email alone never joins
--- them: a landlord with two rentals, or a family sharing one phone or email, books other houses
--- (the office links those by hand on the job page, which lists them first).
+--   * a visit of the same ServiceMinder contact linked to the estimate is at the booking's house
+--     (booking_same_house): both as ServiceMinder writes them, so a street the estimator corrected
+--     on the estimate still joins; else
+--   * the booking's street, Address2 and ZIP and the estimate's street and ZIP are the same house
+--     (booking_same_house: "34 Fictional Ave" with Address2 "Apt 2" is "34 Fictional Ave, Apt 2");
+--     else, when one of the two has no house to match on,
+--   * the ServiceMinder contact of a visit linked to the estimate.
+-- A phone or an email alone never joins them: a landlord with two rentals, or a family sharing one
+-- phone or email, books other houses (the office links those by hand on the job page, which lists
+-- them first).
 create or replace function booking_contact_key(a appointments) returns text
 language sql immutable set search_path = public as $$
   select split_part(a.source, '.', 1) || ':' || nullif(btrim(a.external_contact_id), '')
@@ -178,15 +222,18 @@ $$;
 create or replace function booking_matches_estimate(a appointments, p_estimate uuid) returns boolean
 language sql stable set search_path = public as $$
   select case
-           when x.booked is not null and x.quoted is not null then x.booked = x.quoted
+           when exists (select 1 from appointments v
+                         where v.estimate_id = p_estimate
+                           and booking_contact_key(v) = booking_contact_key(a)
+                           and booking_same_house(v.street, v.street2, v.zip, a.street, a.street2, a.zip)) then true
+           when x.same is not null then x.same
            else coalesce(booking_contact_key(a) in (select booking_contact_key(v) from appointments v
                                                      where v.estimate_id = p_estimate
                                                        and nullif(btrim(v.external_contact_id), '') is not null), false)
          end
-    from (select booking_street_key(a.street, a.zip) as booked,
-                 (select booking_street_key(p.street, p.zip)
+    from (select (select booking_same_house(a.street, a.street2, a.zip, p.street, null, p.zip)
                     from estimates e join properties p on p.id = e.property_id
-                   where e.id = p_estimate) as quoted) x
+                   where e.id = p_estimate) as same) x
 $$;
 
 -- Is any booking of this job at the estimate's house?

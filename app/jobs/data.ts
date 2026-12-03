@@ -367,7 +367,13 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
       cancelledByBooking: r.cancelled_by_booking === true,
       matchFields: est
         ? { phone: est.customer?.phone ?? null, email: est.customer?.email ?? null, street: est.property?.street ?? null, zip: est.property?.zip ?? null }
-        : { phone: shown?.customer.phone ?? null, email: shown?.customer.email ?? null, street: shown?.address.street ?? null, zip: shown?.address.zip ?? null },
+        : {
+            phone: shown?.customer.phone ?? null,
+            email: shown?.customer.email ?? null,
+            street: shown?.address.street ?? null,
+            street2: shown?.address.street2 ?? null,
+            zip: shown?.address.zip ?? null,
+          },
     },
   };
 }
@@ -458,6 +464,6 @@ export async function loadLinkCandidates(db: Db, jobId: string): Promise<LinkCan
       address: bookingAddress({ address: { street: a.street, street2: a.street2, city: a.city, state: null, zip: a.zip } }),
       crew: a.crew?.name ?? null,
       jobId: a.link?.job_id ?? null,
-      match: { phone: a.phone ?? null, email: a.email ?? null, street: a.street, zip: a.zip },
+      match: { phone: a.phone ?? null, email: a.email ?? null, street: a.street, street2: a.street2, zip: a.zip },
     }));
 }
