@@ -91,8 +91,9 @@ $$;
 create function pg_temp.as_who(p_who text) returns void language sql as $$
   select set_config('request.jwt.claim.sub', p_who, false)
 $$;
--- A Koala quote sent to a customer for a house (ZIP 19713): customer, property, estimate (crew A)
--- and quote n (2 crew days, $5,000), sent at p_sent (Mar 1, 2027 by default).
+-- A Koala quote sent to a customer for a house (ZIP 19713): customer, property, estimate (crew A,
+-- one area: the crew reads its signed scope) and quote n (2 crew days, $5,000), sent at p_sent
+-- (Mar 1, 2027 by default).
 create function pg_temp.quote(n int, p_first text, p_last text, p_phone text, p_email text, p_street text,
                               p_sent timestamptz default '2027-03-01T14:00:00Z') returns uuid
 language plpgsql as $$
@@ -106,6 +107,8 @@ begin
   values (('e8200000-0000-0000-0000-0000000000' || k)::uuid, ('b8200000-0000-0000-0000-0000000000' || k)::uuid,
           ('b8200000-0000-0000-0000-0000000001' || k)::uuid, '00000000-0000-0000-0000-0000000008f6', 'sent',
           (select id from coefficient_sets where status = 'active'), '{}', 'bd-' || k, 'a8200000-0000-0000-0000-000000000001');
+  insert into estimate_areas (id, estimate_id, name, job_type, sqft)
+  values (('a8300000-0000-0000-0000-0000000000' || k)::uuid, ('e8200000-0000-0000-0000-0000000000' || k)::uuid, 'Main attic', 'attic', 900);
   insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by, sent_at)
   values (('f8200000-0000-0000-0000-0000000000' || k)::uuid, ('e8200000-0000-0000-0000-0000000000' || k)::uuid, 1, 'sent', 'x/v1.pdf',
           'sha-bd-' || k, '{"options": [{"tier": "better", "crewDays": 2, "price": 5000}]}', 'bd-token-' || k, p_sent + interval '30 days',
@@ -265,6 +268,47 @@ end $$;
 reset role;
 select pg_temp.as_who('');
 \echo '  ok R1 a landlord''s or a family''s other house never takes the quote'
+
+-- ---------------------------------------------------------------------------
+-- R1 "A signed job the office dated and the crew started before the weekly download gets a second
+-- job when its booking is imported". Signing makes no job: there is nothing for the office to date
+-- or a crew to start. The download's booking is the house's one job, and the quote goes on it.
+-- ---------------------------------------------------------------------------
+-- Sam (contact K-21) at 26 Example Rd: the visit, the estimate made from it, signed on Mar 2.
+select pg_temp.quote(21, 'Sam', 'Sample', '(555) 010-0121', null, '26 Example Rd');
+select pg_temp.visit('d2', '82100001', 'K-21', '2027-03-01T15:00:00Z', 'Sam Sample', '555-010-0121', '26 Example Rd');
+select pg_temp.import('d2');
+select pg_temp.link_visit('d2', '82100001', 21);
+select set_config('bd.d2_jobs', (select count(*)::text from jobs), false);
+do $$ begin
+  assert pg_temp.sign(21) is null, 'signed: no job (it waits for its booking)';
+  assert (select count(*) from jobs)::text = current_setting('bd.d2_jobs'), 'no job at all';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert not exists (select 1 from crew_job_view where street = '26 Example Rd'), 'no crew sees anything for 26 Example Rd yet';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- The weekly download brings the install (crew A, Mar 9).
+select pg_temp.put('d2', '82100002', 'K-21', '2027-03-09T12:00:00Z', 'Sam Sample', '555-010-0121', '26 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d2');
+do $$ declare j jobs := pg_temp.job('d2', '82100002'); begin
+  assert cardinality(pg_temp.jobs_of('d2')) = 1, 'one job for the house';
+  assert j.quote_id = pg_temp.qid(21) and j.scheduled_start = '2027-03-09' and j.crew_id = 'a8200000-0000-0000-0000-000000000001',
+    'the booked job has the signed quote, on the booked day and crew: ' || row_to_json(j)::text;
+  assert (select count(*) from jobs where estimate_id = pg_temp.estimate(21)) = 1, 'and is the only job with that estimate';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('d2') = 1, 'crew A: one card for 26 Example Rd';
+  assert (select count(distinct job_id) from crew_job_view where street = '26 Example Rd') = 1, 'with the signed scope on it';
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R1 a signed quote waits: the booking is the house''s one job'
 
 -- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
