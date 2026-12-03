@@ -1,8 +1,9 @@
 import 'server-only';
-// Reads for the appointment import (owner and office), through the signed-in user's client: the
-// saved choices (appointment_service_kinds, appointment_people, appointment_hidden_parts), the team
-// and its crews (never a crew's cost columns), and the stored appointments the preview compares the
-// file with. Parsed at the boundary.
+// Reads for the appointment import (owner and office, through the signed-in user's client) and the
+// automatic update (the server's client): the saved choices (appointment_service_kinds,
+// appointment_people, appointment_hidden_parts), the team and its crews (never a crew's cost
+// columns), and the stored appointments a preview compares the file with. Parsed at the boundary.
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import {
   APPOINTMENT_KINDS,
@@ -13,14 +14,14 @@ import {
   type ExistingAppointment,
   type ImportWindow,
   type ProfileLite,
-} from '@/lib/appointments/plan';
-import { SOURCE } from '@/lib/appointments/serviceminder';
+} from './plan';
+import { SOURCE } from './serviceminder';
 import { addDays, nyStartOfDay } from '@/lib/jobs/dates';
 import { fetchRows } from '@/lib/jobs/officeList';
 import type { SavedMappings } from '@/lib/office/appointmentImport';
-import type { createClient } from '@/lib/supabase/server';
 
-type Db = Awaited<ReturnType<typeof createClient>>;
+/** The signed-in user's client (RLS) or the server's (service role, for the automatic update). */
+type Db = SupabaseClient;
 
 const ROLES = ['owner', 'office', 'estimator', 'crew'] as const;
 
