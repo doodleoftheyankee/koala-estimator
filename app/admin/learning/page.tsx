@@ -268,6 +268,7 @@ export default async function LearningPage({ searchParams }: { searchParams: Pro
 function LearningContent({ data, isOwner }: { data: Dashboard; isOwner: boolean }) {
   return (
     <>
+      {data.runs.length === 0 ? <NothingLearned data={data} /> : null}
       <nav aria-label="Insights sections" className="sticky top-0 z-10 -mx-4 overflow-x-auto border-b border-slate-200 bg-slate-50/95 px-4 py-2 backdrop-blur">
         <ul className="flex gap-2 whitespace-nowrap">
           {SECTIONS.map((s) => (
@@ -373,6 +374,23 @@ const versionLabel = (data: Dashboard, id: string | null) => {
   const v = data.versionBySet.get(id);
   return v === undefined ? '—' : `v${v}`;
 };
+
+// ---------------------------------------------------------------------------
+// Nothing learned yet (no learning run at all, as on a new or freshly cleaned database)
+// ---------------------------------------------------------------------------
+
+function NothingLearned({ data }: { data: Dashboard }) {
+  return (
+    <Card className="space-y-2">
+      <h2 className="text-lg font-semibold text-slate-900">Learning starts once real jobs are verified</h2>
+      <p className="text-sm text-slate-600">
+        Each night Koala learns from completed jobs whose actuals the office has verified, and price suggestions start once enough quotes have
+        been won or lost. Nothing has been learned yet. Prices stay on {data.activeSet ? `v${data.activeSet.version}` : 'the active set'} until
+        then.
+      </p>
+    </Card>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Overview
