@@ -434,13 +434,42 @@ const waitingRow = z.object({
         .optional(),
     }),
   ),
-  job: one(z.object({ id: z.guid(), status: z.enum(JOB_STATUSES), cancelled_by_booking: z.boolean().nullable().optional() })),
+  job: one(
+    z.object({
+      id: z.guid(),
+      status: z.enum(JOB_STATUSES),
+      cancelled_by_booking: z.boolean().nullable().optional(),
+      started_at: z.string().nullable().optional(),
+      bookings: z.array(z.object({ appointment_id: z.guid() })).nullable().optional(),
+      actuals: z.array(z.object({ id: z.guid() })).nullable().optional(),
+    }),
+  ),
 });
 
-/** A signed quote's row -> a waiting quote, or null when it is on a job (not one ServiceMinder's cancellation closed). */
+/**
+ * A job Koala made when the quote was signed before installs followed ServiceMinder: no booking, no
+ * crew started it, no actuals (the database's job_signed_before_bookings). Its quote still waits for
+ * the booked install, and Link puts it there in that job's place. Unknown (not read): no.
+ */
+function signedBeforeBookings(j: NonNullable<z.infer<typeof waitingRow>['job']>): boolean {
+  return (
+    (j.status === 'scheduled' || j.status === 'cancelled') &&
+    !j.started_at &&
+    Array.isArray(j.bookings) &&
+    j.bookings.length === 0 &&
+    Array.isArray(j.actuals) &&
+    j.actuals.length === 0
+  );
+}
+
+/**
+ * A signed quote's row -> a waiting quote, or null when it is on a job (not one ServiceMinder's
+ * cancellation closed, nor one signed before installs followed ServiceMinder).
+ */
 export function toWaitingQuote(r: z.infer<typeof waitingRow>): WaitingQuote | null {
   const closed = r.job && r.job.status === 'cancelled' && r.job.cancelled_by_booking === true;
-  if (r.job && !closed) return null;
+  const before = r.job ? signedBeforeBookings(r.job) : false;
+  if (r.job && !closed && !before) return null;
   const est = r.estimate;
   return {
     quoteId: r.id,
@@ -454,6 +483,7 @@ export function toWaitingQuote(r: z.infer<typeof waitingRow>): WaitingQuote | nu
     match: { phone: est?.customer?.phone ?? null, email: est?.customer?.email ?? null, street: est?.property?.street ?? null, zip: est?.property?.zip ?? null },
     visitContacts: [...new Set((est?.visits ?? []).filter((v) => v.kind === 'estimate').flatMap((v) => contactKey(v.source, v.external_contact_id) ?? []))],
     cancelledJobId: closed ? r.job!.id : null,
+    signedJobId: before ? r.job!.id : null,
   };
 }
 export const waitingRowSchema = waitingRow;
@@ -506,7 +536,7 @@ export async function loadWaiting(db: Db): Promise<Waiting> {
         `id, version, estimate_id, signed_at, signed_price, signed_tier,
          estimate:estimates(customer:customers(first_name, last_name, phone, email), property:properties(street, city, zip),
            visits:appointments(source, external_contact_id, kind)),
-         job:jobs(id, status, cancelled_by_booking)`,
+         job:jobs(id, status, cancelled_by_booking, started_at, bookings:job_bookings(appointment_id), actuals:job_actuals(id))`,
       )
       .eq('status', 'signed')
       .order('signed_at', { ascending: false })

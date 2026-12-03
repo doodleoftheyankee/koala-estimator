@@ -519,6 +519,17 @@ revoke all on function split_booked_job(uuid) from public, anon, authenticated;
 -- every (quote, job) the chain allows; attach_booked_quotes puts a quote on its job when the pair
 -- is the only one of both, for the given quotes or jobs.
 -- -----------------------------------------------------------------------------
+-- A job Koala made when a quote was signed before installs followed ServiceMinder (or while the
+-- setting was "koala"): it has no booking, no crew started it and it has no actuals. Its quote still
+-- waits for the booked install, and putting the quote there takes this job's place.
+create or replace function job_signed_before_bookings(j jobs) returns boolean
+language sql stable security definer set search_path = public as $$
+  select j.quote_id is not null and j.started_at is null and j.status in ('scheduled', 'cancelled')
+     and not exists (select 1 from job_bookings b where b.job_id = j.id)
+     and not exists (select 1 from job_actuals x where x.job_id = j.id)
+$$;
+revoke all on function job_signed_before_bookings(jobs) from public, anon, authenticated;
+
 create or replace function booked_quote_pairs() returns table (quote_id uuid, job_id uuid)
 language sql stable security definer set search_path = public as $$
   select distinct q.id, j.id
@@ -538,27 +549,45 @@ language sql stable security definer set search_path = public as $$
      and coalesce(booking_house_close(p.street, null, p.zip, a.street, a.street2, a.zip), true)
      and j.quote_id is null and j.status in ('scheduled', 'in_progress')
      and booked_job_first_day(j.id) >= (v.starts_at at time zone business_time_zone())::date
-     -- The quote waits for a booking: on no job, or on a job its booking's removal cancelled.
-     and not exists (select 1 from jobs x where x.quote_id = q.id and not (x.status = 'cancelled' and x.cancelled_by_booking))
+     -- The quote waits for a booking: on no job, on a job its booking's removal cancelled, or on a job
+     -- signed before installs followed ServiceMinder (job_signed_before_bookings).
+     and not exists (select 1 from jobs x where x.quote_id = q.id
+                       and not (x.status = 'cancelled' and x.cancelled_by_booking) and not job_signed_before_bookings(x))
      and not (q.id = any (j.unlinked_quote_ids))
 $$;
 revoke all on function booked_quote_pairs() from public, anon, authenticated;
 
 -- Puts a signed quote on a booked job: the job's quote, estimate and price (date, days and crew keep
--- following the bookings). A job its booking's removal cancelled lets the quote go. Audited.
+-- following the bookings). A job its booking's removal cancelled lets the quote go. A job signed
+-- before installs followed ServiceMinder gives way to the booked job: its notes for the crew and any
+-- blower door test go with the quote, and it is removed (it has no booking, no start, no actuals),
+-- so the crew has the house once. Audited.
 create or replace function put_quote_on_job(p_quote uuid, p_job uuid, p_how text) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare q quotes; v_from uuid;
+declare q quotes; h jobs; v_from uuid; v_replaced boolean := false;
 begin
   select * into q from quotes where id = p_quote;
   update jobs set quote_id = null, estimate_id = null, revenue = null
    where quote_id = p_quote and id <> p_job and status = 'cancelled' and cancelled_by_booking
   returning id into v_from;
+  select * into h from jobs where quote_id = p_quote and id <> p_job;
+  if found and job_signed_before_bookings(h) then
+    update jobs set quote_id = null, estimate_id = null, revenue = null where id = h.id;
+    v_from := h.id; v_replaced := true;
+  end if;
   update jobs set quote_id = q.id, estimate_id = q.estimate_id, revenue = q.signed_price,
                   unlinked_quote_ids = array_remove(unlinked_quote_ids, q.id)
    where id = p_job;
+  if v_replaced then
+    update blower_door_tests set job_id = p_job where job_id = h.id;
+    if nullif(btrim(h.crew_notes), '') is not null then
+      update jobs set crew_notes = left(concat_ws(E'\n\n', nullif(btrim(crew_notes), ''), btrim(h.crew_notes)), 2000) where id = p_job;
+    end if;
+    delete from jobs where id = h.id;
+  end if;
   perform log_event('job.quote_linked', 'jobs', p_job::text,
-                    jsonb_build_object('quote_id', q.id, 'estimate_id', q.estimate_id, 'how', p_how, 'from_job', v_from));
+                    jsonb_build_object('quote_id', q.id, 'estimate_id', q.estimate_id, 'how', p_how, 'from_job', v_from,
+                                       'replaced_job', case when v_replaced then h.id end));
   return v_from;
 end $$;
 revoke all on function put_quote_on_job(uuid, uuid, text) from public, anon, authenticated;
@@ -672,7 +701,8 @@ end $$;
 
 -- -----------------------------------------------------------------------------
 -- The office's link (owner and office): a signed quote onto a booked job, or off it again. Only the
--- job's quote, estimate and price change; no job is made, merged, cancelled or deleted. Audited.
+-- job's quote, estimate and price change; no booked job is made, merged, cancelled or deleted (a job
+-- signed before installs followed ServiceMinder gives way, put_quote_on_job). Audited.
 -- -----------------------------------------------------------------------------
 create or replace function link_job_quote(p_job uuid, p_quote uuid) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -691,7 +721,7 @@ begin
   if j.quote_id is not null then raise exception 'this job already has a quote' using errcode = '22023'; end if;
   if j.status = 'cancelled' then raise exception 'this job is cancelled' using errcode = '22023'; end if;
   select * into h from jobs where quote_id = q.id;
-  if found and not (h.status = 'cancelled' and h.cancelled_by_booking) then
+  if found and not (h.status = 'cancelled' and h.cancelled_by_booking) and not job_signed_before_bookings(h) then
     raise exception 'this quote is on another job' using errcode = '22023';
   end if;
   v_from := put_quote_on_job(q.id, j.id, 'office');

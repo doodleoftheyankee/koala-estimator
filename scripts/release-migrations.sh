@@ -78,6 +78,14 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
            and j.scheduled_start is distinct from (select min((a.starts_at at time zone 'America/New_York')::date)
                                                      from job_bookings b join appointments a on a.id = b.appointment_id
                                                     where b.job_id = j.id and a.kind = 'install' and a.status = 'scheduled')"
+  # A quote signed in Koala before the release made a job with no booking (production had 0 jobs at
+  # the cleanup). Such a job, never started, waits on Jobs for its booked install and Link replaces
+  # it; one the crew started keeps its quote, and the office sorts it out by hand (expected: 0, 0).
+  q $A "select 'jobs signed in Koala with no booking: ' || count(*) from jobs j
+         where j.quote_id is not null and not exists (select 1 from job_bookings b where b.job_id = j.id)"
+  q $A "select 'of them started, or with actuals (Link refused): ' || count(*) from jobs j
+         where j.quote_id is not null and not exists (select 1 from job_bookings b where b.job_id = j.id)
+           and (j.started_at is not null or exists (select 1 from job_actuals x where x.job_id = j.id))"
   CHECKS=$(q $A "select (select count(*) from job_bookings) || ',' || (select count(*) from jobs where quote_id is null) || ',' ||
                         (select count(*) from appointments a where a.kind = 'install' and a.status = 'scheduled'
                             and not exists (select 1 from job_bookings b where b.appointment_id = a.id))")

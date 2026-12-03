@@ -419,6 +419,78 @@ reset role;
 select pg_temp.as_who('');
 \echo '  ok R3 a crew card has each booking''s days, parts and notes, its own crew''s first'
 
+-- ---------------------------------------------------------------------------
+-- R3 "A quote signed before the release (or in 'koala' mode) can never be joined to its booked job:
+-- Link, Unlink and Cancel are all refused". A job signed in Koala with no booking, never started and
+-- with no actuals still waits for its booking: Link (or the visit's chain) puts the quote on the
+-- booked job, which takes that job's place.
+-- ---------------------------------------------------------------------------
+delete from app_settings where key = 'schedule.source';
+-- Before the release: four customers sign in Koala, a job each (the old way); their installs are
+-- already in the ServiceMinder download. Lou's job is dated by the office, Max's cancelled by the
+-- office, Ola's started by the crew; Pat's estimate came from Pat's ServiceMinder visit.
+select pg_temp.put('r3e', '83900001', 'R3-41', 13, 'Lou Sample', '555-010-0141', '50 Example Rd', :'ca');
+select pg_temp.put('r3e', '83900011', 'R3-42', 13, 'Max Sample', '555-010-0142', '52 Example Rd', :'ca');
+select pg_temp.put('r3e', '83900021', 'R3-43', 13, 'Ola Sample', '555-010-0143', '54 Example Rd', :'ca');
+select pg_temp.visit('r3e', '83900030', 'R3-44', -3, 'Pat Sample', '555-010-0144', '56 Example Rd');
+select pg_temp.put('r3e', '83900031', 'R3-44', 13, 'Pat Sample', '555-010-0144', '56 Example Rd', :'ca');
+select pg_temp.import('r3e');
+select pg_temp.quote(41, 'Lou', '(555) 010-0141', '50 Example Rd');
+select pg_temp.quote(42, 'Max', '(555) 010-0142', '52 Example Rd');
+select pg_temp.quote(43, 'Ola', '(555) 010-0143', '54 Example Rd');
+select pg_temp.quote(44, 'Pat', '(555) 010-0144', '56 Example Rd');
+select pg_temp.link_visit('r3e', '83900030', 44);
+do $$ begin
+  assert pg_temp.sign(41) is not null and pg_temp.sign(42) is not null and pg_temp.sign(43) is not null and pg_temp.sign(44) is not null,
+    'before the release, signing makes a job';
+  assert cardinality(pg_temp.jobs_of('r3e')) = 0, 'and a booking is no job';
+end $$;
+update jobs set scheduled_start = pg_temp.day(13), crew_id = :'ca' where quote_id = pg_temp.qid(41);
+update jobs set status = 'cancelled' where quote_id = pg_temp.qid(42);
+update jobs set scheduled_start = pg_temp.day(13), crew_id = :'ca', status = 'in_progress', started_at = now() where quote_id = pg_temp.qid(43);
+select set_config('r3.lou_koala', (select id::text from jobs where quote_id = pg_temp.qid(41)), false);
+-- The release: the migration turns scheduling in ServiceMinder on and runs its backfill.
+insert into app_settings (key, value) values ('schedule.source', '"serviceminder"') on conflict (key) do update set value = excluded.value;
+select attach_booked_quotes('{}', sync_booked_jobs());
+do $$ begin
+  assert (pg_temp.job('r3e', '83900031')).quote_id = pg_temp.qid(44), 'Pat: the visit''s chain puts the quote on the booked job by itself';
+  assert (select count(*) from jobs where estimate_id = pg_temp.estimate(44)) = 1, 'one job for Pat''s house';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert (select count(*) from (select job_id from crew_booked_job_view where street = '50 Example Rd'
+                                union select job_id from crew_job_view where street = '50 Example Rd') x) = 2,
+    'before the office links, crew A has Lou''s house twice (the booking and the dated job)';
+end $$;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; ok boolean := false; begin
+  r := link_job_quote(pg_temp.job_of('r3e', '83900001'), pg_temp.qid(41));
+  assert r->>'from_job' = current_setting('r3.lou_koala'), 'Link: Lou''s quote goes on the booked job: ' || r::text;
+  r := link_job_quote(pg_temp.job_of('r3e', '83900011'), pg_temp.qid(42));
+  assert (pg_temp.job('r3e', '83900011')).quote_id = pg_temp.qid(42), 'Max: the job the office cancelled gives way too';
+  begin
+    r := link_job_quote(pg_temp.job_of('r3e', '83900021'), pg_temp.qid(43));
+  exception when invalid_parameter_value then ok := true;
+  end;
+  assert ok, 'Ola: a job the crew started keeps its quote';
+end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert (select count(*) from (select job_id from crew_booked_job_view where street = '50 Example Rd' and status in ('scheduled', 'in_progress')
+                                union select job_id from crew_job_view where street = '50 Example Rd' and status in ('scheduled', 'in_progress')) x) = 1,
+    'crew A has Lou''s house once, with the signed scope';
+  assert (select count(*) from crew_job_view where street = '50 Example Rd' and job_id = pg_temp.job_of('r3e', '83900001')) = 1, 'on the booked job';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert not exists (select 1 from jobs where id = current_setting('r3.lou_koala')::uuid), 'the job signed before the release is gone';
+  assert (select count(*) from jobs where estimate_id in (pg_temp.estimate(41), pg_temp.estimate(42))) = 2, 'one job per house';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+\echo '  ok R3 a quote signed before the release goes on its booked job, which takes the old job''s place'
+
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

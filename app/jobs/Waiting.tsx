@@ -55,6 +55,15 @@ export function WaitingSection({ quotes, jobs, today }: { quotes: readonly Waiti
                   </Link>
                 </p>
               ) : null}
+              {q.signedJobId ? (
+                <p className="text-[15px] font-medium text-ink-2">
+                  Signed before installs followed ServiceMinder, so Koala made{' '}
+                  <Link href={`/jobs/${q.signedJobId}`} prefetch={false} className="font-bold text-ink underline underline-offset-4">
+                    a job for it
+                  </Link>{' '}
+                  then. Link puts the quote on the install booked in ServiceMinder, in that job&apos;s place: the crew has the house once.
+                </p>
+              ) : null}
               {matches.length ? (
                 <ul className="space-y-3" aria-label={`Possible matches for ${q.customer}`}>
                   {matches.map((m) => (

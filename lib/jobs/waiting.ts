@@ -34,7 +34,7 @@ export function contactKey(source: string, contactId: string | null | undefined)
   return id ? `${source.split('.')[0]}:${id}` : null;
 }
 
-/** A signed quote with no booked job yet (or whose job ServiceMinder's cancellation closed). */
+/** A signed quote with no booked job yet (or whose job ServiceMinder's cancellation closed, or a job signed before installs followed ServiceMinder). */
 export interface WaitingQuote {
   quoteId: string;
   estimateId: string;
@@ -50,6 +50,11 @@ export interface WaitingQuote {
   visitContacts: string[];
   /** The job ServiceMinder's cancellation closed, when the quote was on one. */
   cancelledJobId: string | null;
+  /**
+   * The job Koala made when the quote was signed, before installs followed ServiceMinder (no booking,
+   * never started, no actuals): Link puts the quote on the booked install in its place.
+   */
+  signedJobId: string | null;
 }
 
 /** A booked job with no quote, as the suggestions read it. */

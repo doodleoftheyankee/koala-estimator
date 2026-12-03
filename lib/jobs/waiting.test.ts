@@ -15,6 +15,7 @@ const quote = (over: Partial<WaitingQuote> = {}): WaitingQuote => ({
   match: { phone: '(555) 010-0141', email: 'quinn@example.com', street: '40 Example Rd', zip: '19711' },
   visitContacts: [],
   cancelledJobId: null,
+  signedJobId: null,
   ...over,
 });
 

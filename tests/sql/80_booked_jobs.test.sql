@@ -672,10 +672,19 @@ begin
   begin perform link_job_quote(pg_temp.job_of('BJ-22'), 'f8000000-0000-0000-0000-000000000002');
   exception when invalid_parameter_value then ok := true; end;
   assert ok, 'a job with a quote takes no other';
+  -- A quote on a job signed in Koala before installs followed ServiceMinder (no booking, never
+  -- started, no actuals) still waits for its booking: Link puts it on the booked job, in that job's
+  -- place (tests/sql/83 R3). Tried here, then undone: Uma's job is used below.
   ok := false;
-  begin perform link_job_quote(pg_temp.job_of('BJ-21'), 'f8000000-0000-0000-0000-000000000005');
-  exception when invalid_parameter_value then ok := true; end;
-  assert ok, 'a quote already on a job signed in Koala stays there';
+  begin
+    r := link_job_quote(pg_temp.job_of('BJ-21'), 'f8000000-0000-0000-0000-000000000005');
+    ok := (select quote_id from jobs where id = pg_temp.job_of('BJ-21')) = 'f8000000-0000-0000-0000-000000000005'
+          and not exists (select 1 from jobs where id = current_setting('bj.uma')::uuid);
+    raise exception 'undo the link';
+  exception when raise_exception then null;
+  end;
+  assert ok, 'a quote on a job signed in Koala before the bookings waits: Link takes it, in that job''s place';
+  assert (select quote_id from jobs where id = current_setting('bj.uma')::uuid) = 'f8000000-0000-0000-0000-000000000005', '(undone)';
   -- Unlink, and link again on the other job.
   r := unlink_job_quote(pg_temp.job_of('BJ-22'));
   assert (select quote_id from jobs where id = pg_temp.job_of('BJ-22')) is null

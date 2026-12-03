@@ -18,7 +18,7 @@ import type { ProductCode, ProductUnit } from '@/lib/pricing';
 import { ActionForm, ToggleInput } from '../../admin/pricing/ActionForm';
 import { NumberField, TextField } from '../../admin/pricing/fields';
 import { changeStatus, linkQuote, saveActual, saveCrewNotes, saveSchedule, setExcluded, unlinkQuote, unverifyActuals, verifyActuals } from '../actions';
-import { loadCrewCopy, loadCrews, loadJob, loadPossibleQuotes, type JobDetail } from '../data';
+import { loadCrewCopy, loadCrews, loadFollowsServiceMinder, loadJob, loadPossibleQuotes, type JobDetail } from '../data';
 import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, followsBooking, FOLLOWS_BOOKING_TEXT, type JobBooking } from '@/lib/jobs/booked';
 import { matchText, type PossibleMatch, type WaitingQuote } from '@/lib/jobs/waiting';
 import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
@@ -66,8 +66,12 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
     );
   }
 
-  const possible = await loadPossibleQuotes(db, job);
+  const [possible, followsServiceMinder] = await Promise.all([loadPossibleQuotes(db, job), loadFollowsServiceMinder(db)]);
   const today = nyDate(new Date());
+  // A job Koala made when its quote was signed, before installs followed ServiceMinder: the quote
+  // still waits for its booked install (database: job_signed_before_bookings).
+  const signedBeforeBookings =
+    followsServiceMinder && job.quote !== null && job.bookings.length === 0 && !job.startedAt && job.actuals.length === 0 && (job.status === 'scheduled' || job.status === 'cancelled');
   const option = signedOption(job.quote?.snapshot, job.quote?.signedTier ?? null, job.quote?.signedPrice ?? job.revenue);
   const { rows, job: jobCmp } = compareActuals({
     snapshot: job.quote?.snapshot,
@@ -124,6 +128,11 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           <Banner tone="info" title="Cancelled because the booking left ServiceMinder">
             The last import no longer lists this install and no work had started. The job opens again if the booking comes back in ServiceMinder
             {job.quote ? ', with its quote. If the customer books again as a new appointment, the quote waits on Jobs for it.' : '.'}
+          </Banner>
+        ) : null}
+        {signedBeforeBookings ? (
+          <Banner tone="warn" title="Signed before installs followed ServiceMinder" id="signed-before-bookings">
+            Koala made this job when the quote was signed. Installs are now scheduled in ServiceMinder, so its quote waits on Jobs under Signed, waiting for a booking. Link it there to the install booked in ServiceMinder: the booked job takes this one&apos;s place, with its notes for the crew, and the crew has the house once. Giving this job a date instead would show the crew the house twice.
           </Banner>
         ) : null}
         {job.status === 'cancelled' && !job.cancelledByBooking && fromBooking ? (

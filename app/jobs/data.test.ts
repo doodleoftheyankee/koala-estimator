@@ -135,6 +135,17 @@ describe('signed, waiting for a booking', () => {
       .toMatchObject({ cancelledJobId: JOB });
   });
 
+  it('one on a job signed in Koala before installs followed ServiceMinder (no booking, never started, no actuals) still waits for its booking', () => {
+    const before = (over: Record<string, unknown>) =>
+      toWaitingQuote(waitingRowSchema.parse(quoteRow({ job: { id: JOB, status: 'scheduled', cancelled_by_booking: false, started_at: null, bookings: [], actuals: [], ...over } })));
+    expect(before({})).toMatchObject({ quoteId: QUOTE, signedJobId: JOB, cancelledJobId: null });
+    expect(before({ status: 'cancelled' })).toMatchObject({ signedJobId: JOB });
+    // Started, with actuals, or on a booking: the job is the crew's, the quote is on it.
+    expect(before({ status: 'in_progress', started_at: '2027-01-06T15:00:00Z' })).toBeNull();
+    expect(before({ actuals: [{ id: APPT1 }] })).toBeNull();
+    expect(before({ bookings: [{ appointment_id: APPT1 }] })).toBeNull();
+  });
+
   it('a booked job with no quote is offered by its booking, with its ServiceMinder customers', () => {
     const job = toOpenBookedJob(
       openJobRowSchema.parse({
