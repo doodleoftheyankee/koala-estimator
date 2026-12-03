@@ -1,10 +1,13 @@
 import 'server-only';
 // Reads for the office jobs pages, through the signed-in user's client (staff RLS), parsed at
 // the boundary: numeric columns may arrive as strings, embedded to-one relations as an object or
-// a one-item array.
+// a one-item array. A job booked in ServiceMinder may have no quote and no estimate yet: its
+// customer and address then come from its booking (lib/jobs/booked.ts).
 import { z } from 'zod';
 import { PRODUCTS } from '@/lib/pricing';
-import { CREW_VIEW_COLUMNS, crewViewRowSchema, groupViewRows, PRODUCT_UNITS, type CrewJob } from '@/lib/jobs/crew';
+import { BOOKING_FLAGS, CREW_VIEW_COLUMNS, crewViewRowSchema, groupViewRows, PRODUCT_UNITS, type BookingFlag, type CrewJob } from '@/lib/jobs/crew';
+import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, withBookedJobs } from '@/lib/jobs/crewBooked';
+import { BOOKINGS_EMBED, bookingAddress, bookingCustomerName, jobBookingsSchema, shownBooking, sortBookings, type JobBooking } from '@/lib/jobs/booked';
 import { parseAlwaysBring } from '@/lib/jobs/loadList';
 import type { OfficeActual } from '@/lib/jobs/office';
 import { fetchRows, isHistoryGroup, officeListQueries, uniqueById, type HistoryGroup, type ListQuery } from '@/lib/jobs/officeList';
@@ -26,6 +29,18 @@ const property = one(z.object({ street: z.string(), city: z.string(), zip: z.str
 
 const customerName = (c: z.infer<typeof customer>) => (c ? `${c.first_name} ${c.last_name}`.trim() : '—');
 const addressOf = (p: z.infer<typeof property>) => (p ? `${p.street}, ${p.city} ${p.zip}` : '—');
+const bookingFlag = z
+  .enum(BOOKING_FLAGS)
+  .nullable()
+  .optional()
+  .transform((v) => v ?? null);
+
+/** Who and where: the Koala estimate's customer and property, else the booking's. */
+function whoAndWhere(est: { customer?: z.infer<typeof customer>; property?: z.infer<typeof property> } | null | undefined, bookings: readonly JobBooking[]) {
+  if (est) return { customer: customerName(est.customer), address: addressOf(est.property) };
+  const b = shownBooking(bookings);
+  return { customer: bookingCustomerName(b), address: (b && bookingAddress(b)) ?? 'No address on the booking' };
+}
 
 // ---------------------------------------------------------------------------
 // List
@@ -42,6 +57,8 @@ const listRow = z.object({
   quote: one(z.object({ signed_tier: z.string().nullable(), signed_price: numOrNull, doc_options: z.unknown().optional() })),
   estimate: one(z.object({ customer, property })),
   actuals: z.array(z.object({ verified_at: z.string().nullable() })).nullable().optional(),
+  booking_flag: bookingFlag,
+  bookings: jobBookingsSchema,
 });
 
 export interface JobListItem {
@@ -58,14 +75,22 @@ export interface JobListItem {
   docOptions: unknown;
   actualsCount: number;
   verifiedCount: number;
+  /** Booked in ServiceMinder: has at least one booking. */
+  booked: boolean;
+  /** No quote signed in Koala yet (a booked install): no signed option, no price. */
+  noQuote: boolean;
+  /** The service of the booking the job shows, when it has one. */
+  service: string | null;
+  bookingFlag: BookingFlag | null;
 }
 
 /** The list's select; officeListQueries adds embeds to filter on. */
-const LIST_SELECT = `id, status, scheduled_start, scheduled_days, completed_at, revenue,
+const LIST_SELECT = `id, status, scheduled_start, scheduled_days, completed_at, revenue, booking_flag,
    crew:crews(name),
    quote:quotes(signed_tier, signed_price, doc_options:snapshot->document->options),
    estimate:estimates(customer:customers(first_name, last_name), property:properties(street, city, zip)),
-   actuals:job_actuals(verified_at)`;
+   actuals:job_actuals(verified_at),
+   ${BOOKINGS_EMBED}`;
 
 export interface JobList {
   jobs: JobListItem[];
@@ -124,12 +149,13 @@ function buildListQuery(db: Db, q: ListQuery) {
   return query;
 }
 
-function toListItem(r: z.infer<typeof listRow>): JobListItem {
+export function toListItem(r: z.infer<typeof listRow>): JobListItem {
+  const who = whoAndWhere(r.estimate, r.bookings);
   return {
     id: r.id,
     status: r.status,
-    customer: customerName(r.estimate?.customer),
-    address: addressOf(r.estimate?.property),
+    customer: who.customer,
+    address: who.address,
     crew: r.crew?.name ?? null,
     scheduledStart: r.scheduled_start,
     scheduledDays: r.scheduled_days,
@@ -139,8 +165,15 @@ function toListItem(r: z.infer<typeof listRow>): JobListItem {
     docOptions: r.quote?.doc_options ?? null,
     actualsCount: r.actuals?.length ?? 0,
     verifiedCount: (r.actuals ?? []).filter((a) => a.verified_at !== null).length,
+    booked: r.bookings.length > 0,
+    noQuote: !r.quote,
+    service: shownBooking(r.bookings)?.service || null,
+    bookingFlag: r.booking_flag,
   };
 }
+
+/** A jobs row as the list's select returns it -> the list's item (exported for its tests). */
+export const listRowSchema = listRow;
 
 // ---------------------------------------------------------------------------
 // Detail
@@ -156,6 +189,9 @@ const detailRow = z.object({
   revenue: numOrNull,
   crew_id: z.guid().nullable(),
   crew_notes: z.string().nullable().optional(),
+  booking_flag: bookingFlag,
+  cancelled_by_booking: z.boolean().nullable().optional(),
+  bookings: jobBookingsSchema,
   quote: one(
     z.object({
       id: z.guid(),
@@ -227,6 +263,11 @@ export interface JobDetail {
   /** `source`: where a satellite number came from (client_doc roofSources, lib/roof/sources), or null. */
   areas: Array<{ id: string; name: string; jobType: string; sqft: number | null; source: RoofSource | null }>;
   actuals: OfficeActual[];
+  /** The ServiceMinder bookings the job is made of, earliest first. */
+  bookings: JobBooking[];
+  bookingFlag: BookingFlag | null;
+  /** Cancelled because its booking left ServiceMinder (it reopens if the booking comes back). */
+  cancelledByBooking: boolean;
 }
 
 export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | null; error: string | null }> {
@@ -234,7 +275,8 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
     db
       .from('jobs')
       .select(
-        `id, status, scheduled_start, scheduled_days, started_at, completed_at, revenue, crew_id, crew_notes,
+        `id, status, scheduled_start, scheduled_days, started_at, completed_at, revenue, crew_id, crew_notes, booking_flag, cancelled_by_booking,
+         ${BOOKINGS_EMBED},
          quote:quotes(id, version, signed_tier, signed_price, signed_at, snapshot),
          estimate:estimates(id, drive_minutes_est, crew_notes:client_doc->>crewNotes, roof_sources:client_doc->roofSources,
            estimator:profiles!estimates_estimator_id_fkey(full_name),
@@ -268,6 +310,8 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
   const r = j.data;
   const est = r.estimate;
   const sources = readSources(est?.roof_sources);
+  const who = whoAndWhere(est, r.bookings);
+  const shown = est ? null : shownBooking(r.bookings);
   return {
     error: null,
     job: {
@@ -287,8 +331,10 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
       estimateId: est?.id ?? null,
       driveMinutesEst: est?.drive_minutes_est ?? null,
       estimator: est?.estimator?.full_name ?? null,
-      customer: { name: customerName(est?.customer), phone: est?.customer?.phone ?? null, email: est?.customer?.email ?? null },
-      address: addressOf(est?.property),
+      customer: est
+        ? { name: who.customer, phone: est.customer?.phone ?? null, email: est.customer?.email ?? null }
+        : { name: who.customer, phone: shown?.customer.phone ?? null, email: shown?.customer.email ?? null },
+      address: who.address,
       areas: [...(est?.areas ?? [])]
         .sort((x, y) => (x.sort_order ?? 0) - (y.sort_order ?? 0))
         .map((x) => ({ id: x.id, name: x.name, jobType: x.job_type, sqft: x.sqft, source: sources[x.id] ?? null })),
@@ -313,6 +359,9 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
         excluded: x.exclude_from_learning,
         excludeReason: x.exclude_reason,
       })),
+      bookings: sortBookings(r.bookings),
+      bookingFlag: r.booking_flag,
+      cancelledByBooking: r.cancelled_by_booking === true,
     },
   };
 }
@@ -324,18 +373,78 @@ export async function loadCrews(db: Db): Promise<Array<{ id: string; name: strin
 }
 
 /**
- * What the crew's phone has for this job (crew_job_view, the same rows the crew app reads: the
- * signed scope's quantities and words, and the notes, without prices), and the owner's always-bring
- * list, for "What the crew loads" on the office job page.
+ * What the crew's phone has for this job (crew_job_view and crew_booked_job_view, the same rows the
+ * crew app reads: the signed scope's quantities and words, a booking's parts, and the notes,
+ * without prices), and the owner's always-bring list, for "What the crew loads" on the office job
+ * page.
  */
 export async function loadCrewCopy(db: Db, id: string): Promise<{ job: Omit<CrewJob, 'actuals' | 'verified'> | null; alwaysBring: string[]; error: string | null }> {
-  const [view, setting] = await Promise.all([
+  const [view, bookedView, setting] = await Promise.all([
     db.from('crew_job_view').select(CREW_VIEW_COLUMNS).eq('job_id', id).order('area_sort'),
+    db.from('crew_booked_job_view').select(CREW_BOOKED_VIEW_COLUMNS).eq('job_id', id),
     db.from('app_settings').select('value').eq('key', 'load_list').maybeSingle(),
   ]);
   const alwaysBring = setting.error ? [] : parseAlwaysBring(setting.data?.value ?? null);
   if (view.error) return { job: null, alwaysBring, error: view.error.message };
+  if (bookedView.error) return { job: null, alwaysBring, error: bookedView.error.message };
   const rows = z.array(crewViewRowSchema).safeParse(view.data);
-  if (!rows.success) return { job: null, alwaysBring, error: 'Unexpected scope data from the server.' };
-  return { job: groupViewRows(rows.data)[0] ?? null, alwaysBring, error: null };
+  const booked = z.array(crewBookedViewRowSchema).safeParse(bookedView.data);
+  if (!rows.success || !booked.success) return { job: null, alwaysBring, error: 'Unexpected scope data from the server.' };
+  return { job: withBookedJobs(groupViewRows(rows.data), booked.data)[0] ?? null, alwaysBring, error: null };
+}
+
+/** An install booking the office can link to a job: when, who, and the job it is on now (if any). */
+export interface LinkCandidate {
+  id: string;
+  startsAt: string;
+  service: string;
+  customer: string;
+  address: string | null;
+  crew: string | null;
+  /** The job the booking is on now; linking moves it (a job with no quote and no work is merged). */
+  jobId: string | null;
+}
+
+/**
+ * Install bookings still in ServiceMinder from 30 days ago on, other than this job's own, for the
+ * job page's "Link a booking" (owner and office read every booking).
+ */
+export async function loadLinkCandidates(db: Db, jobId: string): Promise<LinkCandidate[]> {
+  const from = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const res = await db
+    .from('appointments')
+    .select('id, starts_at, service, customer_name, street, street2, city, zip, crew:crews(name), link:job_bookings(job_id)')
+    .eq('kind', 'install')
+    .eq('status', 'scheduled')
+    .gte('starts_at', from)
+    .order('starts_at')
+    .limit(300);
+  const parsed = z
+    .array(
+      z.object({
+        id: z.guid(),
+        starts_at: z.string(),
+        service: z.string(),
+        customer_name: z.string().nullable(),
+        street: z.string().nullable(),
+        street2: z.string().nullable(),
+        city: z.string().nullable(),
+        zip: z.string().nullable(),
+        crew: one(z.object({ name: z.string() })),
+        link: one(z.object({ job_id: z.guid() })),
+      }),
+    )
+    .safeParse(res.data ?? []);
+  if (res.error || !parsed.success) return [];
+  return parsed.data
+    .filter((a) => a.link?.job_id !== jobId)
+    .map((a) => ({
+      id: a.id,
+      startsAt: a.starts_at,
+      service: a.service,
+      customer: a.customer_name?.replace(/\s+/g, ' ').trim() || 'No name on the booking',
+      address: bookingAddress({ address: { street: a.street, street2: a.street2, city: a.city, state: null, zip: a.zip } }),
+      crew: a.crew?.name ?? null,
+      jobId: a.link?.job_id ?? null,
+    }));
 }

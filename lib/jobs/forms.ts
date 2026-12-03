@@ -26,6 +26,18 @@ export const scheduleForm = z.object({
   scheduled_days: optionalNumberField('Scheduled days', { gt: 0, max: 99 }),
 });
 
+/** Link a ServiceMinder install booking to a job (link_job_booking). */
+export const linkBookingForm = z.object({
+  job_id: uuidField('Job'),
+  appointment_id: blankToNull.pipe(z.guid({ error: 'Pick a booking to link' })),
+});
+
+/** Take a booking off its job (unlink_job_booking): it becomes a job of its own. */
+export const unlinkBookingForm = z.object({
+  job_id: uuidField('Job'),
+  appointment_id: uuidField('Booking'),
+});
+
 export const statusForm = z.object({
   id: uuidField('Job'),
   status: z.enum(JOB_STATUSES, { error: 'Pick a status' }),
@@ -61,7 +73,8 @@ export function actualValues(f: ActualFormData) {
   return {
     actual_material_qty: jobRow ? null : f.material_qty,
     actual_material_unit: jobRow || f.material_qty === null ? null : f.material_unit,
-    actual_hours: jobRow ? null : f.hours,
+    // The whole-job row holds person-hours only on a job with no areas (booked in ServiceMinder).
+    actual_hours: f.hours,
     actual_crew_size: jobRow ? f.crew_size : null,
     actual_drive_minutes: jobRow ? f.drive_minutes : null,
     actual_days: jobRow ? f.days : null,

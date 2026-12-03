@@ -5,8 +5,8 @@ import { z } from 'zod';
 import { Alert, Badge, Card, Field, Input, Select, Textarea } from '@/components/ui';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
-import { formatDateTime, formatMoney, formatPhone, num, pct } from '@/lib/format';
-import { Ban, Banner, ButtonLink, CircleDashed, Download, Icon, jobBadgeStatus, Mail, PencilLine, Phone, ShieldCheck, StatusBadge, Tag } from '@/components/daymark';
+import { formatDateTime, formatMoney, formatPhone, formatTime, num, pct } from '@/lib/format';
+import { Ban, Banner, ButtonLink, CalendarCheck, CircleDashed, Download, Icon, jobBadgeStatus, Mail, PencilLine, Phone, ShieldCheck, StatusBadge, Tag } from '@/components/daymark';
 import { PageHeader } from '@/components/shell';
 import { FactStrip } from '@/components/office';
 import { UNIT_LABELS } from '@/lib/jobs/crew';
@@ -17,10 +17,11 @@ import { formatVariance, varianceTone } from '@/lib/jobs/variance';
 import type { ProductCode, ProductUnit } from '@/lib/pricing';
 import { ActionForm, ToggleInput } from '../../admin/pricing/ActionForm';
 import { NumberField, TextField } from '../../admin/pricing/fields';
-import { changeStatus, saveActual, saveCrewNotes, saveSchedule, setExcluded, unverifyActuals, verifyActuals } from '../actions';
-import { loadCrewCopy, loadCrews, loadJob, type JobDetail } from '../data';
+import { changeStatus, linkBooking, saveActual, saveCrewNotes, saveSchedule, setExcluded, unlinkBooking, unverifyActuals, verifyActuals } from '../actions';
+import { loadCrewCopy, loadCrews, loadJob, loadLinkCandidates, type JobDetail, type LinkCandidate } from '../data';
+import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, followsBooking, FOLLOWS_BOOKING_TEXT, type JobBooking } from '@/lib/jobs/booked';
 import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
-import { dayText, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
+import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
 import type { CrewJob } from '@/lib/jobs/crew';
 import { BlowerDoorCard } from './BlowerDoorCard';
 import { SourceTag } from '../../field/measure/roof/SourceTag';
@@ -42,7 +43,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   const { id } = await params;
   if (!z.guid().safeParse(id).success) notFound();
   const db = await createClient();
-  const [{ job, error }, crews, crewCopy] = await Promise.all([loadJob(db, id), loadCrews(db), loadCrewCopy(db, id)]);
+  const [{ job, error }, crews, crewCopy, candidates] = await Promise.all([loadJob(db, id), loadCrews(db), loadCrewCopy(db, id), loadLinkCandidates(db, id)]);
   if (!job && !error) notFound();
 
   if (!job) {
@@ -80,6 +81,8 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   const revenue = option?.price ?? job.revenue;
   const crewOptions = crews.filter((c) => c.active || c.id === job.crewId);
   const phoneHref = job.customer.phone ? `tel:${job.customer.phone.replace(/[^\d+]/g, '')}` : null;
+  const fromBooking = followsBooking(job.bookings);
+  const crewName = crews.find((c) => c.id === job.crewId)?.name ?? null;
 
   return (
     <>
@@ -103,7 +106,23 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               {job.customer.email}
             </a>
           ) : null}
+          {job.bookings.length ? (
+            <Tag tone="info" icon={CalendarCheck}>
+              {BOOKED_TAG}
+            </Tag>
+          ) : null}
         </div>
+
+        {job.bookingFlag ? (
+          <Banner tone="warn" title={BOOKING_FLAG_TEXT[job.bookingFlag].title}>
+            {BOOKING_FLAG_TEXT[job.bookingFlag].body}
+          </Banner>
+        ) : null}
+        {job.status === 'cancelled' && job.cancelledByBooking ? (
+          <Banner tone="info" title="Cancelled because the booking left ServiceMinder">
+            The last import no longer lists this install and no work had started. The job opens again if the booking comes back in ServiceMinder.
+          </Banner>
+        ) : null}
 
         <FactStrip
           title="About this job"
@@ -116,8 +135,10 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
                   <span>{option.label}</span>
                   {option.price != null ? <span className="gauge-m text-[22px]">{formatMoney(option.price)}</span> : null}
                 </span>
-              ) : (
+              ) : job.quote ? (
                 '—'
+              ) : (
+                'Not signed in Koala yet'
               ),
             },
             {
@@ -135,7 +156,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
                   </a>
                 </span>
               ) : (
-                '—'
+                <span className="text-[15px] font-medium text-ink-2">None yet. A quote signed in Koala for this customer joins this job.</span>
               ),
             },
             { key: 'estimator', label: 'Estimator', value: job.estimator ?? '—' },
@@ -161,6 +182,16 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               {job.scheduledStart ? `Starts ${formatYmd(job.scheduledStart, today)}` : 'Not scheduled yet'}
               {job.scheduledDays ? ` · ${num(job.scheduledDays, 1)} day${job.scheduledDays === 1 ? '' : 's'}` : ''}
             </p>
+            {fromBooking ? (
+              <div data-testid="schedule-from-booking">
+                <dl className="grid grid-cols-2 gap-3 text-sm">
+                  <Item label="Crew">{crewName ?? 'No crew on the booking'}</Item>
+                  <Item label="Start date">{job.scheduledStart ? formatYmd(job.scheduledStart, today) : '—'}</Item>
+                  <Item label="Days">{job.scheduledDays !== null ? num(job.scheduledDays, 1) : '—'}</Item>
+                </dl>
+                <p className="mt-3 text-sm text-slate-700">{FOLLOWS_BOOKING_TEXT}</p>
+              </div>
+            ) : (
             <ActionForm action={saveSchedule} readOnly={false} submitLabel="Save schedule">
               <input type="hidden" name="id" value={job.id} />
               {/* Crew on its own row; the date keeps room for a whole date (11/18/2026) at every width. */}
@@ -184,6 +215,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
                 </div>
               </div>
             </ActionForm>
+            )}
           </Card>
 
           <Card>
@@ -212,6 +244,8 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
             </div>
           </Card>
         </div>
+
+        <BookingCard job={job} candidates={candidates} today={today} />
 
         {/* Clear direction to the crew, and exactly what they load at the shop (the crew app's own list). */}
         <div className="grid gap-5 lg:grid-cols-2">
@@ -266,7 +300,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               {rows.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-3 text-slate-500">
-                    The signed quote has no area scope to compare.
+                    {job.quote ? 'The signed quote has no area scope to compare.' : 'No quote signed in Koala yet, so there is nothing to compare. The crew enters the whole job’s hours below.'}
                   </td>
                 </tr>
               ) : null}
@@ -364,7 +398,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           {rows.map((r) => (
             <RowEditor key={r.key} jobId={job.id} row={r} />
           ))}
-          <JobRowEditor jobId={job.id} actual={jobCmp.actual} />
+          <JobRowEditor jobId={job.id} actual={jobCmp.actual} hours={job.areas.length === 0 || (jobCmp.actual?.hours ?? null) !== null} />
         </section>
       </main>
     </>
@@ -386,6 +420,8 @@ function CrewLoadCard({
 }) {
   const lines = copy.job ? jobLoadList(copy.job) : [];
   const days = copy.job ? jobDays(copy.job) : 1;
+  const bookedOnly = copy.job ? isBookedOnly(copy.job) : false;
+  const parts = bookedOnly ? (copy.job?.booking?.parts ?? []) : [];
   return (
     <Card aria-labelledby="crew-load-title">
       <h2 id="crew-load-title" className="mb-1 text-lg font-semibold text-slate-900">
@@ -397,7 +433,26 @@ function CrewLoadCard({
         {days > 1 ? ` (${dayText({ day: 1, days })}: a job over several days loads on its first day)` : ''}.
       </p>
       {copy.error ? <Alert tone="red">Could not load the crew&apos;s copy of this job: {copy.error}</Alert> : null}
-      {!copy.error && lines.length === 0 ? <p className="text-sm text-slate-500">No materials in the signed scope.</p> : null}
+      {!copy.error && bookedOnly ? (
+        <div data-testid="crew-load-booking-parts">
+          <p className="text-sm text-slate-600">No quote signed in Koala yet: the crew sees the booking&apos;s parts, by name (the booking gives no amounts).</p>
+          {parts.length ? (
+            <ul className="mt-1 divide-y divide-slate-100" aria-label="Parts on the booking">
+              {parts.map((p, i) => (
+                <li key={`${i}:${p.name}`} className="flex items-baseline justify-between gap-3 py-2">
+                  <span className="text-slate-900 [overflow-wrap:anywhere]">{p.name}</span>
+                  {p.count > 1 ? <span className="shrink-0 font-semibold tabular-nums text-slate-900">×{p.count}</span> : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 text-sm text-slate-500">No parts on the booking.</p>
+          )}
+        </div>
+      ) : null}
+      {!copy.error && !bookedOnly && lines.length === 0 ? (
+        <p className="text-sm text-slate-500">{copy.job ? 'No materials in the signed scope.' : 'The crew does not see this job yet (it has no date, or it is cancelled).'}</p>
+      ) : null}
       {lines.length ? (
         <ul className="divide-y divide-slate-100" aria-label="Materials the crew loads">
           {lines.map((l) => (
@@ -416,6 +471,96 @@ function CrewLoadCard({
       )}
     </Card>
   );
+}
+
+/**
+ * The ServiceMinder bookings the job is made of: each with its day, time, crew and service, and
+ * whether ServiceMinder still has it; Unlink takes one off (it becomes a job of its own), and Link
+ * adds an install booking from Schedule (a booking on a job with no quote and no work brings that
+ * job's other bookings and notes with it, and that job goes). Owner and office only.
+ */
+function BookingCard({ job, candidates, today }: { job: JobDetail; candidates: LinkCandidate[]; today: string }) {
+  const lastOfBookedJob = job.quote === null && job.bookings.length <= 1;
+  return (
+    <Card aria-labelledby="bookings-title">
+      <h2 id="bookings-title" className="mb-1 text-lg font-semibold text-slate-900">
+        ServiceMinder booking
+      </h2>
+      <p className="mb-3 text-sm text-slate-600">
+        {job.bookings.length
+          ? 'The install booked in ServiceMinder. The date, days and crew follow it; each import updates them.'
+          : 'No booking yet. Link the install booked in ServiceMinder for this customer, and the date and crew follow it.'}
+      </p>
+      {job.bookings.length ? (
+        <ul className="divide-y divide-slate-100" aria-label="Bookings of this job" data-testid="job-bookings">
+          {job.bookings.map((b) => (
+            <li key={b.id} className="flex flex-wrap items-center justify-between gap-3 py-3" data-booking={b.id}>
+              <BookingLine booking={b} today={today} />
+              {lastOfBookedJob ? null : (
+                <ActionForm action={unlinkBooking} readOnly={false} submitLabel="Unlink" submitVariant="danger">
+                  <input type="hidden" name="job_id" value={job.id} />
+                  <input type="hidden" name="appointment_id" value={b.id} />
+                </ActionForm>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {job.status !== 'cancelled' ? (
+        <details className="mt-3">
+          <summary className="flex min-h-12 cursor-pointer list-none items-center text-sm font-semibold text-brand-800 underline underline-offset-4">
+            {job.bookings.length ? 'Link another booking' : 'Link a booking'}
+          </summary>
+          {candidates.length ? (
+            <ActionForm action={linkBooking} readOnly={false} submitLabel="Link booking" className="mt-2">
+              <input type="hidden" name="job_id" value={job.id} />
+              <Field label="Install booking" hint="Installs from the last 30 days on, still in ServiceMinder. One on another job moves here.">
+                <Select name="appointment_id" defaultValue="">
+                  <option value="">Pick a booking</option>
+                  {candidates.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {candidateLabel(c, today)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </ActionForm>
+          ) : (
+            <p className="mt-2 text-sm text-slate-500">No other install booking from the last 30 days on. Import the latest download on Schedule.</p>
+          )}
+        </details>
+      ) : null}
+    </Card>
+  );
+}
+
+function BookingLine({ booking: b, today }: { booking: JobBooking; today: string }) {
+  const address = bookingAddress(b);
+  return (
+    <div className="min-w-0 flex-1 text-sm">
+      <p className="font-semibold text-slate-900">
+        {formatYmd(nyDate(b.startsAt), today)} · {formatTime(b.startsAt)}
+        {b.crew ? ` · ${b.crew}` : ' · no crew'}
+      </p>
+      <p className="text-slate-700 [overflow-wrap:anywhere]">
+        {b.service}
+        {b.customer.name ? ` · ${b.customer.name}` : ''}
+        {address ? ` · ${address}` : ''}
+      </p>
+      {b.active ? null : (
+        <p className="mt-1">
+          <Tag tone="warn" icon={Ban}>
+            {b.removed ? 'No longer in ServiceMinder' : 'Not an install'}
+          </Tag>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function candidateLabel(c: LinkCandidate, today: string): string {
+  const when = `${formatYmd(nyDate(c.startsAt), today)}, ${formatTime(c.startsAt)}`;
+  return [when, c.customer, c.address, c.crew, c.jobId ? 'on another job' : null].filter(Boolean).join(' · ');
 }
 
 function Item({ label, children }: { label: string; children: ReactNode }) {
@@ -556,13 +701,13 @@ function RowEditor({ jobId, row }: { jobId: string; row: CompareRow }) {
   );
 }
 
-function JobRowEditor({ jobId, actual }: { jobId: string; actual: OfficeActual | null }) {
+function JobRowEditor({ jobId, actual, hours }: { jobId: string; actual: OfficeActual | null; hours: boolean }) {
   const locked = Boolean(actual?.verifiedAt);
   return (
     <Card>
       <details>
         <summary className="flex min-h-12 cursor-pointer list-none flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-slate-900">Whole job: drive, days, crew size, other costs</span>
+          <span className="font-semibold text-slate-900">Whole job: drive, days, crew size{hours ? ', person-hours' : ''}, other costs</span>
           <span className="flex items-center gap-2">
             <RowBadge actual={actual} />
             <span className="text-sm font-semibold text-brand-800">Edit</span>
@@ -577,6 +722,7 @@ function JobRowEditor({ jobId, actual }: { jobId: string; actual: OfficeActual |
                 <Locked value={actual?.driveMinutes ?? null} label="Drive, one way (min)" />
                 <Locked value={actual?.days ?? null} label="Days on site" />
                 <Locked value={actual?.crewSize ?? null} label="Crew size" />
+                {hours ? <Locked value={actual?.hours ?? null} label="Person-hours" /> : null}
                 <Locked value={actual?.notes ?? null} label="Notes" />
               </div>
             ) : (
@@ -584,6 +730,7 @@ function JobRowEditor({ jobId, actual }: { jobId: string; actual: OfficeActual |
                 <NumberField label="Drive, one way (min)" name="drive_minutes" defaultValue={actual?.driveMinutes} required={false} />
                 <NumberField label="Days on site" name="days" defaultValue={actual?.days} required={false} />
                 <NumberField label="Crew size" name="crew_size" integer defaultValue={actual?.crewSize} required={false} />
+                {hours ? <NumberField label="Person-hours" name="hours" defaultValue={actual?.hours} required={false} /> : null}
                 <NotesField defaultValue={actual?.notes} />
               </div>
             )}

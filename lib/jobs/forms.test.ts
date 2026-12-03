@@ -8,12 +8,14 @@ import {
   crewFieldName,
   crewNotesForm,
   excludeForm,
+  linkBookingForm,
   markLostForm,
   membershipChanges,
   parseCrewChoices,
   parseMembershipForm,
   scheduleForm,
   statusForm,
+  unlinkBookingForm,
   valuesChanged,
 } from './forms';
 
@@ -65,12 +67,17 @@ describe('actualForm', () => {
     expect(actualCosts(r.data)).toEqual({ actual_material_cost: 812.5, actual_labor_cost: null, actual_other_cost: null });
   });
   it('keeps job-row fields on the job row only', () => {
-    const r = parseWith(actualForm, { job_id: JOB, area_id: '', product: '', material_qty: '3', hours: '4', crew_size: '2', drive_minutes: '25', days: '1' });
+    const r = parseWith(actualForm, { job_id: JOB, area_id: '', product: '', material_qty: '3', crew_size: '2', drive_minutes: '25', days: '1' });
     if (!r.ok) throw new Error(r.error);
     expect(actualValues(r.data)).toMatchObject({ actual_material_qty: null, actual_hours: null, actual_crew_size: 2, actual_drive_minutes: 25, actual_days: 1 });
     const area = parseWith(actualForm, { ...base, material_qty: '', crew_size: '2' });
     if (!area.ok) throw new Error(area.error);
     expect(actualValues(area.data)).toMatchObject({ actual_material_unit: null, actual_crew_size: null });
+  });
+  it('keeps the person-hours on the whole-job row (a job booked in ServiceMinder has no areas to put them on)', () => {
+    const r = parseWith(actualForm, { job_id: JOB, area_id: '', product: '', hours: '22.5', crew_size: '3', drive_minutes: '20', days: '2' });
+    if (!r.ok) throw new Error(r.error);
+    expect(actualValues(r.data)).toMatchObject({ actual_material_qty: null, actual_hours: 22.5, actual_crew_size: 3, actual_days: 2 });
   });
   it('rejects half-keyed rows and bad numbers', () => {
     expect(parseWith(actualForm, { ...base, product: '' })).toMatchObject({ ok: false });
@@ -172,5 +179,17 @@ describe('crew membership', () => {
     expect(membershipChanges(existing, [{ crewId: CREW_A, isLead: true }], [CREW_A, CREW_B])).toEqual({ upserts: [{ crewId: CREW_A, isLead: true }], deletes: [CREW_B] });
     expect(membershipChanges(existing, [{ crewId: CREW_A, isLead: false }, { crewId: CREW_B, isLead: true }], [CREW_A, CREW_B])).toEqual({ upserts: [], deletes: [] });
     expect(membershipChanges([], [{ crewId: CREW_A, isLead: false }, { crewId: 'not-on-form', isLead: false }], [CREW_A])).toEqual({ upserts: [{ crewId: CREW_A, isLead: false }], deletes: [] });
+  });
+});
+
+describe('linking and unlinking a ServiceMinder booking', () => {
+  const APPT = '33333333-3333-4333-8333-3333333333e1';
+  it('needs a job and a booking picked', () => {
+    expect(parseWith(linkBookingForm, { job_id: JOB, appointment_id: APPT })).toEqual({ ok: true, data: { job_id: JOB, appointment_id: APPT } });
+    const none = parseWith(linkBookingForm, { job_id: JOB, appointment_id: '' });
+    expect(none.ok).toBe(false);
+    if (!none.ok) expect(none.error).toMatch(/Pick a booking to link/);
+    expect(parseWith(unlinkBookingForm, { job_id: JOB, appointment_id: APPT }).ok).toBe(true);
+    expect(parseWith(unlinkBookingForm, { job_id: JOB, appointment_id: 'x' }).ok).toBe(false);
   });
 });

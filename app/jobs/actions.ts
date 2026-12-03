@@ -6,7 +6,20 @@ import { createClient } from '@/lib/supabase/server';
 import { getSessionProfile, type SessionProfile } from '@/lib/server/auth';
 import { actionRefusal } from '@/lib/server/actionAuth';
 import { failure, formToObject, parseWith, success, UNIQUE_VIOLATION, type ActionResult } from '@/lib/admin/forms';
-import { actualCosts, actualForm, actualValues, crewNotesForm, excludeForm, jobIdForm, scheduleForm, statusForm, valuesChanged } from '@/lib/jobs/forms';
+import {
+  actualCosts,
+  actualForm,
+  actualValues,
+  crewNotesForm,
+  excludeForm,
+  jobIdForm,
+  linkBookingForm,
+  scheduleForm,
+  statusForm,
+  unlinkBookingForm,
+  valuesChanged,
+} from '@/lib/jobs/forms';
+import { FOLLOWS_BOOKING_TEXT } from '@/lib/jobs/booked';
 import { JOB_STATUS_LABELS } from '@/lib/jobs/status';
 
 type Db = Awaited<ReturnType<typeof createClient>>;
@@ -31,6 +44,8 @@ export async function saveSchedule(_prev: ActionResult | null, fd: FormData): Pr
   if (!parsed.ok) return failure(parsed.error);
   const { id, crew_id, scheduled_start, scheduled_days } = parsed.data;
   const res = await s.db.from('jobs').update({ crew_id, scheduled_start, scheduled_days }).eq('id', id).select('id');
+  // A job booked in ServiceMinder keeps the booking's date and crew (the database refuses the change).
+  if (res.error?.code === '22023') return failure(FOLLOWS_BOOKING_TEXT);
   if (res.error) return failure(`Saving the schedule failed: ${res.error.message}`);
   if (!res.data?.length) return failure('That job was not found.');
   refresh(id);
@@ -73,6 +88,61 @@ export async function changeStatus(_prev: ActionResult | null, fd: FormData): Pr
 }
 
 /**
+ * Links a ServiceMinder install booking to this job (link_job_booking: owner and office, audited).
+ * A booking on a job with no quote and no work moves with that job's other bookings and notes, and
+ * that job goes; a booking on a signed job moves alone. The job's date, days and crew then follow
+ * its bookings.
+ */
+export async function linkBooking(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  const s = await staff();
+  if (!s) return failure(await actionRefusal(NOT_STAFF));
+  const parsed = parseWith(linkBookingForm, formToObject(fd));
+  if (!parsed.ok) return failure(parsed.error);
+  const { job_id, appointment_id } = parsed.data;
+  const res = await s.db.rpc('link_job_booking', { p_job: job_id, p_appointment: appointment_id });
+  if (res.error) {
+    if (res.error.code === 'P0002') return failure('That job or booking was not found. Reload the page.');
+    if (res.error.code === '42501') return failure(NOT_STAFF);
+    if (res.error.code === '22023') {
+      if (/work recorded/.test(res.error.message)) return failure('That booking’s job already has work recorded (started, actuals or a blower door test), so it cannot be merged. Unlink the booking there first.');
+      if (/cancelled/.test(res.error.message)) return failure('This job is cancelled. A booking cannot be linked to it.');
+      return failure('Only an install booking can be linked to a job.');
+    }
+    return failure(`Linking the booking failed: ${res.error.message}`);
+  }
+  const from = (res.data as { from_job?: string | null } | null)?.from_job ?? null;
+  refresh(job_id);
+  if (from) revalidatePath(`/jobs/${from}`);
+  revalidatePath('/appointments');
+  return success('Booking linked. The date, days and crew now follow it.');
+}
+
+/**
+ * Takes a booking off this job (unlink_job_booking: owner and office, audited): it becomes a job of
+ * its own, so every install booked in ServiceMinder is still a job. The only booking of a job with
+ * no quote cannot be taken off.
+ */
+export async function unlinkBooking(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  const s = await staff();
+  if (!s) return failure(await actionRefusal(NOT_STAFF));
+  const parsed = parseWith(unlinkBookingForm, formToObject(fd));
+  if (!parsed.ok) return failure(parsed.error);
+  const { job_id, appointment_id } = parsed.data;
+  const res = await s.db.rpc('unlink_job_booking', { p_appointment: appointment_id });
+  if (res.error) {
+    if (res.error.code === 'P0002') return failure('That booking was not found. Reload the page.');
+    if (res.error.code === '42501') return failure(NOT_STAFF);
+    if (res.error.code === '22023') return failure('This is the job’s only booking and it has no Koala quote: the booking is the job. Cancel the job instead if it will not go ahead.');
+    return failure(`Unlinking the booking failed: ${res.error.message}`);
+  }
+  const to = (res.data as { job_id?: string | null } | null)?.job_id ?? null;
+  refresh(job_id);
+  if (to) revalidatePath(`/jobs/${to}`);
+  revalidatePath('/appointments');
+  return success('Booking unlinked. It is now a job of its own on Jobs.');
+}
+
+/**
  * The office enters or corrects one actuals row. Costs can change at any time; quantities, hours
  * and notes of a verified row only after the owner unverifies the job (verification is what feeds
  * learning, so verified numbers must not drift; the database enforces it too). A verified row's
@@ -106,7 +176,8 @@ export async function saveActual(_prev: ActionResult | null, fd: FormData): Prom
     if (job.error || !job.data) return failure('That job was not found.');
     if (f.area_id) {
       // The table only checks that the area exists; make sure it is this job's.
-      const estimateId = (job.data as { estimate_id: string }).estimate_id;
+      const estimateId = (job.data as { estimate_id: string | null }).estimate_id;
+      if (!estimateId) return failure('This job has no Koala estimate, so it has no areas. Enter the whole job’s numbers instead.');
       const area = await s.db.from('estimate_areas').select('id').eq('id', f.area_id).eq('estimate_id', estimateId).maybeSingle();
       if (area.error || !area.data) return failure('That area is not part of this job.');
     }
