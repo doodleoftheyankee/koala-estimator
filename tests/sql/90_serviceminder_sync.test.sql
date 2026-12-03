@@ -539,6 +539,39 @@ begin
   assert (select status from appointments where source = 'smsynctest' and external_id = 'S-6') = 'removed', 'S-6 removed';
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- Complete data for part of the download (its pages, in Id order): only an appointment whose Id is in
+-- that range is marked removed; one outside it, or whose Id is not a number, is held
+-- ---------------------------------------------------------------------------
+set role service_role;
+select set_config('sm.a12', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('7001', '2027-03-09T14:00:00Z', 'Lee Sample'), pg_temp.sm_row('7002', '2027-03-10T14:00:00Z', 'Kim Example'),
+  pg_temp.sm_row('7003', '2027-03-11T14:00:00Z', 'Jo Placeholder'), pg_temp.sm_row('7004', '2027-03-12T14:00:00Z', 'Ash Sample')), false)::text, false);
+-- Page 1 of the download (Ids up to 7003): it lists 7002 only.
+select set_config('sm.a13', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('7002', '2027-03-10T14:00:00Z', 'Kim Example')), true, '{"from_id": 0, "to_id": 7003}')::text, false);
+reset role;
+do $$
+declare r jsonb := current_setting('sm.a13')::jsonb;
+begin
+  assert r - 'import_id' = '{"added": 0, "updated": 0, "unchanged": 1, "removed": 2, "complete": true, "held": 4}',
+    '7001 and 7003 removed; 7004 (a later page) and S-1, S-3, S-5 (not numbers) held: ' || r::text;
+  assert (select string_agg(external_id || ':' || status, ',' order by external_id) from appointments where source = 'smsynctest' and external_id ~ '^\d+$')
+         = '7001:removed,7002:scheduled,7003:removed,7004:scheduled', 'only the Ids page 1 holds were checked';
+  assert (select count(*) from appointments where source = 'smsynctest' and external_id in ('S-1', 'S-3', 'S-5') and status = 'scheduled') = 3, 'S-1, S-3, S-5 stay booked';
+end $$;
+set role service_role;
+-- The rest of the download (7004 on): it lists none of them now.
+select set_config('sm.a14', appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"from_id": 7004, "to_id": null}')::text, false);
+reset role;
+do $$
+declare r jsonb := current_setting('sm.a14')::jsonb;
+begin
+  assert r - 'import_id' = '{"added": 0, "updated": 0, "unchanged": 0, "removed": 1, "complete": true, "held": 4}', '7004 removed: ' || r::text;
+  assert (select status from appointments where source = 'smsynctest' and external_id = '7004') = 'removed', '7004 removed';
+  assert (select count(*) from appointments where source = 'smsynctest' and status = 'scheduled') = 4, '7002 and S-1, S-3, S-5 stay booked';
+end $$;
+
 -- Bad input is refused as the import refuses it, and stores nothing.
 set role service_role;
 do $$ begin
@@ -575,6 +608,16 @@ do $$ begin
   begin
     perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"keep": {"S-1": true}}');
     assert false, 'Ids to keep that are not a list were taken';
+  exception when sqlstate '22023' then null;
+  end;
+  begin
+    perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"from_id": "page two"}');
+    assert false, 'an Id range that is not numbers was taken';
+  exception when sqlstate '22023' then null;
+  end;
+  begin
+    perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"from_id": 9000, "to_id": 7000}');
+    assert false, 'an Id range that ends before it starts was taken';
   exception when sqlstate '22023' then null;
   end;
 end $$;

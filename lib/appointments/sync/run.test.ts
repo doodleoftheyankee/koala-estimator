@@ -211,7 +211,7 @@ describe('runServiceMinderSync', () => {
 
   it('applies what it read holding every appointment changed in Koala since this run started', async () => {
     await runServiceMinderSync('now', deps());
-    expect(store.applied[0]!.hold).toEqual({ as_of: NOW.toISOString(), fields: [], keep: [] });
+    expect(store.applied[0]!.hold).toEqual({ as_of: NOW.toISOString(), fields: [], keep: [], from_id: null, to_id: null });
   });
 
   it('a download kept from an earlier run never takes back what Koala has newer: what changed since it was asked for is held', async () => {
@@ -220,7 +220,7 @@ describe('runServiceMinderSync', () => {
     await runServiceMinderSync('open', deps());
     const kept = last().pending_download!;
     expect(last()).toMatchObject({ status: 'ok', via: 'query' });
-    expect(kept).toEqual({ id: 'DL-1', rowId: 0, queuedAt: NOW.toISOString(), asOf: NOW.toISOString() });
+    expect(kept).toEqual({ id: 'DL-1', rowId: 0, page: 1, queuedAt: NOW.toISOString(), asOf: NOW.toISOString() });
     const run1 = store.applied[0]!;
     // Run 2, 16 minutes later: the kept download is ready and is applied as of when it was asked for,
     // before run 1 applied the list: whatever run 1 changed or added is held (never moved back or removed).
@@ -230,7 +230,7 @@ describe('runServiceMinderSync', () => {
     await runServiceMinderSync('open', deps());
     expect(last()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
     const run2 = store.applied[1]!;
-    expect(run2.hold).toEqual({ as_of: kept.asOf, fields: [], keep: [] });
+    expect(run2.hold).toEqual({ as_of: kept.asOf, fields: [], keep: [], from_id: null, to_id: null });
     expect(Date.parse(run2.hold.as_of)).toBeLessThan(run1.at);
   });
 
@@ -289,19 +289,68 @@ describe('runServiceMinderSync', () => {
     expect(last()).toMatchObject({ status: 'ok', counts: { row_count: 0, added: 0, removed: 0 } });
   });
 
-  it('data not complete with nothing in the window: says so, applies nothing and marks nothing removed', async () => {
-    // Page 1 (three appointments, all on other days) is full; page 2 is not ready in time.
+  // Page 1 (three appointments, all on other days) is full; page 2 is not ready in time.
+  const pageOneElsewhere = () => {
     const lines = SAMPLE.split(/\r?\n(?=\d{5},C\d{3},)/);
     const row = (id: string) => lines.find((l) => l.startsWith(`${id},`))!.trimEnd();
-    const csv = [lines[0], row('90007'), row('90008'), row('90008').replace(/^90008,C508/, '90009,C509'), row('90001').replace(/^90001,C501/, '90010,C510')].join('\r\n') + '\r\n';
-    mock.set({ csv, scenario: { pageSize: 3 } });
-    let waits = 0;
+    return [lines[0], row('90007'), row('90008'), row('90008').replace(/^90008,C508/, '90009,C509'), row('90001').replace(/^90001,C501/, '90010,C510')].join('\r\n') + '\r\n';
+  };
+
+  it('data not complete with nothing in the window: says so, applies nothing and marks nothing removed', async () => {
+    // Page 1's Ids are not numbers (as ServiceMinder sends them here), so the rest cannot be asked
+    // for: not known to be complete for any appointment.
+    mock.set({ csv: pageOneElsewhere(), scenario: { pageSize: 3 } });
+    const lettered: typeof fetch = async (url, init) => {
+      const res = await fetch(url, init);
+      if (!String(url).endsWith('/api/download/getdownload')) return res;
+      return new Response((await res.text()).replace(/^(\d{5}),/gm, 'A$1,'), { headers: { 'content-type': 'text/csv' } });
+    };
     store.scheduledInWindow = 5;
-    await runServiceMinderSync('now', deps({ pageRecords: 3, sleep: async (ms: number) => void (t += ++waits > 1 ? 60_000 : ms) }));
+    await runServiceMinderSync('now', deps({ pageRecords: 3, fetch: lettered }));
     expect(store.applied).toHaveLength(0);
     expect(last()).toMatchObject({ status: 'partial', complete: false, error_kind: 'incomplete', counts: { row_count: 0, removed: 0 } });
-    expect(last().error).toMatch(/page 2/);
+    expect(last().error).toMatch(/Ids are not numbers/);
     expect(last().error).toMatch(/none was marked removed/);
+  });
+
+  it('a part of the download with nothing on these days: applied for its Ids, so what it no longer lists there can be marked removed', async () => {
+    mock.set({ csv: pageOneElsewhere(), scenario: { pageSize: 3 } });
+    let waits = 0;
+    await runServiceMinderSync('now', deps({ pageRecords: 3, sleep: async (ms: number) => void (t += ++waits > 1 ? 60_000 : ms) }));
+    expect(store.applied).toHaveLength(1);
+    expect(store.applied[0]).toMatchObject({ rows: [], complete: true, hold: { from_id: 0, to_id: 90009 } });
+    expect(last()).toMatchObject({ status: 'partial', complete: false, error_kind: 'part_checked', pending_download: { rowId: 90010, page: 2 } });
+    expect(last().error).toMatch(/page 2/);
+    expect(last().error).toMatch(/numbered up to 90009 was checked/);
+  });
+
+  it('two download pages, each ready only after a run stopped waiting: every cancellation is marked removed by the third run', async () => {
+    // Pages of 5 (25,000 in ServiceMinder); 90004 (page 1) and 90007 (page 2) cancelled. Each download
+    // is ready only on its 4th look, after a run's 5 s; the list needs more than one answer, so it is
+    // never complete.
+    const csv = SAMPLE.split(/\r?\n/).filter((l) => !/^(90004|90007),/.test(l)).join('\r\n');
+    mock.set({ csv, scenario: { pageSize: 5, readyAfterPolls: 3, queryPageSize: 2 } });
+    const next = async () => {
+      store.state.pending_download = store.finished.at(-1)?.result.pending_download ?? null;
+      t += 16 * 60_000;
+      await runServiceMinderSync('open', deps({ pageRecords: 5 }));
+      return { result: last(), apply: store.applied.at(-1)! };
+    };
+    // Run 1: the download is not ready; the list is not complete: new and changed only, page 1 kept.
+    const r1 = await next();
+    expect(r1.result).toMatchObject({ status: 'partial', via: 'query', complete: false, pending_download: { rowId: 0, page: 1 } });
+    expect(r1.apply.complete).toBe(false);
+    // Run 2: page 1 is ready: every appointment up to its last Id is checked (90004 can be marked removed); page 2 is kept.
+    const r2 = await next();
+    expect(r2.result).toMatchObject({ status: 'partial', via: 'download', error_kind: 'part_checked', pending_download: { rowId: 90007, page: 2 } });
+    expect(r2.apply).toMatchObject({ complete: true, hold: { from_id: 0, to_id: 90006 } });
+    expect(r2.apply.rows.map((r) => r.external_id)).toEqual(['90001', '90002', '90003', '90005', '90006']);
+    // Run 3: page 2 is ready: the rest is checked (90007 can be marked removed).
+    const r3 = await next();
+    expect(r3.result).toMatchObject({ status: 'partial', via: 'download', error_kind: 'part_checked', pending_download: null });
+    expect(r3.apply).toMatchObject({ complete: true, hold: { from_id: 90007, to_id: null } });
+    expect(r3.apply.rows.map((r) => r.external_id)).toEqual([]);
+    expect(r3.result.error).toMatch(/numbered 90007 or higher was checked/);
   });
 
   it('cannot run without the server\'s secret, with another secret, or with no key saved', async () => {

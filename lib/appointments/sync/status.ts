@@ -140,6 +140,9 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
   if (s.lastStatus === 'failed') {
     const title = TITLES[s.lastErrorKind ?? 'error'] ?? TITLES.error!;
     problem = { tone: 'bad', title: s.lastFinishedAt ? `The ${at(s.lastFinishedAt, now, tz)} update did not work: ${title}` : title, text };
+  } else if (s.lastStatus === 'partial' && s.lastErrorKind === 'part_checked') {
+    // A big download read a part at a time: the appointments of that part were all checked.
+    problem = { tone: 'info', title: `Part of ${SOURCE_LABEL}'s download came in`, text };
   } else if (s.lastStatus === 'partial') {
     problem = { tone: 'warn', title: 'Only new and changed appointments came in', text };
   } else if (s.lastErrorKind === 'left_out') {

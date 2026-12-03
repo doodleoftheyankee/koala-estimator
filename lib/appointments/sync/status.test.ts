@@ -80,6 +80,11 @@ describe('describeSync', () => {
     expect(s.problem).toMatchObject({ tone: 'warn', title: 'Only new and changed appointments came in' });
   });
 
+  it('says when part of a big download came in (the rest with the next update)', () => {
+    const s = say({ last_status: 'partial', last_complete: false, last_error_kind: 'part_checked', last_error: 'Every appointment numbered up to 90003 was checked.' });
+    expect(s.problem).toEqual({ tone: 'info', title: "Part of ServiceMinder's download came in", text: 'Every appointment numbered up to 90003 was checked.' });
+  });
+
   it('says when the appointment list was read instead of the download', () => {
     const s = say({ last_via: 'query', last_error_kind: 'download_fallback', last_error: 'Koala read its appointment list instead.' });
     expect(s.problem).toMatchObject({ tone: 'info', title: "Read ServiceMinder's appointment list instead of the download" });

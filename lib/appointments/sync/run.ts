@@ -9,7 +9,8 @@ import 'server-only';
 //      back to 180 days ahead;
 //   4. plan the rows exactly as the office's import does (plan.ts), never guessing a new name;
 //   5. apply them through the import (appointments_apply_sync): appointments missing from the data
-//      are marked removed only when the data is complete, and an appointment Koala changed after the
+//      are marked removed only when the data is complete (for part of the download, only those with
+//      the Ids its pages hold; the next update reads on from there), and an appointment Koala changed after the
 //      data was asked for (by the office's import or another update, from newer data) is held as it
 //      is, so data kept from an earlier run never takes anything back;
 //   6. record the outcome (appointment_sync_finish): counts, the names that need a choice, any row
@@ -24,7 +25,7 @@ import { loadExisting, loadImportContext, type ImportContext } from '../importDa
 import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImportRow, type ExistingAppointment, type ImportWindow } from '../plan';
 import { SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
-import { cleanMessage, fetchServiceMinderAppointments, type PendingDownload, type ServiceMinderErrorKind } from './api';
+import { cleanMessage, fetchServiceMinderAppointments, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
 import { COLUMNS_USED, planSync, syncWindow, testWindow, withStoredFields, type HeldField, type NeedsChoice } from './plan';
 import { openApiKey } from './sealKey';
 
@@ -44,6 +45,7 @@ export type SyncErrorKind =
   | 'context_failed'
   | 'download_fallback'
   | 'left_out'
+  | 'part_checked'
   | 'incomplete'
   | 'error';
 
@@ -78,6 +80,13 @@ export interface SyncHold {
   fields: HeldField[];
   /** Ids of rows the data has but that could not be read: kept as Koala has them, never marked removed. */
   keep: string[];
+  /**
+   * Complete data for part of the download only: the ServiceMinder Ids it speaks for (to_id null: no
+   * end). An appointment outside them, or whose Id is not a number, is not marked removed. Both null:
+   * every appointment.
+   */
+  from_id: number | null;
+  to_id: number | null;
 }
 
 /** What a run reads and writes in Koala's database (the server's client: supabaseSyncStore). */
@@ -121,11 +130,14 @@ const NOTHING: Omit<SyncResult, 'status'> = {
 
 const failed = (kind: SyncErrorKind, error: string, extra: Partial<SyncResult> = {}): SyncResult => ({ ...NOTHING, status: 'failed', error_kind: kind, error, ...extra });
 
-/** The kept download, when it says when it was asked for (by both clocks); else none. */
+/** The kept download, when it says when it was asked for (by both clocks) and which part it is; else none. */
 const pendingFrom = (v: unknown): PendingDownload | null => {
   const p = v && typeof v === 'object' ? (v as Partial<PendingDownload>) : null;
   if (!p || typeof p.id !== 'string' || typeof p.queuedAt !== 'string' || typeof p.asOf !== 'string' || !Number.isFinite(Date.parse(p.asOf))) return null;
-  return { id: p.id, rowId: Number(p.rowId) || 0, queuedAt: p.queuedAt, asOf: p.asOf };
+  const rowId = Number(p.rowId) || 0;
+  const page = Number(p.page);
+  if (rowId < 0 || !Number.isInteger(page) || page < 1 || (page === 1) !== (rowId === 0)) return null;
+  return { id: p.id, rowId, page, queuedAt: p.queuedAt, asOf: p.asOf };
 };
 
 type Credentials = { ok: true; apiKey: string; userId: string } | { ok: false; result: SyncResult };
@@ -213,7 +225,9 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   if (!ctx.ok) return failed('context_failed', `The team and the saved choices could not be read, so nothing was updated: ${ctx.error}`, { via: got.via, pending_download: got.pending });
   const { saved, profiles, crews, crewMembers } = ctx.context;
   const plan = planSync({ csv: got.csv, window, timeZone: tz, saved, profiles, crews, crewMembers, expectedColumns: state?.expected_columns ?? null, via: got.via });
-  const base = { via: got.via, complete: got.complete, pending_download: got.pending };
+  // Complete for every appointment, or only for part of the download (its Ids).
+  const whole = got.complete && got.ids === null;
+  const base = { via: got.via, complete: whole, pending_download: got.pending };
   if (!plan.ok) return failed(plan.kind, plan.message, base);
 
   // The list carries none of the business's own questions, and maybe not every column: what it does
@@ -239,9 +253,21 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   });
 
   const partialWords = () => notes(`${got.incomplete ?? `${SOURCE_LABEL}'s data was not complete.`} New and changed appointments were brought in; none was marked removed.`);
+  // Part of the download (its pages in Id order): the appointments with those Ids are all checked.
+  const partWords = (ids: IdRange) =>
+    notes(
+      `${got.incomplete ?? ''} Every appointment numbered ${ids.to === null ? `${ids.from} or higher` : ids.from === 0 ? `up to ${ids.to}` : `${ids.from} to ${ids.to}`} was checked: new and changed ones came in, and any no longer in ${SOURCE_LABEL} was marked removed. The others come with ${ids.to === null ? 'the next update, which reads the download from the start' : 'the next update'}.`.trim(),
+    );
   if (plan.rows.length === 0) {
     const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0, held: 0 });
-    if (!got.complete) return { ...NOTHING, ...base, status: 'partial', error_kind: 'incomplete', error: partialWords(), counts: zero, needs_choice: plan.needsChoice };
+    // Not complete, or a part of the download with nothing in it at all: nothing to apply.
+    const readNothing = plan.outsideWindow + plan.parse.cancelled.length + plan.parse.leftOut.length === 0;
+    if (!got.complete || (!whole && readNothing)) {
+      return { ...NOTHING, ...base, status: 'partial', error_kind: 'incomplete', error: partialWords(), counts: zero, needs_choice: plan.needsChoice };
+    }
+  }
+  if (plan.rows.length === 0 && whole) {
+    const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0, held: 0 });
     const booked = await deps.store.countScheduled(window);
     if (booked > 0) {
       return failed(
@@ -255,13 +281,22 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
 
   let applied: ApplyAnswer;
   try {
-    applied = await deps.store.apply(plan.header, plan.rows, got.complete, { as_of: got.asOf, fields: plan.notCarried.fields, keep: leftOut });
+    applied = await deps.store.apply(plan.header, plan.rows, got.complete, {
+      as_of: got.asOf,
+      fields: plan.notCarried.fields,
+      keep: leftOut,
+      from_id: got.complete && got.ids ? got.ids.from : null,
+      to_id: got.complete && got.ids ? got.ids.to : null,
+    });
   } catch (e) {
     return failed('apply_failed', `Koala could not save the update: ${safeWords(e, c)}. Nothing was changed.`, base);
   }
   const { import_id, ...n } = applied;
-  if (got.complete) {
+  if (whole) {
     return { ...base, status: 'ok', error_kind: okKind, error: notes(null), counts: counts(n), needs_choice: plan.needsChoice, import_id };
+  }
+  if (got.complete && got.ids) {
+    return { ...base, status: 'partial', error_kind: 'part_checked', error: partWords(got.ids), counts: counts(n), needs_choice: plan.needsChoice, import_id };
   }
   return {
     ...base,

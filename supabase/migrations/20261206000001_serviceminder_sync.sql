@@ -27,7 +27,8 @@
 --     appointments removed. Data not known to be complete: adds and changes only, nothing removed.
 --     Either way an appointment changed after the data was asked for is left as it is (hold.as_of),
 --     a stored one keeps its own values for the fields the data does not carry (hold.fields), and one
---     whose row the data has but could not be read is never marked removed (hold.keep).
+--     whose row the data has but could not be read is never marked removed (hold.keep), nor one
+--     outside the Ids of the part of the download the data is (hold.from_id, hold.to_id).
 --   * serviceminder_save_connection, serviceminder_disconnect, appointment_sync_set_auto: the owner's.
 --
 -- Additive and idempotent: new tables and functions only; no existing table, view or function
@@ -98,7 +99,7 @@ comment on column appointment_sync_state.last_complete is 'Whether the last run'
 comment on column appointment_sync_state.needs_choice is
   '{services: [...], people: [...]}: names in ServiceMinder with no saved choice (a service''s kind, a person''s team member). Never guessed: their appointments wait for the office''s choice.';
 comment on column appointment_sync_state.pending_download is
-  'A download ServiceMinder was still preparing when the last run stopped waiting: {id, rowId, queuedAt, asOf}. The next run picks it up, holding what changed after asOf (when its run started).';
+  'A download page ServiceMinder was still preparing when the last run stopped waiting: {id, rowId, page, queuedAt, asOf}. The next run reads on from it, holding what changed after asOf (when its run started).';
 comment on column appointment_sync_state.running_since is 'Set while a run holds the lock (appointment_sync_claim).';
 
 insert into appointment_sync_state (source) values ('serviceminder') on conflict (source) do nothing;
@@ -292,6 +293,9 @@ grant execute on function appointment_sync_finish(uuid, jsonb) to service_role;
 --          values for them; a new one has what the data says.
 --   keep:   Ids of rows the data has but that could not be read (a start that is not a date and
 --          time, a comma out of place): complete data does not mark those appointments removed.
+--   from_id, to_id: complete data for part of ServiceMinder's download only (its pages go in Id
+--          order): the Ids it holds, both ends included (to_id null: no end). An appointment whose
+--          Id is outside them, or not a number, is not marked removed.
 -- The answer adds held: how many appointments were left as they are (not counted as unchanged; the
 -- import row counts the data's own rows).
 -- -----------------------------------------------------------------------------
@@ -302,6 +306,7 @@ returns jsonb language plpgsql security definer set search_path = public, pg_tem
 declare
   v_source text; v_tz text; v_day date := date '2000-01-01'; v_name text; v_res jsonb;
   v_hold jsonb := coalesce(p_hold, '{}'); v_as_of timestamptz; v_from timestamptz; v_to timestamptz; v_fields text[]; v_keep text[];
+  v_from_id numeric; v_to_id numeric; v_part boolean;
   v_rows jsonb; v_more jsonb; v_listed text[]; v_as_is int := 0; v_left_out int := 0; v_n int;
   -- The import's fields an update may keep as stored (not the key, the service, its kind or the start).
   c_fields constant text[] := array['external_contact_id', 'duration_minutes', 'duration_text', 'timeframe', 'customer_name',
@@ -325,11 +330,17 @@ begin
     v_as_of := (v_hold->>'as_of')::timestamptz;
     v_fields := array(select jsonb_array_elements_text(coalesce(v_hold->'fields', '[]')));
     v_keep := array(select btrim(k) from jsonb_array_elements_text(coalesce(v_hold->'keep', '[]')) k where btrim(k) <> '');
+    v_from_id := (v_hold->>'from_id')::numeric;
+    v_to_id := (v_hold->>'to_id')::numeric;
     v_from := (p_import->>'window_start')::date::timestamp at time zone v_tz;
     v_to := ((p_import->>'window_end')::date + 1)::timestamp at time zone v_tz;
   exception when data_exception then
-    raise exception 'bad update: % (the window''s days are YYYY-MM-DD, tz an IANA time zone, as_of a time, fields and keep lists)', sqlerrm using errcode = '22023';
+    raise exception 'bad update: % (the window''s days are YYYY-MM-DD, tz an IANA time zone, as_of a time, fields and keep lists, from_id and to_id numbers)', sqlerrm using errcode = '22023';
   end;
+  v_part := v_from_id is not null or v_to_id is not null;
+  if coalesce(v_from_id, 0) < 0 or coalesce(v_to_id, coalesce(v_from_id, 0)) < coalesce(v_from_id, 0) then
+    raise exception 'the Ids the data holds run from from_id up to to_id' using errcode = '22023';
+  end if;
   if exists (select 1 from unnest(v_fields) f where f is null or f <> all (c_fields)) then
     raise exception 'an update keeps as stored only the import''s own fields: %', array_to_string(v_fields, ', ') using errcode = '22023';
   end if;
@@ -357,14 +368,16 @@ begin
   end if;
 
   -- Complete data: a booked appointment on its days that it does not list, but that is held (changed
-  -- since as_of, or a row of the data that could not be read), is listed as Koala has it too (so it
-  -- is not marked removed).
-  if p_complete and (v_as_of is not null or cardinality(v_keep) > 0) then
+  -- since as_of, a row of the data that could not be read, or an Id outside the part of the download
+  -- the data is), is listed as Koala has it too (so it is not marked removed).
+  if p_complete and (v_as_of is not null or cardinality(v_keep) > 0 or v_part) then
     v_listed := array(select btrim(x.e->>'external_id') from jsonb_array_elements(v_rows) x(e) where x.e->>'external_id' is not null);
     select coalesce(jsonb_agg(to_jsonb(a) order by a.starts_at, a.external_id), '[]'), count(*) into v_more, v_n
       from appointments a
      where a.source = v_source and a.status = 'scheduled' and a.starts_at >= v_from and a.starts_at < v_to
-       and (a.updated_at > v_as_of or a.external_id = any (v_keep))
+       and (a.updated_at > v_as_of or a.external_id = any (v_keep)
+            or (v_part and not coalesce(case when a.external_id ~ '^\d{1,30}$'
+                                             then a.external_id::numeric between coalesce(v_from_id, 0) and coalesce(v_to_id, a.external_id::numeric) end, false)))
        and a.external_id not in (select l from unnest(v_listed) l);
     v_rows := v_rows || v_more;
     v_as_is := v_as_is + v_n;
@@ -400,6 +413,6 @@ begin
   return v_res || jsonb_build_object('held', v_as_is + v_left_out);
 end $$;
 comment on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) is
-  'appointments_apply_import for an automatic update: complete data marks the window''s missing appointments removed; data not known to be complete only adds and changes; p_hold.as_of leaves alone what changed after the data was asked for, p_hold.fields keeps the stored values of fields the data does not carry, p_hold.keep never removes the appointments whose rows could not be read. Server only.';
+  'appointments_apply_import for an automatic update: complete data marks the window''s missing appointments removed; data not known to be complete only adds and changes; p_hold.as_of leaves alone what changed after the data was asked for, p_hold.fields keeps the stored values of fields the data does not carry, p_hold.keep never removes the appointments whose rows could not be read, p_hold.from_id/to_id limit removal to the Ids of the part of the download read. Server only.';
 revoke all on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) from public, anon, authenticated;
 grant execute on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) to service_role;

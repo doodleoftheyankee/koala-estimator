@@ -87,6 +87,8 @@ describe('the download', () => {
     const o = ok((await run()).out);
     expect(o.pages).toBe(3);
     expect(o.complete).toBe(true);
+    // Every page from the first: it covers every appointment.
+    expect(o.ids).toBeNull();
     expect(ids(o.csv)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006', '90007', '90008']);
     expect(calls('/api/download/startdownload').map((c) => c.body.RowId ?? 0)).toEqual([0, 90004, 90007]);
   });
@@ -128,7 +130,7 @@ describe('a download that is not ready in time', () => {
     const o = ok(out);
     expect(o.via).toBe('query');
     expect(o.downloadProblem?.kind).toBe('not_ready');
-    expect(o.pending).toEqual({ id: 'DL-1', rowId: 0, queuedAt: '2026-12-03T15:00:00.000Z', asOf: RUN_AS_OF });
+    expect(o.pending).toEqual({ id: 'DL-1', rowId: 0, page: 1, queuedAt: '2026-12-03T15:00:00.000Z', asOf: RUN_AS_OF });
     expect(o.asOf).toBe(RUN_AS_OF);
     expect(calls('/api/download/startdownload')).toHaveLength(1);
   });
@@ -147,17 +149,17 @@ describe('a download that is not ready in time', () => {
   });
 
   it('starts a new one when ServiceMinder no longer knows the kept one, or it is old', async () => {
-    const lost = ok((await run({ pending: { id: 'DL-999', rowId: 0, queuedAt: '2026-12-03T14:55:00.000Z', asOf: '2026-12-03T14:55:00.000Z' } })).out);
+    const lost = ok((await run({ pending: { id: 'DL-999', rowId: 0, page: 1, queuedAt: '2026-12-03T14:55:00.000Z', asOf: '2026-12-03T14:55:00.000Z' } })).out);
     expect(lost.via).toBe('download');
     expect(lost.asOf).toBe(RUN_AS_OF);
     expect(calls('/api/download/startdownload')).toHaveLength(1);
     mock.state.calls = [];
-    const old = ok((await run({ pending: { id: 'DL-1', rowId: 0, queuedAt: '2026-12-03T13:00:00.000Z', asOf: '2026-12-03T13:00:00.000Z' } })).out);
+    const old = ok((await run({ pending: { id: 'DL-1', rowId: 0, page: 1, queuedAt: '2026-12-03T13:00:00.000Z', asOf: '2026-12-03T13:00:00.000Z' } })).out);
     expect(old.asOf).toBe(RUN_AS_OF);
     expect(calls('/api/download/startdownload')).toHaveLength(1);
   });
 
-  it('a later page that is not ready in time: what came is used, and it is not complete', async () => {
+  it('a later page that is not ready in time: the pages read are complete for their Ids, and the rest is kept for the next run', async () => {
     mock.set({ scenario: { pageSize: 3 } });
     // Each download needs one look before it is ready; give the first page time and the second none.
     const c = clock();
@@ -173,9 +175,49 @@ describe('a download that is not ready in time', () => {
     });
     const o = ok(out);
     expect(o.via).toBe('download');
-    expect(o.complete).toBe(false);
+    // Pages go in Id order: page 1 holds every appointment up to its highest Id.
+    expect(o.complete).toBe(true);
+    expect(o.ids).toEqual({ from: 0, to: 90003 });
     expect(o.incomplete).toMatch(/page 2/);
     expect(ids(o.csv)).toEqual(['90001', '90002', '90003']);
+    expect(o.pending).toEqual({ id: 'DL-2', rowId: 90004, page: 2, queuedAt: expect.any(String), asOf: RUN_AS_OF });
+  });
+
+  it('the next run picks up the kept part and reads on to the end: complete for the Ids from there on', async () => {
+    mock.set({ scenario: { pageSize: 3 } });
+    // The part from 90004 on was asked for by the last run (and is ready now).
+    mock.state.downloads.set('DL-7', { rowId: 90004, polls: 5 });
+    const kept = { id: 'DL-7', rowId: 90004, page: 2, queuedAt: '2026-12-03T14:58:00.000Z', asOf: '2026-12-03T14:57:00.000Z' };
+    const o = ok((await run({ pending: kept })).out);
+    expect(o).toMatchObject({ via: 'download', complete: true, ids: { from: 90004, to: null }, pending: null, asOf: '2026-12-03T14:57:00.000Z' });
+    expect(ids(o.csv)).toEqual(['90004', '90005', '90006', '90007', '90008']);
+    expect(o.incomplete).toMatch(/page 2/);
+    // Only the page after it was asked for.
+    expect(calls('/api/download/startdownload').map((c) => c.body.RowId)).toEqual([90007]);
+  });
+
+  it('a kept part ServiceMinder no longer has: asked for again, from the same Id', async () => {
+    mock.set({ scenario: { pageSize: 3 } });
+    const o = ok((await run({ pending: { id: 'DL-404', rowId: 90004, page: 2, queuedAt: '2026-12-03T14:58:00.000Z', asOf: '2026-12-03T14:57:00.000Z' } })).out);
+    expect(o).toMatchObject({ complete: true, ids: { from: 90004, to: null }, asOf: RUN_AS_OF });
+    expect(calls('/api/download/startdownload').map((c) => c.body.RowId)).toEqual([90004, 90007]);
+  });
+
+  it('a page after the first that fails: the pages read are complete for their Ids, and nothing is kept', async () => {
+    mock.set({ scenario: { pageSize: 3 } });
+    const c = clock();
+    const failing: typeof fetch = async (url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (String(url).endsWith('/api/download/getdownload') && body.DownloadId === 'DL-2') {
+        return new Response(JSON.stringify({ ResultCode: 9, Message: 'An unexpected error occurred.' }), { headers: { 'content-type': 'application/json' } });
+      }
+      return fetch(url, init);
+    };
+    const o = ok(
+      await fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, pageRecords: 3, now: c.now, sleep: c.sleep, fetch: failing }),
+    );
+    expect(o).toMatchObject({ complete: true, ids: { from: 0, to: 90003 }, pending: null });
+    expect(o.incomplete).toMatch(/Page 2 of the download failed/);
   });
 });
 

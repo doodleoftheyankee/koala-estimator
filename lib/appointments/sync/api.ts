@@ -7,7 +7,9 @@
 //   POST /api/download/downloadstatus {ApiKey, UserId, DownloadId}                   -> Records, Ready
 //   POST /api/download/getdownload    {ApiKey, UserId, DownloadId}                   -> the file
 // At most 25,000 records a download, from RowId up in Id order: the next page starts at the highest
-// Id + 1. The data is complete only when every page came (the last one not full).
+// Id + 1. The data is complete for every appointment only when every page came (the last one not
+// full); the pages that came are complete for their Ids, and a page not ready yet is kept, so the
+// next update reads on from there.
 //
 // The appointment list (only when the download cannot be had: the user has no Reports access, the
 // queue is full, the download is not ready in time or cannot be read):
@@ -48,7 +50,10 @@ export interface ServiceMinderError {
 /** A download ServiceMinder was still preparing when a run stopped waiting: the next run waits on it. */
 export interface PendingDownload {
   id: string;
+  /** The first Id it holds (the download's RowId: 0 for the start). */
   rowId: number;
+  /** Which page of the download it is (1 for the start). */
+  page: number;
   /** When it was asked for, by this server's clock (a kept download is used only while fresh). */
   queuedAt: string;
   /**
@@ -86,8 +91,13 @@ export type FetchOutcome =
       via: 'download' | 'query';
       /** The appointments as a CSV file with the download's column names. */
       csv: string;
-      /** Every page came with no error: only then may an appointment missing from it be marked removed. */
+      /**
+       * Every appointment it speaks for is in it (every page of those came, with no error): only then
+       * may an appointment missing from it be marked removed.
+       */
       complete: boolean;
+      /** The Ids it speaks for when complete: null for every appointment, else a range (part of the download). */
+      ids: IdRange | null;
       /** Why not complete, in plain words. */
       incomplete: string | null;
       /** Why the list was read instead of the download. */
@@ -306,26 +316,44 @@ async function waitReady(deps: Required<ApiDeps>, creds: ServiceMinderCredential
   }
 }
 
+/** The appointments data speaks for, by ServiceMinder Id (both ends included; to null: no end). */
+export interface IdRange {
+  from: number;
+  to: number | null;
+}
+
 type DownloadResult =
-  | { ok: true; page: Page; pages: number; complete: boolean; incomplete: string | null; asOf: string }
+  | { ok: true; page: Page; pages: number; complete: boolean; incomplete: string | null; asOf: string; ids: IdRange | null; pending: PendingDownload | null }
   | { ok: false; error: ServiceMinderError; pending: PendingDownload | null };
 
+/**
+ * The download, page by page in Id order. A run starts where the last one stopped (the part
+ * ServiceMinder was still preparing, kept while fresh), else at the start. Pages go in Id order, so
+ * the pages read are complete for the Ids from where this run started up to the last one read: when
+ * a later page is not ready (kept for the next run) or fails, what came is complete for those Ids
+ * (ids), and the next run reads on from there. Read from the start to the last page, it covers every
+ * appointment (ids null).
+ */
 async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, opts: FetchOptions): Promise<DownloadResult> {
   const pages: Page[] = [];
-  let rowId = 0;
-  let pending = opts.pending && opts.pending.rowId === 0 && deps.now() - Date.parse(opts.pending.queuedAt) < PENDING_MAX_AGE_MS ? opts.pending : null;
+  let pending = opts.pending && deps.now() - Date.parse(opts.pending.queuedAt) < PENDING_MAX_AGE_MS ? opts.pending : null;
+  // Where this run starts: the kept part's first Id, else the start.
+  const from = pending?.rowId ?? 0;
+  const firstPage = pending?.page ?? 1;
+  let rowId = from;
   // The data is as old as its first page: a kept download's is when its run started.
   let asOf = opts.asOf;
-  const partial = (why: string): DownloadResult =>
+  /** What came before page `n`, which could not be had: complete for its Ids, or not at all when they are not numbers. */
+  const partial = (why: string, next: PendingDownload | null = null): DownloadResult =>
     pages.length > 0
-      ? { ok: true, page: join(pages), pages: pages.length, complete: false, incomplete: why, asOf }
+      ? { ok: true, page: join(pages), pages: pages.length, complete: true, incomplete: why, asOf, ids: { from, to: rowId - 1 }, pending: next }
       : { ok: false, error: { kind: 'unavailable', message: why }, pending: null };
 
-  for (let n = 1; ; n++) {
+  for (let n = firstPage; ; n++) {
     let id: string;
     let queuedAt = new Date(deps.now()).toISOString();
     let askedAs = opts.asOf;
-    if (n === 1 && pending) {
+    if (pages.length === 0 && pending) {
       id = pending.id;
       queuedAt = pending.queuedAt;
       askedAs = pending.asOf;
@@ -342,17 +370,19 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
     const w = await waitReady(deps, creds, id, opts.deadline);
     if ('error' in w) return pages.length ? partial(`Page ${n} of the download failed: ${w.error.message}`) : { ok: false, error: w.error, pending: null };
     if (!w.ready) {
-      if (w.gone && n === 1 && pending) {
-        // ServiceMinder no longer has the kept download: queue a new one.
+      if (w.gone && pages.length === 0 && pending) {
+        // ServiceMinder no longer has the kept download: ask for the same part again.
         pending = null;
         n -= 1;
         continue;
       }
-      if (pages.length) return partial(`${SM} had not finished preparing page ${n} of the download.`);
+      // Kept for the next run, which waits on it instead of asking for another.
+      const next: PendingDownload = { id, rowId, page: n, queuedAt, asOf: askedAs };
+      if (pages.length) return partial(`${SM} had not finished preparing page ${n} of the download (appointment ${rowId} on); the next update picks it up.`, next);
       return {
         ok: false,
         error: { kind: 'not_ready', message: `${SM} had not finished preparing the download. Koala picks it up on the next update.` },
-        pending: { id, rowId: 0, queuedAt, asOf: askedAs },
+        pending: next,
       };
     }
     const got = await post(deps, '/api/download/getdownload', { UserId: creds.userId, DownloadId: id }, creds, 'download');
@@ -360,13 +390,19 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
     const page = readFile(got);
     if ('kind' in page) return pages.length ? partial(page.message) : { ok: false, error: page, pending: null };
     if (pages.length && page.header.length && page.header.join('\u0000') !== pages[0]!.header.join('\u0000')) {
-      return partial(`Page ${n} of the download had other columns than page 1.`);
+      return partial(`Page ${n} of the download had other columns than the page before.`);
     }
     pages.push(page);
-    if (n === 1) asOf = askedAs;
-    if (page.rows.length < deps.pageRecords) return { ok: true, page: join(pages), pages: pages.length, complete: true, incomplete: null, asOf };
+    if (pages.length === 1) asOf = askedAs;
+    if (page.rows.length < deps.pageRecords) {
+      // The last page. From the start: every appointment; from a kept part: the Ids from there on.
+      const done = from > 0 ? `This update read the download from page ${firstPage} on (appointment ${from} on), which ${SM} had been preparing.` : null;
+      return { ok: true, page: join(pages), pages: pages.length, complete: true, incomplete: done, asOf, ids: from > 0 ? { from, to: null } : null, pending: null };
+    }
     const max = maxId(page);
-    if (max === null) return partial(`Page ${n} of the download was full but its Ids are not numbers, so the next page cannot be asked for.`);
+    if (max === null) {
+      return { ok: true, page: join(pages), pages: pages.length, complete: false, incomplete: `Page ${n} of the download was full but its Ids are not numbers, so the next page cannot be asked for.`, asOf, ids: null, pending: null };
+    }
     rowId = max + 1;
   }
 }
@@ -539,7 +575,7 @@ export async function fetchServiceMinderAppointments(
   };
   const dl = await download(d, creds, opts);
   if (dl.ok) {
-    return { ok: true, via: 'download', csv: toCsv(dl.page.header, dl.page.rows), complete: dl.complete, incomplete: dl.incomplete, downloadProblem: null, pending: null, pages: dl.pages, asOf: dl.asOf };
+    return { ok: true, via: 'download', csv: toCsv(dl.page.header, dl.page.rows), complete: dl.complete, ids: dl.ids, incomplete: dl.incomplete, downloadProblem: null, pending: dl.pending, pages: dl.pages, asOf: dl.asOf };
   }
   // A key ServiceMinder does not accept would not work for the list either.
   if (dl.error.kind === 'bad_key') return { ok: false, error: dl.error, pending: null };
@@ -548,5 +584,5 @@ export async function fetchServiceMinderAppointments(
     const error = q.error.kind === 'bad_key' ? q.error : dl.error.kind === 'unavailable' || dl.error.kind === 'not_ready' ? q.error : dl.error;
     return { ok: false, error, pending: dl.pending };
   }
-  return { ok: true, via: 'query', csv: toCsv(q.page.header, q.page.rows), complete: q.complete, incomplete: q.incomplete, downloadProblem: dl.error, pending: dl.pending, pages: q.pages, asOf: opts.asOf };
+  return { ok: true, via: 'query', csv: toCsv(q.page.header, q.page.rows), complete: q.complete, ids: null, incomplete: q.incomplete, downloadProblem: dl.error, pending: dl.pending, pages: q.pages, asOf: opts.asOf };
 }

@@ -55,10 +55,17 @@ updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner
   and import.
 - **Removed appointments.** An appointment that ServiceMinder no longer lists on those days (or lists
   as cancelled, if its download has a status column) is marked **Removed from ServiceMinder**,
-  exactly as a manual import marks it, but only when Koala knows it read everything (every page of
-  the download, no error). An appointment whose row ServiceMinder sent but Koala could not read is
-  never marked removed: it is kept as it was, and the status says which. When it could not read everything (a download only partly fetched, or the
-  appointment list used instead and it came in more than one part), Koala brings in only new and
+  exactly as a manual import marks it, but only when Koala knows it read everything that appointment
+  could be in. An appointment whose row ServiceMinder sent but Koala could not read is never marked
+  removed: it is kept as it was, and the status says which.
+- **Big accounts.** ServiceMinder's download comes in pages of 25,000 appointments, in order of
+  their ServiceMinder number (Id). When a later page is not ready in time, the pages that came are
+  complete for their numbers: those appointments are all checked (and marked removed if gone), the
+  page still being prepared is kept, and the next update reads on from there. So a cancellation is
+  marked removed within a few updates however long ServiceMinder takes, and the status says "Part of
+  ServiceMinder's download came in" meanwhile.
+- **When not everything could be read** (the appointment list used instead and it came in more than
+  one part, or a page of the download whose numbers are not numbers), Koala brings in only new and
   changed appointments, marks nothing removed, and says so.
 
 ## What the messages mean
@@ -68,6 +75,7 @@ updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner
 | ServiceMinder did not accept the API key | The key was deleted or mistyped in ServiceMinder. Create a new one, **Replace key**, test, turn on. |
 | The ServiceMinder user cannot run downloads | The user id is wrong or cannot see Reports. Koala reads the appointment list instead meanwhile. The list has none of the business's own questions (and may lack notes or parts): each appointment already in Koala keeps what it has for those, and a new one gets them once the download is used. It marks nothing removed unless it is complete. Replace with a user who can see Reports. |
 | ServiceMinder did not answer / is having trouble | ServiceMinder is down or slow. Nothing changed; Koala tries again (next app opening after 5 minutes, or Sync now). |
+| Part of ServiceMinder's download came in | A big download, read a part (a page) at a time: the appointments in the pages that came were all checked; the next update reads on from the page ServiceMinder was still preparing. Nothing to do. |
 | ServiceMinder was still preparing the download | Big accounts take time. Koala waits on the same download next time instead of asking for another. That download is as old as when it was asked for, so whatever changed in Koala since (an import by hand, or an update that read the appointment list meanwhile) is newer and is left as it is: a booking is never moved back to an older time or marked removed by it. |
 | ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on (it would clear it). Nothing was updated. Test the connection again; turn on again if the preview is right. (Only the download is checked this way: when the appointment list is read instead, a column it lacks is kept as it was on each appointment, and the status says which.) |
 | ServiceMinder sent no appointments | An empty download while appointments are booked: nothing was changed (it would have marked them all removed). |
@@ -138,7 +146,10 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `as_of`, when the data was asked for by the database's clock (the run's lock time, carried by a
   kept download), so an appointment changed after it is neither changed nor marked removed;
   `fields`, the fields the appointment list does not carry, which a stored appointment keeps;
-  `keep`, the Ids of rows that could not be read, which complete data does not mark removed).
+  `keep`, the Ids of rows that could not be read, which complete data does not mark removed;
+  `from_id`/`to_id`, the Ids of the part of the download read, outside which nothing is marked
+  removed). A download page still being prepared is kept in `appointment_sync_state.pending_download`
+  (`{id, rowId, page, queuedAt, asOf}`), and the next update reads on from it.
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
   (HTTP 200 errors with a ResultCode, a download not ready yet, paging by RowId, a missing column, a
   status column, JSON and zip downloads, the appointment list with Skip and Take). The unit tests
