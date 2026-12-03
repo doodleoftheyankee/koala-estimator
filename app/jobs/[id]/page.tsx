@@ -12,7 +12,7 @@ import { FactStrip } from '@/components/office';
 import { UNIT_LABELS } from '@/lib/jobs/crew';
 import { formatNyDateTime, formatYmd, nyDate } from '@/lib/jobs/dates';
 import { compareActuals, costTotals, signedOption, type CompareRow, type OfficeActual } from '@/lib/jobs/office';
-import { allowedTransitions, JOB_STATUS_LABELS, VERIFIED_STATUS_TEXT, type JobStatus } from '@/lib/jobs/status';
+import { allowedTransitions, JOB_STATUS_LABELS, REOPEN_LABEL, VERIFIED_STATUS_TEXT, type JobStatus } from '@/lib/jobs/status';
 import { formatVariance, varianceTone } from '@/lib/jobs/variance';
 import type { ProductCode, ProductUnit } from '@/lib/pricing';
 import { ActionForm, ToggleInput } from '../../admin/pricing/ActionForm';
@@ -78,12 +78,12 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   });
   const costs = costTotals(job.actuals);
   const verifiedCount = job.actuals.filter((a) => a.verifiedAt).length;
-  const transitions = allowedTransitions(job.status, profile.role, verifiedCount);
+  const fromBooking = followsBooking(job.bookings);
+  const transitions = allowedTransitions(job.status, profile.role, verifiedCount, { stillBooked: fromBooking });
   const badge = jobBadgeStatus({ status: job.status, scheduledStart: job.scheduledStart, actualsCount: job.actuals.length, verifiedCount });
   const revenue = option?.price ?? job.revenue;
   const crewOptions = crews.filter((c) => c.active || c.id === job.crewId);
   const phoneHref = job.customer.phone ? `tel:${job.customer.phone.replace(/[^\d+]/g, '')}` : null;
-  const fromBooking = followsBooking(job.bookings);
   const crewName = crews.find((c) => c.id === job.crewId)?.name ?? null;
 
   return (
@@ -122,7 +122,13 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         ) : null}
         {job.status === 'cancelled' && job.cancelledByBooking ? (
           <Banner tone="info" title="Cancelled because the booking left ServiceMinder">
-            The last import no longer lists this install and no work had started. The job opens again if the booking comes back in ServiceMinder.
+            The last import no longer lists this install and no work had started. The job opens again if the booking comes back in ServiceMinder
+            {job.quote ? ', with its quote. If the customer books again as a new appointment, the quote waits on Jobs for it.' : '.'}
+          </Banner>
+        ) : null}
+        {job.status === 'cancelled' && !job.cancelledByBooking && fromBooking ? (
+          <Banner tone="warn" title="Cancelled here, but still booked in ServiceMinder" data-testid="cancelled-still-booked">
+            ServiceMinder still has this install booked{job.scheduledStart ? ` (${formatYmd(job.scheduledStart, today)})` : ''}, and no crew sees it while it is cancelled here. If the customer cancelled, cancel the booking in ServiceMinder too. If not, reopen the job below. A change to the booking in ServiceMinder reopens it by itself.
           </Banner>
         ) : null}
 
@@ -181,8 +187,12 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           <Card>
             <h2 className="mb-1 text-lg font-semibold text-slate-900">Crew and schedule</h2>
             <p className="mb-3 text-sm text-slate-600">
-              {job.scheduledStart ? `Starts ${formatYmd(job.scheduledStart, today)}` : 'Not scheduled yet'}
-              {job.scheduledDays ? ` · ${num(job.scheduledDays, 1)} day${job.scheduledDays === 1 ? '' : 's'}` : ''}
+              {job.status === 'cancelled'
+                ? `Cancelled${job.scheduledStart ? `: it was to start ${formatYmd(job.scheduledStart, today)}` : ''}`
+                : job.scheduledStart
+                  ? `Starts ${formatYmd(job.scheduledStart, today)}`
+                  : 'Not scheduled yet'}
+              {job.status !== 'cancelled' && job.scheduledDays ? ` · ${num(job.scheduledDays, 1)} day${job.scheduledDays === 1 ? '' : 's'}` : ''}
             </p>
             {fromBooking ? (
               <div data-testid="schedule-from-booking">
@@ -232,7 +242,13 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
             ) : null}
             <div className="space-y-3">
               {transitions.map((t) => (
-                <ActionForm key={t} action={changeStatus} readOnly={false} submitLabel={ACTION_LABEL[t]} submitVariant={t === 'cancelled' ? 'danger' : 'secondary'}>
+                <ActionForm
+                  key={t}
+                  action={changeStatus}
+                  readOnly={false}
+                  submitLabel={job.status === 'cancelled' && t === 'scheduled' ? REOPEN_LABEL : ACTION_LABEL[t]}
+                  submitVariant={t === 'cancelled' ? 'danger' : 'secondary'}
+                >
                   <input type="hidden" name="id" value={job.id} />
                   <input type="hidden" name="status" value={t} />
                   {t === 'cancelled' ? (
@@ -549,7 +565,11 @@ function BookingCard({ job, today }: { job: JobDetail; today: string }) {
       <h2 id="bookings-title" className="mb-1 text-lg font-semibold text-slate-900">
         ServiceMinder booking
       </h2>
-      <p className="mb-3 text-sm text-slate-600">The install booked in ServiceMinder. The date, days and crew follow it; each import updates them.</p>
+      <p className="mb-3 text-sm text-slate-600">
+        {job.status === 'cancelled'
+          ? 'The install booked in ServiceMinder. The job is cancelled, so the crews do not see it.'
+          : 'The install booked in ServiceMinder. The date, days and crew follow it; each import updates them.'}
+      </p>
       <ul className="divide-y divide-slate-100" aria-label="Bookings of this job" data-testid="job-bookings">
         {job.bookings.map((b) => (
           <li key={b.id} className="py-3" data-booking={b.id}>

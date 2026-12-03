@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allowedTransitions, groupForCrew, groupForOffice, isJobStatus, officeGroup, VERIFIED_STATUS_TEXT, type JobStatus } from './status';
+import { allowedTransitions, REOPEN_LABEL, groupForCrew, groupForOffice, isJobStatus, officeGroup, VERIFIED_STATUS_TEXT, type JobStatus } from './status';
 
 describe('allowedTransitions', () => {
   it('lets crews start, complete and un-start their jobs', () => {
@@ -13,6 +13,13 @@ describe('allowedTransitions', () => {
     expect(allowedTransitions('in_progress', 'owner')).toEqual(['completed', 'scheduled', 'cancelled']);
     expect(allowedTransitions('completed', 'office')).toEqual(['in_progress', 'cancelled']);
     expect(allowedTransitions('cancelled', 'owner')).toEqual([]);
+  });
+  it('lets the owner and the office reopen a cancelled job ServiceMinder still has booked, and nobody else', () => {
+    expect(allowedTransitions('cancelled', 'office', 0, { stillBooked: true })).toEqual(['scheduled']);
+    expect(allowedTransitions('cancelled', 'owner', 0, { stillBooked: true })).toEqual(['scheduled']);
+    expect(allowedTransitions('cancelled', 'crew', 0, { stillBooked: true })).toEqual([]);
+    expect(allowedTransitions('cancelled', 'office', 0, { stillBooked: false })).toEqual([]);
+    expect(REOPEN_LABEL).toBe('Reopen job');
   });
   it('gives estimators nothing', () => {
     expect(allowedTransitions('scheduled', 'estimator')).toEqual([]);

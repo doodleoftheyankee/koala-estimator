@@ -472,5 +472,46 @@ end $$;
 \echo '  ok R1 cancel, sign, rebook: one job with the quote; a past install never takes new work'
 
 -- ---------------------------------------------------------------------------
+-- R1 "Once the office cancels a booked job it can never be reopened, and a later reschedule of the
+-- same ServiceMinder booking disappears from the crew phone". The office may reopen a cancelled
+-- job ServiceMinder still has booked, and a change to its booking in ServiceMinder reopens it.
+-- ---------------------------------------------------------------------------
+select pg_temp.put('d8', '88100001', 'K-81', '2027-04-14T12:00:00Z', 'Alex Sample 6', '555-010-0181', '36 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d8', '88100002', 'K-82', '2027-04-15T12:00:00Z', 'Alex Sample 5', '555-010-0182', '38 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d8');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  -- Both customers call to cancel; the office cancels both jobs in Koala.
+  r := crew_set_job_status(pg_temp.job_of('d8', '88100001'), 'cancelled');
+  r := crew_set_job_status(pg_temp.job_of('d8', '88100002'), 'cancelled');
+  -- Alex Sample 5 changes their mind: the office reopens the job here.
+  r := crew_set_job_status(pg_temp.job_of('d8', '88100002'), 'scheduled');
+  assert r->>'status' = 'scheduled', 'the office reopens a cancelled job ServiceMinder still has: ' || r::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- The same download again leaves the cancel; then Alex Sample 6 is rescheduled in ServiceMinder.
+select pg_temp.import('d8');
+do $$ begin
+  assert (pg_temp.job('d8', '88100001')).status = 'cancelled', 'the same download leaves the office''s cancel alone';
+end $$;
+select pg_temp.put('d8', '88100001', 'K-81', '2027-04-16T12:00:00Z', 'Alex Sample 6', '555-010-0181', '36 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d8');
+do $$ declare j jobs := pg_temp.job('d8', '88100001'); begin
+  assert j.status = 'scheduled' and j.scheduled_start = '2027-04-16', 'rescheduled in ServiceMinder: the job is back on the new day: ' || row_to_json(j)::text;
+  assert (pg_temp.job('d8', '88100002')).status = 'scheduled' and (pg_temp.job('d8', '88100002')).scheduled_start = '2027-04-15', 'the reopened one on its day';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('d8') = 2, 'crew A has both installs again';
+  assert (select scheduled_start from crew_booked_job_view where job_id = pg_temp.job_of('d8', '88100001')) = '2027-04-16', 'on the new day';
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R1 a booked job the office cancelled can be reopened, and comes back when rescheduled'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
