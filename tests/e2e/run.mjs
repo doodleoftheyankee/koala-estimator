@@ -4353,18 +4353,20 @@ step('load list: a tick stays after a reload and with no signal');
   check((await first.getAttribute('aria-checked')) === 'true', `ticked "${loadExpected[0].name}" off`);
   await cpg.reload();
   await cpg.getByTestId('load-list').getByText('Dana Loader').waitFor({ timeout: 20000 });
-  check((await cpg.getByTestId('load-list').getByRole('checkbox', { name: new RegExp(escapeRe(loadExpected[0].name)) }).getAttribute('aria-checked')) === 'true', 'the tick is still there after a reload');
+  // The list draws from the phone's copy first and its ticks a moment later: wait for the tick.
+  const ticked = (list, name) => list.getByRole('checkbox', { name, exact: typeof name === 'string', checked: true }).waitFor({ timeout: 10000 }).then(() => true, () => false);
+  check(await ticked(cpg.getByTestId('load-list'), new RegExp(escapeRe(loadExpected[0].name))), 'the tick is still there after a reload');
   await cctx.setOffline(true);
   offlineStep = true;
   await cpg.reload();
   const offlineList = cpg.getByTestId('load-list');
   await offlineList.getByText('Dana Loader').waitFor({ timeout: 20000 });
-  check((await offlineList.getByRole('checkbox', { name: new RegExp(escapeRe(loadExpected[0].name)) }).getAttribute('aria-checked')) === 'true', 'with no signal the list opens with the tick');
+  check(await ticked(offlineList, new RegExp(escapeRe(loadExpected[0].name))), 'with no signal the list opens with the tick');
   await offlineList.getByRole('checkbox', { name: 'Ladders', exact: true }).click();
   await cpg.waitForFunction(() => document.querySelector('[data-testid=load-progress]')?.textContent?.startsWith('2 of'));
   await cpg.reload();
   await cpg.getByTestId('load-list').getByText('Dana Loader').waitFor({ timeout: 20000 });
-  check((await cpg.getByTestId('load-list').getByRole('checkbox', { name: 'Ladders', exact: true }).getAttribute('aria-checked')) === 'true', 'a tick made with no signal stays too');
+  check(await ticked(cpg.getByTestId('load-list'), 'Ladders'), 'a tick made with no signal stays too');
   check((await cpg.getByTestId('load-progress').innerText()).startsWith('2 of'), 'two lines loaded');
   await cpg.screenshot({ path: SHOTS + '33-crew-load-list-offline.png', fullPage: true });
   await cctx.setOffline(false);
@@ -4608,7 +4610,7 @@ step('appointments: the owner imports the booking download: the preview counts, 
   const patRow = tableRow(ap, 'Pat Example');
   check(has(await patRow.innerText(), ['Eddie Estimator', 'Estimate visit']), "Pat Example's row: an estimate visit, Eddie Estimator goes");
   check(has(await tableRow(ap, 'Alex Sample').innerText(), ['Crew A']), "Alex Sample's row: an install, Crew A goes");
-  await patRow.locator('summary').click();
+  await patRow.locator('summary').first().click();
   check((await patRow.locator('a[href^="tel:"]').count()) === 1, 'a row opens to the phone, address and notes');
   await ap.screenshot({ path: SHOTS + '41-appointments-list.png', fullPage: true });
   noConsoleErrors('/appointments and /appointments/import');
@@ -4652,7 +4654,7 @@ step('appointments: the estimator sees their own estimate visits on the field ap
   await card.waitFor({ timeout: 20000 });
   await page.locator(`li[data-appointment="${later}"]`).waitFor({ timeout: 20000 });
   check(sameIds(await listIds(section), [visitId, later]), "the home shows the estimator's two estimate visits (Pat Example today, Casey Example later this week): no install, nobody else's visit");
-  check((await page.getByRole('list', { name: 'Booked visits today' }).locator(`li[data-appointment="${visitId}"]`).count()) === 1, 'Pat Example is under Today');
+  check((await page.getByRole('list', { name: 'Booked visits this week' }).locator(`li[data-appointment="${visitId}"]`).count()) === 1, 'Pat Example is under This week');
   const cardText = await card.innerText();
   const cardOk = has(cardText, ['Pat Example', '12 Sample Street', 'Testville', 'Evaluation', 'Booking notes', 'Ask for "Pat Jr." at the door, ring twice', 'Neighbor']);
   check(cardOk, `the card: the customer, street and town, the service, the booking notes and answer${cardOk ? '' : ` (${cardText.replace(/\s+/g, ' ')})`}`);
@@ -4743,70 +4745,82 @@ step('appointments: the office imports a shorter file over fewer days: the one m
   const sam = tableRow(of, 'Sam Placeholder');
   check(has(await sam.innerText(), [`Removed from ${SOURCE_LABEL}`]), `the list keeps Sam Placeholder, marked "Removed from ${SOURCE_LABEL}"`);
   const pat = tableRow(of, 'Pat Example');
-  await pat.locator('summary').click();
+  await pat.locator('summary').first().click();
   check((await pat.getByRole('link', { name: 'Open the estimate started from this visit' }).getAttribute('href')) === `/field?e=${draftId}`, "Pat Example's row links to the estimate started from the visit");
   await of.screenshot({ path: SHOTS + '46-appointments-list-removed.png', fullPage: true });
   noConsoleErrors('the office import of a shorter file');
 }
 
-step('appointments: crew A sees its booked installs with the parts and notes, never a price');
+// Booked installs are jobs (20261205000001_booked_jobs.sql): each install the import saved is a job
+// on Jobs and one card on the crew app (never a job card and a booked-install card for one house).
+const plainCard = (p, name) =>
+  p.evaluate((n) => [...document.querySelectorAll('button')].filter((b) => !b.closest('[data-testid="load-list"]') && b.textContent.includes(n)).length, name);
+const bookedRows = () =>
+  psql(
+    `select string_agg(a.external_id || ':' || (j.quote_id is null) || ':' || j.status || ':' || j.scheduled_start || ':' || coalesce(c.name, '-'), ',' order by a.external_id)
+       from job_bookings b join appointments a on a.id = b.appointment_id join jobs j on j.id = b.job_id left join crews c on c.id = j.crew_id`,
+  );
+
+step("booked jobs: each of crew A's booked installs is one job card, with the booking's parts and notes, never a price");
 {
-  const alexId = apptId('90003');
-  const installs = [alexId, apptId('90004'), apptId('90006')];
+  check(
+    bookedRows() === `90003:true:scheduled:${plusDays(today, 1)}:Crew A,90004:true:scheduled:${plusDays(today, 2)}:Crew A,90006:true:scheduled:${plusDays(today, 6)}:Crew A`,
+    "the import made a job of each install, with no quote yet: scheduled on the booking's day (tomorrow, in 2 days, in 6 days) for Crew A",
+  );
+  check(psql(`select count(distinct job_id) from job_bookings`) === '3', 'three houses, three jobs');
   await cpg.goto(BASE + '/crew');
   await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
   await cpg.getByRole('button', { name: 'Sync now' }).click();
-  const booked = cpg.getByTestId('crew-appointments');
-  const alex = booked.locator(`li[data-appointment="${alexId}"]`);
-  await alex.waitFor({ timeout: 20000 });
-  for (const id of installs) await booked.locator(`li[data-appointment="${id}"]`).waitFor({ timeout: 20000 });
-  check(sameIds(await listIds(booked), installs), "the crew home lists Crew A's 3 installs (tomorrow, in 2 days, in 6 days), no estimate visit");
-  const alexText = await alex.innerText();
-  check(has(alexText, ['Alex Sample', '56 Imaginary Rd', 'Testville', 'Residential Retrofit', 'Directions', 'Call Alex']), "Alex Sample's install: the customer, street and town, the service, Directions and Call");
-  const parts = (await alex.getByRole('list', { name: 'Parts' }).getByRole('listitem').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
-  check(parts.length === 2 && parts[0].startsWith('Closed Cell 2" LP') && parts[0].includes('×3') && parts[1] === 'Air Sealing', `the parts the crew sees, with how many: ${parts.join(' / ')}`);
-  check(
-    has(alexText, ['Heads up', 'Dog in yard - use the side gate', 'Booking notes', 'Customer paid a deposit.', 'Total 450.00 due at the end, bring the invoice.', 'Attic access', 'Pull-down stairs']),
-    'the flash message, the booking notes (the $ amounts taken out) and the answers, as notes for the crew',
-  );
-  check(!/Sales|Rebate|Mornings only|@example\.com/i.test(alexText), 'no sales or rebate line, no constraint, no email');
-  const body = await cpg.locator('body').innerText();
-  check(!/\$/.test(body), 'no $ anywhere on the crew home');
+  for (const name of ['Alex Sample', 'Jordan Placeholder', 'Drew Sample']) await cpg.locator('button', { hasText: name }).first().waitFor({ timeout: 20000 });
+  await cpg.waitForTimeout(800); // the booked-install copy is stored after the jobs
+  const counts = await Promise.all(['Alex Sample', 'Jordan Placeholder', 'Drew Sample'].map((n) => plainCard(cpg, n)));
+  check(counts.every((c) => c === 1), `the crew home has one job card for each house (${counts.join(', ')})`);
+  check((await cpg.getByTestId('crew-appointments').count()) === 0, 'and no booked-install card besides: the booking shows as its job');
   const apiText = await cpg.evaluate(async () => (await fetch('/api/crew/appointments')).text());
-  check(!/\$\s?\d/.test(apiText) && !/price|revenue|cost|margin/i.test(apiText), 'nor in what the crew app downloads (no $ amount, no price, cost, revenue or margin)');
-  const api = JSON.parse(apiText);
+  check(JSON.parse(apiText).appointments.length === 0, 'the booked-installs download has none of them (each is a job)');
+  const jobsText = await cpg.evaluate(async () => (await fetch('/api/crew/jobs')).text());
+  check(!/\$\s?\d/.test(jobsText) && !/price|revenue|cost|margin/i.test(jobsText), 'the jobs download has no $ amount, no price, cost, revenue or margin');
   const keys = new Set();
   const walk = (v) => (Array.isArray(v) ? v.forEach(walk) : v && typeof v === 'object' ? Object.entries(v).forEach(([k, x]) => (keys.add(k), walk(x))) : null);
-  walk(api);
-  check(![...keys].some((k) => /price|cost|revenue|margin|financ|crew_?id|email/i.test(k)), `no key about money, the crew or an email: ${[...keys].sort().join(', ')}`);
-  check(sameIds(api.appointments.map((a) => a.id), installs), 'the download has the same 3 installs');
-  const small = await smallTargets(booked);
-  check(small.length === 0, `every button and link on the booked installs is at least 44 px${small.length ? `: ${small.join(', ')}` : ''}`);
+  walk(JSON.parse(jobsText));
+  check(![...keys].some((k) => /price|cost|revenue|margin|financ|email/i.test(k)), 'and no key about money or an email');
+  check((await cpg.locator('body').innerText()).search(/\$/) === -1, 'no $ anywhere on the crew home');
+  await cpg.screenshot({ path: SHOTS + '47-crew-booked-jobs.png', fullPage: true });
+  await cpg.locator('button', { hasText: 'Alex Sample' }).first().click();
+  const booking = cpg.getByTestId('crew-job-booking');
+  await booking.waitFor({ timeout: 15000 });
+  const text = await booking.innerText();
+  check(
+    has(await cpg.locator('body').innerText(), ['What the booking says', 'no quote signed in Koala yet']) &&
+      has(text, ['Residential Retrofit', 'Closed Cell 2" LP', '×3', 'Air Sealing', 'Heads up', 'Dog in yard - use the side gate', 'Booking notes', 'Total 450.00 due at the end, bring the invoice.', 'Attic access', 'Pull-down stairs']),
+    "Alex Sample's job: what the booking says (the service, the parts with how many, the flash message, the notes with the $ amounts taken out, the answers)",
+  );
+  check(!/Sales|Rebate|Mornings only|@example\.com/i.test(text) && !/\$/.test(await cpg.locator('body').innerText()), 'no sales or rebate line, no constraint, no email, no $');
   check((await cpg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'and nothing runs off the side of a 390 px phone');
-  await booked.scrollIntoViewIfNeeded();
-  await cpg.screenshot({ path: SHOTS + '47-crew-booked-installs.png', fullPage: true });
+  await cpg.screenshot({ path: SHOTS + '47a-crew-booked-job.png', fullPage: true });
+  await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   const list = cpg.getByTestId('load-list');
   await list.getByRole('tab', { name: 'Tomorrow' }).click();
-  const loadBooked = list.getByTestId('load-booked');
-  await loadBooked.waitFor({ timeout: 15000 });
-  const loadText = await loadBooked.innerText();
-  check(has(loadText, ['Alex Sample', 'Closed Cell 2" LP', 'Air Sealing']) && !/Sales/i.test(loadText), "the Load list's Tomorrow has Alex Sample's booked install with its parts");
+  await list.getByText('Alex Sample').first().waitFor({ timeout: 15000 });
+  const loadText = await list.innerText();
+  check(has(loadText, ['Alex Sample', 'Closed Cell 2" LP', 'Air Sealing']) && !/Sales/i.test(loadText), "the Load list's Tomorrow has Alex Sample's job with its booking's parts");
   await list.getByRole('tab', { name: 'Today' }).click();
-  noConsoleErrors('the crew home with booked installs');
+  noConsoleErrors('the crew home with booked jobs');
 }
 
-step('appointments: with no signal the crew still has its booked installs');
+step('booked jobs: with no signal the crew still has them');
 {
   await cctx.setOffline(true);
   offlineStep = true;
   await cpg.reload();
   await cpg.getByRole('heading', { name: 'Jobs' }).waitFor({ timeout: 15000 });
-  const booked = cpg.getByTestId('crew-appointments');
-  await booked.locator(`li[data-appointment="${apptId('90003')}"]`).waitFor({ timeout: 20000 });
-  await cpg.getByTestId('crew-appointments-as-of').waitFor({ timeout: 15000 });
-  check((await cpg.getByTestId('crew-appointments-as-of').innerText()).startsWith('Booked installs as of '), 'offline, the booked installs open from the phone, with "Booked installs as of …"');
-  check(has(await booked.innerText(), ['Closed Cell 2" LP']) && !/\$/.test(await cpg.locator('body').innerText()), 'with their parts, and still no $');
-  await cpg.screenshot({ path: SHOTS + '48-crew-booked-installs-offline.png', fullPage: true });
+  await cpg.locator('button', { hasText: 'Alex Sample' }).first().waitFor({ timeout: 20000 });
+  check((await plainCard(cpg, 'Alex Sample')) === 1, "offline, Alex Sample's job opens from the phone, one card");
+  await cpg.locator('button', { hasText: 'Alex Sample' }).first().click();
+  await cpg.getByTestId('crew-job-booking').waitFor({ timeout: 15000 });
+  check(has(await cpg.getByTestId('crew-job-booking').innerText(), ['Closed Cell 2" LP']) && !/\$/.test(await cpg.locator('body').innerText()), 'with its parts, and still no $');
+  await cpg.screenshot({ path: SHOTS + '48-crew-booked-job-offline.png', fullPage: true });
+  await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   await cctx.setOffline(false);
   offlineStep = false;
   await cpg.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -4918,7 +4932,7 @@ step("appointments: a visit linked to someone else's estimate offers Start estim
   check((await card.getByRole('button', { name: 'Start estimate' }).count()) === 1 && (await card.getByRole('button', { name: 'Open estimate' }).count()) === 0, "the card offers Start estimate, not an Open estimate for the owner's estimate");
   await page.goto(BASE + '/appointments');
   const row = page.locator('li', { hasText: 'Casey Example' }).first();
-  await row.locator('summary').click();
+  await row.locator('summary').first().click();
   const rowText = await row.innerText();
   check(rowText.includes('Someone else started the estimate for this visit.') && (await row.locator('a[href^="/field?e="]').count()) === 0, "/appointments says someone else started its estimate, with no link he cannot open");
   await page.screenshot({ path: SHOTS + '50-appointments-estimate-elsewhere.png', fullPage: true });
@@ -5015,7 +5029,9 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
   await sx.addCookies([sessionCookie(CREW)]);
   await sp.goto(BASE + '/crew');
   await sp.getByRole('heading', { name: 'Jobs' }).waitFor();
-  await sp.getByTestId('crew-appointments').waitFor({ timeout: 20000 });
+  // The crew's booked installs are its jobs now: wait for one, and for the crew's own copy.
+  await sp.locator('button', { hasText: 'Drew Sample' }).first().waitFor({ timeout: 20000 });
+  for (let i = 0; i < 40 && (await apptCopies(sp, 'koala-crew')).length === 0; i++) await sp.waitForTimeout(500);
   check((await apptCopies(sp, 'koala-estimator')).length === 0, "opening the crew app drops the estimator's booked visits from the field app's copy");
   check((await phoneRoofLookupsUntil(sp, (rows) => rows.length === 0, 5000)).length === 0, 'and the satellite lookups he saved on the phone (P1-B)');
   check(JSON.stringify(await apptCopies(sp, 'koala-crew')) === JSON.stringify([`appointments:${CREW.id}`]), "the crew's own booked installs are on the phone");
@@ -5025,6 +5041,255 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
   check((await apptCopies(sp, 'koala-crew')).length === 0 && (await apptCopies(sp, 'koala-estimator')).length === 0, 'signing out leaves no booked appointment on the phone');
   noConsoleErrors('the shared phone');
   await sx.close();
+}
+
+// ---------------------------------------------------------------- Booked jobs, end to end
+// An install booked in ServiceMinder is a job on Jobs (its date and crew read-only, from the
+// booking) and one card on the crew app; the crew starts it, enters the actuals, completes it and
+// saves the test-out; the office verifies. A quote signed in Koala for a customer whose install is
+// booked joins that job: still one job.
+let alexJob;
+let jordanJob;
+/** The customer signs the quote at `link` (the quote page, Review and sign, a drawn signature). */
+const customerSigns = async (link, name) => {
+  const sc = await browser.newContext(phone);
+  const scp = await sc.newPage();
+  scp.on('console', (m) => m.type() === 'error' && !expected(m) && logs.push('BOOKED CUSTOMER ' + m.text()));
+  scp.on('pageerror', (e) => logs.push('BOOKED CUSTOMER PAGEERROR ' + e.message));
+  await scp.goto(link);
+  await scp.getByRole('button', { name: 'Review and sign' }).click();
+  await scp.getByLabel(/full name/i).fill(name);
+  const canvas = scp.locator('canvas');
+  await canvas.scrollIntoViewIfNeeded();
+  const box = await canvas.boundingBox();
+  await scp.mouse.move(box.x + 20, box.y + box.height / 2);
+  await scp.mouse.down();
+  for (let i = 1; i <= 12; i++) await scp.mouse.move(box.x + 20 + i * 20, box.y + box.height / 2 + (i % 2 ? -15 : 15));
+  await scp.mouse.up();
+  await scp.getByRole('checkbox').check();
+  await scp.getByRole('button', { name: /^Sign and accept/ }).click();
+  await scp.getByRole('heading', { name: /thank you/i }).waitFor({ timeout: 30000 });
+  await sc.close();
+};
+
+step('booked jobs: on Jobs each install is one job, its date and crew from ServiceMinder and read-only');
+{
+  alexJob = psql(`select job_id from job_bookings where appointment_id = '${apptId('90003')}'`);
+  jordanJob = psql(`select job_id from job_bookings where appointment_id = '${apptId('90004')}'`);
+  await op.goto(BASE + '/jobs');
+  await op.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  for (const name of ['Alex Sample', 'Jordan Placeholder', 'Drew Sample']) {
+    check((await op.getByRole('link', { name, exact: true }).count()) === 1, `Jobs lists ${name}'s booked install once`);
+  }
+  const jordanRow = op.getByRole('row', { name: /Jordan Placeholder/ });
+  check(has(await jordanRow.innerText(), ['Booked in ServiceMinder', 'Crew A']), "Jordan Placeholder's row: Booked in ServiceMinder, Crew A");
+  await op.screenshot({ path: SHOTS + '54-jobs-booked.png', fullPage: true });
+  await op.goto(BASE + '/jobs/' + jordanJob);
+  await op.getByTestId('schedule-from-booking').waitFor();
+  check(
+    (await op.getByTestId('schedule-from-booking').innerText()).includes('The date, days and crew follow the ServiceMinder booking. Change them in ServiceMinder, then import.') &&
+      (await op.locator('select[name="crew_id"]').count()) === 0 &&
+      (await op.locator('input[name="scheduled_start"]').count()) === 0,
+    'the job page shows its date and crew from the booking, read-only (no crew or date to change)',
+  );
+  check(has(await op.locator('main').innerText(), ['ServiceMinder booking', 'Residential Retrofit']), 'and the booking it follows');
+  await op.screenshot({ path: SHOTS + '55-job-booked.png', fullPage: true });
+  noConsoleErrors('Jobs with booked installs');
+}
+
+step("booked jobs: the crew starts Alex Sample's job, enters the actuals, completes it and saves the test-out; the office verifies");
+{
+  await cpg.goto(BASE + `/crew?j=${alexJob}`);
+  await cpg.getByRole('button', { name: 'Start job' }).click();
+  await cpg.getByRole('button', { name: 'Complete job' }).waitFor({ timeout: 15000 });
+  await waitForDb(`select status from jobs where id = '${alexJob}'`, 'in_progress', 'the crew started the booked job');
+  await cpg.getByLabel('Person-hours').fill('14');
+  await cpg.getByLabel('Drive, one way (min)').fill('20');
+  await cpg.getByLabel('Days on site').fill('1');
+  await cpg.getByLabel('Crew size').fill('2');
+  await cpg.getByRole('button', { name: 'Complete job' }).click();
+  await waitForDb(`select status from jobs where id = '${alexJob}'`, 'completed', 'and completed it', 45000);
+  check(
+    psql(`select count(*) from job_actuals where job_id = '${alexJob}' and area_id is null and actual_hours = 14 and actual_days = 1 and actual_crew_size = 2`) === '1',
+    'its whole-job actuals synced: 14 person-hours, 1 day, 2 people (no quote, so the hours are the whole job)',
+  );
+  await cpg.goto(BASE + `/crew?j=${alexJob}`);
+  await cpg.getByRole('link', { name: /blower door test/ }).click();
+  await cpg.waitForURL(/\/field\/blower-door\?job=/);
+  const testOut = cpg.locator('section[aria-labelledby="bd-test_out"]'); // no test-in on a booked job: both tests have fields
+  await testOut.getByLabel('Fan flow (CFM)').fill('3000');
+  await testOut.getByLabel('House pressure (Pa)').fill('50');
+  await testOut.getByRole('button', { name: 'Save test-out' }).click();
+  await waitForDb(
+    `select count(*) || ':' || bool_and(estimate_id is null) from blower_door_tests where job_id = '${alexJob}' and kind = 'test_out'`,
+    '1:true',
+    'the test-out is saved on the booked job (no estimate to keep it on)',
+  );
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
+  await op.goto(BASE + '/jobs/' + alexJob);
+  await op.getByRole('button', { name: 'Verify actuals' }).click();
+  await waitForDb(`select bool_and(verified_at is not null)::text from job_actuals where job_id = '${alexJob}'`, 'true', 'the office verifies its actuals');
+  check(psql(`select count(*) from jobs j join job_bookings b on b.job_id = j.id where b.appointment_id = '${apptId('90003')}'`) === '1', 'still one job for the house');
+  await op.screenshot({ path: SHOTS + '56-job-booked-verified.png', fullPage: true });
+  noConsoleErrors('a booked job from start to verified');
+}
+
+step('booked jobs: a quote signed in Koala for Jordan Placeholder joins the job booked for them: still one job, its date and crew from ServiceMinder');
+{
+  const jobsBefore = psql('select count(*) from jobs');
+  await page.goto(BASE + '/field');
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  await page.getByRole('button', { name: 'New estimate', exact: true }).click();
+  await page.getByLabel('First name').fill('Jordan');
+  await page.getByLabel('Last name').fill('Placeholder');
+  await page.getByLabel('Email').fill('jordan.p@example.com');
+  await page.getByLabel('Mobile phone').fill('(555) 010-0104');
+  await page.getByLabel('Street address').fill('78 Nowhere Lane');
+  await page.getByLabel('ZIP').fill('08001');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('button', { name: '+ Attic' }).click();
+  await page.getByLabel('Square feet').fill('800');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByText('Better', { exact: true }).first().waitFor();
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.locator('li[data-check="drive"][data-ok="no"]').getByRole('button', { name: 'Add drive time' }).click();
+  await page.locator('#drive-minutes').fill('20');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.waitForTimeout(3500); // let auto-sync run
+  await page.getByRole('button', { name: /Send quote to customer/ }).click();
+  await page.getByText(/Quote v1 sent/).waitFor({ timeout: 30000 });
+  const link = await page.locator('a[href*="/q/"]').first().getAttribute('href');
+  const jordanEstimate = psql("select e.id from estimates e join customers c on c.id = e.customer_id where c.first_name = 'Jordan' and c.last_name = 'Placeholder'");
+  check(psql(`select count(*) from jobs where estimate_id = '${jordanEstimate}'`) === '0', 'sent, not signed: no job of its own');
+  await customerSigns(link, 'Jordan Placeholder');
+  await waitForDb(`select coalesce(string_agg(id::text, ','), '') from jobs where estimate_id = '${jordanEstimate}'`, jordanJob, 'signing joins the job booked for Jordan Placeholder');
+  check(psql('select count(*) from jobs') === jobsBefore, 'no second job: the job count is the same');
+  check(
+    psql(`select (quote_id is not null) || ':' || status || ':' || scheduled_start || ':' || c.name from jobs j join crews c on c.id = j.crew_id where j.id = '${jordanJob}'`) ===
+      `true:scheduled:${plusDays(today, 2)}:Crew A`,
+    'the job has the signed quote now; its date and crew still follow the booking (in 2 days, Crew A)',
+  );
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.waitForTimeout(1500);
+  check((await plainCard(cpg, 'Jordan Placeholder')) === 1, 'the crew still has one card for the house');
+  await op.goto(BASE + '/jobs');
+  check((await op.getByRole('link', { name: 'Jordan Placeholder', exact: true }).count()) === 1, 'and Jobs one row');
+  noConsoleErrors('a quote signed for a booked install');
+}
+
+// ---------------------------------------------------------------- Visits connect to estimates
+// A visit weeks ahead is on the estimator's phone; a new estimate for its customer links to it on
+// its first sync; the owner starts an estimate from another visit on the Schedule, and the visit is
+// linked to it. The owner's Estimates page lists the visits with no estimate yet.
+step("visits: a visit 20 days ahead is on the estimator's phone, under Later, and on the owner's Estimates page");
+{
+  const casey = apptId('90005');
+  psql(`update appointments set starts_at = starts_at + interval '17 days' where id = '${casey}'`);
+  const day = new Date(plusDays(today, 20) + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/field/appointments') && r.ok()), page.goto(BASE + '/field')]);
+  await page.getByRole('heading', { name: 'Estimates' }).waitFor();
+  const later = page.getByRole('list', { name: 'Booked visits later' });
+  await later.locator(`li[data-appointment="${casey}"]`).waitFor({ timeout: 20000 });
+  check((await later.locator(`li[data-appointment="${casey}"]`).innerText()).includes(day), `Casey Example's visit, 20 days ahead (${day}), is under Later`);
+  await page.getByRole('list', { name: 'Booked visits later' }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: SHOTS + '57-field-visit-later.png', fullPage: true });
+  await op.goto(BASE + '/estimates');
+  const strip = op.getByRole('region', { name: /booked visits? with no estimate yet$/ });
+  await strip.waitFor();
+  const stripText = await strip.innerText();
+  check(stripText.includes('1 booked visit with no estimate yet') && stripText.includes('Casey Example'), "the owner's Estimates page lists the one booked visit with no estimate yet");
+  check((await strip.locator(`a[href="/field?appt=${casey}"]`).count()) === 1, 'with Start estimate on it');
+  await strip.scrollIntoViewIfNeeded();
+  await op.screenshot({ path: SHOTS + '58-estimates-booked-visits.png' });
+  noConsoleErrors('a visit 20 days ahead');
+}
+
+step('visits: a new estimate for Casey Example links to the visit booked for them on its first sync');
+{
+  const casey = apptId('90005');
+  await page.getByRole('button', { name: 'New estimate', exact: true }).click();
+  await page.getByLabel('First name').fill('Casey');
+  await page.getByLabel('Last name').fill('Example');
+  await page.getByLabel('Mobile phone').fill('555-010-0105');
+  await page.getByLabel('Street address').fill('90 Pretend Court');
+  await page.getByLabel('ZIP').fill('19002');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('button', { name: '+ Attic' }).click();
+  await page.getByLabel('Square feet').fill('900');
+  await page.waitForTimeout(800); // the editor saves 400 ms after typing
+  await page.getByRole('button', { name: 'Back to estimates' }).click();
+  await page.getByRole('button', { name: 'Sync now' }).click();
+  await waitForDb("select count(*) from estimates e join customers c on c.id = e.customer_id where c.first_name = 'Casey' and c.last_name = 'Example'", '1', 'the estimate syncs', 45000);
+  const caseyEstimate = psql("select e.id from estimates e join customers c on c.id = e.customer_id where c.first_name = 'Casey' and c.last_name = 'Example'");
+  await waitForDb(`select coalesce(estimate_id::text, '') from appointments where id = '${casey}'`, caseyEstimate, 'and the visit with the same phone is linked to it', 30000);
+  check(psql(`select count(*) from audit_log where action = 'appointments.link_estimate' and row_id = '${casey}' and actor_id = '${EST.id}'`) === '1', 'the link is audited with who made it');
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/field/appointments') && r.ok()), page.getByRole('button', { name: 'Sync now' }).click()]);
+  const card = page.locator(`li[data-appointment="${casey}"]`);
+  await card.getByRole('button', { name: 'Open estimate' }).waitFor({ timeout: 20000 });
+  check(true, 'the visit offers Open estimate');
+  await op.goto(BASE + '/estimates');
+  await op.getByRole('heading', { name: 'Estimates', level: 1 }).waitFor();
+  check((await op.getByRole('region', { name: /booked visits? with no estimate yet$/ }).count()) === 0, "the owner's Estimates page no longer lists it: no visit is waiting for an estimate");
+  noConsoleErrors('a new estimate linked to its visit');
+}
+
+step('visits: the owner starts an estimate from a visit on the Schedule, on a phone, and the visit is linked to it');
+{
+  // Sam Placeholder's visit comes back with the full file (the shorter one marked it removed).
+  await of.goto(BASE + '/appointments/import');
+  await fileInput(of).setInputFiles({ name: 'appointments-e2e.csv', mimeType: 'text/csv', buffer: bookingCsv(ALL_BOOKINGS) });
+  await of.getByRole('heading', { name: '2. Check the preview' }).waitFor({ timeout: 20000 });
+  await of.getByRole('button', { name: 'Save import' }).click();
+  await of.getByText(/^Imported 6 appointments:/).waitFor({ timeout: 30000 });
+  const sam = apptId('90002');
+  check(psql(`select status || ':' || (estimate_id is null) || ':' || (assigned_profile_id is null) from appointments where id = '${sam}'`) === 'scheduled:true:true', "Sam Placeholder's visit is booked again, with no estimate and no one in Koala to go");
+  const ox = await browser.newContext(phone);
+  await ox.addCookies([sessionCookie(OWNER)]);
+  const o = await ox.newPage();
+  o.on('console', (m) => m.type() === 'error' && !expected(m) && logs.push(`OWNER PHONE ${m.text()} (${m.location().url})`));
+  o.on('pageerror', (e) => logs.push('OWNER PHONE PAGEERROR ' + e.message));
+  await o.goto(BASE + '/appointments');
+  await o.getByRole('heading', { name: 'Schedule', level: 1 }).waitFor();
+  const row = o.locator('li', { hasText: 'Sam Placeholder' }).first();
+  await row.locator('summary').first().click();
+  const controls = row.locator(`[data-visit-estimate="${sam}"]`);
+  await controls.waitFor();
+  check((await controls.innerText()).includes('No estimate for this visit yet.'), 'the visit says it has no estimate yet');
+  const start = controls.getByRole('link', { name: 'Start estimate' });
+  check((await start.getAttribute('href')) === `/field?appt=${sam}`, 'and offers Start estimate (the field app on that visit)');
+  await controls.getByText('Link an estimate', { exact: true }).click();
+  const picker = controls.getByLabel('Estimate');
+  check((await picker.locator('option').count()) > 1 && (await picker.inputValue()) === '', 'and Link an estimate, listing the estimates with no visit, none picked (none is for this customer)');
+  const small = await smallTargets(controls);
+  check(small.length === 0, `every button and link there is at least 44 px${small.length ? `: ${small.join(', ')}` : ''}`);
+  check((await o.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'and nothing runs off the side of a 390 px phone');
+  await controls.scrollIntoViewIfNeeded();
+  await o.screenshot({ path: SHOTS + '59-schedule-visit-start-link.png', fullPage: true });
+  await start.click();
+  await o.waitForURL(/\/field\?e=[0-9a-f-]{36}$/, { timeout: 30000 });
+  const ownerDraft = new URL(o.url()).searchParams.get('e');
+  await o.getByLabel('First name').waitFor();
+  const got = [await o.getByLabel('First name').inputValue(), await o.getByLabel('Last name').inputValue(), await o.getByLabel('Street address').inputValue()];
+  check(
+    got.join('|') === 'Sam|Placeholder|34 Fictional Ave, Apt 2',
+    `the owner's phone starts the estimate with the booking's customer and address, unit included (a visit not on the owner's own list): ${got.join(', ')}`,
+  );
+  await o.getByRole('button', { name: 'Next' }).click();
+  await o.getByRole('button', { name: '+ Attic' }).click();
+  await o.getByLabel('Square feet').fill('600');
+  await o.waitForTimeout(800);
+  await o.getByRole('button', { name: 'Back to estimates' }).click();
+  await o.getByRole('button', { name: 'Sync now' }).click();
+  await waitForDb(`select count(*) from estimates where id = '${ownerDraft}'`, '1', 'the estimate syncs', 45000);
+  await waitForDb(`select coalesce(estimate_id::text, '') from appointments where id = '${sam}'`, ownerDraft, 'and the visit is linked to it', 30000);
+  check(psql(`select count(*) from audit_log where action = 'appointments.link_estimate' and row_id = '${sam}' and actor_id = '${OWNER.id}'`) === '1', 'by the owner, audited');
+  await o.goto(BASE + '/appointments');
+  const again = o.locator('li', { hasText: 'Sam Placeholder' }).first();
+  await again.locator('summary').first().click();
+  check((await again.getByRole('link', { name: 'Open the estimate started from this visit' }).getAttribute('href')) === `/field?e=${ownerDraft}`, 'the Schedule now links the visit to its estimate');
+  noConsoleErrors('the owner starting an estimate from the Schedule');
+  await ox.close();
 }
 
 step('appointments: an estimator sees only their own visits on /appointments and cannot import; a crew cannot open it');
