@@ -223,6 +223,35 @@ language sql immutable set search_path = public as $$
 $$;
 revoke all on function booking_same_install(appointments, appointments) from public, anon, authenticated;
 
+-- Today in the business's time zone.
+create or replace function booking_today() returns date
+language sql stable set search_path = public as $$ select (now() at time zone business_time_zone())::date $$;
+revoke all on function booking_today() from public, anon, authenticated;
+
+-- May job p_job take booking a of the same install? Not once the install is under way and a came in
+-- after it: a job the crew started, or one whose booked days were all over when a was imported (in
+-- an import after the job's own bookings: the backfill and a first import read a file's bookings
+-- together), takes only a booking that carries the install on, within 2 days after the last day its
+-- bookings cover. A return visit booked after the install is a job of its own. Any other job takes
+-- it (a multi-day install whose days arrive in any order, in any number of imports).
+create or replace function booked_job_takes(p_job uuid, a appointments) returns boolean
+language plpgsql stable set search_path = public as $$
+declare v_started timestamptz; v_last date; v_active_last date; v_newest timestamptz;
+begin
+  select j.started_at into v_started from jobs j where j.id = p_job;
+  select max(d), max(d) filter (where booking_is_active(x)), max(x.created_at) filter (where booking_is_active(x))
+    into v_last, v_active_last, v_newest
+    from job_bookings b join appointments x on x.id = b.appointment_id, unnest(booking_day_list(x)) d
+   where b.job_id = p_job;
+  if v_started is null
+     and not (v_active_last is not null and v_newest < a.created_at
+              and v_active_last < (a.created_at at time zone business_time_zone())::date) then
+    return true;
+  end if;
+  return (a.starts_at at time zone business_time_zone())::date <= coalesce(v_active_last, v_last) + 2;
+end $$;
+revoke all on function booked_job_takes(uuid, appointments) from public, anon, authenticated;
+
 -- A booked job's first day (New York date): of its bookings still booked; once the crew started it,
 -- of every booking it had (the day its install began).
 create or replace function booked_job_first_day(p_job uuid) returns date
@@ -307,8 +336,9 @@ revoke all on function refresh_booked_job(uuid, boolean) from public, anon, auth
 -- -----------------------------------------------------------------------------
 -- Every install still booked and not on a job, oldest first: onto the job of the same install
 -- (booking_same_install with one of its bookings; scheduled, in progress, or cancelled by its
--- booking's removal; the nearest first), else a new job with no quote. Returns the jobs it made or
--- reopened. Does nothing unless installs are scheduled in ServiceMinder. Only reads appointments.
+-- booking's removal; one that takes it, booked_job_takes; the nearest first), else a new job with
+-- no quote. Returns the jobs it made or reopened. Does nothing unless installs are scheduled in
+-- ServiceMinder. Only reads appointments.
 -- -----------------------------------------------------------------------------
 create or replace function sync_booked_jobs() returns uuid[]
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -328,6 +358,7 @@ begin
      where (j.status in ('scheduled', 'in_progress') or (j.status = 'cancelled' and j.cancelled_by_booking))
        and exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
                     where b.job_id = j.id and booking_same_install(o, a))
+       and booked_job_takes(j.id, a)
      order by j.status = 'cancelled',
               (select min(abs((o.starts_at at time zone business_time_zone())::date - v_day))
                  from job_bookings b join appointments o on o.id = b.appointment_id
@@ -355,6 +386,41 @@ comment on function sync_booked_jobs() is
   'Puts every install still booked and not on a job on its job (the same install, else a new job), oldest first. Only reads the appointments.';
 revoke all on function sync_booked_jobs() from public, anon, authenticated;
 grant execute on function sync_booked_jobs() to service_role;
+
+-- -----------------------------------------------------------------------------
+-- A job completed or cancelled while ServiceMinder still books it later: the bookings after the
+-- work (more than 2 days after the last day booked up to today, and for a completed job after
+-- today) are not part of it. They go on a job of their own (sync_booked_jobs), so the crew still has
+-- a card for them: a return visit, or a later day the office has not taken off in ServiceMinder
+-- yet. A cancelled job none of whose days has come keeps every booking (the whole install is off),
+-- and a job always keeps at least one. Audited. Returns the jobs made. Only reads appointments.
+-- -----------------------------------------------------------------------------
+create or replace function split_booked_job(p_job uuid) returns uuid[]
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare j jobs; v_today date := booking_today(); v_anchor date; v_moved uuid[]; v_new uuid[];
+begin
+  if not schedule_follows_serviceminder() then return '{}'; end if;
+  select * into j from jobs where id = p_job;
+  if not found or j.status not in ('completed', 'cancelled') then return '{}'; end if;
+  select max(d) into v_anchor
+    from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
+   where b.job_id = p_job and booking_is_active(a) and (a.starts_at at time zone business_time_zone())::date <= v_today;
+  if j.status = 'completed' then v_anchor := greatest(v_anchor, v_today); end if;
+  if v_anchor is null then return '{}'; end if;
+  select array_agg(a.id order by a.starts_at) into v_moved
+    from job_bookings b join appointments a on a.id = b.appointment_id
+   where b.job_id = p_job and booking_is_active(a) and (a.starts_at at time zone business_time_zone())::date > v_anchor + 2;
+  if v_moved is null or cardinality(v_moved) >= (select count(*) from job_bookings b where b.job_id = p_job) then
+    return '{}';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
+  delete from job_bookings where job_id = p_job and appointment_id = any (v_moved);
+  perform log_event('job.bookings_split', 'jobs', p_job::text, jsonb_build_object('status', j.status, 'appointment_ids', to_jsonb(v_moved)));
+  v_new := sync_booked_jobs();
+  perform attach_booked_quotes('{}', v_new);
+  return v_new;
+end $$;
+revoke all on function split_booked_job(uuid) from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- A signed quote and its booked job: the exact chain (see the header). booked_quote_pairs lists
@@ -611,9 +677,14 @@ begin
   where id = p_job_id
   returning * into v;
   perform log_event('job.status', 'jobs', p_job_id::text, jsonb_build_object('status', p_status));
-  if p_status = 'scheduled' and exists (select 1 from job_bookings b where b.job_id = p_job_id) then
-    perform refresh_booked_job(p_job_id);
-    select * into v from jobs where id = p_job_id;
+  if exists (select 1 from job_bookings b where b.job_id = p_job_id) then
+    if p_status = 'scheduled' then
+      perform refresh_booked_job(p_job_id);
+      select * into v from jobs where id = p_job_id;
+    elsif p_status in ('completed', 'cancelled') then
+      -- A later booking (a return visit) is a job of its own, still on the crew's phone.
+      perform split_booked_job(p_job_id);
+    end if;
   end if;
   return jsonb_build_object('id', v.id, 'status', v.status, 'started_at', v.started_at, 'completed_at', v.completed_at);
 end $$;
