@@ -8,9 +8,11 @@
 // still only want their own work (as GET /api/estimates). Removed visits (no longer in the booking
 // system's download) are left out. A visit's estimate is sent only when the caller may open it (read
 // through the database's rules: a visit moved to another estimator keeps the first one's estimate,
-// so the new one gets Start estimate, not an Open estimate that cannot open).
+// so the new one gets Start estimate, not an Open estimate that cannot open). Opening the field app
+// also starts an automatic update from ServiceMinder when one is due.
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { startAutoSync } from '@/lib/appointments/sync/server';
 import { FIELD_APPOINTMENT_COLUMNS, fieldAppointmentRowSchema, type FieldAppointmentsResponse } from '@/lib/appointments/wire';
 import { fieldAppointmentWindow } from '@/lib/field/appointments';
 import { authorize } from '@/lib/server/auth';
@@ -26,6 +28,8 @@ const NO_STORE = { 'Cache-Control': 'no-store' };
 export async function GET() {
   const { profile, error } = await authorize('owner', 'office', 'estimator');
   if (error) return error;
+  // The field app opened: an automatic update from ServiceMinder, if one is due, after this answer.
+  startAutoSync();
   const supabase = await createClient();
   const now = new Date();
   const range = fieldAppointmentWindow(now);

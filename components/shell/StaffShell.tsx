@@ -28,6 +28,7 @@
 import 'server-only';
 import { cache, type ReactNode } from 'react';
 import pkg from '@/package.json';
+import { startAutoSync } from '@/lib/appointments/sync/server';
 import { menuFor } from '@/lib/nav';
 import type { Role } from '@/lib/pricing';
 import { getSessionProfile } from '@/lib/server/auth';
@@ -66,6 +67,9 @@ export async function StaffShell({ children, register }: { children: ReactNode; 
   const profile = await getSessionProfile();
   // Signed out (the page redirects to sign-in) or no profile: no menu to show.
   if (!profile) return <div data-register={register}>{children}</div>;
+  // Someone on the team opened the app: an automatic update from ServiceMinder, if one is due, runs
+  // after this page is sent (the database decides; at most one at a time).
+  startAutoSync();
   const org = await loadOrg(profile.role);
   return (
     <AppShell

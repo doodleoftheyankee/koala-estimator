@@ -20,6 +20,11 @@ vi.mock('@/lib/server/auth', async () => {
   };
 });
 
+// Opening the phone app starts an automatic update from ServiceMinder when one is due (after the
+// answer is sent; the database decides whether it is due).
+const sync = vi.hoisted(() => ({ started: 0 }));
+vi.mock('@/lib/appointments/sync/server', () => ({ startAutoSync: () => void (sync.started += 1) }));
+
 const db = vi.hoisted(() => ({
   calls: [] as unknown[][],
   result: { data: [] as unknown, error: null as null | { message: string } },
@@ -92,6 +97,17 @@ describe('GET /api/field/appointments', () => {
     expect((await GET()).status).toBe(401);
     auth.value = { state: 'unreachable' };
     expect((await GET()).status).toBe(503);
+  });
+
+  it('starts an automatic update from ServiceMinder for a signed-in caller it lets in, never for one it refuses', async () => {
+    sync.started = 0;
+    expect((await GET()).status).toBe(200);
+    expect(sync.started).toBe(1);
+    auth.value = { state: 'ok', profile: { ...estimator, role: 'crew' } };
+    expect((await GET()).status).toBe(403);
+    auth.value = { state: 'signed_out' };
+    expect((await GET()).status).toBe(401);
+    expect(sync.started).toBe(1);
   });
 
   it("reads the caller's own scheduled estimate visits from the start of today to the end of the 7th day after", async () => {

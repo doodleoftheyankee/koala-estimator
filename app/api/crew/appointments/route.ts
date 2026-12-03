@@ -8,8 +8,10 @@
 // the caller belongs to (owner and office see every crew's), with $ amounts taken out of every text
 // in SQL. Every text goes through the app's stripper again here (crewAppointmentRowSchema), the view
 // never gives the crew its crew id, and no key of the answer names a price, cost, revenue or margin.
+// Opening the crew app also starts an automatic update from ServiceMinder when one is due.
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { startAutoSync } from '@/lib/appointments/sync/server';
 import { CREW_APPOINTMENT_COLUMNS, crewAppointmentRowSchema, type CrewAppointmentsResponse } from '@/lib/appointments/wire';
 import { CREW_APPOINTMENT_LIMIT, crewAppointmentWindow } from '@/lib/jobs/crewAppointments';
 import { authorize } from '@/lib/server/auth';
@@ -22,6 +24,8 @@ const NO_STORE = { 'Cache-Control': 'no-store' };
 export async function GET() {
   const { error } = await authorize('crew', 'owner', 'office');
   if (error) return error;
+  // The crew app opened: an automatic update from ServiceMinder, if one is due, after this answer.
+  startAutoSync();
   const supabase = await createClient();
   const now = new Date();
   const range = crewAppointmentWindow(now);
