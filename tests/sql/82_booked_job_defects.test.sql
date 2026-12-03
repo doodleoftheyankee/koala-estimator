@@ -394,5 +394,39 @@ end $$;
 \echo '  ok R1 unlinking leaves no phantom job'
 
 -- ---------------------------------------------------------------------------
+-- R1 "A return visit booked within 3 days of a completed install is absorbed into the completed
+-- job". A completed job takes no new booking: the return visit is a job of its own, and the crew
+-- has a card for it.
+-- ---------------------------------------------------------------------------
+select pg_temp.put('d6', '86100001', 'K-61', '2027-03-01T12:00:00Z', 'Lee Sample', '555-010-0161', '22 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d6');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  perform crew_set_job_status(pg_temp.job_of('d6', '86100001'), 'in_progress');
+  perform crew_set_job_status(pg_temp.job_of('d6', '86100001'), 'completed');
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- The office books a return visit on Mar 3, the same contact and service.
+select pg_temp.put('d6', '86100002', 'K-61', '2027-03-03T12:00:00Z', 'Lee Sample', '555-010-0161', '22 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d6');
+do $$ declare j jobs := pg_temp.job('d6', '86100002'); begin
+  assert j.id <> pg_temp.job_of('d6', '86100001'), 'the return visit is a job of its own';
+  assert j.status = 'scheduled' and j.scheduled_start = '2027-03-03', 'scheduled on its day: ' || row_to_json(j)::text;
+  assert (pg_temp.job('d6', '86100001')).status = 'completed' and (pg_temp.job('d6', '86100001')).booking_flag is null,
+    'the completed job is left as it was';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert (select scheduled_start from crew_booked_job_view where job_id = pg_temp.job_of('d6', '86100002')) = '2027-03-03',
+    'crew A has a card for the return visit on Mar 3';
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R1 a return visit after a completed install is a job of its own'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
