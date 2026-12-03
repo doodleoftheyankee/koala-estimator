@@ -708,5 +708,31 @@ select pg_temp.as_who('');
 \echo '  ok R2 signed after the crew started: the quote goes on the started job, one job'
 
 -- ---------------------------------------------------------------------------
+-- R2 "With production's never-marked-done past installs, a new quote for the same house joins the
+-- old past job; the real install booked later becomes a job with no quote". The chain only takes a
+-- job that starts on the visit's day or later: the past install is not the new estimate's.
+-- ---------------------------------------------------------------------------
+-- Quinn (K-151), 80 Example Rd: an install Mar 1, done but never marked done; a visit Mar 2 for more
+-- work, its estimate signed Mar 3; the new install booked Mar 22 in a later download.
+select pg_temp.quote(39, 'Quinn', 'Sample', '(555) 010-0139', null, '80 Example Rd', '2027-03-02T20:00:00Z');
+select pg_temp.put('d15', '81500001', 'K-151', '2027-03-01T12:00:00Z', 'Quinn Sample', '555-010-0139', '80 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.visit('d15', '81500002', 'K-151', '2027-03-02T15:00:00Z', 'Quinn Sample', '555-010-0139', '80 Example Rd');
+select pg_temp.import('d15');
+select pg_temp.link_visit('d15', '81500002', 39);
+select pg_temp.sign(39, '2027-03-03T15:00:00Z');
+do $$ begin
+  assert (pg_temp.job('d15', '81500001')).quote_id is null and (pg_temp.job('d15', '81500001')).scheduled_start = '2027-03-01',
+    'the past install never marked done does not take the new quote';
+  assert pg_temp.quote_job(39) is null, 'the quote waits for its own booking';
+end $$;
+select pg_temp.put('d15', '81500003', 'K-151', '2027-03-22T12:00:00Z', 'Quinn Sample', '555-010-0139', '80 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d15');
+do $$ begin
+  assert pg_temp.job_of('d15', '81500003') <> pg_temp.job_of('d15', '81500001'), 'the new install is a job of its own (three weeks on)';
+  assert (pg_temp.job('d15', '81500003')).quote_id = pg_temp.qid(39), 'and takes the quote';
+end $$;
+\echo '  ok R2 a past install never marked done does not take a new quote'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
