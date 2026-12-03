@@ -62,6 +62,54 @@ time (no drive back to the shop, no call to the owner to bring what was missed).
   `app/jobs/[id]/page.tsx` ("Notes for the crew", "What the crew loads"), and
   `supabase/migrations/20261121000002_crew_load_list.sql`.
 
+### Booked installs are jobs; visits connect to estimates
+The Schedule (`/appointments`, the import from ServiceMinder) and Jobs are one picture: every
+install booked in ServiceMinder is a job, one per house, and every estimate visit leads to its
+estimate.
+- **An install is a job.** Each install the import saves becomes a job on Jobs and on the crew
+  app, with no quote yet ("Booked in ServiceMinder"). Its date, days and crew follow the booking:
+  the first booked day (New York date), the number of days booked, and the crew of the earliest
+  booking that names one. They are read-only in Koala; change them in ServiceMinder and import.
+  Bookings of the same ServiceMinder contact and service, at the same street, within 3 days are
+  one job (a multi-day install, a second crew, the same booking read twice).
+- **A Koala quote joins the job.** A quote signed in Koala for a customer whose install is booked
+  (same phone, email, or street and ZIP) joins that job if it has not started: it gets the quote,
+  the estimate and the price, and the date and crew still follow the booking. An install booked
+  after the quote was signed joins the signed job the same way. A job signed in Koala with no
+  booking reaches the crews only once the office gives it a date.
+- **When the booking changes.** Before the crew starts, the job follows it. After the crew
+  started, the job keeps its dates and the office sees "Booking moved". A booking no longer in
+  ServiceMinder cancels a job with no quote that has not started (it reopens if the booking comes
+  back) and takes the date off a signed one. The job page's Link and Unlink correct a wrong
+  grouping, audited.
+- **The crew app** shows each house once: a booking that is part of a job is that job's card,
+  with what the booking says (service, parts with how many, notes, answers; never a price). A job
+  with no quote takes whole-job person-hours as its actuals. Learning leaves out jobs with no
+  Koala quote (there is no prediction to compare with).
+- **Visits.** The estimator's phone lists their visits from this week through 31 days ahead, and
+  the past week's visits that still have no estimate. On the Schedule, the owner and the office
+  get **Start estimate** (the field app on that visit, even one booked for someone else) and
+  **Link an estimate** (the estimates from the last 30 days with no visit, the ones with the
+  customer's phone, email or address first) on each visit with no estimate. The owner's and the
+  office's Estimates page lists the visits of the next 30 days with no estimate yet. A new
+  estimate started without a visit links itself on its first sync to the one unlinked visit from
+  7 days before to 30 days after it was started whose customer matches; with none or two or more,
+  it links to none.
+- **A ServiceMinder email feed** may later add rows with source `serviceminder.email`. Such a row
+  is an appointment like any other: the job logic reads only its kind, status, start, crew,
+  contact, service and address, and groups by the source's first part (`serviceminder`), the
+  ServiceMinder contact and service, the street and a 3-day window. So an emailed booking of a
+  contact whose install is already on a job joins that job, and an email row later adopted by the
+  CSV import is the same row (same job). Nothing about jobs needs to change for it.
+- Appointments and quotes are only read by the job logic: the one write to appointments outside
+  the import is the empty-to-set estimate link (`link_appointment_estimate`), and a quote is
+  never changed (`tests/sql/80_booked_jobs.test.sql` and `81_visit_links.test.sql` check every
+  row of both tables before and after).
+- Where: `supabase/migrations/20261205000001_booked_jobs.sql` and `20261205000002_visit_links.sql`,
+  `lib/jobs/booked.ts`, `lib/jobs/crewBooked.ts`, `lib/appointments/matchKeys.ts` (the same
+  matching as the database), `lib/server/appointmentLink.ts`, `lib/field/appointments.ts`,
+  `lib/office/visitLinks.ts`, `app/jobs/`, `app/crew/`, `app/appointments/`, `app/estimates/BookedVisits.tsx`.
+
 ### How learning works
 1. A signed quote becomes a job. The office assigns a crew and a start date on **Jobs**.
 2. On site, the crew taps **Start job**, enters material used and person-hours per area plus
@@ -251,6 +299,12 @@ POSTGREST_BIN=/path/to/postgrest NODE_PATH=$(npm root -g) \
 - A satellite lookup another person paid for that day is used again for free, but it shows only
   in their Recent lookups (row-level security), not in the list of the estimator it was reused for.
 - Rebates, lead scoring, follow-ups and scheduling suggestions are not built yet (Phase 4).
+- A quote signed in Koala after the crew started a job booked in ServiceMinder makes a job of its
+  own (the started job's actuals stay as they were entered); the office links the booking to it
+  on the job page.
+- The database reads a booking's day in New York time (`business_time_zone()` in
+  `20261205000001_booked_jobs.sql`). The app's `NEXT_PUBLIC_BUSINESS_TIME_ZONE` can name another
+  zone; set both together if the business ever moves.
 - The learning loop needs verified jobs before it changes anything: a coefficient moves only
   with the equivalent of at least 3 recent jobs behind it (older jobs count for less), and
   the win model trains after 40 decided quotes. Until then the starting values and win
