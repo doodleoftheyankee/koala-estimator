@@ -1,0 +1,144 @@
+// What an automatic update writes, from ServiceMinder's download: for every name a manual import
+// would take without asking (a saved choice, a team member's exact full name), exactly the rows and
+// the import header the office's Save import sends for the same download and days; a new service or
+// person is never guessed: its appointments wait (kind Other, no team member, no crew) and the name
+// is listed as needing a choice; the days outside the window are left out; a download that lost a
+// column the update was turned on with, or that cannot be read, writes nothing.
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { applyMappings, importHeader, type CrewLite, type CrewMemberLite, type ProfileLite } from '../plan';
+import { narrowParse, parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
+import { settingsFromSaved, settingsWithChoices, type SavedMappings } from '@/lib/office/appointmentImport';
+import { planSync, SYNC_FILENAME, syncWindow } from './plan';
+
+const NY = 'America/New_York';
+const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
+const DECEMBER = { start: '2026-12-01', end: '2026-12-31' };
+
+const id = (n: number) => `a9000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+const p = (n: number, fullName: string, role: ProfileLite['role']): ProfileLite => ({ id: id(n), fullName, role, active: true });
+const TEAM = [p(1, 'Riley Tester', 'estimator'), p(2, 'Kendall Crewman', 'crew'), p(3, 'Blake Installer', 'crew'), p(4, 'Taylor Fieldhand', 'crew'), p(5, 'Jamie Office', 'office'), p(6, 'Olive Owner', 'owner')];
+const CREW_A: CrewLite = { id: 'c9000000-0000-0000-0000-000000000001', name: 'Crew A', active: true };
+const MEMBERS: CrewMemberLite[] = [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId }));
+const SAVED: SavedMappings = {
+  services: [
+    { name: 'Evaluation', kind: 'estimate' },
+    { name: 'Residential Retrofit', kind: 'install' },
+  ],
+  people: [{ name: 'Morgan Sample', profileId: null }],
+  parts: [{ name: 'Air Sealing', hidden: false }],
+};
+
+const plan = (over: Partial<Parameters<typeof planSync>[0]> = {}) =>
+  planSync({ csv: SAMPLE, window: DECEMBER, timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: MEMBERS, expectedColumns: null, ...over });
+
+/** What the office's Save import sends for a file: the preview's choices (saved ones and matches), then the save. */
+function manualSave(csv: string, window: typeof DECEMBER, saved: SavedMappings) {
+  const parse = parseServiceMinderExport(csv, { timeZone: NY });
+  const only = narrowParse(parse, (d) => d >= window.start && d <= window.end);
+  const preview = applyMappings(only, settingsFromSaved(saved), TEAM, MEMBERS, [CREW_A]);
+  const choices = {
+    services: Object.fromEntries(preview.services.map((s) => [s.name, s.kind])),
+    people: Object.fromEntries(preview.people.map((x) => [x.name, x.profileId])),
+    hiddenParts: preview.parts.filter((x) => x.hidden).map((x) => x.name),
+  };
+  const saveP = applyMappings(only, settingsWithChoices(settingsFromSaved(saved), choices), TEAM, MEMBERS, [CREW_A]);
+  return {
+    rows: saveP.rows.map((r) => r.row),
+    header: importHeader({ filename: SYNC_FILENAME, window, timeZone: NY, problems: [...only.problems, ...saveP.problems] }),
+  };
+}
+
+describe('planSync: known names', () => {
+  it('writes exactly what Save import writes for the same download and days', () => {
+    const s = plan();
+    if (!s.ok) throw new Error(s.message);
+    const m = manualSave(SAMPLE, DECEMBER, SAVED);
+    expect(s.rows).toEqual(m.rows);
+    expect(s.header).toEqual(m.header);
+    expect(s.needsChoice).toEqual({ services: [], people: [] });
+    expect(s.header).toMatchObject({ source: 'serviceminder', filename: 'ServiceMinder automatic update', window_start: '2026-12-01', window_end: '2026-12-31', tz: NY });
+  });
+
+  it('keeps to the window: the March and November rows are not written', () => {
+    const s = plan();
+    if (!s.ok) throw new Error(s.message);
+    expect(s.rows.map((r) => r.external_id)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
+    expect(s.outsideWindow).toBe(2);
+  });
+
+  it('sends crews the parts they see and the installs their crew', () => {
+    const s = plan();
+    if (!s.ok) throw new Error(s.message);
+    const alex = s.rows.find((r) => r.external_id === '90003')!;
+    expect(alex).toMatchObject({ kind: 'install', crew_id: CREW_A.id, crew_parts: ['Closed Cell 2" LP ×3', 'Air Sealing'] });
+    expect(s.rows.find((r) => r.external_id === '90001')).toMatchObject({ kind: 'estimate', assigned_profile_id: id(1) });
+  });
+});
+
+describe('planSync: new names are never guessed', () => {
+  it('a service with no saved kind: its appointments wait as Other, with no crew, and the service needs a choice', () => {
+    const s = plan({ saved: { ...SAVED, services: [{ name: 'Evaluation', kind: 'estimate' }] } });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.needsChoice.services).toEqual(['Residential Retrofit']);
+    const installs = s.rows.filter((r) => r.service === 'Residential Retrofit');
+    expect(installs).toHaveLength(3);
+    // A guess would have said install ("Retrofit"); the update does not guess.
+    expect(installs.every((r) => r.kind === 'other' && r.crew_id === null && r.crew_parts.length === 0)).toBe(true);
+    // No "No crew for" problem for appointments that are not installs yet.
+    expect(s.header.problems.filter((x) => /No crew/.test(x.message))).toEqual([]);
+  });
+
+  it('a person matched only by first name, several who could be meant, or nobody: no team member until chosen', () => {
+    const team = [p(1, 'Riley', 'estimator'), p(7, 'Taylor Fieldhand', 'crew'), p(8, 'Taylor Fieldhand', 'crew'), ...TEAM.slice(1, 3), ...TEAM.slice(4)];
+    const s = plan({ profiles: team, saved: { ...SAVED, people: [] } });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.needsChoice.people).toEqual(['Riley Tester', 'Morgan Sample', 'Taylor Fieldhand']);
+    expect(s.rows.find((r) => r.external_id === '90001')!.assigned_profile_id).toBeNull();
+    // Exact full names are taken, as the manual import takes them.
+    expect(s.rows.find((r) => r.external_id === '90003')!.assigned_profile_id).toBe(id(2));
+  });
+
+  it('a person saved as not on the team, or chosen before, needs nothing', () => {
+    const s = plan({ profiles: [p(1, 'Riley', 'estimator'), ...TEAM.slice(1)], saved: { ...SAVED, people: [{ name: 'Morgan Sample', profileId: null }, { name: 'Riley Tester', profileId: id(1) }] } });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.needsChoice.people).toEqual([]);
+    expect(s.rows.find((r) => r.external_id === '90001')!.assigned_profile_id).toBe(id(1));
+  });
+});
+
+describe('planSync: what is never written', () => {
+  it('a download that lost a column the update was turned on with', () => {
+    const noNotes = SAMPLE.split(/\r?\n/)
+      .map((l, i) => (i === 0 ? l.replace(',Notes,', ',Remarks,') : l))
+      .join('\n');
+    const s = plan({ csv: noNotes, expectedColumns: [...STANDARD_COLUMNS] });
+    expect(s).toMatchObject({ ok: false, kind: 'columns_changed' });
+    if (!s.ok) expect(s.message).toMatch(/no Notes column/);
+    // Turned on without Notes (the owner saw it on the test): it goes ahead.
+    expect(plan({ csv: noNotes, expectedColumns: STANDARD_COLUMNS.filter((c) => c !== 'Notes') }).ok).toBe(true);
+  });
+
+  it('a download that cannot be read', () => {
+    expect(plan({ csv: 'Name,Phone\nAlex Sample,(555) 010-0101\n' })).toMatchObject({ ok: false, kind: 'unreadable' });
+  });
+
+  it('cancelled appointments are left out and counted', () => {
+    const csv = SAMPLE.split(/\r?\n/)
+      .map((l, i) => (i === 0 ? `${l.replace(/^﻿/, '')},Status` : l.startsWith('90002,') ? `${l},Cancelled` : l ? `${l},` : l))
+      .join('\n');
+    const s = plan({ csv });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.rows.map((r) => r.external_id)).not.toContain('90002');
+    expect(s.parse.cancelled).toHaveLength(1);
+  });
+});
+
+describe('syncWindow', () => {
+  it('runs from 14 days back to 180 days ahead, in business days', () => {
+    expect(syncWindow(new Date('2026-12-03T15:00:00Z'), NY)).toEqual({ start: '2026-11-19', end: '2027-06-01' });
+    // 11:30 PM on the 3rd in New York is already the 4th in UTC.
+    expect(syncWindow(new Date('2026-12-04T04:30:00Z'), NY)).toEqual({ start: '2026-11-19', end: '2027-06-01' });
+  });
+});
