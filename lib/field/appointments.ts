@@ -4,8 +4,10 @@
 //
 //  - Days are business days (BUSINESS_TIME_ZONE): the visit's day as the server worked it out
 //    (localDay) against today in that zone, never the phone's own clock zone.
-//  - Groups: Today, Tomorrow, Later this week (the server sends today and the next 7 days). A visit
-//    on a day already past is not shown (a copy downloaded days ago, read with no signal).
+//  - Groups: This week (today and the next 6 days), Later (to 30 days ahead: the server sends
+//    today and the next 30, so the phone has every visit the Schedule's Next 30 days lists), and
+//    Visited, no estimate yet (the past 7 days, the visits with no estimate linked or started on
+//    this phone). A past visit with an estimate is not shown.
 //  - The button opens the estimate started from the visit when this phone has one (its draft's
 //    appointmentId), or the one the office's copy is linked to; otherwise it starts one.
 import { formatShortDateTime, formatTime } from '@/lib/format';
@@ -13,24 +15,31 @@ import { addDays, dayLabel, isYmd, nyDate, nyStartOfDay } from '@/lib/jobs/dates
 import { mapsUrl, telUrl } from '@/lib/jobs/crew';
 import type { FieldAppointment } from '@/lib/appointments/wire';
 
-/** The days GET /api/field/appointments sends: today and the next 7. */
-export const FIELD_APPOINTMENT_DAYS = 8;
+/** The days GET /api/field/appointments sends ahead: today and the next 30 (the Schedule's Next 30 days and one more). */
+export const FIELD_APPOINTMENT_DAYS = 31;
+/** The days before today it sends too, for the visits that still have no estimate (the Schedule's Past 7 days). */
+export const FIELD_VISITED_DAYS = 7;
+/** This week: today and the next 6 days. */
+const WEEK_DAYS = 7;
 
 /**
- * The visits the phone gets: those starting in [start of today, start of today + 8 days), business
- * days, as ISO instants (the route's filter on starts_at).
+ * The visits the phone gets: those starting in [start of the day 7 days ago, start of today + 31
+ * days), business days, as ISO instants (the route's filter on starts_at).
  */
 export function fieldAppointmentWindow(now: Date): { from: string; to: string } {
   const today = nyDate(now);
-  return { from: nyStartOfDay(today).toISOString(), to: nyStartOfDay(addDays(today, FIELD_APPOINTMENT_DAYS)).toISOString() };
+  return {
+    from: nyStartOfDay(addDays(today, -FIELD_VISITED_DAYS)).toISOString(),
+    to: nyStartOfDay(addDays(today, FIELD_APPOINTMENT_DAYS)).toISOString(),
+  };
 }
 
-export type AppointmentGroupKey = 'today' | 'tomorrow' | 'later';
+export type AppointmentGroupKey = 'week' | 'later' | 'visited';
 
 export const APPOINTMENT_GROUPS: ReadonlyArray<{ key: AppointmentGroupKey; label: string }> = [
-  { key: 'today', label: 'Today' },
-  { key: 'tomorrow', label: 'Tomorrow' },
-  { key: 'later', label: 'Later this week' },
+  { key: 'week', label: 'This week' },
+  { key: 'later', label: 'Later' },
+  { key: 'visited', label: 'Visited, no estimate yet' },
 ];
 
 export interface AppointmentGroup {
@@ -39,25 +48,33 @@ export interface AppointmentGroup {
   items: FieldAppointment[];
 }
 
-/** The group a visit on business day `day` sits in, seen on business day `today`; null when it is past. */
-export function appointmentGroupOf(day: string, today: string): AppointmentGroupKey | null {
-  if (!isYmd(day) || !isYmd(today) || day < today) return null;
-  if (day === today) return 'today';
-  if (day === addDays(today, 1)) return 'tomorrow';
-  return 'later';
+/**
+ * The group a visit on business day `day` sits in, seen on business day `today`; null when it is
+ * not shown: a past visit with an estimate, or one more than 7 days ago.
+ */
+export function appointmentGroupOf(day: string, today: string, hasEstimate = false): AppointmentGroupKey | null {
+  if (!isYmd(day) || !isYmd(today)) return null;
+  if (day < today) return !hasEstimate && day >= addDays(today, -FIELD_VISITED_DAYS) ? 'visited' : null;
+  return day < addDays(today, WEEK_DAYS) ? 'week' : 'later';
 }
 
-/** The visits by group, in time order, leaving out past days and empty groups. */
-export function groupAppointments(items: readonly FieldAppointment[], today: string): AppointmentGroup[] {
+/** True when the visit has an estimate: linked on the server, or started from it on this phone. */
+const hasEstimate = (a: Pick<FieldAppointment, 'id' | 'estimateId'>, local: ReadonlyMap<string, string>) => a.estimateId !== null || local.has(a.id);
+
+/**
+ * The visits by group, in time order, leaving out what is not shown and empty groups. `local` is
+ * this phone's estimates by the visit they were started from (localEstimatesByAppointment).
+ */
+export function groupAppointments(items: readonly FieldAppointment[], today: string, local: ReadonlyMap<string, string> = new Map()): AppointmentGroup[] {
   const sorted = [...items].sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.id.localeCompare(b.id));
-  return APPOINTMENT_GROUPS.map((g) => ({ ...g, items: sorted.filter((a) => appointmentGroupOf(a.localDay, today) === g.key) })).filter(
+  return APPOINTMENT_GROUPS.map((g) => ({ ...g, items: sorted.filter((a) => appointmentGroupOf(a.localDay, today, hasEstimate(a, local)) === g.key) })).filter(
     (g) => g.items.length > 0,
   );
 }
 
-/** How many visits the list shows (today and later). */
-export function upcomingCount(items: readonly FieldAppointment[], today: string): number {
-  return items.filter((a) => appointmentGroupOf(a.localDay, today) !== null).length;
+/** How many visits the list shows. */
+export function upcomingCount(items: readonly FieldAppointment[], today: string, local: ReadonlyMap<string, string> = new Map()): number {
+  return items.filter((a) => appointmentGroupOf(a.localDay, today, hasEstimate(a, local)) !== null).length;
 }
 
 /** How long the visit is, as the booking wrote it ("1 hour 30 mins"), else from its minutes ("1 h 30 min"); null when unknown. */
@@ -73,13 +90,11 @@ export function durationLabel(a: Pick<FieldAppointment, 'durationMinutes' | 'dur
 }
 
 /**
- * The card's first line: the start time, with the day when it is not today or tomorrow ("Thu, Dec 3
- * · 9:00 AM"), and how long it is.
+ * The card's first line: the day ("Today", "Tomorrow", "Yesterday", "Thu, Dec 3"), the start time,
+ * and how long it is.
  */
 export function whenLine(a: Pick<FieldAppointment, 'startsAt' | 'localDay' | 'durationMinutes' | 'durationText'>, today: string): string {
-  const group = appointmentGroupOf(a.localDay, today);
-  const time = formatTime(a.startsAt);
-  const at = group === 'later' ? `${dayLabel(a.localDay, today)} · ${time}` : time;
+  const at = `${dayLabel(a.localDay, today)} · ${formatTime(a.startsAt)}`;
   const length = durationLabel(a);
   return length ? `${at} · ${length}` : at;
 }

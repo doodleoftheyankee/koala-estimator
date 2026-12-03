@@ -2,13 +2,14 @@
 // The estimator's booked visits, at the top of the field app's home (EstimateList), from the
 // phone's own copy (lib/offline/sync.ts refreshAppointments), so they read with no signal:
 //
-//   Booked visits   Today / Tomorrow / Later this week (business days)
+//   Booked visits   This week / Later (to 30 days ahead) / Visited, no estimate yet (the past 7
+//                   days), business days
 //   Card            time and length, the customer, street and town, the service, the office's
 //                   flash message (highlighted), the booking's notes and answers, Call and
 //                   Directions, and Start estimate (Open estimate once one was started from it)
 //   As of           when the list is the phone's copy (offline, or Koala not answering)
 //
-// Nothing shows when the phone has no visits for today or later. What each card says is decided in
+// Nothing shows when the phone has no visit to show. What each card says is decided in
 // lib/field/appointments.ts (tested), never here.
 import type { FieldAppointment } from '@/lib/appointments/wire';
 import {
@@ -66,13 +67,13 @@ export function AppointmentSection({
 }) {
   if (!cache) return null;
   const today = nyDate(now);
-  const groups = groupAppointments(cache.items, today);
-  if (!groups.length) return null;
   const local = localEstimatesByAppointment(estimates);
+  const groups = groupAppointments(cache.items, today, local);
+  if (!groups.length) return null;
   const asOf = asOfLine(cache.fetchedAt, { online, now: now.getTime() });
   return (
     <section aria-labelledby="booked-visits" className="space-y-2.5">
-      <SectionHead id="booked-visits" count={num(upcomingCount(cache.items, today))}>
+      <SectionHead id="booked-visits" count={num(upcomingCount(cache.items, today, local))}>
         Booked visits
       </SectionHead>
       {asOf ? <p className="px-1 text-[15.5px] font-semibold text-ink-2">{asOf}</p> : null}

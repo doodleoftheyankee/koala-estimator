@@ -47,6 +47,7 @@ import { FIELD_APPOINTMENT_COLUMNS, fieldAppointmentsResponseSchema } from '@/li
 import { GET } from './route';
 
 const JUNIOR = '11111111-1111-4111-8111-111111111111';
+const req = (query = '') => new Request(`http://localhost/api/field/appointments${query}`);
 const estimator = { userId: JUNIOR, email: null, role: 'estimator', fullName: 'Jo Estimator', pinLogin: false };
 
 const row = (over: Record<string, unknown> = {}) => ({
@@ -84,18 +85,18 @@ describe('GET /api/field/appointments', () => {
   });
 
   it('is for the owner, the office and estimators', async () => {
-    await GET();
+    await GET(req());
     expect(auth.roles).toEqual(['owner', 'office', 'estimator']);
     auth.value = { state: 'ok', profile: { ...estimator, role: 'crew' } };
-    expect((await GET()).status).toBe(403);
+    expect((await GET(req())).status).toBe(403);
     auth.value = { state: 'signed_out' };
-    expect((await GET()).status).toBe(401);
+    expect((await GET(req())).status).toBe(401);
     auth.value = { state: 'unreachable' };
-    expect((await GET()).status).toBe(503);
+    expect((await GET(req())).status).toBe(503);
   });
 
-  it("reads the caller's own scheduled estimate visits from the start of today to the end of the 7th day after", async () => {
-    const res = await GET();
+  it("reads the caller's own scheduled estimate visits from the start of the day 7 days ago to the end of the 30th day after today", async () => {
+    const res = await GET(req());
     expect(res.status).toBe(200);
     expect(db.calls).toEqual([
       ['from', 'appointments'],
@@ -103,8 +104,8 @@ describe('GET /api/field/appointments', () => {
       ['eq', 'kind', 'estimate'],
       ['eq', 'status', 'scheduled'],
       ['eq', 'assigned_profile_id', JUNIOR],
-      ['gte', 'starts_at', '2026-12-01T05:00:00.000Z'],
-      ['lt', 'starts_at', '2026-12-09T05:00:00.000Z'],
+      ['gte', 'starts_at', '2026-11-24T05:00:00.000Z'],
+      ['lt', 'starts_at', '2027-01-01T05:00:00.000Z'],
       ['order', 'starts_at', { ascending: true }],
       ['order', 'id'],
       ['limit', 500],
@@ -115,13 +116,13 @@ describe('GET /api/field/appointments', () => {
     for (const role of ['owner', 'office']) {
       db.calls = [];
       auth.value = { state: 'ok', profile: { ...estimator, role } };
-      expect((await GET()).status).toBe(200);
+      expect((await GET(req())).status).toBe(200);
       expect(db.calls).toContainEqual(['eq', 'assigned_profile_id', JUNIOR]);
     }
   });
 
   it("answers in the phone's format, never cached", async () => {
-    const res = await GET();
+    const res = await GET(req());
     expect(res.headers.get('cache-control')).toBe('no-store');
     const body = fieldAppointmentsResponseSchema.parse(await res.json());
     expect(body.fetchedAt).toBe('2026-12-01T15:00:00.000Z');
@@ -155,26 +156,73 @@ describe('GET /api/field/appointments', () => {
       ],
       error: null,
     };
-    const body = fieldAppointmentsResponseSchema.parse(await (await GET()).json());
+    const body = fieldAppointmentsResponseSchema.parse(await (await GET(req())).json());
     expect(body.appointments.map((a) => a.estimateId)).toEqual([null, MINE]);
     expect(db.calls.find((c) => c[0] === 'select')![1]).toContain('estimate:estimates(id)');
   });
 
   it('none booked: an empty list (the phone replaces its copy with it)', async () => {
     db.result = { data: [], error: null };
-    const body = fieldAppointmentsResponseSchema.parse(await (await GET()).json());
+    const body = fieldAppointmentsResponseSchema.parse(await (await GET(req())).json());
     expect(body.appointments).toEqual([]);
   });
 
   it('a database error or rows that do not read: 500, never cached (the phone keeps its copy)', async () => {
     db.result = { data: null, error: { message: 'boom' } };
-    let res = await GET();
+    let res = await GET(req());
     expect(res.status).toBe(500);
     expect(res.headers.get('cache-control')).toBe('no-store');
     expect(await res.json()).toEqual({ error: 'Could not load the booked visits: boom' });
     db.result = { data: [row({ starts_at: 'tomorrow' })], error: null };
-    res = await GET();
+    res = await GET(req());
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: 'Unexpected appointment data from the server.' });
+  });
+
+  describe('?id=: one visit, for a /field?appt= link the phone does not have', () => {
+    const VISIT = 'a7000000-0000-0000-0000-000000000009';
+
+    it('the owner and the office: any scheduled estimate visit, on any day', async () => {
+      for (const role of ['owner', 'office']) {
+        db.calls = [];
+        auth.value = { state: 'ok', profile: { ...estimator, role } };
+        const res = await GET(req(`?id=${VISIT}`));
+        expect(res.status).toBe(200);
+        expect(res.headers.get('cache-control')).toBe('no-store');
+        expect(db.calls).toEqual([
+          ['from', 'appointments'],
+          ['select', FIELD_APPOINTMENT_COLUMNS],
+          ['eq', 'id', VISIT],
+          ['eq', 'kind', 'estimate'],
+          ['eq', 'status', 'scheduled'],
+          ['limit', 1],
+        ]);
+        const body = fieldAppointmentsResponseSchema.parse(await res.json());
+        expect(body.appointments.map((a) => a.id)).toEqual(['a7000000-0000-0000-0000-000000000001']);
+      }
+    });
+
+    it('an estimator: only one assigned to them', async () => {
+      await GET(req(`?id=${VISIT}`));
+      expect(db.calls).toContainEqual(['eq', 'assigned_profile_id', JUNIOR]);
+      expect(db.calls.some((c) => c[0] === 'gte' || c[0] === 'lt')).toBe(false);
+    });
+
+    it('none the caller may start from: an empty list; a bad id: 400 and no read', async () => {
+      db.result = { data: [], error: null };
+      const body = fieldAppointmentsResponseSchema.parse(await (await GET(req(`?id=${VISIT}`))).json());
+      expect(body.appointments).toEqual([]);
+      db.calls = [];
+      const res = await GET(req('?id=not-a-visit'));
+      expect(res.status).toBe(400);
+      expect(db.calls).toEqual([]);
+    });
+
+    it('a database error: 500', async () => {
+      db.result = { data: null, error: { message: 'boom' } };
+      const res = await GET(req(`?id=${VISIT}`));
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: 'Could not load the booked visit: boom' });
+    });
   });
 });

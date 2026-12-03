@@ -2,6 +2,7 @@
 // and what its button does. Made-up people, 555 numbers and streets only.
 import { describe, expect, it } from 'vitest';
 import type { FieldAppointment } from '@/lib/appointments/wire';
+import { PAST_DAYS, UPCOMING_DAYS } from '@/lib/office/appointments';
 import {
   addressLine,
   appointmentAction,
@@ -15,6 +16,8 @@ import {
   groupAppointments,
   localEstimatesByAppointment,
   missingEstimateNotice,
+  FIELD_APPOINTMENT_DAYS,
+  FIELD_VISITED_DAYS,
   STALE_AFTER_MS,
   upcomingCount,
   whenLine,
@@ -44,31 +47,42 @@ function visit(id: string, startsAt: string, localDay: string, over: Partial<Fie
 const id = (n: number) => `a7000000-0000-0000-0000-00000000000${n}`;
 
 describe('fieldAppointmentWindow (what GET /api/field/appointments sends)', () => {
-  it('is the start of today to the start of the 8th day after, business days', () => {
-    expect(fieldAppointmentWindow(new Date('2026-12-01T15:00:00Z'))).toEqual({ from: '2026-12-01T05:00:00.000Z', to: '2026-12-09T05:00:00.000Z' });
+  it('is the start of the day 7 days ago to the start of the 31st day after today, business days', () => {
+    expect(fieldAppointmentWindow(new Date('2026-12-01T15:00:00Z'))).toEqual({ from: '2026-11-24T05:00:00.000Z', to: '2027-01-01T05:00:00.000Z' });
+  });
+
+  it('covers every visit the Schedule lists (its Next 30 days and Past 7 days): the phone shows the visits Schedule shows', () => {
+    expect(FIELD_APPOINTMENT_DAYS).toBeGreaterThanOrEqual(UPCOMING_DAYS);
+    expect(FIELD_VISITED_DAYS).toBe(PAST_DAYS);
   });
 
   it("late in the evening it is still the business day's (not UTC's) today", () => {
     // 10:30 PM Eastern on Dec 1 is already Dec 2 in UTC.
-    expect(fieldAppointmentWindow(new Date('2026-12-02T03:30:00Z')).from).toBe('2026-12-01T05:00:00.000Z');
+    expect(fieldAppointmentWindow(new Date('2026-12-02T03:30:00Z')).from).toBe('2026-11-24T05:00:00.000Z');
   });
 
   it('across a clock change, each bound is that day\'s local midnight', () => {
-    // Clocks go forward on 2026-03-08: the window ends at midnight EDT.
-    expect(fieldAppointmentWindow(new Date('2026-03-05T17:00:00Z'))).toEqual({ from: '2026-03-05T05:00:00.000Z', to: '2026-03-13T04:00:00.000Z' });
+    // Clocks go forward on 2026-03-08: the window starts at midnight EST and ends at midnight EDT.
+    expect(fieldAppointmentWindow(new Date('2026-03-05T17:00:00Z'))).toEqual({ from: '2026-02-26T05:00:00.000Z', to: '2026-04-05T04:00:00.000Z' });
   });
 });
 
 describe('groups', () => {
-  it('Today, Tomorrow, Later this week; a past day is not shown', () => {
-    expect(appointmentGroupOf('2026-12-01', TODAY)).toBe('today');
-    expect(appointmentGroupOf('2026-12-02', TODAY)).toBe('tomorrow');
-    expect(appointmentGroupOf('2026-12-03', TODAY)).toBe('later');
+  it('This week (today and the next 6 days), Later (to 30 days ahead), Visited, no estimate yet (the past 7 days)', () => {
+    expect(appointmentGroupOf('2026-12-01', TODAY)).toBe('week');
+    expect(appointmentGroupOf('2026-12-02', TODAY)).toBe('week');
+    expect(appointmentGroupOf('2026-12-07', TODAY)).toBe('week');
     expect(appointmentGroupOf('2026-12-08', TODAY)).toBe('later');
-    expect(appointmentGroupOf('2026-11-30', TODAY)).toBeNull();
+    expect(appointmentGroupOf('2026-12-31', TODAY)).toBe('later');
+    expect(appointmentGroupOf('2026-11-30', TODAY)).toBe('visited');
+    expect(appointmentGroupOf('2026-11-24', TODAY)).toBe('visited');
+    expect(appointmentGroupOf('2026-11-23', TODAY)).toBeNull(); // more than 7 days ago
+    expect(appointmentGroupOf('2026-11-30', TODAY, true)).toBeNull(); // visited, with an estimate
+    expect(appointmentGroupOf('2026-12-02', TODAY, true)).toBe('week'); // coming up, with an estimate: still shown
     expect(appointmentGroupOf('soon', TODAY)).toBeNull();
     // Across a month and a year.
-    expect(appointmentGroupOf('2027-01-01', '2026-12-31')).toBe('tomorrow');
+    expect(appointmentGroupOf('2027-01-06', '2026-12-31')).toBe('week');
+    expect(appointmentGroupOf('2027-01-07', '2026-12-31')).toBe('later');
   });
 
   it('puts the visits in time order within each group and leaves out empty groups', () => {
@@ -76,30 +90,43 @@ describe('groups', () => {
       visit(id(4), '2026-12-03T19:00:00.000Z', '2026-12-03'),
       visit(id(2), '2026-12-01T19:00:00.000Z', '2026-12-01'),
       visit(id(1), '2026-12-01T14:00:00.000Z', '2026-12-01'),
-      visit(id(9), '2026-11-30T14:00:00.000Z', '2026-11-30'), // yesterday: a copy from days ago
-      visit(id(5), '2026-12-03T14:00:00.000Z', '2026-12-03'),
+      visit(id(5), '2026-12-23T14:00:00.000Z', '2026-12-23'),
     ];
     const groups = groupAppointments(items, TODAY);
     expect(groups.map((g) => [g.key, g.label, g.items.map((a) => a.id)])).toEqual([
-      ['today', 'Today', [id(1), id(2)]],
-      ['later', 'Later this week', [id(5), id(4)]],
+      ['week', 'This week', [id(1), id(2), id(4)]],
+      ['later', 'Later', [id(5)]],
     ]);
     expect(upcomingCount(items, TODAY)).toBe(4);
     expect(groupAppointments([], TODAY)).toEqual([]);
   });
 
+  it('a visit already past shows only while it has no estimate, on the server or on this phone', () => {
+    const items = [
+      visit(id(6), '2026-11-30T14:00:00.000Z', '2026-11-30'),
+      visit(id(7), '2026-11-29T14:00:00.000Z', '2026-11-29', { estimateId: 'e7000000-0000-4000-8000-000000000001' }),
+      visit(id(8), '2026-11-28T14:00:00.000Z', '2026-11-28'),
+      visit(id(9), '2026-11-20T14:00:00.000Z', '2026-11-20'), // a copy from days ago: too old
+    ];
+    const local = new Map([[id(8), 'e7000000-0000-4000-8000-000000000002']]);
+    const groups = groupAppointments(items, TODAY, local);
+    expect(groups.map((g) => [g.key, g.label, g.items.map((a) => a.id)])).toEqual([['visited', 'Visited, no estimate yet', [id(6)]]]);
+    expect(upcomingCount(items, TODAY, local)).toBe(1);
+  });
+
   it("a visit just after midnight belongs to the day the server named (the business day)", () => {
-    // 12:30 AM Eastern on Dec 2 is 05:30 UTC: tomorrow, not today.
-    const late = visit(id(3), '2026-12-02T05:30:00.000Z', '2026-12-02');
-    expect(groupAppointments([late], TODAY).map((g) => g.key)).toEqual(['tomorrow']);
+    // 12:30 AM Eastern on Dec 8 is 05:30 UTC: next week, not this week.
+    const late = visit(id(3), '2026-12-08T05:30:00.000Z', '2026-12-08');
+    expect(groupAppointments([late], TODAY).map((g) => g.key)).toEqual(['later']);
   });
 });
 
 describe('what a card says', () => {
-  it('the time and how long, with the day for a visit after tomorrow', () => {
-    expect(whenLine(visit(id(1), '2026-12-01T14:00:00.000Z', '2026-12-01'), TODAY)).toBe('9:00 AM · 1 hour');
-    expect(whenLine(visit(id(1), '2026-12-02T17:15:00.000Z', '2026-12-02', { durationText: null, durationMinutes: 90 }), TODAY)).toBe('12:15 PM · 1 h 30 min');
+  it('the day, the time and how long', () => {
+    expect(whenLine(visit(id(1), '2026-12-01T14:00:00.000Z', '2026-12-01'), TODAY)).toBe('Today · 9:00 AM · 1 hour');
+    expect(whenLine(visit(id(1), '2026-12-02T17:15:00.000Z', '2026-12-02', { durationText: null, durationMinutes: 90 }), TODAY)).toBe('Tomorrow · 12:15 PM · 1 h 30 min');
     expect(whenLine(visit(id(1), '2026-12-03T14:00:00.000Z', '2026-12-03', { durationText: null, durationMinutes: null }), TODAY)).toBe('Thu, Dec 3 · 9:00 AM');
+    expect(whenLine(visit(id(1), '2026-11-30T14:00:00.000Z', '2026-11-30', { durationText: null, durationMinutes: null }), TODAY)).toBe('Yesterday · 9:00 AM');
   });
 
   it('the length as the booking wrote it, else from the minutes', () => {
