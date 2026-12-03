@@ -282,6 +282,100 @@ do $$ begin
 end $$;
 \echo '  ok R3 a visit linked to another house''s estimate never carries its quote'
 
+-- ---------------------------------------------------------------------------
+-- R3 "One install split across two jobs (two crew cards) after incremental imports, unlike the
+-- backfill". Two jobs of one install that come within 7 days of one another (ServiceMinder moved a
+-- day, or a job came back beside one booked meanwhile) become one, as a first import makes them.
+-- ---------------------------------------------------------------------------
+-- (A) 20 Example Rd: days 8 apart (two jobs), then the first moved to 4 days before the second.
+select pg_temp.put('r3m', '83500001', 'R3-21', 4, 'Al Sample', '555-010-0121', '20 Example Rd', :'ca');
+select pg_temp.put('r3m', '83500002', 'R3-21', 12, 'Al Sample', '555-010-0121', '20 Example Rd', :'ca');
+select pg_temp.import('r3m');
+do $$ begin assert cardinality(pg_temp.jobs_of('r3m')) = 2, 'days 8 apart: two jobs'; end $$;
+select pg_temp.mv('r3m', '83500001', jsonb_build_object('starts_at', pg_temp.at(8)));
+select pg_temp.import('r3m');
+do $$ declare j jobs := pg_temp.job('r3m', '83500001'); begin
+  assert cardinality(pg_temp.jobs_of('r3m')) = 1, 'moved within 4 days: one job';
+  assert j.status = 'scheduled' and j.scheduled_start = pg_temp.day(8) and j.scheduled_days = 2, 'its two days: ' || row_to_json(j)::text;
+  assert (select count(*) from audit_log where action = 'job.merged' and row_id = j.id::text) = 1, 'audited';
+end $$;
+-- The same final state read once: the same one job.
+insert into r3_file (src, ext, r) select 'r3m2', ext, r from r3_file where src = 'r3m' order by seq;
+select pg_temp.import('r3m2');
+do $$ begin
+  assert cardinality(pg_temp.jobs_of('r3m2')) = 1 and (pg_temp.job('r3m2', '83500001')).scheduled_days = 2, 'read once: one job of two days';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin assert pg_temp.crew_cards('r3m') = 1, 'crew A: one card for 20 Example Rd'; end $$;
+reset role;
+select pg_temp.as_who('');
+-- (B) 22 Example Rd: the office cancels the job in Koala (ServiceMinder still has it); a second day
+-- is booked (a new job); the office taps Reopen job. 24 Example Rd: the same, but ServiceMinder
+-- changes the first booking's time instead of Reopen.
+select pg_temp.put('r3n', '83600001', 'R3-22', 11, 'Kim Sample', '555-010-0122', '22 Example Rd', :'ca');
+select pg_temp.put('r3n', '83600011', 'R3-23', 11, 'Lu Sample', '555-010-0123', '24 Example Rd', :'ca');
+select pg_temp.import('r3n');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ begin
+  perform crew_set_job_status(pg_temp.job_of('r3n', '83600001'), 'cancelled');
+  perform crew_set_job_status(pg_temp.job_of('r3n', '83600011'), 'cancelled');
+end $$;
+reset role;
+select pg_temp.as_who('');
+select set_config('r3.kim', pg_temp.job_of('r3n', '83600001')::text, false);
+select pg_temp.put('r3n', '83600002', 'R3-22', 12, 'Kim Sample', '555-010-0122', '22 Example Rd', :'ca');
+select pg_temp.put('r3n', '83600012', 'R3-23', 12, 'Lu Sample', '555-010-0123', '24 Example Rd', :'ca');
+select pg_temp.import('r3n');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := crew_set_job_status(pg_temp.job_of('r3n', '83600001'), 'scheduled');
+  assert r->>'id' = current_setting('r3.kim') and r->>'status' = 'scheduled', 'Reopen job: the job the office reopened stays: ' || r::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r3n', '83600011', jsonb_build_object('starts_at', pg_temp.at(11, 14)));
+select pg_temp.import('r3n');
+do $$ begin
+  assert pg_temp.job_of('r3n', '83600002') = current_setting('r3.kim')::uuid, '22 Example Rd: one job';
+  assert (pg_temp.job('r3n', '83600001')).scheduled_days = 2, 'of two days';
+  assert pg_temp.job_of('r3n', '83600011') = pg_temp.job_of('r3n', '83600012') and (pg_temp.job('r3n', '83600011')).status = 'scheduled'
+     and (pg_temp.job('r3n', '83600011')).scheduled_days = 2, '24 Example Rd: the change in ServiceMinder reopens it, one job of two days';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin assert pg_temp.crew_cards('r3n') = 2, 'crew A: one card per house'; end $$;
+reset role;
+select pg_temp.as_who('');
+-- (C) 26 Example Rd: the first job has the signed quote (linked); the later day moves within 4
+-- days: one job, with the quote. 28 Example Rd: the first job started: never merged.
+select pg_temp.quote(21, 'Mo', '(555) 010-0124', '26 Example Rd');
+select pg_temp.sign(21);
+select pg_temp.put('r3p', '83700001', 'R3-24', 20, 'Mo Sample', '555-010-0124', '26 Example Rd', :'ca');
+select pg_temp.put('r3p', '83700002', 'R3-24', 30, 'Mo Sample', '555-010-0124', '26 Example Rd', :'ca');
+select pg_temp.put('r3p', '83700011', 'R3-25', 6, 'Ned Sample', '555-010-0125', '28 Example Rd', :'ca');
+select pg_temp.put('r3p', '83700012', 'R3-25', 16, 'Ned Sample', '555-010-0125', '28 Example Rd', :'ca');
+select pg_temp.import('r3p');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin r := link_job_quote(pg_temp.job_of('r3p', '83700001'), pg_temp.qid(21)); end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('r3p', '83700011'), 'in_progress'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r3p', '83700002', jsonb_build_object('starts_at', pg_temp.at(24)));
+select pg_temp.mv('r3p', '83700012', jsonb_build_object('starts_at', pg_temp.at(10)));
+select pg_temp.import('r3p');
+do $$ begin
+  assert pg_temp.job_of('r3p', '83700002') = pg_temp.job_of('r3p', '83700001') and (pg_temp.job('r3p', '83700002')).quote_id = pg_temp.qid(21),
+    '26 Example Rd: one job, with the quote';
+  assert pg_temp.job_of('r3p', '83700012') <> pg_temp.job_of('r3p', '83700011'), '28 Example Rd: a started job is never merged';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+\echo '  ok R3 two jobs of one install that come within 7 days become one'
+
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

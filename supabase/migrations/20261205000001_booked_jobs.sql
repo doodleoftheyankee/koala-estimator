@@ -408,6 +408,78 @@ revoke all on function sync_booked_jobs() from public, anon, authenticated;
 grant execute on function sync_booked_jobs() to service_role;
 
 -- -----------------------------------------------------------------------------
+-- One install, one job, as a first import of the same bookings makes it: when ServiceMinder moves a
+-- booking so that two jobs of one install are within 7 days of one another, or a job comes back
+-- (reopened by the office or by a change in ServiceMinder) beside another job of the install booked
+-- meanwhile, the two become one, while neither is started and at most one has a quote. The bookings
+-- of the later job go on the earlier one (on the one with the quote, if either has it; on p_job when
+-- p_keep, as the office's Reopen does); the emptied job, which has no actuals and no blower door
+-- test, is removed, its notes for the crew kept on the job that stays. Audited. Returns the job that
+-- stays. Only reads appointments.
+-- -----------------------------------------------------------------------------
+create or replace function merge_booked_job(p_job uuid, p_keep boolean default false) returns uuid
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_job uuid := p_job; k jobs; o jobs; v_early jobs; v_late jobs; v_keep jobs; v_drop jobs; v_late_first appointments;
+  v_moved uuid[];
+begin
+  loop
+    select * into k from jobs where id = v_job;
+    if not found or k.status <> 'scheduled' or k.started_at is not null then return v_job; end if;
+    select x.* into o
+      from jobs x
+     where x.id <> k.id and x.status = 'scheduled' and x.started_at is null
+       and (x.quote_id is null or k.quote_id is null)
+       and exists (select 1
+                     from job_bookings b1 join appointments a1 on a1.id = b1.appointment_id,
+                          job_bookings b2 join appointments a2 on a2.id = b2.appointment_id
+                    where b1.job_id = k.id and b2.job_id = x.id and booking_is_active(a1) and booking_is_active(a2)
+                      and booking_same_install(a2, a1))
+     order by (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id
+                where b.job_id = x.id and booking_is_active(a)), x.id
+     limit 1;
+    if not found then return v_job; end if;
+    -- The earlier job (by its first booking still booked) must take the later one's first booking.
+    if (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = o.id and booking_is_active(a))
+       < (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = k.id and booking_is_active(a)) then
+      v_early := o; v_late := k;
+    else
+      v_early := k; v_late := o;
+    end if;
+    select a.* into v_late_first
+      from job_bookings b join appointments a on a.id = b.appointment_id
+     where b.job_id = v_late.id and booking_is_active(a)
+     order by a.starts_at, a.source, a.external_id
+     limit 1;
+    if not booked_job_takes(v_early.id, v_late_first) then return v_job; end if;
+    if o.quote_id is not null or (k.quote_id is null and not p_keep and v_early.id = o.id) then
+      v_keep := o; v_drop := k;
+    else
+      v_keep := k; v_drop := o;
+    end if;
+    if exists (select 1 from job_actuals x where x.job_id = v_drop.id)
+       or exists (select 1 from blower_door_tests t where t.job_id = v_drop.id) then
+      return v_job;
+    end if;
+    perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
+    with moved as (update job_bookings set job_id = v_keep.id where job_id = v_drop.id returning appointment_id)
+    select array_agg(appointment_id order by appointment_id) into v_moved from moved;
+    if nullif(btrim(v_drop.crew_notes), '') is not null or cardinality(v_drop.unlinked_quote_ids) > 0 then
+      update jobs
+         set crew_notes = left(concat_ws(E'\n\n', nullif(btrim(v_keep.crew_notes), ''), nullif(btrim(v_drop.crew_notes), '')), 2000),
+             unlinked_quote_ids = array(select distinct u from unnest(v_keep.unlinked_quote_ids || v_drop.unlinked_quote_ids) u order by u)
+       where id = v_keep.id;
+    end if;
+    delete from jobs where id = v_drop.id;
+    perform log_event('job.merged', 'jobs', v_keep.id::text,
+                      jsonb_build_object('merged_job', v_drop.id, 'appointment_ids', to_jsonb(v_moved)));
+    perform refresh_booked_job(v_keep.id);
+    v_job := v_keep.id;
+  end loop;
+end $$;
+revoke all on function merge_booked_job(uuid, boolean) from public, anon, authenticated;
+
+-- -----------------------------------------------------------------------------
 -- A job completed or cancelled while ServiceMinder still books it later: the bookings after the
 -- work (more than 2 days after the last day booked up to today, and for a completed job after
 -- today) are not part of it. They go on a job of their own (sync_booked_jobs), so the crew still has
@@ -540,6 +612,9 @@ begin
   if v_job is not null and refresh_booked_job(v_job, v_changed) then
     v_jobs := v_jobs || v_job;
   end if;
+  -- One install, one job: the job of the changed booking, and a job made or reopened, joins another
+  -- open job of the same install it is now within 7 days of (merge_booked_job).
+  v_jobs := array(select distinct merge_booked_job(x) from unnest(v_jobs || v_job) x where x is not null);
   perform attach_booked_quotes(v_quotes, v_jobs);
   return null;
 end $$;
@@ -703,8 +778,9 @@ begin
   perform log_event('job.status', 'jobs', p_job_id::text, jsonb_build_object('status', p_status));
   if exists (select 1 from job_bookings b where b.job_id = p_job_id) then
     if p_status = 'scheduled' then
+      -- Back to its booking's date and crew, and one job with another of the install booked meanwhile.
       perform refresh_booked_job(p_job_id);
-      select * into v from jobs where id = p_job_id;
+      select * into v from jobs where id = merge_booked_job(p_job_id, true);
     elsif p_status in ('completed', 'cancelled') then
       -- A later booking (a return visit) is a job of its own, still on the crew's phone.
       perform split_booked_job(p_job_id);

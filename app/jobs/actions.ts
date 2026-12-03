@@ -2,6 +2,7 @@
 // Office/owner actions on jobs. Every action re-checks the caller's role, validates with zod,
 // and writes with the signed-in user's client so staff RLS and the audit triggers apply.
 import { revalidatePath } from 'next/cache';
+import { redirect, RedirectType } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { getSessionProfile, type SessionProfile } from '@/lib/server/auth';
 import { actionRefusal } from '@/lib/server/actionAuth';
@@ -84,6 +85,13 @@ export async function changeStatus(_prev: ActionResult | null, fd: FormData): Pr
     return failure(`Changing the status failed: ${res.error.message}`);
   }
   refresh(id);
+  // Reopened beside a job of the same install booked meanwhile: the two are one job now, and it may
+  // be the other one (the one with the signed quote). Open the job that stays.
+  const stays = (res.data as { id?: string | null } | null)?.id ?? id;
+  if (stays !== id) {
+    refresh(stays);
+    redirect(`/jobs/${stays}`, RedirectType.replace);
+  }
   return success(`Marked ${JOB_STATUS_LABELS[status].toLowerCase()}.`);
 }
 
