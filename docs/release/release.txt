@@ -332,12 +332,12 @@ deployed; the go-live steps are in section 6.
        security rule: it needs rebasing onto the release first. The Next.js build may stop once at a "security upgrade" notice: retry the same
        build once; do not upgrade and do not follow the notice.
   Do not try the release on a Vercel preview. Every preview of this project (claude/release
-  included) uses the production Supabase project with DEMO_MODE=1 (NEXT_PUBLIC_SUPABASE_URL is set
+  included) uses the production Supabase project (NEXT_PUBLIC_SUPABASE_URL is set
   for Production, Preview and Development). Before the migrations, a preview runs the new code on an
   unmigrated database; after them, anything done on a preview writes to production. Try the release
   on a local copy with its own database (scripts/e2e.sh with E2E_KEEP=1, or a seeded stack).
   Such previews exist now: every push to claude/release built one (at least 12, all ready, behind
-  Vercel's team sign-in), and a team member who opens one and uses a demo button runs the new code
+  Vercel's team sign-in), and a team member who opens one and signs in runs the new code
   on production's data. Avoid them, or remove them in the Vercel dashboard (the owner's call).
   Verify after the deploy
     - As the owner: the menu has Blower door and Rebate programs (and the optional Business
@@ -361,15 +361,18 @@ deployed; the go-live steps are in section 6.
     - Once RESEND_API_KEY is set (step 4): a test quote's email comes from "Koala Insulation", not
       "of Newark". Without it, check the quote page and the Send step's "share the link" screen
       instead, and the Vercel function log line above.
-  Before real staff and customers use it: the live site runs in demo mode (DEMO_MODE=1 with
-  DEMO_PASSWORD: one-tap Owner, Estimator and Crew lead accounts on the sign-in page, and sample
-  estimates). Turn demo mode off (unset DEMO_MODE) and give each person their own account; the
-  demo accounts and sample data can then be removed. Until they are, Insights learns from them: every
-  night the learning run builds a calibration candidate from the 40 demo jobs (v35 waiting on
-  Nov 19; none has ever been activated, prices use the seed set v1) and the win model is trained
-  on the demo quotes. Do not approve a calibration candidate while demo data is in the database,
-  and read win chances as demo numbers. This is the owner's call and not part of the
-  code release.
+  Demo mode is off for good (December 2026). Each person signs in with their own account. The
+  demo history (sample estimates, quotes and jobs, and what Insights learned from them) was backed
+  up and deleted from production on Dec 3; the three demo logins are banned, not deleted (real rows
+  still name the old demo owner). The pull request "Demo off for good" removed the code: the
+  one-tap accounts on the sign-in page, /auth/demo, /api/demo/seed and the seed code. Its
+  migration 20261204000001_demo_off.sql drops demo_exec(text), the function the demo was loaded
+  through, and /api/sync refuses a demo estimate id (de000000-...) with a 409, so a phone with a
+  cached copy cannot bring one back. DEMO_MODE and DEMO_PASSWORD no longer do anything; remove them
+  from Vercel if they are still set. Prices are still the seed set v1. Insights says "Learning
+  starts once real jobs are verified" until the first learning run, and the phones say "Price
+  suggestions start once enough quotes have been won or lost" until a win model is trained on real
+  quotes.
   Rolling back: redeploy origin/main's code (c0ae5f1; on Vercel today that is production
   deployment dpl_63CFyprAvUPk7xp64pWFSSGy95qb, marked as a rollback candidate). It works on the migrated database (hard
   rule 2); the migrations are additive and stay. Quotes sent before the release read exactly as
@@ -666,6 +669,7 @@ deployed; the go-live steps are in section 6.
              merged into main as a043072. Production deployment dpl_8QefbWP16yTA78ygwyDyrrgECG2d,
              READY, aliased to koala-estimator-indol.vercel.app; /sw.js serves v14; /login the
              new sign-in page; no runtime errors in the first minutes.
-  Still the owner's: demo mode (DEMO_MODE=1, the one-tap accounts) is on; RESEND_API_KEY and
+  Still the owner's then: demo mode (DEMO_MODE=1, the one-tap accounts) was on until it was turned
+  off for good in December (section 6, "Demo mode is off for good"); RESEND_API_KEY and
   GOOGLE_MAPS_API_KEY unset; PR #11 (multi-location) open and must be rebased before any merge;
-  no calibration candidate to approve while demo data is in the database.
+  no calibration candidate to approve while demo data was in the database.
