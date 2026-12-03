@@ -24,7 +24,7 @@ import { createClient } from '@/lib/supabase/server';
 import { loadAppointments, loadLastImport } from './data';
 import { AppointmentRows, LastImportLine } from './parts';
 
-export const metadata: Metadata = { title: 'Appointments' };
+export const metadata: Metadata = { title: 'Schedule' };
 
 // Booked appointments from the scheduling system's download, by business day: owner and office see
 // every one and import new downloads; an estimator sees the estimate visits assigned to them (the
@@ -46,7 +46,7 @@ export default async function AppointmentsPage({ searchParams }: { searchParams:
   return (
     <main className="@container mx-auto max-w-6xl space-y-6 px-4 py-6 md:px-6">
       <PageHeader
-        title="Appointments"
+        title="Schedule"
         description={
           staff
             ? `Estimate visits and installs booked in ${SOURCE_LABEL}, from its appointment download. Open a row for the phone, address, parts and notes.`

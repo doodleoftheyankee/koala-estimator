@@ -4552,7 +4552,7 @@ let draftId; // the estimate the estimator starts from it
 step('appointments: the owner imports the booking download: the preview counts, one person matched by hand, Save');
 {
   await ap.goto(BASE + '/appointments');
-  await ap.getByRole('heading', { name: 'Appointments', level: 1 }).waitFor();
+  await ap.getByRole('heading', { name: 'Schedule', level: 1 }).waitFor();
   check((await ap.getByText('No appointments in the next 30 days').count()) === 1 && (await ap.getByText('No import yet.').count()) === 1, 'before any import, /appointments says there is none, and no import yet');
   check((await ap.getByText('All times are Eastern.').count()) === 1, 'and that the times are Eastern');
   await ap.getByRole('link', { name: `Import from ${SOURCE_LABEL}` }).first().click();
@@ -4949,7 +4949,7 @@ step('appointments: a long link in the booking notes wraps on a 390 px phone (th
   const op = await opx.newPage();
   watchErrors(op, 'OWNER PHONE');
   await op.goto(BASE + '/appointments');
-  await op.getByRole('heading', { name: 'Appointments', level: 1 }).waitFor();
+  await op.getByRole('heading', { name: 'Schedule', level: 1 }).waitFor();
   await op.evaluate(() => document.querySelectorAll('details').forEach((d) => (d.open = true)));
   await op.getByText(LINK, { exact: false }).first().waitFor();
   const wide = await op.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -5030,7 +5030,7 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
 step('appointments: an estimator sees only their own visits on /appointments and cannot import; a crew cannot open it');
 {
   await page.goto(BASE + '/appointments');
-  await page.getByRole('heading', { name: 'Appointments', level: 1 }).waitFor();
+  await page.getByRole('heading', { name: 'Schedule', level: 1 }).waitFor();
   const text = await page.locator('main').innerText();
   check(text.includes('Pat Example') && text.includes('Casey Example') && !/Alex Sample|Jordan Placeholder|Drew Sample|Sam Placeholder/.test(text), "the estimator's /appointments lists only their estimate visits");
   check((await page.getByRole('link', { name: `Import from ${SOURCE_LABEL}` }).count()) === 0, 'with no Import button');

@@ -36,6 +36,7 @@ const item = (over: Partial<AppointmentListItem> = {}): AppointmentListItem => (
   customFields: [{ label: 'How did you hear about us?', value: 'Neighbor' }],
   estimateId: 'e7000000-0000-0000-0000-000000000001',
   estimateElsewhere: false,
+  jobId: null,
   ...over,
 });
 
@@ -65,6 +66,7 @@ describe('AppointmentRows', () => {
           crewParts: ['Closed Cell 2" LP ×2'],
           flashMessage: 'Dog in yard - use the side gate',
           estimateId: null,
+          jobId: 'f7000000-0000-0000-0000-000000000001',
         }),
         item({ id: 'b7000000-0000-0000-0000-000000000003', removed: true, customer: 'Sam Placeholder', assignedName: null, agentName: 'Morgan Sample', estimateId: null }),
       ]}
@@ -131,6 +133,14 @@ describe('AppointmentRows', () => {
     const facts = [...long.matchAll(/<div( class="[^"]*")?><dt/g)].map((m) => m[1] ?? '');
     expect(facts.length).toBe(dds.length);
     for (const f of facts) expect(f).toMatch(/min-w-0/);
+  });
+
+  it('an install opens to its job on Jobs, with a 48 px link; a visit has no job line', () => {
+    const job = tagFor(html, 'Open the job on Jobs');
+    expect(job).toContain('href="/jobs/f7000000-0000-0000-0000-000000000001"');
+    expect(job).toMatch(/min-h-12/);
+    // Once in the phone list and once in the table: only the install's row.
+    expect(html.match(/Open the job on Jobs/g)).toHaveLength(2);
   });
 
   it("a visit linked to an estimate the viewer cannot open (another estimator's) says so, with no dead link", () => {

@@ -60,9 +60,19 @@ describe('the app shell', () => {
     expect(hrefs(shell('office'))).not.toContain('/admin/team');
   });
 
-  it('offers Appointments to the owner, the office and the estimator, never to a crew', () => {
+  it('offers the Schedule to the owner, the office and the estimator, never to a crew', () => {
     for (const role of ['owner', 'office', 'estimator'] as Role[]) expect(hrefs(shell(role)), role).toContain('/appointments');
     expect(hrefs(shell('crew'))).not.toContain('/appointments');
+  });
+
+  it('gives owner and office a Schedule tab on the phone', () => {
+    for (const role of ['owner', 'office'] as Role[]) {
+      const html = shell(role);
+      const tabbar = html.slice(html.indexOf('data-shell-tabbar'));
+      expect(tabbar, role).toContain('>Schedule<');
+      expect(tabbar.indexOf('>Schedule<'), role).toBeGreaterThan(tabbar.indexOf('>Jobs<'));
+      expect(html, role).not.toContain('>Appointments<');
+    }
   });
 
   it('gives the estimator Estimates and Roof lookup tabs, and All my estimates under More', () => {

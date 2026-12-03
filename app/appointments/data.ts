@@ -49,7 +49,8 @@ const LIST_SELECT = `id, status, service, kind, starts_at, duration_minutes, dur
    agent_name, additional_agents, notes, flash_message, constraints_text, custom_fields, estimate_id, crew_id,
    assigned:profiles!appointments_assigned_profile_id_fkey(full_name),
    crew:crews!appointments_crew_id_fkey(name),
-   estimate:estimates!appointments_estimate_id_fkey(id)`;
+   estimate:estimates!appointments_estimate_id_fkey(id),
+   booking:job_bookings(job_id)`;
 
 const listRow = z.object({
   id: z.guid(),
@@ -82,6 +83,8 @@ const listRow = z.object({
   crew: one(z.object({ name: z.string() })),
   // Through the database's rules: an estimator reads only their own estimates.
   estimate: one(z.object({ id: z.guid() })),
+  // The job an install booking is part of (job_bookings: owner and office read it; others none).
+  booking: one(z.object({ job_id: z.guid() })),
 });
 
 
@@ -147,6 +150,7 @@ function toItem(r: z.infer<typeof listRow>): AppointmentListItem {
     // open is linked.
     estimateId: r.estimate?.id ?? null,
     estimateElsewhere: r.estimate_id !== null && !r.estimate,
+    jobId: r.booking?.job_id ?? null,
   };
 }
 

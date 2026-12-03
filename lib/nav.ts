@@ -67,11 +67,15 @@ const ROOF_LOOKUP: NavItem = { href: '/field/roof', label: 'Roof lookup', icon: 
 // no prices: the rebate amounts are the programs', and a crew never types the air sealing price.
 const BLOWER_DOOR: NavItem = { href: '/field/blower-door', label: 'Blower door', icon: 'blowerDoor', phone: 'more', group: 'work', hint: 'Test-in, test-out, rebate tier and ventilation check', offline: true };
 const JOBS: NavItem = { href: '/jobs', label: 'Jobs', icon: 'jobs', phone: 'tab', group: 'work', hint: 'Schedule crews and check their actuals' };
-// Booked estimate visits and installs, imported from the scheduling system's download. Owner and
-// office already use their four phone tabs, so it sits under More; it needs a signal (not an app
-// shell). Estimators see only their own estimate visits here (the database's rules), and the same
-// visits on the field app's home, offline too.
-const APPOINTMENTS: NavItem = { href: '/appointments', label: 'Appointments', icon: 'appointments', phone: 'more', group: 'work', hint: 'Booked estimate visits and installs' };
+// Booked estimate visits and installs, imported from the scheduling system's download: the page
+// the owner calls the schedule (its address stays /appointments, so saved links still open). A
+// phone tab for owner and office, who read it every day; it needs a signal (not an app shell).
+// Estimators see only their own estimate visits here (the database's rules), and the same visits
+// on the field app's home, offline too, so for them it sits under More.
+const SCHEDULE: NavItem = { href: '/appointments', label: 'Schedule', icon: 'appointments', phone: 'tab', group: 'work', hint: 'Booked estimate visits and installs' };
+// Owner and office keep the field app one tap away under More: a phone fits four tabs, and
+// Estimates, Jobs and Schedule are the pages they open every day.
+const OFFICE_FIELD_APP: NavItem = { ...FIELD_APP, phone: 'more' };
 const PRICING: NavItem = { href: '/admin/pricing', label: 'Pricing', icon: 'pricing', phone: 'more', group: 'admin', hint: 'Prices, materials, crews and quote text' };
 const REBATES: NavItem = { href: '/admin/rebates', label: 'Rebate programs', icon: 'rebates', phone: 'more', group: 'admin', hint: 'Air sealing rebate tiers for the blower door tool' };
 const BUSINESS: NavItem = { href: '/admin/business', label: 'Business profile', icon: 'business', phone: 'more', group: 'admin', hint: 'Optional: office phone, license, warranty and terms on quotes' };
@@ -82,13 +86,13 @@ const DESIGN: NavItem = { href: '/design', label: 'Design', icon: 'design', phon
 const MENUS: Record<Role, RoleMenu> = {
   owner: {
     roleLabel: ROLE_LABELS.owner,
-    main: [OFFICE_ESTIMATES, FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, APPOINTMENTS, PRICING, REBATES, BUSINESS, INSIGHTS, TEAM],
+    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, SCHEDULE, PRICING, REBATES, BUSINESS, INSIGHTS, TEAM],
     account: [DESIGN],
     moreLabel: 'More',
   },
   office: {
     roleLabel: ROLE_LABELS.office,
-    main: [OFFICE_ESTIMATES, FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, APPOINTMENTS, PRICING, REBATES, BUSINESS, INSIGHTS],
+    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, SCHEDULE, PRICING, REBATES, BUSINESS, INSIGHTS],
     account: [DESIGN],
     moreLabel: 'More',
   },
@@ -99,7 +103,7 @@ const MENUS: Record<Role, RoleMenu> = {
       { ...ROOF_LOOKUP, phone: 'tab' },
       BLOWER_DOOR,
       { href: '/estimates', label: 'All my estimates', icon: 'allEstimates', phone: 'more', group: 'work', hint: 'Every estimate you have synced, with quote PDFs' },
-      { ...APPOINTMENTS, hint: 'Your booked estimate visits' },
+      { ...SCHEDULE, phone: 'more', hint: 'Your booked estimate visits' },
     ],
     account: [],
     moreLabel: 'More',

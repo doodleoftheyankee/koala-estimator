@@ -159,6 +159,14 @@ export function AppointmentDetail({ r }: { r: AppointmentListItem }) {
           <span className="whitespace-pre-line">{f.value}</span>
         </Fact>
       ))}
+      {r.jobId ? (
+        // Every install booked in ServiceMinder is a job (the database makes it on import).
+        <Fact label="Job" wide>
+          <Link href={`/jobs/${encodeURIComponent(r.jobId)}`} prefetch={false} className={LINK}>
+            Open the job on Jobs
+          </Link>
+        </Fact>
+      ) : null}
       {r.kind === 'estimate' ? (
         <Fact label="Estimate" wide>
           {r.estimateId ? (
