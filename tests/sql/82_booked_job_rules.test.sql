@@ -76,6 +76,37 @@ grant execute on function pg_temp.job_of(text, text), pg_temp.appt(text, text), 
 create function pg_temp.as_crew(p_who text) returns void language sql as $$
   select set_config('request.jwt.claim.sub', p_who, false)
 $$;
+-- A Koala quote sent to a customer for a house (ZIP 19713): customer, property, estimate (crew A)
+-- and quote n (2 crew days, $5,000), and the quote signed as the sign route writes it.
+create function pg_temp.quote(n int, p_first text, p_last text, p_phone text, p_email text, p_street text) returns uuid
+language plpgsql as $$
+declare k text := lpad(n::text, 2, '0');
+begin
+  insert into customers (id, first_name, last_name, phone, email)
+  values (('b8200000-0000-0000-0000-0000000000' || k)::uuid, p_first, p_last, p_phone, p_email);
+  insert into properties (id, customer_id, street, city, zip)
+  values (('b8200000-0000-0000-0000-0000000001' || k)::uuid, ('b8200000-0000-0000-0000-0000000000' || k)::uuid, p_street, 'Newark', '19713');
+  insert into estimates (id, customer_id, property_id, estimator_id, status, coefficient_set_id, pricing_snapshot, pricing_snapshot_hash, crew_id)
+  values (('e8200000-0000-0000-0000-0000000000' || k)::uuid, ('b8200000-0000-0000-0000-0000000000' || k)::uuid,
+          ('b8200000-0000-0000-0000-0000000001' || k)::uuid, '00000000-0000-0000-0000-0000000008f2', 'sent',
+          (select id from coefficient_sets where status = 'active'), '{}', 'br-' || k, 'a8200000-0000-0000-0000-000000000001');
+  insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by)
+  values (('f8200000-0000-0000-0000-0000000000' || k)::uuid, ('e8200000-0000-0000-0000-0000000000' || k)::uuid, 1, 'sent', 'x/v1.pdf',
+          'sha-br-' || k, '{"options": [{"tier": "better", "crewDays": 2, "price": 5000}]}', 'br-token-' || k, now() + interval '10 days',
+          '00000000-0000-0000-0000-0000000008f2');
+  return ('f8200000-0000-0000-0000-0000000000' || k)::uuid;
+end $$;
+create function pg_temp.estimate(n int) returns uuid language sql as $$
+  select ('e8200000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid
+$$;
+-- Signs quote n; returns its job.
+create function pg_temp.sign(n int) returns uuid language plpgsql as $$
+begin
+  update quotes set status = 'signed', signed_tier = 'better', signed_price = 5000, signed_at = now(), signer_name = 'Signer Sample'
+   where id = ('f8200000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid;
+  return (select id from jobs where estimate_id = pg_temp.estimate(n));
+end $$;
+grant execute on function pg_temp.estimate(int) to authenticated;
 
 select set_config('br.quotes', pg_temp.quotes_md5(), false);
 
@@ -225,6 +256,86 @@ do $$ begin
   assert (select array_agg(id) from jobs where estimate_id = 'e8200000-0000-0000-0000-000000000001') = pg_temp.jobs_of('bra'),
     'signing joins the one booked job for the house';
   assert pg_temp.appts_md5() = current_setting('br.appts'), 'signing writes no appointment';
+end $$;
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+
+-- ---------------------------------------------------------------------------
+-- A quote and a booking join only at the same house: the street and ZIP, or the ServiceMinder
+-- contact when one of the two has no street to match. A phone or an email alone (a landlord with
+-- two rentals, a family sharing one) is never the house.
+-- ---------------------------------------------------------------------------
+-- Quinn owns 140 and 142 Example Rd, one phone and one ServiceMinder contact for both. Only 142 is
+-- booked (crew B); the visit at 140 is linked to the quote for 140, which is signed after the booking.
+select pg_temp.put('brf', '85000001', 'K-41', '2027-05-17T12:00:00Z', 'Quinn Sample', '(555) 010-0141', '142 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('brf', '85000002', 'K-41', '2027-05-10T14:00:00Z', 'Quinn Sample', '(555) 010-0141', '140 Example Rd', null,
+  '{"kind": "estimate"}', 'Home Evaluation');
+select pg_temp.import('brf');
+select pg_temp.quote(11, 'Quinn', 'Sample', '(555) 010-0141', null, '140 Example Rd');
+set role authenticated;
+select pg_temp.as_crew(:'office');
+select link_appointment_estimate(pg_temp.appt('brf', '85000002'), pg_temp.estimate(11));
+reset role;
+select pg_temp.as_crew('');
+select set_config('br.appts', pg_temp.appts_md5(), false);
+select set_config('br.quinn', pg_temp.sign(11)::text, false);
+do $$ declare j jobs := pg_temp.job('brf', '85000001'); begin
+  assert j.id <> current_setting('br.quinn')::uuid and j.quote_id is null, 'the quote for 140 does not take the booking for 142: ' || row_to_json(j)::text;
+  assert (select scheduled_start from jobs where id = current_setting('br.quinn')::uuid) is null, 'the signed job for 140 has no date yet';
+  assert pg_temp.appts_md5() = current_setting('br.appts'), 'signing writes no appointment';
+end $$;
+-- Robin owns 150 and 152 Example Rd, one phone. The quote for 150 is signed first; then 152 is booked.
+select pg_temp.quote(12, 'Robin', 'Sample', '(555) 010-0142', null, '150 Example Rd');
+select set_config('br.robin', pg_temp.sign(12)::text, false);
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+select pg_temp.put('brg', '85000011', 'K-42', '2027-05-18T12:00:00Z', 'Robin Sample', '(555) 010-0142', '152 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('brg');
+do $$ begin
+  assert pg_temp.job_of('brg', '85000011') <> current_setting('br.robin')::uuid, 'the booking for 152 does not join the signed job for 150';
+  assert (select scheduled_start from jobs where id = current_setting('br.robin')::uuid) is null
+     and not exists (select 1 from job_bookings where job_id = current_setting('br.robin')::uuid), 'which keeps no date and no booking';
+  assert pg_temp.quotes_md5() = current_setting('br.quotes'), 'the import writes no quote';
+end $$;
+-- Chris (quote for 160 Example Rd) and Pat (booked at 162 Example Rd) share only an email.
+select pg_temp.put('brh', '85000021', 'K-43', '2027-05-19T12:00:00Z', 'Pat Sample', '(555) 010-0144', '162 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"email": "family@example.com"}');
+select pg_temp.import('brh');
+select pg_temp.quote(13, 'Chris', 'Sample', '(555) 010-0143', 'Family@Example.com', '160 Example Rd');
+select set_config('br.chris', pg_temp.sign(13)::text, false);
+do $$ begin
+  assert pg_temp.job_of('brh', '85000021') <> current_setting('br.chris')::uuid and (pg_temp.job('brh', '85000021')).quote_id is null,
+    'an email alone joins nothing';
+end $$;
+-- Crew B: the booked houses on their booked day, never the quoted houses.
+set role authenticated;
+select pg_temp.as_crew(:'crewb');
+do $$ begin
+  assert (select count(*) from crew_job_view where street in ('140 Example Rd', '150 Example Rd', '160 Example Rd')) = 0,
+    'crew B is not sent to a quoted house on another house''s booking';
+  assert (select count(*) from crew_booked_job_view where street in ('142 Example Rd', '152 Example Rd', '162 Example Rd') and not signed) = 3,
+    'it has the three booked houses, each a job of its own';
+end $$;
+reset role;
+select pg_temp.as_crew('');
+-- The same house joins: Sky's booking has no ZIP (no street to match) but the contact of the visit
+-- linked to the quote; Sam's booking writes the street another way and another phone.
+select pg_temp.put('bri', '85000031', 'K-45', '2027-05-24T12:00:00Z', 'Sky Sample', '(555) 010-0145', '170 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"zip": null}');
+select pg_temp.put('bri', '85000032', 'K-45', '2027-05-03T14:00:00Z', 'Sky Sample', '(555) 010-0145', '170 Example Rd', null,
+  '{"kind": "estimate"}', 'Home Evaluation');
+select pg_temp.put('bri', '85000041', 'K-46', '2027-05-25T12:00:00Z', 'Sam Sample', '(555) 010-0146', '180 Example Road', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('bri');
+select pg_temp.quote(14, 'Sky', 'Sample', '(555) 010-0199', null, '170 Example Rd');
+select pg_temp.quote(15, 'Sam', 'Sample', '(555) 010-0147', null, '180 Example Rd');
+set role authenticated;
+select pg_temp.as_crew(:'office');
+select link_appointment_estimate(pg_temp.appt('bri', '85000032'), pg_temp.estimate(14));
+reset role;
+select pg_temp.as_crew('');
+select set_config('br.sky', pg_temp.sign(14)::text, false);
+select set_config('br.sam', pg_temp.sign(15)::text, false);
+do $$ begin
+  assert pg_temp.job_of('bri', '85000031') = current_setting('br.sky')::uuid, 'the visit''s contact, with no ZIP on the booking: joined';
+  assert pg_temp.job_of('bri', '85000041') = current_setting('br.sam')::uuid, 'the same street and ZIP, another phone: joined';
 end $$;
 select set_config('br.quotes', pg_temp.quotes_md5(), false);
 

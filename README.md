@@ -75,10 +75,13 @@ estimate.
   crew, the same booking read twice), whatever order the download lists them in and whichever
   download brings them: a day booked later between two jobs of that install joins them into one,
   unless work was recorded on one or the office split them.
-- **A Koala quote joins the job.** A quote signed in Koala for a customer whose install is booked
-  (same phone, email, or street and ZIP) joins that job if it has not started: it gets the quote,
-  the estimate and the price, and the date and crew still follow the booking. An install booked
-  after the quote was signed joins the signed job the same way. A job signed in Koala with no
+- **A Koala quote joins the job.** A quote signed in Koala for a house whose install is booked
+  (the same street and ZIP, or, with no address on one side, the ServiceMinder contact of the
+  quote's visit) joins that job if it has not started: it gets the quote, the estimate and the
+  price, and the date and crew still follow the booking. An install booked after the quote was
+  signed joins the signed job the same way. A booking that shares only a phone or an email (a
+  landlord, a family) joins nothing on its own: the job page's Link lists it first, saying what
+  matches, for the office to link. A job signed in Koala with no
   booking reaches the crews only once the office gives it a date.
 - **When the booking changes.** Before the crew starts, the job follows it. After the crew
   started, the job keeps its dates and the office sees "Booking moved". A booking no longer in

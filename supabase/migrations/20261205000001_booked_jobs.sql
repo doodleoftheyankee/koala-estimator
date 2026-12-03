@@ -25,9 +25,10 @@
 --            started, a signed one first, else the earliest) and the others merge into it unless
 --            something is recorded on them or the office put them together: the same bookings
 --            make the same jobs whatever order they arrive in, as the backfill makes them; else
---       (ii) the one job signed in Koala, still scheduled and without a booking, whose customer
---            matches the booking (phone, email, street and ZIP, or a visit of the same contact
---            linked to its estimate); else
+--       (ii) the one job signed in Koala, still scheduled and without a booking, for the same
+--            house (booking_matches_estimate: the street and ZIP, or, when one of the two has
+--            no street to match, a visit of the same contact linked to its estimate; never a
+--            phone or an email alone, which a landlord or a family shares across houses); else
 --       a new job with no quote (scheduled, no revenue).
 --     Then the job's schedule follows its bookings still booked: the first day (New York date),
 --     the number of days, the crew of the earliest one that names a crew. Only while the job is
@@ -37,10 +38,10 @@
 --     started job only gets the flag. A booking that comes back reopens what it cancelled.
 --   * Date and crew of a job with a booking still booked are read-only for signed-in users
 --     ("change it in ServiceMinder"); the import keeps them.
---   * tg_quote_signed_job: signing joins the one matching booked job with no quote that has not
---     started and has no actuals or tests (it gets the quote, the estimate and the revenue; date,
---     crew and days keep following the booking). Otherwise the job is made as before, and takes
---     the one matching install booking not yet on a job, if exactly one exists.
+--   * tg_quote_signed_job: signing joins the one booked job at the same house with no quote that
+--     has not started and has no actuals or tests (it gets the quote, the estimate and the
+--     revenue; date, crew and days keep following the booking). Otherwise the job is made as
+--     before, and takes the one install booking at the house not yet on a job, if exactly one.
 --   * link_job_booking / unlink_job_booking: the office's corrections, audited.
 --   * Crews: is_crew_job and crew_set_job_status also count the crew of a booking still booked
 --     (a second crew); crew_job_view shows a crew a job only once it has a date or has started;
@@ -159,43 +160,39 @@ grant execute on function booking_phone_key(text) to authenticated, service_role
 grant execute on function booking_email_key(text) to authenticated, service_role;
 grant execute on function booking_street_key(text, text) to authenticated, service_role;
 
--- A booking's keys, and an estimate's (its customer and property, and the ServiceMinder contact of
--- any visit linked to it), as 'p:', 'e:', 's:' and 'c:' strings: two that share one match.
-create or replace function booking_keys(a appointments) returns text[]
-language sql stable set search_path = public as $$
-  select array_remove(array[
-    'p:' || booking_phone_key(a.phone),
-    'e:' || booking_email_key(a.email),
-    's:' || booking_street_key(a.street, a.zip),
-    'c:' || split_part(a.source, '.', 1) || ':' || nullif(btrim(a.external_contact_id), '')
-  ], null)
+-- Is a booking at the house an estimate is for? A quote and a booking join on their house only:
+-- the street and ZIP (booking_street_key) when both have them; when one of the two has none, the
+-- ServiceMinder contact of a visit linked to the estimate. A phone or an email alone never joins
+-- them: a landlord with two rentals, or a family sharing one phone or email, books other houses
+-- (the office links those by hand on the job page, which lists them first).
+create or replace function booking_contact_key(a appointments) returns text
+language sql immutable set search_path = public as $$
+  select split_part(a.source, '.', 1) || ':' || nullif(btrim(a.external_contact_id), '')
 $$;
 
-create or replace function estimate_booking_keys(p_estimate uuid) returns text[]
+create or replace function booking_matches_estimate(a appointments, p_estimate uuid) returns boolean
 language sql stable set search_path = public as $$
-  select array_remove(array[
-           'p:' || booking_phone_key(c.phone),
-           'e:' || booking_email_key(c.email::text),
-           's:' || booking_street_key(p.street, p.zip)
-         ], null)
-         || coalesce((select array_agg(distinct 'c:' || split_part(v.source, '.', 1) || ':' || btrim(v.external_contact_id))
-                        from appointments v
-                       where v.estimate_id = e.id and nullif(btrim(v.external_contact_id), '') is not null), '{}')
-    from estimates e
-    join customers c on c.id = e.customer_id
-    join properties p on p.id = e.property_id
-   where e.id = p_estimate
+  select case
+           when x.booked is not null and x.quoted is not null then x.booked = x.quoted
+           else coalesce(booking_contact_key(a) in (select booking_contact_key(v) from appointments v
+                                                     where v.estimate_id = p_estimate
+                                                       and nullif(btrim(v.external_contact_id), '') is not null), false)
+         end
+    from (select booking_street_key(a.street, a.zip) as booked,
+                 (select booking_street_key(p.street, p.zip)
+                    from estimates e join properties p on p.id = e.property_id
+                   where e.id = p_estimate) as quoted) x
 $$;
 
--- Does any booking of this job match this estimate's customer?
+-- Is any booking of this job at the estimate's house?
 create or replace function booked_job_matches_estimate(p_job uuid, p_estimate uuid) returns boolean
 language sql stable set search_path = public as $$
   select exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
-                  where b.job_id = p_job and booking_keys(a) && coalesce(estimate_booking_keys(p_estimate), '{}'))
+                  where b.job_id = p_job and booking_matches_estimate(a, p_estimate))
 $$;
 
-revoke all on function booking_keys(appointments) from public, anon, authenticated;
-revoke all on function estimate_booking_keys(uuid) from public, anon, authenticated;
+revoke all on function booking_contact_key(appointments) from public, anon, authenticated;
+revoke all on function booking_matches_estimate(appointments, uuid) from public, anon, authenticated;
 revoke all on function booked_job_matches_estimate(uuid, uuid) from public, anon, authenticated;
 
 -- A booking that is still booked and is an install: the ones a job's schedule follows.
@@ -321,7 +318,7 @@ revoke all on function merge_booked_job(uuid, uuid, uuid, text) from public, ano
 create or replace function sync_booked_job(p_appointment uuid) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-  a appointments; v_job uuid; v_cands uuid[]; v_day date; v_street text; v_keys text[]; v_rule text;
+  a appointments; v_job uuid; v_cands uuid[]; v_day date; v_street text; v_rule text;
   v_other uuid; v_live boolean;
 begin
   -- One at a time: two imports at once must not both make a job for the same house.
@@ -368,14 +365,13 @@ begin
       end if;
     end if;
 
-    -- (ii) The one job signed in Koala for this customer that is waiting for its booking.
+    -- (ii) The one job signed in Koala for this house that is waiting for its booking.
     if v_job is null then
-      v_keys := booking_keys(a);
       select array_agg(j.id) into v_cands
         from jobs j
        where j.quote_id is not null and j.status = 'scheduled'
          and not exists (select 1 from job_bookings b where b.job_id = j.id)
-         and v_keys && coalesce(estimate_booking_keys(j.estimate_id), '{}');
+         and booking_matches_estimate(a, j.estimate_id);
       if cardinality(v_cands) = 1 then v_job := v_cands[1]; v_rule := 'signed_job'; end if;
     end if;
 
@@ -429,7 +425,7 @@ create trigger jobs_booked_schedule before update of scheduled_start, scheduled_
 for each row execute function tg_jobs_booked_schedule();
 
 -- -----------------------------------------------------------------------------
--- Signing: join the customer's booked job, else make the job as before (and take its booking).
+-- Signing: join the booked job at the house, else make the job as before (and take its booking).
 -- The quote is only read.
 -- -----------------------------------------------------------------------------
 create or replace function tg_quote_signed_job() returns trigger
@@ -461,13 +457,13 @@ begin
           from estimates e where e.id = new.estimate_id
         on conflict (quote_id) do nothing
         returning id into v_job;
-        -- Its booking, when exactly one install still booked and on no job matches the customer.
+        -- Its booking, when exactly one install still booked and on no job is at the house.
         if v_job is not null then
           select array_agg(a.id) into v_cands
             from appointments a
            where booking_is_active(a)
              and not exists (select 1 from job_bookings b where b.appointment_id = a.id)
-             and booking_keys(a) && coalesce(estimate_booking_keys(new.estimate_id), '{}');
+             and booking_matches_estimate(a, new.estimate_id);
           if cardinality(v_cands) = 1 then
             insert into job_bookings (appointment_id, job_id, linked_by) values (v_cands[1], v_job, null);
             perform log_event('job.booking_joined', 'jobs', v_job::text, jsonb_build_object('appointment_id', v_cands[1], 'rule', 'signed_job'));

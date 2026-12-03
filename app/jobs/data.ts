@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { PRODUCTS } from '@/lib/pricing';
 import { BOOKING_FLAGS, CREW_VIEW_COLUMNS, crewViewRowSchema, groupViewRows, PRODUCT_UNITS, type BookingFlag, type CrewJob } from '@/lib/jobs/crew';
 import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, withBookedJobs } from '@/lib/jobs/crewBooked';
-import { BOOKINGS_EMBED, bookingAddress, bookingCustomerName, jobBookingsSchema, shownBooking, sortBookings, type JobBooking } from '@/lib/jobs/booked';
+import { BOOKINGS_EMBED, bookingAddress, bookingCustomerName, jobBookingsSchema, shownBooking, sortBookings, type JobBooking, type LinkMatch } from '@/lib/jobs/booked';
+import type { MatchFields } from '@/lib/appointments/matchKeys';
 import { parseAlwaysBring } from '@/lib/jobs/loadList';
 import type { OfficeActual } from '@/lib/jobs/office';
 import { fetchRows, isHistoryGroup, officeListQueries, uniqueById, type HistoryGroup, type ListQuery } from '@/lib/jobs/officeList';
@@ -268,6 +269,8 @@ export interface JobDetail {
   bookingFlag: BookingFlag | null;
   /** Cancelled because its booking left ServiceMinder (it reopens if the booking comes back). */
   cancelledByBooking: boolean;
+  /** The customer's phone, email, street and ZIP (the estimate's, else the booking's): link suggestions. */
+  matchFields: MatchFields;
 }
 
 export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | null; error: string | null }> {
@@ -362,6 +365,9 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
       bookings: sortBookings(r.bookings),
       bookingFlag: r.booking_flag,
       cancelledByBooking: r.cancelled_by_booking === true,
+      matchFields: est
+        ? { phone: est.customer?.phone ?? null, email: est.customer?.email ?? null, street: est.property?.street ?? null, zip: est.property?.zip ?? null }
+        : { phone: shown?.customer.phone ?? null, email: shown?.customer.email ?? null, street: shown?.address.street ?? null, zip: shown?.address.zip ?? null },
     },
   };
 }
@@ -403,6 +409,10 @@ export interface LinkCandidate {
   crew: string | null;
   /** The job the booking is on now; linking moves it (a job with no quote and no work is merged). */
   jobId: string | null;
+  /** The booking's phone, email, street and ZIP (lib/jobs/booked.ts rankLinkCandidates). */
+  match: MatchFields;
+  /** What it has in common with the job's customer, once ranked. */
+  matches?: LinkMatch[];
 }
 
 /**
@@ -413,7 +423,7 @@ export async function loadLinkCandidates(db: Db, jobId: string): Promise<LinkCan
   const from = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const res = await db
     .from('appointments')
-    .select('id, starts_at, service, customer_name, street, street2, city, zip, crew:crews(name), link:job_bookings(job_id)')
+    .select('id, starts_at, service, customer_name, phone, email, street, street2, city, zip, crew:crews(name), link:job_bookings(job_id)')
     .eq('kind', 'install')
     .eq('status', 'scheduled')
     .gte('starts_at', from)
@@ -426,6 +436,8 @@ export async function loadLinkCandidates(db: Db, jobId: string): Promise<LinkCan
         starts_at: z.string(),
         service: z.string(),
         customer_name: z.string().nullable(),
+        phone: z.string().nullable().optional(),
+        email: z.string().nullable().optional(),
         street: z.string().nullable(),
         street2: z.string().nullable(),
         city: z.string().nullable(),
@@ -446,5 +458,6 @@ export async function loadLinkCandidates(db: Db, jobId: string): Promise<LinkCan
       address: bookingAddress({ address: { street: a.street, street2: a.street2, city: a.city, state: null, zip: a.zip } }),
       crew: a.crew?.name ?? null,
       jobId: a.link?.job_id ?? null,
+      match: { phone: a.phone ?? null, email: a.email ?? null, street: a.street, zip: a.zip },
     }));
 }

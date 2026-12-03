@@ -4,6 +4,7 @@
 // that moved or went away. The database keeps a booked job's date, days and crew following its
 // bookings (supabase/migrations/20261205000001_booked_jobs.sql); here they are only read. Pure.
 import { z } from 'zod';
+import { matchedOn, type MatchFields } from '@/lib/appointments/matchKeys';
 import { BOOKING_FLAGS, type BookingFlag } from './crew';
 
 /** The embed of a job's bookings on a jobs select (PostgREST: job_bookings, then its appointment). */
@@ -133,3 +134,17 @@ export function isBookingFlag(v: unknown): v is BookingFlag {
 
 /** Why the date and crew cannot be changed in Koala. */
 export const FOLLOWS_BOOKING_TEXT = 'The date, days and crew follow the ServiceMinder booking. Change them in ServiceMinder, then import.';
+
+/** What a booking has in common with a job's customer, in words. */
+export type LinkMatch = 'phone' | 'email' | 'address';
+
+/**
+ * The install bookings the office may link to a job, those for the job's customer first (the same
+ * phone, email, or street and ZIP), each saying what matches; the others after, each group in the
+ * order given. Only a suggestion: the database joins a quote and a booking by itself only at the
+ * same house, never on a phone or an email alone (a landlord or a family books several houses).
+ */
+export function rankLinkCandidates<T extends { match: MatchFields }>(candidates: readonly T[], customer: MatchFields): Array<T & { matches: LinkMatch[] }> {
+  const scored = candidates.map((c) => ({ ...c, matches: matchedOn(c.match, customer) }));
+  return [...scored.filter((c) => c.matches.length > 0), ...scored.filter((c) => c.matches.length === 0)];
+}

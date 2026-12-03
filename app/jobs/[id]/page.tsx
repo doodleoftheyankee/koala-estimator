@@ -19,7 +19,7 @@ import { ActionForm, ToggleInput } from '../../admin/pricing/ActionForm';
 import { NumberField, TextField } from '../../admin/pricing/fields';
 import { changeStatus, linkBooking, saveActual, saveCrewNotes, saveSchedule, setExcluded, unlinkBooking, unverifyActuals, verifyActuals } from '../actions';
 import { loadCrewCopy, loadCrews, loadJob, loadLinkCandidates, type JobDetail, type LinkCandidate } from '../data';
-import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, followsBooking, FOLLOWS_BOOKING_TEXT, type JobBooking } from '@/lib/jobs/booked';
+import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, followsBooking, FOLLOWS_BOOKING_TEXT, rankLinkCandidates, type JobBooking } from '@/lib/jobs/booked';
 import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
 import type { CrewJob } from '@/lib/jobs/crew';
@@ -245,7 +245,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           </Card>
         </div>
 
-        <BookingCard job={job} candidates={candidates} today={today} />
+        <BookingCard job={job} candidates={rankLinkCandidates(candidates, job.matchFields)} today={today} />
 
         {/* Clear direction to the crew, and exactly what they load at the shop (the crew app's own list). */}
         <div className="grid gap-5 lg:grid-cols-2">
@@ -514,7 +514,10 @@ function BookingCard({ job, candidates, today }: { job: JobDetail; candidates: L
           {candidates.length ? (
             <ActionForm action={linkBooking} readOnly={false} submitLabel="Link booking" className="mt-2">
               <input type="hidden" name="job_id" value={job.id} />
-              <Field label="Install booking" hint="Installs from the last 30 days on, still in ServiceMinder. One on another job moves here.">
+              <Field
+                label="Install booking"
+                hint="Installs from the last 30 days on, still in ServiceMinder, this customer's first: check the house before linking. One on another job moves here."
+              >
                 <Select name="appointment_id" defaultValue="">
                   <option value="">Pick a booking</option>
                   {candidates.map((c) => (
@@ -560,7 +563,8 @@ function BookingLine({ booking: b, today }: { booking: JobBooking; today: string
 
 function candidateLabel(c: LinkCandidate, today: string): string {
   const when = `${formatYmd(nyDate(c.startsAt), today)}, ${formatTime(c.startsAt)}`;
-  return [when, c.customer, c.address, c.crew, c.jobId ? 'on another job' : null].filter(Boolean).join(' · ');
+  const same = c.matches?.length ? `same ${c.matches.join(' and ')}` : null;
+  return [when, c.customer, c.address, c.crew, c.jobId ? 'on another job' : null, same].filter(Boolean).join(' · ');
 }
 
 function Item({ label, children }: { label: string; children: ReactNode }) {
