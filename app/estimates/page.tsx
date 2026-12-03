@@ -7,6 +7,7 @@ import { ABOVE_ROW_LINK, FilterChips, KpiStrip, ROW_LINK, TABLE, type KpiItem } 
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { formatDateTime, formatMoney, num, plural, relativeTime } from '@/lib/format';
+import { nyDate } from '@/lib/jobs/dates';
 import { canMarkLost } from '@/lib/jobs/forms';
 import {
   activityLine,
@@ -25,6 +26,7 @@ import {
 } from '@/lib/office/estimates';
 import type { MoneyGroup } from '@/lib/office/figures';
 import { ApprovalQueue, loadQueue } from './ApprovalQueue';
+import { BookedVisitsStrip, loadBookedVisits } from './BookedVisits';
 import { RowMenu } from './RowMenu';
 
 export const metadata: Metadata = { title: 'Estimates' };
@@ -155,13 +157,16 @@ export default async function EstimatesPage({ searchParams }: { searchParams: Pr
   if (status) query = query.in('status', statusFilterValues(status));
   if (estimatorId) query = query.eq('estimator_id', estimatorId);
 
-  const [res, estimatorsRes, queue] = await Promise.all([
+  const today = nyDate(new Date());
+  const [res, estimatorsRes, queue, booked] = await Promise.all([
     query,
     canFilterEstimator
       ? db.from('profiles').select('id, full_name').in('role', ['owner', 'office', 'estimator']).order('full_name')
       : Promise.resolve(null),
     // The prices waiting for a decision (L34): the owner and the office decide them here.
     canFilterEstimator ? loadQueue(db) : Promise.resolve(null),
+    // The visits booked on the Schedule with no estimate yet: the owner and the office start them here.
+    canFilterEstimator ? loadBookedVisits(db, today) : Promise.resolve(null),
   ]);
 
   let rows: Row[] = [];
@@ -195,6 +200,8 @@ export default async function EstimatesPage({ searchParams }: { searchParams: Pr
       />
 
       {queue && queue.length ? <ApprovalQueue items={queue} role={profile.role} userId={profile.userId} /> : null}
+
+      {booked ? <BookedVisitsStrip visits={booked} today={today} /> : null}
 
       {!error && items.length > 0 ? (
         <KpiStrip
