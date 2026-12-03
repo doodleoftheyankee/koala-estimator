@@ -513,5 +513,49 @@ select pg_temp.as_who('');
 \echo '  ok R1 a booked job the office cancelled can be reopened, and comes back when rescheduled'
 
 -- ---------------------------------------------------------------------------
+-- R2 "A house with an Address2 (or a street the estimator corrected) never joins its signed quote
+-- to its booking, even when the visit is linked to the estimate". The chain compares the visit and
+-- the install as ServiceMinder writes them both (street, Address2 and ZIP): the estimate's own
+-- street ("34 Fictional Ave, Apt 2", or a typo fixed) does not matter. Another unit does not join.
+-- ---------------------------------------------------------------------------
+-- 34 Fictional Ave, Apt 2 (K-111): signed first, then booked. 36 Fictional Ave, Unit 4 (K-112):
+-- booked first, then signed. 12 Exmaple Rd (K-113): ServiceMinder's typo, corrected on the estimate.
+select pg_temp.quote(31, 'Sam', 'Placeholder', '(555) 010-0131', null, '34 Fictional Ave, Apt 2');
+select pg_temp.quote(32, 'Ira', 'Placeholder', '(555) 010-0132', null, '36 Fictional Ave Unit 4');
+select pg_temp.quote(33, 'Jo', 'Placeholder', '(555) 010-0133', null, '12 Example Rd');
+select pg_temp.visit('d11', '81110001', 'K-111', '2027-03-02T15:00:00Z', 'Sam Placeholder', '555-010-0131', '34 Fictional Ave', '{"street2": "Apt 2"}');
+select pg_temp.visit('d11', '81110002', 'K-112', '2027-03-02T16:00:00Z', 'Ira Placeholder', '555-010-0132', '36 Fictional Ave', '{"street2": "Unit 4"}');
+select pg_temp.visit('d11', '81110003', 'K-113', '2027-03-02T17:00:00Z', 'Jo Placeholder', '555-010-0133', '12 Exmaple Rd');
+select pg_temp.put('d11', '81110012', 'K-112', '2027-03-15T12:00:00Z', 'Ira Placeholder', '555-010-0132', '36 Fictional Ave', 'a8200000-0000-0000-0000-000000000001', '{"street2": "Unit 4"}');
+select pg_temp.import('d11');
+select pg_temp.link_visit('d11', '81110001', 31);
+select pg_temp.link_visit('d11', '81110002', 32);
+select pg_temp.link_visit('d11', '81110003', 33);
+select pg_temp.sign(31);
+select pg_temp.sign(32);
+select pg_temp.sign(33);
+select pg_temp.put('d11', '81110011', 'K-111', '2027-03-14T12:00:00Z', 'Sam Placeholder', '555-010-0131', '34 Fictional Ave', 'a8200000-0000-0000-0000-000000000001', '{"street2": "Apt 2"}');
+select pg_temp.put('d11', '81110013', 'K-113', '2027-03-16T12:00:00Z', 'Jo Placeholder', '555-010-0133', '12 Exmaple Rd', 'a8200000-0000-0000-0000-000000000001');
+-- The same contact's other unit at 34 is booked too (another tenant's job): never Sam's quote.
+select pg_temp.put('d11', '81110014', 'K-111', '2027-03-21T12:00:00Z', 'Sam Placeholder', '555-010-0131', '34 Fictional Ave', 'a8200000-0000-0000-0000-000000000001', '{"street2": "Apt 3"}');
+select pg_temp.import('d11');
+do $$ begin
+  assert (pg_temp.job('d11', '81110011')).quote_id = pg_temp.qid(31), 'Apt 2: the install takes the quote (signed first)';
+  assert (pg_temp.job('d11', '81110012')).quote_id = pg_temp.qid(32), 'Unit 4: the install booked first takes it when signed';
+  assert (pg_temp.job('d11', '81110013')).quote_id = pg_temp.qid(33), 'the typo ServiceMinder kept: the install still takes the corrected estimate''s quote';
+  assert (pg_temp.job('d11', '81110014')).quote_id is null, 'Apt 3, the other unit: no quote';
+  assert (select count(*) from jobs where quote_id in (pg_temp.qid(31), pg_temp.qid(32), pg_temp.qid(33))) = 3, 'one job per quote';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('d11') = 4, 'crew A: one card per booked house or unit, four';
+  assert (select count(distinct job_id) from crew_job_view where job_id = any (pg_temp.jobs_of('d11'))) = 3, 'three with their signed scope';
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R2 a unit''s Address2 or a corrected street still joins through the visit'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

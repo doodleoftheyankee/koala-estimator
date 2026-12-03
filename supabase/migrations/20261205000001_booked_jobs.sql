@@ -7,7 +7,7 @@
 --
 -- Scheduled in ServiceMinder ('schedule.source' = "serviceminder"):
 --   * A job comes only from ServiceMinder: each install booking is on one job. Bookings of the same
---     ServiceMinder contact and service, at the same street, within 7 days of one another are one
+--     ServiceMinder contact and service, at the same house, within 7 days of one another are one
 --     job (a multi-day install, a weekend or a holiday between its days, a second crew, the same
 --     booking read twice). The bookings of an import are put on jobs at commit, oldest first, so a
 --     file gives the same jobs whatever order its rows are in. A completed job or one the office
@@ -216,8 +216,8 @@ revoke all on function booking_day_list(appointments) from public, anon;
 grant execute on function booking_day_list(appointments) to authenticated, service_role;
 
 -- Is booking o the same install as booking a: an install of the same ServiceMinder contact (the
--- download's or the emails' rows alike) and service, at the same street (or one of the two has
--- none), within 7 days of it.
+-- download's or the emails' rows alike) and service, at the same house and unit (Address2; or one
+-- of the two has no address to tell), within 7 days of it.
 create or replace function booking_same_install(o appointments, a appointments) returns boolean
 language sql immutable set search_path = public as $$
   select o.kind = 'install'
@@ -225,8 +225,7 @@ language sql immutable set search_path = public as $$
      and split_part(o.source, '.', 1) = split_part(a.source, '.', 1)
      and btrim(o.external_contact_id) = btrim(a.external_contact_id)
      and lower(btrim(o.service)) = lower(btrim(a.service))
-     and (booking_street_key(a.street, a.zip) is null or booking_street_key(o.street, o.zip) is null
-          or booking_street_key(o.street, o.zip) = booking_street_key(a.street, a.zip))
+     and coalesce(booking_same_house(o.street, o.street2, o.zip, a.street, a.street2, a.zip), true)
      and abs((o.starts_at at time zone business_time_zone())::date - (a.starts_at at time zone business_time_zone())::date) <= 7
 $$;
 revoke all on function booking_same_install(appointments, appointments) from public, anon, authenticated;
