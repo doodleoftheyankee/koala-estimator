@@ -2,8 +2,13 @@
 // message, custom answers, the estimate), every link is a 48 px tap target, a removed appointment
 // says so in words, and a missing crew or team member is said in warn words.
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { AppointmentListItem } from '@/lib/office/appointments';
+import type { EstimateChoice } from '@/lib/office/visitLinks';
+
+// Link estimate's server action (app/appointments/actions.ts): not called by a render.
+vi.mock('./actions', () => ({ linkVisitEstimate: async () => null }));
+
 import { AppointmentRows, LastImportLine } from './parts';
 
 const item = (over: Partial<AppointmentListItem> = {}): AppointmentListItem => ({
@@ -148,6 +153,52 @@ describe('AppointmentRows', () => {
     expect(other).toContain('Someone else started the estimate for this visit.');
     expect(other).not.toContain('/field?e=');
     expect(other).not.toContain('No estimate started from this visit yet.');
+  });
+});
+
+describe('a visit with no estimate yet', () => {
+  const VISIT = 'b7000000-0000-0000-0000-000000000023';
+  const visit = item({ id: VISIT, estimateId: null, customer: 'Alex Sample', phone: '(555) 010-0123', street: '12 Example Rd' });
+  const choices: EstimateChoice[] = [
+    { id: 'e7000000-0000-0000-0000-000000000023', label: 'Alex Sample · 12 Example Rd · started Dec 2 · same phone and address', matches: ['phone', 'address'] },
+    { id: 'e7000000-0000-0000-0000-000000000024', label: 'Sam Other · 9 Elsewhere Ave · started Dec 1', matches: [] },
+  ];
+
+  it('the owner and the office: Start estimate opens the field app on the visit, and Link an estimate offers the choices, the matching one picked', () => {
+    const html = renderToStaticMarkup(<AppointmentRows label="Dec 23" rows={[visit]} linkChoices={new Map([[VISIT, choices]])} />);
+    const start = html.match(new RegExp(`<a[^>]*href="/field\\?appt=${VISIT}"[^>]*>(?:<svg.*?</svg>)?Start estimate</a>`))?.[0];
+    expect(start, 'a Start estimate link to the field app on the visit').toBeTruthy();
+    expect(start).toMatch(/min-h-12/);
+    expect(html).toContain('No estimate for this visit yet.');
+    expect(tagFor(html, 'Link an estimate')).toMatch(/min-h-12/);
+    expect(html).toContain(`name="appointment_id" value="${VISIT}"`);
+    expect(html).toMatch(/<option value="e7000000-0000-0000-0000-000000000023" selected="">Alex Sample · 12 Example Rd · started Dec 2 · same phone and address<\/option>/);
+    expect(html).toContain('Sam Other · 9 Elsewhere Ave · started Dec 1');
+    expect(tagFor(html, 'Link estimate')).toMatch(/min-h-12/);
+  });
+
+  it('nothing for the customer: no estimate is picked for them', () => {
+    const html = renderToStaticMarkup(<AppointmentRows label="Dec 23" rows={[visit]} linkChoices={new Map([[VISIT, [choices[1]!]]])} />);
+    expect(html).toContain('<option value="" selected="">Pick an estimate</option>');
+    expect(html).toContain('<option value="e7000000-0000-0000-0000-000000000024">Sam Other');
+  });
+
+  it('no estimate to link: says to start one', () => {
+    const html = renderToStaticMarkup(<AppointmentRows label="Dec 23" rows={[visit]} linkChoices={new Map()} />);
+    expect(html).toContain('No estimate without a visit from the last 30 days. Start one instead.');
+    expect(html).not.toContain('<form');
+  });
+
+  it('an estimator, or a removed visit: no Start or Link here', () => {
+    for (const [rows, linkChoices] of [
+      [[visit], undefined],
+      [[{ ...visit, removed: true }], new Map([[VISIT, choices]])],
+    ] as const) {
+      const html = renderToStaticMarkup(<AppointmentRows label="Dec 23" rows={[...rows]} linkChoices={linkChoices} />);
+      expect(html).toContain('No estimate started from this visit yet.');
+      expect(html).not.toContain('/field?appt=');
+      expect(html).not.toContain('Link an estimate');
+    }
   });
 });
 
