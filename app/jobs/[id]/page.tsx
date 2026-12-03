@@ -11,7 +11,7 @@ import { PageHeader } from '@/components/shell';
 import { FactStrip } from '@/components/office';
 import { UNIT_LABELS } from '@/lib/jobs/crew';
 import { formatNyDateTime, formatYmd, nyDate } from '@/lib/jobs/dates';
-import { compareActuals, costTotals, signedOption, type CompareRow, type OfficeActual } from '@/lib/jobs/office';
+import { compareActuals, costTotals, signedOption, verifyBlocker, type CompareRow, type OfficeActual } from '@/lib/jobs/office';
 import { allowedTransitions, JOB_STATUS_LABELS, REOPEN_LABEL, VERIFIED_STATUS_TEXT, type JobStatus } from '@/lib/jobs/status';
 import { formatVariance, varianceTone } from '@/lib/jobs/variance';
 import type { ProductCode, ProductUnit } from '@/lib/pricing';
@@ -346,6 +346,26 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
                   </td>
                 </tr>
               ))}
+              {jobCmp.showHours ? (
+                <tr className="bg-slate-50/60 align-middle" data-testid="whole-job-hours">
+                  <td className="px-4 py-2 font-medium text-slate-900">Whole job: person-hours</td>
+                  <td className="px-3 py-2 text-right tabular-nums" />
+                  <td className="px-3 py-2 text-right tabular-nums" />
+                  <td className="px-3 py-2" />
+                  <td className="px-3 py-2 text-right tabular-nums">—</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{jobCmp.actualHours !== null ? num(jobCmp.actualHours, 1) : '—'}</td>
+                  <td className="px-3 py-2" />
+                  <td className="px-4 py-2">
+                    {jobCmp.actualHours === null ? (
+                      <Tag tone="warn" icon={CircleDashed}>
+                        Not entered
+                      </Tag>
+                    ) : (
+                      <RowBadge actual={jobCmp.actual} />
+                    )}
+                  </td>
+                </tr>
+              ) : null}
               <tr className="bg-slate-50/60 align-middle">
                 <td className="px-4 py-2 font-medium text-slate-900">Whole job: drive min (one way) · days</td>
                 <td className="px-3 py-2 text-right tabular-nums">{jobCmp.estDriveMinutes !== null ? num(jobCmp.estDriveMinutes) : '—'}</td>
@@ -381,7 +401,9 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               </p>
             )}
             <div className="mt-3 space-y-3">
-              {job.status === 'completed' && job.actuals.length > verifiedCount ? (
+              {job.status === 'completed' && job.actuals.length > verifiedCount && verifyBlocker(rows, jobCmp) ? (
+                <Alert tone="amber">{verifyBlocker(rows, jobCmp)}</Alert>
+              ) : job.status === 'completed' && job.actuals.length > verifiedCount ? (
                 <ActionForm action={verifyActuals} readOnly={false} submitLabel="Verify actuals">
                   <input type="hidden" name="id" value={job.id} />
                   <p className="text-sm text-slate-700">Check the numbers above against the crew&apos;s sheet and invoices first.</p>
@@ -421,7 +443,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           {rows.map((r) => (
             <RowEditor key={r.key} jobId={job.id} row={r} />
           ))}
-          <JobRowEditor jobId={job.id} actual={jobCmp.actual} hours={job.areas.length === 0 || (jobCmp.actual?.hours ?? null) !== null} />
+          <JobRowEditor jobId={job.id} actual={jobCmp.actual} hours={jobCmp.showHours} />
         </section>
       </main>
     </>
