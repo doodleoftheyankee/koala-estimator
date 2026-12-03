@@ -491,6 +491,61 @@ do $$ begin
 end $$;
 \echo '  ok R3 a quote signed before the release goes on its booked job, which takes the old job''s place'
 
+-- ---------------------------------------------------------------------------
+-- R3 "Unlink passes its 'no area actuals' guard while a crew phone holds area actuals offline; the
+-- crew's whole batch is then refused". A row of an area the job no longer has is skipped and named;
+-- the rest of the batch is saved.
+-- ---------------------------------------------------------------------------
+select pg_temp.put('r3f', '84000001', 'R3-51', 0, 'Mo Sample', '555-010-0151', '60 Example Rd', :'ca');
+select pg_temp.import('r3f');
+select pg_temp.quote(51, 'Mo', '(555) 010-0151', '60 Example Rd');
+select pg_temp.sign(51);
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin r := link_job_quote(pg_temp.job_of('r3f', '84000001'), pg_temp.qid(51)); end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  perform crew_set_job_status(pg_temp.job_of('r3f', '84000001'), 'in_progress');
+  assert (select count(*) from crew_job_view where job_id = pg_temp.job_of('r3f', '84000001') and area_id = pg_temp.area(51)) = 1,
+    'the crew phone has the signed scope';
+end $$;
+-- No signal in the attic; meanwhile the office unlinks (the server has no area actuals yet).
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin r := unlink_job_quote(pg_temp.job_of('r3f', '84000001')); end $$;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  r := sync_job_actuals('d8600000-0000-0000-0000-000000000051', pg_temp.job_of('r3f', '84000001'), jsonb_build_array(
+    jsonb_build_object('id', 'ad860000-0000-0000-0000-000000000051', 'area_id', pg_temp.area(51), 'product', 'cellulose',
+                       'actual_hours', 10, 'actual_material_qty', 40, 'actual_material_unit', 'bag', 'base_row_version', null),
+    jsonb_build_object('id', 'ad860000-0000-0000-0000-000000000052', 'area_id', null, 'product', null,
+                       'actual_hours', 12, 'actual_drive_minutes', 20, 'actual_days', 1, 'actual_crew_size', 2, 'base_row_version', null)));
+  assert r->>'status' = 'applied' and (r->>'rows')::int = 1, 'back online: the batch is applied: ' || r::text;
+  assert r->'skipped' = jsonb_build_array(jsonb_build_object('area_id', pg_temp.area(51), 'product', 'cellulose')),
+    'the row of the area the job no longer has is skipped and named';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select count(*) from job_actuals where job_id = pg_temp.job_of('r3f', '84000001')) = 1
+     and (select actual_hours = 12 and actual_drive_minutes = 20 and actual_crew_size = 2 from job_actuals where job_id = pg_temp.job_of('r3f', '84000001')),
+    'the whole-job row is saved: person-hours, drive, days and crew size';
+end $$;
+\echo '  ok R3 a row of an area the job no longer has is skipped; the rest of the batch is saved'
+
+-- ---------------------------------------------------------------------------
+-- The new booking functions are the server's own: no signed-in user or the public runs them. The
+-- crew view's booking card is read as the reader (signed-in users only).
+do $$ declare f text; begin
+  foreach f in array array['booking_today()', 'booked_job_takes(uuid, appointments)', 'merge_booked_job(uuid, boolean)', 'split_booked_job(uuid)',
+                           'booking_house_close(text, text, text, text, text, text)', 'job_signed_before_bookings(jobs)'] loop
+    assert not has_function_privilege('authenticated', f, 'execute'), format('signed-in users cannot run %s', f);
+    assert not has_function_privilege('anon', f, 'execute'), format('nor can the public: %s', f);
+  end loop;
+  assert has_function_privilege('authenticated', 'booking_crew_card(appointments)', 'execute')
+     and not has_function_privilege('anon', 'booking_crew_card(appointments)', 'execute'), 'the crew view''s booking card: signed-in users only';
+end $$;
+\echo '  ok R3 the new functions are the server''s own'
+
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

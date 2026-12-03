@@ -465,8 +465,12 @@ export type SavedActual = z.infer<typeof savedActualSchema>;
  * a new id.
  */
 export type ActualsSyncResponse =
-  | { status: 'applied'; rows: number; saved: SavedActual[]; conflicts: ServerActual[] }
+  | { status: 'applied'; rows: number; saved: SavedActual[]; conflicts: ServerActual[]; skipped?: SkippedActual[] }
   | { status: 'locked' | 'conflict' | 'invalid' | 'error' | 'rejected'; error: string };
+
+/** A row the server did not save: its area is no longer part of the job (the office took the quote off). */
+export const skippedActualSchema = z.object({ areaId: z.guid(), product: z.enum(PRODUCTS) });
+export type SkippedActual = z.infer<typeof skippedActualSchema>;
 
 export const LOCKED_MESSAGE = 'The office already verified this job. Actuals can no longer be changed from the crew app.';
 
@@ -500,6 +504,10 @@ export const syncActualsResultSchema = z.discriminatedUnion('status', [
     rows: z.number(),
     saved: z.array(dbSavedSchema),
     conflicts: z.array(actualDbRowSchema.omit({ job_id: true, verified_at: true }).extend({ entered_at: textOrNull })),
+    skipped: z
+      .array(z.object({ area_id: z.guid(), product: z.enum(PRODUCTS) }))
+      .optional()
+      .transform((v) => v ?? []),
   }),
   z.object({ status: z.literal('locked') }),
   z.object({ status: z.literal('rejected'), error: z.string() }),
@@ -513,6 +521,7 @@ export function fromSyncResult(r: z.infer<typeof syncActualsResultSchema>): Actu
         rows: r.rows,
         saved: r.saved.map((x) => ({ id: x.id, areaId: x.area_id, product: x.product, rowVersion: x.row_version })),
         conflicts: r.conflicts.map(toServerActual),
+        skipped: r.skipped.map((x) => ({ areaId: x.area_id, product: x.product })),
       };
     case 'locked':
       return { status: 'locked', error: LOCKED_MESSAGE };

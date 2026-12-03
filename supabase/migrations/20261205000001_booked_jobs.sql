@@ -1014,6 +1014,109 @@ select a.id as appointment_id, a.starts_at, a.duration_minutes,
         or (has_role('crew') and exists (select 1 from crew_members cm where cm.crew_id = a.crew_id and cm.profile_id = auth.uid())));
 
 -- -----------------------------------------------------------------------------
+-- Crew actuals sync: the phase 2 definition, word for word, but for a row of an area that is no
+-- longer part of the job: an area of a quote the office took off the booked job (Unlink, and maybe
+-- another linked since) while a crew phone held that scope offline. Such a row is not saved and
+-- comes back under 'skipped' ({area_id, product}); the batch's other rows (the whole-job row: drive,
+-- days, crew size, person-hours) are saved as before. The phase 2 function refused the whole batch,
+-- and the phone could never send it. An area that was never the job's is refused, as before.
+-- -----------------------------------------------------------------------------
+create or replace function sync_job_actuals(p_mutation_id uuid, p_job_id uuid, p_rows jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_prev jsonb; v_by uuid; v_result jsonb;
+  v_areas uuid[]; v_old uuid[]; v_item jsonb; r job_actuals; v_base int; v_cur job_actuals; v_new job_actuals;
+  v_saved jsonb := '[]'; v_conflicts jsonb := '[]'; v_skipped jsonb := '[]';
+begin
+  if auth.uid() is null then raise exception 'not authenticated' using errcode = '28000'; end if;
+  if not has_role('owner', 'office', 'crew') then raise exception 'this role cannot enter actuals' using errcode = '42501'; end if;
+  select result, profile_id into v_prev, v_by from sync_mutations where mutation_id = p_mutation_id;
+  if found then
+    if v_by is distinct from auth.uid() then
+      return jsonb_build_object('status', 'rejected', 'error', 'This change was saved by someone else signed in on this phone.');
+    end if;
+    return v_prev;
+  end if;
+  if not (has_role('owner', 'office') or is_crew_job(p_job_id)) then
+    raise exception 'job not found' using errcode = '42501';
+  end if;
+  if job_actuals_locked(p_job_id) then
+    return jsonb_build_object('status', 'locked');
+  end if;
+  if jsonb_typeof(coalesce(p_rows, '[]')) <> 'array' then
+    raise exception 'rows must be an array' using errcode = '22023';
+  end if;
+
+  -- The job's areas as the customer signed them (crew_job_view).
+  select coalesce(array_agg(distinct area_id), '{}') into v_areas from crew_job_view where job_id = p_job_id;
+  -- The areas of the quotes the office took off the job (its signed snapshot's, and its estimate's).
+  select coalesce(array_agg(distinct x.id), '{}') into v_old
+    from jobs j
+    join quotes q on q.id = any (j.unlinked_quote_ids)
+    cross join lateral (select (sa.v->>'id')::uuid as id
+                          from jsonb_array_elements(case when jsonb_typeof(q.snapshot->'input'->'areas') = 'array'
+                                                         then q.snapshot->'input'->'areas' else '[]'::jsonb end) sa(v)
+                        union
+                        select ea.id from estimate_areas ea where ea.estimate_id = q.estimate_id) x
+   where j.id = p_job_id;
+
+  for v_item in select value from jsonb_array_elements(coalesce(p_rows, '[]')) loop
+    r := jsonb_populate_record(null::job_actuals, v_item);
+    if r.area_id is not null and not (r.area_id = any(v_areas)) then
+      if r.area_id = any(v_old) then
+        v_skipped := v_skipped || jsonb_build_array(jsonb_build_object('area_id', r.area_id, 'product', r.product));
+        continue;
+      end if;
+      raise exception 'area % is not part of this job', r.area_id using errcode = '22023';
+    end if;
+    v_base := (v_item->>'base_row_version')::int;
+
+    select * into v_cur from job_actuals
+     where job_id = p_job_id and area_id is not distinct from r.area_id and product is not distinct from r.product
+     for update;
+    if found then
+      if v_base is distinct from v_cur.row_version then
+        v_conflicts := v_conflicts || jsonb_build_array(jsonb_build_object(
+          'id', v_cur.id, 'area_id', v_cur.area_id, 'product', v_cur.product, 'row_version', v_cur.row_version,
+          'actual_material_qty', v_cur.actual_material_qty, 'actual_material_unit', v_cur.actual_material_unit,
+          'actual_hours', v_cur.actual_hours, 'actual_crew_size', v_cur.actual_crew_size,
+          'actual_drive_minutes', v_cur.actual_drive_minutes, 'actual_days', v_cur.actual_days,
+          'notes', v_cur.notes, 'entered_by', v_cur.entered_by, 'entered_at', v_cur.entered_at));
+        continue;
+      end if;
+      update job_actuals set
+        actual_material_qty  = r.actual_material_qty,
+        actual_material_unit = r.actual_material_unit,
+        actual_hours         = r.actual_hours,
+        actual_crew_size     = r.actual_crew_size,
+        actual_drive_minutes = r.actual_drive_minutes,
+        actual_days          = r.actual_days,
+        notes                = r.notes,
+        entered_by           = auth.uid(),
+        entered_at           = now()
+      where id = v_cur.id
+      returning * into v_new;
+    else
+      insert into job_actuals (id, job_id, area_id, product, actual_material_qty, actual_material_unit, actual_hours,
+                               actual_crew_size, actual_drive_minutes, actual_days, notes, entered_by)
+      values (r.id, p_job_id, r.area_id, r.product, r.actual_material_qty, r.actual_material_unit, r.actual_hours,
+              r.actual_crew_size, r.actual_drive_minutes, r.actual_days, r.notes, auth.uid())
+      returning * into v_new;
+    end if;
+    v_saved := v_saved || jsonb_build_array(jsonb_build_object(
+      'id', v_new.id, 'area_id', v_new.area_id, 'product', v_new.product, 'row_version', v_new.row_version));
+  end loop;
+
+  v_result := jsonb_build_object('status', 'applied', 'rows', jsonb_array_length(v_saved),
+                                 'saved', v_saved, 'conflicts', v_conflicts, 'skipped', v_skipped);
+  insert into sync_mutations (mutation_id, profile_id, entity, entity_id, result)
+  values (p_mutation_id, auth.uid(), 'job_actuals', p_job_id, v_result);
+  return v_result;
+end $$;
+revoke all on function sync_job_actuals(uuid, uuid, jsonb) from public, anon;
+grant execute on function sync_job_actuals(uuid, uuid, jsonb) to authenticated;
+
+-- -----------------------------------------------------------------------------
 -- Blower door: a test-out on a booked job with no estimate belongs to the job alone.
 -- -----------------------------------------------------------------------------
 alter table blower_door_tests alter column estimate_id drop not null;
