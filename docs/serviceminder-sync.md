@@ -1,0 +1,129 @@
+# Automatic appointment updates from ServiceMinder
+
+Koala reads the booked appointments from ServiceMinder on its own, so nobody downloads the
+appointment CSV and imports it by hand. Every update goes through the same import as the CSV
+(the same reader, the same saved choices, the same database import), so it gives exactly what a
+manual import of a download for the same days gives. The manual import on
+**Appointments → Import from ServiceMinder** still works, any time.
+
+## For the owner: turning it on (about 5 minutes)
+
+1. **Create an API key in ServiceMinder.** Control Panel → **API Keys** → Add. Scope: **Org**.
+   Copy the key. (The key is free.)
+2. **Find a ServiceMinder user id.** The downloads run as a ServiceMinder user who is allowed to see
+   **Reports** (the owner's own user is fine). Control Panel → **Users** → open that user: the id is
+   in the page's address (…/User/1234) or on the user's details.
+3. **Paste them in Koala.** Appointments → **Import from ServiceMinder** → **Connect ServiceMinder**:
+   paste the API key and the user id, tap **Save**. Koala locks the key on the server; from then on
+   it shows only its last 4 characters ("the key ending in 3333").
+4. **Test connection.** Koala asks ServiceMinder for the next 60 days and shows the same preview the
+   manual import shows: how many appointments would be added, changed, left as they are and marked
+   removed, every appointment, the rows that have a problem, and the names that need a choice.
+   **Nothing is saved by a test.** Check especially:
+   - "ServiceMinder answered … read from its download": good. If it says the **appointment list**
+     was read instead, the user id probably cannot see Reports (fix it in ServiceMinder, or use
+     another user, and test again).
+   - "ServiceMinder did not send … columns the office's CSV has": with automatic updates on, Koala
+     would clear those columns (for example Notes or Parts) on every appointment it updates. Turn
+     automatic updates on only if that is fine; otherwise keep importing the CSV by hand and tell us.
+   - Names "waiting for a choice": see below.
+5. **Turn on automatic updates.** The first update runs right away and says what it did.
+
+To change the key later: **Replace key** (then test and turn on again). To stop: **Turn off automatic
+updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner sees these buttons.
+
+## Every day
+
+- **When it runs.** When anyone on the team opens the app (any page, the field app or the crew app)
+  and the last successful update is more than 15 minutes old; once a night (the nightly job at
+  07:15 UTC) as a backstop; and whenever the owner or the office taps **Sync now** (on Appointments,
+  or on the import page). Only one update runs at a time, even when several people open the app at
+  once; a failed update is not tried again from an app opening for 5 minutes.
+- **Where to see it.** The Appointments page (owner and office) says "Last updated 10:32 AM", what
+  went wrong with the latest update in plain words, and which names need a choice. The office sees
+  the same status on the import page, never the key.
+- **Which days.** From 14 days back to 180 days ahead (business days, Eastern unless the business's
+  time zone is set). Appointments on other days are left alone.
+- **New names are never guessed.** A service with no kind chosen yet, or a person who is not a team
+  member's exact full name and has no choice saved, shows under **Needs a choice**. Until someone
+  chooses, those appointments are listed as Other (on nobody's phone, no crew) or with nobody
+  assigned. Choose on the import page (**Needs a choice** → Save choices; "Not on the team" is a
+  choice too); the update that follows applies it, and the choice is kept for every later update
+  and import.
+- **Removed appointments.** An appointment that ServiceMinder no longer lists on those days (or lists
+  as cancelled, if its download has a status column) is marked **Removed from ServiceMinder**,
+  exactly as a manual import marks it, but only when Koala knows it read everything (every page of
+  the download, no error). When it could not read everything (a download only partly fetched, or the
+  appointment list used instead and it came in more than one part), Koala brings in only new and
+  changed appointments, marks nothing removed, and says so.
+
+## What the messages mean
+
+| Message | What to do |
+|---|---|
+| ServiceMinder did not accept the API key | The key was deleted or mistyped in ServiceMinder. Create a new one, **Replace key**, test, turn on. |
+| The ServiceMinder user cannot run downloads | The user id is wrong or cannot see Reports. Koala reads the appointment list instead meanwhile (it may lack notes and parts, and marks nothing removed unless it is complete). Replace with a user who can see Reports. |
+| ServiceMinder did not answer / is having trouble | ServiceMinder is down or slow. Nothing changed; Koala tries again (next app opening after 5 minutes, or Sync now). |
+| ServiceMinder was still preparing the download | Big accounts take time. Koala waits on the same download next time instead of asking for another. |
+| ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on (it would clear it). Nothing was updated. Test the connection again; turn on again if the preview is right. |
+| ServiceMinder sent no appointments | An empty download while appointments are booked: nothing was changed (it would have marked them all removed). |
+| Automatic updates are not set up on the server | `SERVICEMINDER_KEY_SECRET` is missing in Vercel (see below). |
+| The saved ServiceMinder key cannot be read | `SERVICEMINDER_KEY_SECRET` was changed. Paste the key again (**Replace key**), test, turn on. |
+
+## Setting it up (whoever runs Vercel and Supabase)
+
+1. **Database.** Apply `supabase/migrations/20261206000001_serviceminder_sync.sql` in Supabase
+   (SQL Editor) **before** merging the code. It only adds tables and functions; the live app works
+   the same with it applied, and running it twice changes nothing.
+2. **Vercel → Project → Settings → Environment Variables** (Production, and Preview if wanted):
+
+   | Variable | Value |
+   |---|---|
+   | `SERVICEMINDER_KEY_SECRET` | **Required.** A long random string, at least 32 characters: `openssl rand -base64 32`. Server only, never shown to anyone. The owner's API key is stored locked with it (AES-256-GCM). Changing it later makes the saved key unreadable: the owner pastes the key again. |
+   | `SERVICEMINDER_API_URL` | Leave **unset** in production (ServiceMinder itself, `https://serviceminder.com`, is used). Only the tests set it, to their stand-in. |
+
+   `CRON_SECRET` (already set for the nightly learning job) also runs the nightly backstop update.
+3. Redeploy, then the owner follows the steps above.
+
+## How the key is kept
+
+- The owner pastes the key once. The server locks it with `SERVICEMINDER_KEY_SECRET` before it is
+  stored; the database never holds the key in the clear.
+- It is stored in a table no signed-in user can read or write, not even the owner (only the server
+  reads it, to call ServiceMinder). The owner's screen gets only its last 4 characters and the
+  ServiceMinder user id; the office gets the status only; estimators, crews and the public get
+  nothing (database rules, checked by `tests/sql/90_serviceminder_sync.test.sql`).
+- Saving, replacing, disconnecting and turning automatic updates on or off are audited with who did
+  it, never the key. Each update is audited with its counts only (how many added, changed, removed,
+  the kind of any error): never a customer's details, never the key.
+- The key is never logged and never put in an error message (ServiceMinder's own messages are
+  cleaned of it before they are shown).
+
+## What is confirmed on the owner's first run
+
+ServiceMinder's public documentation describes the endpoints but not everything in their answers.
+Koala reads them defensively; the owner's first **Test connection** shows what actually came:
+
+- Whether the API's appointment download has the same columns as the office's CSV (Id, ContactId,
+  Service, Parts, ScheduledStart, …, Notes). The test lists any column Koala uses that did not come.
+- How a cancelled appointment appears. If the download has a Status (or Cancelled) column, a row it
+  calls cancelled, deleted or void is left out and, on a complete update, marked removed. If not, a
+  cancelled appointment simply drops out of the download, which a complete update also marks removed.
+- That a ResultCode of 0 means success (any other ResultCode, with its Message, is an error).
+- The appointment list's field names (only used when the download cannot be had).
+
+## For developers
+
+- Code: `lib/appointments/sync/` (`api.ts` ServiceMinder's endpoints, `plan.ts` the import's rows,
+  `run.ts` one update and the test, `sealKey.ts` the key at rest, `status.ts` the words, `server.ts`
+  the live wiring), `app/appointments/import/ServiceMinderConnect.tsx` and `syncActions.ts`,
+  `app/appointments/SyncBar.tsx`, the nightly cron (`app/api/cron/nightly`).
+- Database: `supabase/migrations/20261206000001_serviceminder_sync.sql`
+  (`serviceminder_connection`, `appointment_sync_state`, the lock `appointment_sync_claim` /
+  `appointment_sync_finish`, and `appointments_apply_sync`, which is `appointments_apply_import`
+  for complete data and adds and changes only otherwise).
+- A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
+  (HTTP 200 errors with a ResultCode, a download not ready yet, paging by RowId, a missing column, a
+  status column, JSON and zip downloads, the appointment list with Skip and Take). The unit tests
+  start it on a free port; the end-to-end run serves it under `/serviceminder` on the Supabase
+  stand-in (`SERVICEMINDER_API_URL`). The real host is used only in production.
