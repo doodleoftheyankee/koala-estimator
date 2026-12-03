@@ -89,7 +89,8 @@ export function BookedVisitsStrip({ visits, today }: { visits: BookedVisits; tod
       <ul className="divide-y divide-solid divide-line" aria-label="Booked visits with no estimate yet">
         {visits.items.map((v) => (
           <li key={v.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3" data-booked-visit={v.id}>
-            <div className="min-w-0 flex-1">
+            {/* At least 16rem for the words, so on a phone Start estimate goes under them instead of squeezing them. */}
+            <div className="min-w-0 flex-[1_1_16rem]">
               <p className="text-[15px] font-bold text-ink-2">{bookedVisitWhen(v, today)}</p>
               <p className="text-[18px] font-bold text-ink [overflow-wrap:anywhere]">{v.customer ?? 'No name on the booking'}</p>
               <p className="text-[15px] font-medium text-ink-2 [overflow-wrap:anywhere]">{bookedVisitDetail(v)}</p>
