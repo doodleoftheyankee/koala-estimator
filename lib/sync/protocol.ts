@@ -3,7 +3,15 @@
 export type SyncResponse =
   | { status: 'applied'; rowVersion: number; bundleHash: string; repriced: boolean }
   | { status: 'conflict' | 'locked'; rowVersion: number; serverDoc: unknown }
-  | { status: 'invalid' | 'error'; error: string };
+  | {
+      status: 'invalid' | 'error';
+      error: string;
+      /**
+       * The estimate was removed from Koala for good (the old demo's, lib/sync/demo.ts): the phone
+       * drops its copy (lib/offline/sync.ts). A phone on an older build reads only status 'invalid'.
+       */
+      removed?: true;
+    };
 
 export interface RemoteEstimate {
   id: string;

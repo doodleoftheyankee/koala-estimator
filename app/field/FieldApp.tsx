@@ -1,13 +1,26 @@
 'use client';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FieldAppointment } from '@/lib/appointments/wire';
-import { db, getCachedAppointments, getCachedBundle, getMeta, META, newLocalEstimate, switchUser, type CachedProfile } from '@/lib/offline/db';
+import {
+  db,
+  dismissRemovedNotice,
+  getCachedAppointments,
+  getCachedBundle,
+  getMeta,
+  getRemovedNotice,
+  META,
+  newLocalEstimate,
+  switchUser,
+  type CachedProfile,
+  type RemovedNotice,
+} from '@/lib/offline/db';
 import { setLookupViewer } from '@/lib/offline/roofLookup';
 import { AuthRequiredError, fetchEstimate, isReachable, onReachChange, refreshAppointments, refreshBundle, syncAll } from '@/lib/offline/sync';
 import { draftFromAppointment } from '@/lib/field/appointmentDraft';
 import { appointmentAction, localEstimatesByAppointment, missingEstimateNotice } from '@/lib/field/appointments';
 import { bundleForNewEstimate, newEstimatePlace } from '@/lib/field/newPlace';
 import { newDraft } from '@/lib/sync/draft';
+import { removedNoticeText } from '@/lib/field/estimateList';
 import { estimateHref, openFromSearch, type FixTarget } from '@/lib/field/fix';
 import { menuFor, phoneTabs } from '@/lib/nav';
 import { Banner, Button, ButtonLink, LoadingSteps } from '@/components/daymark';
@@ -40,6 +53,9 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
   // One Start estimate at a time: a second tap while the first is starting opens nothing new.
   const opening = useRef(false);
   const lastSync = useLive(() => getMeta<string>(META.lastSync), [], null as string | null);
+  // Estimates taken off the phone because Koala removed them for good (the old demo's, on opening
+  // or when the server refused one): said once, until the person taps OK.
+  const removed = useLive(() => getRemovedNotice(profile.userId), [profile.userId], null as RemovedNotice | null);
   // Koala's database or sign-in service not answering (L36): the phone keeps working on its own copy.
   const reachable = useSyncExternalStore(onReachChange, isReachable, () => true);
   // An open estimate has its own bottom bar (price, Previous, Next): the menu's tab bar steps aside.
@@ -217,6 +233,21 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
                 }
               >
                 Your work is saved on this phone. It syncs when Koala is back.
+              </Banner>
+            </div>
+          ) : null}
+          {removed && view.kind === 'list' ? (
+            <div className="px-4 pt-4">
+              <Banner
+                tone="info"
+                title="Removed from this phone"
+                action={
+                  <Button size="sm" onClick={() => void dismissRemovedNotice(profile.userId)}>
+                    OK
+                  </Button>
+                }
+              >
+                {removedNoticeText(removed)}
               </Banner>
             </div>
           ) : null}

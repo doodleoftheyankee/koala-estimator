@@ -8,16 +8,9 @@ import { loadPricingBundle } from '@/lib/server/bundle';
 import { createClient } from '@/lib/supabase/server';
 import { fieldsPushWouldErase, missingDraftFields, OUTDATED_APP_ERROR, type StoredEstimate } from '@/lib/sync/compat';
 import { priceableAreas, syncableDraftSchema, toEstimateInput } from '@/lib/sync/draft';
+import { DEMO_ESTIMATE_ERROR, isDemoEstimateId } from '@/lib/sync/demo';
 import { buildSyncPayload } from '@/lib/sync/payload';
 import type { SyncResponse } from '@/lib/sync/protocol';
-
-/**
- * The demo history's estimates all had ids starting de000000- (the demo seed, removed). They were
- * deleted from production, and sync_upsert_estimate creates an estimate that is missing, so a phone
- * still holding a demo copy would bring it back: refused, whatever else the draft holds.
- */
-const DEMO_ESTIMATE_ID = /^de000000-/i;
-const DEMO_ESTIMATE_ERROR = 'This is an estimate from the old demo. The demo was removed, so it can’t be saved.';
 
 const bodySchema = z.object({
   mutationId: z.uuid(),
@@ -35,10 +28,13 @@ export async function POST(request: NextRequest) {
 
   const body = bodySchema.safeParse(await request.json().catch(() => null));
   if (!body.success) return NextResponse.json({ status: 'invalid', error: 'Malformed sync request' } satisfies SyncResponse, { status: 400 });
+  // The old demo's estimates (ids de000000-…) were deleted from production, and sync_upsert_estimate
+  // creates an estimate that is missing, so a phone still holding a demo copy would bring it back:
+  // refused, whatever else the draft holds, and the phone told to drop its copy (removed).
   const draftId = (body.data.draft as { id?: unknown } | null)?.id;
-  if (typeof draftId === 'string' && DEMO_ESTIMATE_ID.test(draftId)) {
+  if (isDemoEstimateId(draftId)) {
     console.warn('[sync] refused a demo estimate', { estimateId: draftId, userId: profile.userId, mutationId: body.data.mutationId });
-    return NextResponse.json({ status: 'invalid', error: DEMO_ESTIMATE_ERROR } satisfies SyncResponse, { status: 409 });
+    return NextResponse.json({ status: 'invalid', error: DEMO_ESTIMATE_ERROR, removed: true } satisfies SyncResponse, { status: 409 });
   }
   const parsed = syncableDraftSchema.safeParse(body.data.draft);
   if (!parsed.success) {

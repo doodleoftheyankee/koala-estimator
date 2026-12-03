@@ -3669,6 +3669,99 @@ step('demo off: no demo sign-in or seed route, a demo estimate cannot come back,
   const demoBody = await demoSync.json();
   check(demoSync.status() === 409 && demoBody.status === 'invalid' && /demo/i.test(demoBody.error), `the sync of a demo estimate is refused with a 409: ${demoSync.status()} ${JSON.stringify(demoBody)}`);
   check(psql("select count(*) from estimates where id::text like 'de000000-%'") === '0', 'and no demo estimate is in the database');
+  // A phone that kept copies of demo estimates (opened from /estimates before the cleanup): opening
+  // the Field app takes them off, with their photos and saved lookups, and says so once; one the
+  // server refuses later goes the same way. Never "Needs fixing" or "Needs a look" for good.
+  {
+    const dctx = await browser.newContext(phone);
+    await dctx.addCookies([sessionCookie(EST)]);
+    const dp = await dctx.newPage();
+    dp.on('pageerror', (e) => logs.push('DEMO COPY PAGEERROR ' + e.message));
+    await dp.goto(BASE + '/field');
+    await dp.getByRole('heading', { name: 'Estimates' }).waitFor();
+    await dp.locator('main button[data-status]').first().waitFor({ timeout: 20000 }); // the estimator's own, pulled from the server
+    /** Copies one of the phone's estimates as a demo estimate's copy (and a photo and a saved lookup of it), straight into IndexedDB. */
+    const putDemoCopies = (copies) =>
+      dp.evaluate(async (copies) => {
+        const idb = await new Promise((res, rej) => {
+          const r = indexedDB.open('koala-estimator');
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+        const all = await new Promise((res) => {
+          const t = idb.transaction('estimates').objectStore('estimates').getAll();
+          t.onsuccess = () => res(t.result);
+        });
+        const real = all.find((e) => !e.id.startsWith('de000000-'));
+        const tx = idb.transaction(['estimates', 'photos', 'roofLookups'], 'readwrite');
+        for (const c of copies) {
+          const copy = structuredClone(real);
+          Object.assign(copy, { id: c.id, syncState: c.state, lastError: c.error ?? null, mutationId: crypto.randomUUID(), updatedAt: '2026-11-02T15:00:00.000Z' });
+          copy.draft = { ...copy.draft, id: c.id, customer: { ...copy.draft.customer, firstName: c.first, lastName: 'Demo' }, property: { ...copy.draft.property, street: '9 Sample Ct' } };
+          tx.objectStore('estimates').put(copy);
+          tx.objectStore('photos').put({ id: crypto.randomUUID(), estimateId: c.id, areaId: copy.draft.areas[0]?.id ?? 'a', ownerId: copy.ownerId, takenAt: copy.updatedAt, blob: new Blob(['x']), thumb: new Blob(['x']), width: 1, height: 1, state: 'pending', lastError: null });
+          tx.objectStore('roofLookups').put({ key: `${c.id}|9 sample ct`, ownerId: copy.ownerId, estimateId: c.id, address: '9 Sample Ct', addressKeys: ['9 sample ct'], lookupId: crypto.randomUUID(), unsent: null, savedAt: copy.updatedAt });
+        }
+        await new Promise((res, rej) => {
+          tx.oncomplete = res;
+          tx.onerror = () => rej(tx.error);
+        });
+        idb.close();
+      }, copies);
+    /** What of the old demo is on the phone: estimates, photos and saved lookups. */
+    const demoOnPhone = () =>
+      dp.evaluate(async () => {
+        const idb = await new Promise((res) => {
+          const r = indexedDB.open('koala-estimator');
+          r.onsuccess = () => res(r.result);
+        });
+        const out = {};
+        for (const [store, field] of [['estimates', 'id'], ['photos', 'estimateId'], ['roofLookups', 'estimateId']]) {
+          const rows = await new Promise((res) => {
+            const t = idb.transaction(store).objectStore(store).getAll();
+            t.onsuccess = () => res(t.result);
+          });
+          out[store] = rows.filter((r) => String(r[field]).startsWith('de000000-')).length;
+        }
+        idb.close();
+        return out;
+      });
+    const DEMO_ERROR = 'This is an estimate from the old demo. The demo was removed, so it can’t be saved.';
+    await putDemoCopies([
+      { id: 'de000000-0000-4000-8000-0000000000a1', state: 'synced', first: 'Dana' },
+      { id: 'de000000-0000-4000-8000-0000000000a2', state: 'invalid', first: 'Dana J', error: DEMO_ERROR },
+    ]);
+    check(JSON.stringify(await demoOnPhone()) === '{"estimates":2,"photos":2,"roofLookups":2}', 'a phone holding 2 demo copies (one refused before), with a photo and a saved lookup each');
+    await dp.reload();
+    const removedBanner = dp.getByRole('status').filter({ hasText: 'Removed from this phone' });
+    await removedBanner.waitFor();
+    const removedText = (await removedBanner.innerText()).replace(/\s+/g, ' ');
+    check(removedText.includes('2 estimates from the old demo: Dana Demo and Dana J Demo.'), `opening the Field app takes the demo copies off and says so: "${removedText}"`);
+    check(JSON.stringify(await demoOnPhone()) === '{"estimates":0,"photos":0,"roofLookups":0}', 'with their photos and saved lookups');
+    const listText = (await dp.locator('main').innerText()).replace(/\s+/g, ' ');
+    check(!listText.includes('Needs a look') && !listText.includes('Needs fixing') && !listText.includes('9 Sample Ct'), 'no demo row is left, and nothing says "Needs a look" or "Needs fixing"');
+    await dp.screenshot({ path: SHOTS + '18c-field-demo-copies-removed.png' });
+    await removedBanner.getByRole('button', { name: 'OK' }).click();
+    await removedBanner.waitFor({ state: 'detached' });
+    await dp.reload();
+    await dp.getByRole('heading', { name: 'Estimates' }).waitFor();
+    await dp.locator('main button[data-status]').first().waitFor();
+    check((await dp.getByText('Removed from this phone').count()) === 0, 'once read, the notice is not shown again');
+    // A copy edited and waiting to be sent while the app was open (it arrived after the app opened):
+    // the server refuses it, and it goes the same way.
+    const refused = dp.waitForResponse((r) => r.url().endsWith('/api/sync') && r.request().postData()?.includes('de000000-0000-4000-8000-0000000000a3'), {
+      timeout: 90000, // a background sync already running sends it on the next one
+    });
+    await putDemoCopies([{ id: 'de000000-0000-4000-8000-0000000000a3', state: 'pending', first: 'Dana K' }]);
+    await dp.getByRole('button', { name: 'Sync now' }).click();
+    check((await refused).status() === 409, 'the server refuses the queued demo copy');
+    await removedBanner.waitFor();
+    const refusedText = (await removedBanner.innerText()).replace(/\s+/g, ' ');
+    check(refusedText.includes('Dana K Demo was an estimate from the old demo.'), `and the phone takes it off and says so: "${refusedText}"`);
+    check(JSON.stringify(await demoOnPhone()) === '{"estimates":0,"photos":0,"roofLookups":0}', 'with its photo and saved lookup');
+    check(psql("select count(*) from estimates where id::text like 'de000000-%'") === '0', 'and still no demo estimate is in the database');
+    await dctx.close();
+  }
   // A deactivated person (as the old demo logins are) is not offered in the estimator filter.
   const FORMER = '44444444-4444-4444-8444-444444444444';
   psql(`insert into auth.users (id, email) values ('${FORMER}', 'former.estimator@example.com'); insert into profiles (id, role, full_name, email, active) values ('${FORMER}', 'estimator', 'Fran Former', 'former.estimator@example.com', false)`);

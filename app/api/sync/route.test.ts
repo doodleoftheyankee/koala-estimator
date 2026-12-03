@@ -111,7 +111,8 @@ describe('/api/sync refuses the demo estimates (deleted from production)', () =>
       const res = await post(d);
       expect(res.status).toBe(409);
       const body = await res.json();
-      expect(body).toEqual({ status: 'invalid', error: expect.stringMatching(/demo/i) });
+      // removed: the phone drops its copy (lib/offline/sync.ts); an older phone reads status 'invalid'.
+      expect(body).toEqual({ status: 'invalid', error: expect.stringMatching(/demo/i), removed: true });
       expect(db.rpcs).toEqual([]);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('demo estimate'), expect.objectContaining({ estimateId: id, userId: '11111111-1111-4111-8111-111111111111' }));
     }
