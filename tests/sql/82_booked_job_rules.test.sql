@@ -462,6 +462,78 @@ reset role;
 select pg_temp.as_crew('');
 
 -- ---------------------------------------------------------------------------
+-- A signed job whose last booking the office takes off (unlinks, or links to another job) is a
+-- signed job with no booking again: no date, the quote's crew days and the estimate's crew, so no
+-- crew is sent to it on a day nobody booked. A started job keeps its dates.
+-- ---------------------------------------------------------------------------
+-- Vic's quote for 230 Example Rd and Wren's for 232 (crew A, 2 crew days) are signed; each house is
+-- then booked for crew B on Mon May 17 for one day, and the booking joins the signed job. The office
+-- finds Vic's booking is another house's, and links Wren's to a job of its own.
+select pg_temp.quote(20, 'Vic', 'Sample', '(555) 010-0171', null, '230 Example Rd');
+select pg_temp.quote(21, 'Wren', 'Sample', '(555) 010-0172', null, '232 Example Rd');
+select pg_temp.quote(22, 'Xia', 'Sample', '(555) 010-0173', null, '234 Example Rd');
+select set_config('br.vic', pg_temp.sign(20)::text, false);
+select set_config('br.wren', pg_temp.sign(21)::text, false);
+select set_config('br.xia', pg_temp.sign(22)::text, false);
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+select pg_temp.put('brl', '88000001', 'K-71', '2027-05-17T11:00:00Z', 'Vic Sample', '(555) 010-0171', '230 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('brl', '88000002', 'K-72', '2027-05-17T11:00:00Z', 'Wren Sample', '(555) 010-0172', '232 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('brl', '88000003', 'K-73', '2027-05-17T11:00:00Z', 'Xia Sample', '(555) 010-0173', '234 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('brl', '88000004', 'K-74', '2027-05-18T11:00:00Z', 'Yan Sample', '(555) 010-0174', '236 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('brl');
+do $$ begin
+  assert pg_temp.job_of('brl', '88000001') = current_setting('br.vic')::uuid and pg_temp.job_of('brl', '88000002') = current_setting('br.wren')::uuid
+     and pg_temp.job_of('brl', '88000003') = current_setting('br.xia')::uuid, 'each booking joins its signed job';
+  assert (select scheduled_start from jobs where id = current_setting('br.vic')::uuid) = '2027-05-17'
+     and (select crew_id from jobs where id = current_setting('br.vic')::uuid) = 'a8200000-0000-0000-0000-000000000002', 'the booking''s day and crew';
+end $$;
+-- Xia's crew starts on the booked day.
+set role authenticated;
+select pg_temp.as_crew(:'crewb');
+select crew_set_job_status(current_setting('br.xia')::uuid, 'in_progress');
+select pg_temp.as_crew(:'office');
+select unlink_job_booking(pg_temp.appt('brl', '88000001'));
+select link_job_booking(pg_temp.job_of('brl', '88000004'), pg_temp.appt('brl', '88000002'));
+select unlink_job_booking(pg_temp.appt('brl', '88000003'));
+reset role;
+select pg_temp.as_crew('');
+do $$
+declare j jobs;
+begin
+  foreach j in array array[(select x from jobs x where x.id = current_setting('br.vic')::uuid), (select x from jobs x where x.id = current_setting('br.wren')::uuid)] loop
+    assert j.status = 'scheduled' and j.scheduled_start is null and j.scheduled_days = 2 and j.crew_id = 'a8200000-0000-0000-0000-000000000001'
+       and j.booking_flag is null,
+      'no booking: no date, the quote''s 2 days, the estimate''s crew A: ' || row_to_json(j)::text;
+    assert not exists (select 1 from job_bookings b where b.job_id = j.id), 'and no booking';
+    assert (select count(*) from audit_log where action = 'job.booking_schedule' and row_id = j.id::text and context->>'scheduled_start' is null) = 1,
+      'audited';
+  end loop;
+  j := (select x from jobs x where x.id = current_setting('br.xia')::uuid);
+  assert j.status = 'in_progress' and j.scheduled_start = '2027-05-17' and j.crew_id = 'a8200000-0000-0000-0000-000000000002',
+    'a started job keeps its dates and crew: ' || row_to_json(j)::text;
+  assert pg_temp.job_of('brl', '88000001') is not null and pg_temp.job_of('brl', '88000001') <> current_setting('br.vic')::uuid, 'the unlinked booking is a job of its own';
+  assert pg_temp.job_of('brl', '88000002') = pg_temp.job_of('brl', '88000004'), 'the other is on the job it was linked to';
+  assert pg_temp.quotes_md5() = current_setting('br.quotes'), 'no quote written';
+end $$;
+-- Crew B no longer sees Vic's or Wren's house (only the bookings, each a job of its own), and crew A
+-- not before the office gives a date.
+set role authenticated;
+select pg_temp.as_crew(:'crewb');
+do $$ begin
+  assert (select count(*) from crew_job_view where job_id in (current_setting('br.vic')::uuid, current_setting('br.wren')::uuid)) = 0
+     and (select count(*) from crew_booked_job_view where job_id in (current_setting('br.vic')::uuid, current_setting('br.wren')::uuid)) = 0,
+    'crew B is not sent to the signed houses';
+  assert (select count(*) from crew_booked_job_view where street = '230 Example Rd' and not signed) = 1, 'it has the booking at 230, unsigned';
+end $$;
+select pg_temp.as_crew(:'crewa');
+do $$ begin
+  assert (select count(*) from crew_job_view where job_id in (current_setting('br.vic')::uuid, current_setting('br.wren')::uuid)) = 0,
+    'crew A has no date for them yet';
+end $$;
+reset role;
+select pg_temp.as_crew('');
+
+-- ---------------------------------------------------------------------------
 -- The end: no quote written by anything above but the signing (as the sign route writes it), every
 -- install still booked is on a job.
 -- ---------------------------------------------------------------------------

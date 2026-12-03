@@ -90,7 +90,8 @@ estimate.
   started, the job keeps its dates and the office sees "Booking moved". A booking no longer in
   ServiceMinder cancels a job with no quote that has not started (it reopens if the booking comes
   back) and takes the date off a signed one. The job page's Link and Unlink correct a wrong
-  grouping, audited.
+  grouping, audited; a signed job not started whose last booking is taken off has no date again
+  (the quote's crew days, the estimate's crew), so no crew goes there until the office dates it.
 - **The crew app** shows each house once: a booking that is part of a job is that job's card,
   with what the booking says (service, parts with how many, notes, answers; never a price), on the
   days booked (a Friday and a Monday: the card says both, the load list has day 2 on the Monday and

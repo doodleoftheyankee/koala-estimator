@@ -38,7 +38,9 @@
 --     scheduled: a started job keeps its dates and gets booking_flag 'changed_after_start'. With
 --     no booking left: a job with no quote not started is cancelled (cancelled_by_booking); a
 --     signed job not started loses its date ('booking_removed', the crews no longer see it); a
---     started job only gets the flag. A booking that comes back reopens what it cancelled.
+--     started job only gets the flag. A booking that comes back reopens what it cancelled. A
+--     signed job not started whose last booking the office takes off (unlink, or link to another
+--     job) is as signing made it: no date, the quote's crew days, the estimate's crew.
 --   * Date and crew of a job with a booking still booked are read-only for signed-in users
 --     ("change it in ServiceMinder"); the import keeps them.
 --   * tg_quote_signed_job: signing joins the one booked job at the same house with no quote that
@@ -231,15 +233,8 @@ begin
   select * into j from jobs where id = p_job for update;
   if not found then return; end if;
   select exists (select 1 from job_bookings b where b.job_id = p_job) into v_any;
-  if not v_any then
-    -- A signed job whose last booking was unlinked: the office schedules it again.
-    if j.booking_flag is not null then
-      perform set_config('koala.booked_job_sync', 'on', true);
-      update jobs set booking_flag = null where id = p_job;
-      perform set_config('koala.booked_job_sync', '', true);
-    end if;
-    return;
-  end if;
+  -- (A job with no quote always has a booking: with none, it is being merged away.)
+  if not v_any and j.quote_id is null then return; end if;
 
   select min(x.d), count(distinct x.d) into v_start, v_days
     from (select d
@@ -254,7 +249,23 @@ begin
   v_status := j.status; v_sched := j.scheduled_start; v_sdays := j.scheduled_days; v_jcrew := j.crew_id;
   v_flag := j.booking_flag; v_by_booking := j.cancelled_by_booking;
 
-  if v_start is not null then
+  if not v_any then
+    -- A signed job whose last booking the office took off (unlinked, or linked to another job): its
+    -- date, days and crew were the booking's. Not started, it is a signed job waiting for its date
+    -- again, as signing made it: no date, the signed quote's crew days, the estimate's crew (the
+    -- crews no longer see it; the office schedules it). Started, it keeps its dates. No flag.
+    v_flag := null;
+    if j.status = 'scheduled' then
+      select coalesce((select (o->>'crewDays')::numeric from jsonb_array_elements(coalesce(q.snapshot->'options', '[]')) o
+                        where o->>'tier' = q.signed_tier::text limit 1),
+                      (select o.crew_days from estimate_options o where o.estimate_id = q.estimate_id and o.tier = q.signed_tier)),
+             e.crew_id
+        into v_sdays, v_jcrew
+        from quotes q join estimates e on e.id = q.estimate_id
+       where q.id = j.quote_id;
+      v_sched := null;
+    end if;
+  elsif v_start is not null then
     if j.status = 'cancelled' and j.cancelled_by_booking then
       v_status := 'scheduled'; v_by_booking := false;
     end if;
