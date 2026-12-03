@@ -14,10 +14,10 @@
 
 insert into auth.users (id) values (:'office'), (:'crewa'), (:'crewb'), (:'est');
 insert into profiles (id, role, full_name) values
-  (:'office', 'office', 'Office BD'), (:'crewa', 'crew', 'Crew Lead BD-A'), (:'crewb', 'crew', 'Crew Lead BD-B'), (:'est', 'estimator', 'Estimator BD');
+  (:'office', 'office', 'Office DF'), (:'crewa', 'crew', 'Crew Lead DF-A'), (:'crewb', 'crew', 'Crew Lead DF-B'), (:'est', 'estimator', 'Estimator DF');
 insert into crews (id, name, size, blended_hourly_cost) values
-  ('a8200000-0000-0000-0000-000000000001', 'Crew BD-A', 2, 35),
-  ('a8200000-0000-0000-0000-000000000002', 'Crew BD-B', 2, 35);
+  ('a8200000-0000-0000-0000-000000000001', 'Crew DF-A', 2, 35),
+  ('a8200000-0000-0000-0000-000000000002', 'Crew DF-B', 2, 35);
 insert into crew_members (crew_id, profile_id, is_lead) values
   ('a8200000-0000-0000-0000-000000000001', :'crewa', true),
   ('a8200000-0000-0000-0000-000000000002', :'crewb', true);
