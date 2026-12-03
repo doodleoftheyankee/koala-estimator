@@ -212,5 +212,60 @@ end $$;
 \echo '  ok R1 one multi-day install is one job, whatever the order'
 
 -- ---------------------------------------------------------------------------
+-- R1 "A quote for one house joins a booking at another house that shares the phone or email
+-- (landlord or family)". A quote goes on a booked job by itself only through its estimate's visit
+-- of the same ServiceMinder contact at the same house: a landlord's other house, or a family's
+-- shared email, is at most a suggestion the office sees.
+-- ---------------------------------------------------------------------------
+-- Quinn (contact K-11) owns 40 and 42 Example Rd, one phone. The visit was at 40, and the estimate
+-- made from it is signed; ServiceMinder books an install at 42 only (Quinn's rental). In both orders.
+select pg_temp.quote(11, 'Quinn', 'Sample', '(555) 010-0141', null, '40 Example Rd');
+select pg_temp.quote(12, 'Quinn', 'Sample', '(555) 010-0141', null, '40 Example Rd');
+select pg_temp.visit('d1a', '81100001', 'K-11', '2027-03-08T15:00:00Z', 'Quinn Sample', '555-010-0141', '40 Example Rd');
+select pg_temp.visit('d1b', '81100011', 'K-12', '2027-03-08T15:00:00Z', 'Quinn Sample', '555-010-0141', '40 Example Rd');
+select pg_temp.import('d1a');
+select pg_temp.import('d1b');
+select pg_temp.link_visit('d1a', '81100001', 11);
+select pg_temp.link_visit('d1b', '81100011', 12);
+-- (a) Signed, then the install at 42 is booked.
+select pg_temp.sign(11);
+select pg_temp.put('d1a', '81100002', 'K-11', '2027-03-29T12:00:00Z', 'Quinn Sample', '555-010-0141', '42 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('d1a');
+-- (b) The install at 42 is booked, then the quote is signed.
+select pg_temp.put('d1b', '81100012', 'K-12', '2027-03-29T12:00:00Z', 'Quinn Sample', '555-010-0141', '42 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('d1b');
+select pg_temp.sign(12);
+-- Chris (quote for 60 Example Rd) and Pat (booked at 62 Example Rd) share only an email.
+select pg_temp.quote(13, 'Chris', 'Sample', '(555) 010-0143', 'family@example.com', '60 Example Rd');
+select pg_temp.sign(13);
+select pg_temp.put('d1c', '81100021', 'K-13', '2027-03-30T12:00:00Z', 'Pat Sample', '555-010-0144', '62 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+                   '{"email": "Family@Example.com"}');
+select pg_temp.import('d1c');
+do $$
+declare s text;
+begin
+  foreach s in array array['d1a', 'd1b', 'd1c'] loop
+    assert cardinality(pg_temp.jobs_of(s)) = 1, s || ': the install at the other house is one job';
+    assert (pg_temp.job(s, case s when 'd1a' then '81100002' when 'd1b' then '81100012' else '81100021' end)).quote_id is null,
+      s || ': the other house''s job takes no quote';
+  end loop;
+  assert pg_temp.quote_job(11) is null and pg_temp.quote_job(12) is null and pg_temp.quote_job(13) is null,
+    'each quote waits for its own booking: no job for 40 or 60 Example Rd';
+  assert (pg_temp.job('d1a', '81100002')).scheduled_start = '2027-03-29', '42 is booked on its own day';
+end $$;
+-- Crew B has the booked house on its booked day, and never a quoted house.
+set role authenticated;
+select pg_temp.as_who(:'crewb');
+do $$ begin
+  assert (select string_agg(street || '@' || scheduled_start, ',' order by street) from crew_booked_job_view
+           where job_id = any (pg_temp.jobs_of('d1a') || pg_temp.jobs_of('d1b') || pg_temp.jobs_of('d1c'))) =
+         '42 Example Rd@2027-03-29,42 Example Rd@2027-03-29,62 Example Rd@2027-03-30', 'crew B: the booked houses only';
+  assert not exists (select 1 from crew_job_view where street in ('40 Example Rd', '60 Example Rd')), 'never a quoted house on a crew phone';
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R1 a landlord''s or a family''s other house never takes the quote'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

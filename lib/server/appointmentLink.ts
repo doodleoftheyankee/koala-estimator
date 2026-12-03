@@ -37,9 +37,10 @@ export async function linkAppointmentEstimate(supabase: RpcClient, appointmentId
 //
 // When a phone first syncs an estimate that names no visit (started from New estimate, not from a
 // booked visit), the visit it is for is found by the customer: the one estimate visit still booked,
-// with no estimate yet, from 7 days before the estimate was started to 30 days after, whose phone,
-// email, or house (street, Address2 and ZIP) match the estimate's (lib/appointments/matchKeys.ts,
-// the database's rule). None, or two or more: nothing is linked (the office links it on the Schedule). The visits
+// with no estimate yet, from 7 days before the estimate was started to 30 days after, at the
+// estimate's house (street, Address2 and ZIP), or sharing its phone or email when one of the two has
+// no street (lib/appointments/matchKeys.ts sameCustomer: never a visit at another house, as a
+// landlord's or a family's; the visit's link is what puts a signed quote on its booked job by itself). None, or two or more: nothing is linked (the office links it on the Schedule). The visits
 // are read with the signed-in user's client, so an estimator only ever finds their own visits; the
 // link itself goes through link_appointment_estimate, which checks the rights again.
 

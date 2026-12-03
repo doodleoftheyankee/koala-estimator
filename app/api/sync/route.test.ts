@@ -89,7 +89,8 @@ describe('/api/sync links the booked visit an estimate was started from', () => 
 
   it('a new estimate not started from a visit links the one unlinked visit for its customer, from 7 days before to 30 after', async () => {
     const d = draft(null);
-    db.visits = [visit(OTHER), visit(VISIT, { email: 'PAT@example.com ' })];
+    // The email matches, and the visit has no street to say it is another house.
+    db.visits = [visit(OTHER), visit(VISIT, { email: 'PAT@example.com ', street: null })];
     const res = await post(d);
     expect(await res.json()).toEqual({ status: 'applied', rowVersion: 1, bundleHash: 'h1', repriced: false });
     expect(db.rpcs.map(([fn]) => fn)).toEqual(['sync_upsert_estimate', 'link_appointment_estimate']);
@@ -108,7 +109,13 @@ describe('/api/sync links the booked visit an estimate was started from', () => 
   });
 
   it('two visits for the customer: no link (the office links it on the Schedule)', async () => {
-    db.visits = [visit(VISIT, { street: '12 Sample Ln' , zip: '62701' }), visit(OTHER, { email: 'pat@example.com' })];
+    db.visits = [visit(VISIT, { street: '12 Sample Ln', zip: '62701' }), visit(OTHER, { email: 'pat@example.com', street: null })];
+    expect((await post(draft(null))).status).toBe(200);
+    expect(db.rpcs.map(([fn]) => fn)).toEqual(['sync_upsert_estimate']);
+  });
+
+  it('a visit at another house that shares only the email: no link (a landlord, a family)', async () => {
+    db.visits = [visit(VISIT, { email: 'pat@example.com', street: '14 Sample Ln', zip: '62701' })];
     expect((await post(draft(null))).status).toBe(200);
     expect(db.rpcs.map(([fn]) => fn)).toEqual(['sync_upsert_estimate']);
   });

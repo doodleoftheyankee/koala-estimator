@@ -112,9 +112,17 @@ export function matchKeys(r: MatchFields): string[] {
   return keys;
 }
 
-/** True when the two share a phone or an email, or are at the same house (sameHouse). */
+/**
+ * True when the two are the same customer at the same house: the same house (sameHouse), or a shared
+ * phone or email when one of the two has no house to match on. Two houses apart are never one
+ * customer's visit and estimate however much else they share: a landlord, or a family, books
+ * several houses under one phone or email.
+ */
 export function sameCustomer(a: MatchFields, b: MatchFields): boolean {
-  return matchedOn(a, b).length > 0;
+  const on = matchedOn(a, b);
+  if (on.includes('address')) return true;
+  if (houseKey(a.street, a.zip) !== null && houseKey(b.street, b.zip) !== null) return false;
+  return on.length > 0;
 }
 
 /** What the two have in common, in words ("phone", "email", "address"); empty when nothing. */

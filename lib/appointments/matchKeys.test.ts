@@ -51,6 +51,10 @@ describe('the same customer', () => {
     expect(sameCustomer({ email: 'ALEX.SAMPLE@example.com' }, { email: 'alex.sample@example.com' })).toBe(true);
     expect(matchedOn(booking, { phone: '5550100142', street: '12 Example Rd', zip: '19711' })).toEqual(['phone', 'address']);
   });
+  it('never at two houses apart, whatever else they share (a landlord, a family)', () => {
+    expect(sameCustomer(booking, { phone: '(555) 010-0142', street: '14 Example Road', zip: '19711' })).toBe(false);
+    expect(matchedOn(booking, { phone: '(555) 010-0142', street: '14 Example Road', zip: '19711' })).toEqual(['phone']);
+  });
   it('never on nothing: no keys, a different street or another ZIP', () => {
     expect(sameCustomer({}, {})).toBe(false);
     expect(sameCustomer(booking, { street: '14 Example Road', zip: '19711' })).toBe(false);
@@ -60,7 +64,7 @@ describe('the same customer', () => {
 });
 
 // A house and its unit, apart (booking_house_key, booking_unit_key and booking_same_house; the same
-// examples in tests/sql/82_booked_job_rules.test.sql): Start estimate writes a visit's street and
+// examples in tests/sql/81_visit_links.test.sql): Start estimate writes a visit's street and
 // Address2 as "34 Fictional Ave, Apt 2", which is the house ServiceMinder books as "34 Fictional Ave"
 // with Address2 "Apt 2".
 describe('a house and its unit', () => {

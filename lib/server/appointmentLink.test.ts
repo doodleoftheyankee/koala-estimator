@@ -68,12 +68,23 @@ describe('a new estimate finds its visit by the customer', () => {
   });
 
   it('the one visit that shares a phone, an email, or a street and ZIP', () => {
-    expect(pickVisit([v(A), v(B, { phone: '555-010-0181' })], customer)).toBe(B);
+    expect(pickVisit([v(A), v(B, { phone: '555-010-0181', street: null })], customer)).toBe(B);
     expect(pickVisit([v(A, { street: '12 example rd', zip: '19711' }), v(B)], customer)).toBe(A);
-    expect(pickVisit([v(A, { email: 'ALEX.SAMPLE@EXAMPLE.COM' })], customer)).toBe(A);
+    expect(pickVisit([v(A, { email: 'ALEX.SAMPLE@EXAMPLE.COM', street: '12 Example Rd' })], customer)).toBe(A);
     // The visit's Address2 is the unit the estimate's street names.
     const unit = { phone: null, email: null, street: '12 Example Rd, Apt 2', zip: '19711' };
     expect(pickVisit([v(A, { street: '12 Example Road', street2: 'Apt 2' }), v(B, { street: '12 Example Road', street2: 'Apt 3' })], unit)).toBe(A);
+  });
+
+  it('never a visit at another house that shares only a phone or an email (a landlord, a family)', () => {
+    // Quinn's estimate is for 40 Example Rd; the only visit is at Quinn's other house, 42, same phone.
+    const quinn = { phone: '(555) 010-0141', email: 'quinn@example.com', street: '40 Example Rd', zip: '19711' };
+    expect(pickVisit([v(A, { phone: '555.010.0141', email: 'quinn@example.com', street: '42 Example Rd' })], quinn)).toBeNull();
+    // Another unit of the same house is another house too.
+    expect(pickVisit([v(A, { phone: '555.010.0141', street: '40 Example Rd', street2: 'Unit 2' })], { ...quinn, street: '40 Example Rd, Unit 1' })).toBeNull();
+    // A visit with no street, or an estimate with none, still goes by the phone.
+    expect(pickVisit([v(A, { phone: '555.010.0141', street: null })], quinn)).toBe(A);
+    expect(pickVisit([v(A, { phone: '555.010.0141', street: '42 Example Rd' })], { ...quinn, street: '' })).toBe(A);
   });
 
   it('none, or two or more: no visit', () => {
