@@ -25,7 +25,8 @@
 --            started, a signed one first, else the earliest) and the others merge into it unless
 --            something is recorded on them or the office put them together: the same bookings
 --            make the same jobs whatever order they arrive in, as the backfill makes them; else
---       (ii) the one job signed in Koala without a booking for the same house
+--       (ii) the one job signed in Koala with no booking still booked (never had one, or it was
+--            cancelled) for the same house
 --            (booking_matches_estimate: a visit of the same contact linked to its estimate at the
 --            booking's street, Address2 and ZIP; else the estimate's street and ZIP, a unit on
 --            one side only still the house; or, when one of the two has no street to match, a
@@ -438,9 +439,11 @@ begin
       end if;
     end if;
 
-    -- (ii) The one job signed in Koala for this house that is waiting for its booking: one not yet
-    -- started, or one the crew started (or finished) on a day the office typed, within 7 days of
-    -- this booking (the booking was downloaded late; later on, the house is booked for new work).
+    -- (ii) The one job signed in Koala for this house that is waiting for its booking (it has none
+    -- still booked: never had one, or ServiceMinder cancelled it and the customer booked again):
+    -- one not yet started, or one the crew started (or finished) on a day the office typed, within
+    -- 7 days of this booking (the booking was downloaded late; later on, the house is booked for
+    -- new work).
     if v_job is null then
       select array_agg(j.id) into v_cands
         from jobs j
@@ -450,7 +453,8 @@ begin
                   and abs(v_day - coalesce(j.scheduled_start,
                                            (j.started_at at time zone business_time_zone())::date,
                                            (j.completed_at at time zone business_time_zone())::date)) <= 7))
-         and not exists (select 1 from job_bookings b where b.job_id = j.id)
+         and not exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
+                          where b.job_id = j.id and booking_is_active(o))
          and booking_matches_estimate(a, j.estimate_id);
       if cardinality(v_cands) = 1 then v_job := v_cands[1]; v_rule := 'signed_job'; end if;
     end if;

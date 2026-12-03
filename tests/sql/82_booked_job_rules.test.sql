@@ -624,6 +624,62 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- A signed job whose booking was cancelled waits for its booking again: the customer rebooks, a new
+-- ServiceMinder appointment two weeks later, and it joins the signed job (not a second job), also
+-- when the office had typed the new date on the signed job meanwhile.
+-- ---------------------------------------------------------------------------
+-- 250 (contact K-91) and 252 Example Rd (K-92) are booked for Apr 5, then signed: each booking joins.
+select pg_temp.put('brn', '90000001', 'K-91', '2027-04-05T12:00:00Z', 'Zed Sample', '(555) 010-0191', '250 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brn', '90000011', 'K-92', '2027-04-05T12:00:00Z', 'Ari Sample', '(555) 010-0192', '252 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('brn');
+select pg_temp.quote(26, 'Zed', 'Sample', '(555) 010-0191', null, '250 Example Rd');
+select pg_temp.quote(27, 'Ari', 'Sample', '(555) 010-0192', null, '252 Example Rd');
+select set_config('br.zed', pg_temp.sign(26)::text, false);
+select set_config('br.ari', pg_temp.sign(27)::text, false);
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+do $$ begin
+  assert pg_temp.job_of('brn', '90000001') = current_setting('br.zed')::uuid and pg_temp.job_of('brn', '90000011') = current_setting('br.ari')::uuid,
+    'each booking is its signed job';
+end $$;
+-- Both customers cancel: the next download no longer has the bookings.
+delete from br_file where src = 'brn';
+select pg_temp.import('brn');
+do $$ declare j jobs := (select x from jobs x where x.id = current_setting('br.zed')::uuid); begin
+  assert j.status = 'scheduled' and j.scheduled_start is null and j.booking_flag = 'booking_removed', 'no date, "book it again": ' || row_to_json(j)::text;
+end $$;
+-- The office types Ari's new date (Apr 19, crew A) on the signed job, as the flag asks.
+set role authenticated;
+select pg_temp.as_crew(:'office');
+update jobs set scheduled_start = '2027-04-19', scheduled_days = 2, crew_id = 'a8200000-0000-0000-0000-000000000001' where id = current_setting('br.ari')::uuid;
+reset role;
+select pg_temp.as_crew('');
+-- Both are booked again in ServiceMinder for Apr 19 (new appointments), 14 days after the first.
+select pg_temp.put('brn', '90000002', 'K-91', '2027-04-19T12:00:00Z', 'Zed Sample', '(555) 010-0191', '250 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brn', '90000012', 'K-92', '2027-04-19T12:00:00Z', 'Ari Sample', '(555) 010-0192', '252 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('brn');
+do $$ declare j jobs; begin
+  j := pg_temp.job('brn', '90000002');
+  assert j.id = current_setting('br.zed')::uuid, 'the new booking joins the signed job waiting for it, not a second job: ' || row_to_json(j)::text;
+  assert j.status = 'scheduled' and j.scheduled_start = '2027-04-19' and j.scheduled_days = 1 and j.booking_flag is null,
+    'on the booking''s day, the flag gone: ' || row_to_json(j)::text;
+  j := pg_temp.job('brn', '90000012');
+  assert j.id = current_setting('br.ari')::uuid and j.scheduled_start = '2027-04-19' and j.booking_flag is null,
+    'Ari''s too, the date now the booking''s: ' || row_to_json(j)::text;
+  assert cardinality(pg_temp.jobs_of('brn')) = 2, 'one job per house, not ' || cardinality(pg_temp.jobs_of('brn'));
+  assert pg_temp.quotes_md5() = current_setting('br.quotes'), 'the import writes no quote';
+end $$;
+set role authenticated;
+select pg_temp.as_crew(:'crewa');
+do $$ begin
+  assert (select count(*) from crew_booked_job_view where street = '250 Example Rd') = 1
+     and (select count(*) from crew_booked_job_view where street = '252 Example Rd') = 1, 'crew A: one card for each house';
+  assert (select bool_and(signed and scheduled_start = '2027-04-19') from crew_booked_job_view where street in ('250 Example Rd', '252 Example Rd')),
+    'the signed job, on the day booked';
+end $$;
+reset role;
+select pg_temp.as_crew('');
+
+-- ---------------------------------------------------------------------------
 -- The end: no quote written by anything above but the signing (as the sign route writes it), every
 -- install still booked is on a job.
 -- ---------------------------------------------------------------------------
