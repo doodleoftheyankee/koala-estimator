@@ -57,7 +57,8 @@ export default async function ImportAppointmentsPage() {
         tested={tested}
         statusError={sync.error ?? saved.error}
       />
-      {team?.ok ? <SyncChoices services={needs.services} people={needs.people} team={teamOptions(team.context.profiles, new Set())} /> : null}
+      {/* Always in the page, so its answer stays once a choice is saved and nothing waits any more. */}
+      <SyncChoices services={team?.ok ? needs.services : []} people={team?.ok ? needs.people : []} team={team?.ok ? teamOptions(team.context.profiles, new Set()) : []} />
       <h2 className="pt-2 text-[22px] font-extrabold text-ink">Or import a download by hand</h2>
       <ImportScreen maxBytes={MAX_IMPORT_BYTES} maxRows={MAX_IMPORT_ROWS} />
     </main>

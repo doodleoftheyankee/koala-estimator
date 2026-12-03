@@ -307,7 +307,18 @@ export function SyncChoices({ services, people, team }: { services: readonly str
   const [who, setWho] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Note>(null);
-  if (!services.length && !people.length) return null;
+  const empty = !services.length && !people.length;
+  if (empty && !note) return null;
+  // Saved, and nothing waits for a choice any more: the card stays for its answer.
+  if (empty && note) {
+    return (
+      <section id="choices" aria-label="Needs a choice" className="space-y-3" data-testid="serviceminder-choices">
+        <Banner tone={note.tone} title={note.tone === 'ok' ? 'Saved' : 'Not saved'}>
+          {note.text}
+        </Banner>
+      </section>
+    );
+  }
 
   async function save() {
     const choices = {
