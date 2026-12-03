@@ -1,0 +1,132 @@
+// The Connect ServiceMinder section and the Schedule page's status: the owner pastes the key and the
+// ServiceMinder user id (with where to find them), then tests and turns on; once saved only the
+// key's last 4 characters show, with Replace and Disconnect; the office sees the status only, never
+// the key's end or the ServiceMinder user; problems and names that need a choice are said in plain
+// words; Sync now for the owner and the office.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { SyncWords } from '@/lib/appointments/sync/status';
+
+vi.mock('server-only', () => ({}));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }));
+vi.mock('./syncActions', () => ({
+  saveServiceMinderConnection: async () => null,
+  disconnectServiceMinder: async () => null,
+  testServiceMinderConnectionNow: async () => null,
+  setAutomaticUpdates: async () => null,
+  syncNow: async () => null,
+  saveSyncChoices: async () => null,
+}));
+vi.mock('./actions', () => ({ previewAppointmentImport: async () => null, saveAppointmentImport: async () => null }));
+
+const { ServiceMinderConnect, SyncChoices } = await import('./ServiceMinderConnect');
+const { SyncBar } = await import('../SyncBar');
+
+const ON: SyncWords = { connected: true, on: true, updated: 'Last updated 10:32 AM', problem: null, needsChoice: null, due: false, running: false };
+const OFF: SyncWords = { connected: false, on: false, updated: null, problem: null, needsChoice: null, due: false, running: false };
+const SAVED = { last4: 'WXYZ', userId: '4242', savedAt: '2026-12-03T15:00:00Z' };
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+describe('Connect ServiceMinder: the owner', () => {
+  it('not connected: the key and the user id, with where to find them, and Save', () => {
+    const html = renderToStaticMarkup(<ServiceMinderConnect role="owner" secretSet connection={null} words={OFF} tested={false} statusError={null} />);
+    expect(html).toContain('Connect ServiceMinder');
+    expect(/<input[^>]*name="apiKey"[^>]*>/.exec(html)?.[0]).toMatch(/type="password"/);
+    expect(html).toMatch(/<input[^>]*name="userId"/);
+    expect(text(html)).toContain('Control Panel, API Keys, Add (scope: Org)');
+    expect(text(html)).toContain('must be allowed to see Reports');
+    expect(html).toContain('>Save<');
+    expect(html).not.toContain('Turn on automatic updates');
+  });
+
+  it('with no key secret on the server: says what to add, and no form', () => {
+    const html = renderToStaticMarkup(<ServiceMinderConnect role="owner" secretSet={false} connection={null} words={OFF} tested={false} statusError={null} />);
+    expect(text(html)).toContain('Add SERVICEMINDER_KEY_SECRET in Vercel');
+    expect(html).not.toMatch(/name="apiKey"/);
+  });
+
+  it('connected: only the last 4 characters, Test, Replace, Disconnect; Turn on waits for a test', () => {
+    const html = renderToStaticMarkup(<ServiceMinderConnect role="owner" secretSet connection={SAVED} words={{ ...ON, on: false, updated: null }} tested={false} statusError={null} />);
+    expect(text(html)).toContain('The key ending in WXYZ, as ServiceMinder user 4242');
+    for (const b of ['Test connection', 'Replace key', 'Disconnect']) expect(html).toContain(`>${b}<`);
+    expect(/<button[^>]*>Turn on automatic updates<\/button>/.exec(html)?.[0]).toMatch(/disabled=""/);
+    expect(text(html)).toContain('Test the connection first');
+    expect(html).not.toMatch(/name="apiKey"/);
+    const tested = renderToStaticMarkup(<ServiceMinderConnect role="owner" secretSet connection={SAVED} words={{ ...ON, on: false, updated: null }} tested statusError={null} />);
+    expect(/<button[^>]*>Turn on automatic updates<\/button>/.exec(tested)?.[0]).not.toMatch(/disabled=""/);
+  });
+
+  it('on: Turn off and Sync now, and the last update', () => {
+    const html = renderToStaticMarkup(<ServiceMinderConnect role="owner" secretSet connection={SAVED} words={ON} tested statusError={null} />);
+    expect(html).toContain('>Turn off automatic updates<');
+    expect(html).toContain('>Sync now<');
+    expect(text(html)).toContain('Last updated 10:32 AM');
+    expect(text(html)).toContain('Automatic updates on');
+  });
+});
+
+describe('Connect ServiceMinder: the office sees the status only', () => {
+  it('no key, no user, no form, no test or disconnect', () => {
+    const html = renderToStaticMarkup(
+      <ServiceMinderConnect
+        role="office"
+        secretSet
+        connection={null}
+        words={{ ...ON, problem: { tone: 'bad', title: 'The 10:39 AM update did not work: ServiceMinder did not accept the API key', text: 'Check it in ServiceMinder.' } }}
+        tested
+        statusError={null}
+      />,
+    );
+    expect(html).toContain('Automatic updates from ServiceMinder');
+    expect(html).not.toContain('Connect ServiceMinder');
+    expect(html).not.toMatch(/name="apiKey"|name="userId"/);
+    for (const b of ['Test connection', 'Replace key', 'Disconnect', 'Turn off automatic updates', 'Turn on automatic updates']) expect(html).not.toContain(`>${b}<`);
+    expect(text(html)).not.toMatch(/ending in|user 4242/);
+    expect(text(html)).toContain('The 10:39 AM update did not work: ServiceMinder did not accept the API key');
+    expect(html).toContain('>Sync now<');
+  });
+});
+
+describe('Needs a choice', () => {
+  it('a kind for each new service, a team member (or not on the team) for each new person', () => {
+    const html = renderToStaticMarkup(
+      <SyncChoices services={['Attic Plus']} people={['Jordan Placeholder']} team={[{ id: 'a9000000-0000-0000-0000-000000000001', label: 'Riley Tester · Estimator', role: 'estimator' }]} />,
+    );
+    expect(html).toContain('id="choices"');
+    expect(html).toContain('aria-label="Kind of Attic Plus"');
+    expect(html).toContain('aria-label="Team member for Jordan Placeholder"');
+    expect(html).toContain('>Not on the team<');
+    expect(text(html)).toContain('never guess');
+    expect(renderToStaticMarkup(<SyncChoices services={[]} people={[]} team={[]} />)).toBe('');
+  });
+});
+
+describe('the Schedule page', () => {
+  it('says when it was last updated, with Sync now for the owner and the office', () => {
+    const html = renderToStaticMarkup(<SyncBar words={ON} canSync />);
+    expect(text(html)).toContain('Last updated 10:32 AM');
+    expect(html).toContain('Sync now');
+  });
+
+  it('says what went wrong, and what needs a choice, in plain words', () => {
+    const html = renderToStaticMarkup(
+      <SyncBar
+        words={{
+          ...ON,
+          problem: { tone: 'bad', title: 'The 10:39 AM update did not work: ServiceMinder did not answer', text: 'ServiceMinder could not be reached. Koala tries again later.' },
+          needsChoice: 'New in ServiceMinder, waiting for your choice: 1 service (Attic Plus).',
+        }}
+        canSync
+      />,
+    );
+    expect(text(html)).toContain('The 10:39 AM update did not work: ServiceMinder did not answer');
+    expect(text(html)).toContain('ServiceMinder could not be reached. Koala tries again later.');
+    expect(text(html)).toContain('New in ServiceMinder, waiting for your choice: 1 service (Attic Plus).');
+    expect(html).toContain('href="/appointments/import#choices"');
+  });
+
+  it('says when an update is running, and offers no Sync now while off', () => {
+    expect(text(renderToStaticMarkup(<SyncBar words={{ ...ON, running: true }} canSync />))).toContain('Updating from ServiceMinder now');
+    expect(renderToStaticMarkup(<SyncBar words={{ ...ON, on: false }} canSync />)).not.toContain('Sync now');
+  });
+});
