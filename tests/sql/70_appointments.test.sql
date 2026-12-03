@@ -745,6 +745,10 @@ create function pg_temp.ap_state() returns text language sql as $$
     (select count(*)::text from audit_log)
   )
 $$;
+-- This file imported ServiceMinder bookings, so the booked jobs migration, run again below, would
+-- now turn on scheduling in ServiceMinder ('schedule.source') and make their jobs. Installs are not
+-- scheduled there in this file: it says so first, and the setting goes again after.
+insert into app_settings (key, value) values ('schedule.source', '"koala"') on conflict (key) do nothing;
 select set_config('ap.before', pg_temp.ap_state(), false);
 -- The booked jobs migration appended job_id to crew_appointment_view, which the older statement
 -- cannot take away: the view goes first, and the newer migrations put theirs back on top.
@@ -755,4 +759,5 @@ do $$ begin
   assert pg_temp.ap_state() = current_setting('ap.before'),
     'running the migration again changes nothing (columns, constraints, grants, RLS, policies, indexes, triggers, view, functions, comments, rows, audit log)';
 end $$;
+delete from app_settings where key = 'schedule.source';
 \echo '  ok'

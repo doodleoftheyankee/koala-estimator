@@ -1,10 +1,12 @@
-// Matching a booking to a customer, the same way the database does (booking_phone_key,
-// booking_email_key, booking_street_key, booking_house_key, booking_unit_key and booking_same_house
-// in supabase/migrations/20261205000001_booked_jobs.sql): the last 10 digits of a phone, an email in
-// lower case, a street (lower case, punctuation out, common words shortened) with the first 5 digits
-// of the ZIP. Null when there is too little to match on. Two records match when they share a phone
-// or an email, or are at the same house (sameHouse: the street without its unit and the ZIP, and
-// the same unit or a unit on one side only). Pure.
+// Matching a booking to a customer: the last 10 digits of a phone, an email in lower case, a street
+// (lower case, punctuation out, common words shortened) with the first 5 digits of the ZIP, and a
+// house apart from its unit. Null when there is too little to match on. Two records match when they
+// share a phone or an email, or are at the same house (sameHouse: the street without its unit and
+// the ZIP, and the same unit or a unit on one side only). The app uses them to find a new estimate's
+// booked visit and to suggest a booked job's possible signed quotes to the office; the database
+// never joins a quote and a booking on them (supabase/migrations/20261205000001_booked_jobs.sql has
+// the same street and house keys: booking_street_key, booking_house_key, booking_unit_key and
+// booking_same_house). Pure.
 
 const STREET_WORDS: Readonly<Record<string, string>> = {
   street: 'st',
@@ -98,7 +100,7 @@ export function sameHouse(a: MatchFields, b: MatchFields): boolean {
   return ua === null || ub === null || ua === ub;
 }
 
-/** A record's keys as 'p:', 'e:' and 's:' strings (as the database's booking_keys). */
+/** A record's keys as 'p:', 'e:' and 's:' strings. */
 export function matchKeys(r: MatchFields): string[] {
   const keys: string[] = [];
   const p = phoneKey(r.phone);

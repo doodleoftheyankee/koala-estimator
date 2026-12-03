@@ -165,19 +165,20 @@ end $$;
 \echo '  ok imports keep links'
 
 -- ---------------------------------------------------------------------------
--- The match keys: the same examples as lib/appointments/matchKeys.test.ts, the same answers (the
--- app finds a new estimate's visit with them; a booked job finds its signed estimate)
+-- The house keys: the same examples as lib/appointments/matchKeys.test.ts, the same answers (a
+-- booked job takes a signed quote by itself only when the estimate's visit and the install are at
+-- the same house; phones and emails only suggest a match to the office, in the app)
 -- ---------------------------------------------------------------------------
 do $$ begin
-  assert booking_phone_key('(555) 010-0142') = '5550100142' and booking_phone_key('+1 555.010.0142') = '5550100142', 'phones';
-  assert booking_phone_key('010-0142') is null and booking_phone_key('') is null and booking_phone_key(null) is null, 'too short a phone';
-  assert booking_email_key(' Alex.Sample@Example.com ') = 'alex.sample@example.com', 'emails';
-  assert booking_email_key('@example.com') is null and booking_email_key('no address') is null and booking_email_key(null) is null, 'not an email';
   assert booking_street_key('12 Example Road', '19711-1234') = '12 example rd|19711', 'a street with a long ZIP';
   assert booking_street_key('12 Example Rd.', '19711') = '12 example rd|19711', 'punctuation out';
   assert booking_street_key('40  North Test Avenue, Apt 2', '19711') = '40 n test ave apt 2|19711', 'words shortened';
   assert booking_street_key('', '19711') is null and booking_street_key('12 Example Rd', '1971') is null and booking_street_key(null, null) is null,
     'no street or no 5-digit ZIP';
+  assert booking_house_key('34 Fictional Ave, Apt 2', '19713') = '34 fictional ave|19713' and booking_unit_key('34 Fictional Ave', 'Apt. 2') = '2',
+    'a house and its unit';
+  assert booking_same_house('34 Fictional Ave', 'Apt 2', '19713', '34 Fictional Ave #2', null, '19713')
+     and not booking_same_house('34 Fictional Ave', 'Apt 2', '19713', '34 Fictional Ave', 'Unit 3', '19713'), 'the same unit, not another';
 end $$;
 \echo '  ok match keys'
 

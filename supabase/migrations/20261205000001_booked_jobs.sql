@@ -1,78 +1,56 @@
 -- =============================================================================
--- Booked installs are jobs.
+-- Booked installs are jobs (when the franchise schedules in ServiceMinder).
 --
--- Every install booked in the scheduling system (ServiceMinder, imported into appointments) is a
--- job on Jobs and on the crew's phone: one job per house and booking, whose date and crew follow
--- the booking. A quote signed in Koala for the same customer joins that job instead of making a
--- second one (owner decision 5). A job signed in Koala reaches the crews only once it has a date,
--- from its booking or typed by the office (owner decision 6).
+-- app_settings 'schedule.source' says where installs are scheduled. This migration sets it to
+-- "serviceminder" when a ServiceMinder download (or email) is already in Koala; otherwise it is left
+-- unset, and Koala works as before.
 --
---   * jobs: quote_id and estimate_id may be null (a booked job nobody has quoted in Koala yet),
---     both or neither. booking_flag tells the office that the booking moved after the crew started
---     ('changed_after_start') or is gone ('booking_removed'); cancelled_by_booking marks a job the
---     booking's removal cancelled (it reopens when the booking comes back).
---   * job_bookings: which bookings make up which job. The appointment is the key, so a booking
---     belongs to one job at most. A job with no quote always has a booking (checked at commit).
---     Owner and office read it; crews only through the views below.
---   * sync_booked_job(appointment): runs after every insert of an appointment and every change of
---     its kind, status, start or crew (the import), and once over every install below. An install
---     still booked and not yet on a job joins
---       (i)  the job that already has a booking of the same ServiceMinder contact and service, at
---            the same street (or one of the two has none), within 7 days: a multi-day install
---            (a weekend or a holiday between its days too), a second crew, the same booking read
---            twice. When several jobs are that install (its days came out of order, or a day
---            booked later falls between days already on two jobs), it joins the first (one not
---            started, a signed one first, else the earliest) and the others merge into it unless
---            something is recorded on them or the office put them together: the same bookings
---            make the same jobs whatever order they arrive in, as the backfill makes them. When
---            every one is a job with no quote its booking's removal cancelled (the customer signed
---            while the install was cancelled), or one whose first day is before the day the
---            quote of rule (ii)'s signed job was sent while this booking is on that day or later
---            (other work), the signed job takes the booking instead; the cancelled jobs go into
---            it, the others are left as they are; else
---       (ii) the one job signed in Koala with no booking still booked (never had one, or it was
---            cancelled) for the same house
---            (booking_matches_estimate: a visit of the same contact linked to its estimate at the
---            booking's street, Address2 and ZIP; else the estimate's street and ZIP, a unit on
---            one side only still the house; or, when one of the two has no street to match, a
---            visit of the same contact linked to its estimate; never a phone or an email alone,
---            which a landlord or a family shares across houses), not
---            cancelled, and, when the crew already started it on a day the office typed, within
---            7 days of that day (it keeps its dates; "Booking moved" if they differ); else
---       a new job with no quote (scheduled, no revenue).
---     Then the job's schedule follows its bookings still booked: the first day (New York date),
---     the number of days (every day one of them covers, once: a booking lasting "2 days" covers
---     its date and the next; booking_day_list), the crew of the earliest one that names a crew. Only while the job is
---     scheduled: a started job keeps its dates and gets booking_flag 'changed_after_start'. With
---     no booking left: a job with no quote not started is cancelled (cancelled_by_booking); a
---     signed job not started loses its date ('booking_removed', the crews no longer see it); a
---     started job only gets the flag. A booking that comes back reopens what it cancelled, unless
---     that is a job with no quote and the house has a signed job waiting for its booking (rule
---     (ii)): the cancelled job then goes into the signed job. A
---     signed job not started whose last booking the office takes off (unlink, or link to another
---     job) is as signing made it: no date, the quote's crew days, the estimate's crew.
---   * Date and crew of a job with a booking still booked are read-only for signed-in users
---     ("change it in ServiceMinder"); the import keeps them.
---   * tg_quote_signed_job: signing joins the one booked job at the same house with no quote whose
---     first booked day (booked_job_first_day) is the day the quote was sent or later, and that
---     has not started and has no actuals or tests, or that the crew already started (or
---     finished): the quote written at the door, or signed once the job is done; it keeps its
---     dates and the work recorded. A quote sent after that day is for other work, also when the
---     install was never marked done. The job gets the quote, the estimate and the revenue; date,
---     crew and days keep following the booking. Otherwise the job is made as before, and takes
---     the one install booking at the house not yet on a job, if exactly one.
---   * link_job_booking / unlink_job_booking: the office's corrections, audited. Linking the
---     booking of a started job with no quote on a signed job with nothing of its own puts the
---     quote on the started job, and the signed job goes.
---   * Crews: is_crew_job and crew_set_job_status also count the crew of a booking still booked
---     (a second crew); crew_job_view shows a crew a job only once it has a date or has started;
---     crew_booked_job_view (new) is every job with a booking as a crew reads it, its words through
---     the booking strippers, never a price or the revenue; crew_appointment_view gains job_id, so
---     the crew app shows a booking that is a job as the job only.
+-- Scheduled in ServiceMinder ('schedule.source' = "serviceminder"):
+--   * A job comes only from ServiceMinder: each install booking is on one job. Bookings of the same
+--     ServiceMinder contact and service, at the same street, within 7 days of one another are one
+--     job (a multi-day install, a weekend or a holiday between its days, a second crew, the same
+--     booking read twice). The bookings of an import are put on jobs at commit, oldest first, so a
+--     file gives the same jobs whatever order its rows are in. A completed job or one the office
+--     cancelled never takes a new booking: a return visit is a job of its own.
+--   * The job's date, days and crew follow its bookings still booked (read-only in Koala): the first
+--     New York day, every day they cover (a booking lasting "2 days" covers two), the crew of the
+--     earliest one that names a crew. A started job keeps its dates and is flagged
+--     ('changed_after_start'). With no booking left: a job not started is cancelled
+--     (cancelled_by_booking; it reopens if the booking comes back, or when a booking of the same
+--     install is made again within 7 days); a started job is flagged ('booking_removed'). A job the
+--     office cancelled reopens when ServiceMinder changes its booking (date, crew, length, booked
+--     again): ServiceMinder still has it.
+--   * Signing a quote in Koala makes no job. The signed estimate waits on Jobs ("Signed, waiting
+--     for a booking") until it is on a booked job, and no crew sees it. It goes on a booked job by
+--     itself only through an exact chain: the estimate is linked to a ServiceMinder estimate visit
+--     (appointments.estimate_id), the install booking is of the same ServiceMinder contact at the
+--     same house as that visit (both as ServiceMinder writes them), its job has no quote, is
+--     scheduled or in progress and starts on the visit's day or later, and that is the only such job
+--     for the quote and the only such quote for the job. Checked when the quote is signed, when the
+--     visit is linked, and when a booked job is made or reopened. Otherwise the office links it
+--     (link_job_quote; Jobs suggests the possible matches by phone, email and house) and can unlink
+--     it (unlink_job_quote; Koala never puts that quote back on that job by itself). Linking only
+--     sets the job's quote, estimate and price; unlinking only clears them. No job is ever merged,
+--     deleted or cancelled by linking, so a crew phone's job never disappears.
+--
+-- Not scheduled in ServiceMinder (the setting unset, or "koala"): signing makes the job as before
+-- (no date; the office dates it). A job signed in Koala reaches the crews only once it has a date
+-- or has started (owner decision 6), in both modes.
+--
+--   * jobs: quote_id and estimate_id may be null (a booked job with no quote linked yet), both or
+--     neither; booking_flag and cancelled_by_booking as above.
+--   * job_bookings: which bookings make up which job (the appointment is the key: one job per
+--     booking). Written only by the booking functions here. A job with no quote always has one.
+--   * job_quote_unlinks: the quotes the office took off a job, never put back on it by Koala.
+--   * Crews: is_crew_job and crew_set_job_status also count the crew of a booking still booked (a
+--     second crew); crew_booked_job_view is every job with a booking as a crew reads it (its words
+--     through the booking strippers, never a price or the revenue); crew_appointment_view gains
+--     job_id, so the crew app shows a booking that is a job as the job only. The owner and the
+--     office may reopen a cancelled job ServiceMinder still has booked.
 --   * blower_door_tests: a test-out on a booked job with no estimate is kept on the job alone.
 --
--- Appointments and quotes are only read here: no statement in this file, and no function it
--- makes, writes either table. Additive and idempotent: running it twice changes nothing.
+-- Appointments and quotes are only read here: no statement in this file, and no function it makes,
+-- writes either table. Additive and idempotent: running it twice changes nothing.
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
@@ -97,12 +75,11 @@ comment on column jobs.cancelled_by_booking is
 create table if not exists job_bookings (
   appointment_id uuid primary key references appointments(id) on delete restrict,
   job_id         uuid not null references jobs(id) on delete cascade,
-  linked_at      timestamptz not null default now(),
-  linked_by      uuid references profiles(id)          -- null: the import or the signing linked it
+  linked_at      timestamptz not null default now()
 );
 create index if not exists job_bookings_job_idx on job_bookings (job_id);
 comment on table job_bookings is
-  'Which ServiceMinder bookings make up which job (one job per booking at most). Written only by the booking functions.';
+  'Which ServiceMinder bookings make up which job (one job per booking). Written only by the booking functions.';
 
 alter table job_bookings enable row level security;
 -- Production grants every new table to the API roles (default privileges): the public gets nothing,
@@ -112,6 +89,19 @@ revoke insert, update, delete, truncate, references, trigger on table job_bookin
 drop policy if exists job_bookings_read on job_bookings;
 create policy job_bookings_read on job_bookings for select
   using (not has_role('crew') and has_role('owner', 'office'));
+
+-- The quotes the office took off a job: Koala never puts one back on that job by itself.
+create table if not exists job_quote_unlinks (
+  job_id      uuid not null references jobs(id) on delete cascade,
+  quote_id    uuid not null references quotes(id) on delete cascade,
+  unlinked_by uuid references profiles(id),
+  unlinked_at timestamptz not null default now(),
+  primary key (job_id, quote_id)
+);
+comment on table job_quote_unlinks is
+  'A signed quote the office unlinked from a booked job: the automatic link never puts it back there. Written only by link_job_quote and unlink_job_quote.';
+alter table job_quote_unlinks enable row level security;
+revoke all on table job_quote_unlinks from anon, authenticated;
 
 -- A job with no quote is a booking: it always has one (checked when the transaction commits).
 create or replace function tg_job_needs_booking() returns trigger
@@ -132,9 +122,22 @@ drop trigger if exists job_bookings_keep_one on job_bookings;
 create constraint trigger job_bookings_keep_one after delete or update of job_id on job_bookings
 deferrable initially deferred for each row execute function tg_job_needs_booking();
 
+-- The install bookings not yet on a job are found at every import.
+create index if not exists appointments_booked_install_idx on appointments (starts_at) where kind = 'install' and status = 'scheduled';
+
 -- -----------------------------------------------------------------------------
--- The business's time zone: a booking's day is its New York date (lib/format.ts BUSINESS_TIME_ZONE)
+-- Where installs are scheduled (app_settings 'schedule.source'), and the business's time zone
 -- -----------------------------------------------------------------------------
+create or replace function schedule_follows_serviceminder() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select s.value #>> '{}' from app_settings s where s.key = 'schedule.source'), '') = 'serviceminder'
+$$;
+comment on function schedule_follows_serviceminder() is
+  'True when installs are scheduled in ServiceMinder (app_settings schedule.source): jobs then come from the install bookings only.';
+revoke all on function schedule_follows_serviceminder() from public, anon;
+grant execute on function schedule_follows_serviceminder() to authenticated, service_role;
+
+-- A booking's day is its New York date (lib/format.ts BUSINESS_TIME_ZONE).
 create or replace function business_time_zone() returns text
 language sql immutable set search_path = public as $$ select 'America/New_York'::text $$;
 comment on function business_time_zone() is 'The business''s time zone (the same as lib/format.ts BUSINESS_TIME_ZONE).';
@@ -142,21 +145,12 @@ revoke all on function business_time_zone() from public, anon;
 grant execute on function business_time_zone() to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
--- Matching a booking to a customer: the last 10 digits of a phone, an email in lower case, a street
--- (lower case, punctuation out, common words shortened) with the first 5 digits of the ZIP. Null
--- when there is too little to match on. lib/appointments/matchKeys.ts is the same in TypeScript.
+-- A house: a street (lower case, punctuation out, common words shortened) with the first 5 digits
+-- of the ZIP, apart from its unit. The unit is ServiceMinder's Address2 (street2), and what follows
+-- a comma, a "#" or the word apt, apartment, unit, suite or ste in the street. Two addresses are one
+-- house when the house is the same and so is the unit, or one of the two has no unit; null when one
+-- of them has no house to match on. lib/appointments/matchKeys.ts is the same in TypeScript.
 -- -----------------------------------------------------------------------------
-create or replace function booking_phone_key(p text) returns text
-language sql immutable set search_path = public as $$
-  select case when length(d) >= 10 then right(d, 10) end
-    from (select regexp_replace(coalesce(p, ''), '[^0-9]', '', 'g') as d) x
-$$;
-
-create or replace function booking_email_key(p text) returns text
-language sql immutable set search_path = public as $$
-  select case when position('@' in e) > 1 then e end from (select lower(btrim(coalesce(p, ''))) as e) x
-$$;
-
 create or replace function booking_street_key(p_street text, p_zip text) returns text
 language sql immutable set search_path = public as $$
   select case when s <> '' and z is not null then s || '|' || z end
@@ -174,13 +168,6 @@ language sql immutable set search_path = public as $$
             substring(regexp_replace(coalesce(p_zip, ''), '[^0-9]', '', 'g') from '^[0-9]{5}') as z) x
 $$;
 
--- A house and its unit, apart. The unit is ServiceMinder's Address2 (street2), and what follows a
--- comma, a "#" or the word apt, apartment, unit, suite or ste in the street: "34 Fictional Ave, Apt
--- 2" (as Start estimate writes a visit's street and Address2), "34 Fictional Ave #2" and "34
--- Fictional Ave" with Address2 "Apt 2" are the house "34 fictional ave|19713", unit "2". Two
--- addresses are one house when the house is the same and so is the unit, or one of the two has no
--- unit; null when one of them has no house to match on (booking_street_key). The same in
--- lib/appointments/matchKeys.ts (houseKey, unitKey, sameHouse).
 create or replace function booking_house_key(p_street text, p_zip text) returns text
 language sql immutable set search_path = public as $$
   select booking_street_key(regexp_replace(lower(coalesce(p_street, '')),
@@ -204,62 +191,10 @@ language sql immutable set search_path = public as $$
                  booking_house_key(q_street, q_zip) as h2, booking_unit_key(q_street, q_street2) as u2) x
 $$;
 
-revoke all on function booking_phone_key(text) from public, anon;
-revoke all on function booking_email_key(text) from public, anon;
-revoke all on function booking_street_key(text, text) from public, anon;
-revoke all on function booking_house_key(text, text) from public, anon;
-revoke all on function booking_unit_key(text, text) from public, anon;
-revoke all on function booking_same_house(text, text, text, text, text, text) from public, anon;
-grant execute on function booking_phone_key(text) to authenticated, service_role;
-grant execute on function booking_email_key(text) to authenticated, service_role;
-grant execute on function booking_street_key(text, text) to authenticated, service_role;
-grant execute on function booking_house_key(text, text) to authenticated, service_role;
-grant execute on function booking_unit_key(text, text) to authenticated, service_role;
-grant execute on function booking_same_house(text, text, text, text, text, text) to authenticated, service_role;
-
--- Is a booking at the house an estimate is for? A quote and a booking join on their house only:
---   * a visit of the same ServiceMinder contact linked to the estimate is at the booking's house
---     (booking_same_house): both as ServiceMinder writes them, so a street the estimator corrected
---     on the estimate still joins; else
---   * the booking's street, Address2 and ZIP and the estimate's street and ZIP are the same house
---     (booking_same_house: "34 Fictional Ave" with Address2 "Apt 2" is "34 Fictional Ave, Apt 2");
---     else, when one of the two has no house to match on,
---   * the ServiceMinder contact of a visit linked to the estimate.
--- A phone or an email alone never joins them: a landlord with two rentals, or a family sharing one
--- phone or email, books other houses (the office links those by hand on the job page, which lists
--- them first).
-create or replace function booking_contact_key(a appointments) returns text
-language sql immutable set search_path = public as $$
-  select split_part(a.source, '.', 1) || ':' || nullif(btrim(a.external_contact_id), '')
-$$;
-
-create or replace function booking_matches_estimate(a appointments, p_estimate uuid) returns boolean
-language sql stable set search_path = public as $$
-  select case
-           when exists (select 1 from appointments v
-                         where v.estimate_id = p_estimate
-                           and booking_contact_key(v) = booking_contact_key(a)
-                           and booking_same_house(v.street, v.street2, v.zip, a.street, a.street2, a.zip)) then true
-           when x.same is not null then x.same
-           else coalesce(booking_contact_key(a) in (select booking_contact_key(v) from appointments v
-                                                     where v.estimate_id = p_estimate
-                                                       and nullif(btrim(v.external_contact_id), '') is not null), false)
-         end
-    from (select (select booking_same_house(a.street, a.street2, a.zip, p.street, null, p.zip)
-                    from estimates e join properties p on p.id = e.property_id
-                   where e.id = p_estimate) as same) x
-$$;
-
--- Is any booking of this job at the estimate's house?
-create or replace function booked_job_matches_estimate(p_job uuid, p_estimate uuid) returns boolean
-language sql stable set search_path = public as $$
-  select exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
-                  where b.job_id = p_job and booking_matches_estimate(a, p_estimate))
-$$;
-
-revoke all on function booking_contact_key(appointments) from public, anon, authenticated;
-revoke all on function booking_matches_estimate(appointments, uuid) from public, anon, authenticated;
-revoke all on function booked_job_matches_estimate(uuid, uuid) from public, anon, authenticated;
+revoke all on function booking_street_key(text, text) from public, anon, authenticated;
+revoke all on function booking_house_key(text, text) from public, anon, authenticated;
+revoke all on function booking_unit_key(text, text) from public, anon, authenticated;
+revoke all on function booking_same_house(text, text, text, text, text, text) from public, anon, authenticated;
 
 -- A booking that is still booked and is an install: the ones a job's schedule follows.
 create or replace function booking_is_active(a appointments) returns boolean
@@ -280,22 +215,49 @@ $$;
 revoke all on function booking_day_list(appointments) from public, anon;
 grant execute on function booking_day_list(appointments) to authenticated, service_role;
 
+-- Is booking o the same install as booking a: an install of the same ServiceMinder contact (the
+-- download's or the emails' rows alike) and service, at the same street (or one of the two has
+-- none), within 7 days of it.
+create or replace function booking_same_install(o appointments, a appointments) returns boolean
+language sql immutable set search_path = public as $$
+  select o.kind = 'install'
+     and nullif(btrim(a.external_contact_id), '') is not null
+     and split_part(o.source, '.', 1) = split_part(a.source, '.', 1)
+     and btrim(o.external_contact_id) = btrim(a.external_contact_id)
+     and lower(btrim(o.service)) = lower(btrim(a.service))
+     and (booking_street_key(a.street, a.zip) is null or booking_street_key(o.street, o.zip) is null
+          or booking_street_key(o.street, o.zip) = booking_street_key(a.street, a.zip))
+     and abs((o.starts_at at time zone business_time_zone())::date - (a.starts_at at time zone business_time_zone())::date) <= 7
+$$;
+revoke all on function booking_same_install(appointments, appointments) from public, anon, authenticated;
+
+-- A booked job's first day (New York date): of its bookings still booked; once the crew started it,
+-- of every booking it had (the day its install began).
+create or replace function booked_job_first_day(p_job uuid) returns date
+language sql stable set search_path = public as $$
+  select min((a.starts_at at time zone business_time_zone())::date)
+    from jobs j join job_bookings b on b.job_id = j.id join appointments a on a.id = b.appointment_id
+   where j.id = p_job and (j.started_at is not null or booking_is_active(a))
+$$;
+revoke all on function booked_job_first_day(uuid) from public, anon, authenticated;
+
 -- -----------------------------------------------------------------------------
 -- A job's schedule follows its bookings (see the header). Changes only what differs; each change is
 -- in the audit log. The jobs_booked_schedule trigger below lets these updates through.
+-- p_changed: ServiceMinder just changed one of its bookings still booked (its date, crew, length,
+-- or booked it again): a job the office cancelled, not started, reopens. True when the job reopened.
 -- -----------------------------------------------------------------------------
-create or replace function refresh_booked_job(p_job uuid) returns void
+create or replace function refresh_booked_job(p_job uuid, p_changed boolean default false) returns boolean
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   j jobs;
-  v_any boolean; v_start date; v_days int; v_crew uuid;
+  v_start date; v_days int; v_crew uuid;
   v_status job_status; v_sched date; v_sdays numeric; v_jcrew uuid; v_flag text; v_by_booking boolean;
 begin
   select * into j from jobs where id = p_job for update;
-  if not found then return; end if;
-  select exists (select 1 from job_bookings b where b.job_id = p_job) into v_any;
-  -- (A job with no quote always has a booking: with none, it is being merged away.)
-  if not v_any and j.quote_id is null then return; end if;
+  if not found then return false; end if;
+  -- A job signed in Koala with no booking (before installs followed ServiceMinder) is the office's.
+  if not exists (select 1 from job_bookings b where b.job_id = p_job) then return false; end if;
 
   select min(x.d), count(distinct x.d) into v_start, v_days
     from (select d
@@ -310,24 +272,10 @@ begin
   v_status := j.status; v_sched := j.scheduled_start; v_sdays := j.scheduled_days; v_jcrew := j.crew_id;
   v_flag := j.booking_flag; v_by_booking := j.cancelled_by_booking;
 
-  if not v_any then
-    -- A signed job whose last booking the office took off (unlinked, or linked to another job): its
-    -- date, days and crew were the booking's. Not started, it is a signed job waiting for its date
-    -- again, as signing made it: no date, the signed quote's crew days, the estimate's crew (the
-    -- crews no longer see it; the office schedules it). Started, it keeps its dates. No flag.
-    v_flag := null;
-    if j.status = 'scheduled' then
-      select coalesce((select (o->>'crewDays')::numeric from jsonb_array_elements(coalesce(q.snapshot->'options', '[]')) o
-                        where o->>'tier' = q.signed_tier::text limit 1),
-                      (select o.crew_days from estimate_options o where o.estimate_id = q.estimate_id and o.tier = q.signed_tier)),
-             e.crew_id
-        into v_sdays, v_jcrew
-        from quotes q join estimates e on e.id = q.estimate_id
-       where q.id = j.quote_id;
-      v_sched := null;
-    end if;
-  elsif v_start is not null then
-    if j.status = 'cancelled' and j.cancelled_by_booking then
+  if v_start is not null then
+    -- Booked: a job its booking's removal cancelled reopens; so does one the office cancelled
+    -- before it started, when ServiceMinder changes its booking (ServiceMinder still has it).
+    if j.status = 'cancelled' and (j.cancelled_by_booking or (p_changed and j.started_at is null)) then
       v_status := 'scheduled'; v_by_booking := false;
     end if;
     if v_status = 'scheduled' then
@@ -337,10 +285,10 @@ begin
                      then null else 'changed_after_start' end;
     end if;
   else
-    if j.status = 'scheduled' and j.quote_id is null then
+    -- Nothing booked any more: a job not started is cancelled (its quote, if any, waits again for
+    -- a booking); a started one is flagged for the office.
+    if j.status = 'scheduled' then
       v_status := 'cancelled'; v_by_booking := true; v_flag := null;
-    elsif j.status = 'scheduled' then
-      v_sched := null; v_flag := 'booking_removed';
     elsif j.status in ('in_progress', 'completed') then
       v_flag := 'booking_removed';
     end if;
@@ -360,211 +308,161 @@ begin
                       jsonb_build_object('status', v_status, 'scheduled_start', v_sched, 'scheduled_days', v_sdays,
                                          'crew_id', v_jcrew, 'booking_flag', v_flag));
   end if;
+  return j.status = 'cancelled' and v_status = 'scheduled';
 end $$;
-revoke all on function refresh_booked_job(uuid) from public, anon, authenticated;
+revoke all on function refresh_booked_job(uuid, boolean) from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
--- Merging one booked job into another: its bookings and the office's notes move, it goes, audited.
--- Mergeable without the office: a job with no quote, not started, nothing recorded on it (actuals,
--- a test), and not put together by the office (no booking it linked or unlinked).
+-- Every install still booked and not on a job, oldest first: onto the job of the same install
+-- (booking_same_install with one of its bookings; scheduled, in progress, or cancelled by its
+-- booking's removal; the nearest first), else a new job with no quote. Returns the jobs it made or
+-- reopened. Does nothing unless installs are scheduled in ServiceMinder. Only reads appointments.
 -- -----------------------------------------------------------------------------
-create or replace function booked_job_mergeable(p_job uuid) returns boolean
-language sql stable set search_path = public as $$
-  select exists (select 1 from jobs j
-                  where j.id = p_job and j.quote_id is null and j.started_at is null
-                    and (j.status = 'scheduled' or (j.status = 'cancelled' and j.cancelled_by_booking)))
-     and not exists (select 1 from job_actuals x where x.job_id = p_job)
-     and not exists (select 1 from blower_door_tests t where t.job_id = p_job)
-     and not exists (select 1 from job_bookings b where b.job_id = p_job and b.linked_by is not null)
-$$;
-revoke all on function booked_job_mergeable(uuid) from public, anon, authenticated;
-
-create or replace function merge_booked_job(p_from uuid, p_into uuid, p_by uuid, p_rule text default null) returns uuid[]
+create or replace function sync_booked_jobs() returns uuid[]
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare k jobs; v_moved uuid[];
+declare a appointments; v_job uuid; v_day date; v_out uuid[] := '{}';
 begin
-  select * into k from jobs where id = p_from for update;
-  select array_agg(b.appointment_id order by b.appointment_id) into v_moved from job_bookings b where b.job_id = p_from;
-  update job_bookings set job_id = p_into, linked_at = now(), linked_by = p_by where job_id = p_from;
-  if k.crew_notes is not null then
-    update jobs set crew_notes = left(concat_ws(E'\n', crew_notes, k.crew_notes), 2000) where id = p_into;
-  end if;
-  delete from jobs where id = p_from;
-  perform log_event('job.merged_into', 'jobs', p_from::text,
-                    jsonb_build_object('job_id', p_into, 'appointments', to_jsonb(v_moved))
-                    || case when p_rule is null then '{}'::jsonb else jsonb_build_object('rule', p_rule) end);
-  return v_moved;
-end $$;
-revoke all on function merge_booked_job(uuid, uuid, uuid, text) from public, anon, authenticated;
-
--- -----------------------------------------------------------------------------
--- The signed jobs at a booking's house waiting for their booking (rule (ii) in the header): signed
--- in Koala, with no booking still booked (never had one, or ServiceMinder cancelled it and the
--- customer booked again), not cancelled; not yet started, or started (or finished) by the crew on
--- a day the office typed within 7 days of the booking (the booking was downloaded late; later on,
--- the house is booked for new work).
--- -----------------------------------------------------------------------------
-create or replace function booked_job_waiting_signed(a appointments) returns uuid[]
-language sql stable set search_path = public as $$
-  select coalesce(array_agg(j.id order by j.id), '{}')
-    from jobs j
-   where j.quote_id is not null
-     and (j.status = 'scheduled'
-          or (j.status in ('in_progress', 'completed')
-              and abs((a.starts_at at time zone business_time_zone())::date
-                      - coalesce(j.scheduled_start,
-                                 (j.started_at at time zone business_time_zone())::date,
-                                 (j.completed_at at time zone business_time_zone())::date)) <= 7))
-     and not exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
-                      where b.job_id = j.id and booking_is_active(o))
-     and booking_matches_estimate(a, j.estimate_id)
-$$;
-revoke all on function booked_job_waiting_signed(appointments) from public, anon, authenticated;
-
--- A job with no quote that its bookings' removal cancelled: nothing of it is still booked.
-create or replace function booked_job_closed_by_booking(p_job uuid) returns boolean
-language sql stable set search_path = public as $$
-  select exists (select 1 from jobs j where j.id = p_job and j.quote_id is null and j.status = 'cancelled' and j.cancelled_by_booking)
-$$;
-revoke all on function booked_job_closed_by_booking(uuid) from public, anon, authenticated;
-
--- A booked job's first day (New York date): of its bookings still booked; once the crew started it,
--- of every booking it had (the day its install began). A quote sent after this day is for other
--- work: signing never joins such a job, and its bookings do not take the signed job's.
-create or replace function booked_job_first_day(p_job uuid) returns date
-language sql stable set search_path = public as $$
-  select min((a.starts_at at time zone business_time_zone())::date)
-    from jobs j join job_bookings b on b.job_id = j.id join appointments a on a.id = b.appointment_id
-   where j.id = p_job and (j.started_at is not null or booking_is_active(a))
-$$;
-revoke all on function booked_job_first_day(uuid) from public, anon, authenticated;
-
--- -----------------------------------------------------------------------------
--- A booking's job (see the header): link a booked install not yet on a job, then bring its job's
--- schedule up to date. Returns the job (null: not an install still booked, nor on a job). Only
--- reads the appointment.
--- -----------------------------------------------------------------------------
-create or replace function sync_booked_job(p_appointment uuid) returns uuid
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-  a appointments; v_job uuid; v_cands uuid[]; v_day date; v_street text; v_rule text;
-  v_other uuid; v_live boolean; v_waiting uuid[]; v_sent date;
-begin
+  if not schedule_follows_serviceminder() then return v_out; end if;
   -- One at a time: two imports at once must not both make a job for the same house.
   perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
-  select * into a from appointments where id = p_appointment;
-  if not found then return null; end if;
-
-  select b.job_id into v_job from job_bookings b where b.appointment_id = a.id;
-  if v_job is not null then
-    -- A booking back in ServiceMinder whose removal had cancelled its job (no quote): when the
-    -- customer signed a Koala quote for the house meanwhile, the signed job waiting for its booking
-    -- is the house's job. The cancelled job goes into it, with its bookings, instead of reopening
-    -- beside it.
-    if booking_is_active(a) and booked_job_closed_by_booking(v_job) and booked_job_mergeable(v_job) then
-      v_waiting := booked_job_waiting_signed(a);
-      if cardinality(v_waiting) = 1 then
-        perform merge_booked_job(v_job, v_waiting[1], null, 'signed_job');
-        v_job := v_waiting[1];
-      end if;
-    end if;
-  else
-    if not booking_is_active(a) then return null; end if;
+  for a in select x.* from appointments x
+            where x.kind = 'install' and x.status = 'scheduled'
+              and not exists (select 1 from job_bookings b where b.appointment_id = x.id)
+            order by x.starts_at, x.source, x.external_id
+  loop
     v_day := (a.starts_at at time zone business_time_zone())::date;
-    v_street := booking_street_key(a.street, a.zip);
-
-    -- (i) The same install: same contact and service, the same street, within 7 days of one of a
-    -- job's bookings. Not a job the office cancelled. Several such jobs are one install whose days
-    -- arrived out of order: the first (not started, signed, still scheduled, earliest booked) takes
-    -- the booking, and the others merge into it when they may (booked_job_mergeable).
-    if nullif(btrim(a.external_contact_id), '') is not null then
-      select array_agg(c.id order by c.live desc, c.signed desc, c.scheduled desc, c.first_at, c.id) into v_cands
-        from (select j.id, j.quote_id is not null as signed, j.status = 'scheduled' as scheduled,
-                     (j.status = 'scheduled' or (j.status = 'cancelled' and j.cancelled_by_booking)) as live,
-                     (select min(x.starts_at) from job_bookings xb join appointments x on x.id = xb.appointment_id
-                       where xb.job_id = j.id) as first_at
-                from jobs j
-               where (j.status <> 'cancelled' or j.cancelled_by_booking)
-                 and exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
-                              where b.job_id = j.id
-                                and o.kind = 'install'
-                                and split_part(o.source, '.', 1) = split_part(a.source, '.', 1)
-                                and btrim(o.external_contact_id) = btrim(a.external_contact_id)
-                                and lower(btrim(o.service)) = lower(btrim(a.service))
-                                and (v_street is null or booking_street_key(o.street, o.zip) is null
-                                     or booking_street_key(o.street, o.zip) = v_street)
-                                and abs((o.starts_at at time zone business_time_zone())::date - v_day) <= 7)) c;
-      if cardinality(v_cands) > 0 then
-        -- The customer signed a Koala quote for the house, and its job waits for its booking (rule
-        -- (ii)): when every one is a job with no quote that its booking's removal cancelled, or one
-        -- whose first day is before the quote was sent (other work, as at signing) while this
-        -- booking is on or after that day, the booking is the signed job's. The cancelled jobs go
-        -- into it; the others are left as they are.
-        v_waiting := booked_job_waiting_signed(a);
-        if cardinality(v_waiting) = 1 then
-          select (q.sent_at at time zone business_time_zone())::date into v_sent
-            from jobs j join quotes q on q.id = j.quote_id where j.id = v_waiting[1];
-          if not exists (select 1 from unnest(v_cands) c(id)
-                          where not booked_job_closed_by_booking(c.id)
-                            and not coalesce(v_day >= v_sent
-                                             and exists (select 1 from jobs x where x.id = c.id and x.quote_id is null)
-                                             and booked_job_first_day(c.id) < v_sent, false)) then
-            v_job := v_waiting[1]; v_rule := 'signed_job';
-            foreach v_other in array v_cands loop
-              if booked_job_closed_by_booking(v_other) and booked_job_mergeable(v_other) then
-                perform merge_booked_job(v_other, v_job, null, 'signed_job');
-              end if;
-            end loop;
-          end if;
-        end if;
-        if v_job is null then
-          v_job := v_cands[1]; v_rule := 'same_booking';
-          select (j.status = 'scheduled' or (j.status = 'cancelled' and j.cancelled_by_booking)) into v_live from jobs j where j.id = v_job;
-          -- Only into a job whose schedule still follows its bookings: a started job keeps its days.
-          if v_live then
-            foreach v_other in array v_cands[2:] loop
-              if booked_job_mergeable(v_other) then perform merge_booked_job(v_other, v_job, null, 'same_booking'); end if;
-            end loop;
-          end if;
-        end if;
-      end if;
-    end if;
-
-    -- (ii) The one job signed in Koala for this house that is waiting for its booking
-    -- (booked_job_waiting_signed).
-    if v_job is null then
-      v_waiting := booked_job_waiting_signed(a);
-      if cardinality(v_waiting) = 1 then v_job := v_waiting[1]; v_rule := 'signed_job'; end if;
-    end if;
-
+    select j.id into v_job
+      from jobs j
+     where (j.status in ('scheduled', 'in_progress') or (j.status = 'cancelled' and j.cancelled_by_booking))
+       and exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
+                    where b.job_id = j.id and booking_same_install(o, a))
+     order by j.status = 'cancelled',
+              (select min(abs((o.starts_at at time zone business_time_zone())::date - v_day))
+                 from job_bookings b join appointments o on o.id = b.appointment_id
+                where b.job_id = j.id and booking_same_install(o, a)),
+              (select min(o.starts_at) from job_bookings b join appointments o on o.id = b.appointment_id where b.job_id = j.id),
+              j.id
+     limit 1;
     if v_job is null then
       insert into jobs (quote_id, estimate_id, crew_id, status, scheduled_start, scheduled_days, revenue)
       values (null, null, a.crew_id, 'scheduled', v_day, 1, null)
       returning id into v_job;
-      v_rule := 'new_job';
+      insert into job_bookings (appointment_id, job_id) values (a.id, v_job);
+      perform log_event('job.booked', 'jobs', v_job::text, jsonb_build_object('appointment_id', a.id));
+      perform refresh_booked_job(v_job);
+      v_out := v_out || v_job;
+    else
+      insert into job_bookings (appointment_id, job_id) values (a.id, v_job);
+      perform log_event('job.booking_joined', 'jobs', v_job::text, jsonb_build_object('appointment_id', a.id));
+      if refresh_booked_job(v_job) then v_out := v_out || v_job; end if;
     end if;
-    insert into job_bookings (appointment_id, job_id, linked_by) values (a.id, v_job, null);
-    perform log_event(case when v_rule = 'new_job' then 'job.booked' else 'job.booking_joined' end, 'jobs', v_job::text,
-                      jsonb_build_object('appointment_id', a.id, 'rule', v_rule));
-  end if;
-
-  perform refresh_booked_job(v_job);
-  return v_job;
+  end loop;
+  return v_out;
 end $$;
-comment on function sync_booked_job(uuid) is
-  'Puts a booked install on its job (the same booking, else the one job signed in Koala for the house, else a new job) and keeps the job''s date and crew on its bookings. Only reads the appointment.';
-revoke all on function sync_booked_job(uuid) from public, anon, authenticated;
-grant execute on function sync_booked_job(uuid) to service_role;
+comment on function sync_booked_jobs() is
+  'Puts every install still booked and not on a job on its job (the same install, else a new job), oldest first. Only reads the appointments.';
+revoke all on function sync_booked_jobs() from public, anon, authenticated;
+grant execute on function sync_booked_jobs() to service_role;
 
+-- -----------------------------------------------------------------------------
+-- A signed quote and its booked job: the exact chain (see the header). booked_quote_pairs lists
+-- every (quote, job) the chain allows; attach_booked_quotes puts a quote on its job when the pair
+-- is the only one of both, for the given quotes or jobs.
+-- -----------------------------------------------------------------------------
+create or replace function booked_quote_pairs() returns table (quote_id uuid, job_id uuid)
+language sql stable security definer set search_path = public as $$
+  select distinct q.id, j.id
+    from quotes q
+    join appointments v on v.estimate_id = q.estimate_id
+    join appointments a on a.kind = 'install'
+                       and split_part(a.source, '.', 1) = split_part(v.source, '.', 1)
+                       and btrim(a.external_contact_id) = btrim(v.external_contact_id)
+    join job_bookings b on b.appointment_id = a.id
+    join jobs j on j.id = b.job_id
+   where q.status = 'signed'
+     and v.kind = 'estimate' and nullif(btrim(v.external_contact_id), '') is not null
+     and coalesce(booking_same_house(v.street, v.street2, v.zip, a.street, a.street2, a.zip), false)
+     and j.quote_id is null and j.status in ('scheduled', 'in_progress')
+     and booked_job_first_day(j.id) >= (v.starts_at at time zone business_time_zone())::date
+     -- The quote waits for a booking: on no job, or on a job its booking's removal cancelled.
+     and not exists (select 1 from jobs x where x.quote_id = q.id and not (x.status = 'cancelled' and x.cancelled_by_booking))
+     and not exists (select 1 from job_quote_unlinks u where u.job_id = j.id and u.quote_id = q.id)
+$$;
+revoke all on function booked_quote_pairs() from public, anon, authenticated;
+
+-- Puts a signed quote on a booked job: the job's quote, estimate and price (date, days and crew keep
+-- following the bookings). A job its booking's removal cancelled lets the quote go. Audited.
+create or replace function put_quote_on_job(p_quote uuid, p_job uuid, p_how text) returns uuid
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare q quotes; v_from uuid;
+begin
+  select * into q from quotes where id = p_quote;
+  update jobs set quote_id = null, estimate_id = null, revenue = null
+   where quote_id = p_quote and id <> p_job and status = 'cancelled' and cancelled_by_booking
+  returning id into v_from;
+  update jobs set quote_id = q.id, estimate_id = q.estimate_id, revenue = q.signed_price where id = p_job;
+  delete from job_quote_unlinks where job_id = p_job and quote_id = p_quote;
+  perform log_event('job.quote_linked', 'jobs', p_job::text,
+                    jsonb_build_object('quote_id', q.id, 'estimate_id', q.estimate_id, 'how', p_how, 'from_job', v_from));
+  return v_from;
+end $$;
+revoke all on function put_quote_on_job(uuid, uuid, text) from public, anon, authenticated;
+
+create or replace function attach_booked_quotes(p_quotes uuid[], p_jobs uuid[]) returns int
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare r record; n int := 0;
+begin
+  if not schedule_follows_serviceminder()
+     or (coalesce(cardinality(p_quotes), 0) = 0 and coalesce(cardinality(p_jobs), 0) = 0) then
+    return 0;
+  end if;
+  for r in
+    with p as materialized (select * from booked_quote_pairs())
+    select p.quote_id, p.job_id from p
+     where (p.quote_id = any (coalesce(p_quotes, '{}')) or p.job_id = any (coalesce(p_jobs, '{}')))
+       and (select count(*) from p x where x.quote_id = p.quote_id) = 1
+       and (select count(*) from p x where x.job_id = p.job_id) = 1
+     order by p.job_id
+  loop
+    perform put_quote_on_job(r.quote_id, r.job_id, 'visit');
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+revoke all on function attach_booked_quotes(uuid[], uuid[]) from public, anon, authenticated;
+
+-- -----------------------------------------------------------------------------
+-- The import's trigger: at commit (so a file's rows are all in, whatever their order), every
+-- install not yet on a job goes on one; the job of the changed booking follows it; and a quote goes
+-- on its job when the chain allows (a job made or reopened, a visit linked to an estimate).
+-- -----------------------------------------------------------------------------
 create or replace function tg_appointments_booked_job() returns trigger
 language plpgsql security definer set search_path = public as $$
+declare v_jobs uuid[]; v_job uuid; v_quotes uuid[] := '{}'; v_changed boolean := false;
 begin
-  perform sync_booked_job(new.id);
+  if not schedule_follows_serviceminder() then return null; end if;
+  perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
+  v_jobs := sync_booked_jobs();
+  if tg_op = 'UPDATE' then
+    -- ServiceMinder changed a booking still booked: its date, crew or length, or booked it again.
+    v_changed := booking_is_active(new)
+                 and (old.kind, old.status, old.starts_at, old.crew_id, old.duration_minutes)
+                     is distinct from (new.kind, new.status, new.starts_at, new.crew_id, new.duration_minutes);
+    -- A visit just linked to an estimate: its signed quote may go on the customer's booked job.
+    if new.kind = 'estimate' and old.estimate_id is null and new.estimate_id is not null then
+      v_quotes := array(select q.id from quotes q where q.estimate_id = new.estimate_id and q.status = 'signed');
+    end if;
+  end if;
+  select b.job_id into v_job from job_bookings b where b.appointment_id = new.id;
+  if v_job is not null and refresh_booked_job(v_job, v_changed) then
+    v_jobs := v_jobs || v_job;
+  end if;
+  perform attach_booked_quotes(v_quotes, v_jobs);
   return null;
 end $$;
 drop trigger if exists appointments_booked_job on appointments;
-create trigger appointments_booked_job after insert or update of kind, status, starts_at, crew_id on appointments
-for each row execute function tg_appointments_booked_job();
+create constraint trigger appointments_booked_job after insert or update of kind, status, starts_at, crew_id, duration_minutes, estimate_id
+on appointments deferrable initially deferred for each row execute function tg_appointments_booked_job();
 
 -- -----------------------------------------------------------------------------
 -- The date and crew of a job with a booking still booked follow ServiceMinder: a signed-in user
@@ -587,61 +485,27 @@ create trigger jobs_booked_schedule before update of scheduled_start, scheduled_
 for each row execute function tg_jobs_booked_schedule();
 
 -- -----------------------------------------------------------------------------
--- Signing: join the booked job at the house, else make the job as before (and take its booking).
+-- Signing. Scheduled in ServiceMinder: no job is made; the quote goes on its booked job when the
+-- chain allows, and otherwise waits for the office. Otherwise as before: the job, with no date.
 -- The quote is only read.
 -- -----------------------------------------------------------------------------
 create or replace function tg_quote_signed_job() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare v_job uuid; v_cands uuid[]; v_days numeric;
 begin
   if new.status = 'signed' and old.status is distinct from 'signed' then
-    perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
-    if not exists (select 1 from jobs where quote_id = new.id) then
-      -- The booked jobs at the house with no quote whose first day is the day the quote was sent or
-      -- later (booked_job_first_day): one not started with nothing recorded on it, or one the crew
-      -- already started (or finished): the quote written at the door, or signed by link once the
-      -- job is done. A quote sent after the install began is for other work, also when the install
-      -- was never marked done.
-      select array_agg(j.id) into v_cands
-        from jobs j
-       where j.quote_id is null
-         and ((j.status = 'scheduled' and j.started_at is null
-               and not exists (select 1 from job_actuals x where x.job_id = j.id)
-               and not exists (select 1 from blower_door_tests t where t.job_id = j.id))
-              or (j.status in ('in_progress', 'completed') and j.started_at is not null))
-         and booked_job_first_day(j.id) >= (new.sent_at at time zone business_time_zone())::date
-         and booked_job_matches_estimate(j.id, new.estimate_id);
-      if cardinality(v_cands) = 1 then
-        -- The booked job becomes this quote's job: date, crew and days keep following the booking
-        -- (a started job keeps its dates, its status and the work recorded on it).
-        v_job := v_cands[1];
-        update jobs set quote_id = new.id, estimate_id = new.estimate_id, revenue = new.signed_price where id = v_job;
-        perform log_event('job.quote_joined', 'jobs', v_job::text, jsonb_build_object('quote_id', new.id, 'estimate_id', new.estimate_id));
-      else
-        -- Crew days come from the signed quote's frozen options: the estimate may have been revised
-        -- after the quote was sent. (The live option is only a fallback for snapshots without it.)
-        v_days := coalesce((select (o->>'crewDays')::numeric from jsonb_array_elements(coalesce(new.snapshot->'options', '[]')) o
-                             where o->>'tier' = new.signed_tier::text limit 1),
-                           (select o.crew_days from estimate_options o where o.estimate_id = new.estimate_id and o.tier = new.signed_tier));
-        insert into jobs (quote_id, estimate_id, crew_id, status, revenue, scheduled_days)
-        select new.id, new.estimate_id, e.crew_id, 'scheduled', new.signed_price, v_days
-          from estimates e where e.id = new.estimate_id
-        on conflict (quote_id) do nothing
-        returning id into v_job;
-        -- Its booking, when exactly one install still booked and on no job is at the house.
-        if v_job is not null then
-          select array_agg(a.id) into v_cands
-            from appointments a
-           where booking_is_active(a)
-             and not exists (select 1 from job_bookings b where b.appointment_id = a.id)
-             and booking_matches_estimate(a, new.estimate_id);
-          if cardinality(v_cands) = 1 then
-            insert into job_bookings (appointment_id, job_id, linked_by) values (v_cands[1], v_job, null);
-            perform log_event('job.booking_joined', 'jobs', v_job::text, jsonb_build_object('appointment_id', v_cands[1], 'rule', 'signed_job'));
-            perform refresh_booked_job(v_job);
-          end if;
-        end if;
-      end if;
+    if schedule_follows_serviceminder() then
+      perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
+      perform attach_booked_quotes(array[new.id], '{}');
+    else
+      -- Crew days come from the signed quote's frozen options: the estimate may have been revised
+      -- after the quote was sent. (The live option is only a fallback for snapshots without it.)
+      insert into jobs (quote_id, estimate_id, crew_id, status, revenue, scheduled_days)
+      select new.id, new.estimate_id, e.crew_id, 'scheduled', new.signed_price,
+             coalesce((select (o->>'crewDays')::numeric from jsonb_array_elements(coalesce(new.snapshot->'options', '[]')) o
+                        where o->>'tier' = new.signed_tier::text limit 1),
+                      (select o.crew_days from estimate_options o where o.estimate_id = new.estimate_id and o.tier = new.signed_tier))
+        from estimates e where e.id = new.estimate_id
+      on conflict (quote_id) do nothing;
     end if;
     update estimates set decided_at = coalesce(decided_at, now()) where id = new.estimate_id;
   end if;
@@ -649,109 +513,64 @@ begin
 end $$;
 
 -- -----------------------------------------------------------------------------
--- The office's corrections (owner and office): put a booking on another job, or on a job of its own.
--- Moving the booking of a job with no quote moves the whole job: its other bookings come along and
--- the emptied job goes, which it may only when nothing was recorded on it (actuals, tests, a start).
--- When something was, and this job is a signed one with nothing of its own (signed after the crew
--- started), the quote goes on that job instead and this one goes. Moving a signed job's booking
--- moves that booking alone. Every change is in the audit log.
+-- The office's link (owner and office): a signed quote onto a booked job, or off it again. Only the
+-- job's quote, estimate and price change; no job is made, merged, cancelled or deleted. Audited.
 -- -----------------------------------------------------------------------------
-create or replace function link_job_booking(p_job uuid, p_appointment uuid) returns jsonb
+create or replace function link_job_quote(p_job uuid, p_quote uuid) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare j jobs; k jobs; a appointments; v_from uuid; v_moved uuid[];
+declare j jobs; q quotes; h jobs; v_from uuid;
 begin
   if not has_role('owner', 'office') then
-    raise exception 'only the office or the owner can link bookings' using errcode = '42501';
+    raise exception 'only the office or the owner can link a quote to a job' using errcode = '42501';
   end if;
   perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
   select * into j from jobs where id = p_job for update;
   if not found then raise exception 'job not found' using errcode = 'P0002'; end if;
-  select * into a from appointments where id = p_appointment;
-  if not found then raise exception 'booking not found' using errcode = 'P0002'; end if;
-  if a.kind <> 'install' then raise exception 'only an install booking can be a job''s booking' using errcode = '22023'; end if;
+  select * into q from quotes where id = p_quote;
+  if not found then raise exception 'quote not found' using errcode = 'P0002'; end if;
+  if j.quote_id = q.id then return jsonb_build_object('job_id', j.id, 'quote_id', q.id, 'from_job', null); end if;
+  if q.status <> 'signed' then raise exception 'only a signed quote goes on a job' using errcode = '22023'; end if;
+  if j.quote_id is not null then raise exception 'this job already has a quote' using errcode = '22023'; end if;
   if j.status = 'cancelled' then raise exception 'this job is cancelled' using errcode = '22023'; end if;
-
-  select b.job_id into v_from from job_bookings b where b.appointment_id = a.id;
-  if v_from = p_job then
-    return jsonb_build_object('job_id', p_job, 'moved', '[]'::jsonb);
+  select * into h from jobs where quote_id = q.id;
+  if found and not (h.status = 'cancelled' and h.cancelled_by_booking) then
+    raise exception 'this quote is on another job' using errcode = '22023';
   end if;
-
-  if v_from is null then
-    insert into job_bookings (appointment_id, job_id, linked_by) values (a.id, p_job, auth.uid());
-    v_moved := array[a.id];
-  else
-    select * into k from jobs where id = v_from for update;
-    if k.quote_id is null then
-      if k.started_at is not null or k.status in ('in_progress', 'completed')
-         or exists (select 1 from job_actuals x where x.job_id = k.id)
-         or exists (select 1 from blower_door_tests t where t.job_id = k.id) then
-        -- The crew already works the booked job, and this is a signed job with nothing of its own
-        -- (no booking, not started, nothing recorded; signed after the crew started): the signed
-        -- quote goes on the booked job (its estimate, revenue and the office's notes), and the
-        -- signed job goes. The answer's job_id is the job the quote and the booking are on now.
-        if j.quote_id is not null and j.status = 'scheduled' and j.started_at is null
-           and not exists (select 1 from job_bookings b where b.job_id = j.id)
-           and not exists (select 1 from job_actuals x where x.job_id = j.id)
-           and not exists (select 1 from blower_door_tests t where t.job_id = j.id) then
-          delete from jobs where id = j.id;
-          update jobs set quote_id = j.quote_id, estimate_id = j.estimate_id, revenue = j.revenue,
-                          crew_notes = case when j.crew_notes is null then crew_notes
-                                            else left(concat_ws(E'\n', crew_notes, j.crew_notes), 2000) end
-           where id = k.id;
-          perform log_event('job.quote_joined', 'jobs', k.id::text,
-                            jsonb_build_object('quote_id', j.quote_id, 'estimate_id', j.estimate_id, 'from_job', j.id, 'appointment_id', a.id));
-          perform log_event('job.merged_into', 'jobs', j.id::text, jsonb_build_object('job_id', k.id, 'quote_id', j.quote_id));
-          return jsonb_build_object('job_id', k.id, 'moved', '[]'::jsonb, 'from_job', j.id);
-        end if;
-        raise exception 'the booking''s job has work recorded on it' using errcode = '22023';
-      end if;
-      v_moved := merge_booked_job(k.id, p_job, auth.uid());
-    else
-      update job_bookings set job_id = p_job, linked_at = now(), linked_by = auth.uid() where appointment_id = a.id;
-      v_moved := array[a.id];
-      perform refresh_booked_job(k.id);
-    end if;
-  end if;
-  perform log_event('job.link_booking', 'jobs', p_job::text,
-                    jsonb_build_object('appointment_id', a.id, 'from_job', v_from, 'appointments', to_jsonb(v_moved)));
-  perform refresh_booked_job(p_job);
-  return jsonb_build_object('job_id', p_job, 'moved', to_jsonb(v_moved), 'from_job', v_from);
+  v_from := put_quote_on_job(q.id, j.id, 'office');
+  return jsonb_build_object('job_id', j.id, 'quote_id', q.id, 'from_job', v_from);
 end $$;
-comment on function link_job_booking(uuid, uuid) is
-  'Office and owner: puts an install booking on this job (a job with no quote comes along whole and goes; a signed job''s booking moves alone; a started job with no quote takes this empty signed job''s quote, and this job goes). Answers the job it is on. Audited.';
-revoke all on function link_job_booking(uuid, uuid) from public, anon;
-grant execute on function link_job_booking(uuid, uuid) to authenticated;
+comment on function link_job_quote(uuid, uuid) is
+  'Office and owner: puts a signed quote (waiting for a booking) on a booked job with none. Only the job''s quote, estimate and price change. Audited.';
+revoke all on function link_job_quote(uuid, uuid) from public, anon;
+grant execute on function link_job_quote(uuid, uuid) to authenticated;
 
-create or replace function unlink_job_booking(p_appointment uuid) returns jsonb
+create or replace function unlink_job_quote(p_job uuid) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare j jobs; a appointments; v_job uuid; v_new uuid;
+declare j jobs;
 begin
   if not has_role('owner', 'office') then
-    raise exception 'only the office or the owner can unlink bookings' using errcode = '42501';
+    raise exception 'only the office or the owner can unlink a quote' using errcode = '42501';
   end if;
   perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
-  select * into a from appointments where id = p_appointment;
-  if not found then raise exception 'booking not found' using errcode = 'P0002'; end if;
-  select b.job_id into v_job from job_bookings b where b.appointment_id = a.id;
-  if v_job is null then return jsonb_build_object('job_id', null); end if;
-  select * into j from jobs where id = v_job for update;
-  if j.quote_id is null and not exists (select 1 from job_bookings b where b.job_id = v_job and b.appointment_id <> a.id) then
-    raise exception 'this is the job''s only booking' using errcode = '22023';
+  select * into j from jobs where id = p_job for update;
+  if not found then raise exception 'job not found' using errcode = 'P0002'; end if;
+  if j.quote_id is null then return jsonb_build_object('job_id', j.id, 'quote_id', null); end if;
+  if not exists (select 1 from job_bookings b where b.job_id = j.id) then
+    raise exception 'a job signed in Koala with no booking keeps its quote' using errcode = '22023';
   end if;
-  -- The booking becomes a job of its own (every booked install is a job).
-  insert into jobs (quote_id, estimate_id, crew_id, status, scheduled_start, scheduled_days, revenue)
-  values (null, null, a.crew_id, 'scheduled', (a.starts_at at time zone business_time_zone())::date, 1, null)
-  returning id into v_new;
-  update job_bookings set job_id = v_new, linked_at = now(), linked_by = auth.uid() where appointment_id = a.id;
-  perform log_event('job.unlink_booking', 'jobs', v_job::text, jsonb_build_object('appointment_id', a.id, 'to_job', v_new));
-  perform refresh_booked_job(v_job);
-  perform refresh_booked_job(v_new);
-  return jsonb_build_object('job_id', v_new, 'from_job', v_job);
+  if exists (select 1 from job_actuals x where x.job_id = j.id and x.area_id is not null) then
+    raise exception 'the crew recorded actuals on the quote''s areas' using errcode = '22023';
+  end if;
+  update jobs set quote_id = null, estimate_id = null, revenue = null where id = j.id;
+  insert into job_quote_unlinks (job_id, quote_id, unlinked_by) values (j.id, j.quote_id, auth.uid())
+  on conflict (job_id, quote_id) do update set unlinked_by = excluded.unlinked_by, unlinked_at = now();
+  perform log_event('job.quote_unlinked', 'jobs', j.id::text, jsonb_build_object('quote_id', j.quote_id, 'estimate_id', j.estimate_id));
+  return jsonb_build_object('job_id', j.id, 'quote_id', j.quote_id);
 end $$;
-comment on function unlink_job_booking(uuid) is
-  'Office and owner: takes a booking off its job and makes it a job of its own (not the only booking of a job with no quote). Audited.';
-revoke all on function unlink_job_booking(uuid) from public, anon;
-grant execute on function unlink_job_booking(uuid) to authenticated;
+comment on function unlink_job_quote(uuid) is
+  'Office and owner: takes the quote off a booked job (it waits for a booking again; Koala never puts it back on this job by itself). Audited.';
+revoke all on function unlink_job_quote(uuid) from public, anon;
+grant execute on function unlink_job_quote(uuid) to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Crews: a job is a crew's when it is assigned to the crew, or one of its bookings still booked is
@@ -770,7 +589,8 @@ revoke all on function is_crew_job(uuid) from public, anon;
 grant execute on function is_crew_job(uuid) to authenticated;
 
 -- As before, with the crew check through is_crew_job (a second crew too). A job set back to
--- scheduled takes its booking's date and crew again.
+-- scheduled takes its booking's date and crew again. The owner and the office may reopen a
+-- cancelled job ServiceMinder still has booked.
 create or replace function crew_set_job_status(p_job_id uuid, p_status job_status)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v jobs;
@@ -783,13 +603,18 @@ begin
   if not ((v.status = 'scheduled' and p_status = 'in_progress')
        or (v.status = 'in_progress' and p_status in ('completed', 'scheduled'))
        or (v.status = 'completed' and p_status = 'in_progress' and has_role('owner', 'office'))
-       or (p_status = 'cancelled' and has_role('owner', 'office'))) then
+       or (p_status = 'cancelled' and has_role('owner', 'office'))
+       or (v.status = 'cancelled' and p_status = 'scheduled' and has_role('owner', 'office')
+           and exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                        where b.job_id = p_job_id and booking_is_active(a)))) then
     raise exception 'cannot move a job from % to %', v.status, p_status using errcode = '22023';
   end if;
   update jobs set
     status       = p_status,
     started_at   = case when p_status = 'in_progress' then coalesce(started_at, now()) else started_at end,
-    completed_at = case when p_status = 'completed' then now() else null end
+    completed_at = case when p_status = 'completed' then now() else null end,
+    -- The office's own cancel or reopen: no longer the booking's doing.
+    cancelled_by_booking = case when p_status = status then cancelled_by_booking else false end
   where id = p_job_id
   returning * into v;
   perform log_event('job.status', 'jobs', p_job_id::text, jsonb_build_object('status', p_status));
@@ -862,9 +687,9 @@ left join estimate_areas a  on a.id = sa.area_id;
 -- crew_booked_job_view: every job with a booking, one row per job, as a crew reads it: the job's
 -- status and schedule, and the booking it shows (the earliest still booked, else the latest) with
 -- every text through the booking strippers (as crew_appointment_view). booking_days: every day its
--- bookings still booked cover (booking_day_list); appointment_ids: every booking of the job (the crew app hides them as bookings). No price
--- and no revenue anywhere. Owner and office read every job; a crew its own (is_crew_job) once it
--- has a date or has started.
+-- bookings still booked cover (booking_day_list); appointment_ids: every booking of the job (the
+-- crew app hides them as bookings). No price and no revenue anywhere. Owner and office read every
+-- job; a crew its own (is_crew_job) once it has a date or has started.
 -- -----------------------------------------------------------------------------
 create or replace view crew_booked_job_view with (security_barrier = true) as
 with jb as (
@@ -1012,13 +837,14 @@ revoke all on function blower_door_context(uuid, uuid) from public, anon;
 grant execute on function blower_door_context(uuid, uuid) to authenticated;
 
 -- -----------------------------------------------------------------------------
--- Every install already imported: one job per booked house (the rules above, oldest first). Reads
--- the appointments; running it again changes nothing.
+-- A franchise with a ServiceMinder download (or email) already in Koala schedules there: every
+-- install already imported goes on its job (the rules above, oldest first). Reads the appointments;
+-- running it again changes nothing.
 -- -----------------------------------------------------------------------------
-do $$
-declare r record;
-begin
-  for r in select id from appointments where kind = 'install' order by starts_at, source, external_id loop
-    perform sync_booked_job(r.id);
-  end loop;
-end $$;
+insert into app_settings (key, value, description)
+select 'schedule.source', to_jsonb('serviceminder'::text),
+       'Where installs are scheduled: "serviceminder" (each install booked in ServiceMinder is a job, and a quote signed in Koala waits for its booking) or "koala" (signing makes the job; the office dates it).'
+ where exists (select 1 from appointment_imports i where split_part(i.source, '.', 1) = 'serviceminder')
+    or exists (select 1 from appointments a where split_part(a.source, '.', 1) = 'serviceminder')
+on conflict (key) do nothing;
+do $$ begin perform attach_booked_quotes('{}', sync_booked_jobs()); end $$;

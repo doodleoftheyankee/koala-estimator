@@ -82,6 +82,9 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
                         (select count(*) from appointments a where a.kind = 'install' and a.status = 'scheduled'
                             and not exists (select 1 from job_bookings b where b.appointment_id = a.id))")
   if [ "$CHECKS" != "8,8,0" ]; then echo "  THE BACKFILL DID NOT MAKE ONE JOB PER BOOKED INSTALL: $CHECKS"; exit 1; fi
+  SOURCE=$(q $A "select value #>> '{}' from app_settings where key = 'schedule.source'")
+  echo "  schedule.source (a ServiceMinder download is in: installs are scheduled there): $SOURCE"
+  if [ "$SOURCE" != serviceminder ]; then echo "  THE MIGRATION DID NOT TURN ON SCHEDULING IN SERVICEMINDER"; exit 1; fi
 fi
 for f in $NEW; do echo "  second run: $f"; apply_file $A "$f"; done
 snapshot $A 2-second
@@ -117,19 +120,21 @@ echo "  appointments_apply_import: the service role only; import_appointments an
 # Booked jobs (20261205000001_booked_jobs.sql): the public has nothing on job_bookings or the booked
 # job view; signed-in users only read them (RLS and the view decide what); only the import's trigger
 # and the server run the booking sync.
-BJ_TABLES='(job_bookings|crew_booked_job_view)'
-echo "  job_bookings and crew_booked_job_view grants (anon must not be listed; authenticated only reads):"
+BJ_TABLES='(job_bookings|crew_booked_job_view|job_quote_unlinks)'
+echo "  job_bookings, crew_booked_job_view and job_quote_unlinks grants (anon must not be listed; authenticated only reads):"
 grep -E " $BJ_TABLES " "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
 if grep -qE "^anon $BJ_TABLES " "$OUT/2-second.grants.txt"; then echo "  BOOKED JOBS GRANTED TO THE PUBLIC"; exit 1; fi
 if grep -qE "^authenticated $BJ_TABLES .*(INSERT|UPDATE|DELETE|TRUNCATE)" "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS CAN WRITE JOB BOOKINGS"; exit 1; fi
-if [ -n "$(q $A "select 1 from pg_proc where proname = 'sync_booked_job'")" ]; then
-  BJ_FN=$(q $A "select has_function_privilege('authenticated', 'sync_booked_job(uuid)', 'execute')
-                    or has_function_privilege('anon', 'sync_booked_job(uuid)', 'execute')
-                    or has_function_privilege('authenticated', 'refresh_booked_job(uuid)', 'execute')
-                    or has_function_privilege('anon', 'link_job_booking(uuid, uuid)', 'execute')
-                    or has_function_privilege('anon', 'unlink_job_booking(uuid)', 'execute')")
+if [ -n "$(q $A "select 1 from pg_proc where proname = 'sync_booked_jobs'")" ]; then
+  BJ_FN=$(q $A "select has_function_privilege('authenticated', 'sync_booked_jobs()', 'execute')
+                    or has_function_privilege('anon', 'sync_booked_jobs()', 'execute')
+                    or has_function_privilege('authenticated', 'refresh_booked_job(uuid, boolean)', 'execute')
+                    or has_function_privilege('authenticated', 'attach_booked_quotes(uuid[], uuid[])', 'execute')
+                    or has_function_privilege('anon', 'link_job_quote(uuid, uuid)', 'execute')
+                    or has_function_privilege('anon', 'unlink_job_quote(uuid)', 'execute')
+                    or not has_function_privilege('authenticated', 'link_job_quote(uuid, uuid)', 'execute')")
   if [ "$BJ_FN" != f ]; then echo "  BOOKED JOB FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
-  echo "  sync_booked_job and refresh_booked_job: never a signed-in user or the public; link_job_booking and unlink_job_booking: signed-in users only"
+  echo "  sync_booked_jobs, refresh_booked_job and attach_booked_quotes: never a signed-in user or the public; link_job_quote and unlink_job_quote: signed-in users only"
 fi
 # Satellite lookups (20261202000001_roof_lookup_choices.sql): the public has nothing; signed-in users
 # read (RLS decides which) and update only the house check and the choices; only the server writes the rest.
@@ -178,12 +183,14 @@ SQL
 done
 q $A "delete from profiles where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2'); delete from auth.users where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2')" >/dev/null
 
-# The made-up bookings out again (the SQL tests import December bookings of their own).
+# The made-up bookings out again (the SQL tests import December bookings of their own), and the
+# setting the migration turned on for them: the SQL tests start where a fresh database starts.
 q $A "begin;
       delete from job_bookings where appointment_id in (select id from appointments where content_hash like 'release-%');
       delete from jobs j where j.quote_id is null and not exists (select 1 from job_bookings b where b.job_id = j.id);
       delete from appointments where content_hash like 'release-%';
       delete from crews where id = '00000000-0000-0000-0000-00000000fca1';
+      delete from app_settings where key = 'schedule.source';
       commit;" >/dev/null
 echo "  SQL tests on this database (after tests/sql/01_grants.sql, as npm run test:db does):"
 apply_file $A tests/sql/01_grants.sql

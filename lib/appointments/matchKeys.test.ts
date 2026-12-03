@@ -1,10 +1,11 @@
-// Matching a booking to a customer: the same keys as the database (booking_phone_key,
-// booking_email_key, booking_street_key; tests/sql/81_visit_links.test.sql checks the same examples
-// there). Made-up people, 555 numbers and example streets only.
+// Matching a booking to a customer: the street and house keys are the database's too
+// (booking_street_key, booking_house_key, booking_unit_key, booking_same_house;
+// tests/sql/81_visit_links.test.sql checks the same examples there). Made-up people, 555 numbers and
+// example streets only.
 import { describe, expect, it } from 'vitest';
 import { emailKey, houseKey, matchedOn, matchKeys, phoneKey, sameCustomer, sameHouse, streetKey, unitKey } from './matchKeys';
 
-// The same examples as tests/sql/81_visit_links.test.sql, with what the database answers.
+// The street examples are tests/sql/81_visit_links.test.sql's too, with what the database answers.
 const PHONE_CASES: Array<[string | null, string | null]> = [
   ['(555) 010-0142', '5550100142'],
   ['+1 555.010.0142', '5550100142'],
@@ -27,7 +28,7 @@ const STREET_CASES: Array<[string | null, string | null, string | null]> = [
   [null, null, null],
 ];
 
-describe('the keys, as the database makes them', () => {
+describe('the keys', () => {
   it.each(PHONE_CASES)('phone %j -> %j', (p, key) => expect(phoneKey(p)).toBe(key));
   it.each(EMAIL_CASES)('email %j -> %j', (e, key) => expect(emailKey(e)).toBe(key));
   it.each(STREET_CASES)('street %j, ZIP %j -> %j', (s, z, key) => expect(streetKey(s, z)).toBe(key));
