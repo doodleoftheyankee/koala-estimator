@@ -77,10 +77,10 @@ create function pg_temp.as_crew(p_who text) returns void language sql as $$
   select set_config('request.jwt.claim.sub', p_who, false)
 $$;
 -- A Koala quote sent to a customer for a house (ZIP 19713): customer, property, estimate (crew A)
--- and quote n (2 crew days, $5,000), sent at p_sent (now by default), and the quote signed as the
--- sign route writes it.
+-- and quote n (2 crew days, $5,000), sent at p_sent (Mar 1, 2027 by default), and the quote signed
+-- as the sign route writes it.
 create function pg_temp.quote(n int, p_first text, p_last text, p_phone text, p_email text, p_street text,
-                              p_sent timestamptz default now()) returns uuid
+                              p_sent timestamptz default '2027-03-01T14:00:00Z') returns uuid
 language plpgsql as $$
 declare k text := lpad(n::text, 2, '0');
 begin
@@ -101,10 +101,12 @@ end $$;
 create function pg_temp.estimate(n int) returns uuid language sql as $$
   select ('e8200000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid
 $$;
--- Signs quote n; returns its job.
-create function pg_temp.sign(n int) returns uuid language plpgsql as $$
+-- Signs quote n at p_at; returns its job. Quotes are sent (quote) and signed on fixed days, by
+-- default before every booking in this file: which booked job a quote joins depends on the day it
+-- was sent, so the tests read the same on any day.
+create function pg_temp.sign(n int, p_at timestamptz default '2027-03-01T15:00:00Z') returns uuid language plpgsql as $$
 begin
-  update quotes set status = 'signed', signed_tier = 'better', signed_price = 5000, signed_at = now(), signer_name = 'Signer Sample'
+  update quotes set status = 'signed', signed_tier = 'better', signed_price = 5000, signed_at = p_at, signer_name = 'Signer Sample'
    where id = ('f8200000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid;
   return (select id from jobs where estimate_id = pg_temp.estimate(n));
 end $$;
@@ -252,7 +254,7 @@ values ('f8200000-0000-0000-0000-000000000001', 'e8200000-0000-0000-0000-0000000
         '{"options": [{"tier": "better", "crewDays": 2, "price": 6100}]}', 'br-token-1', now() + interval '10 days', :'office');
 select set_config('br.quotes', pg_temp.quotes_md5(), false);
 select set_config('br.appts', pg_temp.appts_md5(), false);
-update quotes set status = 'signed', signed_tier = 'better', signed_price = 6100, signed_at = now(), signer_name = 'Alex Sample'
+update quotes set status = 'signed', signed_tier = 'better', signed_price = 6100, signed_at = '2027-03-01T15:00:00Z', signer_name = 'Alex Sample'
  where id = 'f8200000-0000-0000-0000-000000000001';
 do $$ begin
   assert (select array_agg(id) from jobs where estimate_id = 'e8200000-0000-0000-0000-000000000001') = pg_temp.jobs_of('bra'),
@@ -766,7 +768,8 @@ select pg_temp.as_crew('');
 insert into job_actuals (id, job_id, actual_hours, actual_days, actual_crew_size, entered_by)
 values ('a8200000-0000-0000-0000-0000000000f1', current_setting('br.di_booked')::uuid, 14, 1, 2, :'crewa');
 select set_config('br.appts', pg_temp.appts_md5(), false);
-select pg_temp.sign(30), pg_temp.sign(31), pg_temp.sign(32), pg_temp.sign(33);
+select pg_temp.sign(30, '2027-04-12T16:00:00Z'), pg_temp.sign(31, '2027-04-13T23:00:00Z'), pg_temp.sign(32, '2027-04-09T15:00:00Z'),
+       pg_temp.sign(33, '2027-04-15T18:00:00Z');
 do $$ declare j jobs; begin
   j := pg_temp.job('brp', '92000001');
   assert j.id = current_setting('br.di_booked')::uuid and j.quote_id = 'f8200000-0000-0000-0000-000000000030' and j.estimate_id = pg_temp.estimate(30)
@@ -816,6 +819,94 @@ do $$ begin
   assert (select count(*) from crew_booked_job_view where street = '270 Example Rd') = 1
      and (select count(*) from crew_booked_job_view where street = '276 Example Rd') = 1
      and (select bool_and(signed) from crew_booked_job_view where street in ('270 Example Rd', '272 Example Rd', '276 Example Rd')), 'one signed card per house';
+end $$;
+reset role;
+select pg_temp.as_crew('');
+
+-- ---------------------------------------------------------------------------
+-- A quote joins a booked job only when it was sent before the job's first booked day or on it (New
+-- York days). A house's past install, never marked done in Koala, is not the job of a quote sent
+-- after it: that quote is for other work. Its job waits for its own booking, which joins it, also
+-- when that booking is within 7 days of the past one. A quote sent before the install is its quote,
+-- even signed once the work is done.
+-- ---------------------------------------------------------------------------
+-- 280 (K-105): Apr 1, never marked done; a quote for more work sent Apr 6, signed Apr 7; its
+-- install booked Apr 21. 282 (K-106): booked Apr 7, the quote written at the door at 10 PM that day
+-- (Apr 8 in UTC). 284 (K-107): 3 days from Apr 5, quote sent Mar 25, signed on the last day.
+-- 286 (K-108): Apr 2, quote sent Mar 25, signed Apr 7 once the work was done. 288 (K-109): Apr 1
+-- and Apr 2, never marked done; a quote sent and signed Apr 3; its install booked Apr 6.
+-- 290 (K-110): Apr 1; a quote sent and signed Apr 5; a day added to the old install on Apr 4.
+select pg_temp.put('brq', '93000001', 'K-105', '2027-04-01T12:00:00Z', 'Hal Sample', '(555) 010-0205', '280 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brq', '93000011', 'K-106', '2027-04-07T12:00:00Z', 'Ivy Sample', '(555) 010-0206', '282 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brq', '93000021', 'K-107', '2027-04-05T12:00:00Z', 'Jo Sample', '(555) 010-0207', '284 Example Rd', 'a8200000-0000-0000-0000-000000000001',
+  '{"duration_minutes": 4320, "duration_text": "3 days"}');
+select pg_temp.put('brq', '93000031', 'K-108', '2027-04-02T12:00:00Z', 'Kit Sample', '(555) 010-0208', '286 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brq', '93000041', 'K-109', '2027-04-01T12:00:00Z', 'Lu Sample', '(555) 010-0209', '288 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brq', '93000042', 'K-109', '2027-04-02T12:00:00Z', 'Lu Sample', '(555) 010-0209', '288 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brq', '93000051', 'K-110', '2027-04-01T12:00:00Z', 'Mo Sample', '(555) 010-0210', '290 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('brq');
+select set_config('br.hal_old', pg_temp.job_of('brq', '93000001')::text, false);
+select set_config('br.lu_old', pg_temp.job_of('brq', '93000041')::text, false);
+select set_config('br.mo_old', pg_temp.job_of('brq', '93000051')::text, false);
+select pg_temp.quote(34, 'Hal', 'Sample', '(555) 010-0205', null, '280 Example Rd', '2027-04-06T15:00:00Z');
+select pg_temp.quote(35, 'Ivy', 'Sample', '(555) 010-0206', null, '282 Example Rd', '2027-04-08T02:00:00Z');
+select pg_temp.quote(36, 'Jo', 'Sample', '(555) 010-0207', null, '284 Example Rd', '2027-03-25T15:00:00Z');
+select pg_temp.quote(37, 'Kit', 'Sample', '(555) 010-0208', null, '286 Example Rd', '2027-03-25T15:00:00Z');
+select pg_temp.quote(38, 'Lu', 'Sample', '(555) 010-0209', null, '288 Example Rd', '2027-04-03T15:00:00Z');
+select pg_temp.quote(39, 'Mo', 'Sample', '(555) 010-0210', null, '290 Example Rd', '2027-04-05T15:00:00Z');
+select set_config('br.appts', pg_temp.appts_md5(), false);
+select set_config('br.hal', pg_temp.sign(34, '2027-04-07T14:00:00Z')::text, false);
+select set_config('br.ivy', pg_temp.sign(35, '2027-04-08T02:05:00Z')::text, false);
+select set_config('br.jo', pg_temp.sign(36, '2027-04-07T20:00:00Z')::text, false);
+select set_config('br.kit', pg_temp.sign(37, '2027-04-07T14:00:00Z')::text, false);
+select set_config('br.lu', pg_temp.sign(38, '2027-04-03T16:00:00Z')::text, false);
+select set_config('br.mo', pg_temp.sign(39, '2027-04-05T16:00:00Z')::text, false);
+do $$ declare j jobs; begin
+  j := (select x from jobs x where x.id = current_setting('br.hal')::uuid);
+  assert j.id <> current_setting('br.hal_old')::uuid and j.scheduled_start is null and j.scheduled_days = 2,
+    'a quote sent after the install is not its quote: a signed job with no date: ' || row_to_json(j)::text;
+  assert (pg_temp.job('brq', '93000001')).quote_id is null and (pg_temp.job('brq', '93000001')).scheduled_start = '2027-04-01',
+    'the past job is left as it was';
+  assert pg_temp.job_of('brq', '93000011') = current_setting('br.ivy')::uuid, 'a quote sent on the first day (New York) joins';
+  assert pg_temp.job_of('brq', '93000021') = current_setting('br.jo')::uuid, 'a quote sent before a 3-day install joins on its last day';
+  assert pg_temp.job_of('brq', '93000031') = current_setting('br.kit')::uuid and (pg_temp.job('brq', '93000031')).scheduled_start = '2027-04-02',
+    'a quote sent before the install joins it, signed once the work is done';
+  assert current_setting('br.lu')::uuid <> current_setting('br.lu_old')::uuid and pg_temp.job_of('brq', '93000042') = current_setting('br.lu_old')::uuid,
+    'Lu''s quote (sent after the 2-day install began) is a job of its own';
+  assert current_setting('br.mo')::uuid <> current_setting('br.mo_old')::uuid, 'Mo''s too';
+  assert pg_temp.appts_md5() = current_setting('br.appts'), 'signing writes no appointment';
+end $$;
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+-- The installs booked for the quotes: Hal's Apr 21, Lu's Apr 6 (within 7 days of the past one).
+-- Mo's old install gets a day on Apr 4, before his quote was sent: still the old install's.
+select pg_temp.put('brq', '93000002', 'K-105', '2027-04-21T12:00:00Z', 'Hal Sample', '(555) 010-0205', '280 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brq', '93000043', 'K-109', '2027-04-06T12:00:00Z', 'Lu Sample', '(555) 010-0209', '288 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brq', '93000052', 'K-110', '2027-04-04T12:00:00Z', 'Mo Sample', '(555) 010-0210', '290 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('brq');
+do $$ declare j jobs; begin
+  j := pg_temp.job('brq', '93000002');
+  assert j.id = current_setting('br.hal')::uuid and j.scheduled_start = '2027-04-21' and j.scheduled_days = 1,
+    'Hal''s install joins his signed job: ' || row_to_json(j)::text;
+  assert pg_temp.job_of('brq', '93000001') = current_setting('br.hal_old')::uuid, 'the past job keeps its booking';
+  j := pg_temp.job('brq', '93000043');
+  assert j.id = current_setting('br.lu')::uuid and j.scheduled_start = '2027-04-06' and j.scheduled_days = 1,
+    'Lu''s install, 5 days after the past one, joins his signed job: ' || row_to_json(j)::text;
+  j := (select x from jobs x where x.id = current_setting('br.lu_old')::uuid);
+  assert j.quote_id is null and j.status = 'scheduled' and j.scheduled_start = '2027-04-01' and j.scheduled_days = 2,
+    'the past job keeps its two days: ' || row_to_json(j)::text;
+  assert pg_temp.job_of('brq', '93000052') = current_setting('br.mo_old')::uuid
+     and (select scheduled_start from jobs where id = current_setting('br.mo')::uuid) is null,
+    'a day booked before the quote was sent stays with the old install; the signed job still waits';
+  assert cardinality(pg_temp.jobs_of('brq')) = 8, 'eight jobs: two each at 280, 288 and 290, one each at 282, 284 and 286';
+  assert pg_temp.quotes_md5() = current_setting('br.quotes'), 'the import writes no quote';
+end $$;
+set role authenticated;
+select pg_temp.as_crew(:'crewa');
+do $$ begin
+  assert (select count(*) from crew_booked_job_view where street = '280 Example Rd' and scheduled_start = '2027-04-21' and signed) = 1,
+    'crew A goes to 280 on Apr 21 with the signed job';
+  assert (select count(*) from crew_booked_job_view where street = '288 Example Rd' and scheduled_start = '2027-04-06' and signed) = 1,
+    'and to 288 on Apr 6';
 end $$;
 reset role;
 select pg_temp.as_crew('');

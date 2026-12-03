@@ -473,9 +473,11 @@ select ('e8000000-0000-0000-0000-00000000000' || n)::uuid, ('b8000000-0000-0000-
        ('b8000000-0000-0000-0000-00000000010' || n)::uuid, :'est', 'sent', (select id from coefficient_sets where status = 'active'), '{}', 'bj-' || n,
        'a8000000-0000-0000-0000-000000000003'
   from generate_series(1, 4) n;
-insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by)
+-- Sent (and below signed) on a fixed day before every booking here: which booked job a quote joins
+-- depends on the day it was sent, so the tests read the same on any day.
+insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by, sent_at)
 select ('f8000000-0000-0000-0000-00000000000' || n)::uuid, ('e8000000-0000-0000-0000-00000000000' || n)::uuid, 1, 'sent', 'x/v1.pdf', 'sha-bj-' || n,
-       '{"options": [{"tier": "better", "crewDays": 3, "price": 6100}]}', 'bj-token-' || n, now() + interval '10 days', :'est'
+       '{"options": [{"tier": "better", "crewDays": 3, "price": 6100}]}', 'bj-token-' || n, '2027-01-14T14:00:00Z', :'est', '2027-01-04T14:00:00Z'
   from generate_series(1, 4) n;
 
 select pg_temp.bj_put('BJ-20', 'K-20', 'Attic Insulation', '2027-01-26T14:00:00Z', 'Alex Sample', '555.010.0120', '12 Example Road', '19806', 'a8000000-0000-0000-0000-000000000001');
@@ -491,13 +493,13 @@ declare v_without text;
 begin
   begin
     alter table quotes disable trigger quotes_signed_job;
-    update quotes set status = 'signed', signed_tier = 'better', signed_price = 6100, signed_at = now(), signer_name = 'Alex Sample'
+    update quotes set status = 'signed', signed_tier = 'better', signed_price = 6100, signed_at = '2027-01-04T15:00:00Z', signer_name = 'Alex Sample'
      where id = 'f8000000-0000-0000-0000-000000000001';
     v_without := pg_temp.quotes_md5();
     raise exception 'undo' using errcode = 'P0001';
   exception when raise_exception then null;
   end;
-  update quotes set status = 'signed', signed_tier = 'better', signed_price = 6100, signed_at = now(), signer_name = 'Alex Sample'
+  update quotes set status = 'signed', signed_tier = 'better', signed_price = 6100, signed_at = '2027-01-04T15:00:00Z', signer_name = 'Alex Sample'
    where id = 'f8000000-0000-0000-0000-000000000001';
   assert pg_temp.quotes_md5() = v_without, 'signing writes the quote as the sign route does, nothing more';
   assert pg_temp.appts_md5() = current_setting('bj.sign_appts'), 'and no appointment';
@@ -524,7 +526,7 @@ reset role;
 select set_config('request.jwt.claim.sub', '', false);
 
 -- Sam: no booking. The job has no date, and the crews do not see it until it has one.
-update quotes set status = 'signed', signed_tier = 'better', signed_price = 5200, signed_at = now()
+update quotes set status = 'signed', signed_tier = 'better', signed_price = 5200, signed_at = '2027-01-04T15:00:00Z'
  where id = 'f8000000-0000-0000-0000-000000000002';
 select set_config('bj.sam', (select id::text from jobs where quote_id = 'f8000000-0000-0000-0000-000000000002'), false);
 do $$ declare j jobs; begin
@@ -534,7 +536,7 @@ do $$ declare j jobs; begin
   assert not exists (select 1 from job_bookings where job_id = j.id), 'and no booking';
 end $$;
 -- Drew: two booked jobs match (two services). No automatic link: a job with no date; the office links.
-update quotes set status = 'signed', signed_tier = 'better', signed_price = 7300, signed_at = now()
+update quotes set status = 'signed', signed_tier = 'better', signed_price = 7300, signed_at = '2027-01-04T15:00:00Z'
  where id = 'f8000000-0000-0000-0000-000000000003';
 select set_config('bj.drew', (select id::text from jobs where quote_id = 'f8000000-0000-0000-0000-000000000003'), false);
 do $$ begin
@@ -544,7 +546,7 @@ do $$ begin
 end $$;
 
 -- Bea signs first; her booking comes in the next download and joins the signed job.
-update quotes set status = 'signed', signed_tier = 'better', signed_price = 4800, signed_at = now()
+update quotes set status = 'signed', signed_tier = 'better', signed_price = 4800, signed_at = '2027-01-04T15:00:00Z'
  where id = 'f8000000-0000-0000-0000-000000000004';
 select set_config('bj.bea', (select id::text from jobs where quote_id = 'f8000000-0000-0000-0000-000000000004'), false);
 select pg_temp.bj_put('BJ-23', 'K-23', 'Attic Insulation', '2027-01-28T14:00:00Z', 'B. Sample', '555 010 0199', '15 Example Rd.', '19806', 'a8000000-0000-0000-0000-000000000002',

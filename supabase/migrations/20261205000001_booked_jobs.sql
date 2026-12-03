@@ -25,9 +25,11 @@
 --            started, a signed one first, else the earliest) and the others merge into it unless
 --            something is recorded on them or the office put them together: the same bookings
 --            make the same jobs whatever order they arrive in, as the backfill makes them. When
---            every one is a job with no quote its booking's removal cancelled, the signed job of
---            rule (ii) takes the booking instead and they go into it (the customer signed while
---            the install was cancelled); else
+--            every one is a job with no quote its booking's removal cancelled (the customer signed
+--            while the install was cancelled), or one whose first day is before the day the
+--            quote of rule (ii)'s signed job was sent while this booking is on that day or later
+--            (other work), the signed job takes the booking instead; the cancelled jobs go into
+--            it, the others are left as they are; else
 --       (ii) the one job signed in Koala with no booking still booked (never had one, or it was
 --            cancelled) for the same house
 --            (booking_matches_estimate: a visit of the same contact linked to its estimate at the
@@ -51,13 +53,14 @@
 --     job) is as signing made it: no date, the quote's crew days, the estimate's crew.
 --   * Date and crew of a job with a booking still booked are read-only for signed-in users
 --     ("change it in ServiceMinder"); the import keeps them.
---   * tg_quote_signed_job: signing joins the one booked job at the same house with no quote that
+--   * tg_quote_signed_job: signing joins the one booked job at the same house with no quote whose
+--     first booked day (booked_job_first_day) is the day the quote was sent or later, and that
 --     has not started and has no actuals or tests, or that the crew already started (or
---     finished) when the quote was sent before its first booked day or on it (the quote written
---     at the door, or signed once the job is done; it keeps its dates and the work recorded). It
---     gets the quote, the estimate and the revenue; date, crew and days keep following the
---     booking. Otherwise the job is made as before, and takes the one install booking at the
---     house not yet on a job, if exactly one.
+--     finished): the quote written at the door, or signed once the job is done; it keeps its
+--     dates and the work recorded. A quote sent after that day is for other work, also when the
+--     install was never marked done. The job gets the quote, the estimate and the revenue; date,
+--     crew and days keep following the booking. Otherwise the job is made as before, and takes
+--     the one install booking at the house not yet on a job, if exactly one.
 --   * link_job_booking / unlink_job_booking: the office's corrections, audited. Linking the
 --     booking of a started job with no quote on a signed job with nothing of its own puts the
 --     quote on the started job, and the signed job goes.
@@ -425,6 +428,17 @@ language sql stable set search_path = public as $$
 $$;
 revoke all on function booked_job_closed_by_booking(uuid) from public, anon, authenticated;
 
+-- A booked job's first day (New York date): of its bookings still booked; once the crew started it,
+-- of every booking it had (the day its install began). A quote sent after this day is for other
+-- work: signing never joins such a job, and its bookings do not take the signed job's.
+create or replace function booked_job_first_day(p_job uuid) returns date
+language sql stable set search_path = public as $$
+  select min((a.starts_at at time zone business_time_zone())::date)
+    from jobs j join job_bookings b on b.job_id = j.id join appointments a on a.id = b.appointment_id
+   where j.id = p_job and (j.started_at is not null or booking_is_active(a))
+$$;
+revoke all on function booked_job_first_day(uuid) from public, anon, authenticated;
+
 -- -----------------------------------------------------------------------------
 -- A booking's job (see the header): link a booked install not yet on a job, then bring its job's
 -- schedule up to date. Returns the job (null: not an install still booked, nor on a job). Only
@@ -434,7 +448,7 @@ create or replace function sync_booked_job(p_appointment uuid) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   a appointments; v_job uuid; v_cands uuid[]; v_day date; v_street text; v_rule text;
-  v_other uuid; v_live boolean; v_waiting uuid[];
+  v_other uuid; v_live boolean; v_waiting uuid[]; v_sent date;
 begin
   -- One at a time: two imports at once must not both make a job for the same house.
   perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
@@ -481,15 +495,25 @@ begin
                                      or booking_street_key(o.street, o.zip) = v_street)
                                 and abs((o.starts_at at time zone business_time_zone())::date - v_day) <= 7)) c;
       if cardinality(v_cands) > 0 then
-        -- Every one a job with no quote that its booking's removal cancelled, and the customer
-        -- signed a Koala quote for the house meanwhile: the install booked again is the signed
-        -- job's (rule (ii)), and the cancelled jobs go into it.
-        if not exists (select 1 from unnest(v_cands) c(id) where not booked_job_closed_by_booking(c.id)) then
-          v_waiting := booked_job_waiting_signed(a);
-          if cardinality(v_waiting) = 1 then
+        -- The customer signed a Koala quote for the house, and its job waits for its booking (rule
+        -- (ii)): when every one is a job with no quote that its booking's removal cancelled, or one
+        -- whose first day is before the quote was sent (other work, as at signing) while this
+        -- booking is on or after that day, the booking is the signed job's. The cancelled jobs go
+        -- into it; the others are left as they are.
+        v_waiting := booked_job_waiting_signed(a);
+        if cardinality(v_waiting) = 1 then
+          select (q.sent_at at time zone business_time_zone())::date into v_sent
+            from jobs j join quotes q on q.id = j.quote_id where j.id = v_waiting[1];
+          if not exists (select 1 from unnest(v_cands) c(id)
+                          where not booked_job_closed_by_booking(c.id)
+                            and not coalesce(v_day >= v_sent
+                                             and exists (select 1 from jobs x where x.id = c.id and x.quote_id is null)
+                                             and booked_job_first_day(c.id) < v_sent, false)) then
             v_job := v_waiting[1]; v_rule := 'signed_job';
             foreach v_other in array v_cands loop
-              if booked_job_mergeable(v_other) then perform merge_booked_job(v_other, v_job, null, 'signed_job'); end if;
+              if booked_job_closed_by_booking(v_other) and booked_job_mergeable(v_other) then
+                perform merge_booked_job(v_other, v_job, null, 'signed_job');
+              end if;
             end loop;
           end if;
         end if;
@@ -573,20 +597,19 @@ begin
   if new.status = 'signed' and old.status is distinct from 'signed' then
     perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
     if not exists (select 1 from jobs where quote_id = new.id) then
-      -- The booked jobs at the house with no quote: one not started with nothing recorded on it, or
-      -- one the crew already started (or finished) when the quote was sent before the install's
-      -- first day, or on it: the quote written at the door, or signed by link once the job is done.
-      -- A quote sent after the install began is for other work.
+      -- The booked jobs at the house with no quote whose first day is the day the quote was sent or
+      -- later (booked_job_first_day): one not started with nothing recorded on it, or one the crew
+      -- already started (or finished): the quote written at the door, or signed by link once the
+      -- job is done. A quote sent after the install began is for other work, also when the install
+      -- was never marked done.
       select array_agg(j.id) into v_cands
         from jobs j
        where j.quote_id is null
          and ((j.status = 'scheduled' and j.started_at is null
                and not exists (select 1 from job_actuals x where x.job_id = j.id)
                and not exists (select 1 from blower_door_tests t where t.job_id = j.id))
-              or (j.status in ('in_progress', 'completed') and j.started_at is not null
-                  and (select min((a.starts_at at time zone business_time_zone())::date)
-                         from job_bookings b join appointments a on a.id = b.appointment_id
-                        where b.job_id = j.id) >= (new.sent_at at time zone business_time_zone())::date))
+              or (j.status in ('in_progress', 'completed') and j.started_at is not null))
+         and booked_job_first_day(j.id) >= (new.sent_at at time zone business_time_zone())::date
          and booked_job_matches_estimate(j.id, new.estimate_id);
       if cardinality(v_cands) = 1 then
         -- The booked job becomes this quote's job: date, crew and days keep following the booking

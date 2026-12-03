@@ -80,13 +80,15 @@ estimate.
   (the address of the quote's visit for the same contact, both as ServiceMinder has them, so a
   street the estimator corrected still joins; else the same street and ZIP, with the same unit,
   or a unit on one side only: Address2, or what follows a comma, "#", apt, unit, suite or ste; or,
-  with no address on one side, the ServiceMinder contact of the quote's visit) joins that job if
-  it has not started: it gets the quote, the estimate and the price, and the date and crew still
-  follow the booking. It joins a job the crew already started or finished too when the quote was
-  sent before the install's first day or on it (written at the door, or signed by link once the
-  job is done): the job keeps its dates and the work recorded. A quote sent after the install
-  began is other work, a job of its own; when it is not, Link on the signed job's page puts the
-  quote on the started job and the signed job goes. An install booked after the quote was
+  with no address on one side, the ServiceMinder contact of the quote's visit) joins that job when
+  the quote was sent before the install's first booked day or on it (New York date): it gets the
+  quote, the estimate and the price, and the date and crew still follow the booking. That holds
+  for a job the crew already started or finished too (the quote written at the door, or signed by
+  link once the job is done): the job keeps its dates and the work recorded. A quote sent after
+  the install's first day is other work, a job of its own, also when that install was never
+  marked done in Koala; the install booked for it joins it, also within 7 days of the old one.
+  When it is not other work, Link on the signed job's page puts the quote on the booked job and
+  the signed job goes. An install booked after the quote was
   signed joins the signed job the same way, even when the crew already started it on a date the
   office typed (a booking within 7 days of that date; the job keeps its dates and the office sees
   "Booking moved" if ServiceMinder has another date or crew). A booking that shares only a phone or an email (a
@@ -321,9 +323,9 @@ POSTGREST_BIN=/path/to/postgrest NODE_PATH=$(npm root -g) \
 - A satellite lookup another person paid for that day is used again for free, but it shows only
   in their Recent lookups (row-level security), not in the list of the estimator it was reused for.
 - Rebates, lead scoring, follow-ups and scheduling suggestions are not built yet (Phase 4).
-- A quote signed in Koala after the crew started a job booked in ServiceMinder makes a job of its
-  own (the started job's actuals stay as they were entered); the office links the booking to it
-  on the job page.
+- A quote sent after a house's booked install began (its first booked day), whether or not the crew
+  marked it started, makes a job of its own; when it was for that install after all, the office
+  links the booking on the signed job's page and the quote moves onto the booked job.
 - The database reads a booking's day in New York time (`business_time_zone()` in
   `20261205000001_booked_jobs.sql`). The app's `NEXT_PUBLIC_BUSINESS_TIME_ZONE` can name another
   zone; set both together if the business ever moves.
