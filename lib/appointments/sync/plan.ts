@@ -25,7 +25,13 @@ import {
   type MappingPlan,
   type ProfileLite,
 } from '../plan';
-import { narrowParse, parseServiceMinderExport, SOURCE_LABEL, type ServiceMinderParse } from '../serviceminder';
+import { narrowParse, parseServiceMinderExport, SOURCE_LABEL, STANDARD_COLUMNS, type ServiceMinderParse, type StandardColumn } from '../serviceminder';
+
+/**
+ * The download's columns Koala reads (ActualStart, ActualDuration, EnRouteDisplay and GeoZones are
+ * not used): a download without one of them would clear it on every appointment it updates.
+ */
+export const COLUMNS_USED: readonly StandardColumn[] = STANDARD_COLUMNS.filter((c) => !['ActualStart', 'ActualDuration', 'EnRouteDisplay', 'GeoZones'].includes(c));
 
 /** appointment_imports.filename of an automatic update. */
 export const SYNC_FILENAME = `${SOURCE_LABEL} automatic update`;
@@ -89,7 +95,7 @@ export function planSync(input: SyncPlanInput): SyncPlan {
     return { ok: false, kind: 'unreadable', message: `${SOURCE_LABEL}'s download could not be read: ${why}` };
   }
   if (input.expectedColumns) {
-    const missing = input.expectedColumns.filter((c) => !(all.columns as readonly string[]).includes(c));
+    const missing = input.expectedColumns.filter((c) => (COLUMNS_USED as readonly string[]).includes(c) && !(all.columns as readonly string[]).includes(c));
     if (missing.length) {
       return {
         ok: false,

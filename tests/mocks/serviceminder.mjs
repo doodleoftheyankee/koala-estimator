@@ -102,6 +102,8 @@ export function createServiceMinderMock(initial = {}) {
     if (o.userId) state.userId = o.userId;
   }
   function reset() {
+    state.apiKey = MOCK_API_KEY;
+    state.userId = MOCK_USER_ID;
     state.csv = '';
     state.scenario = { ...DEFAULT_SCENARIO };
     state.downloads.clear();

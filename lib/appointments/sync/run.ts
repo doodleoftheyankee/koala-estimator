@@ -1,0 +1,378 @@
+import 'server-only';
+// One automatic update of the booked appointments from ServiceMinder, and the owner's "Test
+// connection". Every run (the app opened, the nightly cron, Sync now) goes through
+// runServiceMinderSync:
+//   1. take the lock (appointment_sync_claim): nothing happens when automatic updates are off, a run
+//      holds the lock, the last success is fresh enough or the last failure is too recent;
+//   2. open the saved key with SERVICEMINDER_KEY_SECRET;
+//   3. read ServiceMinder (api.ts: the download, else the appointment list) for the window, 14 days
+//      back to 180 days ahead;
+//   4. plan the rows exactly as the office's import does (plan.ts), never guessing a new name;
+//   5. apply them through the import (appointments_apply_sync): appointments missing from the data
+//      are marked removed only when the data is complete;
+//   6. record the outcome (appointment_sync_finish): counts, the names that need a choice, and any
+//      error in plain words. Never the key; the audit log gets counts only.
+// Nothing here throws: every failure is recorded and answered.
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
+import { addDays, nyStartOfDay } from '@/lib/jobs/dates';
+import { buildPreview, type ImportPreview } from '@/lib/office/appointmentImport';
+import { loadExisting, loadImportContext, type ImportContext } from '../importData';
+import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImportRow, type ExistingAppointment, type ImportWindow } from '../plan';
+import { SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
+import { cleanMessage, fetchServiceMinderAppointments, type PendingDownload, type ServiceMinderErrorKind } from './api';
+import { COLUMNS_USED, planSync, syncWindow, testWindow, type NeedsChoice } from './plan';
+import { openApiKey } from './sealKey';
+
+export type SyncTrigger = 'open' | 'cron' | 'now';
+
+/** appointment_sync_claim's arguments per trigger: [fresh enough (s), retry after a failure (s), lock (s)]. */
+export const CLAIM: Readonly<Record<SyncTrigger, readonly [number, number, number]>> = {
+  // Opening the app: only when the last success is over 15 minutes old, and not within 5 minutes of a failure.
+  open: [15 * 60, 5 * 60, 5 * 60],
+  // The nightly backstop.
+  cron: [15 * 60, 0, 5 * 60],
+  // Sync now.
+  now: [0, 0, 5 * 60],
+};
+
+/** How long a run waits for ServiceMinder to prepare the download before using what it has. */
+export const WAIT_BUDGET_MS = 45_000;
+
+export type SyncErrorKind =
+  | ServiceMinderErrorKind
+  | 'not_set_up'
+  | 'not_connected'
+  | 'key_unreadable'
+  | 'columns_changed'
+  | 'empty'
+  | 'apply_failed'
+  | 'context_failed'
+  | 'download_fallback'
+  | 'incomplete'
+  | 'error';
+
+/** appointment_sync_finish's p_result. Counts and plain words only: never a customer's details or the key. */
+export interface SyncResult {
+  status: 'ok' | 'partial' | 'failed';
+  via: 'download' | 'query' | null;
+  complete: boolean | null;
+  error_kind: SyncErrorKind | null;
+  error: string | null;
+  counts: { row_count: number; added: number; updated: number; unchanged: number; removed: number; cancelled: number; problems: number } | null;
+  needs_choice: NeedsChoice | null;
+  import_id: string | null;
+  pending_download: PendingDownload | null;
+}
+
+export interface ApplyAnswer {
+  import_id: string;
+  added: number;
+  updated: number;
+  unchanged: number;
+  removed: number;
+}
+
+/** What a run reads and writes in Koala's database (the server's client: supabaseSyncStore). */
+export interface SyncStore {
+  claim(trigger: SyncTrigger, minAge: number, retry: number, lock: number): Promise<string | null>;
+  loadState(): Promise<{ expected_columns: string[] | null; pending_download: unknown } | null>;
+  loadConnection(): Promise<{ api_key_sealed: string; sm_user_id: string } | null>;
+  loadContext(): Promise<{ ok: true; context: ImportContext } | { ok: false; error: string }>;
+  countScheduled(window: ImportWindow): Promise<number>;
+  loadExisting(externalIds: readonly string[], window: ImportWindow): Promise<{ ok: true; rows: ExistingAppointment[] } | { ok: false; error: string }>;
+  apply(header: AppointmentImportHeader, rows: AppointmentImportRow[], complete: boolean): Promise<ApplyAnswer>;
+  finish(run: string, result: SyncResult): Promise<boolean>;
+  recordTest(ok: boolean, columns: string[]): Promise<void>;
+}
+
+export interface RunDeps {
+  store: SyncStore;
+  apiBase: string;
+  keySecret: string | null;
+  now?: () => Date;
+  timeZone?: string;
+  fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  budgetMs?: number;
+  pageRecords?: number;
+}
+
+export type RunOutcome = { ran: false } | { ran: true; status: SyncResult['status']; result: SyncResult };
+
+const NOTHING: Omit<SyncResult, 'status'> = {
+  via: null,
+  complete: null,
+  error_kind: null,
+  error: null,
+  counts: null,
+  needs_choice: null,
+  import_id: null,
+  pending_download: null,
+};
+
+const failed = (kind: SyncErrorKind, error: string, extra: Partial<SyncResult> = {}): SyncResult => ({ ...NOTHING, status: 'failed', error_kind: kind, error, ...extra });
+
+const pendingFrom = (v: unknown): PendingDownload | null =>
+  v && typeof v === 'object' && typeof (v as PendingDownload).id === 'string' && typeof (v as PendingDownload).queuedAt === 'string'
+    ? { id: (v as PendingDownload).id, rowId: Number((v as PendingDownload).rowId) || 0, queuedAt: (v as PendingDownload).queuedAt }
+    : null;
+
+type Credentials = { ok: true; apiKey: string; userId: string } | { ok: false; result: SyncResult };
+
+async function credentials(deps: RunDeps): Promise<Credentials> {
+  if (!deps.keySecret) {
+    return {
+      ok: false,
+      result: failed('not_set_up', `Automatic updates are not set up on the server: SERVICEMINDER_KEY_SECRET is missing (or shorter than 32 characters) in Vercel's settings.`),
+    };
+  }
+  const c = await deps.store.loadConnection();
+  if (!c) return { ok: false, result: failed('not_connected', `${SOURCE_LABEL} is not connected: the owner pastes the API key on the import page.`) };
+  const apiKey = openApiKey(c.api_key_sealed, deps.keySecret);
+  if (apiKey === null) {
+    return {
+      ok: false,
+      result: failed('key_unreadable', `The saved ${SOURCE_LABEL} key cannot be read with the server's secret (SERVICEMINDER_KEY_SECRET changed). The owner pastes the key again.`),
+    };
+  }
+  return { ok: true, apiKey, userId: c.sm_user_id };
+}
+
+/** The error's words without the key or the user id. */
+function safeWords(e: unknown, creds: { apiKey: string; userId: string } | null): string {
+  const m = e instanceof Error ? e.message : String(e);
+  return (creds ? cleanMessage(m, creds) : cleanMessage(m, { apiKey: '', userId: '' })) ?? 'no detail';
+}
+
+/**
+ * One automatic update. Answers { ran: false } when it was not due (nothing asked of ServiceMinder),
+ * else what it recorded.
+ */
+export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps): Promise<RunOutcome> {
+  const [minAge, retry, lock] = CLAIM[trigger];
+  let run: string | null;
+  try {
+    run = await deps.store.claim(trigger, minAge, retry, lock);
+  } catch {
+    return { ran: false };
+  }
+  if (!run) return { ran: false };
+  let creds: { apiKey: string; userId: string } | null = null;
+  let result: SyncResult;
+  try {
+    result = await update(deps, (c) => (creds = c));
+  } catch (e) {
+    result = failed('error', `The update stopped: ${safeWords(e, creds)}.`);
+  }
+  try {
+    await deps.store.finish(run, result);
+  } catch {
+    // The lock frees itself after its time; the next run records its own outcome.
+  }
+  return { ran: true, status: result.status, result };
+}
+
+async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string }) => void): Promise<SyncResult> {
+  const now = (deps.now ?? (() => new Date()))();
+  const tz = deps.timeZone ?? BUSINESS_TIME_ZONE;
+  const c = await credentials(deps);
+  if (!c.ok) return c.result;
+  seen(c);
+  const state = await deps.store.loadState();
+  const window = syncWindow(now, tz);
+  const got = await fetchServiceMinderAppointments(
+    { apiKey: c.apiKey, userId: c.userId },
+    { window, deadline: now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS), pending: pendingFrom(state?.pending_download) },
+    { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined, pageRecords: deps.pageRecords },
+    tz,
+  );
+  if (!got.ok) return failed(got.error.kind, got.error.message, { pending_download: got.pending });
+
+  const ctx = await deps.store.loadContext();
+  if (!ctx.ok) return failed('context_failed', `The team and the saved choices could not be read, so nothing was updated: ${ctx.error}`, { via: got.via, pending_download: got.pending });
+  const { saved, profiles, crews, crewMembers } = ctx.context;
+  const plan = planSync({ csv: got.csv, window, timeZone: tz, saved, profiles, crews, crewMembers, expectedColumns: state?.expected_columns ?? null });
+  const base = { via: got.via, complete: got.complete, pending_download: got.pending };
+  if (!plan.ok) return failed(plan.kind, plan.message, base);
+
+  const fallback = got.downloadProblem
+    ? `${SOURCE_LABEL}'s download could not be used, so Koala read its appointment list instead (it may lack notes and parts): ${got.downloadProblem.message}`
+    : null;
+  const notes = (extra: string | null) => [extra, fallback].filter(Boolean).join(' ') || null;
+  const counts = (a: Omit<ApplyAnswer, 'import_id'>) => ({
+    row_count: plan.rows.length,
+    ...a,
+    cancelled: plan.parse.cancelled.length,
+    problems: plan.header.problems.length,
+  });
+
+  if (plan.rows.length === 0) {
+    const booked = got.complete ? await deps.store.countScheduled(window) : 0;
+    if (booked > 0) {
+      return failed(
+        'empty',
+        `${SOURCE_LABEL} sent no appointments for these days, but Koala has ${booked} booked on them, so nothing was changed (an empty download would mark them all removed).`,
+        base,
+      );
+    }
+    return { ...NOTHING, ...base, status: got.complete ? 'ok' : 'partial', error_kind: fallback ? 'download_fallback' : null, error: notes(null), counts: counts({ added: 0, updated: 0, unchanged: 0, removed: 0 }), needs_choice: plan.needsChoice };
+  }
+
+  let applied: ApplyAnswer;
+  try {
+    applied = await deps.store.apply(plan.header, plan.rows, got.complete);
+  } catch (e) {
+    return failed('apply_failed', `Koala could not save the update: ${safeWords(e, c)}. Nothing was changed.`, base);
+  }
+  const { import_id, ...n } = applied;
+  if (got.complete) {
+    return { ...base, status: 'ok', error_kind: fallback ? 'download_fallback' : null, error: notes(null), counts: counts(n), needs_choice: plan.needsChoice, import_id };
+  }
+  return {
+    ...base,
+    status: 'partial',
+    error_kind: 'incomplete',
+    error: notes(`${got.incomplete ?? `${SOURCE_LABEL}'s data was not complete.`} New and changed appointments were brought in; none was marked removed.`),
+    counts: counts(n),
+    needs_choice: plan.needsChoice,
+    import_id,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test connection
+// ---------------------------------------------------------------------------------------------
+
+export type TestOutcome =
+  | {
+      ok: true;
+      window: ImportWindow;
+      preview: ImportPreview;
+      via: 'download' | 'query';
+      complete: boolean;
+      incomplete: string | null;
+      /** Why the list was read instead of the download. */
+      downloadProblem: string | null;
+      /** Columns the office's CSV has (and Koala uses) that ServiceMinder's API did not send. */
+      missingColumns: StandardColumn[];
+      needsChoice: NeedsChoice;
+    }
+  | { ok: false; kind: SyncErrorKind; error: string };
+
+/**
+ * The next 60 days from ServiceMinder through the import's preview: what an import would add,
+ * change and mark removed, the problems and the names that need a choice. Writes no appointment;
+ * records only whether it worked and the columns it saw (automatic updates turn on after a test).
+ */
+export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOutcome> {
+  const now = (deps.now ?? (() => new Date()))();
+  const tz = deps.timeZone ?? BUSINESS_TIME_ZONE;
+  const fail = async (kind: SyncErrorKind, error: string): Promise<TestOutcome> => {
+    await deps.store.recordTest(false, []).catch(() => undefined);
+    return { ok: false, kind, error };
+  };
+  let creds: { apiKey: string; userId: string } | null = null;
+  try {
+    const c = await credentials(deps);
+    if (!c.ok) return fail(c.result.error_kind ?? 'error', c.result.error ?? 'The connection could not be tested.');
+    creds = c;
+    const window = testWindow(now, tz);
+    const got = await fetchServiceMinderAppointments(
+      { apiKey: c.apiKey, userId: c.userId },
+      { window, deadline: now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS), pending: null },
+      { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined, pageRecords: deps.pageRecords },
+      tz,
+    );
+    if (!got.ok) return fail(got.error.kind, got.error.message);
+    const ctx = await deps.store.loadContext();
+    if (!ctx.ok) return fail('context_failed', `The team and the saved choices could not be read: ${ctx.error}`);
+    const { saved, profiles, crews, crewMembers } = ctx.context;
+    const plan = planSync({ csv: got.csv, window, timeZone: tz, saved, profiles, crews, crewMembers, expectedColumns: null });
+    if (!plan.ok) return fail(plan.kind, plan.message);
+    let diff = null;
+    if (plan.rows.length > 0 || got.complete) {
+      const existing = await deps.store.loadExisting(
+        plan.rows.map((r) => r.external_id),
+        window,
+      );
+      if (!existing.ok) return fail('context_failed', existing.error);
+      diff = diffAgainstExisting(plan.rows, existing.rows, window, { timeZone: tz });
+      // Data not known to be complete marks nothing removed.
+      if (!got.complete) diff = { ...diff, removed: 0, removedRows: [] };
+    }
+    const preview = buildPreview({
+      filename: got.via === 'download' ? `${SOURCE_LABEL}'s download` : `${SOURCE_LABEL}'s appointment list`,
+      parse: plan.parse,
+      plan: plan.plan,
+      diff,
+      window,
+      windowFrom: 'chosen',
+      profiles,
+      choices: {},
+      dayOf: (iso) => businessDate(iso, tz) ?? iso.slice(0, 10),
+    });
+    const columns = [...plan.parse.columns];
+    await deps.store.recordTest(true, columns);
+    return {
+      ok: true,
+      window,
+      preview,
+      via: got.via,
+      complete: got.complete,
+      incomplete: got.incomplete,
+      downloadProblem: got.downloadProblem?.message ?? null,
+      missingColumns: COLUMNS_USED.filter((col) => !columns.includes(col)),
+      needsChoice: plan.needsChoice,
+    };
+  } catch (e) {
+    return fail('error', `The test stopped: ${safeWords(e, creds)}.`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The store, on Koala's database (the server's client: service role)
+// ---------------------------------------------------------------------------------------------
+
+/** Rows sent to the database in one call at most (the import takes at most this many). */
+const MAX_ROWS = 5000;
+
+export function supabaseSyncStore(db: SupabaseClient): SyncStore {
+  const must = <T>(r: { data: T; error: { message: string } | null }): T => {
+    if (r.error) throw new Error(r.error.message);
+    return r.data;
+  };
+  return {
+    claim: async (trigger, minAge, retry, lock) =>
+      (must(await db.rpc('appointment_sync_claim', { p_trigger: trigger, p_min_age_seconds: minAge, p_retry_seconds: retry, p_lock_seconds: lock })) as string | null) ?? null,
+    loadState: async () =>
+      must(await db.from('appointment_sync_state').select('expected_columns, pending_download').eq('source', SOURCE).maybeSingle()) as {
+        expected_columns: string[] | null;
+        pending_download: unknown;
+      } | null,
+    loadConnection: async () => must(await db.from('serviceminder_connection').select('api_key_sealed, sm_user_id').maybeSingle()) as { api_key_sealed: string; sm_user_id: string } | null,
+    loadContext: () => loadImportContext(db),
+    countScheduled: async (w) => {
+      const r = await db
+        .from('appointments')
+        .select('id', { count: 'exact', head: true })
+        .eq('source', SOURCE)
+        .eq('status', 'scheduled')
+        .gte('starts_at', nyStartOfDay(w.start).toISOString())
+        .lt('starts_at', nyStartOfDay(addDays(w.end, 1)).toISOString());
+      if (r.error) throw new Error(r.error.message);
+      return r.count ?? 0;
+    },
+    loadExisting: (ids, w) => loadExisting(db, ids, w),
+    apply: async (header, rows, complete) => {
+      if (rows.length > MAX_ROWS) throw new Error(`${rows.length} appointments in the window; one update takes at most ${MAX_ROWS}`);
+      const data = must(await db.rpc('appointments_apply_sync', { p_import: header, p_rows: rows, p_complete: complete })) as Record<string, unknown>;
+      const num = (k: string) => Number(data?.[k] ?? 0) || 0;
+      return { import_id: String(data?.import_id ?? ''), added: num('added'), updated: num('updated'), unchanged: num('unchanged'), removed: num('removed') };
+    },
+    finish: async (run, result) => must(await db.rpc('appointment_sync_finish', { p_run: run, p_result: result })) === true,
+    recordTest: async (ok, columns) => {
+      must(await db.rpc('appointment_sync_record_test', { p_result: { ok, columns } }));
+    },
+  };
+}

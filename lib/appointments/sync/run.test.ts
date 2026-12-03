@@ -1,0 +1,289 @@
+// One automatic update, end to end against the ServiceMinder stand-in and an in-memory store: it
+// runs only when the lock is had; it reads the saved key with the server's secret; it applies the
+// planned rows through the import, marking appointments removed only when the data is complete; it
+// records what happened in plain words (a wrong key, ServiceMinder down, a lost column, an empty
+// download, names that need a choice, the list used instead of the download) and never the key;
+// the test of the connection shows the import's preview and writes nothing.
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID } from '@/tests/mocks/serviceminder.mjs';
+import type { AppointmentImportHeader, AppointmentImportRow, ExistingAppointment, ProfileLite } from '../plan';
+import { STANDARD_COLUMNS } from '../serviceminder';
+import type { SavedMappings } from '@/lib/office/appointmentImport';
+
+vi.mock('server-only', () => ({}));
+const { sealApiKey } = await import('./sealKey');
+const { runServiceMinderSync, testServiceMinderConnection } = await import('./run');
+type Store = import('./run').SyncStore;
+type Finish = import('./run').SyncResult;
+
+const NY = 'America/New_York';
+const SECRET = 'run-test-secret-0123456789abcdefghijklmnop';
+const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
+// Today is December 3rd, 2026 (10 AM in New York): the update covers November 19th to June 1st.
+const NOW = new Date('2026-12-03T15:00:00Z');
+
+const id = (n: number) => `a9100000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+const p = (n: number, fullName: string, role: ProfileLite['role']): ProfileLite => ({ id: id(n), fullName, role, active: true });
+const TEAM = [p(1, 'Riley Tester', 'estimator'), p(2, 'Kendall Crewman', 'crew'), p(3, 'Blake Installer', 'crew'), p(4, 'Taylor Fieldhand', 'crew'), p(5, 'Jamie Office', 'office')];
+const CREW_A = { id: 'c9100000-0000-0000-0000-000000000001', name: 'Crew A', active: true };
+const SAVED: SavedMappings = {
+  services: [
+    { name: 'Evaluation', kind: 'estimate' },
+    { name: 'Residential Retrofit', kind: 'install' },
+  ],
+  people: [{ name: 'Morgan Sample', profileId: null }],
+  parts: [],
+};
+
+const mock = createServiceMinderMock();
+let server: http.Server;
+let baseUrl = '';
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    if (!mock.handle(req, res)) res.writeHead(404).end();
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise<void>((ok) => server.close(() => ok())));
+
+interface Fake extends Store {
+  due: boolean;
+  connection: { api_key_sealed: string; sm_user_id: string } | null;
+  state: { expected_columns: string[] | null; pending_download: unknown };
+  saved: SavedMappings;
+  scheduledInWindow: number;
+  existing: ExistingAppointment[];
+  applied: Array<{ header: AppointmentImportHeader; rows: AppointmentImportRow[]; complete: boolean }>;
+  finished: Array<{ run: string; result: Finish }>;
+  tests: Array<{ ok: boolean; columns: string[] }>;
+  applyFails: boolean;
+}
+
+function fakeStore(): Fake {
+  const f: Fake = {
+    due: true,
+    connection: { api_key_sealed: sealApiKey(MOCK_API_KEY, SECRET), sm_user_id: MOCK_USER_ID },
+    state: { expected_columns: null, pending_download: null },
+    saved: SAVED,
+    scheduledInWindow: 0,
+    existing: [],
+    applied: [],
+    finished: [],
+    tests: [],
+    applyFails: false,
+    claim: async () => (f.due ? 'r9100000-0000-0000-0000-000000000001' : null),
+    loadState: async () => f.state,
+    loadConnection: async () => f.connection,
+    loadContext: async () => ({ ok: true, context: { saved: f.saved, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })) } }),
+    countScheduled: async () => f.scheduledInWindow,
+    loadExisting: async () => ({ ok: true, rows: f.existing }),
+    apply: async (header, rows, complete) => {
+      if (f.applyFails) throw new Error('the database said no');
+      f.applied.push({ header, rows, complete });
+      return { import_id: 'd9100000-0000-0000-0000-000000000001', added: rows.length, updated: 0, unchanged: 0, removed: complete ? 1 : 0 };
+    },
+    finish: async (run, result) => {
+      f.finished.push({ run, result });
+      return true;
+    },
+    recordTest: async (ok, columns) => void f.tests.push({ ok, columns }),
+  };
+  return f;
+}
+
+let store: Fake;
+// A clock that moves only when the run waits for ServiceMinder, so waiting is instant here.
+let t = NOW.getTime();
+beforeEach(() => {
+  mock.reset();
+  mock.set({ csv: SAMPLE });
+  store = fakeStore();
+  t = NOW.getTime();
+});
+
+const deps = (over: Record<string, unknown> = {}) => ({
+  store,
+  apiBase: baseUrl,
+  keySecret: SECRET,
+  now: () => new Date(t),
+  timeZone: NY,
+  sleep: async (ms: number) => void (t += ms),
+  budgetMs: 5_000,
+  ...over,
+});
+const last = () => store.finished.at(-1)!.result;
+
+describe('runServiceMinderSync', () => {
+  it('does nothing when it is not due (fresh, running elsewhere, off): ServiceMinder is not asked', async () => {
+    store.due = false;
+    expect(await runServiceMinderSync('open', deps())).toEqual({ ran: false });
+    expect(mock.state.calls).toHaveLength(0);
+    expect(store.finished).toHaveLength(0);
+  });
+
+  it('downloads, applies the window\'s rows as complete data, and records the counts', async () => {
+    const out = await runServiceMinderSync('now', deps());
+    expect(out).toMatchObject({ ran: true, status: 'ok' });
+    expect(store.applied).toHaveLength(1);
+    const a = store.applied[0]!;
+    expect(a.complete).toBe(true);
+    expect(a.header).toMatchObject({ source: 'serviceminder', filename: 'ServiceMinder automatic update', window_start: '2026-11-19', window_end: '2027-06-01', tz: NY });
+    expect(a.rows.map((r) => r.external_id)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
+    expect(last()).toEqual({
+      status: 'ok',
+      via: 'download',
+      complete: true,
+      error_kind: null,
+      error: null,
+      counts: { row_count: 6, added: 6, updated: 0, unchanged: 0, removed: 1, cancelled: 0, problems: 0 },
+      needs_choice: { services: [], people: [] },
+      import_id: 'd9100000-0000-0000-0000-000000000001',
+      pending_download: null,
+    });
+    expect(store.finished[0]!.run).toBe('r9100000-0000-0000-0000-000000000001');
+  });
+
+  it('a wrong key: recorded plainly, nothing applied, and the key is nowhere in what is recorded', async () => {
+    mock.set({ apiKey: 'sm-another-key-0000' });
+    const out = await runServiceMinderSync('open', deps());
+    expect(out).toMatchObject({ ran: true, status: 'failed' });
+    expect(store.applied).toHaveLength(0);
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'bad_key' });
+    expect(last().error).toMatch(/did not accept the API key/);
+    expect(JSON.stringify(store.finished)).not.toContain(MOCK_API_KEY);
+  });
+
+  it('ServiceMinder down: recorded plainly, nothing applied', async () => {
+    mock.set({ scenario: { down: true } });
+    await runServiceMinderSync('cron', deps());
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'unavailable' });
+    expect(last().error).toMatch(/ServiceMinder is having trouble right now/);
+    expect(store.applied).toHaveLength(0);
+  });
+
+  it('the list instead of the download (no Reports access): complete in one answer, so it applies as complete and says why', async () => {
+    mock.set({ scenario: { downloadRefused: true } });
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.complete).toBe(true);
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true, error_kind: 'download_fallback' });
+    expect(last().error).toMatch(/appointment list instead/);
+    expect(last().error).toMatch(/Reports/);
+  });
+
+  it('data not known to be complete: adds and changes only, and says nothing was marked removed', async () => {
+    mock.set({ scenario: { downloadRefused: true, queryPageSize: 4 } });
+    const out = await runServiceMinderSync('now', deps());
+    expect(out).toMatchObject({ ran: true, status: 'partial' });
+    expect(store.applied[0]!.complete).toBe(false);
+    expect(last()).toMatchObject({ status: 'partial', complete: false, error_kind: 'incomplete' });
+    expect(last().error).toMatch(/none was marked removed/);
+  });
+
+  it('a download not ready in time is kept for the next run', async () => {
+    mock.set({ scenario: { neverReady: true } });
+    await runServiceMinderSync('open', deps());
+    expect(last().pending_download).toMatchObject({ id: 'DL-1', rowId: 0 });
+    store.state.pending_download = last().pending_download;
+    mock.set({ scenario: { neverReady: false } });
+    mock.state.calls = [];
+    await runServiceMinderSync('open', deps());
+    expect(mock.state.calls.filter((c) => c.path === '/api/download/startdownload')).toHaveLength(0);
+    expect(last()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
+  });
+
+  it('a column the update was turned on with is gone: nothing applied', async () => {
+    store.state.expected_columns = [...STANDARD_COLUMNS];
+    mock.set({ scenario: { dropColumns: ['Notes'] } });
+    await runServiceMinderSync('open', deps());
+    expect(store.applied).toHaveLength(0);
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed' });
+    expect(last().error).toMatch(/no Notes column/);
+  });
+
+  it('names that need a choice are recorded, and their appointments wait', async () => {
+    store.saved = { ...SAVED, services: [{ name: 'Evaluation', kind: 'estimate' }] };
+    await runServiceMinderSync('open', deps());
+    expect(last()).toMatchObject({ status: 'ok', needs_choice: { services: ['Residential Retrofit'], people: [] } });
+    expect(store.applied[0]!.rows.filter((r) => r.service === 'Residential Retrofit').every((r) => r.kind === 'other')).toBe(true);
+  });
+
+  it('an empty download while appointments are booked: nothing changed', async () => {
+    mock.set({ csv: SAMPLE.split(/\r?\n/)[0] + '\r\n' });
+    store.scheduledInWindow = 8;
+    await runServiceMinderSync('open', deps());
+    expect(store.applied).toHaveLength(0);
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'empty' });
+    expect(last().error).toMatch(/no appointments/);
+    // Nothing booked either: nothing to do, and that is fine.
+    store.scheduledInWindow = 0;
+    await runServiceMinderSync('open', deps());
+    expect(store.applied).toHaveLength(0);
+    expect(last()).toMatchObject({ status: 'ok', counts: { row_count: 0, added: 0, removed: 0 } });
+  });
+
+  it('cannot run without the server\'s secret, with another secret, or with no key saved', async () => {
+    await runServiceMinderSync('open', deps({ keySecret: null }));
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'not_set_up' });
+    expect(last().error).toMatch(/SERVICEMINDER_KEY_SECRET/);
+    await runServiceMinderSync('open', deps({ keySecret: `${SECRET}-changed` }));
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'key_unreadable' });
+    store.connection = null;
+    await runServiceMinderSync('open', deps());
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'not_connected' });
+    expect(mock.state.calls).toHaveLength(0);
+  });
+
+  it('the database refusing the import is recorded, never thrown', async () => {
+    store.applyFails = true;
+    const out = await runServiceMinderSync('now', deps());
+    expect(out).toMatchObject({ ran: true, status: 'failed' });
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'apply_failed' });
+    expect(last().error).toMatch(/the database said no/);
+  });
+});
+
+describe('testServiceMinderConnection', () => {
+  it('shows the import preview of the next 60 days against what is stored, and writes nothing', async () => {
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(store.applied).toHaveLength(0);
+    expect(store.finished).toHaveLength(0);
+    expect(r.window).toEqual({ start: '2026-12-03', end: '2027-01-31' });
+    // December 3rd to 7th: Jordan Placeholder, Casey Example and Drew Sample.
+    expect(r.preview.rowCount).toBe(3);
+    expect(r.preview.counts).toEqual({ added: 3, updated: 0, unchanged: 0, removed: 0 });
+    expect(r.via).toBe('download');
+    expect(r.complete).toBe(true);
+    expect(r.missingColumns).toEqual([]);
+    expect(store.tests).toEqual([{ ok: true, columns: [...STANDARD_COLUMNS] }]);
+  });
+
+  it('says which columns the office\'s CSV has that the API did not send', async () => {
+    mock.set({ scenario: { dropColumns: ['Notes', 'Parts', 'GeoZones'] } });
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    // GeoZones is not used by Koala, so it is not worth a word.
+    expect(r.missingColumns).toEqual(['Parts', 'Notes']);
+    expect(store.tests[0]!.columns).not.toContain('Notes');
+  });
+
+  it('lists the names that need a choice', async () => {
+    store.saved = { services: [], people: [], parts: [] };
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    // Every person here is a team member's exact full name; neither service has a saved kind.
+    expect(r.needsChoice).toEqual({ services: ['Residential Retrofit', 'Evaluation'], people: [] });
+  });
+
+  it('a wrong key fails the test plainly and records it', async () => {
+    mock.set({ apiKey: 'sm-another-key-0000' });
+    const r = await testServiceMinderConnection(deps());
+    expect(r).toMatchObject({ ok: false, kind: 'bad_key' });
+    expect(store.tests).toEqual([{ ok: false, columns: [] }]);
+  });
+});
