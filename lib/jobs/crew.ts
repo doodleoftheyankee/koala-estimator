@@ -89,6 +89,82 @@ export const serverActualSchema = z.object({
 });
 export type ServerActual = z.infer<typeof serverActualSchema>;
 
+// ---------------------------------------------------------------------------
+// Crew text rules shared with the booked installs (lib/appointments/wire.ts)
+// ---------------------------------------------------------------------------
+
+/**
+ * A question about money, which crews do not see at all (crew_appointment_view and
+ * crew_booked_job_view leave these out too; this is the app's copy of their rule).
+ */
+export const MONEY_QUESTION = /price|cost|revenue|margin|financ/i;
+
+/**
+ * Questions about the customer's marketing permissions ("SMS Marketing Consent", opt-in/opt-out,
+ * newsletters). The office keeps them on /appointments; they mean nothing at the door or on the job,
+ * so neither phone shows them.
+ */
+export const MARKETING_QUESTION = /consent|marketing|opt[\s-]?(in|out)\b|unsubscribe|newsletter/i;
+
+export const customFieldSchema = z.object({ label: z.string(), value: z.string() });
+export type CustomField = z.infer<typeof customFieldSchema>;
+
+/**
+ * Custom answers as crews read them: no question about money or marketing permissions, no $ amounts
+ * in the question or the answer; empty ones dropped.
+ */
+export function crewCustomFields(fields: readonly CustomField[]): CustomField[] {
+  return fields.flatMap((f) => {
+    if (MONEY_QUESTION.test(f.label) || MARKETING_QUESTION.test(f.label)) return [];
+    const label = withoutPrices(f.label);
+    const value = notesWithoutPrices(f.value);
+    return label && value ? [{ label, value }] : [];
+  });
+}
+
+/** Why a booked job needs the office's eye (jobs.booking_flag). */
+export const BOOKING_FLAGS = ['changed_after_start', 'booking_removed'] as const;
+export type BookingFlag = (typeof BOOKING_FLAGS)[number];
+
+const crewWords = z.string().transform((v) => withoutPrices(v));
+const crewWordsOrNull = z
+  .string()
+  .nullable()
+  .transform((v) => (v === null ? null : withoutPrices(v) || null));
+const crewNoteOrNull = z
+  .string()
+  .nullable()
+  .transform((v) => (v === null ? null : notesWithoutPrices(v)));
+
+/**
+ * The ServiceMinder booking a job is made of, as the crew reads it (crew_booked_job_view): the one
+ * it shows (the earliest still booked, else the latest), the days still booked, and every booking's
+ * id, so the phone never shows a booking that is a job as a second card. Every text goes through
+ * the price stripper again on the phone. Never a price.
+ */
+export const crewJobBookingSchema = z.object({
+  /** Every booking of the job (the booked installs list leaves these out). */
+  appointmentIds: z.array(z.guid()),
+  /** The business days (YYYY-MM-DD) still booked, in order. */
+  days: z.array(z.string()),
+  /** The shown booking's start (ISO instant), and how long it is as the booking wrote it. */
+  startsAt: z.string().nullable(),
+  durationMinutes: z.number().int().min(0).nullable(),
+  durationText: crewWordsOrNull,
+  timeframe: crewWordsOrNull,
+  service: crewWords,
+  /** The parts the office shows crews, each once with how many times the booking lists it. */
+  parts: z
+    .array(z.object({ name: crewWords, count: z.number().int().min(1) }))
+    .transform((parts) => parts.filter((p) => p.name !== '')),
+  notes: crewNoteOrNull,
+  flashMessage: crewNoteOrNull,
+  customFields: z.array(customFieldSchema).transform(crewCustomFields),
+  /** Moved after the job started, or no longer booked: the office sorts it out. */
+  flag: z.enum(BOOKING_FLAGS).nullable(),
+});
+export type CrewJobBooking = z.output<typeof crewJobBookingSchema>;
+
 export const crewJobSchema = z.object({
   jobId: z.guid(),
   status: z.enum(JOB_STATUSES),
@@ -115,8 +191,14 @@ export const crewJobSchema = z.object({
    * existed (lib/jobs/loadList.ts notesOf).
    */
   notes: z.object({ estimator: z.string().nullable(), office: z.string().nullable() }).optional(),
+  /**
+   * The ServiceMinder booking the job follows, when it has one. A job booked in ServiceMinder with
+   * no quote signed in Koala yet has no areas: its parts are its scope. Absent from a job a phone
+   * cached before bookings were jobs.
+   */
+  booking: crewJobBookingSchema.nullable().optional(),
 });
-export type CrewJob = z.infer<typeof crewJobSchema>;
+export type CrewJob = z.output<typeof crewJobSchema>;
 
 export const crewJobsResponseSchema = z.object({
   jobs: z.array(crewJobSchema),

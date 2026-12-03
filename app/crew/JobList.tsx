@@ -2,14 +2,15 @@
 // The crew app's home: the header with the phone's one sync state, the Offline banner, the Load
 // list (today's and tomorrow's jobs and booked installs), the booked installs from the booking
 // system's download (CrewAppointments, shown even when the crew has no job in the app), then the
-// jobs by section. Everything reads from the phone's own copies, so it works with no signal.
+// jobs by section. A booking that is part of a job shows as that job only: one card per house.
+// Everything reads from the phone's own copies, so it works with no signal.
 import { useEffect, useState } from 'react';
 import { crewDb, getCachedCrewAppointments, type ActualsSyncState, type LocalActuals, type LocalJob } from '@/lib/offline/crewDb';
 import type { CachedProfile } from '@/lib/offline/db';
 import { dayLabel, nyDate } from '@/lib/jobs/dates';
-import { crewListParts, upcomingCrewAppointments, type CachedCrewAppointments } from '@/lib/jobs/crewAppointments';
+import { arrivalLine, crewListParts, unlinkedCrewAppointments, upcomingCrewAppointments, type CachedCrewAppointments } from '@/lib/jobs/crewAppointments';
 import { CREW_SECTION_LABELS, CREW_SECTIONS, groupForCrew } from '@/lib/jobs/status';
-import type { CrewJob } from '@/lib/jobs/crew';
+import type { BookingFlag, CrewJob } from '@/lib/jobs/crew';
 import {
   Banner,
   CloudCheck,
@@ -82,7 +83,9 @@ export function JobList({
   const drafts = useLive(() => crewDb().actuals.toArray(), [], [] as LocalActuals[]);
   const draftByJob = new Map(drafts.map((d) => [d.jobId, d]));
   const unsynced = drafts.filter((d) => d.ownerId === profile.userId && UNSYNCED.has(d.syncState)).length;
-  const appointments = useLive(() => getCachedCrewAppointments(profile.userId), [profile.userId], null as CachedCrewAppointments | null);
+  const cached = useLive(() => getCachedCrewAppointments(profile.userId), [profile.userId], null as CachedCrewAppointments | null);
+  // A booking that is part of a job is that job's card, never a second one.
+  const appointments = cached ? { ...cached, items: unlinkedCrewAppointments(cached.items, jobs.map((j) => j.job)) } : null;
   const groups = groupForCrew(jobs.map((j) => ({ ...j.job, id: j.id })));
   const now = useNow();
   const today = nyDate(now);
@@ -152,6 +155,30 @@ export function JobList({
   );
 }
 
+/** A booked job the office has to sort out: icon + word + colour. */
+const BOOKING_FLAG_TAG: Record<BookingFlag, string> = {
+  changed_after_start: 'Booking moved',
+  booking_removed: 'Booking removed',
+};
+
+export function BookingFlagTag({ flag }: { flag: BookingFlag | null | undefined }) {
+  if (!flag) return null;
+  return (
+    <Tag tone="warn" icon={TriangleAlert}>
+      {BOOKING_FLAG_TAG[flag]}
+    </Tag>
+  );
+}
+
+/** What a job card's last line says: its areas, or for a job booked with no Koala quote, the service and parts. */
+export function jobScopeLine(job: Pick<CrewJob, 'areas' | 'booking'>): string {
+  if (job.areas.length) return job.areas.map((a) => a.name).join(' · ');
+  const b = job.booking;
+  if (!b) return 'No areas';
+  const parts = b.parts.map((p) => (p.count > 1 ? `${p.name} ×${p.count}` : p.name));
+  return [b.service, ...parts].filter(Boolean).join(' · ') || 'Booked in ServiceMinder';
+}
+
 /** "today" / "yesterday" read better mid-sentence; dates stay as they are. */
 const relative = (label: string) => (/^(Today|Tomorrow|Yesterday)$/.test(label) ? label.toLowerCase() : label);
 
@@ -165,6 +192,7 @@ function JobCard({ job, draft, today, onOpen }: { job: CrewJob; draft: LocalActu
         : 'Not scheduled yet';
   const overdue = job.status === 'scheduled' && job.scheduledStart !== null && job.scheduledStart < today;
   const badge = draft && draft.syncState !== 'synced' ? draft.syncState : null;
+  const arrival = job.status === 'scheduled' && job.booking ? arrivalLine(job.booking) : null;
   return (
     <button type="button" onClick={onOpen} className="block w-full rounded-2xl bg-white p-4 text-left shadow-sm ring-1 ring-slate-200 active:bg-slate-50">
       <div className="flex items-start justify-between gap-2">
@@ -173,12 +201,12 @@ function JobCard({ job, draft, today, onOpen }: { job: CrewJob; draft: LocalActu
             {when}
             {overdue ? ' · not started' : ''}
           </p>
-          <p className="truncate text-slate-800">{job.customer.name}</p>
-          <p className="truncate text-sm text-slate-600">
-            {job.address.street}, {job.address.city}
-          </p>
+          {arrival ? <p className="text-sm font-medium text-slate-700">{arrival}</p> : null}
+          <p className="truncate text-slate-800">{job.customer.name || 'No name on the booking'}</p>
+          <p className="truncate text-sm text-slate-600">{[job.address.street, job.address.city].filter(Boolean).join(', ') || 'No address on the booking'}</p>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
+          <BookingFlagTag flag={job.booking?.flag} />
           {hazards ? (
             <Tag tone="bad" icon={TriangleAlert}>
               Hazards
@@ -187,7 +215,7 @@ function JobCard({ job, draft, today, onOpen }: { job: CrewJob; draft: LocalActu
           {badge ? <ActualsTag state={badge} /> : null}
         </div>
       </div>
-      <p className="mt-2 text-xs text-slate-500">{job.areas.map((a) => a.name).join(' · ') || 'No areas'}</p>
+      <p className="mt-2 text-xs text-slate-500">{jobScopeLine(job)}</p>
     </button>
   );
 }

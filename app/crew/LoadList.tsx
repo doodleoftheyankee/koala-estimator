@@ -6,9 +6,10 @@
 // the owner's always-bring list and a blower door kit for each job whose test-out is still to do,
 // each a box to tick while loading (ticks stay on this phone, per day; a material's tick holds the
 // amount it was ticked at, so it shows unticked, with what changed, once the day's amount differs).
-// Then each job's short header with the estimator's and the office's notes, and the day's booked
-// installs from the booking system's download with the parts each lists (names only: the booking
-// gives no amounts, so they are never added to the materials). Never a price.
+// Then each job's short header with the estimator's and the office's notes (a job booked in
+// ServiceMinder with no Koala quote yet lists its booking's parts there), and the day's booked
+// installs that are not jobs, from the booking system's download, with the parts each lists (names
+// only: the booking gives no amounts, so they are never added to the materials). Never a price.
 import { useEffect, useState, type ReactNode } from 'react';
 import type { CrewAppointment } from '@/lib/appointments/wire';
 import { ALWAYS_BRING_KEY, crewDb, type CachedAlwaysBring, type LocalJob } from '@/lib/offline/crewDb';
@@ -176,7 +177,11 @@ export function DayBody({
           ))}
         </Group>
       ) : day.jobs.length ? (
-        <p className="mt-3 text-[16px] font-medium text-ink-2">No materials in the signed scope.</p>
+        <p className="mt-3 text-[16px] font-medium text-ink-2">
+          {day.jobs.every((j) => j.bookedOnly)
+            ? 'No quote signed in Koala for these yet, so nothing to add up. Each job lists its booking’s parts below.'
+            : 'No materials in the signed scope.'}
+        </p>
       ) : null}
 
       {equipment.length ? (
@@ -306,18 +311,7 @@ function BookedInstall({ appt }: { appt: CrewAppointment }) {
         {crewWhenLine(appt)}
         {address ? ` · ${address}` : ''}
       </span>
-      {appt.parts.length ? (
-        <ul className="mt-2 space-y-1" aria-label={`Parts for ${appt.customer.name || 'this booking'}`}>
-          {appt.parts.map((p, i) => (
-            <li key={`${i}:${p.name}`} className="flex items-baseline gap-3 text-[16.5px] leading-snug font-bold text-ink">
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{p.name}</span>
-              <PartCount count={p.count} />
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-1 text-[15.5px] font-medium text-ink-2">No parts on the booking.</p>
-      )}
+      <BookedParts customer={appt.customer.name} parts={appt.parts} />
     </li>
   );
 }
@@ -328,7 +322,7 @@ function JobHeader({ job, onOpen }: { job: LoadJob; onOpen: () => void }) {
     <li className="rounded-control border-[length:var(--bw)] border-solid border-line p-3">
       <button type="button" onClick={onOpen} className="-m-1 flex min-h-12 w-[calc(100%+0.5rem)] items-center gap-2 rounded-control p-1 text-left hover:bg-sunken">
         <span className="min-w-0 flex-1">
-          <span className="block text-[17px] leading-snug font-extrabold text-ink">{job.customer}</span>
+          <span className="block text-[17px] leading-snug font-extrabold text-ink">{job.customer || 'No name on the booking'}</span>
           <span className="block text-[16px] font-semibold text-ink-2">
             {job.street}
             {days ? ` · ${days}` : ''}
@@ -337,7 +331,23 @@ function JobHeader({ job, onOpen }: { job: LoadJob; onOpen: () => void }) {
         <span className="sr-only">Open the job</span>
         <Icon icon={ChevronRight} className="text-ink" />
       </button>
+      {job.bookedOnly ? <BookedParts customer={job.customer} parts={job.parts} /> : null}
       <CrewNotesBlock notes={job.notes} className="mt-2" />
     </li>
+  );
+}
+
+/** A booking's parts by name, each with how many times it lists them (never an amount or a price). */
+function BookedParts({ customer, parts }: { customer: string; parts: ReadonlyArray<{ name: string; count: number }> }) {
+  if (!parts.length) return <p className="mt-1 text-[15.5px] font-medium text-ink-2">No parts on the booking.</p>;
+  return (
+    <ul className="mt-2 space-y-1" aria-label={`Parts for ${customer || 'this booking'}`}>
+      {parts.map((p, i) => (
+        <li key={`${i}:${p.name}`} className="flex items-baseline gap-3 text-[16.5px] leading-snug font-bold text-ink">
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{p.name}</span>
+          <PartCount count={p.count} />
+        </li>
+      ))}
+    </ul>
   );
 }

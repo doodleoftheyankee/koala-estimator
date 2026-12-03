@@ -37,6 +37,7 @@ export function ActualsForm({
       estQty: null,
       estHours: null,
       needsQty: r.materialUnit !== null,
+      hoursOnJob: false,
     }));
   const areaRows = [...expected, ...extras].filter((e) => e.areaId !== null);
   const jobRow = expected.find((e) => e.areaId === null)!;
@@ -60,8 +61,15 @@ export function ActualsForm({
 
       <Card>
         <h3 className="mb-1 font-semibold text-slate-900">Whole job</h3>
-        <p className="mb-3 text-sm text-slate-600">Averages for the whole job, all days.</p>
-        <JobRow value={values[jobRow.key] ?? EMPTY} missing={missingFor(jobRow, values[jobRow.key])} onChange={(patch) => setRow(jobRow.key, patch)} />
+        <p className="mb-3 text-sm text-slate-600">
+          {jobRow.hoursOnJob ? 'The whole job, all days: no quote signed in Koala yet, so the hours go here.' : 'Averages for the whole job, all days.'}
+        </p>
+        <JobRow
+          value={values[jobRow.key] ?? EMPTY}
+          hours={jobRow.hoursOnJob}
+          missing={missingFor(jobRow, values[jobRow.key])}
+          onChange={(patch) => setRow(jobRow.key, patch)}
+        />
       </Card>
     </fieldset>
   );
@@ -97,9 +105,25 @@ function ScopeRow({ row, value, onChange }: { row: ExpectedRow; value: RowValues
   );
 }
 
-function JobRow({ value, missing, onChange }: { value: RowValues; missing: string[]; onChange: (patch: Partial<RowValues>) => void }) {
+function JobRow({
+  value,
+  hours,
+  missing,
+  onChange,
+}: {
+  value: RowValues;
+  /** Ask for the job's person-hours here (a job with no areas). */
+  hours: boolean;
+  missing: string[];
+  onChange: (patch: Partial<RowValues>) => void;
+}) {
   return (
     <div className="space-y-3">
+      {hours ? (
+        <Field label="Person-hours" hint="All people combined, all days">
+          <NumberInput value={value.hours} onValue={(n) => onChange({ hours: n })} />
+        </Field>
+      ) : null}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <Field label="Drive, one way (min)" hint="Average per day" className="col-span-2 sm:col-span-1">
           <NumberInput value={value.driveMinutes} onValue={(n) => onChange({ driveMinutes: n })} />

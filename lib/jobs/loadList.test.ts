@@ -352,3 +352,46 @@ describe('ticks on the phone: per person and day, a new day starts empty', () =>
     expect(staleTickKeys(keys, 'u1', TODAY)).toEqual(['load:u1:2026-11-18', 'load:u1:2026-11-19']);
   });
 });
+
+describe('a job booked in ServiceMinder with no Koala quote yet', () => {
+  const booking = {
+    appointmentIds: ['33333333-3333-4333-8333-3333333333c1'],
+    days: [TODAY],
+    startsAt: '2026-11-20T13:00:00.000Z',
+    durationMinutes: 240,
+    durationText: null,
+    timeframe: null,
+    service: 'Attic Insulation',
+    parts: [
+      { name: 'Blown cellulose R-49', count: 3 },
+      { name: 'Baffles', count: 1 },
+    ],
+    notes: null,
+    flashMessage: null,
+    customFields: [],
+    flag: null,
+  };
+
+  it('is a job on its day with its booking’s parts by name, never added to the materials', () => {
+    const booked = job({ customer: { name: 'Alex Sample', phone: null }, address: { street: '12 Example Rd', city: 'Newark', zip: '19711', lat: null, lng: null }, areas: [], booking });
+    const signed = job();
+    const day = dayLoadList([booked, signed], TODAY);
+    expect(day.jobs.map((j) => j.jobId).sort()).toEqual([booked.jobId, signed.jobId].sort());
+    expect(day.jobs.find((j) => j.jobId === booked.jobId)).toMatchObject({ bookedOnly: true, parts: booking.parts });
+    expect(day.jobs.find((j) => j.jobId === signed.jobId)).toMatchObject({ bookedOnly: false, parts: [] });
+    // Only the signed job's material is on the list.
+    expect(day.lines.map((l) => [l.name, l.qty, l.jobIds])).toEqual([['Blown cellulose', 32, [signed.jobId]]]);
+  });
+
+  it('a signed job with a booking loads from its signed scope, not the booking', () => {
+    const d = dayLoadList([job({ booking })], TODAY);
+    expect(d.jobs[0]).toMatchObject({ bookedOnly: false, parts: [] });
+    expect(d.lines).toHaveLength(1);
+  });
+
+  it('a two-day booked job loads on day 1 and is still on site on day 2', () => {
+    const j = job({ areas: [], booking, scheduledDays: 2 });
+    expect(dayLoadList([j], TODAY).jobs).toHaveLength(1);
+    expect(dayLoadList([j], TOMORROW).continuing.map((x) => x.jobId)).toEqual([j.jobId]);
+  });
+});

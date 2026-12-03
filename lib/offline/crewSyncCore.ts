@@ -34,11 +34,19 @@ export interface ExpectedRow {
   estQty: number | null;
   estHours: number | null;
   needsQty: boolean;
+  /**
+   * The job row of a job with no areas (booked in ServiceMinder, no Koala quote yet): the crew's
+   * person-hours go on it, as there is no scope row to put them on.
+   */
+  hoursOnJob: boolean;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** Area x product rows in scope order, then the job-level row (drive, days, crew size). */
+/**
+ * Area x product rows in scope order, then the job-level row (drive, days, crew size, and the
+ * person-hours of a job with no areas).
+ */
 export function expectedRows(job: Pick<CrewJob, 'areas'>): ExpectedRow[] {
   const out: ExpectedRow[] = [];
   for (const area of job.areas) {
@@ -56,6 +64,7 @@ export function expectedRows(job: Pick<CrewJob, 'areas'>): ExpectedRow[] {
           estQty: null,
           estHours: null,
           needsQty: false,
+          hoursOnJob: false,
         };
         byProduct.set(line.product, row);
         out.push(row);
@@ -70,7 +79,18 @@ export function expectedRows(job: Pick<CrewJob, 'areas'>): ExpectedRow[] {
       }
     }
   }
-  out.push({ key: 'job', areaId: null, areaName: null, product: null, label: 'Whole job', unit: null, estQty: null, estHours: null, needsQty: false });
+  out.push({
+    key: 'job',
+    areaId: null,
+    areaName: null,
+    product: null,
+    label: 'Whole job',
+    unit: null,
+    estQty: null,
+    estHours: null,
+    needsQty: false,
+    hoursOnJob: job.areas.length === 0,
+  });
   return out;
 }
 
@@ -85,6 +105,7 @@ export function missingFor(expected: ExpectedRow, row: Partial<RowValues> | unde
     if (row?.driveMinutes == null) missing.push('drive minutes');
     if (row?.days == null) missing.push('days on site');
     if (row?.crewSize == null) missing.push('crew size');
+    if (expected.hoursOnJob && row?.hours == null) missing.push('person-hours');
     return missing;
   }
   if (expected.needsQty && row?.materialQty == null) missing.push(expected.unit ? `${UNIT_LABELS[expected.unit]} used` : 'material used');
@@ -100,7 +121,8 @@ const joinList = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0
 
 /**
  * Why the job cannot be completed yet: every scope row needs hours (material rows also the
- * quantity used) and the job row needs drive minutes, days on site and crew size.
+ * quantity used) and the job row needs drive minutes, days on site and crew size (and, for a job
+ * with no areas, the person-hours).
  */
 export function completionBlockers(job: Pick<CrewJob, 'areas'>, rows: readonly KeyedValues[]): string[] {
   const byKey = new Map(rows.map((r) => [naturalKey(r.areaId, r.product), r]));
@@ -329,6 +351,9 @@ export function applyEdits(current: LocalActuals, values: Record<string, RowValu
 
 /** Rows to send: only rows the crew changed since the server's version they are based on. */
 export function payloadRows(draft: Pick<LocalActuals, 'rows'>): ActualsRow[] {
+  // A job with no areas (booked in ServiceMinder, no Koala quote yet) has its person-hours on the
+  // whole-job row; any other job's whole-job row has none.
+  const noAreas = draft.rows.every((r) => r.areaId === null || r.product === null);
   return draft.rows.filter(isDirty).map((r) => {
     const jobRow = r.areaId === null || r.product === null;
     return {
@@ -337,7 +362,7 @@ export function payloadRows(draft: Pick<LocalActuals, 'rows'>): ActualsRow[] {
       product: jobRow ? null : r.product,
       materialQty: jobRow ? null : r.materialQty,
       materialUnit: jobRow ? null : r.materialUnit,
-      hours: jobRow ? null : r.hours,
+      hours: jobRow && !noAreas ? null : r.hours,
       crewSize: jobRow ? r.crewSize : null,
       driveMinutes: jobRow ? r.driveMinutes : null,
       days: jobRow ? r.days : null,

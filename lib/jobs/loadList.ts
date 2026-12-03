@@ -14,8 +14,11 @@
 // A tick on the phone holds the amount it was ticked at, so a material ticked at 20 bags is not
 // "loaded" once the day says 50 (a job moved onto the day after the crew ticked it).
 //
-// Built from the crew app's own copy of its jobs (crew_job_view: quantities and words only, never a
-// price), so it works with no signal. Pure.
+// A job booked in ServiceMinder with no Koala quote yet has no signed scope: its booking's parts
+// (names only, the booking gives no amounts) are listed under the job instead, never added up.
+//
+// Built from the crew app's own copy of its jobs (crew_job_view and crew_booked_job_view:
+// quantities and words only, never a price), so it works with no signal. Pure.
 import { PRODUCTS, type ProductCode, type ProductUnit } from '@/lib/pricing';
 import { num } from '@/lib/format';
 import { withoutPrices, type CrewJob } from './crew';
@@ -29,6 +32,7 @@ import type { JobStatus } from './status';
 /** What the load list reads of a crew job (CrewJob, or a job cached before notes existed). */
 export type LoadSourceJob = Pick<CrewJob, 'jobId' | 'status' | 'scheduledStart' | 'scheduledDays' | 'address' | 'customer' | 'areas'> & {
   notes?: CrewJob['notes'];
+  booking?: CrewJob['booking'];
 };
 
 /** One material to load: the sum over areas and jobs, rounded up to a whole unit. */
@@ -68,6 +72,12 @@ export interface LoadJob {
   day: number;
   days: number;
   notes: CrewNotes;
+  /**
+   * Booked in ServiceMinder with no signed scope (no Koala quote yet): its booking's parts, by name
+   * (no amounts), are what it needs. Empty for a signed job.
+   */
+  parts: Array<{ name: string; count: number }>;
+  bookedOnly: boolean;
 }
 
 export interface DayLoad {
@@ -164,6 +174,11 @@ export function notesOf(job: Pick<LoadSourceJob, 'notes'>): CrewNotes {
   return { estimator: job.notes?.estimator ?? null, office: job.notes?.office ?? null };
 }
 
+/** A job booked in ServiceMinder with no signed scope to load from (no Koala quote yet). */
+export function isBookedOnly(job: Pick<LoadSourceJob, 'areas' | 'booking'>): boolean {
+  return job.areas.length === 0 && Boolean(job.booking);
+}
+
 const asLoadJob = (job: LoadSourceJob, day: number): LoadJob => ({
   jobId: job.jobId,
   status: job.status,
@@ -172,6 +187,8 @@ const asLoadJob = (job: LoadSourceJob, day: number): LoadJob => ({
   day,
   days: jobDays(job),
   notes: notesOf(job),
+  parts: isBookedOnly(job) ? (job.booking?.parts ?? []).map((p) => ({ name: withoutPrices(p.name), count: p.count })).filter((p) => p.name !== '') : [],
+  bookedOnly: isBookedOnly(job),
 });
 
 /** One job's load list ("What to bring" on its page): all of its materials, whatever the day. */

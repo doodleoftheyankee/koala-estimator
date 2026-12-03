@@ -4,6 +4,9 @@
 // phone keeps the answer in IndexedDB (lib/offline/crewSync.ts pullAppointments), so it reads with
 // no signal. Separate from GET /api/crew/jobs, so a booking never stops the crew's jobs loading.
 //
+// A booking that is part of a job (crew_appointment_view.job_id) is left out: the crew sees it as
+// that job (GET /api/crew/jobs), one card per house.
+//
 // Only through crew_appointment_view (security_barrier): installs still in the download, of crews
 // the caller belongs to (owner and office see every crew's), with $ amounts taken out of every text
 // in SQL. Every text goes through the app's stripper again here (crewAppointmentRowSchema), the view
@@ -30,6 +33,7 @@ export async function GET() {
     .select(CREW_APPOINTMENT_COLUMNS)
     .gte('starts_at', range.from)
     .lt('starts_at', range.to)
+    .is('job_id', null)
     .order('starts_at', { ascending: true })
     .order('appointment_id')
     .limit(CREW_APPOINTMENT_LIMIT);

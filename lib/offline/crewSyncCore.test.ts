@@ -269,6 +269,23 @@ describe('applyEdits', () => {
   });
 });
 
+describe('a job booked in ServiceMinder with no Koala quote yet (no areas)', () => {
+  const booked = () => job({ areas: [], signedTier: null });
+  it('asks for the person-hours on the whole-job row, as there is no scope row to put them on', () => {
+    const rows = expectedRows(booked());
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ key: 'job', hoursOnJob: true });
+    expect(completionBlockers(booked(), [])).toEqual(['Whole job: enter drive minutes, days on site, crew size and person-hours']);
+    expect(expectedRows(job()).find((r) => r.key === 'job')).toMatchObject({ hoursOnJob: false });
+  });
+  it('sends the whole-job row with its person-hours, and is complete once they are in', () => {
+    const d = applyEdits(initialActuals(booked(), 'u1', newId, NOW), { job: { materialQty: null, hours: 22.5, crewSize: 3, driveMinutes: 20, days: 2, notes: null } }, 'm2', NOW);
+    expect(payloadRows(d)).toEqual([expect.objectContaining({ areaId: null, product: null, hours: 22.5, crewSize: 3, driveMinutes: 20, days: 2 })]);
+    expect(completionBlockers(booked(), d.rows)).toEqual([]);
+    expect(buildActualsBody({ ...d, mutationId: '55555555-5555-4555-8555-5555555555b1' }).ok).toBe(true);
+  });
+});
+
 describe('payload', () => {
   it('sends only rows the crew changed, each with the server version it is based on', () => {
     const d = initialActuals(job(), 'u1', newId, NOW);

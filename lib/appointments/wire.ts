@@ -12,15 +12,22 @@
 import { z } from 'zod';
 import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
 import { isYmd } from '@/lib/jobs/dates';
-import { notesWithoutPrices, withoutPrices } from '@/lib/jobs/crew';
+import {
+  crewCustomFields,
+  customFieldSchema,
+  MARKETING_QUESTION,
+  MONEY_QUESTION,
+  notesWithoutPrices,
+  withoutPrices,
+  type CustomField,
+} from '@/lib/jobs/crew';
 import { parseCrewPart } from './plan';
 
 const ymdSchema = z.string().refine(isYmd, 'Not a date (YYYY-MM-DD)');
 const instantSchema = z.iso.datetime({ offset: true });
 const minutesSchema = z.number().int().min(0).nullable();
 
-export const customFieldSchema = z.object({ label: z.string(), value: z.string() });
-export type CustomField = z.infer<typeof customFieldSchema>;
+export { customFieldSchema, type CustomField };
 
 // ---------------------------------------------------------------------------
 // Estimator phone
@@ -79,35 +86,13 @@ const crewNote = z
   .nullable()
   .transform((v) => (v === null ? null : notesWithoutPrices(v)));
 
-/**
- * A question about money, which crews do not see at all (crew_appointment_view leaves these out
- * too; this is the app's copy of its rule).
- */
-export const MONEY_QUESTION = /price|cost|revenue|margin|financ/i;
-
-/**
- * Questions about the customer's marketing permissions ("SMS Marketing Consent", opt-in/opt-out,
- * newsletters). The office keeps them on /appointments; they mean nothing at the door or on the job,
- * so neither phone shows them.
- */
-export const MARKETING_QUESTION = /consent|marketing|opt[\s-]?(in|out)\b|unsubscribe|newsletter/i;
+// The money and marketing questions and the crew's custom answers live with the other crew-text
+// rules (lib/jobs/crew.ts); they are re-exported here, where they were first written.
+export { MARKETING_QUESTION, MONEY_QUESTION };
 
 /** Custom answers as the estimator's phone shows them: the marketing permissions left out. */
 export function fieldCustomFields(fields: readonly CustomField[]): CustomField[] {
   return fields.filter((f) => !MARKETING_QUESTION.test(f.label));
-}
-
-/**
- * Custom answers as crews read them: no question about money or marketing permissions, no $ amounts
- * in the question or the answer; empty ones dropped.
- */
-function crewCustomFields(fields: readonly CustomField[]): CustomField[] {
-  return fields.flatMap((f) => {
-    if (MONEY_QUESTION.test(f.label) || MARKETING_QUESTION.test(f.label)) return [];
-    const label = withoutPrices(f.label);
-    const value = notesWithoutPrices(f.value);
-    return label && value ? [{ label, value }] : [];
-  });
 }
 
 export const crewPartSchema = z.object({ name: crewText, count: z.number().int().min(1) });
@@ -154,7 +139,7 @@ const textOrNull = z
   .nullable()
   .optional()
   .transform((v) => (v === undefined || v === null || v.trim() === '' ? null : v));
-const minutesOrNull = z
+export const minutesOrNull = z
   .union([z.number(), z.string(), z.null()])
   .optional()
   .transform((v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') ? null : Number(v)))
@@ -164,7 +149,7 @@ const minutesOrNull = z
  * custom_fields (jsonb {label: value}, or a list of {label, value}) -> [{label, value}] by label.
  * Values that are not text are written as text; empty ones are left out.
  */
-const customFieldsInput = z
+export const customFieldsInput = z
   .unknown()
   .optional()
   .transform((v): CustomField[] => {
