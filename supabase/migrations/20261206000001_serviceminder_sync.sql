@@ -1,0 +1,317 @@
+-- =============================================================================
+-- ServiceMinder automatic updates: the booked appointments come from ServiceMinder's API on their
+-- own, so nobody downloads and imports the CSV by hand (lib/appointments/sync,
+-- docs/serviceminder-sync.md). Every update goes through the same import as the CSV
+-- (appointments_apply_import), so it gives exactly what a manual import of the same download does.
+--
+--   * serviceminder_connection: the owner's ServiceMinder API key, sealed by the app (AES-256-GCM
+--     with the server-only SERVICEMINDER_KEY_SECRET: the database never holds the key in the clear),
+--     its last 4 characters (all the app ever shows) and the ServiceMinder user id downloads run as.
+--     No signed-in user and not the public reads or writes it, not even the owner: only the server
+--     (service role) reads it. The owner saves, replaces and disconnects it through the functions
+--     below, which check the role and audit the change without the key.
+--   * appointment_sync_state: one row per source: connected, automatic updates on or off (and who
+--     changed that), the last test, the last run (when, how, what it did, the error in plain words,
+--     the names that need the office's choice) and the lock that keeps one run at a time. The owner
+--     and the office read it (the status); estimators, crews and the public nothing; nobody signed in
+--     writes it.
+--   * appointment_sync_claim(trigger, min_age, retry, lock): the single-flight lock: takes the row's
+--     lock and answers a run id, or null when automatic updates are off, a run holds the lock, the
+--     last success is fresher than min_age seconds, or the last run ended less than retry seconds
+--     ago. A lock older than `lock` seconds (a run whose function was stopped) is taken over.
+--   * appointment_sync_finish(run, result): records the run (only the run that holds the lock) and
+--     audits it with counts only (no name, no customer, no key, not the error's words).
+--   * appointment_sync_record_test(result): what the owner's last "Test connection" saw.
+--   * appointments_apply_sync(import, rows, complete): the import for an update. Complete data (every
+--     page fetched, no error): exactly appointments_apply_import, which marks the window's missing
+--     appointments removed. Data not known to be complete: adds and changes only, nothing removed.
+--   * serviceminder_save_connection, serviceminder_disconnect, appointment_sync_set_auto: the owner's.
+--
+-- Additive and idempotent: new tables and functions only; no existing table, view or function
+-- changes (appointments_apply_import is called, not replaced), so the live app works the same with
+-- this applied. Appointments rows are still written only by the import functions (and the existing
+-- estimate link). Running it twice changes nothing.
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- The connection (server only)
+-- -----------------------------------------------------------------------------
+create table if not exists serviceminder_connection (
+  id             boolean primary key default true check (id),
+  api_key_sealed text not null check (api_key_sealed ~ '^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$'),
+  key_last4      text not null check (char_length(key_last4) between 1 and 4),
+  sm_user_id     text not null check (btrim(sm_user_id) <> '' and char_length(sm_user_id) <= 100),
+  saved_by       uuid references profiles(id) on delete set null,
+  saved_at       timestamptz not null default now()
+);
+comment on table serviceminder_connection is
+  'The ServiceMinder API key (sealed by the app with SERVICEMINDER_KEY_SECRET; never in the clear), its last 4 characters and the ServiceMinder user downloads run as. One row. Server (service role) only: no signed-in user reads or writes it.';
+comment on column serviceminder_connection.api_key_sealed is 'v1.<iv>.<tag>.<ciphertext> (base64url, AES-256-GCM): only the server can open it.';
+comment on column serviceminder_connection.key_last4 is 'The last 4 characters of the key: all the app shows of it.';
+comment on column serviceminder_connection.sm_user_id is 'The ServiceMinder user (with Reports access) the downloads run as.';
+
+alter table serviceminder_connection enable row level security;
+-- No policy: even with a grant, no signed-in user would read a row. And no grant: production grants
+-- every new table to the API roles when it is created (default privileges), so take it back.
+revoke all on table serviceminder_connection from anon, authenticated;
+
+-- -----------------------------------------------------------------------------
+-- The status (owner and office read it)
+-- -----------------------------------------------------------------------------
+create table if not exists appointment_sync_state (
+  source           text primary key check (source ~ '^[a-z][a-z0-9_.-]{0,39}$'),
+  connected        boolean not null default false,
+  auto_sync        boolean not null default false,
+  auto_changed_by  uuid references profiles(id) on delete set null,
+  auto_changed_at  timestamptz,
+  connection_saved_at     timestamptz,
+  test_ok_at       timestamptz,
+  test_columns     text[],
+  expected_columns text[],
+  last_attempt_at  timestamptz,
+  last_finished_at timestamptz,
+  last_success_at  timestamptz,
+  last_status      text check (last_status in ('ok', 'partial', 'failed')),
+  last_trigger     text check (last_trigger in ('open', 'cron', 'now')),
+  last_via         text check (last_via in ('download', 'query')),
+  last_complete    boolean,
+  last_counts      jsonb not null default '{}' check (jsonb_typeof(last_counts) = 'object'),
+  last_error_kind  text check (last_error_kind ~ '^[a-z_]{1,40}$'),
+  last_error       text check (char_length(last_error) <= 1000),
+  needs_choice     jsonb not null default '{"services": [], "people": []}' check (jsonb_typeof(needs_choice) = 'object'),
+  last_import_id   uuid references appointment_imports(id) on delete set null,
+  pending_download jsonb check (pending_download is null or jsonb_typeof(pending_download) = 'object'),
+  running_since    timestamptz,
+  run_id           uuid,
+  updated_at       timestamptz not null default now()
+);
+comment on table appointment_sync_state is
+  'Automatic appointment updates, one row per source: connected, on or off, the last test and run (counts, error in plain words, names needing a choice) and the one-run-at-a-time lock. Owner and office read it; only the server writes it.';
+comment on column appointment_sync_state.test_ok_at is 'The last successful Test connection with the current key: automatic updates turn on only after one.';
+comment on column appointment_sync_state.expected_columns is
+  'The download''s standard columns when automatic updates were turned on: an update whose download lost one of them writes nothing (it would clear that column).';
+comment on column appointment_sync_state.last_success_at is 'The last run that read ServiceMinder and applied what it read: "Last updated".';
+comment on column appointment_sync_state.last_complete is 'Whether the last run''s data was known to be complete (only then is anything marked removed).';
+comment on column appointment_sync_state.needs_choice is
+  '{services: [...], people: [...]}: names in ServiceMinder with no saved choice (a service''s kind, a person''s team member). Never guessed: their appointments wait for the office''s choice.';
+comment on column appointment_sync_state.pending_download is 'A download ServiceMinder was still preparing when the last run stopped waiting: {id, row_id, queued_at}. The next run picks it up.';
+comment on column appointment_sync_state.running_since is 'Set while a run holds the lock (appointment_sync_claim).';
+
+insert into appointment_sync_state (source) values ('serviceminder') on conflict (source) do nothing;
+
+alter table appointment_sync_state enable row level security;
+revoke all on table appointment_sync_state from anon;
+revoke insert, update, delete, truncate, references, trigger on table appointment_sync_state from authenticated;
+drop policy if exists appointment_sync_state_read on appointment_sync_state;
+create policy appointment_sync_state_read on appointment_sync_state for select
+  using (has_role('owner', 'office'));
+
+-- -----------------------------------------------------------------------------
+-- The owner's connection
+-- -----------------------------------------------------------------------------
+create or replace function serviceminder_save_connection(p_sealed text, p_last4 text, p_user_id text)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_replaced boolean;
+begin
+  if not has_role('owner') then
+    raise exception 'only the owner connects ServiceMinder' using errcode = '42501';
+  end if;
+  if p_sealed is null or p_sealed !~ '^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' then
+    raise exception 'the key must be sealed by the server before it is stored' using errcode = '22023';
+  end if;
+  if p_last4 is null or char_length(p_last4) not between 1 and 4 then
+    raise exception 'only the last 4 characters of the key are kept' using errcode = '22023';
+  end if;
+  if nullif(btrim(p_user_id), '') is null or char_length(btrim(p_user_id)) > 100 then
+    raise exception 'the ServiceMinder user id is missing' using errcode = '22023';
+  end if;
+  v_replaced := exists (select 1 from serviceminder_connection);
+  insert into serviceminder_connection (id, api_key_sealed, key_last4, sm_user_id, saved_by, saved_at)
+  values (true, p_sealed, p_last4, btrim(p_user_id), auth.uid(), now())
+  on conflict (id) do update
+     set api_key_sealed = excluded.api_key_sealed, key_last4 = excluded.key_last4, sm_user_id = excluded.sm_user_id,
+         saved_by = excluded.saved_by, saved_at = excluded.saved_at;
+  -- A new key is tested again before automatic updates run with it.
+  update appointment_sync_state
+     set connected = true, connection_saved_at = now(), auto_sync = false, auto_changed_by = auth.uid(), auto_changed_at = now(),
+         test_ok_at = null, test_columns = null, expected_columns = null, pending_download = null,
+         last_error_kind = null, last_error = null, updated_at = now()
+   where source = 'serviceminder';
+  perform log_event('serviceminder.connect', 'serviceminder_connection', 'serviceminder', jsonb_build_object('replaced', v_replaced));
+end $$;
+comment on function serviceminder_save_connection(text, text, text) is
+  'The owner saves or replaces the ServiceMinder key (sealed by the server) and user id; automatic updates go off until it is tested. Audited without the key.';
+revoke all on function serviceminder_save_connection(text, text, text) from public, anon;
+grant execute on function serviceminder_save_connection(text, text, text) to authenticated, service_role;
+
+create or replace function serviceminder_disconnect()
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not has_role('owner') then
+    raise exception 'only the owner disconnects ServiceMinder' using errcode = '42501';
+  end if;
+  delete from serviceminder_connection;
+  update appointment_sync_state
+     set connected = false, auto_sync = false, auto_changed_by = auth.uid(), auto_changed_at = now(), connection_saved_at = null,
+         test_ok_at = null, test_columns = null, expected_columns = null, pending_download = null, updated_at = now()
+   where source = 'serviceminder';
+  perform log_event('serviceminder.disconnect', 'serviceminder_connection', 'serviceminder', '{}');
+end $$;
+comment on function serviceminder_disconnect() is 'The owner deletes the ServiceMinder key; automatic updates stop. Audited.';
+revoke all on function serviceminder_disconnect() from public, anon;
+grant execute on function serviceminder_disconnect() to authenticated, service_role;
+
+create or replace function appointment_sync_set_auto(p_on boolean)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare s appointment_sync_state;
+begin
+  if not has_role('owner') then
+    raise exception 'only the owner turns automatic updates on or off' using errcode = '42501';
+  end if;
+  if p_on is null then raise exception 'on or off?' using errcode = '22023'; end if;
+  select * into s from appointment_sync_state where source = 'serviceminder' for update;
+  if p_on and not (s.connected and s.test_ok_at is not null and s.connection_saved_at is not null and s.test_ok_at >= s.connection_saved_at) then
+    raise exception 'test the connection first' using errcode = '22023';
+  end if;
+  update appointment_sync_state
+     set auto_sync = p_on, auto_changed_by = auth.uid(), auto_changed_at = now(),
+         expected_columns = case when p_on then test_columns else expected_columns end, updated_at = now()
+   where source = 'serviceminder';
+  perform log_event(case when p_on then 'serviceminder.auto_on' else 'serviceminder.auto_off' end, 'appointment_sync_state', 'serviceminder', '{}');
+end $$;
+comment on function appointment_sync_set_auto(boolean) is
+  'The owner turns automatic updates on (only after a successful test with the current key; the columns it saw are kept) or off. Audited.';
+revoke all on function appointment_sync_set_auto(boolean) from public, anon;
+grant execute on function appointment_sync_set_auto(boolean) to authenticated, service_role;
+
+-- -----------------------------------------------------------------------------
+-- The server's
+-- -----------------------------------------------------------------------------
+create or replace function appointment_sync_record_test(p_result jsonb)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if p_result is null or jsonb_typeof(p_result) <> 'object' or jsonb_typeof(p_result->'ok') <> 'boolean' then
+    raise exception 'the test result must say ok' using errcode = '22023';
+  end if;
+  update appointment_sync_state
+     set test_ok_at = case when (p_result->>'ok')::boolean then now() else null end,
+         test_columns = case when (p_result->>'ok')::boolean
+                             then array(select jsonb_array_elements_text(coalesce(p_result->'columns', '[]'))) else null end,
+         updated_at = now()
+   where source = 'serviceminder';
+end $$;
+comment on function appointment_sync_record_test(jsonb) is 'What the owner''s last Test connection saw: {ok, columns}. Server only.';
+revoke all on function appointment_sync_record_test(jsonb) from public, anon, authenticated;
+grant execute on function appointment_sync_record_test(jsonb) to service_role;
+
+create or replace function appointment_sync_claim(p_trigger text, p_min_age_seconds int, p_retry_seconds int, p_lock_seconds int)
+returns uuid language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_run uuid;
+begin
+  if p_trigger is null or p_trigger not in ('open', 'cron', 'now') then
+    raise exception 'the trigger is open, cron or now' using errcode = '22023';
+  end if;
+  -- One statement: the row lock makes two claims at once take turns, and the second sees the first's lock.
+  update appointment_sync_state s
+     set running_since = now(), run_id = gen_random_uuid(), last_attempt_at = now(), last_trigger = p_trigger, updated_at = now()
+   where s.source = 'serviceminder' and s.connected and s.auto_sync
+     and (s.running_since is null or s.running_since < now() - make_interval(secs => greatest(coalesce(p_lock_seconds, 300), 1)))
+     and (coalesce(p_min_age_seconds, 0) <= 0 or s.last_success_at is null
+          or s.last_success_at < now() - make_interval(secs => p_min_age_seconds))
+     and (coalesce(p_retry_seconds, 0) <= 0 or s.last_finished_at is null or s.last_status is distinct from 'failed'
+          or s.last_finished_at < now() - make_interval(secs => p_retry_seconds))
+  returning s.run_id into v_run;
+  return v_run;
+end $$;
+comment on function appointment_sync_claim(text, int, int, int) is
+  'Takes the one-run-at-a-time lock for an automatic update: a run id, or null (off, running, fresh enough, or just failed). Server only.';
+revoke all on function appointment_sync_claim(text, int, int, int) from public, anon, authenticated;
+grant execute on function appointment_sync_claim(text, int, int, int) to service_role;
+
+create or replace function appointment_sync_finish(p_run uuid, p_result jsonb)
+returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_status text := p_result->>'status';
+  v_counts jsonb := coalesce(p_result->'counts', '{}');
+  v_choice jsonb := p_result->'needs_choice';
+  v_trigger text;
+begin
+  if p_result is null or jsonb_typeof(p_result) <> 'object' or v_status is null or v_status not in ('ok', 'partial', 'failed') then
+    raise exception 'the result must say ok, partial or failed' using errcode = '22023';
+  end if;
+  if jsonb_typeof(v_counts) <> 'object' then raise exception 'counts must be an object' using errcode = '22023'; end if;
+  update appointment_sync_state
+     set running_since = null, run_id = null, last_finished_at = now(),
+         last_success_at = case when v_status in ('ok', 'partial') then now() else last_success_at end,
+         last_status = v_status, last_via = p_result->>'via', last_complete = (p_result->>'complete')::boolean,
+         last_counts = v_counts, last_error_kind = p_result->>'error_kind', last_error = left(p_result->>'error', 1000),
+         -- A run that read nothing keeps the names still waiting for a choice.
+         needs_choice = case when jsonb_typeof(v_choice) = 'object' then v_choice else needs_choice end,
+         last_import_id = coalesce((p_result->>'import_id')::uuid, last_import_id),
+         pending_download = case when jsonb_typeof(p_result->'pending_download') = 'object' then p_result->'pending_download' end,
+         updated_at = now()
+   where source = 'serviceminder' and run_id = p_run
+  returning last_trigger into v_trigger;
+  if not found then return false; end if;
+  -- Counts only: never a name, a customer, the key or the error's words.
+  perform log_event('appointments.sync', 'appointment_sync_state', 'serviceminder', jsonb_build_object(
+    'trigger', v_trigger, 'status', v_status, 'via', p_result->>'via', 'complete', (p_result->>'complete')::boolean,
+    'row_count', (v_counts->>'row_count')::int, 'added', (v_counts->>'added')::int, 'updated', (v_counts->>'updated')::int,
+    'unchanged', (v_counts->>'unchanged')::int, 'removed', (v_counts->>'removed')::int, 'cancelled', (v_counts->>'cancelled')::int,
+    'problems', (v_counts->>'problems')::int,
+    'needs_choice', case when jsonb_typeof(v_choice) = 'object'
+                         then coalesce(jsonb_array_length(case when jsonb_typeof(v_choice->'services') = 'array' then v_choice->'services' end), 0)
+                            + coalesce(jsonb_array_length(case when jsonb_typeof(v_choice->'people') = 'array' then v_choice->'people' end), 0) end,
+    'error_kind', p_result->>'error_kind'));
+  return true;
+end $$;
+comment on function appointment_sync_finish(uuid, jsonb) is
+  'Records an automatic update (only the run holding the lock) and frees the lock; audited with counts only. Server only.';
+revoke all on function appointment_sync_finish(uuid, jsonb) from public, anon, authenticated;
+grant execute on function appointment_sync_finish(uuid, jsonb) to service_role;
+
+-- -----------------------------------------------------------------------------
+-- The import for an update. Complete data: appointments_apply_import itself. Data not known to be
+-- complete: the import with its days moved to one on which this source has no booked appointment
+-- (looked for under the import's own lock, so none can be added meanwhile), so it adds and changes
+-- what it was given and can mark nothing removed. The import row says so in its name.
+-- -----------------------------------------------------------------------------
+create or replace function appointments_apply_sync(p_import jsonb, p_rows jsonb, p_complete boolean)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_source text; v_tz text; v_day date := date '2000-01-01'; v_name text; v_res jsonb;
+begin
+  if p_complete is null then raise exception 'say whether the data is complete' using errcode = '22023'; end if;
+  if p_import is null or jsonb_typeof(p_import) <> 'object' then
+    raise exception 'the import must be an object' using errcode = '22023';
+  end if;
+  if p_complete then
+    return appointments_apply_import(p_import, p_rows) || '{"complete": true}';
+  end if;
+  v_source := p_import->>'source';
+  v_tz := nullif(btrim(p_import->>'tz'), '');
+  if v_source is null or v_source !~ '^[a-z][a-z0-9_.-]{0,39}$' or v_tz is null then
+    raise exception 'the import needs its source and the business time zone (tz)' using errcode = '22023';
+  end if;
+  -- The import's own lock (it takes it again: an advisory lock held by this transaction is granted again).
+  perform pg_advisory_xact_lock(hashtext('appointments_apply_import:' || v_source));
+  begin
+    while exists (select 1 from appointments a where a.source = v_source and a.status = 'scheduled'
+                    and a.starts_at >= v_day::timestamp at time zone v_tz and a.starts_at < (v_day + 1)::timestamp at time zone v_tz) loop
+      v_day := v_day + 1;
+    end loop;
+  exception when data_exception then
+    raise exception 'bad import: % (tz is an IANA time zone)', sqlerrm using errcode = '22023';
+  end;
+  v_name := left(coalesce(nullif(btrim(p_import->>'filename'), ''), 'Automatic update') || ' (adds and changes only)', 255);
+  v_res := appointments_apply_import(
+    p_import || jsonb_build_object('filename', v_name, 'window_start', v_day, 'window_end', v_day), p_rows);
+  if (v_res->>'removed')::int <> 0 then
+    raise exception 'an update whose data is not complete would have marked appointments removed' using errcode = 'P0001';
+  end if;
+  return v_res || '{"complete": false}';
+end $$;
+comment on function appointments_apply_sync(jsonb, jsonb, boolean) is
+  'appointments_apply_import for an automatic update: complete data marks the window''s missing appointments removed; data not known to be complete only adds and changes. Server only.';
+revoke all on function appointments_apply_sync(jsonb, jsonb, boolean) from public, anon, authenticated;
+grant execute on function appointments_apply_sync(jsonb, jsonb, boolean) to service_role;

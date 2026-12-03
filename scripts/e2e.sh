@@ -33,7 +33,8 @@ for f in supabase/migrations/*.sql; do D -f "$f"; done
 D -f tests/sql/01_grants.sql
 # The grants are production's (review B database-B5): signed-in users cannot take quote numbers,
 # read the counters or write price requests themselves, nor write appointments (directly or through
-# the crew view) or call the server's appointment import; the public reads no appointment. Satellite
+# the crew view) or call the server's appointment import or automatic update; nobody signed in reads
+# the ServiceMinder key (20261206000001_serviceminder_sync.sql); the public reads no appointment. Satellite
 # lookups: the public has nothing, and signed-in users never insert or delete one and update only the
 # house check and the choices (20261202000001_roof_lookup_choices.sql).
 GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_number(int)', 'execute') or has_table_privilege('authenticated', 'quote_number_counters', 'select') or has_table_privilege('authenticated', 'price_approvals', 'insert')
@@ -42,7 +43,11 @@ GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_n
   or has_function_privilege('authenticated', 'appointments_apply_import(jsonb, jsonb)', 'execute') or has_table_privilege('authenticated', 'appointments', 'insert')
   or has_table_privilege('authenticated', 'appointments', 'update') or has_table_privilege('authenticated', 'appointments', 'delete')
   or has_table_privilege('authenticated', 'crew_appointment_view', 'update') or has_table_privilege('anon', 'appointments', 'select')
-  or has_table_privilege('anon', 'crew_appointment_view', 'select') or has_table_privilege('anon', 'appointment_people', 'select')")"
+  or has_table_privilege('anon', 'crew_appointment_view', 'select') or has_table_privilege('anon', 'appointment_people', 'select')
+  or has_any_column_privilege('authenticated', 'serviceminder_connection', 'select') or has_any_column_privilege('anon', 'serviceminder_connection', 'select')
+  or has_table_privilege('anon', 'appointment_sync_state', 'select') or has_table_privilege('authenticated', 'appointment_sync_state', 'update')
+  or has_function_privilege('authenticated', 'appointments_apply_sync(jsonb, jsonb, boolean)', 'execute')
+  or has_function_privilege('authenticated', 'appointment_sync_claim(text, integer, integer, integer)', 'execute')")"
 if [ "$GRANTS" != f ]; then echo "The test database grants signed-in users more than production does" >&2; exit 2; fi
 D -c "do \$\$ begin create role authenticator login noinherit; exception when duplicate_object then null; end \$\$" -c "grant anon, authenticated, service_role to authenticator"
 D -c "insert into auth.users (id, email) select (u->>'id')::uuid, u->>'email' from jsonb_array_elements('$(cat tests/e2e/users.json)'::jsonb) u"

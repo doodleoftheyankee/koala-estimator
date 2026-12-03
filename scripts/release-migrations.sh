@@ -76,6 +76,22 @@ AP_FN=$(q $A "select has_function_privilege('authenticated', 'appointments_apply
                   or not has_function_privilege('service_role', 'appointments_apply_import(jsonb, jsonb)', 'execute')")
 if [ "$AP_FN" != f ]; then echo "  APPOINTMENT FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
 echo "  appointments_apply_import: the service role only; import_appointments and link_appointment_estimate: signed-in users only"
+# ServiceMinder automatic updates (20261206000001_serviceminder_sync.sql): the sealed key is the
+# server's alone (no grant to the public or to signed-in users, not even a column); signed-in users
+# only read the sync status (RLS: owner and office); only the server claims, finishes and applies.
+echo "  serviceminder_connection and appointment_sync_state grants (anon must not be listed; authenticated only reads the state):"
+grep -E ' (serviceminder_connection|appointment_sync_state) ' "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
+if grep -qE '^(anon|authenticated) serviceminder_connection ' "$OUT/2-second.grants.txt"; then echo "  THE SERVICEMINDER KEY IS GRANTED TO AN API ROLE"; exit 1; fi
+if grep -qE '^anon appointment_sync_state ' "$OUT/2-second.grants.txt"; then echo "  THE SYNC STATUS IS GRANTED TO THE PUBLIC"; exit 1; fi
+if grep -qE '^authenticated appointment_sync_state .*(INSERT|UPDATE|DELETE|TRUNCATE)' "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS CAN WRITE THE SYNC STATUS"; exit 1; fi
+SM_FN=$(q $A "select has_any_column_privilege('authenticated', 'serviceminder_connection', 'select')
+                  or has_function_privilege('authenticated', 'appointments_apply_sync(jsonb, jsonb, boolean)', 'execute')
+                  or has_function_privilege('authenticated', 'appointment_sync_claim(text, integer, integer, integer)', 'execute')
+                  or has_function_privilege('authenticated', 'appointment_sync_finish(uuid, jsonb)', 'execute')
+                  or has_function_privilege('anon', 'serviceminder_save_connection(text, text, text)', 'execute')
+                  or not has_function_privilege('service_role', 'appointments_apply_sync(jsonb, jsonb, boolean)', 'execute')")
+if [ "$SM_FN" != f ]; then echo "  SERVICEMINDER SYNC FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
+echo "  the ServiceMinder key: the service role only; the sync's claim, finish and apply: the service role only"
 # Satellite lookups (20261202000001_roof_lookup_choices.sql): the public has nothing; signed-in users
 # read (RLS decides which) and update only the house check and the choices; only the server writes the rest.
 echo "  roof_lookups grants (anon must not be listed; authenticated reads, and updates only confirmed_at, confirmed_by, choices):"
