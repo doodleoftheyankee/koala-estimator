@@ -146,7 +146,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               ) : job.quote ? (
                 '—'
               ) : (
-                'Not signed in Koala yet'
+                'No quote on this job yet'
               ),
             },
             {
@@ -323,7 +323,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               {rows.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-3 text-slate-500">
-                    {job.quote ? 'The signed quote has no area scope to compare.' : 'No quote signed in Koala yet, so there is nothing to compare. The crew enters the whole job’s hours below.'}
+                    {job.quote ? 'The signed quote has no area scope to compare.' : 'No quote on this job yet, so there is nothing to compare. The crew enters the whole job’s person-hours.'}
                   </td>
                 </tr>
               ) : null}
@@ -480,7 +480,7 @@ function CrewLoadCard({
       {copy.error ? <Alert tone="red">Could not load the crew&apos;s copy of this job: {copy.error}</Alert> : null}
       {!copy.error && bookedOnly ? (
         <div data-testid="crew-load-booking-parts">
-          <p className="text-sm text-slate-600">No quote signed in Koala yet: the crew sees the booking&apos;s parts, by name (the booking gives no amounts).</p>
+          <p className="text-sm text-slate-600">No quote on this job yet: the crew sees the booking&apos;s parts, by name (the booking gives no amounts).</p>
           {parts.length ? (
             <ul className="mt-1 divide-y divide-slate-100" aria-label="Parts on the booking">
               {parts.map((p, i) => (

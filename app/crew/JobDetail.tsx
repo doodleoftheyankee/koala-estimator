@@ -262,7 +262,7 @@ function BookingCard({ booking, bookedOnly, today }: { booking: CrewJobBooking; 
       </h2>
       {bookedOnly ? (
         <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2">
-          Booked in ServiceMinder, no quote signed in Koala yet. The parts are the job; the booking gives no amounts.
+          Booked in ServiceMinder, no Koala quote on it yet. The parts are the job; the booking gives no amounts.
         </p>
       ) : null}
       <div className="mt-2 space-y-3" data-testid="crew-job-booking">

@@ -62,80 +62,64 @@ time (no drive back to the shop, no call to the owner to bring what was missed).
   `app/jobs/[id]/page.tsx` ("Notes for the crew", "What the crew loads"), and
   `supabase/migrations/20261121000002_crew_load_list.sql`.
 
-### Booked installs are jobs; visits connect to estimates
-The Schedule (`/appointments`, the import from ServiceMinder) and Jobs are one picture: every
-install booked in ServiceMinder is a job, one per house, and every estimate visit leads to its
-estimate.
-- **An install is a job.** Each install the import saves becomes a job on Jobs and on the crew
-  app, with no quote yet ("Booked in ServiceMinder"). Its date, days and crew follow the booking:
-  the first booked day (New York date), the number of days booked (a booking lasting "2 days" is
-  its date and the next; a day two bookings cover counts once), and the crew of the earliest
-  booking that names one. They are read-only in Koala; change them in ServiceMinder and import.
-  Bookings of the same ServiceMinder contact and service, at the same street, within 7 days of
-  each other are one job (a multi-day install, a weekend or holiday between its days too, a second
-  crew, the same booking read twice), whatever order the download lists them in and whichever
-  download brings them: a day booked later between two jobs of that install joins them into one,
-  unless work was recorded on one or the office split them.
-- **A Koala quote joins the job.** A quote signed in Koala for a house whose install is booked
-  (the address of the quote's visit for the same contact, both as ServiceMinder has them, so a
-  street the estimator corrected still joins; else the same street and ZIP, with the same unit,
-  or a unit on one side only: Address2, or what follows a comma, "#", apt, unit, suite or ste; or,
-  with no address on one side, the ServiceMinder contact of the quote's visit) joins that job when
-  the quote was sent before the install's first booked day or on it (New York date): it gets the
-  quote, the estimate and the price, and the date and crew still follow the booking. That holds
-  for a job the crew already started or finished too (the quote written at the door, or signed by
-  link once the job is done): the job keeps its dates and the work recorded. A quote sent after
-  the install's first day is other work, a job of its own, also when that install was never
-  marked done in Koala; the install booked for it joins it, also within 7 days of the old one.
-  When it is not other work, Link on the signed job's page puts the quote on the booked job and
-  the signed job goes. An install booked after the quote was
-  signed joins the signed job the same way, even when the crew already started it on a date the
-  office typed (a booking within 7 days of that date; the job keeps its dates and the office sees
-  "Booking moved" if ServiceMinder has another date or crew). A booking that shares only a phone or an email (a
-  landlord, a family) joins nothing on its own: the job page's Link lists it first, saying what
-  matches, for the office to link. A job signed in Koala with no
-  booking reaches the crews only once the office gives it a date.
-- **When the booking changes.** Before the crew starts, the job follows it. After the crew
-  started, the job keeps its dates and the office sees "Booking moved". A booking no longer in
-  ServiceMinder cancels a job with no quote that has not started (it reopens if the booking comes
-  back) and takes the date off a signed one, which then waits for its booking again: the install
-  booked again for the house joins it, as a new ServiceMinder appointment on any day too. A quote
-  signed while the house's install is cancelled is that house's job: the install booked again, or
-  the cancelled booking back, joins the signed job, and the cancelled job goes into it. The job page's Link and Unlink correct a wrong
-  grouping, audited; a signed job not started whose last booking is taken off has no date again
-  (the quote's crew days, the estimate's crew), so no crew goes there until the office dates it.
-- **The crew app** shows each house once: a booking that is part of a job is that job's card,
-  with what the booking says (service, parts with how many, notes, answers; never a price), on the
-  days booked (a Friday and a Monday: the card says both, the load list has day 2 on the Monday and
-  nothing on the Saturday). A job
-  with no quote takes whole-job person-hours as its actuals. Learning leaves out jobs with no
-  Koala quote (there is no prediction to compare with).
+### Jobs follow ServiceMinder; signed quotes wait for their booking
+When the franchise schedules installs in ServiceMinder (the app setting `schedule.source` is
+`serviceminder`; the booked jobs migration turns it on when a ServiceMinder download is already in
+Koala), ServiceMinder decides what a job is, and Koala never guesses. Without the setting, Koala
+works as before: signing makes the job and the office dates it. (`docs/booked-jobs.md` has the
+whole picture, and each case the reviews raised with the test that shows it.)
+- **Jobs come from ServiceMinder.** Each install booked in ServiceMinder is a job on Jobs and on
+  the crew app ("Booked in ServiceMinder"). Bookings of the same ServiceMinder customer and
+  service at the same house (unit included) within 7 days of one another are one job: a
+  multi-day install, a weekend or holiday between its days, a second crew. An import puts its
+  bookings on jobs when it is saved, oldest first, so the file's row order never matters. A
+  completed job, or one the office cancelled, never takes a new booking: a return visit is a job
+  of its own. The date, days and crew follow the bookings and are read-only in Koala (change
+  them in ServiceMinder, then import). A booking that lasts "2 days" is two days; a Friday and a
+  Monday are a Friday and a Monday.
+- **When ServiceMinder changes.** Before the crew starts, the job follows the booking. After the
+  crew started, the job keeps its dates and the office sees "Booking moved". A booking removed in
+  ServiceMinder cancels a job not started (it comes back if the booking does, or if the install is
+  booked again within 7 days); a started one is flagged. A job the office cancelled while
+  ServiceMinder still has it can be reopened (**Reopen job**), and a change to its booking in
+  ServiceMinder reopens it.
+- **Signing makes no job.** The signed quote waits on Jobs under **Signed, waiting for a booking**
+  (no crew sees it) until it is on its booked job. Koala puts it there by itself only when the
+  estimate was made from (is linked to) the customer's ServiceMinder estimate visit, the install
+  is the same ServiceMinder customer at the same house as that visit, it starts on the visit's day
+  or later, and it is the only such job (and the quote the only such quote). Otherwise Jobs shows
+  each **Possible match** (the same ServiceMinder customer, phone, email or house) with a one-tap
+  **Link**. On a booked job's page, **Unlink** takes the quote off again; Koala never puts that
+  quote back on that job by itself. Link and Unlink change only the job's quote, estimate and
+  price: no job is ever merged, deleted or cancelled by them, so a crew phone's job never
+  disappears.
+- **The crew app** shows each house once, with what the booking says (service, parts with how
+  many, notes, answers; never a price) on the days booked, and the signed scope once the quote is
+  linked. A job with no quote takes whole-job person-hours as its actuals; the office sees them on
+  the job page and verifies once they are in. A crew phone still running the app from before
+  (open for hours after a release) gets the booking's words in the job's notes and can complete
+  the job without the person-hours field it lacks. Learning leaves out jobs with no Koala quote.
 - **Visits.** The estimator's phone lists their visits from this week through 31 days ahead, and
-  the past week's visits that still have no estimate. On the Schedule, the owner and the office
-  get **Start estimate** (the field app on that visit, even one booked for someone else) and
-  **Link an estimate** (the estimates from the last 30 days with no visit, the ones with the
-  customer's phone, email or address first) on each visit with no estimate. The owner's and the
-  office's Estimates page lists the visits of the next 30 days with no estimate yet. A new
-  estimate started without a visit links itself on its first sync to the one unlinked visit from
-  7 days before to 30 days after it was started whose customer matches; with none or two or more,
-  it links to none.
-- **A ServiceMinder email feed** may later add rows with source `serviceminder.email`. Such a row
-  is an appointment like any other: the job logic reads only its kind, status, start, crew,
-  contact, service and address, and groups by the source's first part (`serviceminder`), the
-  ServiceMinder contact and service, the street and a 3-day window. So an emailed booking of a
-  contact whose install is already on a job joins that job, and an email row later adopted by the
-  CSV import is the same row (same job). Nothing about jobs needs to change for it.
+  the past week's visits that still have no estimate; a visit someone else made the estimate for
+  says so and offers no second one. On the Schedule, the owner and the office get **Start
+  estimate** and **Link an estimate** on each visit with no estimate. A new estimate started
+  without a visit links itself on its first sync to the one unlinked visit from 7 days before to
+  30 days after whose customer matches at the same house (a phone or email alone only when one of
+  the two has no street), with none or two or more, to none.
 - Appointments and quotes are only read by the job logic: the one write to appointments outside
-  the import is the empty-to-set estimate link (`link_appointment_estimate`), and a quote is
-  never changed (`tests/sql/80_booked_jobs.test.sql` and `81_visit_links.test.sql` check every
-  row of both tables before and after).
+  the imports is the empty-to-set estimate link (`link_appointment_estimate`), and a quote is
+  never changed (`tests/sql/80_booked_jobs.test.sql`, `81_visit_links.test.sql` and
+  `82_booked_job_defects.test.sql` check every row of both before and after).
 - Where: `supabase/migrations/20261205000001_booked_jobs.sql` and `20261205000002_visit_links.sql`,
-  `lib/jobs/booked.ts`, `lib/jobs/crewBooked.ts`, `lib/appointments/matchKeys.ts` (the same
-  matching as the database), `lib/server/appointmentLink.ts`, `lib/field/appointments.ts`,
-  `lib/office/visitLinks.ts`, `app/jobs/`, `app/crew/`, `app/appointments/`, `app/estimates/BookedVisits.tsx`.
+  `lib/jobs/waiting.ts` (Possible match), `lib/jobs/booked.ts`, `lib/jobs/crewBooked.ts`,
+  `lib/appointments/matchKeys.ts`, `lib/server/appointmentLink.ts`, `lib/field/appointments.ts`,
+  `lib/office/visitLinks.ts`, `app/jobs/` (`Waiting.tsx`), `app/crew/`, `app/appointments/`,
+  `app/estimates/BookedVisits.tsx`.
 
 ### How learning works
-1. A signed quote becomes a job. The office assigns a crew and a start date on **Jobs**.
+1. A signed quote becomes a job. The office assigns a crew and a start date on **Jobs**. (When
+   installs are scheduled in ServiceMinder, the job is the booked install, and the signed quote
+   goes on it: by itself through the estimate's visit, else with **Link**.)
 2. On site, the crew taps **Start job**, enters material used and person-hours per area plus
    drive time, days and crew size, then **Complete job**. This works without signal; it
    syncs when the phone reconnects. Crews never see prices or costs.
@@ -323,9 +307,9 @@ POSTGREST_BIN=/path/to/postgrest NODE_PATH=$(npm root -g) \
 - A satellite lookup another person paid for that day is used again for free, but it shows only
   in their Recent lookups (row-level security), not in the list of the estimator it was reused for.
 - Rebates, lead scoring, follow-ups and scheduling suggestions are not built yet (Phase 4).
-- A quote sent after a house's booked install began (its first booked day), whether or not the crew
-  marked it started, makes a job of its own; when it was for that install after all, the office
-  links the booking on the signed job's page and the quote moves onto the booked job.
+- Scheduled in ServiceMinder, a signed quote whose estimate was not made from a ServiceMinder
+  estimate visit always waits for the office's Link (Jobs suggests the booked jobs it may be for).
+  A quote already on a job signed in Koala before the setting was turned on stays on that job.
 - The database reads a booking's day in New York time (`business_time_zone()` in
   `20261205000001_booked_jobs.sql`). The app's `NEXT_PUBLIC_BUSINESS_TIME_ZONE` can name another
   zone; set both together if the business ever moves.

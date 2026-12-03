@@ -179,7 +179,7 @@ export function DayBody({
       ) : day.jobs.length ? (
         <p className="mt-3 text-[16px] font-medium text-ink-2">
           {day.jobs.every((j) => j.bookedOnly)
-            ? 'No quote signed in Koala for these yet, so nothing to add up. Each job lists its booking’s parts below.'
+            ? 'No Koala quote on these yet, so nothing to add up. Each job lists its booking’s parts below.'
             : 'No materials in the signed scope.'}
         </p>
       ) : null}

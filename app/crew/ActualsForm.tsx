@@ -62,7 +62,7 @@ export function ActualsForm({
       <Card>
         <h3 className="mb-1 font-semibold text-slate-900">Whole job</h3>
         <p className="mb-3 text-sm text-slate-600">
-          {jobRow.hoursOnJob ? 'The whole job, all days: no quote signed in Koala yet, so the hours go here.' : 'Averages for the whole job, all days.'}
+          {jobRow.hoursOnJob ? 'The whole job, all days: no Koala quote on it yet, so the hours go here.' : 'Averages for the whole job, all days.'}
         </p>
         <JobRow
           value={values[jobRow.key] ?? EMPTY}
