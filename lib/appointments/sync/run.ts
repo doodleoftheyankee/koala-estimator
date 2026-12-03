@@ -20,21 +20,12 @@ import { buildPreview, type ImportPreview } from '@/lib/office/appointmentImport
 import { loadExisting, loadImportContext, type ImportContext } from '../importData';
 import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImportRow, type ExistingAppointment, type ImportWindow } from '../plan';
 import { SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
+import { CLAIM, type SyncTrigger } from './claim';
 import { cleanMessage, fetchServiceMinderAppointments, type PendingDownload, type ServiceMinderErrorKind } from './api';
 import { COLUMNS_USED, planSync, syncWindow, testWindow, type NeedsChoice } from './plan';
 import { openApiKey } from './sealKey';
 
-export type SyncTrigger = 'open' | 'cron' | 'now';
-
-/** appointment_sync_claim's arguments per trigger: [fresh enough (s), retry after a failure (s), lock (s)]. */
-export const CLAIM: Readonly<Record<SyncTrigger, readonly [number, number, number]>> = {
-  // Opening the app: only when the last success is over 15 minutes old, and not within 5 minutes of a failure.
-  open: [15 * 60, 5 * 60, 5 * 60],
-  // The nightly backstop.
-  cron: [15 * 60, 0, 5 * 60],
-  // Sync now.
-  now: [0, 0, 5 * 60],
-};
+export type { SyncTrigger };
 
 /** How long a run waits for ServiceMinder to prepare the download before using what it has. */
 export const WAIT_BUDGET_MS = 45_000;

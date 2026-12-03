@@ -1,0 +1,177 @@
+'use server';
+// Automatic updates from ServiceMinder (lib/appointments/sync), from the import page and the
+// Schedule page:
+//  - the owner's: save or replace the API key and the ServiceMinder user id (the key is sealed here
+//    with SERVICEMINDER_KEY_SECRET and stored through serviceminder_save_connection with the owner's
+//    own session: the database checks the role and audits the change; the key never comes back to a
+//    browser, only its last 4 characters), disconnect, test the connection (the import's preview of
+//    the next 60 days, nothing written), turn automatic updates on (after a test) or off;
+//  - the owner's and the office's: Sync now, and the choices for names new in ServiceMinder (saved
+//    with their own session, so the audit names them, as on the manual import).
+// Every refusal goes through actionRefusal (Koala unreachable is said in those words).
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+import { failure, issuesMessage, type ActionResult } from '@/lib/admin/forms';
+import { APPOINTMENT_KINDS } from '@/lib/appointments/plan';
+import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
+import { runServiceMinderSync, testServiceMinderConnection, type RunOutcome, type TestOutcome } from '@/lib/appointments/sync/run';
+import { lastFour, sealApiKey } from '@/lib/appointments/sync/sealKey';
+import { productionSyncDeps } from '@/lib/appointments/sync/server';
+import { serverEnv } from '@/lib/env';
+import { importCountsLine } from '@/lib/office/appointments';
+import { actionRefusal } from '@/lib/server/actionAuth';
+import { getSessionProfile, type SessionProfile } from '@/lib/server/auth';
+import { createClient } from '@/lib/supabase/server';
+
+type Db = Awaited<ReturnType<typeof createClient>>;
+type Refused = Extract<ActionResult, { ok: false }>;
+const refused = (error: string) => failure(error) as Refused;
+const done = (message: string): ActionResult => ({ ok: true, message, at: Date.now() });
+
+const NOT_OWNER = `Only the owner can connect ${SOURCE_LABEL}.`;
+const NOT_STAFF = `Only the office or the owner can update the appointments from ${SOURCE_LABEL}.`;
+const NO_SECRET = `${SOURCE_LABEL} cannot be connected yet: SERVICEMINDER_KEY_SECRET is not set on the server (or is shorter than 32 characters). Add it in Vercel (Project, Settings, Environment Variables), redeploy, then paste the key again.`;
+
+async function as(...roles: Array<SessionProfile['role']>): Promise<{ db: Db; profile: SessionProfile } | null> {
+  const profile = await getSessionProfile();
+  if (!profile || !roles.includes(profile.role)) return null;
+  return { db: await createClient(), profile };
+}
+
+function revalidate() {
+  revalidatePath('/appointments');
+  revalidatePath('/appointments/import');
+}
+
+const connectionSchema = z.object({
+  apiKey: z
+    .string({ error: `Paste the API key from ${SOURCE_LABEL}.` })
+    .trim()
+    .min(8, `Paste the whole API key from ${SOURCE_LABEL} (Control Panel, API Keys).`)
+    .max(300, 'That is longer than an API key.')
+    .regex(/^\S+$/, 'An API key has no spaces in it. Copy it again from ServiceMinder.'),
+  userId: z
+    .string({ error: `Type the ${SOURCE_LABEL} user id.` })
+    .trim()
+    .min(1, `Type the ${SOURCE_LABEL} user id.`)
+    .max(100, 'That is longer than a user id.')
+    .regex(/^[A-Za-z0-9._@+-]+$/, 'A user id is letters, digits and . _ @ + - only.'),
+});
+
+/** Saves (or replaces) the key and the user id. Automatic updates go off until a test with the new key. */
+export async function saveServiceMinderConnection(fd: FormData): Promise<ActionResult> {
+  const s = await as('owner');
+  if (!s) return refused(await actionRefusal(NOT_OWNER));
+  const secret = serverEnv.serviceMinderKeySecret();
+  if (!secret) return refused(NO_SECRET);
+  const input = connectionSchema.safeParse({ apiKey: fd.get('apiKey') ?? undefined, userId: fd.get('userId') ?? undefined });
+  if (!input.success) return refused(issuesMessage(input.error));
+  const { apiKey, userId } = input.data;
+  const r = await s.db.rpc('serviceminder_save_connection', { p_sealed: sealApiKey(apiKey, secret), p_last4: lastFour(apiKey), p_user_id: userId });
+  if (r.error) {
+    if (r.error.code === '42501') return refused(NOT_OWNER);
+    return refused(`Saving the key failed: ${r.error.message}. Nothing was saved.`);
+  }
+  revalidate();
+  return done(`Saved the key ending in ${lastFour(apiKey)}. Now test the connection.`);
+}
+
+export async function disconnectServiceMinder(): Promise<ActionResult> {
+  const s = await as('owner');
+  if (!s) return refused(await actionRefusal(NOT_OWNER));
+  const r = await s.db.rpc('serviceminder_disconnect');
+  if (r.error) return refused(r.error.code === '42501' ? NOT_OWNER : `Disconnecting failed: ${r.error.message}`);
+  revalidate();
+  return done(`Disconnected. The key is deleted and nothing is read from ${SOURCE_LABEL} until it is connected again.`);
+}
+
+export type TestResult = { ok: true; test: Extract<TestOutcome, { ok: true }>; at: number } | Refused;
+
+/** The next 60 days through the import's preview. Writes no appointment. */
+export async function testServiceMinderConnectionNow(): Promise<TestResult> {
+  const s = await as('owner');
+  if (!s) return refused(await actionRefusal(NOT_OWNER));
+  const test = await testServiceMinderConnection(productionSyncDeps());
+  revalidatePath('/appointments/import');
+  if (!test.ok) return refused(test.error);
+  return { ok: true, test, at: Date.now() };
+}
+
+/** What a run did, in one sentence. */
+function runWords(out: RunOutcome): ActionResult {
+  if (!out.ran) return refused(`An update is already running, or automatic updates are off. Try again in a minute.`);
+  const r = out.result;
+  const counts = r.counts ? `${importCountsLine(r.counts)}.` : '';
+  if (r.status === 'failed') return refused(r.error ?? 'The update did not work.');
+  const choice = r.needs_choice && r.needs_choice.services.length + r.needs_choice.people.length > 0 ? ' Some names need a choice: see below.' : '';
+  if (r.status === 'partial') return done(`Updated from ${SOURCE_LABEL}: ${counts} ${r.error ?? ''}${choice}`.replace(/\s+/g, ' ').trim());
+  return done(`Updated from ${SOURCE_LABEL}: ${counts}${choice}`);
+}
+
+/** Turns automatic updates on (the first update runs right away) or off. */
+export async function setAutomaticUpdates(on: boolean): Promise<ActionResult> {
+  const s = await as('owner');
+  if (!s) return refused(await actionRefusal(NOT_OWNER));
+  if (typeof on !== 'boolean') return refused('On or off?');
+  const r = await s.db.rpc('appointment_sync_set_auto', { p_on: on });
+  if (r.error) {
+    if (r.error.code === '42501') return refused(NOT_OWNER);
+    if (r.error.code === '22023') return refused('Test the connection first: automatic updates turn on after a test with the key saved now.');
+    return refused(`That did not work: ${r.error.message}`);
+  }
+  revalidate();
+  if (!on) return done(`Automatic updates are off. The appointments stay as they are; import a download by hand to change them.`);
+  const first = runWords(await runServiceMinderSync('now', productionSyncDeps()));
+  revalidate();
+  return first.ok ? done(`Automatic updates are on. ${first.message ?? ''}`.trim()) : refused(`Automatic updates are on, but the first update did not work: ${first.error}`);
+}
+
+/** An update now, whatever the time since the last (still one at a time). */
+export async function syncNow(): Promise<ActionResult> {
+  const s = await as('owner', 'office');
+  if (!s) return refused(await actionRefusal(NOT_STAFF));
+  const out = runWords(await runServiceMinderSync('now', productionSyncDeps()));
+  revalidate();
+  return out;
+}
+
+const nameSchema = z.string().trim().min(1).max(300);
+const choicesSchema = z.object({
+  services: z.record(nameSchema, z.enum(APPOINTMENT_KINDS, { error: 'Choose Estimate visit, Install or Other for every service' })).default({}),
+  people: z.record(nameSchema, z.guid({ error: 'A team member chosen is not valid. Reload the page.' }).nullable()).default({}),
+});
+
+/**
+ * The office's choice for names new in ServiceMinder (a service's kind, a person's team member, or
+ * "not on the team", which is saved too so the name is not asked about again), then an update that
+ * applies them.
+ */
+export async function saveSyncChoices(fd: FormData): Promise<ActionResult> {
+  const s = await as('owner', 'office');
+  if (!s) return refused(await actionRefusal(NOT_STAFF));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(String(fd.get('choices') ?? '{}'));
+  } catch {
+    return refused('The choices could not be read. Reload the page and try again.');
+  }
+  const c = choicesSchema.safeParse(raw);
+  if (!c.success) return refused(issuesMessage(c.error));
+  const services = Object.entries(c.data.services).map(([name, kind]) => ({ name, kind }));
+  const people = Object.entries(c.data.people).map(([name, profile_id]) => ({ name, profile_id }));
+  if (services.length + people.length === 0) return refused('Choose for at least one name, then save.');
+  for (const [table, rows] of [
+    ['appointment_service_kinds', services],
+    ['appointment_people', people],
+  ] as const) {
+    if (!rows.length) continue;
+    const r = await s.db.from(table).upsert(rows as never, { onConflict: 'name' }).select('name');
+    if (r.error) return refused(r.error.code === '42501' ? NOT_STAFF : `Saving the choices failed: ${r.error.message}`);
+    if ((r.data ?? []).length !== rows.length) return refused(NOT_STAFF);
+  }
+  const out = await runServiceMinderSync('now', productionSyncDeps());
+  revalidate();
+  const after = runWords(out);
+  const saved = `Saved your choice for ${services.length + people.length === 1 ? 'that name' : `${services.length + people.length} names`}.`;
+  return after.ok ? done(`${saved} ${after.message ?? ''}`.trim()) : done(`${saved} The next update applies ${services.length + people.length === 1 ? 'it' : 'them'}.`);
+}
