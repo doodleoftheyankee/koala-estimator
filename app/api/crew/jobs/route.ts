@@ -6,12 +6,14 @@
 //
 // A job booked in ServiceMinder (crew_booked_job_view) is one card: a signed job carries its
 // booking, and a job with no Koala quote yet is built from its booking (its parts are its scope).
-// Crews see a job once it has a date or has started (owner decision 6).
+// Crews see a job once it has a date or has started (owner decision 6). A phone still running the
+// app from before bookings were jobs (no x-koala-crew-app header) gets a booked job's booking in
+// its notes (lib/jobs/crewBooked.ts forOlderCrewApp).
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { recentCutoffIso } from '@/lib/jobs/dates';
 import { parseAlwaysBring } from '@/lib/jobs/loadList';
-import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, withBookedJobs } from '@/lib/jobs/crewBooked';
+import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, crewJobsFor, readsBookings, withBookedJobs } from '@/lib/jobs/crewBooked';
 import {
   actualDbRowSchema,
   CREW_ACTUAL_COLUMNS,
@@ -29,7 +31,7 @@ export const dynamic = 'force-dynamic';
 
 const RECENT_DAYS = 14;
 
-export async function GET() {
+export async function GET(request: Request) {
   const { error } = await authorize('crew', 'owner', 'office');
   if (error) return error;
   const supabase = await createClient();
@@ -60,7 +62,8 @@ export async function GET() {
   const rows = z.array(crewViewRowSchema).safeParse(view.data);
   const bookedRows = z.array(crewBookedViewRowSchema).safeParse(bookedView.data);
   if (!rows.success || !bookedRows.success) return NextResponse.json({ error: 'Unexpected job data from the server.' }, { status: 500 });
-  const jobs = withBookedJobs(groupViewRows(rows.data), bookedRows.data);
+  // A phone still running the app from before bookings were jobs gets a booking's words in the notes.
+  const jobs = crewJobsFor(withBookedJobs(groupViewRows(rows.data), bookedRows.data), { readsBookings: readsBookings(request.headers) });
   const ids = jobs.map((j) => j.jobId);
 
   // crew_actuals_view: the crew's own jobs' rows (verified ones too), never costs.

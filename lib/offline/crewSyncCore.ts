@@ -98,14 +98,18 @@ export function expectedRows(job: Pick<CrewJob, 'areas'>): ExpectedRow[] {
 export type RowValues = ActualValues;
 type KeyedValues = RowValues & { areaId: string | null; product: ProductCode | null };
 
-/** What is still missing for one expected row (empty when complete). */
-export function missingFor(expected: ExpectedRow, row: Partial<RowValues> | undefined): string[] {
+/**
+ * What is still missing for one expected row (empty when complete). hoursOnJobRow false: the
+ * whole-job row's person-hours are not asked for (a phone still running the app from before a
+ * booked job's whole-job row had them cannot enter them).
+ */
+export function missingFor(expected: ExpectedRow, row: Partial<RowValues> | undefined, hoursOnJobRow = true): string[] {
   const missing: string[] = [];
   if (expected.areaId === null) {
     if (row?.driveMinutes == null) missing.push('drive minutes');
     if (row?.days == null) missing.push('days on site');
     if (row?.crewSize == null) missing.push('crew size');
-    if (expected.hoursOnJob && row?.hours == null) missing.push('person-hours');
+    if (expected.hoursOnJob && hoursOnJobRow && row?.hours == null) missing.push('person-hours');
     return missing;
   }
   if (expected.needsQty && row?.materialQty == null) missing.push(expected.unit ? `${UNIT_LABELS[expected.unit]} used` : 'material used');
@@ -122,13 +126,14 @@ const joinList = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0
 /**
  * Why the job cannot be completed yet: every scope row needs hours (material rows also the
  * quantity used) and the job row needs drive minutes, days on site and crew size (and, for a job
- * with no areas, the person-hours).
+ * with no areas, the person-hours, unless hoursOnJobRow is false: the server's check for a phone
+ * still running the app from before, whose whole-job row has no person-hours field).
  */
-export function completionBlockers(job: Pick<CrewJob, 'areas'>, rows: readonly KeyedValues[]): string[] {
+export function completionBlockers(job: Pick<CrewJob, 'areas'>, rows: readonly KeyedValues[], opts: { hoursOnJobRow?: boolean } = {}): string[] {
   const byKey = new Map(rows.map((r) => [naturalKey(r.areaId, r.product), r]));
   const out: string[] = [];
   for (const e of expectedRows(job)) {
-    const missing = missingFor(e, byKey.get(e.key));
+    const missing = missingFor(e, byKey.get(e.key), opts.hoursOnJobRow ?? true);
     if (missing.length) out.push(`${e.areaName ? `${e.areaName} · ${e.label}` : e.label}: enter ${joinList(missing)}`);
   }
   return out;

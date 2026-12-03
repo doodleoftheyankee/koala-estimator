@@ -3,7 +3,17 @@
 // reads the answer.
 import { describe, expect, it } from 'vitest';
 import { crewJobSchema, crewJobsResponseSchema, crewViewRowSchema, groupViewRows } from './crew';
-import { bookedJobFromRow, CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, withBookedJobs } from './crewBooked';
+import {
+  bookedJobFromRow,
+  CREW_APP_HEADER,
+  CREW_APP_READS_BOOKINGS,
+  CREW_BOOKED_VIEW_COLUMNS,
+  crewBookedViewRowSchema,
+  crewJobsFor,
+  forOlderCrewApp,
+  readsBookings,
+  withBookedJobs,
+} from './crewBooked';
 
 const JOB = '11111111-1111-4111-8111-1111111111b1';
 const SIGNED = '11111111-1111-4111-8111-1111111111b2';
@@ -180,5 +190,34 @@ describe('withBookedJobs: one card per house', () => {
     // An older phone's schema: the same job fields with no booking (zod drops the key it does not know).
     const older = crewJobSchema.omit({ booking: true });
     for (const j of body.jobs) expect(older.safeParse(j).success).toBe(true);
+  });
+});
+
+describe('a crew phone still running the app from before bookings were jobs', () => {
+  // That app reads a job's notes but not its booking: it keeps every other key, and drops `booking`.
+  const olderApp = (job: unknown) => {
+    const seen: Partial<ReturnType<typeof crewJobSchema.parse>> = { ...crewJobSchema.parse(job) };
+    delete seen.booking;
+    return seen;
+  };
+
+  it('gets the booking’s service, parts and notes in the notes it shows, when the job has no areas', () => {
+    const job = forOlderCrewApp(bookedJobFromRow(crewBookedViewRowSchema.parse(bookedRow({ flash_message: 'Gate code 4411' }))));
+    const seen = olderApp({ ...job, actuals: [], verified: false });
+    expect(seen.areas).toEqual([]);
+    expect(seen.notes?.estimator).toBe(
+      'From the ServiceMinder booking: Attic Insulation\nParts: Blown cellulose R-49 ×3, Baffles\nHeads up: Gate code 4411\nDog in the yard\nAttic access: Pull-down stairs',
+    );
+    expect(seen.notes?.office).toBe('Park on the street');
+  });
+
+  it('leaves a job with its signed scope, and the app that reads bookings, as they are', () => {
+    const [signed] = withBookedJobs(groupViewRows([crewViewRowSchema.parse(signedViewRow())]), [crewBookedViewRowSchema.parse(bookedRow({ job_id: SIGNED, signed: true }))]);
+    expect(forOlderCrewApp(signed!)).toEqual(signed);
+    const booked = bookedJobFromRow(crewBookedViewRowSchema.parse(bookedRow()));
+    expect(crewJobsFor([booked], { readsBookings: true })).toEqual([booked]);
+    expect(crewJobsFor([booked], { readsBookings: false })[0]?.notes?.estimator).toMatch(/^From the ServiceMinder booking: Attic Insulation/);
+    expect(readsBookings(new Headers({ [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS }))).toBe(true);
+    expect(readsBookings(new Headers())).toBe(false);
   });
 });

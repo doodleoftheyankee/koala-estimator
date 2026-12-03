@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { crewAppointmentsResponseSchema } from '@/lib/appointments/wire';
 import { crewJobsResponseSchema, savedActualSchema, serverActualSchema, type ActualsSyncResponse } from '@/lib/jobs/crew';
+import { CREW_APP_HEADER, CREW_APP_READS_BOOKINGS } from '@/lib/jobs/crewBooked';
 import { crewAppointmentsCopy, crewAppointmentsKey } from '@/lib/jobs/crewAppointments';
 import type { JobStatus } from '@/lib/jobs/status';
 import { ALWAYS_BRING_KEY, crewDb, type LocalActuals } from './crewDb';
@@ -96,7 +97,7 @@ async function pushAll(ownerId: string): Promise<boolean> {
 export async function pullJobs(ownerId: string): Promise<boolean> {
   let res: Response;
   try {
-    res = await fetch('/api/crew/jobs', { cache: 'no-store' });
+    res = await fetch('/api/crew/jobs', { cache: 'no-store', headers: { [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS } });
   } catch {
     return false; // offline or flaky signal; the next cycle retries
   }
@@ -184,7 +185,7 @@ export async function setJobStatus(jobId: string, status: JobStatus): Promise<{ 
   try {
     res = await fetch(`/api/crew/jobs/${encodeURIComponent(jobId)}/status`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS },
       body: JSON.stringify({ status }),
     });
   } catch {

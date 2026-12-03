@@ -133,6 +133,50 @@ export function bookedJobFromRow(r: CrewBookedViewRow): ServerJob {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Crew phones still running the app from before bookings were jobs
+// ---------------------------------------------------------------------------
+//
+// A phone may keep the crew app open for hours after a release (the service worker serves the new
+// app at the next launch). That app reads a job's notes, not its booking, so a booked job with no
+// quote would reach it with no scope at all. The app that reads bookings says so in a header; to
+// any other, such a job's booking comes in the notes it shows ("From the estimator"; a job with no
+// estimate has none of its own).
+
+/** The header the crew app sends on its jobs requests, and what it says: it reads a job's booking. */
+export const CREW_APP_HEADER = 'x-koala-crew-app';
+export const CREW_APP_READS_BOOKINGS = 'bookings';
+
+/** True when the request comes from the crew app that reads bookings. */
+export function readsBookings(headers: Pick<Headers, 'get'>): boolean {
+  return headers.get(CREW_APP_HEADER) === CREW_APP_READS_BOOKINGS;
+}
+
+/** A booking in words, for the notes an older crew app shows; null with nothing to say. */
+export function bookingSummary(b: CrewJobBooking): string | null {
+  const lines = [
+    b.service ? `From the ServiceMinder booking: ${b.service}` : 'From the ServiceMinder booking',
+    b.parts.length ? `Parts: ${b.parts.map((p) => (p.count > 1 ? `${p.name} ×${p.count}` : p.name)).join(', ')}` : null,
+    b.flashMessage ? `Heads up: ${b.flashMessage}` : null,
+    b.notes,
+    ...b.customFields.map((f) => `${f.label}: ${f.value}`),
+  ].filter((l): l is string => !!l);
+  return lines.length > 1 || b.service ? lines.join('\n') : null;
+}
+
+/** A booked job with no areas as an older crew app needs it: its booking in the estimator's notes. */
+export function forOlderCrewApp(job: ServerJob): ServerJob {
+  if (!job.booking || job.areas.length > 0) return job;
+  const summary = bookingSummary(job.booking);
+  if (!summary) return job;
+  return { ...job, notes: { estimator: summary, office: job.notes?.office ?? null } };
+}
+
+/** The jobs as the asking crew app reads them (see above). */
+export function crewJobsFor(jobs: readonly ServerJob[], app: { readsBookings: boolean }): ServerJob[] {
+  return app.readsBookings ? [...jobs] : jobs.map(forOlderCrewApp);
+}
+
 /**
  * The crew's jobs: crew_job_view's (grouped, each with its booking when it has one), then every
  * booked job crew_job_view did not give, built from its booking. Each job once.

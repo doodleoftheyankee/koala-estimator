@@ -14,7 +14,7 @@ import {
   groupViewRows,
   toServerActual,
 } from '@/lib/jobs/crew';
-import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, withBookedJobs } from '@/lib/jobs/crewBooked';
+import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, readsBookings, withBookedJobs } from '@/lib/jobs/crewBooked';
 import { JOB_STATUS_LABELS, JOB_STATUSES, isJobStatus } from '@/lib/jobs/status';
 import { completionBlockers } from '@/lib/offline/crewSyncCore';
 import { authorize } from '@/lib/server/auth';
@@ -44,7 +44,7 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
   if (status === 'completed') {
     let blockers: string[] | null;
     try {
-      blockers = await completionCheck(supabase, id);
+      blockers = await completionCheck(supabase, id, readsBookings(request.headers));
     } catch (e) {
       return NextResponse.json({ error: `Could not check the actuals: ${(e as Error).message}` }, { status: 500 });
     }
@@ -70,8 +70,12 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
   return NextResponse.json({ status: result.data.status, startedAt: result.data.started_at, completedAt: result.data.completed_at });
 }
 
-/** What is still missing from the job's stored actuals; null when the user cannot see the job. */
-async function completionCheck(supabase: Awaited<ReturnType<typeof createClient>>, jobId: string): Promise<string[] | null> {
+/**
+ * What is still missing from the job's stored actuals; null when the user cannot see the job. A
+ * phone still running the app from before bookings were jobs has no person-hours field on a booked
+ * job's whole-job row: it is not asked for them (the app that reads bookings asks before it sends).
+ */
+async function completionCheck(supabase: Awaited<ReturnType<typeof createClient>>, jobId: string, appReadsBookings: boolean): Promise<string[] | null> {
   const [view, bookedView] = await Promise.all([
     supabase.from('crew_job_view').select(CREW_VIEW_COLUMNS).eq('job_id', jobId),
     supabase.from('crew_booked_job_view').select(CREW_BOOKED_VIEW_COLUMNS).eq('job_id', jobId),
@@ -85,5 +89,5 @@ async function completionCheck(supabase: Awaited<ReturnType<typeof createClient>
   const actuals = await supabase.from('crew_actuals_view').select(CREW_ACTUAL_COLUMNS).eq('job_id', jobId);
   const parsed = z.array(actualDbRowSchema).safeParse(actuals.data ?? []);
   if (actuals.error || !parsed.success) throw new Error(actuals.error?.message ?? 'Unexpected actuals data');
-  return completionBlockers(job, parsed.data.map(toServerActual));
+  return completionBlockers(job, parsed.data.map(toServerActual), { hoursOnJobRow: appReadsBookings });
 }

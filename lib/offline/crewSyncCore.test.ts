@@ -278,6 +278,12 @@ describe('a job booked in ServiceMinder with no Koala quote yet (no areas)', () 
     expect(completionBlockers(booked(), [])).toEqual(['Whole job: enter drive minutes, days on site, crew size and person-hours']);
     expect(expectedRows(job()).find((r) => r.key === 'job')).toMatchObject({ hoursOnJob: false });
   });
+  it('the server lets a phone that never asked for them (the app from before) complete without the person-hours', () => {
+    // What that app sends for its "Whole job" row: drive minutes, days and crew size, no hours.
+    const older = [{ areaId: null, product: null, materialQty: null, materialUnit: null, hours: null, crewSize: 2, driveMinutes: 20, days: 1, notes: null }];
+    expect(completionBlockers(booked(), older, { hoursOnJobRow: false })).toEqual([]);
+    expect(completionBlockers(booked(), older)).toEqual(['Whole job: enter person-hours']);
+  });
   it('sends the whole-job row with its person-hours, and is complete once they are in', () => {
     const d = applyEdits(initialActuals(booked(), 'u1', newId, NOW), { job: { materialQty: null, hours: 22.5, crewSize: 3, driveMinutes: 20, days: 2, notes: null } }, 'm2', NOW);
     expect(payloadRows(d)).toEqual([expect.objectContaining({ areaId: null, product: null, hours: 22.5, crewSize: 3, driveMinutes: 20, days: 2 })]);
