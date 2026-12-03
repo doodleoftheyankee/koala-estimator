@@ -34,6 +34,9 @@ beforeEach(() => {
   mock.set({ csv: SAMPLE });
 });
 
+/** When the run started, by the database's clock. */
+const RUN_AS_OF = '2026-12-03T15:00:00.000Z';
+
 /** A clock that moves only when the client waits, so waiting is instant here. */
 function clock(start = Date.parse('2026-12-03T15:00:00Z')) {
   let t = start;
@@ -42,7 +45,7 @@ function clock(start = Date.parse('2026-12-03T15:00:00Z')) {
 
 async function run(over: { pending?: PendingDownload | null; budgetMs?: number; creds?: typeof CREDS; base?: string } = {}) {
   const c = clock();
-  const out = await fetchServiceMinderAppointments(over.creds ?? CREDS, { window: WINDOW, deadline: c.now() + (over.budgetMs ?? 45_000), pending: over.pending ?? null }, {
+  const out = await fetchServiceMinderAppointments(over.creds ?? CREDS, { window: WINDOW, deadline: c.now() + (over.budgetMs ?? 45_000), pending: over.pending ?? null, asOf: RUN_AS_OF }, {
     baseUrl: over.base ?? baseUrl,
     pageRecords: mock.state.scenario.pageSize,
     now: c.now,
@@ -125,7 +128,8 @@ describe('a download that is not ready in time', () => {
     const o = ok(out);
     expect(o.via).toBe('query');
     expect(o.downloadProblem?.kind).toBe('not_ready');
-    expect(o.pending).toMatchObject({ id: 'DL-1', rowId: 0 });
+    expect(o.pending).toEqual({ id: 'DL-1', rowId: 0, queuedAt: '2026-12-03T15:00:00.000Z', asOf: RUN_AS_OF });
+    expect(o.asOf).toBe(RUN_AS_OF);
     expect(calls('/api/download/startdownload')).toHaveLength(1);
   });
 
@@ -134,18 +138,22 @@ describe('a download that is not ready in time', () => {
     const first = ok((await run({ budgetMs: 20_000 })).out);
     mock.set({ scenario: { neverReady: false, readyAfterPolls: 0 } });
     mock.state.calls = [];
-    const o = ok((await run({ pending: first.pending })).out);
+    const o = ok((await run({ pending: { ...first.pending!, asOf: '2026-12-03T14:50:00.000Z' } })).out);
     expect(o).toMatchObject({ via: 'download', complete: true, pending: null });
+    // Its data is as old as when its own run started, not this one.
+    expect(o.asOf).toBe('2026-12-03T14:50:00.000Z');
     expect(calls('/api/download/startdownload')).toHaveLength(0);
     expect(calls('/api/download/getdownload')[0]!.body.DownloadId).toBe('DL-1');
   });
 
   it('starts a new one when ServiceMinder no longer knows the kept one, or it is old', async () => {
-    const lost = ok((await run({ pending: { id: 'DL-999', rowId: 0, queuedAt: '2026-12-03T14:55:00.000Z' } })).out);
+    const lost = ok((await run({ pending: { id: 'DL-999', rowId: 0, queuedAt: '2026-12-03T14:55:00.000Z', asOf: '2026-12-03T14:55:00.000Z' } })).out);
     expect(lost.via).toBe('download');
+    expect(lost.asOf).toBe(RUN_AS_OF);
     expect(calls('/api/download/startdownload')).toHaveLength(1);
     mock.state.calls = [];
-    ok((await run({ pending: { id: 'DL-1', rowId: 0, queuedAt: '2026-12-03T13:00:00.000Z' } })).out);
+    const old = ok((await run({ pending: { id: 'DL-1', rowId: 0, queuedAt: '2026-12-03T13:00:00.000Z', asOf: '2026-12-03T13:00:00.000Z' } })).out);
+    expect(old.asOf).toBe(RUN_AS_OF);
     expect(calls('/api/download/startdownload')).toHaveLength(1);
   });
 
@@ -154,7 +162,7 @@ describe('a download that is not ready in time', () => {
     // Each download needs one look before it is ready; give the first page time and the second none.
     const c = clock();
     let looks = 0;
-    const out = await fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 10_000, pending: null }, {
+    const out = await fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 10_000, pending: null, asOf: RUN_AS_OF }, {
       baseUrl,
       pageRecords: 3,
       now: c.now,

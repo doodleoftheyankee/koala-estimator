@@ -51,7 +51,7 @@ begin
   end loop;
 
   foreach f in array array['appointment_sync_claim(text, integer, integer, integer)', 'appointment_sync_finish(uuid, jsonb)',
-                           'appointment_sync_record_test(jsonb)', 'appointments_apply_sync(jsonb, jsonb, boolean)'] loop
+                           'appointment_sync_record_test(jsonb)', 'appointments_apply_sync(jsonb, jsonb, boolean, jsonb)'] loop
     assert not has_function_privilege('anon', f, 'execute'), format('the public cannot call %s', f);
     assert not has_function_privilege('authenticated', f, 'execute'), format('signed-in users cannot call %s (the server''s)', f);
     assert has_function_privilege('service_role', f, 'execute'), format('the server calls %s', f);
@@ -295,7 +295,7 @@ set role service_role;
 select set_config('sm.wrong', appointment_sync_finish('00000000-0000-0000-0000-00000000ffff', '{"status": "ok"}')::text, false);
 select set_config('sm.fin1', appointment_sync_finish(current_setting('sm.run1')::uuid, jsonb_build_object(
   'status', 'ok', 'via', 'download', 'complete', true, 'import_id', null,
-  'counts', jsonb_build_object('row_count', 3, 'added', 1, 'updated', 1, 'unchanged', 1, 'removed', 0, 'cancelled', 0, 'problems', 0),
+  'counts', jsonb_build_object('row_count', 3, 'added', 1, 'updated', 1, 'unchanged', 1, 'removed', 0, 'held', 2, 'cancelled', 0, 'problems', 0),
   'needs_choice', jsonb_build_object('services', jsonb_build_array('Attic Check'), 'people', jsonb_build_array('Jordan Placeholder'))))::text, false);
 reset role;
 do $$
@@ -306,12 +306,12 @@ begin
   select * into s from appointment_sync_state;
   assert s.running_since is null and s.run_id is null and s.last_success_at is not null and s.last_status = 'ok' and s.last_via = 'download',
     'the lock is free again and the run is recorded';
-  assert s.last_counts = '{"row_count": 3, "added": 1, "updated": 1, "unchanged": 1, "removed": 0, "cancelled": 0, "problems": 0}', 'with its counts';
+  assert s.last_counts = '{"row_count": 3, "added": 1, "updated": 1, "unchanged": 1, "removed": 0, "held": 2, "cancelled": 0, "problems": 0}', 'with its counts';
   assert s.needs_choice = '{"services": ["Attic Check"], "people": ["Jordan Placeholder"]}', 'and the names that need a choice';
   assert (select count(*) from audit_log where action = 'appointments.sync' and table_name = 'appointment_sync_state') = 1, 'one audited run';
   assert (select context from audit_log where action = 'appointments.sync') =
          '{"trigger": "open", "status": "ok", "via": "download", "complete": true, "row_count": 3, "added": 1, "updated": 1, "unchanged": 1,
-           "removed": 0, "cancelled": 0, "problems": 0, "needs_choice": 2, "error_kind": null}'::jsonb,
+           "removed": 0, "held": 2, "cancelled": 0, "problems": 0, "needs_choice": 2, "error_kind": null}'::jsonb,
     'audited with counts only: no name, no customer, no key';
 end $$;
 
@@ -412,8 +412,8 @@ reset role;
 do $$
 declare r1 jsonb := current_setting('sm.a1')::jsonb; r2 jsonb := current_setting('sm.a2')::jsonb; i appointment_imports;
 begin
-  assert r1 - 'import_id' = '{"added": 3, "updated": 0, "unchanged": 0, "removed": 0, "complete": true}', 'the first update adds the three: ' || r1::text;
-  assert r2 - 'import_id' = '{"added": 1, "updated": 1, "unchanged": 0, "removed": 0, "complete": false}', 'incomplete data adds and changes, removes nothing: ' || r2::text;
+  assert r1 - 'import_id' = '{"added": 3, "updated": 0, "unchanged": 0, "removed": 0, "complete": true, "held": 0}', 'the first update adds the three: ' || r1::text;
+  assert r2 - 'import_id' = '{"added": 1, "updated": 1, "unchanged": 0, "removed": 0, "complete": false, "held": 0}', 'incomplete data adds and changes, removes nothing: ' || r2::text;
   assert (select string_agg(external_id || ':' || status, ',' order by external_id) from appointments where source = 'smsynctest') =
          'S-1:scheduled,S-2:scheduled,S-3:scheduled,S-4:scheduled', 'S-2 and S-3 stay booked';
   assert (select starts_at from appointments where source = 'smsynctest' and external_id = 'S-1') = '2027-03-02 15:00:00+00', 'S-1 moved';
@@ -433,10 +433,49 @@ reset role;
 do $$
 declare r3 jsonb := current_setting('sm.a3')::jsonb;
 begin
-  assert r3 - 'import_id' = '{"added": 0, "updated": 0, "unchanged": 3, "removed": 1, "complete": true}', 'complete data removes what it no longer lists: ' || r3::text;
+  assert r3 - 'import_id' = '{"added": 0, "updated": 0, "unchanged": 3, "removed": 1, "complete": true, "held": 0}', 'complete data removes what it no longer lists: ' || r3::text;
   assert (select status from appointments where source = 'smsynctest' and external_id = 'S-2') = 'removed', 'S-2 is removed';
   assert (select filename from appointment_imports where id = (r3->>'import_id')::uuid) = 'ServiceMinder automatic update', 'the import row keeps its name';
 end $$;
+-- ---------------------------------------------------------------------------
+-- Data asked for before Koala had newer data (a download kept from an earlier run, while an update
+-- read the appointment list or the office imported a file): an appointment changed since is left as
+-- it is (not taken back to the older data, not marked removed, not booked again)
+-- ---------------------------------------------------------------------------
+select set_config('sm.asked', clock_timestamp()::text, false);
+select pg_sleep(0.01);
+set role service_role;
+-- Newer data: S-3 moved to March 6, S-5 booked, S-4 cancelled.
+select set_config('sm.a4', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('S-1', '2027-03-02T15:00:00Z', 'Alex Sample'), pg_temp.sm_row('S-3', '2027-03-06T14:00:00Z', 'Pat Example'),
+  pg_temp.sm_row('S-5', '2027-03-07T14:00:00Z', 'Robin Example')), true)::text, false);
+reset role;
+select set_config('sm.newer', (select string_agg(external_id || ':' || status || ':' || content_hash || ':' || starts_at || ':' || updated_at, ',' order by external_id)
+                                 from appointments where source = 'smsynctest'), false);
+set role service_role;
+-- The older data (asked for before the newer came in): S-3 still on March 4, S-4 still booked, no S-5.
+select set_config('sm.a5', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('S-1', '2027-03-02T15:00:00Z', 'Alex Sample'), pg_temp.sm_row('S-3', '2027-03-04T14:00:00Z', 'Pat Example'),
+  pg_temp.sm_row('S-4', '2027-03-05T14:00:00Z', 'Drew Sample')), true, jsonb_build_object('as_of', current_setting('sm.asked')))::text, false);
+-- The same older data, not known to be complete.
+select set_config('sm.a6', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('S-3', '2027-03-04T14:00:00Z', 'Pat Example'), pg_temp.sm_row('S-4', '2027-03-05T14:00:00Z', 'Drew Sample')), false,
+  jsonb_build_object('as_of', current_setting('sm.asked')))::text, false);
+reset role;
+do $$
+declare r4 jsonb := current_setting('sm.a4')::jsonb; r5 jsonb := current_setting('sm.a5')::jsonb; r6 jsonb := current_setting('sm.a6')::jsonb; i appointment_imports;
+begin
+  assert r4 - 'import_id' = '{"added": 1, "updated": 1, "unchanged": 1, "removed": 1, "complete": true, "held": 0}', 'the newer data: ' || r4::text;
+  assert r5 - 'import_id' = '{"added": 0, "updated": 0, "unchanged": 1, "removed": 0, "complete": true, "held": 3}', 'the older data changes nothing newer: ' || r5::text;
+  assert r6 - 'import_id' = '{"added": 0, "updated": 0, "unchanged": 0, "removed": 0, "complete": false, "held": 2}', 'not complete, the same: ' || r6::text;
+  assert (select string_agg(external_id || ':' || status || ':' || content_hash || ':' || starts_at || ':' || updated_at, ',' order by external_id)
+            from appointments where source = 'smsynctest') = current_setting('sm.newer'),
+    'every appointment is exactly as the newer data left it: S-3 on March 6, S-4 removed, S-5 booked';
+  select * into i from appointment_imports where id = (r5->>'import_id')::uuid;
+  assert i.row_count = 3 and i.unchanged = 1 and i.removed = 0 and i.window_start = '2027-03-01',
+    'its import row counts the data''s 3 rows, 1 of them unchanged';
+end $$;
+
 -- Bad input is refused as the import refuses it, and stores nothing.
 set role service_role;
 do $$ begin
@@ -448,6 +487,16 @@ do $$ begin
   begin
     perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', null);
     assert false, 'an update that does not say whether its data is complete ran';
+  exception when sqlstate '22023' then null;
+  end;
+  begin
+    perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '"hold everything"');
+    assert false, 'a hold that is not an object was taken';
+  exception when sqlstate '22023' then null;
+  end;
+  begin
+    perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"as_of": "not a time"}');
+    assert false, 'a hold with no time in as_of was taken';
   exception when sqlstate '22023' then null;
   end;
 end $$;

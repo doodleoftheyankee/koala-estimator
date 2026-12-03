@@ -46,7 +46,7 @@ GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_n
   or has_table_privilege('anon', 'crew_appointment_view', 'select') or has_table_privilege('anon', 'appointment_people', 'select')
   or has_any_column_privilege('authenticated', 'serviceminder_connection', 'select') or has_any_column_privilege('anon', 'serviceminder_connection', 'select')
   or has_table_privilege('anon', 'appointment_sync_state', 'select') or has_table_privilege('authenticated', 'appointment_sync_state', 'update')
-  or has_function_privilege('authenticated', 'appointments_apply_sync(jsonb, jsonb, boolean)', 'execute')
+  or has_function_privilege('authenticated', 'appointments_apply_sync(jsonb, jsonb, boolean, jsonb)', 'execute')
   or has_function_privilege('authenticated', 'appointment_sync_claim(text, integer, integer, integer)', 'execute')")"
 if [ "$GRANTS" != f ]; then echo "The test database grants signed-in users more than production does" >&2; exit 2; fi
 D -c "do \$\$ begin create role authenticator login noinherit; exception when duplicate_object then null; end \$\$" -c "grant anon, authenticated, service_role to authenticator"

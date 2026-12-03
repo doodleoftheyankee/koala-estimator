@@ -9,7 +9,9 @@ import 'server-only';
 //      back to 180 days ahead;
 //   4. plan the rows exactly as the office's import does (plan.ts), never guessing a new name;
 //   5. apply them through the import (appointments_apply_sync): appointments missing from the data
-//      are marked removed only when the data is complete;
+//      are marked removed only when the data is complete, and an appointment Koala changed after the
+//      data was asked for (by the office's import or another update, from newer data) is held as it
+//      is, so data kept from an earlier run never takes anything back;
 //   6. record the outcome (appointment_sync_finish): counts, the names that need a choice, and any
 //      error in plain words. Never the key; the audit log gets counts only.
 // Nothing here throws: every failure is recorded and answered.
@@ -50,7 +52,7 @@ export interface SyncResult {
   complete: boolean | null;
   error_kind: SyncErrorKind | null;
   error: string | null;
-  counts: { row_count: number; added: number; updated: number; unchanged: number; removed: number; cancelled: number; problems: number } | null;
+  counts: { row_count: number; added: number; updated: number; unchanged: number; removed: number; held: number; cancelled: number; problems: number } | null;
   needs_choice: NeedsChoice | null;
   import_id: string | null;
   pending_download: PendingDownload | null;
@@ -62,17 +64,26 @@ export interface ApplyAnswer {
   updated: number;
   unchanged: number;
   removed: number;
+  /** Appointments left as they are (changed in Koala after the data was asked for). */
+  held: number;
+}
+
+/** appointments_apply_sync's p_hold: what the update leaves as it is, whatever the data says. */
+export interface SyncHold {
+  /** When the data was asked for (the database's clock): what Koala changed after it is newer. */
+  as_of: string;
 }
 
 /** What a run reads and writes in Koala's database (the server's client: supabaseSyncStore). */
 export interface SyncStore {
   claim(trigger: SyncTrigger, minAge: number, retry: number, lock: number): Promise<string | null>;
-  loadState(): Promise<{ expected_columns: string[] | null; pending_download: unknown } | null>;
+  /** After the claim: last_attempt_at is when this run took the lock, by the database's clock. */
+  loadState(): Promise<{ expected_columns: string[] | null; pending_download: unknown; last_attempt_at: string | null } | null>;
   loadConnection(): Promise<{ api_key_sealed: string; sm_user_id: string } | null>;
   loadContext(): Promise<{ ok: true; context: ImportContext } | { ok: false; error: string }>;
   countScheduled(window: ImportWindow): Promise<number>;
   loadExisting(externalIds: readonly string[], window: ImportWindow): Promise<{ ok: true; rows: ExistingAppointment[] } | { ok: false; error: string }>;
-  apply(header: AppointmentImportHeader, rows: AppointmentImportRow[], complete: boolean): Promise<ApplyAnswer>;
+  apply(header: AppointmentImportHeader, rows: AppointmentImportRow[], complete: boolean, hold: SyncHold): Promise<ApplyAnswer>;
   finish(run: string, result: SyncResult): Promise<boolean>;
   recordTest(ok: boolean, columns: string[]): Promise<void>;
 }
@@ -104,10 +115,12 @@ const NOTHING: Omit<SyncResult, 'status'> = {
 
 const failed = (kind: SyncErrorKind, error: string, extra: Partial<SyncResult> = {}): SyncResult => ({ ...NOTHING, status: 'failed', error_kind: kind, error, ...extra });
 
-const pendingFrom = (v: unknown): PendingDownload | null =>
-  v && typeof v === 'object' && typeof (v as PendingDownload).id === 'string' && typeof (v as PendingDownload).queuedAt === 'string'
-    ? { id: (v as PendingDownload).id, rowId: Number((v as PendingDownload).rowId) || 0, queuedAt: (v as PendingDownload).queuedAt }
-    : null;
+/** The kept download, when it says when it was asked for (by both clocks); else none. */
+const pendingFrom = (v: unknown): PendingDownload | null => {
+  const p = v && typeof v === 'object' ? (v as Partial<PendingDownload>) : null;
+  if (!p || typeof p.id !== 'string' || typeof p.queuedAt !== 'string' || typeof p.asOf !== 'string' || !Number.isFinite(Date.parse(p.asOf))) return null;
+  return { id: p.id, rowId: Number(p.rowId) || 0, queuedAt: p.queuedAt, asOf: p.asOf };
+};
 
 type Credentials = { ok: true; apiKey: string; userId: string } | { ok: false; result: SyncResult };
 
@@ -173,9 +186,12 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   seen(c);
   const state = await deps.store.loadState();
   const window = syncWindow(now, tz);
+  // When this run took the lock, by the database's clock (the same clock as appointments.updated_at):
+  // nothing asked for here is older.
+  const started = state?.last_attempt_at && Number.isFinite(Date.parse(state.last_attempt_at)) ? new Date(state.last_attempt_at).toISOString() : now.toISOString();
   const got = await fetchServiceMinderAppointments(
     { apiKey: c.apiKey, userId: c.userId },
-    { window, deadline: now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS), pending: pendingFrom(state?.pending_download) },
+    { window, deadline: now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS), pending: pendingFrom(state?.pending_download), asOf: started },
     { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined, pageRecords: deps.pageRecords },
     tz,
   );
@@ -201,7 +217,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
 
   const partialWords = () => notes(`${got.incomplete ?? `${SOURCE_LABEL}'s data was not complete.`} New and changed appointments were brought in; none was marked removed.`);
   if (plan.rows.length === 0) {
-    const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0 });
+    const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0, held: 0 });
     if (!got.complete) return { ...NOTHING, ...base, status: 'partial', error_kind: 'incomplete', error: partialWords(), counts: zero, needs_choice: plan.needsChoice };
     const booked = await deps.store.countScheduled(window);
     if (booked > 0) {
@@ -216,7 +232,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
 
   let applied: ApplyAnswer;
   try {
-    applied = await deps.store.apply(plan.header, plan.rows, got.complete);
+    applied = await deps.store.apply(plan.header, plan.rows, got.complete, { as_of: got.asOf });
   } catch (e) {
     return failed('apply_failed', `Koala could not save the update: ${safeWords(e, c)}. Nothing was changed.`, base);
   }
@@ -275,7 +291,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     const window = testWindow(now, tz);
     const got = await fetchServiceMinderAppointments(
       { apiKey: c.apiKey, userId: c.userId },
-      { window, deadline: now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS), pending: null },
+      { window, deadline: now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS), pending: null, asOf: now.toISOString() },
       { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined, pageRecords: deps.pageRecords },
       tz,
     );
@@ -341,9 +357,10 @@ export function supabaseSyncStore(db: SupabaseClient): SyncStore {
     claim: async (trigger, minAge, retry, lock) =>
       (must(await db.rpc('appointment_sync_claim', { p_trigger: trigger, p_min_age_seconds: minAge, p_retry_seconds: retry, p_lock_seconds: lock })) as string | null) ?? null,
     loadState: async () =>
-      must(await db.from('appointment_sync_state').select('expected_columns, pending_download').eq('source', SOURCE).maybeSingle()) as {
+      must(await db.from('appointment_sync_state').select('expected_columns, pending_download, last_attempt_at').eq('source', SOURCE).maybeSingle()) as {
         expected_columns: string[] | null;
         pending_download: unknown;
+        last_attempt_at: string | null;
       } | null,
     loadConnection: async () => must(await db.from('serviceminder_connection').select('api_key_sealed, sm_user_id').maybeSingle()) as { api_key_sealed: string; sm_user_id: string } | null,
     loadContext: () => loadImportContext(db),
@@ -359,11 +376,11 @@ export function supabaseSyncStore(db: SupabaseClient): SyncStore {
       return r.count ?? 0;
     },
     loadExisting: (ids, w) => loadExisting(db, ids, w),
-    apply: async (header, rows, complete) => {
+    apply: async (header, rows, complete, hold) => {
       if (rows.length > MAX_ROWS) throw new Error(`${rows.length} appointments in the window; one update takes at most ${MAX_ROWS}`);
-      const data = must(await db.rpc('appointments_apply_sync', { p_import: header, p_rows: rows, p_complete: complete })) as Record<string, unknown>;
+      const data = must(await db.rpc('appointments_apply_sync', { p_import: header, p_rows: rows, p_complete: complete, p_hold: hold })) as Record<string, unknown>;
       const num = (k: string) => Number(data?.[k] ?? 0) || 0;
-      return { import_id: String(data?.import_id ?? ''), added: num('added'), updated: num('updated'), unchanged: num('unchanged'), removed: num('removed') };
+      return { import_id: String(data?.import_id ?? ''), added: num('added'), updated: num('updated'), unchanged: num('unchanged'), removed: num('removed'), held: num('held') };
     },
     finish: async (run, result) => must(await db.rpc('appointment_sync_finish', { p_run: run, p_result: result })) === true,
     recordTest: async (ok, columns) => {

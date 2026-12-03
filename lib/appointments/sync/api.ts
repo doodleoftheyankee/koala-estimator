@@ -49,7 +49,13 @@ export interface ServiceMinderError {
 export interface PendingDownload {
   id: string;
   rowId: number;
+  /** When it was asked for, by this server's clock (a kept download is used only while fresh). */
   queuedAt: string;
+  /**
+   * When the run that asked for it started, by the database's clock (FetchOptions.asOf): its data is
+   * no older, and whatever Koala changed after it is newer and is held when it is applied.
+   */
+  asOf: string;
 }
 
 export interface ApiDeps {
@@ -67,6 +73,11 @@ export interface FetchOptions {
   /** Stop waiting for a download at this time (ms since 1970). */
   deadline: number;
   pending: PendingDownload | null;
+  /**
+   * When this run started, by the database's clock (ISO): everything asked for here is no older. A
+   * download kept for the next run carries it.
+   */
+  asOf: string;
 }
 
 export type FetchOutcome =
@@ -83,6 +94,11 @@ export type FetchOutcome =
       downloadProblem: ServiceMinderError | null;
       pending: PendingDownload | null;
       pages: number;
+      /**
+       * The data is no older than this (database clock, ISO): the run's asOf, or the asOf of the kept
+       * download it came from. What Koala changed after it is newer than the data.
+       */
+      asOf: string;
     }
   | { ok: false; error: ServiceMinderError; pending: PendingDownload | null };
 
@@ -291,22 +307,28 @@ async function waitReady(deps: Required<ApiDeps>, creds: ServiceMinderCredential
 }
 
 type DownloadResult =
-  | { ok: true; page: Page; pages: number; complete: boolean; incomplete: string | null }
+  | { ok: true; page: Page; pages: number; complete: boolean; incomplete: string | null; asOf: string }
   | { ok: false; error: ServiceMinderError; pending: PendingDownload | null };
 
 async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, opts: FetchOptions): Promise<DownloadResult> {
   const pages: Page[] = [];
   let rowId = 0;
   let pending = opts.pending && opts.pending.rowId === 0 && deps.now() - Date.parse(opts.pending.queuedAt) < PENDING_MAX_AGE_MS ? opts.pending : null;
+  // The data is as old as its first page: a kept download's is when its run started.
+  let asOf = opts.asOf;
   const partial = (why: string): DownloadResult =>
-    pages.length > 0 ? { ok: true, page: join(pages), pages: pages.length, complete: false, incomplete: why } : { ok: false, error: { kind: 'unavailable', message: why }, pending: null };
+    pages.length > 0
+      ? { ok: true, page: join(pages), pages: pages.length, complete: false, incomplete: why, asOf }
+      : { ok: false, error: { kind: 'unavailable', message: why }, pending: null };
 
   for (let n = 1; ; n++) {
     let id: string;
     let queuedAt = new Date(deps.now()).toISOString();
+    let askedAs = opts.asOf;
     if (n === 1 && pending) {
       id = pending.id;
       queuedAt = pending.queuedAt;
+      askedAs = pending.asOf;
     } else {
       const started = await post(deps, '/api/download/startdownload', { UserId: creds.userId, Kind: 'appointments', ...(rowId > 0 ? { RowId: rowId } : {}) }, creds, 'download');
       if (!started.ok) return pages.length ? partial(`${SM} refused page ${n} of the download: ${started.error.message}`) : { ok: false, error: started.error, pending: null };
@@ -330,7 +352,7 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
       return {
         ok: false,
         error: { kind: 'not_ready', message: `${SM} had not finished preparing the download. Koala picks it up on the next update.` },
-        pending: { id, rowId: 0, queuedAt },
+        pending: { id, rowId: 0, queuedAt, asOf: askedAs },
       };
     }
     const got = await post(deps, '/api/download/getdownload', { UserId: creds.userId, DownloadId: id }, creds, 'download');
@@ -341,7 +363,8 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
       return partial(`Page ${n} of the download had other columns than page 1.`);
     }
     pages.push(page);
-    if (page.rows.length < deps.pageRecords) return { ok: true, page: join(pages), pages: pages.length, complete: true, incomplete: null };
+    if (n === 1) asOf = askedAs;
+    if (page.rows.length < deps.pageRecords) return { ok: true, page: join(pages), pages: pages.length, complete: true, incomplete: null, asOf };
     const max = maxId(page);
     if (max === null) return partial(`Page ${n} of the download was full but its Ids are not numbers, so the next page cannot be asked for.`);
     rowId = max + 1;
@@ -516,7 +539,7 @@ export async function fetchServiceMinderAppointments(
   };
   const dl = await download(d, creds, opts);
   if (dl.ok) {
-    return { ok: true, via: 'download', csv: toCsv(dl.page.header, dl.page.rows), complete: dl.complete, incomplete: dl.incomplete, downloadProblem: null, pending: null, pages: dl.pages };
+    return { ok: true, via: 'download', csv: toCsv(dl.page.header, dl.page.rows), complete: dl.complete, incomplete: dl.incomplete, downloadProblem: null, pending: null, pages: dl.pages, asOf: dl.asOf };
   }
   // A key ServiceMinder does not accept would not work for the list either.
   if (dl.error.kind === 'bad_key') return { ok: false, error: dl.error, pending: null };
@@ -525,5 +548,5 @@ export async function fetchServiceMinderAppointments(
     const error = q.error.kind === 'bad_key' ? q.error : dl.error.kind === 'unavailable' || dl.error.kind === 'not_ready' ? q.error : dl.error;
     return { ok: false, error, pending: dl.pending };
   }
-  return { ok: true, via: 'query', csv: toCsv(q.page.header, q.page.rows), complete: q.complete, incomplete: q.incomplete, downloadProblem: dl.error, pending: dl.pending, pages: q.pages };
+  return { ok: true, via: 'query', csv: toCsv(q.page.header, q.page.rows), complete: q.complete, incomplete: q.incomplete, downloadProblem: dl.error, pending: dl.pending, pages: q.pages, asOf: opts.asOf };
 }

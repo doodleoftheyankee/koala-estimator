@@ -22,9 +22,10 @@
 --   * appointment_sync_finish(run, result): records the run (only the run that holds the lock) and
 --     audits it with counts only (no name, no customer, no key, not the error's words).
 --   * appointment_sync_record_test(result): what the owner's last "Test connection" saw.
---   * appointments_apply_sync(import, rows, complete): the import for an update. Complete data (every
---     page fetched, no error): exactly appointments_apply_import, which marks the window's missing
+--   * appointments_apply_sync(import, rows, complete, hold): the import for an update. Complete data
+--     (every page fetched, no error): appointments_apply_import, which marks the window's missing
 --     appointments removed. Data not known to be complete: adds and changes only, nothing removed.
+--     Either way an appointment changed after the data was asked for is left as it is (hold.as_of).
 --   * serviceminder_save_connection, serviceminder_disconnect, appointment_sync_set_auto: the owner's.
 --
 -- Additive and idempotent: new tables and functions only; no existing table, view or function
@@ -94,7 +95,8 @@ comment on column appointment_sync_state.last_success_at is 'The last run that r
 comment on column appointment_sync_state.last_complete is 'Whether the last run''s data was known to be complete (only then is anything marked removed).';
 comment on column appointment_sync_state.needs_choice is
   '{services: [...], people: [...]}: names in ServiceMinder with no saved choice (a service''s kind, a person''s team member). Never guessed: their appointments wait for the office''s choice.';
-comment on column appointment_sync_state.pending_download is 'A download ServiceMinder was still preparing when the last run stopped waiting: {id, row_id, queued_at}. The next run picks it up.';
+comment on column appointment_sync_state.pending_download is
+  'A download ServiceMinder was still preparing when the last run stopped waiting: {id, rowId, queuedAt, asOf}. The next run picks it up, holding what changed after asOf (when its run started).';
 comment on column appointment_sync_state.running_since is 'Set while a run holds the lock (appointment_sync_claim).';
 
 insert into appointment_sync_state (source) values ('serviceminder') on conflict (source) do nothing;
@@ -258,7 +260,8 @@ begin
   perform log_event('appointments.sync', 'appointment_sync_state', 'serviceminder', jsonb_build_object(
     'trigger', v_trigger, 'status', v_status, 'via', p_result->>'via', 'complete', (p_result->>'complete')::boolean,
     'row_count', (v_counts->>'row_count')::int, 'added', (v_counts->>'added')::int, 'updated', (v_counts->>'updated')::int,
-    'unchanged', (v_counts->>'unchanged')::int, 'removed', (v_counts->>'removed')::int, 'cancelled', (v_counts->>'cancelled')::int,
+    'unchanged', (v_counts->>'unchanged')::int, 'removed', (v_counts->>'removed')::int, 'held', (v_counts->>'held')::int,
+    'cancelled', (v_counts->>'cancelled')::int,
     'problems', (v_counts->>'problems')::int,
     'needs_choice', case when jsonb_typeof(v_choice) = 'object'
                          then coalesce(jsonb_array_length(case when jsonb_typeof(v_choice->'services') = 'array' then v_choice->'services' end), 0)
@@ -276,43 +279,106 @@ grant execute on function appointment_sync_finish(uuid, jsonb) to service_role;
 -- complete: the import with its days moved to one on which this source has no booked appointment
 -- (looked for under the import's own lock, so none can be added meanwhile), so it adds and changes
 -- what it was given and can mark nothing removed. The import row says so in its name.
+-- p_hold says what the update leaves as it is, whatever the data says (every key optional):
+--   as_of: when the data was asked for (ServiceMinder's copy is no older). An appointment changed in
+--          Koala after it (by a manual import or another update, from newer data) is left as it is:
+--          its row in the data is not applied, a removed one is not booked again, and complete data
+--          does not mark it removed. So data kept from an earlier run (a download ServiceMinder was
+--          still preparing) never takes a booking back to an older time or removes one booked since.
+-- The answer adds held: how many appointments were left as they are (not counted as unchanged; the
+-- import row counts the data's own rows).
 -- -----------------------------------------------------------------------------
-create or replace function appointments_apply_sync(p_import jsonb, p_rows jsonb, p_complete boolean)
+-- An earlier draft of this function had no p_hold (never released): one function only.
+drop function if exists appointments_apply_sync(jsonb, jsonb, boolean);
+create or replace function appointments_apply_sync(p_import jsonb, p_rows jsonb, p_complete boolean, p_hold jsonb default '{}')
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_source text; v_tz text; v_day date := date '2000-01-01'; v_name text; v_res jsonb;
+  v_hold jsonb := coalesce(p_hold, '{}'); v_as_of timestamptz; v_from timestamptz; v_to timestamptz;
+  v_rows jsonb; v_more jsonb; v_listed text[]; v_as_is int := 0; v_left_out int := 0; v_n int;
 begin
   if p_complete is null then raise exception 'say whether the data is complete' using errcode = '22023'; end if;
   if p_import is null or jsonb_typeof(p_import) <> 'object' then
     raise exception 'the import must be an object' using errcode = '22023';
   end if;
-  if p_complete then
-    return appointments_apply_import(p_import, p_rows) || '{"complete": true}';
+  if p_rows is null or jsonb_typeof(p_rows) <> 'array' then
+    raise exception 'the rows must be an array' using errcode = '22023';
   end if;
+  if jsonb_typeof(v_hold) <> 'object' then raise exception 'what is held must be an object' using errcode = '22023'; end if;
   v_source := p_import->>'source';
   v_tz := nullif(btrim(p_import->>'tz'), '');
   if v_source is null or v_source !~ '^[a-z][a-z0-9_.-]{0,39}$' or v_tz is null then
     raise exception 'the import needs its source and the business time zone (tz)' using errcode = '22023';
   end if;
-  -- The import's own lock (it takes it again: an advisory lock held by this transaction is granted again).
-  perform pg_advisory_xact_lock(hashtext('appointments_apply_import:' || v_source));
   begin
-    while exists (select 1 from appointments a where a.source = v_source and a.status = 'scheduled'
-                    and a.starts_at >= v_day::timestamp at time zone v_tz and a.starts_at < (v_day + 1)::timestamp at time zone v_tz) loop
-      v_day := v_day + 1;
-    end loop;
+    v_as_of := (v_hold->>'as_of')::timestamptz;
+    v_from := (p_import->>'window_start')::date::timestamp at time zone v_tz;
+    v_to := ((p_import->>'window_end')::date + 1)::timestamp at time zone v_tz;
   exception when data_exception then
-    raise exception 'bad import: % (tz is an IANA time zone)', sqlerrm using errcode = '22023';
+    raise exception 'bad update: % (the window''s days are YYYY-MM-DD, tz an IANA time zone, as_of a time)', sqlerrm using errcode = '22023';
   end;
-  v_name := left(coalesce(nullif(btrim(p_import->>'filename'), ''), 'Automatic update') || ' (adds and changes only)', 255);
-  v_res := appointments_apply_import(
-    p_import || jsonb_build_object('filename', v_name, 'window_start', v_day, 'window_end', v_day), p_rows);
-  if (v_res->>'removed')::int <> 0 then
-    raise exception 'an update whose data is not complete would have marked appointments removed' using errcode = 'P0001';
+
+  -- The import's own lock, for the whole update (the import takes it again: an advisory lock held by
+  -- this transaction is granted again), so nothing changes between the look below and the import.
+  perform pg_advisory_xact_lock(hashtext('appointments_apply_import:' || v_source));
+
+  -- The data's rows, in their order. One changed since as_of is held: listed as Koala has it when it
+  -- is booked (so the import leaves it unchanged and cannot mark it removed), left out when removed.
+  if v_as_of is null then
+    v_rows := p_rows;
+  else
+    select coalesce(jsonb_agg(case when a.id is not null and a.updated_at > v_as_of then to_jsonb(a) else x.e end order by x.i)
+                      filter (where a.id is null or a.updated_at <= v_as_of or a.status = 'scheduled'), '[]'),
+           count(*) filter (where a.updated_at > v_as_of and a.status = 'scheduled'),
+           count(*) filter (where a.updated_at > v_as_of and a.status <> 'scheduled')
+      into v_rows, v_as_is, v_left_out
+      from jsonb_array_elements(p_rows) with ordinality x(e, i)
+      left join appointments a on a.source = v_source and a.external_id = btrim(x.e->>'external_id');
   end if;
-  return v_res || '{"complete": false}';
+
+  -- Complete data: a booked appointment on its days that it does not list, but that is held, is
+  -- listed as Koala has it too (so it is not marked removed).
+  if p_complete and v_as_of is not null then
+    v_listed := array(select btrim(x.e->>'external_id') from jsonb_array_elements(v_rows) x(e) where x.e->>'external_id' is not null);
+    select coalesce(jsonb_agg(to_jsonb(a) order by a.starts_at, a.external_id), '[]'), count(*) into v_more, v_n
+      from appointments a
+     where a.source = v_source and a.status = 'scheduled' and a.starts_at >= v_from and a.starts_at < v_to
+       and a.updated_at > v_as_of
+       and a.external_id not in (select l from unnest(v_listed) l);
+    v_rows := v_rows || v_more;
+    v_as_is := v_as_is + v_n;
+  end if;
+
+  if p_complete then
+    v_res := appointments_apply_import(p_import, v_rows) || '{"complete": true}';
+  else
+    begin
+      while exists (select 1 from appointments a where a.source = v_source and a.status = 'scheduled'
+                      and a.starts_at >= v_day::timestamp at time zone v_tz and a.starts_at < (v_day + 1)::timestamp at time zone v_tz) loop
+        v_day := v_day + 1;
+      end loop;
+    exception when data_exception then
+      raise exception 'bad import: % (tz is an IANA time zone)', sqlerrm using errcode = '22023';
+    end;
+    v_name := left(coalesce(nullif(btrim(p_import->>'filename'), ''), 'Automatic update') || ' (adds and changes only)', 255);
+    v_res := appointments_apply_import(
+      p_import || jsonb_build_object('filename', v_name, 'window_start', v_day, 'window_end', v_day), v_rows);
+    if (v_res->>'removed')::int <> 0 then
+      raise exception 'an update whose data is not complete would have marked appointments removed' using errcode = 'P0001';
+    end if;
+    v_res := v_res || '{"complete": false}';
+  end if;
+
+  -- What was held is not the data's: the import row counts the data's own rows, and held ones are
+  -- not counted as unchanged.
+  if v_as_is + v_left_out > 0 then
+    update appointment_imports set row_count = jsonb_array_length(p_rows), unchanged = unchanged - v_as_is
+     where id = (v_res->>'import_id')::uuid;
+    v_res := v_res || jsonb_build_object('unchanged', (v_res->>'unchanged')::int - v_as_is);
+  end if;
+  return v_res || jsonb_build_object('held', v_as_is + v_left_out);
 end $$;
-comment on function appointments_apply_sync(jsonb, jsonb, boolean) is
-  'appointments_apply_import for an automatic update: complete data marks the window''s missing appointments removed; data not known to be complete only adds and changes. Server only.';
-revoke all on function appointments_apply_sync(jsonb, jsonb, boolean) from public, anon, authenticated;
-grant execute on function appointments_apply_sync(jsonb, jsonb, boolean) to service_role;
+comment on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) is
+  'appointments_apply_import for an automatic update: complete data marks the window''s missing appointments removed; data not known to be complete only adds and changes; p_hold.as_of leaves alone what changed after the data was asked for. Server only.';
+revoke all on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) from public, anon, authenticated;
+grant execute on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) to service_role;

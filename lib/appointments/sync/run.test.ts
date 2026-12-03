@@ -19,6 +19,7 @@ const { sealApiKey } = await import('./sealKey');
 const { runServiceMinderSync, testServiceMinderConnection } = await import('./run');
 type Store = import('./run').SyncStore;
 type Finish = import('./run').SyncResult;
+type Hold = import('./run').SyncHold;
 
 const NY = 'America/New_York';
 const SECRET = 'run-test-secret-0123456789abcdefghijklmnop';
@@ -54,11 +55,12 @@ afterAll(() => new Promise<void>((ok) => server.close(() => ok())));
 interface Fake extends Store {
   due: boolean;
   connection: { api_key_sealed: string; sm_user_id: string } | null;
-  state: { expected_columns: string[] | null; pending_download: unknown };
+  state: { expected_columns: string[] | null; pending_download: unknown; last_attempt_at: string | null };
   saved: SavedMappings;
   scheduledInWindow: number;
   existing: ExistingAppointment[];
-  applied: Array<{ header: AppointmentImportHeader; rows: AppointmentImportRow[]; complete: boolean }>;
+  /** Each apply, with what was held and when (the test's clock, which the database's follows here). */
+  applied: Array<{ header: AppointmentImportHeader; rows: AppointmentImportRow[]; complete: boolean; hold: Hold; at: number }>;
   finished: Array<{ run: string; result: Finish }>;
   tests: Array<{ ok: boolean; columns: string[] }>;
   applyFails: boolean;
@@ -68,7 +70,7 @@ function fakeStore(): Fake {
   const f: Fake = {
     due: true,
     connection: { api_key_sealed: sealApiKey(MOCK_API_KEY, SECRET), sm_user_id: MOCK_USER_ID },
-    state: { expected_columns: null, pending_download: null },
+    state: { expected_columns: null, pending_download: null, last_attempt_at: null },
     saved: SAVED,
     scheduledInWindow: 0,
     existing: [],
@@ -76,16 +78,21 @@ function fakeStore(): Fake {
     finished: [],
     tests: [],
     applyFails: false,
-    claim: async () => (f.due ? 'r9100000-0000-0000-0000-000000000001' : null),
+    // The lock records when the run started, by the database's clock.
+    claim: async () => {
+      if (!f.due) return null;
+      f.state.last_attempt_at = new Date(t).toISOString();
+      return 'r9100000-0000-0000-0000-000000000001';
+    },
     loadState: async () => f.state,
     loadConnection: async () => f.connection,
     loadContext: async () => ({ ok: true, context: { saved: f.saved, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })) } }),
     countScheduled: async () => f.scheduledInWindow,
     loadExisting: async () => ({ ok: true, rows: f.existing }),
-    apply: async (header, rows, complete) => {
+    apply: async (header, rows, complete, hold) => {
       if (f.applyFails) throw new Error('the database said no');
-      f.applied.push({ header, rows, complete });
-      return { import_id: 'd9100000-0000-0000-0000-000000000001', added: rows.length, updated: 0, unchanged: 0, removed: complete ? 1 : 0 };
+      f.applied.push({ header, rows, complete, hold, at: t });
+      return { import_id: 'd9100000-0000-0000-0000-000000000001', added: rows.length, updated: 0, unchanged: 0, removed: complete ? 1 : 0, held: 0 };
     },
     finish: async (run, result) => {
       f.finished.push({ run, result });
@@ -140,7 +147,7 @@ describe('runServiceMinderSync', () => {
       complete: true,
       error_kind: null,
       error: null,
-      counts: { row_count: 6, added: 6, updated: 0, unchanged: 0, removed: 1, cancelled: 0, problems: 0 },
+      counts: { row_count: 6, added: 6, updated: 0, unchanged: 0, removed: 1, held: 0, cancelled: 0, problems: 0 },
       needs_choice: { services: [], people: [] },
       import_id: 'd9100000-0000-0000-0000-000000000001',
       pending_download: null,
@@ -182,6 +189,31 @@ describe('runServiceMinderSync', () => {
     expect(store.applied[0]!.complete).toBe(false);
     expect(last()).toMatchObject({ status: 'partial', complete: false, error_kind: 'incomplete' });
     expect(last().error).toMatch(/none was marked removed/);
+  });
+
+  it('applies what it read holding every appointment changed in Koala since this run started', async () => {
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.hold).toEqual({ as_of: NOW.toISOString() });
+  });
+
+  it('a download kept from an earlier run never takes back what Koala has newer: what changed since it was asked for is held', async () => {
+    // Run 1: the download is not ready in time, so the list (complete) is applied, and the download kept.
+    mock.set({ scenario: { neverReady: true } });
+    await runServiceMinderSync('open', deps());
+    const kept = last().pending_download!;
+    expect(last()).toMatchObject({ status: 'ok', via: 'query' });
+    expect(kept).toEqual({ id: 'DL-1', rowId: 0, queuedAt: NOW.toISOString(), asOf: NOW.toISOString() });
+    const run1 = store.applied[0]!;
+    // Run 2, 16 minutes later: the kept download is ready and is applied as of when it was asked for,
+    // before run 1 applied the list: whatever run 1 changed or added is held (never moved back or removed).
+    store.state.pending_download = kept;
+    mock.set({ scenario: { neverReady: false } });
+    t += 16 * 60_000;
+    await runServiceMinderSync('open', deps());
+    expect(last()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
+    const run2 = store.applied[1]!;
+    expect(run2.hold).toEqual({ as_of: kept.asOf });
+    expect(Date.parse(run2.hold.as_of)).toBeLessThan(run1.at);
   });
 
   it('a download not ready in time is kept for the next run', async () => {
