@@ -2,6 +2,7 @@
 // Office/owner actions on jobs. Every action re-checks the caller's role, validates with zod,
 // and writes with the signed-in user's client so staff RLS and the audit triggers apply.
 import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { getSessionProfile, type SessionProfile } from '@/lib/server/auth';
 import { actionRefusal } from '@/lib/server/actionAuth';
@@ -91,7 +92,9 @@ export async function changeStatus(_prev: ActionResult | null, fd: FormData): Pr
  * Links a ServiceMinder install booking to this job (link_job_booking: owner and office, audited).
  * A booking on a job with no quote and no work moves with that job's other bookings and notes, and
  * that job goes; a booking on a signed job moves alone. The job's date, days and crew then follow
- * its bookings.
+ * its bookings. A booking on a job the crew already started, linked on a signed job with nothing of
+ * its own (signed after the crew started), puts this quote on the started job and this job goes:
+ * the page then opens that job.
  */
 export async function linkBooking(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
   const s = await staff();
@@ -110,10 +113,17 @@ export async function linkBooking(_prev: ActionResult | null, fd: FormData): Pro
     }
     return failure(`Linking the booking failed: ${res.error.message}`);
   }
-  const from = (res.data as { from_job?: string | null } | null)?.from_job ?? null;
+  const answer = res.data as { job_id?: string | null; from_job?: string | null } | null;
+  const from = answer?.from_job ?? null;
+  const now = answer?.job_id ?? job_id;
   refresh(job_id);
   if (from) revalidatePath(`/jobs/${from}`);
   revalidatePath('/appointments');
+  if (now !== job_id) {
+    // The quote went on the job the crew already works; this job is gone.
+    revalidatePath(`/jobs/${now}`);
+    redirect(`/jobs/${now}`);
+  }
   return success('Booking linked. The date, days and crew now follow it.');
 }
 

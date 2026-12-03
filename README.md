@@ -82,7 +82,11 @@ estimate.
   or a unit on one side only: Address2, or what follows a comma, "#", apt, unit, suite or ste; or,
   with no address on one side, the ServiceMinder contact of the quote's visit) joins that job if
   it has not started: it gets the quote, the estimate and the price, and the date and crew still
-  follow the booking. An install booked after the quote was
+  follow the booking. It joins a job the crew already started or finished too when the quote was
+  sent before the install's first day or on it (written at the door, or signed by link once the
+  job is done): the job keeps its dates and the work recorded. A quote sent after the install
+  began is other work, a job of its own; when it is not, Link on the signed job's page puts the
+  quote on the started job and the signed job goes. An install booked after the quote was
   signed joins the signed job the same way, even when the crew already started it on a date the
   office typed (a booking within 7 days of that date; the job keeps its dates and the office sees
   "Booking moved" if ServiceMinder has another date or crew). A booking that shares only a phone or an email (a

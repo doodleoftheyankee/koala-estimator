@@ -77,8 +77,10 @@ create function pg_temp.as_crew(p_who text) returns void language sql as $$
   select set_config('request.jwt.claim.sub', p_who, false)
 $$;
 -- A Koala quote sent to a customer for a house (ZIP 19713): customer, property, estimate (crew A)
--- and quote n (2 crew days, $5,000), and the quote signed as the sign route writes it.
-create function pg_temp.quote(n int, p_first text, p_last text, p_phone text, p_email text, p_street text) returns uuid
+-- and quote n (2 crew days, $5,000), sent at p_sent (now by default), and the quote signed as the
+-- sign route writes it.
+create function pg_temp.quote(n int, p_first text, p_last text, p_phone text, p_email text, p_street text,
+                              p_sent timestamptz default now()) returns uuid
 language plpgsql as $$
 declare k text := lpad(n::text, 2, '0');
 begin
@@ -90,10 +92,10 @@ begin
   values (('e8200000-0000-0000-0000-0000000000' || k)::uuid, ('b8200000-0000-0000-0000-0000000000' || k)::uuid,
           ('b8200000-0000-0000-0000-0000000001' || k)::uuid, '00000000-0000-0000-0000-0000000008f2', 'sent',
           (select id from coefficient_sets where status = 'active'), '{}', 'br-' || k, 'a8200000-0000-0000-0000-000000000001');
-  insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by)
+  insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by, sent_at)
   values (('f8200000-0000-0000-0000-0000000000' || k)::uuid, ('e8200000-0000-0000-0000-0000000000' || k)::uuid, 1, 'sent', 'x/v1.pdf',
-          'sha-br-' || k, '{"options": [{"tier": "better", "crewDays": 2, "price": 5000}]}', 'br-token-' || k, now() + interval '10 days',
-          '00000000-0000-0000-0000-0000000008f2');
+          'sha-br-' || k, '{"options": [{"tier": "better", "crewDays": 2, "price": 5000}]}', 'br-token-' || k, p_sent + interval '30 days',
+          '00000000-0000-0000-0000-0000000008f2', p_sent);
   return ('f8200000-0000-0000-0000-0000000000' || k)::uuid;
 end $$;
 create function pg_temp.estimate(n int) returns uuid language sql as $$
@@ -726,6 +728,94 @@ do $$ begin
   assert (select count(*) from crew_booked_job_view where street = '260 Example Rd') = 1
      and (select count(*) from crew_booked_job_view where street = '262 Example Rd') = 1
      and (select bool_and(signed) from crew_booked_job_view where street in ('260 Example Rd', '262 Example Rd')), 'crew A: one signed card per house';
+end $$;
+reset role;
+select pg_temp.as_crew('');
+
+-- ---------------------------------------------------------------------------
+-- A quote signed after the crew started its booked install (at the door on install morning, or by
+-- link once the job is done) goes on that job: one job, with the quote's scope and revenue and the
+-- work the crew recorded. A quote sent after the install began is for other work: a job of its own,
+-- which the install booked for it later joins. And the office can put a signed quote on a started
+-- booked job by linking the booking on the signed job's page: the signed job, with nothing of its
+-- own, goes.
+-- ---------------------------------------------------------------------------
+-- 270 (K-101, Apr 12) and 272 (K-102, Apr 13), quotes sent Apr 1; 274 (K-103, Apr 5), a quote sent
+-- Apr 8 for more work; 276 (K-104, 3 days from Apr 14), a quote written at the door on Apr 15.
+select pg_temp.put('brp', '92000001', 'K-101', '2027-04-12T12:00:00Z', 'Di Sample', '(555) 010-0201', '270 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brp', '92000011', 'K-102', '2027-04-13T12:00:00Z', 'Ed Sample', '(555) 010-0202', '272 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brp', '92000021', 'K-103', '2027-04-05T12:00:00Z', 'Flo Sample', '(555) 010-0203', '274 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brp', '92000031', 'K-104', '2027-04-14T12:00:00Z', 'Gus Sample', '(555) 010-0204', '276 Example Rd', 'a8200000-0000-0000-0000-000000000001',
+  '{"duration_minutes": 4320, "duration_text": "3 days"}');
+select pg_temp.import('brp');
+select pg_temp.quote(30, 'Di', 'Sample', '(555) 010-0201', null, '270 Example Rd', '2027-04-01T15:00:00Z');
+select pg_temp.quote(31, 'Ed', 'Sample', '(555) 010-0202', null, '272 Example Rd', '2027-04-01T15:00:00Z');
+select pg_temp.quote(32, 'Flo', 'Sample', '(555) 010-0203', null, '274 Example Rd', '2027-04-08T15:00:00Z');
+select pg_temp.quote(33, 'Gus', 'Sample', '(555) 010-0204', null, '276 Example Rd', '2027-04-15T15:00:00Z');
+select set_config('br.di_booked', pg_temp.job_of('brp', '92000001')::text, false);
+select set_config('br.ed_booked', pg_temp.job_of('brp', '92000011')::text, false);
+select set_config('br.flo_booked', pg_temp.job_of('brp', '92000021')::text, false);
+select set_config('br.gus_booked', pg_temp.job_of('brp', '92000031')::text, false);
+-- Crew A starts all four, finishes Ed's and Flo's, and logs Di's hours (whole job).
+set role authenticated;
+select pg_temp.as_crew(:'crewa');
+select crew_set_job_status(pg_temp.job_of('brp', x), 'in_progress') from unnest(array['92000001', '92000011', '92000021', '92000031']) x;
+select crew_set_job_status(pg_temp.job_of('brp', x), 'completed') from unnest(array['92000011', '92000021']) x;
+reset role;
+select pg_temp.as_crew('');
+insert into job_actuals (id, job_id, actual_hours, actual_days, actual_crew_size, entered_by)
+values ('a8200000-0000-0000-0000-0000000000f1', current_setting('br.di_booked')::uuid, 14, 1, 2, :'crewa');
+select set_config('br.appts', pg_temp.appts_md5(), false);
+select pg_temp.sign(30), pg_temp.sign(31), pg_temp.sign(32), pg_temp.sign(33);
+do $$ declare j jobs; begin
+  j := pg_temp.job('brp', '92000001');
+  assert j.id = current_setting('br.di_booked')::uuid and j.quote_id = 'f8200000-0000-0000-0000-000000000030' and j.estimate_id = pg_temp.estimate(30)
+     and j.revenue = 5000 and j.status = 'in_progress' and j.scheduled_start = '2027-04-12',
+    'signed at the door while the crew works: the quote goes on the started job: ' || row_to_json(j)::text;
+  assert (select count(*) from jobs where estimate_id = pg_temp.estimate(30)) = 1, 'no second job';
+  assert (select job_id from job_actuals where id = 'a8200000-0000-0000-0000-0000000000f1') = j.id, 'the hours stay on it';
+  j := pg_temp.job('brp', '92000011');
+  assert j.id = current_setting('br.ed_booked')::uuid and j.quote_id = 'f8200000-0000-0000-0000-000000000031' and j.status = 'completed',
+    'signed once the job is done: the quote goes on the finished job: ' || row_to_json(j)::text;
+  j := pg_temp.job('brp', '92000021');
+  assert j.quote_id is null and (select count(*) from jobs where estimate_id = pg_temp.estimate(32) and scheduled_start is null) = 1,
+    'a quote sent after the install began is a job of its own, no date yet: ' || row_to_json(j)::text;
+  assert (pg_temp.job('brp', '92000031')).quote_id is null, 'Gus''s quote, sent on day 2, too';
+  assert pg_temp.appts_md5() = current_setting('br.appts'), 'signing writes no appointment';
+end $$;
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+-- Flo's new work is booked for Apr 26: it joins the signed job for it.
+select pg_temp.put('brp', '92000022', 'K-103', '2027-04-26T12:00:00Z', 'Flo Sample', '(555) 010-0203', '274 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('brp');
+do $$ declare j jobs := pg_temp.job('brp', '92000022'); begin
+  assert j.estimate_id = pg_temp.estimate(32) and j.scheduled_start = '2027-04-26', 'the new install joins the signed job: ' || row_to_json(j)::text;
+  assert pg_temp.job_of('brp', '92000021') = current_setting('br.flo_booked')::uuid
+     and (select status from jobs where id = current_setting('br.flo_booked')::uuid) = 'completed', 'the finished job stays as it was';
+end $$;
+-- The office links Gus's booking on his signed job's page: the quote goes on the started job.
+select set_config('br.gus', (select id::text from jobs where estimate_id = pg_temp.estimate(33)), false);
+set role authenticated;
+select pg_temp.as_crew(:'office');
+select set_config('br.gus_link', link_job_booking(current_setting('br.gus')::uuid, pg_temp.appt('brp', '92000031'))::text, false);
+reset role;
+select pg_temp.as_crew('');
+do $$ declare j jobs := pg_temp.job('brp', '92000031'); begin
+  assert j.id = current_setting('br.gus_booked')::uuid and j.quote_id = 'f8200000-0000-0000-0000-000000000033' and j.estimate_id = pg_temp.estimate(33)
+     and j.revenue = 5000 and j.status = 'in_progress' and j.scheduled_start = '2027-04-14' and j.scheduled_days = 3,
+    'the started job has the quote, its days as booked: ' || row_to_json(j)::text;
+  assert current_setting('br.gus_link')::jsonb->>'job_id' = j.id::text, 'the link answers the job the quote is on now';
+  assert not exists (select 1 from jobs where id = current_setting('br.gus')::uuid), 'the empty signed job goes';
+  assert (select count(*) from audit_log where action = 'job.quote_joined' and row_id = j.id::text
+            and context->>'from_job' = current_setting('br.gus')) = 1, 'audited';
+  assert pg_temp.quotes_md5() = current_setting('br.quotes'), 'no quote written';
+end $$;
+-- The crew has one card per house, the signed ones with the quote.
+set role authenticated;
+select pg_temp.as_crew(:'crewa');
+do $$ begin
+  assert (select count(*) from crew_booked_job_view where street = '270 Example Rd') = 1
+     and (select count(*) from crew_booked_job_view where street = '276 Example Rd') = 1
+     and (select bool_and(signed) from crew_booked_job_view where street in ('270 Example Rd', '272 Example Rd', '276 Example Rd')), 'one signed card per house';
 end $$;
 reset role;
 select pg_temp.as_crew('');

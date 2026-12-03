@@ -52,10 +52,15 @@
 --   * Date and crew of a job with a booking still booked are read-only for signed-in users
 --     ("change it in ServiceMinder"); the import keeps them.
 --   * tg_quote_signed_job: signing joins the one booked job at the same house with no quote that
---     has not started and has no actuals or tests (it gets the quote, the estimate and the
---     revenue; date, crew and days keep following the booking). Otherwise the job is made as
---     before, and takes the one install booking at the house not yet on a job, if exactly one.
---   * link_job_booking / unlink_job_booking: the office's corrections, audited.
+--     has not started and has no actuals or tests, or that the crew already started (or
+--     finished) when the quote was sent before its first booked day or on it (the quote written
+--     at the door, or signed once the job is done; it keeps its dates and the work recorded). It
+--     gets the quote, the estimate and the revenue; date, crew and days keep following the
+--     booking. Otherwise the job is made as before, and takes the one install booking at the
+--     house not yet on a job, if exactly one.
+--   * link_job_booking / unlink_job_booking: the office's corrections, audited. Linking the
+--     booking of a started job with no quote on a signed job with nothing of its own puts the
+--     quote on the started job, and the signed job goes.
 --   * Crews: is_crew_job and crew_set_job_status also count the crew of a booking still booked
 --     (a second crew); crew_job_view shows a crew a job only once it has a date or has started;
 --     crew_booked_job_view (new) is every job with a booking as a crew reads it, its words through
@@ -568,14 +573,24 @@ begin
   if new.status = 'signed' and old.status is distinct from 'signed' then
     perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
     if not exists (select 1 from jobs where quote_id = new.id) then
+      -- The booked jobs at the house with no quote: one not started with nothing recorded on it, or
+      -- one the crew already started (or finished) when the quote was sent before the install's
+      -- first day, or on it: the quote written at the door, or signed by link once the job is done.
+      -- A quote sent after the install began is for other work.
       select array_agg(j.id) into v_cands
         from jobs j
-       where j.quote_id is null and j.status = 'scheduled' and j.started_at is null
-         and not exists (select 1 from job_actuals x where x.job_id = j.id)
-         and not exists (select 1 from blower_door_tests t where t.job_id = j.id)
+       where j.quote_id is null
+         and ((j.status = 'scheduled' and j.started_at is null
+               and not exists (select 1 from job_actuals x where x.job_id = j.id)
+               and not exists (select 1 from blower_door_tests t where t.job_id = j.id))
+              or (j.status in ('in_progress', 'completed') and j.started_at is not null
+                  and (select min((a.starts_at at time zone business_time_zone())::date)
+                         from job_bookings b join appointments a on a.id = b.appointment_id
+                        where b.job_id = j.id) >= (new.sent_at at time zone business_time_zone())::date))
          and booked_job_matches_estimate(j.id, new.estimate_id);
       if cardinality(v_cands) = 1 then
-        -- The booked job becomes this quote's job: date, crew and days keep following the booking.
+        -- The booked job becomes this quote's job: date, crew and days keep following the booking
+        -- (a started job keeps its dates, its status and the work recorded on it).
         v_job := v_cands[1];
         update jobs set quote_id = new.id, estimate_id = new.estimate_id, revenue = new.signed_price where id = v_job;
         perform log_event('job.quote_joined', 'jobs', v_job::text, jsonb_build_object('quote_id', new.id, 'estimate_id', new.estimate_id));
@@ -614,7 +629,9 @@ end $$;
 -- The office's corrections (owner and office): put a booking on another job, or on a job of its own.
 -- Moving the booking of a job with no quote moves the whole job: its other bookings come along and
 -- the emptied job goes, which it may only when nothing was recorded on it (actuals, tests, a start).
--- Moving a signed job's booking moves that booking alone. Every change is in the audit log.
+-- When something was, and this job is a signed one with nothing of its own (signed after the crew
+-- started), the quote goes on that job instead and this one goes. Moving a signed job's booking
+-- moves that booking alone. Every change is in the audit log.
 -- -----------------------------------------------------------------------------
 create or replace function link_job_booking(p_job uuid, p_appointment uuid) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -645,6 +662,24 @@ begin
       if k.started_at is not null or k.status in ('in_progress', 'completed')
          or exists (select 1 from job_actuals x where x.job_id = k.id)
          or exists (select 1 from blower_door_tests t where t.job_id = k.id) then
+        -- The crew already works the booked job, and this is a signed job with nothing of its own
+        -- (no booking, not started, nothing recorded; signed after the crew started): the signed
+        -- quote goes on the booked job (its estimate, revenue and the office's notes), and the
+        -- signed job goes. The answer's job_id is the job the quote and the booking are on now.
+        if j.quote_id is not null and j.status = 'scheduled' and j.started_at is null
+           and not exists (select 1 from job_bookings b where b.job_id = j.id)
+           and not exists (select 1 from job_actuals x where x.job_id = j.id)
+           and not exists (select 1 from blower_door_tests t where t.job_id = j.id) then
+          delete from jobs where id = j.id;
+          update jobs set quote_id = j.quote_id, estimate_id = j.estimate_id, revenue = j.revenue,
+                          crew_notes = case when j.crew_notes is null then crew_notes
+                                            else left(concat_ws(E'\n', crew_notes, j.crew_notes), 2000) end
+           where id = k.id;
+          perform log_event('job.quote_joined', 'jobs', k.id::text,
+                            jsonb_build_object('quote_id', j.quote_id, 'estimate_id', j.estimate_id, 'from_job', j.id, 'appointment_id', a.id));
+          perform log_event('job.merged_into', 'jobs', j.id::text, jsonb_build_object('job_id', k.id, 'quote_id', j.quote_id));
+          return jsonb_build_object('job_id', k.id, 'moved', '[]'::jsonb, 'from_job', j.id);
+        end if;
         raise exception 'the booking''s job has work recorded on it' using errcode = '22023';
       end if;
       v_moved := merge_booked_job(k.id, p_job, auth.uid());
@@ -660,7 +695,7 @@ begin
   return jsonb_build_object('job_id', p_job, 'moved', to_jsonb(v_moved), 'from_job', v_from);
 end $$;
 comment on function link_job_booking(uuid, uuid) is
-  'Office and owner: puts an install booking on this job (a job with no quote comes along whole and goes; a signed job''s booking moves alone). Audited.';
+  'Office and owner: puts an install booking on this job (a job with no quote comes along whole and goes; a signed job''s booking moves alone; a started job with no quote takes this empty signed job''s quote, and this job goes). Answers the job it is on. Audited.';
 revoke all on function link_job_booking(uuid, uuid) from public, anon;
 grant execute on function link_job_booking(uuid, uuid) to authenticated;
 
