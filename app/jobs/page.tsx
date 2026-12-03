@@ -327,18 +327,21 @@ function Schedule({ row: r, inline = false }: { row: Row; inline?: boolean }) {
 
 const FLAG_TAG: Record<BookingFlag, string> = { changed_after_start: 'Booking moved after start', booking_removed: 'Booking removed' };
 
+/** A tag whose words wrap on a narrow phone instead of being cut short ("Booked in ServiceMi…"). */
+const WRAPPING_TAG = 'h-auto! min-h-7 py-1 leading-tight! whitespace-normal! [&>span]:whitespace-normal';
+
 /** "Booked in ServiceMinder", and what needs the office about the booking (icon + word + colour). */
 function BookingTags({ row: r }: { row: Row }) {
   if (!r.booked && !r.bookingFlag) return null;
   return (
     <span className="mt-1 flex flex-wrap gap-1.5">
       {r.booked ? (
-        <Tag tone="info" icon={CalendarCheck}>
+        <Tag tone="info" icon={CalendarCheck} className={WRAPPING_TAG}>
           {BOOKED_TAG}
         </Tag>
       ) : null}
       {r.bookingFlag ? (
-        <Tag tone="warn" icon={TriangleAlert}>
+        <Tag tone="warn" icon={TriangleAlert} className={WRAPPING_TAG}>
           {FLAG_TAG[r.bookingFlag]}
         </Tag>
       ) : null}
