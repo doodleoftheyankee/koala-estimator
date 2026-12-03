@@ -4,3 +4,4 @@
 -- theirs now, and an older migration run again writes its own back. Both are idempotent.
 -- (Not a *.test.sql file: scripts/test-db.sh does not run it on its own.)
 \ir ../../supabase/migrations/20261205000001_booked_jobs.sql
+\ir ../../supabase/migrations/20261205000002_visit_links.sql
