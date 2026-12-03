@@ -111,7 +111,7 @@ async function loadCoefficients(db: Db, setId: string | undefined): Promise<Dash
 }
 
 async function loadDashboard(db: Db) {
-  const [active, candidate, sets, runs, lastCalibration, calibrations, winRun, winModel, changes, settings, products, jobTypes, accessLevels, usedData] =
+  const [active, candidate, sets, runs, lastCalibration, calibrations, winRun, winModel, changes, settings, products, jobTypes, accessLevels, usedJobs] =
     await Promise.all([
       db.from('coefficient_sets').select(SET_COLUMNS).eq('status', 'active').maybeSingle(),
       db.from('coefficient_sets').select(CANDIDATE_SET_COLUMNS).eq('status', 'candidate').order('version', { ascending: false }).limit(1).maybeSingle(),
@@ -133,8 +133,9 @@ async function loadDashboard(db: Db) {
       db.from('products').select('code, label'),
       db.from('job_types').select('code, label'),
       db.from('access_levels').select('code, label'),
-      // Has any run, ever, learned from a verified job or a decided quote? (Not only the run log's last 50.)
-      db.from('learning_runs').select('id').gt('jobs_used', 0).limit(1),
+      // Has any calibration, ever, used a verified job? (Not only the run log's last 50.) A win-model
+      // run's jobs_used counts decided quotes even when too few to train: that is checked below.
+      db.from('learning_runs').select('id').eq('kind', 'calibration').gt('jobs_used', 0).limit(1),
     ]);
 
   const activeSet = parseRow(coefficientSetRowSchema, ok(active, 'the active coefficient set'), 'coefficient set');
@@ -142,6 +143,7 @@ async function loadDashboard(db: Db) {
   const setRows = parseRows(coefficientSetRowSchema, ok(sets, 'coefficient sets'), 'coefficient set');
   const runRows = parseRows(learningRunRowSchema, ok(runs, 'learning runs'), 'learning run');
   const changeRows = parseRows(coefficientChangeRowSchema, ok(changes, 'the changelog'), 'coefficient change');
+  const learningSettings = parseLearningSettings(settingRow.parse(ok(settings, 'learning settings') ?? null)?.value);
   const names: ScopeNames = scopeNamesFrom({
     products: nameRows.parse(ok(products, 'products') ?? []),
     jobTypes: nameRows.parse(ok(jobTypes, 'job types') ?? []),
@@ -166,11 +168,13 @@ async function loadDashboard(db: Db) {
   for (const s of setRows) for (const a of [s.created_by, s.activated_by]) if (a) actorIds.add(a);
   for (const m of runMeta.values()) if (m.actorId) actorIds.add(m.actorId);
 
-  const [activeCoefficients, candidateCoefficients, versions, people] = await Promise.all([
+  const [activeCoefficients, candidateCoefficients, versions, people, enoughQuotes] = await Promise.all([
     loadCoefficients(db, activeSet?.id),
     loadCoefficients(db, candidateSet?.id),
     Promise.all(chunk(missing, IN_CHUNK).map((ids) => db.from('coefficient_sets').select('id, version').in('id', ids))),
     Promise.all(chunk([...actorIds], IN_CHUNK).map((ids) => db.from('profiles').select('id, full_name').in('id', ids))),
+    // Has any win-model run, ever, had as many decided quotes as the model needs (trained or not)?
+    db.from('learning_runs').select('id').eq('kind', 'win_model').gte('jobs_used', learningSettings.minQuotesForWinModel).limit(1),
   ]);
   for (const r of versions) for (const s of setVersionRows.parse(ok(r, 'set versions') ?? [])) versionBySet.set(s.id, s.version);
   const peopleById = new Map<string, string>();
@@ -185,8 +189,9 @@ async function loadDashboard(db: Db) {
   const lastCalibrationRow = parseRow(learningRunRowSchema, ok(lastCalibration, 'the last calibration run'), 'learning run');
   const winRunRow = parseRow(learningRunRowSchema, ok(winRun, 'the latest win-model run'), 'learning run');
   const winModelRow = parseRow(winModelRowSchema, ok(winModel, 'the active win model'), 'win model');
-  const settingsRow = settingRow.parse(ok(settings, 'learning settings') ?? null);
-  const runsThatUsedData = z.array(z.object({ id: z.string() })).parse(ok(usedData, 'learning runs') ?? []).length;
+  const idRows = z.array(z.object({ id: z.string() }));
+  const calibrationsThatUsedJobs = idRows.parse(ok(usedJobs, 'calibration runs') ?? []).length;
+  const winRunsWithEnoughQuotes = idRows.parse(ok(enoughQuotes, 'win-model runs') ?? []).length;
 
   return {
     activeSet,
@@ -208,12 +213,13 @@ async function loadDashboard(db: Db) {
     winRun: winRunRow ? { row: winRunRow, summary: parseWinRunSummary(winRunRow.summary) } : null,
     winModel: winModelRow ? { row: winModelRow, metrics: parseWinMetrics(winModelRow.metrics) } : null,
     changes: changeRows,
-    settings: parseLearningSettings(settingsRow?.value),
+    settings: learningSettings,
     names,
     people: peopleById,
     versionBySet,
     nothingLearned: nothingLearned({
-      runsThatUsedData,
+      calibrationsThatUsedJobs,
+      winRunsWithEnoughQuotes,
       activeWinModel: winModelRow !== null,
       setSources: [...setRows, ...(activeSet ? [activeSet] : []), ...(candidateSet ? [candidateSet] : [])].map((s) => s.source),
     }),
@@ -408,7 +414,7 @@ const versionLabel = (data: Dashboard, id: string | null) => {
 
 // ---------------------------------------------------------------------------
 // Nothing learned yet (lib/admin/learning nothingLearned: as on a new or freshly cleaned database,
-// also after nightly runs that had no verified job or decided quote to learn from)
+// also after nightly runs that had no verified job and fewer decided quotes than the win model needs)
 // ---------------------------------------------------------------------------
 
 /** What the last learning run did, in one line, while nothing has been learned. */

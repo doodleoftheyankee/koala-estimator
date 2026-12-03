@@ -3634,6 +3634,77 @@ step('blower door: the office job page shows the readings, the tier and the vent
   );
 }
 
+step('Insights before anything is learned: one plain card; a real nightly run and "Run learning now" with an expired quote and no verified job keep it');
+{
+  // Insights before anything is learned: one plain card, the empty sections folded away under it.
+  check(psql('select count(*) from learning_runs') === '0', 'no learning run yet');
+  check(psql("select count(*) from jobs where status = 'completed'") === '1' && psql('select count(*) from job_actuals where verified_at is not null') === '0', "the crew's job is completed, its actuals not verified yet");
+  await op.goto(BASE + '/admin/learning');
+  const nothingYet = op.getByRole('heading', { name: 'Learning starts once real jobs are verified' });
+  await nothingYet.waitFor();
+  check(true, 'Insights says "Learning starts once real jobs are verified"');
+  check(!(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and the sections are folded away under it, not shown empty');
+  await op.screenshot({ path: SHOTS + '18c-learning-empty.png', fullPage: true });
+  // As on production after the demo was removed: a draft quoted twice whose v1 was superseded and
+  // whose v2 expired a month after it was sent. An estimate whose newest quote expired is a lost
+  // quote to the win model, so the nightly run's win-model run counts it as used (jobs_used) while
+  // it trains nothing. Its quotes are copies of the signed quote's content, inserted as they stand
+  // (never updated); invented customer.
+  const XC = '7c000000-0000-4000-8000-0000000000c1';
+  const XE = '7c000000-0000-4000-8000-0000000000e1';
+  const xQuote = (v, status, sentDaysAgo, expiresDaysAgo) =>
+    `insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_at, sent_by, sent_to_email) ` +
+    `select '7c000000-0000-4000-8000-0000000000a${v}', '${XE}', ${v}, '${status}', '${XE}/v${v}.pdf', pdf_sha256, snapshot, 'e2e-expired-v${v}', ` +
+    `now() - interval '${expiresDaysAgo} days', now() - interval '${sentDaysAgo} days', '${OWNER.id}', 'alex.sample@example.com' from quotes where status = 'signed'; `;
+  psql(
+    `insert into customers (id, first_name, last_name, email, phone) values ('${XC}', 'Alex', 'Sample', 'alex.sample@example.com', '(555) 010-0142'); ` +
+      `insert into properties (id, customer_id, street, city, zip) values ('7c000000-0000-4000-8000-0000000000d1', '${XC}', '12 Example Rd', 'Newark', '19711'); ` +
+      `insert into estimates (id, customer_id, property_id, estimator_id, status, coefficient_set_id, pricing_snapshot, pricing_snapshot_hash) ` +
+      `select '${XE}', '${XC}', '7c000000-0000-4000-8000-0000000000d1', '${OWNER.id}', 'draft', id, '{}', 'e2e-expired' from coefficient_sets where status = 'active'; ` +
+      xQuote(1, 'superseded', 40, 10) +
+      xQuote(2, 'expired', 32, 2),
+  );
+  const quotesMd5 = "select md5(string_agg(q::text, '' order by q.id)) from quotes q";
+  const quotesBefore = psql(quotesMd5);
+  // Tonight's run, the real one, on that data.
+  const cron0 = await fetch(BASE + '/api/cron/nightly', { method: 'POST', headers: { Authorization: `Bearer ${process.env.CRON_SECRET}` } });
+  const s0 = await cron0.json();
+  console.log('  cron', cron0.status, JSON.stringify({ expiredQuotes: s0.expiredQuotes, calibration: s0.calibration?.jobsUsed, winModel: s0.winModel && { nQuotes: s0.winModel.nQuotes, trained: s0.winModel.trained, reason: s0.winModel.reason } }));
+  check(cron0.status === 200 && s0.calibration.status === 'succeeded' && s0.winModel.status === 'succeeded', 'the nightly run succeeded');
+  check(s0.calibration.jobsConsidered === 0 && s0.calibration.jobsUsed === 0, 'with no verified job to learn from');
+  check(s0.winModel.nQuotes === 2 && s0.winModel.trained === false && /needs at least 40/.test(s0.winModel.reason), 'and 2 decided quotes (the expired one lost, the signed one won), too few to train');
+  check(
+    psql("select string_agg(kind || ':' || jobs_used, ',' order by kind) from learning_runs") === 'calibration:0,win_model:2',
+    'its win-model run records the 2 quotes as used (the run that used to end the empty state)',
+  );
+  check(psql('select count(*) from win_models') === '0' && psql("select string_agg(source || ':' || status, ',') from coefficient_sets") === 'seed:active', 'nothing was learned: no win model, the seed set only');
+  await op.reload();
+  await nothingYet.waitFor();
+  const card = (await op.locator('main').innerText()).replace(/\s+/g, ' ');
+  check(/Last checked .+: no verified jobs to learn from yet\./.test(card), 'after that nightly run, the card stays and says when it last checked');
+  check(!(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and the sections stay folded away');
+  await op.screenshot({ path: SHOTS + '18d-learning-empty-after-nightly.png', fullPage: true });
+  await op.getByText('Show the details: prices, history and the run log').click();
+  await op.getByRole('heading', { name: 'Active coefficients (v1)' }).waitFor();
+  check((await op.getByText('Price suggestions start after 40 decided quotes (you have 2).').count()) === 1, 'the details open on a tap, and count the 2 decided quotes');
+  // "Run learning now" on the card: the same run by hand, the same answer.
+  await op.reload();
+  await nothingYet.waitFor();
+  await op.getByRole('button', { name: 'Run learning now' }).click();
+  const ranNow = op.locator('[aria-live="polite"]').filter({ hasText: 'Learning run finished' });
+  await ranNow.waitFor({ timeout: 120000 });
+  check(!(await ranNow.innerText()).includes('with problems'), `the run by hand finished cleanly: ${(await ranNow.innerText()).trim()}`);
+  check(psql("select string_agg(kind || ':' || jobs_used, ',' order by kind, started_at) from learning_runs") === 'calibration:0,calibration:0,win_model:2,win_model:2', '"Run learning now" records the same two runs');
+  check((await nothingYet.count()) === 1, 'and the card stays after the run');
+  await op.reload();
+  await nothingYet.waitFor();
+  check((await op.getByText('Learning starts once real jobs are verified').count()) === 1 && !(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and after a reload, still folded away');
+  check(psql(quotesMd5) === quotesBefore, 'no quote changed (md5 of every quotes row the same before and after both runs)');
+  // Back to before this step: no learning run, and no such draft (the later steps count from there).
+  psql(`delete from learning_runs; delete from quotes where estimate_id = '${XE}'; delete from estimates where id = '${XE}'; delete from customers where id = '${XC}'`);
+  check(psql('select count(*) from learning_runs') === '0' && psql(`select count(*) from estimates where id = '${XE}'`) === '0', 'the runs and the expired draft are removed again');
+}
+
 step('office verifies the actuals');
 await op.goto(BASE + '/jobs/' + jobId);
 await op.screenshot({ path: SHOTS + '18-job-actuals.png', fullPage: true });
@@ -3771,29 +3842,6 @@ step('demo off: no demo sign-in or seed route, a demo estimate cannot come back,
   const offered = await filter.innerText();
   check(offered.includes('Eddie Estimator') && !offered.includes('Fran Former'), `the estimator filter offers active people only: ${offered.replace(/\s+/g, ' ')}`);
   psql(`delete from profiles where id = '${FORMER}'; delete from auth.users where id = '${FORMER}'`);
-  // Insights before anything is learned: one plain card, the empty sections folded away under it.
-  check(psql('select count(*) from learning_runs') === '0', 'no learning run yet');
-  await op.goto(BASE + '/admin/learning');
-  const nothingYet = op.getByRole('heading', { name: 'Learning starts once real jobs are verified' });
-  await nothingYet.waitFor();
-  check(true, 'Insights says "Learning starts once real jobs are verified"');
-  check(!(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and the sections are folded away under it, not shown empty');
-  await op.screenshot({ path: SHOTS + '18c-learning-empty.png', fullPage: true });
-  // Tonight's run on a database with nothing to learn from records a calibration run with 0 jobs and
-  // a win-model run with 0 quotes (both succeeded): nothing was learned, so the card stays.
-  const ZERO_RUNS = ['0e2e0000-0000-4000-8000-000000000001', '0e2e0000-0000-4000-8000-000000000002'];
-  psql(
-    `insert into learning_runs (id, kind, status, started_at, finished_at, jobs_considered, jobs_used) values ('${ZERO_RUNS[0]}', 'calibration', 'succeeded', now() - interval '2 seconds', now() - interval '1 second', 0, 0), ('${ZERO_RUNS[1]}', 'win_model', 'succeeded', now() - interval '1 second', now(), 0, 0)`,
-  );
-  await op.reload();
-  await nothingYet.waitFor();
-  const card = (await op.locator('main').innerText()).replace(/\s+/g, ' ');
-  check(/Last checked .+: no verified jobs to learn from yet\./.test(card), 'after a nightly run with nothing to learn from, the card stays and says when it last checked');
-  check(!(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and the sections stay folded away');
-  await op.getByText('Show the details: prices, history and the run log').click();
-  await op.getByRole('heading', { name: 'Active coefficients (v1)' }).waitFor();
-  check(true, 'the details open on a tap');
-  psql(`delete from learning_runs where id in ('${ZERO_RUNS.join("', '")}')`);
 }
 
 step('nightly learning run (cron)');

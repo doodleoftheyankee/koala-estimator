@@ -588,14 +588,30 @@ export const OUTCOME_LABELS: Record<string, string> = {
 export const outcomeLabel = (outcome: string | null) => (outcome ? (OUTCOME_LABELS[outcome] ?? capitalize(humanize(outcome))) : null);
 
 /**
- * Has Insights learned nothing yet? True while no learning run has used a verified job or a decided
- * quote (runsThatUsedData: runs with jobs_used > 0), no win model is live, and every coefficient set
- * is a seed set (none learned, edited or restored). A nightly run with nothing to learn from still
- * records a run (0 jobs, 0 quotes): that does not count, so the page keeps saying so until the first
- * run that learned from real work, instead of showing a page of empty sections and n=0 rows.
+ * Has Insights learned nothing yet? True while no calibration run has used a verified job
+ * (calibrationsThatUsedJobs: calibration runs with jobs_used > 0), no win-model run has had as many
+ * decided quotes as the win model needs (winRunsWithEnoughQuotes: win-model runs with jobs_used at
+ * least the min_quotes_for_win_model setting), no win model is live, and every coefficient set is a
+ * seed set (none learned, edited or restored).
+ *
+ * A nightly run still records its runs when there is nothing to learn from, and a win-model run
+ * counts every decided quote it saw as used even when it trains nothing: one estimate whose newest
+ * quote expired (a lost quote, as production has after the demo was removed) makes it record
+ * jobs_used = 1 with no model. Neither counts, so the page keeps saying so until something was
+ * learned from real work, instead of showing a page of empty sections, n=0 rows and 0% win rates.
  */
-export function nothingLearned(o: { runsThatUsedData: number; activeWinModel: boolean; setSources: readonly string[] }): boolean {
-  return o.runsThatUsedData === 0 && !o.activeWinModel && o.setSources.every((source) => source === 'seed');
+export function nothingLearned(o: {
+  calibrationsThatUsedJobs: number;
+  winRunsWithEnoughQuotes: number;
+  activeWinModel: boolean;
+  setSources: readonly string[];
+}): boolean {
+  return (
+    o.calibrationsThatUsedJobs === 0 &&
+    o.winRunsWithEnoughQuotes === 0 &&
+    !o.activeWinModel &&
+    o.setSources.every((source) => source === 'seed')
+  );
 }
 
 /**
