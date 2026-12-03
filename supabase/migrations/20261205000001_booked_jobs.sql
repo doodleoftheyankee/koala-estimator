@@ -25,10 +25,12 @@
 --            started, a signed one first, else the earliest) and the others merge into it unless
 --            something is recorded on them or the office put them together: the same bookings
 --            make the same jobs whatever order they arrive in, as the backfill makes them; else
---       (ii) the one job signed in Koala, still scheduled and without a booking, for the same
---            house (booking_matches_estimate: the street and ZIP, or, when one of the two has
---            no street to match, a visit of the same contact linked to its estimate; never a
---            phone or an email alone, which a landlord or a family shares across houses); else
+--       (ii) the one job signed in Koala without a booking for the same house
+--            (booking_matches_estimate: the street and ZIP, or, when one of the two has no
+--            street to match, a visit of the same contact linked to its estimate; never a phone
+--            or an email alone, which a landlord or a family shares across houses), not
+--            cancelled, and, when the crew already started it on a day the office typed, within
+--            7 days of that day (it keeps its dates; "Booking moved" if they differ); else
 --       a new job with no quote (scheduled, no revenue).
 --     Then the job's schedule follows its bookings still booked: the first day (New York date),
 --     the number of days, the crew of the earliest one that names a crew. Only while the job is
@@ -365,11 +367,18 @@ begin
       end if;
     end if;
 
-    -- (ii) The one job signed in Koala for this house that is waiting for its booking.
+    -- (ii) The one job signed in Koala for this house that is waiting for its booking: one not yet
+    -- started, or one the crew started (or finished) on a day the office typed, within 7 days of
+    -- this booking (the booking was downloaded late; later on, the house is booked for new work).
     if v_job is null then
       select array_agg(j.id) into v_cands
         from jobs j
-       where j.quote_id is not null and j.status = 'scheduled'
+       where j.quote_id is not null
+         and (j.status = 'scheduled'
+              or (j.status in ('in_progress', 'completed')
+                  and abs(v_day - coalesce(j.scheduled_start,
+                                           (j.started_at at time zone business_time_zone())::date,
+                                           (j.completed_at at time zone business_time_zone())::date)) <= 7))
          and not exists (select 1 from job_bookings b where b.job_id = j.id)
          and booking_matches_estimate(a, j.estimate_id);
       if cardinality(v_cands) = 1 then v_job := v_cands[1]; v_rule := 'signed_job'; end if;
@@ -390,7 +399,7 @@ begin
   return v_job;
 end $$;
 comment on function sync_booked_job(uuid) is
-  'Puts a booked install on its job (the same booking, else the one job signed in Koala for the customer, else a new job) and keeps the job''s date and crew on its bookings. Only reads the appointment.';
+  'Puts a booked install on its job (the same booking, else the one job signed in Koala for the house, else a new job) and keeps the job''s date and crew on its bookings. Only reads the appointment.';
 revoke all on function sync_booked_job(uuid) from public, anon, authenticated;
 grant execute on function sync_booked_job(uuid) to service_role;
 

@@ -340,6 +340,70 @@ end $$;
 select set_config('br.quotes', pg_temp.quotes_md5(), false);
 
 -- ---------------------------------------------------------------------------
+-- A signed job the office dated, which the crew started (or finished) before the download brought
+-- its booking: the booking joins it, nothing else changes on it, and the office sees "Booking
+-- moved" only when ServiceMinder has another date or crew. A booking at the house long after a
+-- finished job is a new install, a job of its own.
+-- ---------------------------------------------------------------------------
+select pg_temp.quote(16, 'Jamie', 'Sample', '(555) 010-0151', null, '190 Example Rd');
+select pg_temp.quote(17, 'Lee', 'Sample', '(555) 010-0152', null, '192 Example Rd');
+select pg_temp.quote(18, 'Max', 'Sample', '(555) 010-0153', null, '194 Example Rd');
+select set_config('br.jamie', pg_temp.sign(16)::text, false);
+select set_config('br.lee', pg_temp.sign(17)::text, false);
+select set_config('br.max', pg_temp.sign(18)::text, false);
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+set role authenticated;
+select pg_temp.as_crew(:'office');
+update jobs set scheduled_start = '2027-04-19', scheduled_days = 2 where id = current_setting('br.jamie')::uuid;
+update jobs set scheduled_start = '2027-04-20', scheduled_days = 2 where id = current_setting('br.lee')::uuid;
+update jobs set scheduled_start = '2027-03-01', scheduled_days = 2 where id = current_setting('br.max')::uuid;
+select pg_temp.as_crew(:'crewa');
+select crew_set_job_status(current_setting('br.jamie')::uuid, 'in_progress');
+select crew_set_job_status(current_setting('br.lee')::uuid, 'in_progress');
+select crew_set_job_status(current_setting('br.lee')::uuid, 'completed');
+select crew_set_job_status(current_setting('br.max')::uuid, 'in_progress');
+select crew_set_job_status(current_setting('br.max')::uuid, 'completed');
+reset role;
+select pg_temp.as_crew('');
+select set_config('br.lee_job', row_to_json(j)::text, false) from jobs j where j.id = current_setting('br.lee')::uuid;
+-- Jamie's two days as the office typed them, crew A; Lee's one day two days later, crew B; Max's
+-- house booked again in May.
+select pg_temp.put('brj', '86000001', 'K-51', '2027-04-19T12:00:00Z', 'Jamie Sample', '(555) 010-0151', '190 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brj', '86000002', 'K-51', '2027-04-20T12:00:00Z', 'Jamie Sample', '(555) 010-0151', '190 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('brj', '86000011', 'K-52', '2027-04-22T12:00:00Z', 'Lee Sample', '(555) 010-0152', '192 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('brj', '86000021', 'K-53', '2027-05-24T12:00:00Z', 'Max Sample', '(555) 010-0153', '194 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('brj');
+do $$
+declare j jobs; v_lee jsonb := current_setting('br.lee_job')::jsonb;
+begin
+  j := pg_temp.job('brj', '86000001');
+  assert j.id = current_setting('br.jamie')::uuid, 'the booking joins the started signed job, not a second job: ' || row_to_json(j)::text;
+  assert pg_temp.job_of('brj', '86000002') = j.id, 'both its days';
+  assert j.status = 'in_progress' and j.scheduled_start = '2027-04-19' and j.scheduled_days = 2
+     and j.crew_id = 'a8200000-0000-0000-0000-000000000001' and j.booking_flag is null,
+    'still started, its dates as typed, which are the booking''s: no flag: ' || row_to_json(j)::text;
+  j := pg_temp.job('brj', '86000011');
+  assert j.id = current_setting('br.lee')::uuid, 'the booking joins the finished signed job: ' || row_to_json(j)::text;
+  assert j.status = 'completed' and j.scheduled_start = '2027-04-20' and j.crew_id = 'a8200000-0000-0000-0000-000000000001'
+     and j.started_at = (v_lee->>'started_at')::timestamptz and j.completed_at = (v_lee->>'completed_at')::timestamptz,
+    'which keeps its status, dates, crew and times: ' || row_to_json(j)::text;
+  assert j.booking_flag = 'changed_after_start', 'the booking has another date and crew: the office sees it';
+  j := pg_temp.job('brj', '86000021');
+  assert j.id <> current_setting('br.max')::uuid and j.quote_id is null, 'a booking weeks after the finished job is a new job';
+  assert not exists (select 1 from job_bookings where job_id = current_setting('br.max')::uuid)
+     and (select booking_flag from jobs where id = current_setting('br.max')::uuid) is null, 'the finished job is left as it was';
+  assert (select count(*) from jobs where estimate_id in (pg_temp.estimate(16), pg_temp.estimate(17))) = 2
+     and cardinality(pg_temp.jobs_of('brj')) = 3, 'three jobs for the four bookings';
+  assert pg_temp.quotes_md5() = current_setting('br.quotes'), 'the import writes no quote';
+end $$;
+-- Imported again: nothing changes.
+select set_config('br.jobs_j', pg_temp.jobs_md5(), false);
+select pg_temp.import('brj');
+do $$ begin
+  assert pg_temp.jobs_md5() = current_setting('br.jobs_j'), 'the same file again changes no job';
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- The end: no quote written by anything above but the signing (as the sign route writes it), every
 -- install still booked is on a job.
 -- ---------------------------------------------------------------------------

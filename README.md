@@ -79,7 +79,9 @@ estimate.
   (the same street and ZIP, or, with no address on one side, the ServiceMinder contact of the
   quote's visit) joins that job if it has not started: it gets the quote, the estimate and the
   price, and the date and crew still follow the booking. An install booked after the quote was
-  signed joins the signed job the same way. A booking that shares only a phone or an email (a
+  signed joins the signed job the same way, even when the crew already started it on a date the
+  office typed (a booking within 7 days of that date; the job keeps its dates and the office sees
+  "Booking moved" if ServiceMinder has another date or crew). A booking that shares only a phone or an email (a
   landlord, a family) joins nothing on its own: the job page's Link lists it first, saying what
   matches, for the office to link. A job signed in Koala with no
   booking reaches the crews only once the office gives it a date.
