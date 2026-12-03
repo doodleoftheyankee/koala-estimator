@@ -288,6 +288,18 @@ export function TestPreview({ test }: { test: Tested }) {
 
 const NONE = '';
 
+/**
+ * A select's choice for a name. The value is read from the event at once: React clears the event's
+ * currentTarget when the handler returns, and the state update can run after that (it does for the
+ * second choice made in a row).
+ */
+export function pickChoice<V extends string>(set: (update: (m: Record<string, V>) => Record<string, V>) => void, name: string) {
+  return (e: { currentTarget: { value: string } | null }) => {
+    const value = (e.currentTarget?.value ?? '') as V;
+    set((m) => ({ ...m, [name]: value }));
+  };
+}
+
 /** Names new in ServiceMinder, each with its choice (never guessed), then Save choices. */
 export function SyncChoices({ services, people, team }: { services: readonly string[]; people: readonly string[]; team: readonly TeamOption[] }) {
   const router = useRouter();
@@ -332,7 +344,7 @@ export function SyncChoices({ services, people, team }: { services: readonly str
             <p className="text-[17px] font-extrabold text-ink [overflow-wrap:anywhere]">
               {name} <span className="text-[15px] font-medium text-ink-2">(service)</span>
             </p>
-            <Select aria-label={`Kind of ${name}`} value={kinds[name] ?? ''} onChange={(e) => setKinds((k) => ({ ...k, [name]: e.currentTarget.value as AppointmentKind | '' }))}>
+            <Select aria-label={`Kind of ${name}`} value={kinds[name] ?? ''} onChange={pickChoice(setKinds, name)}>
               <option value="">Choose…</option>
               {APPOINTMENT_KINDS.map((k) => (
                 <option key={k} value={k}>
@@ -347,7 +359,7 @@ export function SyncChoices({ services, people, team }: { services: readonly str
             <p className="text-[17px] font-extrabold text-ink [overflow-wrap:anywhere]">
               {name} <span className="text-[15px] font-medium text-ink-2">(person)</span>
             </p>
-            <Select aria-label={`Team member for ${name}`} value={who[name] ?? NONE} onChange={(e) => setWho((w) => ({ ...w, [name]: e.currentTarget.value }))}>
+            <Select aria-label={`Team member for ${name}`} value={who[name] ?? NONE} onChange={pickChoice(setWho, name)}>
               <option value={NONE}>Choose…</option>
               <option value="none">Not on the team</option>
               {team.map((t) => (

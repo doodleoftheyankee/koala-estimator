@@ -19,7 +19,7 @@ vi.mock('./syncActions', () => ({
 }));
 vi.mock('./actions', () => ({ previewAppointmentImport: async () => null, saveAppointmentImport: async () => null }));
 
-const { ServiceMinderConnect, SyncChoices } = await import('./ServiceMinderConnect');
+const { pickChoice, ServiceMinderConnect, SyncChoices } = await import('./ServiceMinderConnect');
 const { SyncBar } = await import('../SyncBar');
 
 const ON: SyncWords = { connected: true, on: true, updated: 'Last updated 10:32 AM', problem: null, needsChoice: null, due: false, running: false };
@@ -98,6 +98,19 @@ describe('Needs a choice', () => {
     expect(html).toContain('>Not on the team<');
     expect(text(html)).toContain('never guess');
     expect(renderToStaticMarkup(<SyncChoices services={[]} people={[]} team={[]} />)).toBe('');
+  });
+});
+
+describe('choosing for several names in a row', () => {
+  // React clears an event's currentTarget once the handler returns, and a state update for the
+  // second choice runs after that: the choice must be read from the event at once.
+  it('keeps each choice even when the event is gone by the time the state updates', () => {
+    let pending: ((m: Record<string, string>) => Record<string, string>) | null = null;
+    const set = (u: unknown) => void (pending = u as typeof pending);
+    const event = { currentTarget: { value: 'none' } as { value: string } | null };
+    pickChoice(set, 'Jamie Office')(event);
+    event.currentTarget = null;
+    expect(pending!({ 'Blake Installer': 'none', 'Taylor Fieldhand': 'none' })).toEqual({ 'Blake Installer': 'none', 'Taylor Fieldhand': 'none', 'Jamie Office': 'none' });
   });
 });
 
