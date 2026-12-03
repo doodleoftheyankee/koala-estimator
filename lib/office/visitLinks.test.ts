@@ -1,7 +1,7 @@
 // The Schedule's Link estimate: which estimates a visit offers, in what order and words, and the
 // form's checks. Made-up customers, 555 phones and example.com only.
 import { describe, expect, it } from 'vitest';
-import { estimateChoiceLabel, estimateChoices, LINK_CHOICES_MAX, linkVisitForm, type LinkableEstimate } from './visitLinks';
+import { estimateChoiceLabel, estimateChoices, LINK_CHOICES_MAX, linkVisitForm, preselectedEstimate, type LinkableEstimate } from './visitLinks';
 
 const TODAY = '2026-12-03';
 
@@ -44,6 +44,31 @@ describe('estimateChoices', () => {
 
   it('none: none', () => {
     expect(estimateChoices(visit, [], TODAY)).toEqual([]);
+  });
+});
+
+describe('preselectedEstimate (a landlord: one phone, two houses)', () => {
+  // Quinn owns 40 and 42 Example Rd, one phone. The visit is at 42; an estimate was written at 40.
+  const at42 = { phone: '(555) 010-0191', email: null, street: '42 Example Rd', zip: '19001' };
+  const for40 = est(40, { customerName: 'Quinn Sample', phone: '(555) 010-0191', street: '40 Example Rd', zip: '19001' });
+  const other = est(41);
+
+  it('picks nothing on a phone or an email alone: the office checks the house first', () => {
+    const choices = estimateChoices(at42, [for40, other], TODAY);
+    expect(choices[0]!.id).toBe(for40.id);
+    expect(choices[0]!.matches).toEqual(['phone']);
+    expect(preselectedEstimate(choices)).toBe('');
+  });
+
+  it('picks the estimate for the same house', () => {
+    const for42 = est(42, { customerName: 'Quinn Sample', phone: null, email: null, street: '42 Example Road', zip: '19001', createdAt: '2026-11-01T15:00:00.000Z' });
+    const choices = estimateChoices(at42, [for40, other, for42], TODAY);
+    expect(choices.map((c) => c.id).slice(0, 2)).toEqual([for42.id, for40.id]);
+    expect(preselectedEstimate(choices)).toBe(for42.id);
+  });
+
+  it('none: nothing picked', () => {
+    expect(preselectedEstimate([])).toBe('');
   });
 });
 

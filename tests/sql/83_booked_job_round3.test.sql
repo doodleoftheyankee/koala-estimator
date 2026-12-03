@@ -243,6 +243,45 @@ do $$ begin
 end $$;
 \echo '  ok R3 a return visit is a job of its own; a completed or cancelled job lets a later booking go'
 
+-- ---------------------------------------------------------------------------
+-- R3 "The Schedule's Link picker preselects another house's estimate on phone alone; the chain then
+-- puts that quote on this house's install". The chain also needs the estimate's own house: a visit
+-- linked to another house's estimate never carries its quote to this house's install.
+-- ---------------------------------------------------------------------------
+-- Quinn (R3-11) owns 40 and 42 Example Rd, one phone. An estimate for 40 written at the door; a
+-- visit at 42 linked to it; the quote signed; the install booked at 42.
+select pg_temp.quote(11, 'Quinn', '(555) 010-0191', '40 Example Rd');
+select pg_temp.visit('r3h', '83400001', 'R3-11', 1, 'Quinn Sample', '555-010-0191', '42 Example Rd');
+select pg_temp.import('r3h');
+select pg_temp.link_visit('r3h', '83400001', 11);
+select pg_temp.sign(11);
+select pg_temp.put('r3h', '83400002', 'R3-11', 13, 'Quinn Sample', '555-010-0191', '42 Example Rd', :'ca');
+select pg_temp.import('r3h');
+do $$ begin
+  assert (pg_temp.job('r3h', '83400002')).quote_id is null, 'the install at 42 does not take the quote for 40';
+  assert not exists (select 1 from jobs where quote_id = pg_temp.qid(11)), 'the quote for 40 waits for its own booking';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert not exists (select 1 from crew_job_view where street = '40 Example Rd'), 'crew A is never sent to 40 Example Rd';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- The same house with the street spelled another way (ServiceMinder's typo) still carries it.
+select pg_temp.quote(12, 'Jo', '(555) 010-0192', '44 Example Rd');
+select pg_temp.visit('r3h', '83400011', 'R3-12', 1, 'Jo Sample', '555-010-0192', '44 Exmaple Rd');
+select pg_temp.import('r3h');
+select pg_temp.link_visit('r3h', '83400011', 12);
+select pg_temp.sign(12);
+select pg_temp.put('r3h', '83400012', 'R3-12', 14, 'Jo Sample', '555-010-0192', '44 Exmaple Rd', :'ca');
+select pg_temp.import('r3h');
+do $$ begin
+  assert (pg_temp.job('r3h', '83400012')).quote_id = pg_temp.qid(12), 'the typo ServiceMinder kept: the install still takes the quote';
+end $$;
+\echo '  ok R3 a visit linked to another house''s estimate never carries its quote'
+
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

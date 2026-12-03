@@ -183,6 +183,13 @@ describe('a visit with no estimate yet', () => {
     expect(html).toContain('<option value="e7000000-0000-0000-0000-000000000024">Sam Other');
   });
 
+  it('a phone alone (a landlord\'s other house): nothing is picked, the office checks the house', () => {
+    const otherHouse: EstimateChoice = { id: 'e7000000-0000-0000-0000-000000000025', label: 'Alex Sample · 40 Example Rd · started Dec 1 · same phone', matches: ['phone'] };
+    const html = renderToStaticMarkup(<AppointmentRows label="Dec 23" rows={[visit]} linkChoices={new Map([[VISIT, [otherHouse, choices[1]!]]])} />);
+    expect(html).toContain('<option value="" selected="">Pick an estimate</option>');
+    expect(html).toContain('<option value="e7000000-0000-0000-0000-000000000025">Alex Sample · 40 Example Rd');
+  });
+
   it('no estimate to link: says to start one', () => {
     const html = renderToStaticMarkup(<AppointmentRows label="Dec 23" rows={[visit]} linkChoices={new Map()} />);
     expect(html).toContain('No estimate without a visit from the last 30 days. Start one instead.');

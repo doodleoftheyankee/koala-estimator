@@ -64,11 +64,25 @@ export function estimateChoiceLabel(e: LinkableEstimate, matches: EstimateChoice
     .join(' · ');
 }
 
-/** The estimates to offer for a visit: matching ones first (most in common, then newest), then the rest newest first. */
+/** The house weighs most: a phone or an email may be a landlord's (two rentals) or a family's. */
+const WEIGHT: Record<EstimateChoice['matches'][number], number> = { address: 3, phone: 1, email: 1 };
+const weight = (m: EstimateChoice['matches']) => m.reduce((n, k) => n + WEIGHT[k], 0);
+
+/** The estimates to offer for a visit: matching ones first (the same house first, then most in common, then newest), then the rest newest first. */
 export function estimateChoices(visit: VisitCustomer, estimates: readonly LinkableEstimate[], today: string): EstimateChoice[] {
   const scored = estimates.map((e) => ({ e, matches: matchedOn(e, visit) }));
-  scored.sort((a, b) => b.matches.length - a.matches.length || b.e.createdAt.localeCompare(a.e.createdAt) || a.e.id.localeCompare(b.e.id));
+  scored.sort((a, b) => weight(b.matches) - weight(a.matches) || b.e.createdAt.localeCompare(a.e.createdAt) || a.e.id.localeCompare(b.e.id));
   return scored.slice(0, LINK_CHOICES_MAX).map(({ e, matches }) => ({ id: e.id, label: estimateChoiceLabel(e, matches, today), matches }));
+}
+
+/**
+ * The estimate the picker starts on: the first choice only when it is for the visit's house. A phone
+ * or an email alone picks nothing (a landlord's other house, a family's): the office checks the
+ * house and picks, and a link to a visit cannot be undone.
+ */
+export function preselectedEstimate(choices: readonly EstimateChoice[]): string {
+  const first = choices[0];
+  return first && first.matches.includes('address') ? first.id : '';
 }
 
 /** The Link estimate form (link_appointment_estimate). */

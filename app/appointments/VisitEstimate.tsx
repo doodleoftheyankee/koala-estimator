@@ -7,7 +7,7 @@
 import { startTransition, useActionState } from 'react';
 import { Button, Field, FilePenLine, Icon, Select, buttonClass } from '@/components/daymark';
 import type { ActionResult } from '@/lib/admin/forms';
-import type { EstimateChoice } from '@/lib/office/visitLinks';
+import { preselectedEstimate, type EstimateChoice } from '@/lib/office/visitLinks';
 import { linkVisitEstimate } from './actions';
 
 export function VisitEstimate({ visitId, choices }: { visitId: string; choices: readonly EstimateChoice[] }) {
@@ -33,8 +33,8 @@ export function VisitEstimate({ visitId, choices }: { visitId: string; choices: 
             }}
           >
             <input type="hidden" name="appointment_id" value={visitId} />
-            <Field label="Estimate" hint="The ones for this customer first: the same phone, email or address.">
-              <Select name="estimate_id" defaultValue={choices[0]?.matches.length ? choices[0].id : ''} disabled={pending}>
+            <Field label="Estimate" hint="The ones for this customer first: the same address, phone or email. Check the house: a link cannot be undone.">
+              <Select name="estimate_id" defaultValue={preselectedEstimate(choices)} disabled={pending}>
                 <option value="">Pick an estimate</option>
                 {choices.map((c) => (
                   <option key={c.id} value={c.id}>

@@ -252,6 +252,26 @@ begin
 end $$;
 revoke all on function booked_job_takes(uuid, appointments) from public, anon, authenticated;
 
+-- The house of a signed estimate and the house of a booked install: the same house
+-- (booking_same_house), or the same house number in the same ZIP with no other unit (a street name
+-- spelled another way: a typo ServiceMinder kept and the estimator corrected). Another house number,
+-- ZIP or unit is another house (a landlord's other rental). Null when one has no house to compare.
+create or replace function booking_house_close(p_street text, p_street2 text, p_zip text,
+                                               q_street text, q_street2 text, q_zip text) returns boolean
+language sql immutable set search_path = public as $$
+  select case when same is null then null
+              when same then true
+              else n1 is not null and n1 = n2 and split_part(h1, '|', 2) = split_part(h2, '|', 2)
+                   and (u1 is null or u2 is null or u1 = u2)
+         end
+    from (select booking_same_house(p_street, p_street2, p_zip, q_street, q_street2, q_zip) as same,
+                 booking_house_key(p_street, p_zip) as h1, booking_house_key(q_street, q_zip) as h2,
+                 substring(booking_house_key(p_street, p_zip) from '^([0-9]+[a-z]?) ') as n1,
+                 substring(booking_house_key(q_street, q_zip) from '^([0-9]+[a-z]?) ') as n2,
+                 booking_unit_key(p_street, p_street2) as u1, booking_unit_key(q_street, q_street2) as u2) x
+$$;
+revoke all on function booking_house_close(text, text, text, text, text, text) from public, anon, authenticated;
+
 -- A booked job's first day (New York date): of its bookings still booked; once the crew started it,
 -- of every booking it had (the day its install began).
 create or replace function booked_job_first_day(p_job uuid) returns date
@@ -431,6 +451,8 @@ create or replace function booked_quote_pairs() returns table (quote_id uuid, jo
 language sql stable security definer set search_path = public as $$
   select distinct q.id, j.id
     from quotes q
+    join estimates e on e.id = q.estimate_id
+    join properties p on p.id = e.property_id
     join appointments v on v.estimate_id = q.estimate_id
     join appointments a on a.kind = 'install'
                        and split_part(a.source, '.', 1) = split_part(v.source, '.', 1)
@@ -440,6 +462,8 @@ language sql stable security definer set search_path = public as $$
    where q.status = 'signed'
      and v.kind = 'estimate' and nullif(btrim(v.external_contact_id), '') is not null
      and coalesce(booking_same_house(v.street, v.street2, v.zip, a.street, a.street2, a.zip), false)
+     -- The estimate's own house too (a visit linked to another house's estimate never carries it).
+     and coalesce(booking_house_close(p.street, null, p.zip, a.street, a.street2, a.zip), true)
      and j.quote_id is null and j.status in ('scheduled', 'in_progress')
      and booked_job_first_day(j.id) >= (v.starts_at at time zone business_time_zone())::date
      -- The quote waits for a booking: on no job, or on a job its booking's removal cancelled.
