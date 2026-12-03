@@ -101,12 +101,16 @@ declare p text; f text;
 begin
   assert business_time_zone() = 'America/New_York', 'the business time zone (lib/format.ts BUSINESS_TIME_ZONE)';
   assert (select relrowsecurity from pg_class where oid = 'public.job_bookings'::regclass), 'RLS is on for job_bookings';
-  assert (select relrowsecurity from pg_class where oid = 'public.job_quote_unlinks'::regclass), 'and for job_quote_unlinks';
+  -- The app (main's code too, during a release) embeds jobs' quote as quote:quotes(...): no other
+  -- table may tie jobs to quotes, or PostgREST finds two relationships and refuses the embed.
+  assert (select count(*) from pg_constraint c
+           where c.contype = 'f' and c.conrelid <> 'public.jobs'::regclass
+             and exists (select 1 from pg_constraint x where x.contype = 'f' and x.conrelid = c.conrelid and x.confrelid = 'public.jobs'::regclass)
+             and c.confrelid = 'public.quotes'::regclass) = 0,
+    'only jobs.quote_id ties a job to a quote (an unambiguous embed both ways)';
   foreach p in array array['select', 'insert', 'update', 'delete', 'truncate', 'references', 'trigger'] loop
     assert not has_table_privilege('anon', 'public.job_bookings', p), format('the public has no %s privilege on job_bookings', p);
     assert not has_table_privilege('anon', 'public.crew_booked_job_view', p), format('the public has no %s privilege on crew_booked_job_view', p);
-    assert not has_table_privilege('anon', 'public.job_quote_unlinks', p), format('the public has no %s privilege on job_quote_unlinks', p);
-    assert not has_table_privilege('authenticated', 'public.job_quote_unlinks', p), format('nobody signed in has %s on job_quote_unlinks', p);
   end loop;
   assert has_table_privilege('authenticated', 'public.job_bookings', 'select'), 'signed-in users read job_bookings (through RLS)';
   assert has_table_privilege('authenticated', 'public.crew_booked_job_view', 'select'), 'signed-in users read the crew view';
@@ -711,7 +715,7 @@ do $$ begin
   assert (select count(*) from audit_log where action = 'job.quote_unlinked' and actor_id = '00000000-0000-0000-0000-0000000008d2') = 1
      and (select count(*) from audit_log where action = 'job.quote_linked' and context->>'how' = 'office' and actor_id = '00000000-0000-0000-0000-0000000008d2') = 2,
     'every link and unlink is audited with who made it';
-  assert exists (select 1 from job_quote_unlinks where job_id = pg_temp.job_of('BJ-22') and quote_id = 'f8000000-0000-0000-0000-000000000003'),
+  assert (select 'f8000000-0000-0000-0000-000000000003' = any (unlinked_quote_ids) from jobs where id = pg_temp.job_of('BJ-22')),
     'Koala remembers the quote the office took off that job';
 end $$;
 

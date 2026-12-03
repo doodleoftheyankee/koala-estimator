@@ -41,7 +41,9 @@
 --     neither; booking_flag and cancelled_by_booking as above.
 --   * job_bookings: which bookings make up which job (the appointment is the key: one job per
 --     booking). Written only by the booking functions here. A job with no quote always has one.
---   * job_quote_unlinks: the quotes the office took off a job, never put back on it by Koala.
+--   * jobs.unlinked_quote_ids: the quotes the office took off the job, never put back on it by
+--     Koala. (A column, not a table: a table naming both a job and a quote would give PostgREST two
+--     ways from jobs to quotes, and the app's quote:quotes(...) embed, main's code too, would fail.)
 --   * Crews: is_crew_job and crew_set_job_status also count the crew of a booking still booked (a
 --     second crew); crew_booked_job_view is every job with a booking as a crew reads it (its words
 --     through the booking strippers, never a price or the revenue); crew_appointment_view gains
@@ -64,10 +66,13 @@ alter table jobs add column if not exists booking_flag text;
 alter table jobs drop constraint if exists jobs_booking_flag_check;
 alter table jobs add constraint jobs_booking_flag_check check (booking_flag in ('changed_after_start', 'booking_removed'));
 alter table jobs add column if not exists cancelled_by_booking boolean not null default false;
+alter table jobs add column if not exists unlinked_quote_ids uuid[] not null default '{}';
 comment on column jobs.booking_flag is
   'Set when the ServiceMinder booking moved after the job started (changed_after_start) or is no longer booked (booking_removed). Cleared when the booking matches again.';
 comment on column jobs.cancelled_by_booking is
   'The job was cancelled because its booking was removed in ServiceMinder; it reopens if the booking comes back.';
+comment on column jobs.unlinked_quote_ids is
+  'Signed quotes the office took off this booked job: Koala never puts one of them back on it by itself (the office may, with Link).';
 
 -- -----------------------------------------------------------------------------
 -- The bookings of a job
@@ -90,18 +95,6 @@ drop policy if exists job_bookings_read on job_bookings;
 create policy job_bookings_read on job_bookings for select
   using (not has_role('crew') and has_role('owner', 'office'));
 
--- The quotes the office took off a job: Koala never puts one back on that job by itself.
-create table if not exists job_quote_unlinks (
-  job_id      uuid not null references jobs(id) on delete cascade,
-  quote_id    uuid not null references quotes(id) on delete cascade,
-  unlinked_by uuid references profiles(id),
-  unlinked_at timestamptz not null default now(),
-  primary key (job_id, quote_id)
-);
-comment on table job_quote_unlinks is
-  'A signed quote the office unlinked from a booked job: the automatic link never puts it back there. Written only by link_job_quote and unlink_job_quote.';
-alter table job_quote_unlinks enable row level security;
-revoke all on table job_quote_unlinks from anon, authenticated;
 
 -- A job with no quote is a booking: it always has one (checked when the transaction commits).
 create or replace function tg_job_needs_booking() returns trigger
@@ -385,7 +378,7 @@ language sql stable security definer set search_path = public as $$
      and booked_job_first_day(j.id) >= (v.starts_at at time zone business_time_zone())::date
      -- The quote waits for a booking: on no job, or on a job its booking's removal cancelled.
      and not exists (select 1 from jobs x where x.quote_id = q.id and not (x.status = 'cancelled' and x.cancelled_by_booking))
-     and not exists (select 1 from job_quote_unlinks u where u.job_id = j.id and u.quote_id = q.id)
+     and not (q.id = any (j.unlinked_quote_ids))
 $$;
 revoke all on function booked_quote_pairs() from public, anon, authenticated;
 
@@ -399,8 +392,9 @@ begin
   update jobs set quote_id = null, estimate_id = null, revenue = null
    where quote_id = p_quote and id <> p_job and status = 'cancelled' and cancelled_by_booking
   returning id into v_from;
-  update jobs set quote_id = q.id, estimate_id = q.estimate_id, revenue = q.signed_price where id = p_job;
-  delete from job_quote_unlinks where job_id = p_job and quote_id = p_quote;
+  update jobs set quote_id = q.id, estimate_id = q.estimate_id, revenue = q.signed_price,
+                  unlinked_quote_ids = array_remove(unlinked_quote_ids, q.id)
+   where id = p_job;
   perform log_event('job.quote_linked', 'jobs', p_job::text,
                     jsonb_build_object('quote_id', q.id, 'estimate_id', q.estimate_id, 'how', p_how, 'from_job', v_from));
   return v_from;
@@ -560,9 +554,9 @@ begin
   if exists (select 1 from job_actuals x where x.job_id = j.id and x.area_id is not null) then
     raise exception 'the crew recorded actuals on the quote''s areas' using errcode = '22023';
   end if;
-  update jobs set quote_id = null, estimate_id = null, revenue = null where id = j.id;
-  insert into job_quote_unlinks (job_id, quote_id, unlinked_by) values (j.id, j.quote_id, auth.uid())
-  on conflict (job_id, quote_id) do update set unlinked_by = excluded.unlinked_by, unlinked_at = now();
+  update jobs set quote_id = null, estimate_id = null, revenue = null,
+                  unlinked_quote_ids = array_append(array_remove(unlinked_quote_ids, j.quote_id), j.quote_id)
+   where id = j.id;
   perform log_event('job.quote_unlinked', 'jobs', j.id::text, jsonb_build_object('quote_id', j.quote_id, 'estimate_id', j.estimate_id));
   return jsonb_build_object('job_id', j.id, 'quote_id', j.quote_id);
 end $$;

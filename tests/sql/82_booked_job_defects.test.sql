@@ -873,7 +873,7 @@ reset role;
 select pg_temp.as_who('');
 do $$ begin
   assert (select count(*) from jobs where estimate_id = pg_temp.estimate(47)) = 1, 'one job for the house';
-  assert not exists (select 1 from job_quote_unlinks where job_id = pg_temp.job_of('d18', '81800001')), 'linked again: Koala no longer keeps it off';
+  assert (select unlinked_quote_ids from jobs where id = pg_temp.job_of('d18', '81800001')) = '{}', 'linked again: Koala no longer keeps it off';
 end $$;
 \echo '  ok R2 signed after the crew started: Link and Unlink work on the started job'
 

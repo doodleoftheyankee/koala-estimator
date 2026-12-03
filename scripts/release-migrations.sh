@@ -120,8 +120,8 @@ echo "  appointments_apply_import: the service role only; import_appointments an
 # Booked jobs (20261205000001_booked_jobs.sql): the public has nothing on job_bookings or the booked
 # job view; signed-in users only read them (RLS and the view decide what); only the import's trigger
 # and the server run the booking sync.
-BJ_TABLES='(job_bookings|crew_booked_job_view|job_quote_unlinks)'
-echo "  job_bookings, crew_booked_job_view and job_quote_unlinks grants (anon must not be listed; authenticated only reads):"
+BJ_TABLES='(job_bookings|crew_booked_job_view)'
+echo "  job_bookings and crew_booked_job_view grants (anon must not be listed; authenticated only reads):"
 grep -E " $BJ_TABLES " "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
 if grep -qE "^anon $BJ_TABLES " "$OUT/2-second.grants.txt"; then echo "  BOOKED JOBS GRANTED TO THE PUBLIC"; exit 1; fi
 if grep -qE "^authenticated $BJ_TABLES .*(INSERT|UPDATE|DELETE|TRUNCATE)" "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS CAN WRITE JOB BOOKINGS"; exit 1; fi
