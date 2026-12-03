@@ -1,0 +1,260 @@
+// A stand-in for ServiceMinder's API, for the unit tests (lib/appointments/sync/*.test.ts start it on
+// a free port) and the end-to-end run (tests/e2e/mock-supabase.mjs serves it under /serviceminder).
+// It follows the public documentation's shapes, made-up data only:
+//
+//   POST /api/download/startdownload  {ApiKey, UserId, Kind: 'appointments', RowId?}  -> {ResultCode, Message, DownloadId}
+//   POST /api/download/downloadstatus {ApiKey, UserId, DownloadId}                     -> {ResultCode, Message, Records, Ready}
+//   POST /api/download/getdownload    {ApiKey, UserId, DownloadId}                     -> the file (CSV, the office's download's columns)
+//   POST /api/appointments/query      {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500, IncludeContact}
+//                                     -> {ResultCode, Message, Count, Appointments: [slot, ...] ordered by Id}
+//
+// Errors come back as HTTP 200 with a non-zero ResultCode and a Message, as ServiceMinder's do. A
+// download pages by RowId: at most `pageSize` records (25,000 in ServiceMinder) from RowId up, in Id
+// order. The scenario switches the paths the tests need: ServiceMinder down (HTTP 503), a download
+// that is never ready or ready after some polls, a user without Reports access (the download refused,
+// the query still works), a full queue, a column missing from the download, a status column, the
+// download sent as JSON or as a zip, and an answer that is not JSON.
+//
+// Control (tests and the e2e run): mock.set({csv, scenario}), mock.reset(); over HTTP,
+// POST /__e2e/serviceminder {csv?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
+
+export const MOCK_API_KEY = 'sm-test-key-0000-1111-2222-3333';
+export const MOCK_USER_ID = '4242';
+
+const DEFAULT_SCENARIO = {
+  down: false,
+  queryDown: false,
+  readyAfterPolls: 1,
+  neverReady: false,
+  pageSize: 25000,
+  dropColumns: [],
+  addColumns: {},
+  downloadRefused: false,
+  queueFull: false,
+  downloadAs: 'csv',
+  notJson: false,
+  queryPageSize: 500,
+};
+
+/** RFC 4180 records (enough for the made-up files the tests write). */
+function parseCsv(text) {
+  const out = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else if (c === '"') quoted = false;
+      else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') {
+      row.push(field);
+      field = '';
+    }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(field);
+      if (row.some((f) => f !== '')) out.push(row);
+      row = [];
+      field = '';
+    } else field += c;
+  }
+  row.push(field);
+  if (row.some((f) => f !== '')) out.push(row);
+  return out;
+}
+
+const q = (v) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+const toCsv = (rows) => rows.map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
+
+/** "12/1/2026 8:15:00 AM" -> {ymd: '2026-12-01', iso: '2026-12-01T08:15:00'} (wall-clock, no zone). */
+function wallClock(text) {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([AP]M)?$/i.exec((text ?? '').trim());
+  if (!m) return null;
+  let h = Number(m[4]);
+  if (m[7]) h = (h % 12) + (m[7].toUpperCase() === 'PM' ? 12 : 0);
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  const ymd = `${m[3]}-${p(m[1])}-${p(m[2])}`;
+  return { ymd, iso: `${ymd}T${p(h)}:${m[5]}:${m[6] ?? '00'}` };
+}
+
+export function createServiceMinderMock(initial = {}) {
+  const state = {
+    apiKey: MOCK_API_KEY,
+    userId: MOCK_USER_ID,
+    csv: '',
+    scenario: { ...DEFAULT_SCENARIO },
+    downloads: new Map(),
+    next: 1,
+    /** Every request: its path and body, the key replaced by whether it was the right one. */
+    calls: [],
+  };
+
+  function set(o = {}) {
+    if (o.csv !== undefined) state.csv = o.csv;
+    if (o.scenario) state.scenario = { ...state.scenario, ...o.scenario };
+    if (o.apiKey) state.apiKey = o.apiKey;
+    if (o.userId) state.userId = o.userId;
+  }
+  function reset() {
+    state.csv = '';
+    state.scenario = { ...DEFAULT_SCENARIO };
+    state.downloads.clear();
+    state.next = 1;
+    state.calls = [];
+  }
+  set(initial);
+
+  /** The file's header and its records in Id order, with the scenario's columns dropped or added. */
+  function table() {
+    const [header = [], ...records] = parseCsv(state.csv);
+    const s = state.scenario;
+    const keep = header.map((h, i) => (s.dropColumns.includes(h) ? -1 : i)).filter((i) => i >= 0);
+    const extra = Object.keys(s.addColumns);
+    const idAt = header.indexOf('Id');
+    const sorted = [...records].sort((a, b) => Number(a[idAt]) - Number(b[idAt]));
+    return {
+      header: [...keep.map((i) => header[i]), ...extra],
+      rows: sorted.map((r) => [...keep.map((i) => r[i] ?? ''), ...extra.map((c) => s.addColumns[c]?.[r[idAt]] ?? '')]),
+      id: (r) => Number(r[keep.indexOf(idAt)]),
+      raw: { header, records: sorted, idAt },
+    };
+  }
+
+  function page(rowId) {
+    const t = table();
+    const rows = t.rows.filter((r) => t.id(r) >= rowId).slice(0, state.scenario.pageSize);
+    return { header: t.header, rows };
+  }
+
+  function slot(header, r) {
+    const get = (c) => r[header.indexOf(c)] ?? '';
+    const list = (v, sep = /,/) => v.split(sep).map((x) => x.trim()).filter(Boolean);
+    const when = wallClock(get('ScheduledStart'));
+    return {
+      Id: Number(get('Id')),
+      ContactId: get('ContactId') || null,
+      Service: get('Service'),
+      Parts: list(get('Parts')),
+      ScheduledStart: when?.iso ?? get('ScheduledStart'),
+      Duration: get('Duration') || null,
+      Timeframe: get('Timeframe') || null,
+      ServiceAgentName: get('ServiceAgentName') || null,
+      AdditionalAgents: list(get('AdditionalAgents'), /[,;]/),
+      Notes: get('Notes') || null,
+      Constraints: get('Constraints') || null,
+      FlashMessage: get('FlashMessage') || null,
+      Contact: {
+        Name: get('Name') || null,
+        Email: get('Email') || null,
+        Phone: get('Phone') || null,
+        Address1: get('Address1') || null,
+        Address2: get('Address2') || null,
+        City: get('City') || null,
+        State: get('State') || null,
+        Zip: get('Zip') || null,
+      },
+    };
+  }
+
+  const ok = (extra) => ({ ResultCode: 0, Message: '', ...extra });
+  const refuse = (code, message) => ({ ResultCode: code, Message: message });
+
+  function route(path, body) {
+    const s = state.scenario;
+    if (s.down) return { status: 503, text: 'Service Unavailable' };
+    if (s.notJson) return { status: 200, text: '<html>Maintenance</html>', type: 'text/html' };
+    if (body === null) return { status: 400, json: refuse(10, 'The request could not be read.') };
+    if (body.ApiKey !== state.apiKey) return { status: 200, json: refuse(1, 'Invalid API key.') };
+
+    if (path === '/api/download/startdownload') {
+      if (body.Kind !== 'appointments') return { status: 200, json: refuse(2, 'Unknown download kind.') };
+      if (s.downloadRefused || body.UserId !== state.userId) return { status: 200, json: refuse(3, 'The user does not have access to Reports.') };
+      if (s.queueFull) return { status: 200, json: refuse(4, 'There are already 100 downloads queued for this organization.') };
+      const id = `DL-${state.next++}`;
+      state.downloads.set(id, { rowId: Number(body.RowId ?? 0) || 0, polls: 0 });
+      return { status: 200, json: ok({ DownloadId: id }) };
+    }
+    if (path === '/api/download/downloadstatus' || path === '/api/download/getdownload') {
+      const d = state.downloads.get(body.DownloadId);
+      if (!d) return { status: 200, json: refuse(5, 'Download not found.') };
+      const ready = !s.neverReady && d.polls >= s.readyAfterPolls;
+      if (path === '/api/download/downloadstatus') {
+        d.polls += 1;
+        return { status: 200, json: ok({ Ready: ready, Records: ready ? page(d.rowId).rows.length : 0 }) };
+      }
+      if (!ready) return { status: 200, json: refuse(6, 'The download is not ready yet.') };
+      const p = page(d.rowId);
+      if (s.downloadAs === 'zip') return { status: 200, text: 'PK\u0003\u0004 not really a zip', type: 'application/zip' };
+      if (s.downloadAs === 'json') {
+        return { status: 200, json: p.rows.map((r) => Object.fromEntries(p.header.map((h, i) => [h, r[i] ?? '']))) };
+      }
+      return { status: 200, text: toCsv([p.header, ...p.rows]), type: 'text/csv; charset=utf-8' };
+    }
+    if (path === '/api/appointments/query') {
+      if (s.queryDown) return { status: 503, text: 'Service Unavailable' };
+      const take = Number(body.Take ?? 100);
+      if (!(take >= 1 && take <= 500)) return { status: 200, json: refuse(7, 'Take must be between 1 and 500.') };
+      const t = table();
+      const at = (c) => t.raw.header.indexOf(c);
+      const inRange = t.raw.records.filter((r) => {
+        const w = wallClock(r[at('ScheduledStart')]);
+        return w && (!body.FromDate || w.ymd >= String(body.FromDate).slice(0, 10)) && (!body.ThroughDate || w.ymd < String(body.ThroughDate).slice(0, 10));
+      });
+      const skip = Number(body.Skip ?? 0) || 0;
+      const shown = inRange.slice(skip, skip + Math.min(take, s.queryPageSize));
+      return { status: 200, json: ok({ Count: inRange.length, Appointments: shown.map((r) => slot(t.raw.header, r)) }) };
+    }
+    return { status: 404, text: 'Not Found' };
+  }
+
+  /** Node http handler; answers false when the path is not ServiceMinder's (so a host server can go on). */
+  function handle(req, res, prefix = '') {
+    const url = new URL(req.url, 'http://localhost');
+    if (!url.pathname.startsWith(prefix)) return false;
+    const path = url.pathname.slice(prefix.length);
+    if (path === '/__e2e/serviceminder') {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        if (req.method === 'POST') {
+          const o = raw ? JSON.parse(raw) : {};
+          if (o.reset) reset();
+          set(o);
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ calls: state.calls, scenario: state.scenario, downloads: state.downloads.size }));
+      });
+      return true;
+    }
+    if (!path.startsWith('/api/')) return false;
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      let body = null;
+      try {
+        body = raw ? JSON.parse(raw) : {};
+      } catch {
+        body = null;
+      }
+      const { ApiKey, ...rest } = body ?? {};
+      state.calls.push({ path, rightKey: ApiKey === state.apiKey, body: rest });
+      const r = route(path, body);
+      if (r.json !== undefined) {
+        res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(r.json));
+      } else {
+        res.writeHead(r.status, { 'content-type': r.type ?? 'text/plain' });
+        res.end(r.text);
+      }
+    });
+    return true;
+  }
+
+  return { state, set, reset, handle, toCsv, parseCsv };
+}

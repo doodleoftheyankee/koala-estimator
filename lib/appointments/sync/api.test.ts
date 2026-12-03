@@ -1,0 +1,300 @@
+// ServiceMinder's API, against the stand-in (tests/mocks/serviceminder.mjs) on a free port: the
+// download (start, wait until ready, get, page by RowId) gives the same appointments as the office's
+// CSV; errors that come back as HTTP 200 with a ResultCode are errors; a download that is not ready
+// in time is kept for the next run; the query endpoint is used only when the download cannot be, and
+// its data counts as complete only when one answer held all of it; a missing column shows; the key
+// is sent, never echoed.
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID } from '@/tests/mocks/serviceminder.mjs';
+import { parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
+import { cleanMessage, fetchServiceMinderAppointments, slotToRecord, type FetchOutcome, type PendingDownload } from './api';
+
+const NY = 'America/New_York';
+const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
+const WINDOW = { start: '2026-11-19', end: '2027-05-18' };
+const CREDS = { apiKey: MOCK_API_KEY, userId: MOCK_USER_ID };
+
+const mock = createServiceMinderMock();
+let server: http.Server;
+let baseUrl = '';
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    if (!mock.handle(req, res)) res.writeHead(404).end();
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise<void>((ok) => server.close(() => ok())));
+beforeEach(() => {
+  mock.reset();
+  mock.set({ csv: SAMPLE });
+});
+
+/** A clock that moves only when the client waits, so waiting is instant here. */
+function clock(start = Date.parse('2026-12-03T15:00:00Z')) {
+  let t = start;
+  return { now: () => t, sleep: async (ms: number) => void (t += ms), at: () => t };
+}
+
+async function run(over: { pending?: PendingDownload | null; budgetMs?: number; creds?: typeof CREDS; base?: string } = {}) {
+  const c = clock();
+  const out = await fetchServiceMinderAppointments(over.creds ?? CREDS, { window: WINDOW, deadline: c.now() + (over.budgetMs ?? 45_000), pending: over.pending ?? null }, {
+    baseUrl: over.base ?? baseUrl,
+    pageRecords: mock.state.scenario.pageSize,
+    now: c.now,
+    sleep: c.sleep,
+  });
+  return { out, clock: c };
+}
+
+const ok = (o: FetchOutcome) => {
+  if (!o.ok) throw new Error(`expected data, got ${o.error.kind}: ${o.error.message}`);
+  return o;
+};
+const ids = (csv: string) => parseServiceMinderExport(csv, { timeZone: NY }).rows.map((r) => r.externalId);
+const calls = (p: string) => mock.state.calls.filter((c) => c.path === p);
+
+describe('the download', () => {
+  it('starts it, waits until it is ready, gets it: the same appointments the office downloads', async () => {
+    const o = ok((await run()).out);
+    expect(o).toMatchObject({ via: 'download', complete: true, incomplete: null, downloadProblem: null, pending: null, pages: 1 });
+    expect(parseServiceMinderExport(o.csv, { timeZone: NY })).toEqual(parseServiceMinderExport(SAMPLE, { timeZone: NY }));
+    expect(calls('/api/download/startdownload')).toEqual([{ path: '/api/download/startdownload', rightKey: true, body: { UserId: MOCK_USER_ID, Kind: 'appointments' } }]);
+    // Not ready at the first look ("Ready": false), ready at the second.
+    expect(calls('/api/download/downloadstatus')).toHaveLength(2);
+    expect(calls('/api/download/getdownload')).toHaveLength(1);
+    expect(mock.state.calls.every((c) => c.rightKey)).toBe(true);
+    expect(calls('/api/appointments/query')).toHaveLength(0);
+  });
+
+  it('waits longer for a slow download, a little more each time', async () => {
+    mock.set({ scenario: { readyAfterPolls: 5 } });
+    const { out, clock: c } = await run();
+    expect(ok(out).complete).toBe(true);
+    expect(calls('/api/download/downloadstatus')).toHaveLength(6);
+    expect(c.at() - Date.parse('2026-12-03T15:00:00Z')).toBeGreaterThan(5_000);
+  });
+
+  it('pages by RowId (the highest Id + 1) until a page is not full, and joins the pages', async () => {
+    mock.set({ scenario: { pageSize: 3 } });
+    const o = ok((await run()).out);
+    expect(o.pages).toBe(3);
+    expect(o.complete).toBe(true);
+    expect(ids(o.csv)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006', '90007', '90008']);
+    expect(calls('/api/download/startdownload').map((c) => c.body.RowId ?? 0)).toEqual([0, 90004, 90007]);
+  });
+
+  it('asks for one more page when the last one was exactly full, and stops at an empty one', async () => {
+    mock.set({ scenario: { pageSize: 4 } });
+    const o = ok((await run()).out);
+    expect(ids(o.csv)).toHaveLength(8);
+    expect(o.complete).toBe(true);
+    expect(calls('/api/download/startdownload').map((c) => c.body.RowId ?? 0)).toEqual([0, 90005, 90009]);
+  });
+
+  it('says which columns came: a download without Notes has no Notes column', async () => {
+    mock.set({ scenario: { dropColumns: ['Notes', 'Parts'] } });
+    const o = ok((await run()).out);
+    const p = parseServiceMinderExport(o.csv, { timeZone: NY });
+    expect(p.columns).toEqual(STANDARD_COLUMNS.filter((c) => c !== 'Notes' && c !== 'Parts'));
+    expect(p.rows.every((r) => r.notes === null && r.parts.length === 0)).toBe(true);
+  });
+
+  it('reads a download sent as JSON records as the same file', async () => {
+    mock.set({ scenario: { downloadAs: 'json' } });
+    const o = ok((await run()).out);
+    expect(parseServiceMinderExport(o.csv, { timeZone: NY }).rows).toEqual(parseServiceMinderExport(SAMPLE, { timeZone: NY }).rows);
+  });
+
+  it('passes a status column through, so a cancelled appointment is read as cancelled', async () => {
+    mock.set({ scenario: { addColumns: { Status: { '90002': 'Cancelled', '90001': 'Scheduled' } } } });
+    const p = parseServiceMinderExport(ok((await run()).out).csv, { timeZone: NY });
+    expect(p.cancelled.map((c) => c.externalId)).toEqual(['90002']);
+    expect(p.rows.map((r) => r.externalId)).not.toContain('90002');
+  });
+});
+
+describe('a download that is not ready in time', () => {
+  it('keeps the download for the next run, and meanwhile reads the appointment list', async () => {
+    mock.set({ scenario: { neverReady: true } });
+    const { out } = await run({ budgetMs: 20_000 });
+    const o = ok(out);
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem?.kind).toBe('not_ready');
+    expect(o.pending).toMatchObject({ id: 'DL-1', rowId: 0 });
+    expect(calls('/api/download/startdownload')).toHaveLength(1);
+  });
+
+  it('the next run waits on that download instead of queueing another', async () => {
+    mock.set({ scenario: { neverReady: true } });
+    const first = ok((await run({ budgetMs: 20_000 })).out);
+    mock.set({ scenario: { neverReady: false, readyAfterPolls: 0 } });
+    mock.state.calls = [];
+    const o = ok((await run({ pending: first.pending })).out);
+    expect(o).toMatchObject({ via: 'download', complete: true, pending: null });
+    expect(calls('/api/download/startdownload')).toHaveLength(0);
+    expect(calls('/api/download/getdownload')[0]!.body.DownloadId).toBe('DL-1');
+  });
+
+  it('starts a new one when ServiceMinder no longer knows the kept one, or it is old', async () => {
+    const lost = ok((await run({ pending: { id: 'DL-999', rowId: 0, queuedAt: '2026-12-03T14:55:00.000Z' } })).out);
+    expect(lost.via).toBe('download');
+    expect(calls('/api/download/startdownload')).toHaveLength(1);
+    mock.state.calls = [];
+    ok((await run({ pending: { id: 'DL-1', rowId: 0, queuedAt: '2026-12-03T13:00:00.000Z' } })).out);
+    expect(calls('/api/download/startdownload')).toHaveLength(1);
+  });
+
+  it('a later page that is not ready in time: what came is used, and it is not complete', async () => {
+    mock.set({ scenario: { pageSize: 3 } });
+    // Each download needs one look before it is ready; give the first page time and the second none.
+    const c = clock();
+    let looks = 0;
+    const out = await fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 10_000, pending: null }, {
+      baseUrl,
+      pageRecords: 3,
+      now: c.now,
+      sleep: async (ms) => {
+        looks += 1;
+        await c.sleep(looks > 1 ? 20_000 : ms);
+      },
+    });
+    const o = ok(out);
+    expect(o.via).toBe('download');
+    expect(o.complete).toBe(false);
+    expect(o.incomplete).toMatch(/page 2/);
+    expect(ids(o.csv)).toEqual(['90001', '90002', '90003']);
+  });
+});
+
+describe('errors that come back as HTTP 200', () => {
+  it('a wrong key is a wrong key: said plainly, and the list is not tried', async () => {
+    const o = (await run({ creds: { apiKey: 'sm-wrong-key-9999', userId: MOCK_USER_ID } })).out;
+    expect(o.ok).toBe(false);
+    if (o.ok) return;
+    expect(o.error.kind).toBe('bad_key');
+    expect(o.error.message).toMatch(/API key/);
+    expect(o.error.message).not.toContain('9999');
+    expect(calls('/api/appointments/query')).toHaveLength(0);
+  });
+
+  it('a user without Reports access cannot download: the list is read instead', async () => {
+    mock.set({ scenario: { downloadRefused: true } });
+    const o = ok((await run()).out);
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem).toMatchObject({ kind: 'no_reports_access' });
+    expect(o.downloadProblem!.message).toMatch(/Reports/);
+    // Six appointments in the window, one answer: complete.
+    expect(ids(o.csv)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
+    expect(o.complete).toBe(true);
+    const q = calls('/api/appointments/query')[0]!.body;
+    expect(q).toEqual({ FromDate: '2026-11-19', ThroughDate: '2027-05-19', Skip: 0, Take: 500, IncludeContact: true });
+  });
+
+  it('a full queue is said so, and the list is read instead', async () => {
+    mock.set({ scenario: { queueFull: true } });
+    const o = ok((await run()).out);
+    expect(o.downloadProblem?.kind).toBe('busy');
+    expect(o.via).toBe('query');
+  });
+
+  it('a download Koala cannot read (a zip) falls back to the list', async () => {
+    mock.set({ scenario: { downloadAs: 'zip' } });
+    const o = ok((await run()).out);
+    expect(o.downloadProblem?.kind).toBe('unreadable');
+    expect(o.downloadProblem?.message).toMatch(/application\/zip/);
+    expect(o.via).toBe('query');
+  });
+});
+
+describe('the appointment list (the fallback)', () => {
+  it('pages with Skip and Take, and is not complete when it took more than one answer', async () => {
+    mock.set({ scenario: { downloadRefused: true, queryPageSize: 4 } });
+    const o = ok((await run()).out);
+    expect(ids(o.csv)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
+    expect(calls('/api/appointments/query').map((c) => c.body.Skip)).toEqual([0, 4]);
+    expect(o.complete).toBe(false);
+    expect(o.incomplete).toMatch(/more than one/);
+  });
+
+  it('reads the list into the download\'s columns, the same appointments as the office\'s file', async () => {
+    mock.set({ scenario: { downloadRefused: true } });
+    const fromList = parseServiceMinderExport(ok((await run()).out).csv, { timeZone: NY });
+    const fromFile = parseServiceMinderExport(SAMPLE, { timeZone: NY }).rows.filter((r) => r.localDay >= WINDOW.start);
+    const strip = (r: (typeof fromFile)[number]) => ({ ...r, line: 0, customFields: {} });
+    expect(fromList.rows.map(strip)).toEqual(fromFile.map(strip));
+    // The list does not carry the business's own questions, nor ActualStart and the like.
+    expect(fromList.columns).not.toContain('ActualStart');
+  });
+
+  it('reads a slot defensively: other field names, an instant with its offset, a .NET date, a contact split in two', () => {
+    const r = slotToRecord(
+      {
+        AppointmentId: 77,
+        ServiceName: 'Evaluation',
+        StartTime: '2026-12-01T13:15:00Z',
+        DurationMinutes: 90,
+        ServiceAgent: { Name: 'Riley Tester' },
+        Contact: { FirstName: 'Alex', LastName: 'Sample', Address: { Street1: '12 Example Rd', City: 'Testville', State: 'PA', PostalCode: '19001' } },
+        Parts: [{ Name: 'Sales' }, 'Air Sealing'],
+        IsCancelled: false,
+      },
+      NY,
+    );
+    expect(r).toMatchObject({
+      Id: '77',
+      Service: 'Evaluation',
+      ScheduledStart: '2026-12-01 08:15:00',
+      Duration: '90 mins',
+      ServiceAgentName: 'Riley Tester',
+      Name: 'Alex Sample',
+      Address1: '12 Example Rd',
+      City: 'Testville',
+      Zip: '19001',
+      Parts: 'Sales, Air Sealing',
+      Cancelled: 'false',
+    });
+    expect(slotToRecord({ Id: 5, Service: 'X', ScheduledStart: '/Date(1764594900000)/' }, NY).ScheduledStart).toBe('2025-12-01 08:15:00');
+    expect(slotToRecord({ Id: 6, Service: 'X', ScheduledStart: '2026-12-01T08:15:00.000' }, NY).ScheduledStart).toBe('2026-12-01 08:15:00');
+  });
+});
+
+describe('ServiceMinder down or unreachable', () => {
+  it('HTTP 503 on both: ServiceMinder is down, said plainly', async () => {
+    mock.set({ scenario: { down: true } });
+    const o = (await run()).out;
+    expect(o.ok).toBe(false);
+    if (!o.ok) {
+      expect(o.error.kind).toBe('unavailable');
+      expect(o.error.message).toMatch(/ServiceMinder/);
+    }
+  });
+
+  it('an answer that is not ServiceMinder\'s JSON', async () => {
+    mock.set({ scenario: { notJson: true } });
+    const o = (await run()).out;
+    expect(o.ok).toBe(false);
+    if (!o.ok) expect(o.error.kind).toBe('unavailable');
+  });
+
+  it('nothing listening', async () => {
+    const o = (await run({ base: 'http://127.0.0.1:9' })).out;
+    expect(o.ok).toBe(false);
+    if (!o.ok) expect(o.error.kind).toBe('unavailable');
+  });
+});
+
+describe('cleanMessage', () => {
+  it('never repeats the key or the user id, and keeps it short and on one line', () => {
+    const m = cleanMessage(`Invalid API key ${MOCK_API_KEY} for user ${MOCK_USER_ID}.\nTry again.`, CREDS);
+    expect(m).not.toContain(MOCK_API_KEY);
+    expect(m).not.toContain(MOCK_USER_ID);
+    expect(m).toBe('Invalid API key [key] for user [user]. Try again.');
+    expect(cleanMessage('x'.repeat(500), CREDS)!.length).toBeLessThanOrEqual(200);
+    expect(cleanMessage('', CREDS)).toBeNull();
+  });
+});
