@@ -4553,6 +4553,10 @@ let draftId; // the estimate the estimator starts from it
 
 step('appointments: the owner imports the booking download: the preview counts, one person matched by hand, Save');
 {
+  // Installs are scheduled in ServiceMinder from here on, as the booked jobs migration sets it on a
+  // database that already has a ServiceMinder download (production). Until now Koala worked as
+  // before: the jobs above were made by signing.
+  psql(`insert into app_settings (key, value) values ('schedule.source', '"serviceminder"') on conflict (key) do update set value = excluded.value`);
   await ap.goto(BASE + '/appointments');
   await ap.getByRole('heading', { name: 'Schedule', level: 1 }).waitFor();
   check((await ap.getByText('No appointments in the next 30 days').count()) === 1 && (await ap.getByText('No import yet.').count()) === 1, 'before any import, /appointments says there is none, and no import yet');
@@ -4791,7 +4795,7 @@ step("booked jobs: each of crew A's booked installs is one job card, with the bo
   await booking.waitFor({ timeout: 15000 });
   const text = await booking.innerText();
   check(
-    has(await cpg.locator('body').innerText(), ['What the booking says', 'no quote signed in Koala yet']) &&
+    has(await cpg.locator('body').innerText(), ['What the booking says', 'no Koala quote on it yet']) &&
       has(text, ['Residential Retrofit', 'Closed Cell 2" LP', '×3', 'Air Sealing', 'Heads up', 'Dog in yard - use the side gate', 'Booking notes', 'Total 450.00 due at the end, bring the invoice.', 'Attic access', 'Pull-down stairs']),
     "Alex Sample's job: what the booking says (the service, the parts with how many, the flash message, the notes with the $ amounts taken out, the answers)",
   );
@@ -4908,7 +4912,7 @@ const apptCopies = (p, dbName) =>
     }
   }, dbName);
 
-step("appointments: a visit linked to someone else's estimate offers Start estimate, never an Open estimate that cannot open");
+step("appointments: a visit linked to someone else's estimate says so on the estimator's phone: no second estimate, no Open estimate that cannot open");
 {
   // Casey Example's visit (the estimator's) linked to an estimate of the owner's, as when a visit
   // moves from one estimator to another after the first started an estimate from it.
@@ -4922,14 +4926,24 @@ step("appointments: a visit linked to someone else's estimate offers Start estim
       `update appointments set estimate_id = '${ELSEWHERE}' where id = '${later}'`,
   );
   const api = JSON.parse(await page.evaluate(async () => (await fetch('/api/field/appointments')).text()));
-  check(api.appointments.find((a) => a.id === later)?.estimateId === null, "the estimator's download has the visit with no estimate (the owner's is not his to open)");
+  check(
+    api.appointments.find((a) => a.id === later)?.estimateId === null && api.appointments.find((a) => a.id === later)?.estimateElsewhere === true,
+    "the estimator's download has the visit with no estimate of his to open, saying someone else made one (never which)",
+  );
+  check(!JSON.stringify(api).includes(ELSEWHERE), "the owner's estimate id is not in his download");
   check(api.appointments.find((a) => a.id === visitId)?.estimateId === draftId, 'his own visit still has his own estimate');
   await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/field/appointments') && r.ok()), page.goto(BASE + '/field')]);
   await page.getByRole('heading', { name: 'Estimates' }).waitFor();
   const card = page.locator(`li[data-appointment="${later}"]`);
   await card.waitFor({ timeout: 20000 });
   await page.waitForTimeout(800); // the downloaded copy is stored, then the list redraws
-  check((await card.getByRole('button', { name: 'Start estimate' }).count()) === 1 && (await card.getByRole('button', { name: 'Open estimate' }).count()) === 0, "the card offers Start estimate, not an Open estimate for the owner's estimate");
+  await card.getByTestId('estimate-elsewhere').waitFor({ timeout: 15000 });
+  check(
+    (await card.innerText()).includes('Someone else started the estimate for this visit.') &&
+      (await card.getByRole('button', { name: 'Start estimate' }).count()) === 0 &&
+      (await card.getByRole('button', { name: 'Open estimate' }).count()) === 0,
+    "the card says someone else started the estimate: no Start estimate (a second estimate never links), no Open estimate for the owner's",
+  );
   await page.goto(BASE + '/appointments');
   const row = page.locator('li', { hasText: 'Casey Example' }).first();
   await row.locator('summary').first().click();
@@ -5046,8 +5060,9 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
 // ---------------------------------------------------------------- Booked jobs, end to end
 // An install booked in ServiceMinder is a job on Jobs (its date and crew read-only, from the
 // booking) and one card on the crew app; the crew starts it, enters the actuals, completes it and
-// saves the test-out; the office verifies. A quote signed in Koala for a customer whose install is
-// booked joins that job: still one job.
+// saves the test-out; the office verifies. A quote signed in Koala makes no job: it waits on Jobs,
+// with the booked job it may be for (Possible match), and the office links it; Unlink takes it off.
+// Still one job, the same job.
 let alexJob;
 let jordanJob;
 /** The customer signs the quote at `link` (the quote page, Review and sign, a drawn signature). */
@@ -5135,7 +5150,7 @@ step("booked jobs: the crew starts Alex Sample's job, enters the actuals, comple
   noConsoleErrors('a booked job from start to verified');
 }
 
-step('booked jobs: a quote signed in Koala for Jordan Placeholder joins the job booked for them: still one job, its date and crew from ServiceMinder');
+step('booked jobs: a quote signed in Koala for Jordan Placeholder waits for its booking; the office links it to the job booked for them, and can unlink it: still one job');
 {
   const jobsBefore = psql('select count(*) from jobs');
   await page.goto(BASE + '/field');
@@ -5163,18 +5178,52 @@ step('booked jobs: a quote signed in Koala for Jordan Placeholder joins the job 
   const jordanEstimate = psql("select e.id from estimates e join customers c on c.id = e.customer_id where c.first_name = 'Jordan' and c.last_name = 'Placeholder'");
   check(psql(`select count(*) from jobs where estimate_id = '${jordanEstimate}'`) === '0', 'sent, not signed: no job of its own');
   await customerSigns(link, 'Jordan Placeholder');
-  await waitForDb(`select coalesce(string_agg(id::text, ','), '') from jobs where estimate_id = '${jordanEstimate}'`, jordanJob, 'signing joins the job booked for Jordan Placeholder');
-  check(psql('select count(*) from jobs') === jobsBefore, 'no second job: the job count is the same');
+  await waitForDb(`select q.status from quotes q where q.estimate_id = '${jordanEstimate}' order by q.version desc limit 1`, 'signed', 'the customer signs');
+  check(psql(`select count(*) from jobs where estimate_id = '${jordanEstimate}'`) === '0' && psql('select count(*) from jobs') === jobsBefore, 'signing makes no job: the quote waits for its booking');
+  await op.goto(BASE + '/jobs');
+  const waiting = op.getByTestId('waiting-for-booking');
+  await waiting.waitFor({ timeout: 20000 });
+  const waitingText = await waiting.innerText();
   check(
-    psql(`select (quote_id is not null) || ':' || status || ':' || scheduled_start || ':' || c.name from jobs j join crews c on c.id = j.crew_id where j.id = '${jordanJob}'`) ===
+    has(waitingText, ['Signed, waiting for a booking', 'Jordan Placeholder', '78 Nowhere Lane', 'Possible match: same phone, email and address']),
+    'Jobs lists the signed quote under "Signed, waiting for a booking", with the job booked for Jordan as its Possible match (same phone, email and address)',
+  );
+  const match = waiting.locator(`[data-possible-job="${jordanJob}"]`);
+  check((await match.count()) === 1, 'the possible match is the job booked for Jordan Placeholder');
+  check((await op.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'nothing runs off the side');
+  await op.screenshot({ path: SHOTS + '56a-jobs-signed-waiting.png', fullPage: true });
+  await match.getByRole('button', { name: 'Link' }).click();
+  await waitForDb(`select coalesce(quote_id::text, '') <> '' from jobs where id = '${jordanJob}'`, 't', 'one tap links the quote to the booked job', 30000);
+  check(psql('select count(*) from jobs') === jobsBefore, 'no job made or deleted: the job count is the same');
+  check(
+    psql(`select (estimate_id = '${jordanEstimate}') || ':' || status || ':' || scheduled_start || ':' || c.name from jobs j join crews c on c.id = j.crew_id where j.id = '${jordanJob}'`) ===
       `true:scheduled:${plusDays(today, 2)}:Crew A`,
     'the job has the signed quote now; its date and crew still follow the booking (in 2 days, Crew A)',
   );
+  check(psql(`select count(*) from audit_log where action = 'job.quote_linked' and row_id = '${jordanJob}' and actor_id = '${OWNER.id}'`) === '1', 'the link is audited with who made it');
+  await op.goto(BASE + '/jobs');
+  await op.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  check((await op.getByTestId('waiting-for-booking').count()) === 0, 'nothing waits any more');
+  check((await op.getByRole('link', { name: 'Jordan Placeholder', exact: true }).count()) === 1, 'and Jobs has one row for Jordan');
   await cpg.getByRole('button', { name: 'Sync now' }).click();
   await cpg.waitForTimeout(1500);
   check((await plainCard(cpg, 'Jordan Placeholder')) === 1, 'the crew still has one card for the house');
-  await op.goto(BASE + '/jobs');
-  check((await op.getByRole('link', { name: 'Jordan Placeholder', exact: true }).count()) === 1, 'and Jobs one row');
+  // Unlink on the job's page: the quote waits again; the job keeps its booking, date and crew.
+  await op.goto(BASE + '/jobs/' + jordanJob);
+  const quoteCard = op.getByTestId('job-quote-link');
+  await quoteCard.getByRole('button', { name: 'Unlink quote' }).click();
+  await waitForDb(`select coalesce(quote_id::text, '-') from jobs where id = '${jordanJob}'`, '-', 'Unlink takes the quote off', 30000);
+  check(
+    psql(`select status || ':' || scheduled_start || ':' || c.name from jobs j join crews c on c.id = j.crew_id where j.id = '${jordanJob}'`) === `scheduled:${plusDays(today, 2)}:Crew A`,
+    'the job keeps its booking, date and crew',
+  );
+  await op.goto(BASE + '/jobs/' + jordanJob);
+  const again = op.getByTestId('job-quote-link');
+  await again.getByText('Possible match: same phone, email and address').waitFor({ timeout: 20000 });
+  await op.screenshot({ path: SHOTS + '56b-job-possible-quote.png', fullPage: true });
+  await again.getByRole('button', { name: 'Link' }).click();
+  await waitForDb(`select coalesce(quote_id::text, '') <> '' from jobs where id = '${jordanJob}'`, 't', 'and Link on the job page puts it back', 30000);
+  check(psql('select count(*) from jobs') === jobsBefore, 'still the same jobs');
   noConsoleErrors('a quote signed for a booked install');
 }
 
