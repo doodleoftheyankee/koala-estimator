@@ -734,5 +734,67 @@ end $$;
 \echo '  ok R2 a past install never marked done does not take a new quote'
 
 -- ---------------------------------------------------------------------------
+-- R2 "Which of two install bookings at a house a waiting signed job takes depends on file order,
+-- and differs from the migration's backfill". The quote goes on a job by itself only when it is the
+-- only one the chain allows, decided when the import commits: two installs at the house (Apr 8 and
+-- Apr 28, two jobs) in one download leave it to the office, in either file order and in the
+-- backfill alike.
+-- ---------------------------------------------------------------------------
+select pg_temp.quote(43, 'Gus', 'Sample', '(555) 010-0140', null, '90 Example Rd');
+select pg_temp.quote(44, 'Gus', 'Sample', '(555) 010-0140', null, '90 Example Rd');
+select pg_temp.quote(45, 'Gus', 'Sample', '(555) 010-0140', null, '90 Example Rd');
+select pg_temp.visit('d16a', '81600001', 'K-161', '2027-03-01T15:00:00Z', 'Gus Sample', '555-010-0140', '90 Example Rd');
+select pg_temp.visit('d16b', '81600001', 'K-162', '2027-03-01T15:00:00Z', 'Gus Sample', '555-010-0140', '90 Example Rd');
+select pg_temp.visit('d16c', '81600001', 'K-163', '2027-03-01T15:00:00Z', 'Gus Sample', '555-010-0140', '90 Example Rd');
+select pg_temp.import('d16a');
+select pg_temp.import('d16b');
+select pg_temp.import('d16c');
+select pg_temp.link_visit('d16a', '81600001', 43);
+select pg_temp.link_visit('d16b', '81600001', 44);
+select pg_temp.link_visit('d16c', '81600001', 45);
+select pg_temp.sign(43);
+select pg_temp.sign(44);
+select pg_temp.sign(45);
+-- (a) The file lists Apr 28 first (booked first, a lower Id); (b) Apr 8 first; (c) the backfill.
+select pg_temp.put('d16a', '81600002', 'K-161', '2027-04-28T12:00:00Z', 'Gus Sample', '555-010-0140', '90 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d16a', '81600003', 'K-161', '2027-04-08T12:00:00Z', 'Gus Sample', '555-010-0140', '90 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d16b', '81600003', 'K-162', '2027-04-08T12:00:00Z', 'Gus Sample', '555-010-0140', '90 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d16b', '81600002', 'K-162', '2027-04-28T12:00:00Z', 'Gus Sample', '555-010-0140', '90 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d16c', '81600002', 'K-163', '2027-04-28T12:00:00Z', 'Gus Sample', '555-010-0140', '90 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d16c', '81600003', 'K-163', '2027-04-08T12:00:00Z', 'Gus Sample', '555-010-0140', '90 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d16a');
+select pg_temp.import('d16b');
+alter table appointments disable trigger appointments_booked_job;
+select pg_temp.import('d16c');
+alter table appointments enable trigger appointments_booked_job;
+select attach_booked_quotes('{}', sync_booked_jobs());
+do $$
+declare s text; n int;
+begin
+  foreach s in array array['d16a', 'd16b', 'd16c'] loop
+    n := case s when 'd16a' then 43 when 'd16b' then 44 else 45 end;
+    assert cardinality(pg_temp.jobs_of(s)) = 2, s || ': two installs three weeks apart, two jobs';
+    assert (pg_temp.job(s, '81600002')).quote_id is null and (pg_temp.job(s, '81600003')).quote_id is null,
+      s || ': neither takes the quote by itself';
+    assert pg_temp.quote_job(n) is null, s || ': the quote waits for the office (Possible match on Jobs)';
+  end loop;
+end $$;
+-- The office links each to the Apr 8 install.
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := link_job_quote(pg_temp.job_of('d16a', '81600003'), pg_temp.qid(43));
+  r := link_job_quote(pg_temp.job_of('d16b', '81600003'), pg_temp.qid(44));
+  r := link_job_quote(pg_temp.job_of('d16c', '81600003'), pg_temp.qid(45));
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (pg_temp.job('d16a', '81600003')).quote_id = pg_temp.qid(43) and (pg_temp.job('d16b', '81600003')).quote_id = pg_temp.qid(44)
+     and (pg_temp.job('d16c', '81600003')).quote_id = pg_temp.qid(45), 'linked: the same in every order';
+end $$;
+\echo '  ok R2 two installs at the house: the same, whatever the file order, and the office links'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
