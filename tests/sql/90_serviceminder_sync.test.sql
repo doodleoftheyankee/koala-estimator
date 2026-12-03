@@ -476,6 +476,37 @@ begin
     'its import row counts the data''s 3 rows, 1 of them unchanged';
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- Data that does not carry some fields (ServiceMinder's appointment list: none of the business's own
+-- questions, maybe no notes): an appointment already stored keeps its own values for them, and a new
+-- one has what the data says
+-- ---------------------------------------------------------------------------
+set role service_role;
+-- A download brought S-1's notes and the business's own question.
+select set_config('sm.a7', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('S-1', '2027-03-02T15:00:00Z', 'Alex Sample', 'Side gate, dog in yard') || '{"custom_fields": {"Attic access": "Attic hatch in closet"}}'),
+  false)::text, false);
+-- The list: S-1 moved to 4 PM, with no notes and no questions; S-6 new.
+select set_config('sm.a8', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('S-1', '2027-03-02T16:00:00Z', 'Alex Sample'), pg_temp.sm_row('S-6', '2027-03-08T14:00:00Z', 'Sam Placeholder')),
+  false, '{"fields": ["notes", "custom_fields"]}')::text, false);
+-- The list again, nothing new: unchanged.
+select set_config('sm.a9', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('S-1', '2027-03-02T16:00:00Z', 'Alex Sample')), false, '{"fields": ["notes", "custom_fields"]}')::text, false);
+reset role;
+do $$
+declare r7 jsonb := current_setting('sm.a7')::jsonb; r8 jsonb := current_setting('sm.a8')::jsonb; r9 jsonb := current_setting('sm.a9')::jsonb; a appointments;
+begin
+  assert r7 - 'import_id' = '{"added": 0, "updated": 1, "unchanged": 0, "removed": 0, "complete": false, "held": 0}', 'the download: ' || r7::text;
+  assert r8 - 'import_id' = '{"added": 1, "updated": 1, "unchanged": 0, "removed": 0, "complete": false, "held": 0}', 'the list: ' || r8::text;
+  assert r9 - 'import_id' = '{"added": 0, "updated": 0, "unchanged": 1, "removed": 0, "complete": false, "held": 0}', 'the list again: ' || r9::text;
+  select * into a from appointments where source = 'smsynctest' and external_id = 'S-1';
+  assert a.starts_at = '2027-03-02 16:00:00+00', 'S-1 moved as the list says';
+  assert a.notes = 'Side gate, dog in yard' and a.custom_fields = '{"Attic access": "Attic hatch in closet"}', 'and kept its notes and its answer';
+  select * into a from appointments where source = 'smsynctest' and external_id = 'S-6';
+  assert a.status = 'scheduled' and a.notes is null and a.custom_fields = '{}', 'S-6 is new, as the list has it';
+end $$;
+
 -- Bad input is refused as the import refuses it, and stores nothing.
 set role service_role;
 do $$ begin
@@ -497,6 +528,16 @@ do $$ begin
   begin
     perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"as_of": "not a time"}');
     assert false, 'a hold with no time in as_of was taken';
+  exception when sqlstate '22023' then null;
+  end;
+  begin
+    perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"fields": ["notes", "status"]}');
+    assert false, 'a hold that keeps a field the import does not fill (status) was taken';
+  exception when sqlstate '22023' then null;
+  end;
+  begin
+    perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"fields": "notes"}');
+    assert false, 'fields that are not a list were taken';
   exception when sqlstate '22023' then null;
   end;
 end $$;

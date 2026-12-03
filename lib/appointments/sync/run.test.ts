@@ -180,6 +180,24 @@ describe('runServiceMinderSync', () => {
     expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true, error_kind: 'download_fallback' });
     expect(last().error).toMatch(/appointment list instead/);
     expect(last().error).toMatch(/Reports/);
+    // The list has none of the business's own questions: every stored appointment keeps its own.
+    expect(store.applied[0]!.hold.fields).toEqual(['custom_fields']);
+    expect(last().error).toMatch(/keeps what it had/);
+  });
+
+  it("a download, then the list: the list never wipes what it does not carry, and a column it lacks is no reason to stop", async () => {
+    // Turned on after a test that used the download: Notes is one of the columns it was turned on with.
+    store.state.expected_columns = [...STANDARD_COLUMNS];
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.hold.fields).toEqual([]);
+    // The next run: the download is not ready, and this account's list has no notes.
+    mock.set({ scenario: { neverReady: true, listDrop: ['Notes'] } });
+    t += 16 * 60_000;
+    await runServiceMinderSync('open', deps());
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true, error_kind: 'download_fallback' });
+    expect(store.applied[1]!.hold.fields).toEqual(['notes', 'custom_fields']);
+    expect(last().error).toMatch(/does not carry Notes or the business's own questions/);
+    expect(last().error).not.toMatch(/test the connection|download has no/i);
   });
 
   it('data not known to be complete: adds and changes only, and says nothing was marked removed', async () => {
@@ -193,7 +211,7 @@ describe('runServiceMinderSync', () => {
 
   it('applies what it read holding every appointment changed in Koala since this run started', async () => {
     await runServiceMinderSync('now', deps());
-    expect(store.applied[0]!.hold).toEqual({ as_of: NOW.toISOString() });
+    expect(store.applied[0]!.hold).toEqual({ as_of: NOW.toISOString(), fields: [] });
   });
 
   it('a download kept from an earlier run never takes back what Koala has newer: what changed since it was asked for is held', async () => {
@@ -212,7 +230,7 @@ describe('runServiceMinderSync', () => {
     await runServiceMinderSync('open', deps());
     expect(last()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
     const run2 = store.applied[1]!;
-    expect(run2.hold).toEqual({ as_of: kept.asOf });
+    expect(run2.hold).toEqual({ as_of: kept.asOf, fields: [] });
     expect(Date.parse(run2.hold.as_of)).toBeLessThan(run1.at);
   });
 
@@ -321,6 +339,21 @@ describe('testServiceMinderConnection', () => {
     expect(r.complete).toBe(true);
     expect(r.missingColumns).toEqual([]);
     expect(store.tests).toEqual([{ ok: true, columns: [...STANDARD_COLUMNS] }]);
+  });
+
+  it("read from the list: what it does not carry is compared as Koala has it, never counted as a change", async () => {
+    // Stored as a download brought them (with the business's own questions and notes).
+    const { planSync, testWindow } = await import('./plan');
+    const w = testWindow(NOW, NY);
+    const fromDownload = planSync({ csv: SAMPLE, window: w, timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
+    if (!fromDownload.ok) throw new Error(fromDownload.message);
+    expect(fromDownload.rows.some((r) => Object.keys(r.custom_fields).length > 0)).toBe(true);
+    store.existing = fromDownload.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
+    mock.set({ scenario: { downloadRefused: true, listDrop: ['Notes'] } });
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.via).toBe('query');
+    expect(r.preview.counts).toEqual({ added: 0, updated: 0, unchanged: 3, removed: 0 });
   });
 
   it('says which columns the office\'s CSV has that the API did not send', async () => {

@@ -25,7 +25,8 @@
 --   * appointments_apply_sync(import, rows, complete, hold): the import for an update. Complete data
 --     (every page fetched, no error): appointments_apply_import, which marks the window's missing
 --     appointments removed. Data not known to be complete: adds and changes only, nothing removed.
---     Either way an appointment changed after the data was asked for is left as it is (hold.as_of).
+--     Either way an appointment changed after the data was asked for is left as it is (hold.as_of),
+--     and a stored one keeps its own values for the fields the data does not carry (hold.fields).
 --   * serviceminder_save_connection, serviceminder_disconnect, appointment_sync_set_auto: the owner's.
 --
 -- Additive and idempotent: new tables and functions only; no existing table, view or function
@@ -285,6 +286,9 @@ grant execute on function appointment_sync_finish(uuid, jsonb) to service_role;
 --          its row in the data is not applied, a removed one is not booked again, and complete data
 --          does not mark it removed. So data kept from an earlier run (a download ServiceMinder was
 --          still preparing) never takes a booking back to an older time or removes one booked since.
+--   fields: the import's fields the data does not carry (ServiceMinder's appointment list has none of
+--          the business's own questions, maybe no notes): an appointment already stored keeps its own
+--          values for them; a new one has what the data says.
 -- The answer adds held: how many appointments were left as they are (not counted as unchanged; the
 -- import row counts the data's own rows).
 -- -----------------------------------------------------------------------------
@@ -294,8 +298,12 @@ create or replace function appointments_apply_sync(p_import jsonb, p_rows jsonb,
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_source text; v_tz text; v_day date := date '2000-01-01'; v_name text; v_res jsonb;
-  v_hold jsonb := coalesce(p_hold, '{}'); v_as_of timestamptz; v_from timestamptz; v_to timestamptz;
+  v_hold jsonb := coalesce(p_hold, '{}'); v_as_of timestamptz; v_from timestamptz; v_to timestamptz; v_fields text[];
   v_rows jsonb; v_more jsonb; v_listed text[]; v_as_is int := 0; v_left_out int := 0; v_n int;
+  -- The import's fields an update may keep as stored (not the key, the service, its kind or the start).
+  c_fields constant text[] := array['external_contact_id', 'duration_minutes', 'duration_text', 'timeframe', 'customer_name',
+    'email', 'phone', 'street', 'street2', 'city', 'state', 'zip', 'parts', 'crew_parts', 'agent_name', 'additional_agents',
+    'assigned_profile_id', 'crew_id', 'notes', 'flash_message', 'constraints_text', 'custom_fields'];
 begin
   if p_complete is null then raise exception 'say whether the data is complete' using errcode = '22023'; end if;
   if p_import is null or jsonb_typeof(p_import) <> 'object' then
@@ -312,11 +320,15 @@ begin
   end if;
   begin
     v_as_of := (v_hold->>'as_of')::timestamptz;
+    v_fields := array(select jsonb_array_elements_text(coalesce(v_hold->'fields', '[]')));
     v_from := (p_import->>'window_start')::date::timestamp at time zone v_tz;
     v_to := ((p_import->>'window_end')::date + 1)::timestamp at time zone v_tz;
   exception when data_exception then
-    raise exception 'bad update: % (the window''s days are YYYY-MM-DD, tz an IANA time zone, as_of a time)', sqlerrm using errcode = '22023';
+    raise exception 'bad update: % (the window''s days are YYYY-MM-DD, tz an IANA time zone, as_of a time, fields a list)', sqlerrm using errcode = '22023';
   end;
+  if exists (select 1 from unnest(v_fields) f where f is null or f <> all (c_fields)) then
+    raise exception 'an update keeps as stored only the import''s own fields: %', array_to_string(v_fields, ', ') using errcode = '22023';
+  end if;
 
   -- The import's own lock, for the whole update (the import takes it again: an advisory lock held by
   -- this transaction is granted again), so nothing changes between the look below and the import.
@@ -324,11 +336,15 @@ begin
 
   -- The data's rows, in their order. One changed since as_of is held: listed as Koala has it when it
   -- is booked (so the import leaves it unchanged and cannot mark it removed), left out when removed.
-  if v_as_of is null then
+  -- Any other already stored keeps its own values for the fields the data does not carry.
+  if v_as_of is null and cardinality(v_fields) = 0 then
     v_rows := p_rows;
   else
-    select coalesce(jsonb_agg(case when a.id is not null and a.updated_at > v_as_of then to_jsonb(a) else x.e end order by x.i)
-                      filter (where a.id is null or a.updated_at <= v_as_of or a.status = 'scheduled'), '[]'),
+    select coalesce(jsonb_agg(case when a.id is null then x.e
+                                   when a.updated_at > v_as_of then to_jsonb(a)
+                                   when cardinality(v_fields) > 0 then x.e || (select jsonb_object_agg(f, to_jsonb(a)->f) from unnest(v_fields) f)
+                                   else x.e end order by x.i)
+                      filter (where a.id is null or v_as_of is null or a.updated_at <= v_as_of or a.status = 'scheduled'), '[]'),
            count(*) filter (where a.updated_at > v_as_of and a.status = 'scheduled'),
            count(*) filter (where a.updated_at > v_as_of and a.status <> 'scheduled')
       into v_rows, v_as_is, v_left_out
@@ -379,6 +395,6 @@ begin
   return v_res || jsonb_build_object('held', v_as_is + v_left_out);
 end $$;
 comment on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) is
-  'appointments_apply_import for an automatic update: complete data marks the window''s missing appointments removed; data not known to be complete only adds and changes; p_hold.as_of leaves alone what changed after the data was asked for. Server only.';
+  'appointments_apply_import for an automatic update: complete data marks the window''s missing appointments removed; data not known to be complete only adds and changes; p_hold.as_of leaves alone what changed after the data was asked for, p_hold.fields keeps the stored values of fields the data does not carry. Server only.';
 revoke all on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) from public, anon, authenticated;
 grant execute on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) to service_role;

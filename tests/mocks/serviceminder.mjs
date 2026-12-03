@@ -13,7 +13,8 @@
 // order. The scenario switches the paths the tests need: ServiceMinder down (HTTP 503), a download
 // that is never ready or ready after some polls, a user without Reports access (the download refused,
 // the query still works), a full queue, a column missing from the download, a status column, the
-// download sent as JSON or as a zip, and an answer that is not JSON.
+// download sent as JSON or as a zip, an answer that is not JSON, and an appointment list without
+// some fields.
 //
 // Control (tests and the e2e run): mock.set({csv, scenario}), mock.reset(); over HTTP,
 // POST /__e2e/serviceminder {csv?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
@@ -34,6 +35,8 @@ const DEFAULT_SCENARIO = {
   downloadAs: 'csv',
   notJson: false,
   queryPageSize: 500,
+  // Fields the appointment list leaves out of every slot (its fields are not documented).
+  listDrop: [],
 };
 
 /** RFC 4180 records (enough for the made-up files the tests write). */
@@ -210,7 +213,9 @@ export function createServiceMinderMock(initial = {}) {
       });
       const skip = Number(body.Skip ?? 0) || 0;
       const shown = inRange.slice(skip, skip + Math.min(take, s.queryPageSize));
-      return { status: 200, json: ok({ Count: inRange.length, Appointments: shown.map((r) => slot(t.raw.header, r)) }) };
+      const slots = shown.map((r) => slot(t.raw.header, r));
+      for (const x of slots) for (const k of s.listDrop) delete x[k];
+      return { status: 200, json: ok({ Count: inRange.length, Appointments: slots }) };
     }
     return { status: 404, text: 'Not Found' };
   }

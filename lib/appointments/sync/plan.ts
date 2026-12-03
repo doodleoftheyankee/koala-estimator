@@ -6,7 +6,11 @@
 // it never guesses. A service with no saved kind waits as Other (on the list, on nobody's phone, no
 // crew), a person not matched by a saved choice or their exact full name gets no team member, and
 // each such name is listed as needing a choice (the office chooses on the import page; the next
-// update applies it). Pure.
+// update applies it). When the data is ServiceMinder's appointment list (the download could not be
+// had), it carries none of the business's own questions and maybe not every column: an appointment
+// already stored keeps its own values for those (notCarried, applied as appointments_apply_sync's
+// p_hold.fields), so a list run never wipes them, and a column the list lacks is no reason to stop.
+// Pure.
 
 import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
@@ -20,18 +24,82 @@ import {
   type AppointmentImportRow,
   type CrewLite,
   type CrewMemberLite,
+  type ExistingAppointment,
   type ImportSettings,
   type ImportWindow,
   type MappingPlan,
   type ProfileLite,
 } from '../plan';
-import { narrowParse, parseServiceMinderExport, SOURCE_LABEL, STANDARD_COLUMNS, type ServiceMinderParse, type StandardColumn } from '../serviceminder';
+import { narrowParse, parseServiceMinderExport, SOURCE, SOURCE_LABEL, STANDARD_COLUMNS, type ServiceMinderParse, type StandardColumn } from '../serviceminder';
 
 /**
  * The download's columns Koala reads (ActualStart, ActualDuration, EnRouteDisplay and GeoZones are
  * not used): a download without one of them would clear it on every appointment it updates.
  */
 export const COLUMNS_USED: readonly StandardColumn[] = STANDARD_COLUMNS.filter((c) => !['ActualStart', 'ActualDuration', 'EnRouteDisplay', 'GeoZones'].includes(c));
+
+/**
+ * The import's fields each column fills (a person's columns also decide the team member and the
+ * crew; the parts, what the crew sees). Id, Service and ScheduledStart are always there.
+ */
+const FIELDS_OF: Partial<Record<StandardColumn, readonly HeldField[]>> = {
+  ContactId: ['external_contact_id'],
+  Parts: ['parts', 'crew_parts'],
+  Duration: ['duration_minutes', 'duration_text'],
+  Timeframe: ['timeframe'],
+  Name: ['customer_name'],
+  Email: ['email'],
+  Phone: ['phone'],
+  Address1: ['street'],
+  Address2: ['street2'],
+  City: ['city'],
+  State: ['state'],
+  Zip: ['zip'],
+  ServiceAgentName: ['agent_name', 'assigned_profile_id', 'crew_id'],
+  AdditionalAgents: ['additional_agents', 'crew_id'],
+  Notes: ['notes'],
+  Constraints: ['constraints_text'],
+  FlashMessage: ['flash_message'],
+};
+
+/** A field an update can leave as Koala has it (appointments_apply_sync's p_hold.fields). */
+export type HeldField = Exclude<keyof AppointmentImportRow, 'external_id' | 'service' | 'kind' | 'starts_at'>;
+
+/** What the data does not carry: an appointment already stored keeps its own values for these. */
+export interface NotCarried {
+  /** The columns Koala uses that the data lacks (said to the owner and the office). */
+  columns: StandardColumn[];
+  /** The fields kept from what is stored ('custom_fields' for the business's own questions). */
+  fields: HeldField[];
+}
+
+/**
+ * What the data does not carry. The download carries what it has (a column it lost is checked
+ * against the columns the update was turned on with); the appointment list never carries the
+ * business's own questions, and maybe not every column.
+ */
+export function notCarried(columns: readonly StandardColumn[], via: 'download' | 'query'): NotCarried {
+  if (via === 'download') return { columns: [], fields: [] };
+  const missing = COLUMNS_USED.filter((c) => !columns.includes(c));
+  const fields = [...new Set<HeldField>([...missing.flatMap((c) => FIELDS_OF[c] ?? []), 'custom_fields'])];
+  return { columns: missing, fields };
+}
+
+/**
+ * The planned rows with what the data does not carry taken from the stored appointment, as
+ * appointments_apply_sync does with p_hold.fields (for the test's preview, which applies nothing).
+ */
+export function withStoredFields(rows: readonly AppointmentImportRow[], existing: readonly ExistingAppointment[], fields: readonly HeldField[]): AppointmentImportRow[] {
+  if (fields.length === 0) return [...rows];
+  const stored = new Map(existing.filter((e) => e.source === SOURCE).map((e) => [e.external_id, e]));
+  return rows.map((r) => {
+    const e = stored.get(r.external_id);
+    if (!e) return r;
+    const out: Record<string, unknown> = { ...r };
+    for (const f of fields) out[f] = e[f];
+    return out as unknown as AppointmentImportRow;
+  });
+}
 
 /** appointment_imports.filename of an automatic update. */
 export const SYNC_FILENAME = `${SOURCE_LABEL} automatic update`;
@@ -69,6 +137,8 @@ export interface SyncPlanInput {
   crewMembers: readonly CrewMemberLite[];
   /** The download's standard columns when automatic updates were turned on (null: not checked, as on a test). */
   expectedColumns: readonly string[] | null;
+  /** The download, or the appointment list (which never stops for a column it lacks: notCarried). */
+  via: 'download' | 'query';
 }
 
 export type SyncPlan =
@@ -83,6 +153,8 @@ export type SyncPlan =
       needsChoice: NeedsChoice;
       /** Appointments in the download on other days (left alone). */
       outsideWindow: number;
+      /** What the data does not carry: kept as stored. */
+      notCarried: NotCarried;
     }
   | { ok: false; kind: 'unreadable' | 'columns_changed'; message: string };
 
@@ -94,7 +166,8 @@ export function planSync(input: SyncPlanInput): SyncPlan {
     const why = all.problems[0]?.message ?? 'it is empty.';
     return { ok: false, kind: 'unreadable', message: `${SOURCE_LABEL}'s download could not be read: ${why}` };
   }
-  if (input.expectedColumns) {
+  // The columns the update was turned on with are the download's: the list's are another matter.
+  if (input.expectedColumns && input.via === 'download') {
     const missing = input.expectedColumns.filter((c) => (COLUMNS_USED as readonly string[]).includes(c) && !(all.columns as readonly string[]).includes(c));
     if (missing.length) {
       return {
@@ -130,5 +203,6 @@ export function planSync(input: SyncPlanInput): SyncPlan {
     header,
     needsChoice: { services, people },
     outsideWindow: all.rows.length - parse.rows.length,
+    notCarried: notCarried(all.columns, input.via),
   };
 }

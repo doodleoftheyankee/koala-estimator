@@ -23,9 +23,12 @@ manual import of a download for the same days gives. The manual import on
    - "ServiceMinder answered … read from its download": good. If it says the **appointment list**
      was read instead, the user id probably cannot see Reports (fix it in ServiceMinder, or use
      another user, and test again).
-   - "ServiceMinder did not send … columns the office's CSV has": with automatic updates on, Koala
-     would clear those columns (for example Notes or Parts) on every appointment it updates. Turn
-     automatic updates on only if that is fine; otherwise keep importing the CSV by hand and tell us.
+   - "ServiceMinder did not send … columns the office's CSV has": if they are missing from the
+     **download**, with automatic updates on Koala would clear those columns (for example Notes or
+     Parts) on every appointment it updates. Turn automatic updates on only if that is fine;
+     otherwise keep importing the CSV by hand and tell us. If they are missing from the **appointment
+     list** (read when the download cannot be had), nothing is cleared: each appointment keeps what
+     it already has for them, and new ones get them once the download is used.
    - Names "waiting for a choice": see below.
 5. **Turn on automatic updates.** The first update runs right away and says what it did.
 
@@ -62,10 +65,10 @@ updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner
 | Message | What to do |
 |---|---|
 | ServiceMinder did not accept the API key | The key was deleted or mistyped in ServiceMinder. Create a new one, **Replace key**, test, turn on. |
-| The ServiceMinder user cannot run downloads | The user id is wrong or cannot see Reports. Koala reads the appointment list instead meanwhile (it may lack notes and parts, and marks nothing removed unless it is complete). Replace with a user who can see Reports. |
+| The ServiceMinder user cannot run downloads | The user id is wrong or cannot see Reports. Koala reads the appointment list instead meanwhile. The list has none of the business's own questions (and may lack notes or parts): each appointment already in Koala keeps what it has for those, and a new one gets them once the download is used. It marks nothing removed unless it is complete. Replace with a user who can see Reports. |
 | ServiceMinder did not answer / is having trouble | ServiceMinder is down or slow. Nothing changed; Koala tries again (next app opening after 5 minutes, or Sync now). |
 | ServiceMinder was still preparing the download | Big accounts take time. Koala waits on the same download next time instead of asking for another. That download is as old as when it was asked for, so whatever changed in Koala since (an import by hand, or an update that read the appointment list meanwhile) is newer and is left as it is: a booking is never moved back to an older time or marked removed by it. |
-| ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on (it would clear it). Nothing was updated. Test the connection again; turn on again if the preview is right. |
+| ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on (it would clear it). Nothing was updated. Test the connection again; turn on again if the preview is right. (Only the download is checked this way: when the appointment list is read instead, a column it lacks is kept as it was on each appointment, and the status says which.) |
 | ServiceMinder sent no appointments | An empty download while appointments are booked: nothing was changed (it would have marked them all removed). |
 | Automatic updates are not set up on the server | `SERVICEMINDER_KEY_SECRET` is missing in Vercel (see below). |
 | Not on this copy of the app | A preview (or another copy that shares the live database) never connects, tests or runs updates. Use the live app. |
@@ -130,7 +133,8 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `appointment_sync_finish`, and `appointments_apply_sync`, which is `appointments_apply_import`
   for complete data and adds and changes only otherwise; its `p_hold` says what it leaves as it is:
   `as_of`, when the data was asked for by the database's clock (the run's lock time, carried by a
-  kept download), so an appointment changed after it is neither changed nor marked removed).
+  kept download), so an appointment changed after it is neither changed nor marked removed;
+  `fields`, the fields the appointment list does not carry, which a stored appointment keeps).
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
   (HTTP 200 errors with a ResultCode, a download not ready yet, paging by RowId, a missing column, a
   status column, JSON and zip downloads, the appointment list with Skip and Take). The unit tests

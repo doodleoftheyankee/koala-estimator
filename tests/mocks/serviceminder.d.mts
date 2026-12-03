@@ -17,6 +17,7 @@ export interface MockScenario {
   downloadAs: 'csv' | 'json' | 'zip';
   notJson: boolean;
   queryPageSize: number;
+  listDrop: string[];
 }
 
 export interface MockCall {

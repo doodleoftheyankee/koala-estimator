@@ -31,7 +31,7 @@ const SAVED: SavedMappings = {
 };
 
 const plan = (over: Partial<Parameters<typeof planSync>[0]> = {}) =>
-  planSync({ csv: SAMPLE, window: DECEMBER, timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: MEMBERS, expectedColumns: null, ...over });
+  planSync({ csv: SAMPLE, window: DECEMBER, timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: MEMBERS, expectedColumns: null, via: 'download', ...over });
 
 /** What the office's Save import sends for a file: the preview's choices (saved ones and matches), then the save. */
 function manualSave(csv: string, window: typeof DECEMBER, saved: SavedMappings) {
@@ -120,6 +120,12 @@ describe('planSync: what is never written', () => {
     expect(plan({ csv: noNotes, expectedColumns: STANDARD_COLUMNS.filter((c) => c !== 'Notes') }).ok).toBe(true);
   });
 
+  it('the download carries every column: nothing is kept from what is stored', () => {
+    const s = plan();
+    if (!s.ok) throw new Error(s.message);
+    expect(s.notCarried).toEqual({ columns: [], fields: [] });
+  });
+
   it('a download that cannot be read', () => {
     expect(plan({ csv: 'Name,Phone\nAlex Sample,(555) 010-0101\n' })).toMatchObject({ ok: false, kind: 'unreadable' });
   });
@@ -140,5 +146,38 @@ describe('syncWindow', () => {
     expect(syncWindow(new Date('2026-12-03T15:00:00Z'), NY)).toEqual({ start: '2026-11-19', end: '2027-06-01' });
     // 11:30 PM on the 3rd in New York is already the 4th in UTC.
     expect(syncWindow(new Date('2026-12-04T04:30:00Z'), NY)).toEqual({ start: '2026-11-19', end: '2027-06-01' });
+  });
+});
+
+// The appointment list (read when the download cannot be had) carries none of the business's own
+// questions and, depending on ServiceMinder, maybe not every column: an appointment already stored
+// keeps its own values for those (appointments_apply_sync, p_hold.fields), so a list run never wipes
+// them, and a column the update was turned on with that the list lacks is no reason to stop.
+describe('planSync: the appointment list', () => {
+  const noNotes = SAMPLE.split(/\r?\n/)
+    .map((l, i) => (i === 0 ? l.replace(',Notes,', ',Remarks,') : l))
+    .join('\n');
+
+  it("keeps the business's own questions from what is stored", () => {
+    const s = plan({ via: 'query' });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.notCarried).toEqual({ columns: [], fields: ['custom_fields'] });
+  });
+
+  it('a column the update was turned on with that the list lacks: it goes ahead, keeping the stored values', () => {
+    const s = plan({ csv: noNotes, via: 'query', expectedColumns: [...STANDARD_COLUMNS] });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.notCarried).toEqual({ columns: ['Notes'], fields: ['notes', 'custom_fields'] });
+    // The download still may not lose one.
+    expect(plan({ csv: noNotes, via: 'download', expectedColumns: [...STANDARD_COLUMNS] })).toMatchObject({ ok: false, kind: 'columns_changed' });
+  });
+
+  it("a person's or a part's column the list lacks keeps who is on it and what the crew sees", () => {
+    const noPeople = SAMPLE.split(/\r?\n/)
+      .map((l, i) => (i === 0 ? l.replace(',ServiceAgentName,', ',Agent X,').replace(',Parts,', ',Items X,') : l))
+      .join('\n');
+    const s = plan({ csv: noPeople, via: 'query' });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.notCarried).toEqual({ columns: ['Parts', 'ServiceAgentName'], fields: ['parts', 'crew_parts', 'agent_name', 'assigned_profile_id', 'crew_id', 'custom_fields'] });
   });
 });

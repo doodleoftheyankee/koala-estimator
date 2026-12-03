@@ -24,7 +24,7 @@ import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImpo
 import { SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
 import { cleanMessage, fetchServiceMinderAppointments, type PendingDownload, type ServiceMinderErrorKind } from './api';
-import { COLUMNS_USED, planSync, syncWindow, testWindow, type NeedsChoice } from './plan';
+import { COLUMNS_USED, planSync, syncWindow, testWindow, withStoredFields, type HeldField, type NeedsChoice } from './plan';
 import { openApiKey } from './sealKey';
 
 export type { SyncTrigger };
@@ -72,6 +72,8 @@ export interface ApplyAnswer {
 export interface SyncHold {
   /** When the data was asked for (the database's clock): what Koala changed after it is newer. */
   as_of: string;
+  /** Fields the data does not carry (the appointment list's): a stored appointment keeps its own. */
+  fields: HeldField[];
 }
 
 /** What a run reads and writes in Koala's database (the server's client: supabaseSyncStore). */
@@ -143,6 +145,9 @@ async function credentials(deps: RunDeps): Promise<Credentials> {
   return { ok: true, apiKey, userId: c.sm_user_id };
 }
 
+/** "a", "a or b", "a, b or c". */
+const orList = (items: readonly string[]) => (items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`);
+
 /** The error's words without the key or the user id. */
 function safeWords(e: unknown, creds: { apiKey: string; userId: string } | null): string {
   const m = e instanceof Error ? e.message : String(e);
@@ -200,12 +205,15 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const ctx = await deps.store.loadContext();
   if (!ctx.ok) return failed('context_failed', `The team and the saved choices could not be read, so nothing was updated: ${ctx.error}`, { via: got.via, pending_download: got.pending });
   const { saved, profiles, crews, crewMembers } = ctx.context;
-  const plan = planSync({ csv: got.csv, window, timeZone: tz, saved, profiles, crews, crewMembers, expectedColumns: state?.expected_columns ?? null });
+  const plan = planSync({ csv: got.csv, window, timeZone: tz, saved, profiles, crews, crewMembers, expectedColumns: state?.expected_columns ?? null, via: got.via });
   const base = { via: got.via, complete: got.complete, pending_download: got.pending };
   if (!plan.ok) return failed(plan.kind, plan.message, base);
 
+  // The list carries none of the business's own questions, and maybe not every column: what it does
+  // not carry, each appointment already in Koala keeps.
+  const lacks = [...plan.notCarried.columns, ...(got.via === 'query' ? ["the business's own questions"] : [])];
   const fallback = got.downloadProblem
-    ? `${SOURCE_LABEL}'s download could not be used, so Koala read its appointment list instead (it may lack notes and parts): ${got.downloadProblem.message}`
+    ? `${SOURCE_LABEL}'s download could not be used, so Koala read its appointment list instead: ${got.downloadProblem.message} The list does not carry ${orList(lacks)}, so every appointment already in Koala keeps what it had for ${lacks.length === 1 ? 'it' : 'them'}.`
     : null;
   const notes = (extra: string | null) => [extra, fallback].filter(Boolean).join(' ') || null;
   const counts = (a: Omit<ApplyAnswer, 'import_id'>) => ({
@@ -232,7 +240,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
 
   let applied: ApplyAnswer;
   try {
-    applied = await deps.store.apply(plan.header, plan.rows, got.complete, { as_of: got.asOf });
+    applied = await deps.store.apply(plan.header, plan.rows, got.complete, { as_of: got.asOf, fields: plan.notCarried.fields });
   } catch (e) {
     return failed('apply_failed', `Koala could not save the update: ${safeWords(e, c)}. Nothing was changed.`, base);
   }
@@ -299,7 +307,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     const ctx = await deps.store.loadContext();
     if (!ctx.ok) return fail('context_failed', `The team and the saved choices could not be read: ${ctx.error}`);
     const { saved, profiles, crews, crewMembers } = ctx.context;
-    const plan = planSync({ csv: got.csv, window, timeZone: tz, saved, profiles, crews, crewMembers, expectedColumns: null });
+    const plan = planSync({ csv: got.csv, window, timeZone: tz, saved, profiles, crews, crewMembers, expectedColumns: null, via: got.via });
     if (!plan.ok) return fail(plan.kind, plan.message);
     let diff = null;
     if (plan.rows.length > 0 || got.complete) {
@@ -308,7 +316,8 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
         window,
       );
       if (!existing.ok) return fail('context_failed', existing.error);
-      diff = diffAgainstExisting(plan.rows, existing.rows, window, { timeZone: tz });
+      // As an update would apply it: what the data does not carry is kept as stored.
+      diff = diffAgainstExisting(withStoredFields(plan.rows, existing.rows, plan.notCarried.fields), existing.rows, window, { timeZone: tz });
       // Data not known to be complete marks nothing removed.
       if (!got.complete) diff = { ...diff, removed: 0, removedRows: [] };
     }

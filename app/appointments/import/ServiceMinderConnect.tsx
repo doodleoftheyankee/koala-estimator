@@ -274,7 +274,9 @@ export function TestPreview({ test }: { test: Tested }) {
       ) : null}
       {test.missingColumns.length ? (
         <Banner tone="warn" live={false} title={`${SOURCE_LABEL} did not send ${plural(test.missingColumns.length, 'column')} the office’s CSV has`}>
-          {`Missing: ${test.missingColumns.join(', ')}. With automatic updates on, Koala would clear ${test.missingColumns.length === 1 ? 'it' : 'them'} on every appointment it updates. Turn them on only if that is fine; the office can keep importing the CSV by hand instead.`}
+          {test.via === 'download'
+            ? `Missing: ${test.missingColumns.join(', ')}. With automatic updates on, Koala would clear ${test.missingColumns.length === 1 ? 'it' : 'them'} on every appointment it updates. Turn them on only if that is fine; the office can keep importing the CSV by hand instead.`
+            : `Missing: ${test.missingColumns.join(', ')}. Read from the appointment list, an update keeps what each appointment already has for ${test.missingColumns.length === 1 ? 'it' : 'them'}; new appointments come without ${test.missingColumns.length === 1 ? 'it' : 'them'} until the download can be used.`}
         </Banner>
       ) : null}
       {needs ? (
