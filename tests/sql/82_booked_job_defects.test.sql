@@ -360,5 +360,39 @@ select pg_temp.as_who('');
 \echo '  ok R1 a booking lasting days is that many days, quote or not'
 
 -- ---------------------------------------------------------------------------
+-- R1 "Unlinking (or moving away) a signed job's last booking leaves that booking's date and crew on
+-- the signed job: a phantom job on the crew phone". Bookings never leave their job, and a job is
+-- its bookings: Unlink takes off the quote only, and the job keeps the booked house, day and crew.
+-- ---------------------------------------------------------------------------
+select pg_temp.quote(51, 'Vic', 'Sample', '(555) 010-0151', null, '30 Example Rd');
+select pg_temp.sign(51);
+select pg_temp.put('d5', '85100001', 'K-51', '2027-03-22T12:00:00Z', 'Wren Sample', '555-010-0152', '32 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('d5');
+select set_config('bd.d5_jobs', (select string_agg(id::text, ',' order by id) from jobs), false);
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; j jobs; begin
+  -- The office links Vic's quote to the booking at 32 (the wrong house), then unlinks it.
+  r := link_job_quote(pg_temp.job_of('d5', '85100001'), pg_temp.qid(51));
+  r := unlink_job_quote(pg_temp.job_of('d5', '85100001'));
+  j := pg_temp.job('d5', '85100001');
+  assert j.quote_id is null and j.status = 'scheduled' and j.scheduled_start = '2027-03-22' and j.crew_id = 'a8200000-0000-0000-0000-000000000002',
+    'the job keeps its booking''s day and crew: ' || row_to_json(j)::text;
+  assert (select count(*) from jobs where estimate_id = pg_temp.estimate(51)) = 0, 'Vic''s quote is on no job: it waits again';
+  assert (select count(*) from job_bookings where job_id = j.id) = 1, 'and the booking is still the job''s';
+end $$;
+select pg_temp.as_who(:'crewb');
+do $$ begin
+  assert pg_temp.crew_cards('d5') = 1 and not exists (select 1 from crew_job_view where street = '30 Example Rd'),
+    'crew B: the booked house on its day, and no phantom job at 30 Example Rd';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select string_agg(id::text, ',' order by id) from jobs) = current_setting('bd.d5_jobs'), 'no job made or deleted by the link and unlink';
+end $$;
+\echo '  ok R1 unlinking leaves no phantom job'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
