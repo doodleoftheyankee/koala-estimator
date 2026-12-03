@@ -796,5 +796,44 @@ end $$;
 \echo '  ok R2 two installs at the house: the same, whatever the file order, and the office links'
 
 -- ---------------------------------------------------------------------------
+-- R2 "Office link merge deletes the booked job while a crew phone holds unsynced actuals for it".
+-- A link only puts the quote on the crew's job: the job keeps its id, so the actuals the crew typed
+-- offline reach it when the phone is back online.
+-- ---------------------------------------------------------------------------
+-- Alex Sample 10 (K-171), 20 Example Rd, booked for crew A; the signed quote has a ZIP typo, so
+-- nothing links it by itself.
+select pg_temp.quote(46, 'Alex', 'Sample 10', '(555) 010-0146', null, '20 Example Rd');
+update properties set zip = '19771' where id = 'b8200000-0000-0000-0000-000000000146';
+select pg_temp.sign(46);
+select pg_temp.put('d17', '81700001', 'K-171', '2027-04-21T12:00:00Z', 'Alex Sample 10', '555-010-0146', '20 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d17');
+select set_config('bd.k', pg_temp.job_of('d17', '81700001')::text, false);
+select set_config('bd.d17_jobs', (select string_agg(id::text, ',' order by id) from jobs), false);
+-- (The crew types actuals on job K with no signal; meanwhile) the office links the quote to K.
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := link_job_quote(current_setting('bd.k')::uuid, pg_temp.qid(46));
+  assert r->>'job_id' = current_setting('bd.k'), 'linked on the crew''s own job: ' || r::text;
+end $$;
+-- Back online, the crew's phone sends the actuals it typed for job K.
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  assert (select count(*) from crew_booked_job_view where job_id = current_setting('bd.k')::uuid) = 1, 'job K is still on crew A''s phone';
+  r := sync_job_actuals('d8200000-0000-0000-0000-000000000171', current_setting('bd.k')::uuid, jsonb_build_array(
+    jsonb_build_object('id', 'ad820000-0000-0000-0000-000000000171', 'area_id', null, 'product', null,
+      'actual_hours', 11, 'actual_drive_minutes', 20, 'actual_days', 1, 'actual_crew_size', 2, 'base_row_version', null)));
+  assert r->>'status' = 'applied', 'the actuals typed offline reach the job: ' || r::text;
+  assert pg_temp.crew_cards('d17') = 1, 'one card for the house';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select string_agg(id::text, ',' order by id) from jobs) = current_setting('bd.d17_jobs'), 'no job made or deleted by the link';
+  assert (select quote_id from jobs where id = current_setting('bd.k')::uuid) = pg_temp.qid(46), 'job K has the quote';
+end $$;
+\echo '  ok R2 a link never deletes the crew''s job: actuals typed offline still arrive'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
