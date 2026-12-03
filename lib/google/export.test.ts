@@ -69,6 +69,29 @@ describe('buildGoogleExport', () => {
     expect(area.options[0]!.rPerInch).toBe(3.7);
   });
 
+  it('a job booked in ServiceMinder with no Koala quote is known by its booking: who, where and the service', () => {
+    const booked: JobRow = {
+      ...job,
+      id: 'j2',
+      status: 'scheduled',
+      completed_at: null,
+      revenue: null,
+      quote: null,
+      estimate: null,
+      actuals: [],
+      bookings: [
+        { appointment: { kind: 'install', status: 'removed', starts_at: '2027-01-03T13:00:00Z', service: 'Old Service', customer_name: 'Old Name', phone: null, street: null, street2: null, city: null, zip: null } },
+        {
+          appointment: [
+            { kind: 'install', status: 'scheduled', starts_at: '2027-01-04T13:00:00Z', service: 'Attic Insulation', customer_name: 'Alex  Sample', phone: '(555) 010-0142', street: '12 Example Rd', street2: 'Unit 2', city: 'Newark', zip: '19711' },
+          ],
+        },
+      ],
+    };
+    const [j] = buildGoogleExport({ estimates: [], jobs: [booked], refs, now: new Date() }).jobs;
+    expect(j).toMatchObject({ customer: 'Alex Sample', phone: '(555) 010-0142', address: '12 Example Rd, Unit 2, Newark 19711', scope: 'Attic Insulation', revenue: null, signedTier: '' });
+  });
+
   it('marks jobs without actuals as unverified with no variance', () => {
     const [j] = buildGoogleExport({ estimates: [], jobs: [{ ...job, actuals: [] }], refs, now: new Date() }).jobs;
     expect(j).toMatchObject({ actualHours: null, hoursVariance: null, verified: false });
