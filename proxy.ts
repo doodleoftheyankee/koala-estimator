@@ -5,7 +5,7 @@ import { authErrorState, PATH_HEADER, UNREACHABLE_BODY } from '@/lib/server/sess
 // Paths that work without a session: login, auth callbacks, the customer's quote/sign pages,
 // the "can't reach Koala" page and PWA assets. Everything else requires a signed-in user.
 // /api/cron/* authenticates itself with CRON_SECRET (Vercel Cron sends no session cookie).
-const PUBLIC = [/^\/login/, /^\/auth\//, /^\/q\//, /^\/api\/public\//, /^\/api\/cron\//, /^\/api\/demo\//, /^\/api\/export\//, /^\/api\/photos\/read\/check$/, /^\/api\/roof\/check$/, /^\/sw\.js$/, /^\/manifest\.webmanifest$/, /^\/offline/, /^\/unreachable$/];
+const PUBLIC = [/^\/login/, /^\/auth\//, /^\/q\//, /^\/api\/public\//, /^\/api\/cron\//, /^\/api\/export\//, /^\/api\/photos\/read\/check$/, /^\/api\/roof\/check$/, /^\/sw\.js$/, /^\/manifest\.webmanifest$/, /^\/offline/, /^\/unreachable$/];
 
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;

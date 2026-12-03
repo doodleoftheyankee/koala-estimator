@@ -4,7 +4,6 @@
 
 export const LOGIN_ERRORS = {
   'link-expired': 'That sign-in link has expired or was already used. Ask for a new code below.',
-  'demo-failed': 'The demo sign-in didn’t work. Try again, or sign in with your email.',
 } as const;
 export type LoginErrorCode = keyof typeof LOGIN_ERRORS;
 

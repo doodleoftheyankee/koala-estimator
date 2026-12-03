@@ -1,9 +1,8 @@
 // Hard rule 3: no franchise text in code. Every string literal, template text and JSX text in app/,
-// lib/ and components/ (tests, lib/demo and fixtures aside: demo data and test data name a sample
-// franchise on purpose) is read with the TypeScript parser, so comments do not count, and none may
-// name one franchise: "Koala Insulation of …", Newark, Delaware or a (302) number (review B flow-B7,
-// owner decision OD12). What a franchise prints comes from its settings; the brand is "Koala
-// Insulation".
+// lib/ and components/ (tests and fixtures aside: test data names a sample franchise on purpose)
+// is read with the TypeScript parser, so comments do not count, and none may name one franchise:
+// "Koala Insulation of …", Newark, Delaware or a (302) number (review B flow-B7, owner decision
+// OD12). What a franchise prints comes from its settings; the brand is "Koala Insulation".
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -33,7 +32,7 @@ function sourceFiles(dir: string): string[] {
   for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
     const rel = path.join(dir, e.name);
     if (e.isDirectory()) {
-      if (e.name === 'node_modules' || e.name === '__fixtures__' || rel === path.join('lib', 'demo')) continue;
+      if (e.name === 'node_modules' || e.name === '__fixtures__') continue;
       out.push(...sourceFiles(rel));
     } else if (/\.(ts|tsx|js|mjs)$/.test(e.name) && !/\.test\.(ts|tsx)$/.test(e.name)) out.push(rel);
   }
@@ -80,7 +79,6 @@ describe('hard rule 3: no franchise text in code', () => {
     ]) {
       expect(files, f).toContain(path.join(...f.split('/')));
     }
-    expect(files.some((f) => f.startsWith(path.join('lib', 'demo')))).toBe(false);
     // It would catch one: the old default company is a literal like any other.
     expect(FRANCHISE.test("export const DEFAULT_COMPANY = 'Koala Insulation of Newark';")).toBe(true);
     expect(literals(path.join('lib', 'quotes', 'consent.ts')).some((l) => FRANCHISE.test(l))).toBe(true);
