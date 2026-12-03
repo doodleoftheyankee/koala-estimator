@@ -1,0 +1,216 @@
+-- Booked installs are jobs (20261205000001_booked_jobs.sql): the scenarios two reviews of the first
+-- design found wrong, each as it now goes, installs scheduled in ServiceMinder. Each section names
+-- the defect it shows fixed. Every quotes row is the same, md5 for md5, across every import, link
+-- and unlink (signing writes the quote as the sign route does, nothing more), and no function here
+-- writes an appointment but the imports and the visit's empty-to-set estimate link. Made-up people,
+-- 555 numbers and example streets only. Each section imports bookings of its own source (a
+-- ServiceMinder download each), in March to May 2027, so no other file's appointments are in its
+-- window.
+
+\set office '00000000-0000-0000-0000-0000000008f2'
+\set crewa  '00000000-0000-0000-0000-0000000008f4'
+\set crewb  '00000000-0000-0000-0000-0000000008f5'
+\set est    '00000000-0000-0000-0000-0000000008f6'
+
+insert into auth.users (id) values (:'office'), (:'crewa'), (:'crewb'), (:'est');
+insert into profiles (id, role, full_name) values
+  (:'office', 'office', 'Office BD'), (:'crewa', 'crew', 'Crew Lead BD-A'), (:'crewb', 'crew', 'Crew Lead BD-B'), (:'est', 'estimator', 'Estimator BD');
+insert into crews (id, name, size, blended_hourly_cost) values
+  ('a8200000-0000-0000-0000-000000000001', 'Crew BD-A', 2, 35),
+  ('a8200000-0000-0000-0000-000000000002', 'Crew BD-B', 2, 35);
+insert into crew_members (crew_id, profile_id, is_lead) values
+  ('a8200000-0000-0000-0000-000000000001', :'crewa', true),
+  ('a8200000-0000-0000-0000-000000000002', :'crewb', true);
+-- Installs are scheduled in ServiceMinder in this file.
+insert into app_settings (key, value) values ('schedule.source', '"serviceminder"')
+on conflict (key) do update set value = excluded.value;
+
+-- The hard rule's proof: every quotes row, as one md5.
+create function pg_temp.quotes_md5() returns text language sql as $$
+  select md5(coalesce(string_agg(row_to_json(q)::text, ',' order by q.id), '')) from quotes q
+$$;
+-- Every appointment but its import id (the import writes that on every row it reads) and its row id
+-- (a new row gets a new one each time), by the booking's own key.
+create function pg_temp.appts_md5_but_import() returns text language sql as $$
+  select md5(coalesce(string_agg((row_to_json(a)::jsonb - 'last_import_id' - 'id')::text, ',' order by a.source, a.external_id), ''))
+    from appointments a
+$$;
+
+-- A ServiceMinder download, as the import page builds it: its rows in the file's order (seq), the
+-- window the file covers; every row of the source is imported each time (a row left out is removed).
+-- Its jobs are made when the import commits (each call is a statement of its own).
+create temp table bd_file (src text not null, ext text not null, seq serial, r jsonb not null, primary key (src, ext));
+create function pg_temp.put(p_src text, p_ext text, p_contact text, p_starts text, p_name text, p_phone text, p_street text,
+                            p_crew text, p_extra jsonb default '{}', p_service text default 'Residential Retrofit')
+returns void language sql as $$
+  insert into bd_file (src, ext, r) values (p_src, p_ext, jsonb_build_object(
+    'external_id', p_ext, 'external_contact_id', p_contact, 'service', p_service, 'kind', 'install',
+    'starts_at', p_starts, 'duration_minutes', 480, 'duration_text', '8 hours', 'timeframe', '7:00 AM - 7:30 AM',
+    'customer_name', p_name, 'email', null, 'phone', p_phone, 'street', p_street, 'street2', null,
+    'city', 'Newark', 'state', 'DE', 'zip', '19713', 'parts', '["Air Sealing"]'::jsonb,
+    'crew_parts', '["Air Sealing"]'::jsonb, 'agent_name', 'Agent Example', 'additional_agents', '[]'::jsonb,
+    'assigned_profile_id', null, 'crew_id', p_crew, 'notes', null, 'flash_message', null, 'constraints_text', null,
+    'custom_fields', '{}'::jsonb) || p_extra)
+  on conflict (src, ext) do update set r = excluded.r
+$$;
+-- An estimate visit (ServiceMinder's evaluation) of a contact, at a street.
+create function pg_temp.visit(p_src text, p_ext text, p_contact text, p_starts text, p_name text, p_phone text, p_street text,
+                              p_extra jsonb default '{}') returns void language sql as $$
+  select pg_temp.put(p_src, p_ext, p_contact, p_starts, p_name, p_phone, p_street, null,
+                     jsonb_build_object('kind', 'estimate', 'service', 'Home Evaluation', 'duration_minutes', 60) || p_extra, 'Home Evaluation')
+$$;
+create function pg_temp.import(p_src text, p_from text default '2027-03-01', p_to text default '2027-05-31') returns jsonb language sql as $$
+  select appointments_apply_import(
+    jsonb_build_object('source', p_src, 'filename', p_src || '.csv', 'window_start', p_from, 'window_end', p_to, 'tz', 'America/New_York'),
+    coalesce((select jsonb_agg(r order by seq) from bd_file where src = p_src), '[]'))
+$$;
+-- (Security definer: the tests look a booking's ids up as any role; crews read neither table.)
+create function pg_temp.appt(p_src text, p_ext text) returns uuid language sql security definer as $$
+  select id from public.appointments where source = p_src and external_id = p_ext
+$$;
+create function pg_temp.job_of(p_src text, p_ext text) returns uuid language sql security definer as $$
+  select b.job_id from public.job_bookings b where b.appointment_id = pg_temp.appt(p_src, p_ext)
+$$;
+create function pg_temp.job(p_src text, p_ext text) returns jobs language sql as $$
+  select j from jobs j where j.id = pg_temp.job_of(p_src, p_ext)
+$$;
+-- The jobs a source's bookings are on (cancelled ones too).
+create function pg_temp.jobs_of(p_src text) returns uuid[] language sql security definer as $$
+  select coalesce(array_agg(distinct b.job_id), '{}') from public.job_bookings b join public.appointments a on a.id = b.appointment_id where a.source = p_src
+$$;
+grant execute on function pg_temp.job_of(text, text), pg_temp.appt(text, text), pg_temp.jobs_of(text) to authenticated;
+-- How many job cards a crew's phone lists for a source's houses: each job it reads (booked or
+-- signed) once, scheduled or in progress (what the crew app shows as to do).
+create function pg_temp.crew_cards(p_src text) returns int language sql as $$
+  select count(distinct x.job_id)::int
+    from (select v.job_id from crew_booked_job_view v where v.status in ('scheduled', 'in_progress')
+          union all
+          select v.job_id from crew_job_view v where v.status in ('scheduled', 'in_progress')) x
+   where x.job_id = any (pg_temp.jobs_of(p_src))
+$$;
+create function pg_temp.as_who(p_who text) returns void language sql as $$
+  select set_config('request.jwt.claim.sub', p_who, false)
+$$;
+-- A Koala quote sent to a customer for a house (ZIP 19713): customer, property, estimate (crew A)
+-- and quote n (2 crew days, $5,000), sent at p_sent (Mar 1, 2027 by default).
+create function pg_temp.quote(n int, p_first text, p_last text, p_phone text, p_email text, p_street text,
+                              p_sent timestamptz default '2027-03-01T14:00:00Z') returns uuid
+language plpgsql as $$
+declare k text := lpad(n::text, 2, '0');
+begin
+  insert into customers (id, first_name, last_name, phone, email)
+  values (('b8200000-0000-0000-0000-0000000000' || k)::uuid, p_first, p_last, p_phone, p_email);
+  insert into properties (id, customer_id, street, city, zip)
+  values (('b8200000-0000-0000-0000-0000000001' || k)::uuid, ('b8200000-0000-0000-0000-0000000000' || k)::uuid, p_street, 'Newark', '19713');
+  insert into estimates (id, customer_id, property_id, estimator_id, status, coefficient_set_id, pricing_snapshot, pricing_snapshot_hash, crew_id)
+  values (('e8200000-0000-0000-0000-0000000000' || k)::uuid, ('b8200000-0000-0000-0000-0000000000' || k)::uuid,
+          ('b8200000-0000-0000-0000-0000000001' || k)::uuid, '00000000-0000-0000-0000-0000000008f6', 'sent',
+          (select id from coefficient_sets where status = 'active'), '{}', 'bd-' || k, 'a8200000-0000-0000-0000-000000000001');
+  insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by, sent_at)
+  values (('f8200000-0000-0000-0000-0000000000' || k)::uuid, ('e8200000-0000-0000-0000-0000000000' || k)::uuid, 1, 'sent', 'x/v1.pdf',
+          'sha-bd-' || k, '{"options": [{"tier": "better", "crewDays": 2, "price": 5000}]}', 'bd-token-' || k, p_sent + interval '30 days',
+          '00000000-0000-0000-0000-0000000008f6', p_sent);
+  return ('f8200000-0000-0000-0000-0000000000' || k)::uuid;
+end $$;
+create function pg_temp.estimate(n int) returns uuid language sql as $$
+  select ('e8200000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid
+$$;
+create function pg_temp.qid(n int) returns uuid language sql as $$
+  select ('f8200000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid
+$$;
+-- Quote n signed at p_at, as the sign route writes it. Returns the job it is on (null: it waits).
+create function pg_temp.sign(n int, p_at timestamptz default '2027-03-02T15:00:00Z') returns uuid language plpgsql as $$
+begin
+  update quotes set status = 'signed', signed_tier = 'better', signed_price = 5000, signed_at = p_at, signer_name = 'Signer Sample'
+   where id = pg_temp.qid(n);
+  return (select id from jobs where quote_id = pg_temp.qid(n));
+end $$;
+-- The visit's estimate link, as link_appointment_estimate writes it (only while the visit has none).
+create function pg_temp.link_visit(p_src text, p_ext text, n int) returns void language sql as $$
+  update appointments set estimate_id = pg_temp.estimate(n) where id = pg_temp.appt(p_src, p_ext) and estimate_id is null
+$$;
+create function pg_temp.quote_job(n int) returns uuid language sql as $$
+  select id from jobs where quote_id = pg_temp.qid(n) and status <> 'cancelled'
+$$;
+grant execute on function pg_temp.estimate(int), pg_temp.qid(int) to authenticated;
+
+select set_config('bd.quotes', pg_temp.quotes_md5(), false);
+
+-- ---------------------------------------------------------------------------
+-- R1 "One multi-day install becomes 2 or 3 jobs (cards) for one house; the result depends on file
+-- order and differs from the backfill". One install, one job, whatever the order: the download
+-- lists rows by ServiceMinder Id, and an import puts them on jobs when it commits, oldest first.
+-- ---------------------------------------------------------------------------
+-- 3 Example Rd: Mon Mar 1, Tue Mar 2 and Fri Mar 5, the Tuesday booked last (Mon, Fri, Tue).
+select pg_temp.put('d0a', '80000001', 'K-01', '2027-03-01T12:00:00Z', 'Alex Sample 1', '555-010-0101', '3 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('d0a', '80000002', 'K-01', '2027-03-05T12:00:00Z', 'Alex Sample 1', '555-010-0101', '3 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('d0a', '80000003', 'K-01', '2027-03-02T12:00:00Z', 'Alex Sample 1', '555-010-0101', '3 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+-- 5 Example Rd: a 2-day install over a holiday, Thu Mar 25 and Mon Mar 29 (4 days apart).
+select pg_temp.put('d0a', '80000004', 'K-02', '2027-03-25T12:00:00Z', 'Alex Sample 2', '555-010-0102', '5 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('d0a', '80000005', 'K-02', '2027-03-29T12:00:00Z', 'Alex Sample 2', '555-010-0102', '5 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+-- 7 Example Rd: days 8 days apart (Apr 1, Apr 9) and one between them (Apr 5), listed last.
+select pg_temp.put('d0a', '80000006', 'K-03', '2027-04-01T12:00:00Z', 'Alex Sample 3', '555-010-0103', '7 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('d0a', '80000007', 'K-03', '2027-04-09T12:00:00Z', 'Alex Sample 3', '555-010-0103', '7 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('d0a', '80000008', 'K-03', '2027-04-05T12:00:00Z', 'Alex Sample 3', '555-010-0103', '7 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('d0a');
+do $$
+declare j jobs;
+begin
+  j := pg_temp.job('d0a', '80000001');
+  assert pg_temp.job_of('d0a', '80000002') = j.id and pg_temp.job_of('d0a', '80000003') = j.id, '3 Example Rd: Mon, Fri and Tue are one job';
+  assert j.scheduled_start = '2027-03-01' and j.scheduled_days = 3, 'its first day and its three days: ' || row_to_json(j)::text;
+  assert pg_temp.job_of('d0a', '80000004') = pg_temp.job_of('d0a', '80000005'), '5 Example Rd: Thu and the Monday after the holiday are one job';
+  assert pg_temp.job_of('d0a', '80000006') = pg_temp.job_of('d0a', '80000007') and pg_temp.job_of('d0a', '80000008') = pg_temp.job_of('d0a', '80000006'),
+    '7 Example Rd: the day between joins the days 8 days apart into one job, in the same import';
+  assert cardinality(pg_temp.jobs_of('d0a')) = 3, 'three houses, three jobs';
+end $$;
+-- Crew B has one card for each house.
+set role authenticated;
+select pg_temp.as_who(:'crewb');
+do $$ begin
+  assert pg_temp.crew_cards('d0a') = 3, 'crew B: three cards, one per house';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- The same file imported again changes nothing.
+select set_config('bd.d0a_jobs', array_to_string(pg_temp.jobs_of('d0a'), ','), false);
+select pg_temp.import('d0a');
+do $$ begin
+  assert array_to_string(pg_temp.jobs_of('d0a'), ',') = current_setting('bd.d0a_jobs'), 'the same file again: the same jobs';
+end $$;
+-- The same bookings in the other order, and the same file put on jobs at once, as the migration's
+-- backfill does (the trigger off during the import): the same jobs.
+insert into bd_file (src, ext, r)
+select 'd0b', ext, r || jsonb_build_object('customer_name', (r->>'customer_name') || 'b') from bd_file where src = 'd0a' order by ext desc;
+insert into bd_file (src, ext, r)
+select 'd0c', ext, r from bd_file where src = 'd0a' order by seq;
+select pg_temp.import('d0b');
+alter table appointments disable trigger appointments_booked_job;
+select pg_temp.import('d0c');
+alter table appointments enable trigger appointments_booked_job;
+select sync_booked_jobs();
+do $$
+declare s text;
+begin
+  foreach s in array array['d0b', 'd0c'] loop
+    assert cardinality(pg_temp.jobs_of(s)) = 3, s || ': three jobs';
+    assert pg_temp.job_of(s, '80000001') = pg_temp.job_of(s, '80000003') and pg_temp.job_of(s, '80000002') = pg_temp.job_of(s, '80000001'), s || ': 3 Example Rd one job';
+    assert pg_temp.job_of(s, '80000006') = pg_temp.job_of(s, '80000008') and pg_temp.job_of(s, '80000007') = pg_temp.job_of(s, '80000006'), s || ': 7 Example Rd one job';
+    assert (pg_temp.job(s, '80000001')).scheduled_days = 3, s || ': three days';
+  end loop;
+end $$;
+-- A day booked in a later download joins the days already booked: Mon + Fri, then the Tuesday.
+select pg_temp.put('d0d', '80000011', 'K-04', '2027-04-12T12:00:00Z', 'Alex Sample 4', '555-010-0104', '9 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('d0d', '80000012', 'K-04', '2027-04-16T12:00:00Z', 'Alex Sample 4', '555-010-0104', '9 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('d0d');
+select pg_temp.put('d0d', '80000013', 'K-04', '2027-04-13T12:00:00Z', 'Alex Sample 4', '555-010-0104', '9 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.import('d0d');
+do $$ begin
+  assert cardinality(pg_temp.jobs_of('d0d')) = 1 and (pg_temp.job('d0d', '80000011')).scheduled_days = 3, 'the Tuesday booked later joins: one job of three days';
+  assert pg_temp.quotes_md5() = current_setting('bd.quotes'), 'no quote changed';
+end $$;
+\echo '  ok R1 one multi-day install is one job, whatever the order'
+
+-- ---------------------------------------------------------------------------
+delete from app_settings where key = 'schedule.source';
+\echo '  ok'
