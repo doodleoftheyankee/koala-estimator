@@ -221,6 +221,8 @@ select (select value from app_settings where key = 'load_list') as setting,
        (select string_agg(tgname, ';' order by tgname) from pg_trigger where tgrelid = 'public.jobs'::regclass and not tgisinternal) as triggers,
        (select count(*) from audit_log) as audit;
 \ir ../../supabase/migrations/20261121000002_crew_load_list.sql
+-- (The booked jobs migration changes who reads crew_job_view: it goes back on top, as it is applied.)
+\ir reapply_booked.psql
 do $$
 declare b ll_before;
 begin
@@ -237,6 +239,7 @@ end $$;
 -- Put the seeded list back (a deleted setting comes back on the next run too).
 delete from app_settings where key = 'load_list';
 \ir ../../supabase/migrations/20261121000002_crew_load_list.sql
+\ir reapply_booked.psql
 do $$ begin
   assert (select jsonb_array_length(value->'always_bring') from app_settings where key = 'load_list') = 5, 'a missing list is seeded again';
 end $$;

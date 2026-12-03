@@ -106,8 +106,8 @@ begin
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
            where table_schema = 'public' and table_name = 'crew_appointment_view') =
          'appointment_id,starts_at,duration_minutes,duration_text,timeframe,service,customer_name,phone,street,street2,city,state,zip,'
-         'crew_parts,notes,flash_message,custom_fields,crew_id,updated_at',
-    'crew_appointment_view: the columns the crew app reads';
+         'crew_parts,notes,flash_message,custom_fields,crew_id,updated_at,job_id',
+    'crew_appointment_view: the columns the crew app reads (job_id appended by the booked jobs migration)';
   assert (select reloptions from pg_class where oid = 'public.crew_appointment_view'::regclass) @> array['security_barrier=true'],
     'the crew view is a security barrier';
   assert (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'crew_appointment_view'
@@ -746,7 +746,11 @@ create function pg_temp.ap_state() returns text language sql as $$
   )
 $$;
 select set_config('ap.before', pg_temp.ap_state(), false);
+-- The booked jobs migration appended job_id to crew_appointment_view, which the older statement
+-- cannot take away: the view goes first, and the newer migrations put theirs back on top.
+drop view crew_appointment_view;
 \ir ../../supabase/migrations/20261201000001_appointments.sql
+\ir reapply_booked.psql
 do $$ begin
   assert pg_temp.ap_state() = current_setting('ap.before'),
     'running the migration again changes nothing (columns, constraints, grants, RLS, policies, indexes, triggers, view, functions, comments, rows, audit log)';
