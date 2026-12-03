@@ -647,5 +647,66 @@ end $$;
 \echo '  ok R2 cancel, sign, rebook (and cancel, rebook, sign): one job with the quote'
 
 -- ---------------------------------------------------------------------------
+-- R2 "A customer who signs after the crew pressed Start on their booked install gets a second,
+-- dateless signed job, and the office cannot link the two". Signing makes no job: with the visit's
+-- chain the quote goes on the started job by itself; without it, the office links it there. The
+-- crew's job, its actuals and its card stay as they are.
+-- ---------------------------------------------------------------------------
+-- Pat (K-141): visited, the estimate linked to the visit. Di (K-142): a quote written at the door
+-- on install morning (no visit).
+select pg_temp.quote(37, 'Pat', 'Sample', '(555) 010-0137', null, '70 Example Rd');
+select pg_temp.quote(38, 'Di', 'Sample', '(555) 010-0138', null, '72 Example Rd', '2027-04-12T13:00:00Z');
+select pg_temp.visit('d14', '81400001', 'K-141', '2027-03-01T15:00:00Z', 'Pat Sample', '555-010-0137', '70 Example Rd');
+select pg_temp.put('d14', '81400002', 'K-141', '2027-04-12T12:00:00Z', 'Pat Sample', '555-010-0137', '70 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d14', '81400003', 'K-142', '2027-04-12T12:00:00Z', 'Di Sample', '555-010-0138', '72 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d14');
+select pg_temp.link_visit('d14', '81400001', 37);
+select set_config('bd.d14_jobs', (select string_agg(id::text, ',' order by id) from jobs), false);
+-- Crew A starts both and logs Di's whole-job hours.
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  perform crew_set_job_status(pg_temp.job_of('d14', '81400002'), 'in_progress');
+  perform crew_set_job_status(pg_temp.job_of('d14', '81400003'), 'in_progress');
+  r := sync_job_actuals('d8200000-0000-0000-0000-000000000141', pg_temp.job_of('d14', '81400003'), jsonb_build_array(
+    jsonb_build_object('id', 'ad820000-0000-0000-0000-000000000141', 'area_id', null, 'product', null,
+      'actual_hours', 9, 'actual_drive_minutes', 15, 'actual_days', 1, 'actual_crew_size', 2, 'base_row_version', null)));
+  assert r->>'status' = 'applied', 'Di''s whole-job hours: ' || r::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- Both customers sign that afternoon.
+select pg_temp.sign(37, '2027-04-12T19:00:00Z');
+select pg_temp.sign(38, '2027-04-12T19:00:00Z');
+do $$ begin
+  assert (pg_temp.job('d14', '81400002')).quote_id = pg_temp.qid(37) and (pg_temp.job('d14', '81400002')).status = 'in_progress',
+    'Pat''s started job takes the quote through the visit, still in progress';
+  assert (pg_temp.job('d14', '81400003')).quote_id is null and pg_temp.quote_job(38) is null, 'Di''s quote (no visit) waits for the office';
+  assert (select string_agg(id::text, ',' order by id) from jobs) = current_setting('bd.d14_jobs'), 'no second job for either house';
+end $$;
+-- The office links Di's quote to the started job.
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := link_job_quote(pg_temp.job_of('d14', '81400003'), pg_temp.qid(38));
+  assert (pg_temp.job('d14', '81400003')).quote_id = pg_temp.qid(38) and (pg_temp.job('d14', '81400003')).revenue = 5000,
+    'the started job has Di''s quote and price: ' || r::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select count(*) from job_actuals where job_id = pg_temp.job_of('d14', '81400003') and actual_hours = 9) = 1, 'the crew''s hours are still on it';
+  assert (select string_agg(id::text, ',' order by id) from jobs) = current_setting('bd.d14_jobs'), 'still no job made or deleted';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('d14') = 2, 'crew A: one card per house';
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R2 signed after the crew started: the quote goes on the started job, one job'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
