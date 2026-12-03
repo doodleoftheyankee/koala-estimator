@@ -5192,6 +5192,16 @@ step('booked jobs: a quote signed in Koala for Jordan Placeholder waits for its 
   check((await match.count()) === 1, 'the possible match is the job booked for Jordan Placeholder');
   check((await op.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'nothing runs off the side');
   await op.screenshot({ path: SHOTS + '56a-jobs-signed-waiting.png', fullPage: true });
+  // On a phone the reason the office checks before Link is there in full, and nothing runs off the side.
+  await op.setViewportSize({ width: 390, height: 844 });
+  const reasonTag = match.getByText('Possible match: same phone, email and address');
+  check(
+    (await reasonTag.isVisible()) && (await reasonTag.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)) &&
+      (await op.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0,
+    'at 390 px the Possible match reason shows in full (never "Possible match: s…") and Jobs stays 390 px wide',
+  );
+  await op.screenshot({ path: SHOTS + '56a-jobs-signed-waiting-390.png', fullPage: true });
+  await op.setViewportSize({ width: 1280, height: 900 });
   await match.getByRole('button', { name: 'Link' }).click();
   await waitForDb(`select coalesce(quote_id::text, '') <> '' from jobs where id = '${jordanJob}'`, 't', 'one tap links the quote to the booked job', 30000);
   check(psql('select count(*) from jobs') === jobsBefore, 'no job made or deleted: the job count is the same');
@@ -5217,13 +5227,58 @@ step('booked jobs: a quote signed in Koala for Jordan Placeholder waits for its 
     psql(`select status || ':' || scheduled_start || ':' || c.name from jobs j join crews c on c.id = j.crew_id where j.id = '${jordanJob}'`) === `scheduled:${plusDays(today, 2)}:Crew A`,
     'the job keeps its booking, date and crew',
   );
+  // The crew phone had the quote's scope; after the Unlink its whole job asks for the person-hours
+  // again, with no empty area rows left over, and what the crew types reaches the job.
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.waitForTimeout(1500);
+  await cpg.goto(BASE + `/crew?j=${jordanJob}`);
+  await cpg.getByLabel('Days on site').waitFor({ timeout: 15000 });
+  check(
+    (await cpg.getByLabel('Person-hours').count()) === 1 && (await cpg.getByText('Other area').count()) === 0 && (await cpg.getByText('Not part of this job any more').count()) === 0,
+    'unlinked: the crew phone asks for the whole job’s person-hours, with no empty area rows from the old quote',
+  );
+  await cpg.getByLabel('Person-hours').fill('12');
+  await cpg.getByLabel('Drive, one way (min)').fill('20');
+  await cpg.getByLabel('Days on site').fill('1');
+  await cpg.getByLabel('Crew size').fill('2');
+  await waitForDb(
+    `select actual_hours::int || ':' || actual_drive_minutes::int from job_actuals where job_id = '${jordanJob}' and area_id is null`,
+    '12:20',
+    'and the person-hours the crew types reach the job',
+    30000,
+  );
+  // On a phone the job page's Possible match fits: no scrolling sideways to find Link.
+  await op.setViewportSize({ width: 390, height: 844 });
   await op.goto(BASE + '/jobs/' + jordanJob);
   const again = op.getByTestId('job-quote-link');
   await again.getByText('Possible match: same phone, email and address').waitFor({ timeout: 20000 });
+  const linkBox = await again.getByRole('button', { name: 'Link' }).boundingBox();
+  check(
+    (await op.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0 && linkBox !== null && linkBox.x + linkBox.width <= 390,
+    `at 390 px the job page with a Possible match stays 390 px wide, Link on screen (its right edge at ${Math.round((linkBox?.x ?? 0) + (linkBox?.width ?? 0))} px)`,
+  );
+  await op.screenshot({ path: SHOTS + '56b-job-possible-quote-390.png', fullPage: true });
+  await op.setViewportSize({ width: 1280, height: 900 });
+  await op.goto(BASE + '/jobs/' + jordanJob);
+  await op.getByTestId('job-quote-link').getByText('Possible match: same phone, email and address').waitFor({ timeout: 20000 });
   await op.screenshot({ path: SHOTS + '56b-job-possible-quote.png', fullPage: true });
-  await again.getByRole('button', { name: 'Link' }).click();
+  await op.getByTestId('job-quote-link').getByRole('button', { name: 'Link' }).click();
   await waitForDb(`select coalesce(quote_id::text, '') <> '' from jobs where id = '${jordanJob}'`, 't', 'and Link on the job page puts it back', 30000);
   check(psql('select count(*) from jobs') === jobsBefore, 'still the same jobs');
+  // Linked again: the crew corrects the drive time; the person-hours already on the job stay.
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.waitForTimeout(1500);
+  await cpg.goto(BASE + `/crew?j=${jordanJob}`);
+  await cpg.getByLabel('Drive, one way (min)').waitFor({ timeout: 15000 });
+  await cpg.getByLabel('Drive, one way (min)').fill('21');
+  await waitForDb(
+    `select coalesce(actual_hours::int::text, 'none') || ':' || actual_drive_minutes::int from job_actuals where job_id = '${jordanJob}' and area_id is null`,
+    '12:21',
+    'linked again, the crew’s drive-time fix keeps the 12 person-hours on the job (never sent as blank)',
+    30000,
+  );
   noConsoleErrors('a quote signed for a booked install');
 }
 
