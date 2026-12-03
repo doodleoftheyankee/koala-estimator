@@ -611,5 +611,41 @@ select pg_temp.as_who('');
 \echo '  ok R2 cancelled and rebooked two weeks later: one card, the quote on the new booking'
 
 -- ---------------------------------------------------------------------------
+-- R2 "Customer cancels a booked install, then signs the Koala quote, then rebooks: rule (i) reopens
+-- the cancelled booked job and ignores the signed job, leaving two jobs for one house". Signing
+-- makes no job, so there is no second one: the rebooking (5 days after the cancelled day) reopens
+-- the house's job, and the quote goes on it. The other order (cancel, rebook, sign) gives the same.
+-- ---------------------------------------------------------------------------
+select pg_temp.quote(35, 'Hale', 'Sample', '(555) 010-0135', null, '60 Example Rd');
+select pg_temp.quote(36, 'Bo', 'Sample', '(555) 010-0136', null, '62 Example Rd');
+select pg_temp.visit('d13', '81300001', 'K-131', '2027-03-01T15:00:00Z', 'Hale Sample', '555-010-0135', '60 Example Rd');
+select pg_temp.visit('d13', '81300011', 'K-132', '2027-03-01T16:00:00Z', 'Bo Sample', '555-010-0136', '62 Example Rd');
+select pg_temp.put('d13', '81300002', 'K-131', '2027-04-07T12:00:00Z', 'Hale Sample', '555-010-0135', '60 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d13', '81300012', 'K-132', '2027-04-07T12:00:00Z', 'Bo Sample', '555-010-0136', '62 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d13');
+select pg_temp.link_visit('d13', '81300001', 35);
+select pg_temp.link_visit('d13', '81300011', 36);
+-- Both cancel.
+delete from bd_file where src = 'd13' and ext in ('81300002', '81300012');
+select pg_temp.import('d13');
+-- Hale: signs, then rebooks Apr 12. Bo: rebooks Apr 12, then signs.
+select pg_temp.sign(35);
+select pg_temp.put('d13', '81300003', 'K-131', '2027-04-12T12:00:00Z', 'Hale Sample', '555-010-0135', '60 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d13', '81300013', 'K-132', '2027-04-12T12:00:00Z', 'Bo Sample', '555-010-0136', '62 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d13');
+select pg_temp.sign(36);
+do $$
+declare r record;
+begin
+  for r in select * from (values ('81300002', '81300003', 35), ('81300012', '81300013', 36)) v(old_ext, new_ext, n) loop
+    assert pg_temp.job_of('d13', r.old_ext) = pg_temp.job_of('d13', r.new_ext), r.n || ': the rebooking reopens the house''s job';
+    assert (pg_temp.job('d13', r.new_ext)).status = 'scheduled' and (pg_temp.job('d13', r.new_ext)).scheduled_start = '2027-04-12'
+       and (pg_temp.job('d13', r.new_ext)).quote_id = pg_temp.qid(r.n), r.n || ': on the new day, with the quote';
+    assert (select count(*) from jobs where estimate_id = pg_temp.estimate(r.n)) = 1, r.n || ': one job';
+  end loop;
+end $$;
+\echo '  ok R2 cancel, sign, rebook (and cancel, rebook, sign): one job with the quote'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
