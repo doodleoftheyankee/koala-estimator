@@ -127,7 +127,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           </Banner>
         ) : null}
         {job.status === 'cancelled' && !job.cancelledByBooking && fromBooking ? (
-          <Banner tone="warn" title="Cancelled here, but still booked in ServiceMinder" data-testid="cancelled-still-booked">
+          <Banner tone="warn" title="Cancelled here, but still booked in ServiceMinder" id="cancelled-still-booked">
             ServiceMinder still has this install booked{job.scheduledStart ? ` (${formatYmd(job.scheduledStart, today)})` : ''}, and no crew sees it while it is cancelled here. If the customer cancelled, cancel the booking in ServiceMinder too. If not, reopen the job below. A change to the booking in ServiceMinder reopens it by itself.
           </Banner>
         ) : null}
@@ -525,10 +525,11 @@ function CrewLoadCard({
  */
 function QuoteCard({ job, possible }: { job: JobDetail; possible: Array<PossibleMatch<WaitingQuote>> }) {
   return (
-    <Card aria-labelledby="quote-link-title" data-testid="job-quote-link">
+    <Card aria-labelledby="quote-link-title">
       <h2 id="quote-link-title" className="mb-1 text-lg font-semibold text-slate-900">
         Signed quote
       </h2>
+      <div data-testid="job-quote-link">
       {job.quote ? (
         <>
           <p className="mb-3 text-sm text-slate-600">
@@ -572,6 +573,7 @@ function QuoteCard({ job, possible }: { job: JobDetail; possible: Array<Possible
           )}
         </>
       )}
+      </div>
     </Card>
   );
 }
