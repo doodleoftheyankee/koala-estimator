@@ -326,7 +326,10 @@ do $$ begin
 end $$;
 -- A failure: recorded in plain words, the last success kept, not retried at once on the next open.
 set role service_role;
-select appointment_sync_finish(current_setting('sm.run5')::uuid, '{"status": "failed", "error_kind": "unavailable", "error": "ServiceMinder did not answer."}');
+-- Exactly what the app sends for a run that read nothing (lib/appointments/sync/run.ts SyncResult): JSON nulls.
+select set_config('sm.fin5', appointment_sync_finish(current_setting('sm.run5')::uuid,
+  '{"status": "failed", "via": null, "complete": null, "error_kind": "unavailable", "error": "ServiceMinder did not answer.",
+    "counts": null, "needs_choice": null, "import_id": null, "pending_download": null}')::text, false);
 update appointment_sync_state set last_success_at = now() - interval '1 hour';
 select set_config('sm.run6', coalesce(appointment_sync_claim('open', 900, 300, 300)::text, ''), false);
 update appointment_sync_state set last_finished_at = now() - interval '6 minutes';
@@ -336,7 +339,9 @@ do $$
 declare s appointment_sync_state;
 begin
   select * into s from appointment_sync_state;
+  assert current_setting('sm.fin5') = 'true', 'a failed run with no counts finishes';
   assert s.last_status = 'failed' and s.last_error_kind = 'unavailable' and s.last_error = 'ServiceMinder did not answer.', 'the failure is recorded in plain words';
+  assert s.last_counts = '{}' and s.last_via is null and s.last_complete is null, 'with no counts and no source read';
   assert s.needs_choice = '{"services": ["Attic Check"], "people": ["Jordan Placeholder"]}', 'a run that read nothing keeps the names still waiting for a choice';
   assert current_setting('sm.run6') = '', 'just failed: not tried again at the next open';
   assert current_setting('sm.run7') <> '', 'five minutes later it is';

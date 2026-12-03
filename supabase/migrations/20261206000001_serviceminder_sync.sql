@@ -232,7 +232,8 @@ create or replace function appointment_sync_finish(p_run uuid, p_result jsonb)
 returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_status text := p_result->>'status';
-  v_counts jsonb := coalesce(p_result->'counts', '{}');
+  -- No counts (a run that read nothing sends JSON null): none.
+  v_counts jsonb := case when p_result->'counts' is null or jsonb_typeof(p_result->'counts') = 'null' then '{}' else p_result->'counts' end;
   v_choice jsonb := p_result->'needs_choice';
   v_trigger text;
 begin
