@@ -557,5 +557,59 @@ select pg_temp.as_who('');
 \echo '  ok R2 a unit''s Address2 or a corrected street still joins through the visit'
 
 -- ---------------------------------------------------------------------------
+-- R2 "A signed job whose ServiceMinder booking is cancelled and rebooked as a new appointment more
+-- than 7 days later gets a second job; once the office re-dates the flagged job, the crew has two
+-- cards". The cancelled job is cancelled (no crew card, no date to type); the rebooking is a job of
+-- its own, and the quote moves onto it with the visit's chain. One card for the house.
+-- ---------------------------------------------------------------------------
+select pg_temp.quote(34, 'Ari', 'Sample', '(555) 010-0134', null, '50 Example Rd');
+select pg_temp.visit('d12', '81200001', 'K-121', '2027-03-01T15:00:00Z', 'Ari Sample', '555-010-0134', '50 Example Rd');
+select pg_temp.put('d12', '81200002', 'K-121', '2027-04-05T12:00:00Z', 'Ari Sample', '555-010-0134', '50 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d12');
+select pg_temp.link_visit('d12', '81200001', 34);
+select pg_temp.sign(34);
+select set_config('bd.ari_first', pg_temp.job_of('d12', '81200002')::text, false);
+do $$ begin
+  assert (pg_temp.job('d12', '81200002')).quote_id = pg_temp.qid(34), 'signed: the quote is on the booked job';
+end $$;
+-- The customer cancels: the next download no longer has the booking.
+delete from bd_file where src = 'd12' and ext = '81200002';
+select pg_temp.import('d12');
+do $$ declare j jobs := pg_temp.job('d12', '81200002'); begin
+  assert j.status = 'cancelled' and j.cancelled_by_booking, 'cancelled with its booking: ' || row_to_json(j)::text;
+end $$;
+-- The office types the new date on the cancelled job, as the old design's flag asked: it stays
+-- cancelled (only a booking still booked reopens a job), so no crew sees it.
+set role authenticated;
+select pg_temp.as_who(:'office');
+update jobs set scheduled_start = '2027-04-19' where id = current_setting('bd.ari_first')::uuid;
+do $$ declare ok boolean := false; begin
+  begin
+    perform crew_set_job_status(current_setting('bd.ari_first')::uuid, 'scheduled');
+  exception when invalid_parameter_value then ok := true;
+  end;
+  assert ok, 'a job whose booking is gone cannot be reopened by hand';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- Booked again 14 days later as a new appointment.
+select pg_temp.put('d12', '81200003', 'K-121', '2027-04-19T12:00:00Z', 'Ari Sample', '555-010-0134', '50 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d12');
+do $$ declare j jobs := pg_temp.job('d12', '81200003'); begin
+  assert j.id <> current_setting('bd.ari_first')::uuid, 'the rebooking is a job of its own';
+  assert j.quote_id = pg_temp.qid(34) and j.scheduled_start = '2027-04-19', 'and the quote moved onto it: ' || row_to_json(j)::text;
+  assert (select quote_id from jobs where id = current_setting('bd.ari_first')::uuid) is null
+     and (select status from jobs where id = current_setting('bd.ari_first')::uuid) = 'cancelled', 'the cancelled job let it go, still cancelled';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('d12') = 1, 'crew A: one card for 50 Example Rd';
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R2 cancelled and rebooked two weeks later: one card, the quote on the new booking'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
