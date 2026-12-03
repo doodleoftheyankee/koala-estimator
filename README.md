@@ -68,7 +68,8 @@ install booked in ServiceMinder is a job, one per house, and every estimate visi
 estimate.
 - **An install is a job.** Each install the import saves becomes a job on Jobs and on the crew
   app, with no quote yet ("Booked in ServiceMinder"). Its date, days and crew follow the booking:
-  the first booked day (New York date), the number of days booked, and the crew of the earliest
+  the first booked day (New York date), the number of days booked (a booking lasting "2 days" is
+  its date and the next; a day two bookings cover counts once), and the crew of the earliest
   booking that names one. They are read-only in Koala; change them in ServiceMinder and import.
   Bookings of the same ServiceMinder contact and service, at the same street, within 7 days of
   each other are one job (a multi-day install, a weekend or holiday between its days too, a second

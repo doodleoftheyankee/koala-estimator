@@ -33,7 +33,8 @@
 --            7 days of that day (it keeps its dates; "Booking moved" if they differ); else
 --       a new job with no quote (scheduled, no revenue).
 --     Then the job's schedule follows its bookings still booked: the first day (New York date),
---     the number of days, the crew of the earliest one that names a crew. Only while the job is
+--     the number of days (every day one of them covers, once: a booking lasting "2 days" covers
+--     its date and the next; booking_day_list), the crew of the earliest one that names a crew. Only while the job is
 --     scheduled: a started job keeps its dates and gets booking_flag 'changed_after_start'. With
 --     no booking left: a job with no quote not started is cancelled (cancelled_by_booking); a
 --     signed job not started loses its date ('booking_removed', the crews no longer see it); a
@@ -204,6 +205,18 @@ language sql immutable set search_path = public as $$ select a.kind = 'install' 
 revoke all on function booking_is_active(appointments) from public, anon;
 grant execute on function booking_is_active(appointments) to authenticated, service_role;
 
+-- The days a booking covers: its New York date, and as many days in a row as its length in whole
+-- days ("2 days", 2880 minutes: its date and the next; a few hours, or no length: its date alone).
+-- At most 14 (the import takes no longer booking). The crew views call it too.
+create or replace function booking_day_list(a appointments) returns date[]
+language sql immutable set search_path = public as $$
+  select array(select (a.starts_at at time zone business_time_zone())::date + i
+                 from generate_series(0, greatest(1, least(14, ceil(coalesce(a.duration_minutes, 0) / 1440.0)::int)) - 1) i
+                order by i)
+$$;
+revoke all on function booking_day_list(appointments) from public, anon;
+grant execute on function booking_day_list(appointments) to authenticated, service_role;
+
 -- -----------------------------------------------------------------------------
 -- A job's schedule follows its bookings (see the header). Changes only what differs; each change is
 -- in the audit log. The jobs_booked_schedule trigger below lets these updates through.
@@ -229,8 +242,8 @@ begin
   end if;
 
   select min(x.d), count(distinct x.d) into v_start, v_days
-    from (select (a.starts_at at time zone business_time_zone())::date as d
-            from job_bookings b join appointments a on a.id = b.appointment_id
+    from (select d
+            from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
            where b.job_id = p_job and booking_is_active(a)) x;
   select a.crew_id into v_crew
     from job_bookings b join appointments a on a.id = b.appointment_id
@@ -679,8 +692,8 @@ left join estimate_areas a  on a.id = sa.area_id;
 -- -----------------------------------------------------------------------------
 -- crew_booked_job_view: every job with a booking, one row per job, as a crew reads it: the job's
 -- status and schedule, and the booking it shows (the earliest still booked, else the latest) with
--- every text through the booking strippers (as crew_appointment_view). booking_days: the days still
--- booked; appointment_ids: every booking of the job (the crew app hides them as bookings). No price
+-- every text through the booking strippers (as crew_appointment_view). booking_days: every day its
+-- bookings still booked cover (booking_day_list); appointment_ids: every booking of the job (the crew app hides them as bookings). No price
 -- and no revenue anywhere. Owner and office read every job; a crew its own (is_crew_job) once it
 -- has a date or has started.
 -- -----------------------------------------------------------------------------
@@ -695,8 +708,8 @@ with jb as (
                     case when booking_is_active(a) then a.starts_at end asc,
                     a.starts_at desc, a.source, a.external_id
            limit 1) as appointment_id,
-         array(select distinct (a.starts_at at time zone business_time_zone())::date
-                 from job_bookings b join appointments a on a.id = b.appointment_id
+         array(select distinct d
+                 from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
                 where b.job_id = j.id and booking_is_active(a)
                 order by 1) as booking_days,
          array(select b.appointment_id from job_bookings b where b.job_id = j.id order by b.appointment_id) as appointment_ids

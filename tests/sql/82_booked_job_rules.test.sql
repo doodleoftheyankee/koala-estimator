@@ -404,6 +404,64 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- One booking that lasts days ("2 days", "3 days" in ServiceMinder's Duration) is that many days in
+-- a row from its date (New York); a job's days are every day any of its bookings covers, once.
+-- ---------------------------------------------------------------------------
+-- Mon Apr 26, 2027: 200 Example Rd, one 2-day booking. Thu Apr 29: 202, one 3-day booking. 206: a
+-- 2-day booking on Monday May 3 and a 1-day one on the Wednesday; 208: a 2-day booking on Monday
+-- May 3 and its Tuesday listed again as a booking of its own. 210: no duration at all.
+select pg_temp.put('brk', '87000001', 'K-61', '2027-04-26T11:00:00Z', 'Noa Sample', '(555) 010-0161', '200 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"duration_minutes": 2880, "duration_text": "2 days"}');
+select pg_temp.put('brk', '87000002', 'K-62', '2027-04-29T11:00:00Z', 'Ola Sample', '(555) 010-0162', '202 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"duration_minutes": 4320, "duration_text": "3 days"}');
+select pg_temp.put('brk', '87000004', 'K-64', '2027-05-03T11:00:00Z', 'Pia Sample', '(555) 010-0164', '206 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"duration_minutes": 2880, "duration_text": "2 days"}');
+select pg_temp.put('brk', '87000005', 'K-64', '2027-05-05T11:00:00Z', 'Pia Sample', '(555) 010-0164', '206 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('brk', '87000006', 'K-65', '2027-05-03T11:00:00Z', 'Rae Sample', '(555) 010-0165', '208 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"duration_minutes": 2880, "duration_text": "2 days"}');
+select pg_temp.put('brk', '87000007', 'K-65', '2027-05-04T11:00:00Z', 'Rae Sample', '(555) 010-0165', '208 Example Rd', 'a8200000-0000-0000-0000-000000000002');
+select pg_temp.put('brk', '87000008', 'K-66', '2027-05-06T11:00:00Z', 'Sol Sample', '(555) 010-0166', '210 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"duration_minutes": null, "duration_text": null}');
+-- 204: the quote (2 crew days) is signed first; its booking is one 3-day booking on Mon May 10.
+select pg_temp.quote(19, 'Tam', 'Sample', '(555) 010-0163', null, '204 Example Rd');
+select set_config('br.tam', pg_temp.sign(19)::text, false);
+select set_config('br.quotes', pg_temp.quotes_md5(), false);
+select pg_temp.put('brk', '87000003', 'K-63', '2027-05-10T11:00:00Z', 'Tam Sample', '(555) 010-0163', '204 Example Rd', 'a8200000-0000-0000-0000-000000000002',
+  '{"duration_minutes": 4320, "duration_text": "3 days"}');
+select pg_temp.import('brk');
+do $$
+declare j jobs;
+begin
+  j := pg_temp.job('brk', '87000001');
+  assert j.scheduled_start = '2027-04-26' and j.scheduled_days = 2, 'a "2 days" booking is a 2-day job: ' || row_to_json(j)::text;
+  j := pg_temp.job('brk', '87000002');
+  assert j.scheduled_start = '2027-04-29' and j.scheduled_days = 3, 'a "3 days" booking is a 3-day job: ' || row_to_json(j)::text;
+  j := pg_temp.job('brk', '87000004');
+  assert pg_temp.job_of('brk', '87000005') = j.id and j.scheduled_start = '2027-05-03' and j.scheduled_days = 3,
+    'Mon and Tue, then Wed: 3 days: ' || row_to_json(j)::text;
+  j := pg_temp.job('brk', '87000006');
+  assert pg_temp.job_of('brk', '87000007') = j.id and j.scheduled_days = 2, 'its Tuesday listed again is still 2 days: ' || row_to_json(j)::text;
+  j := pg_temp.job('brk', '87000008');
+  assert j.scheduled_start = '2027-05-06' and j.scheduled_days = 1, 'no duration: one day';
+  j := pg_temp.job('brk', '87000003');
+  assert j.id = current_setting('br.tam')::uuid and j.scheduled_start = '2027-05-10' and j.scheduled_days = 3,
+    'the signed job takes the booking''s 3 days (the booking''s days are the schedule): ' || row_to_json(j)::text;
+  assert pg_temp.quotes_md5() = current_setting('br.quotes'), 'the import writes no quote';
+end $$;
+-- Crew B reads the days booked, every one.
+set role authenticated;
+select pg_temp.as_crew(:'crewb');
+do $$ begin
+  assert (select booking_days from crew_booked_job_view where street = '200 Example Rd') = '{2027-04-26,2027-04-27}'::date[], 'crew B: Mon and Tue';
+  assert (select booking_days from crew_booked_job_view where street = '202 Example Rd') = '{2027-04-29,2027-04-30,2027-05-01}'::date[], 'Thu, Fri, Sat';
+  assert (select booking_days from crew_booked_job_view where street = '206 Example Rd') = '{2027-05-03,2027-05-04,2027-05-05}'::date[], 'Mon to Wed';
+  assert (select booking_days from crew_booked_job_view where street = '208 Example Rd') = '{2027-05-03,2027-05-04}'::date[], 'Mon and Tue once';
+  assert (select scheduled_days from crew_booked_job_view where street = '204 Example Rd') = 3, 'the signed job: 3 days';
+end $$;
+reset role;
+select pg_temp.as_crew('');
+
+-- ---------------------------------------------------------------------------
 -- The end: no quote written by anything above but the signing (as the sign route writes it), every
 -- install still booked is on a job.
 -- ---------------------------------------------------------------------------
