@@ -76,7 +76,7 @@ export function BookedVisitsStrip({ visits, today }: { visits: BookedVisits; tod
   if (visits.items.length === 0) return null;
   const more = bookedVisitsMore(visits.total, visits.items.length);
   return (
-    <Card aria-labelledby="booked-visits-title" className="space-y-3" data-booked-visits>
+    <Card aria-labelledby="booked-visits-title" className="space-y-3">
       <div>
         <SignLabel tone="ink" size={12}>
           Booked visits
