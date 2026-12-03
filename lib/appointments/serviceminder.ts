@@ -68,6 +68,8 @@ export interface ParsedAppointment {
 export interface CancelledRow {
   line: number;
   externalId: string;
+  /** The business day it was booked for (YYYY-MM-DD). */
+  localDay: string;
 }
 
 export interface ServiceMinderParse {
@@ -296,7 +298,7 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
     // Cancelled in the scheduling system: as if the file did not list it (an import whose days
     // cover it marks a stored copy removed).
     if (isCancelled(fields)) {
-      cancelled.push({ line, externalId });
+      cancelled.push({ line, externalId, localDay: start.localDay });
       continue;
     }
 
@@ -339,4 +341,21 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
     });
   }
   return result(rows, problems, cancelled, columns);
+}
+
+/**
+ * The same parse kept to the business days `keepDay` accepts: their rows and cancelled rows, the
+ * names and days of those rows, the problems of kept rows and of rows that have no day (a row that
+ * could not be read is never known to be on another day). The automatic update downloads the whole
+ * account and keeps the days it speaks for, as a download of only those days would read.
+ */
+export function narrowParse(parse: ServiceMinderParse, keepDay: (localDay: string) => boolean): ServiceMinderParse {
+  const rows = parse.rows.filter((r) => keepDay(r.localDay));
+  const otherDays = new Set([...parse.rows.filter((r) => !keepDay(r.localDay)), ...parse.cancelled.filter((c) => !keepDay(c.localDay))].map((r) => r.line));
+  return result(
+    rows,
+    parse.problems.filter((p) => !otherDays.has(p.line)),
+    parse.cancelled.filter((c) => keepDay(c.localDay)),
+    parse.columns,
+  );
 }
