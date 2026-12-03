@@ -311,5 +311,24 @@ select pg_temp.as_who('');
 \echo '  ok R1 a signed quote waits: the booking is the house''s one job'
 
 -- ---------------------------------------------------------------------------
+-- R1 "A booked job on non-consecutive days (Fri + Mon) is treated as consecutive". A job's days are
+-- the days its bookings cover: the crew view names each (booking_days), and the crew app's day
+-- logic and load list follow them (lib/jobs/loadList.test.ts).
+-- ---------------------------------------------------------------------------
+select pg_temp.put('d3', '83100001', 'K-31', '2027-03-12T12:00:00Z', 'Lee Sample', '555-010-0131', '14 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.put('d3', '83100002', 'K-31', '2027-03-15T12:00:00Z', 'Lee Sample', '555-010-0131', '14 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d3');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare v record; begin
+  select * into v from crew_booked_job_view where job_id = pg_temp.job_of('d3', '83100001');
+  assert v.scheduled_start = '2027-03-12' and v.scheduled_days = 2 and v.booking_days = array['2027-03-12', '2027-03-15']::date[],
+    'Friday and Monday, not Friday and Saturday: ' || row_to_json(v)::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R1 a Friday and Monday job is on site Friday and Monday'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
