@@ -494,9 +494,11 @@ export interface Waiting {
 /** More signed quotes than wait at once; a cap on the read. */
 const WAITING_LIMIT = 300;
 
-/** The signed quotes waiting for their booking and the booked jobs with no quote (owner and office). */
+/** The signed quotes waiting for their booking and the booked jobs with no quote (owner and office), when installs are scheduled in ServiceMinder. */
 export async function loadWaiting(db: Db): Promise<Waiting> {
   const followsServiceMinder = await loadFollowsServiceMinder(db);
+  // Not scheduled in ServiceMinder: signing makes the job, so no quote waits.
+  if (!followsServiceMinder) return { followsServiceMinder, quotes: [], jobs: [], error: null };
   const [quotes, jobs] = await Promise.all([
     db
       .from('quotes')
