@@ -428,5 +428,49 @@ select pg_temp.as_who('');
 \echo '  ok R1 a return visit after a completed install is a job of its own'
 
 -- ---------------------------------------------------------------------------
+-- R1 "Signing does not join the customer's booked job after a cancel-then-rebook, or when an older
+-- booked install was never marked done: two jobs for one house". (a) Robin's booking is cancelled,
+-- Robin signs, then rebooks two days later under a new Id: the cancelled job comes back with the
+-- rebooking and takes the quote, one job. (b) Morgan has a past install never marked done and an
+-- install booked after the visit for new work: the quote goes on the new one.
+-- ---------------------------------------------------------------------------
+-- (a) Robin (K-71), 24 Example Rd: visit Mar 1, install Mar 16; the customer cancels.
+select pg_temp.quote(71, 'Robin', 'Sample', '(555) 010-0171', null, '24 Example Rd');
+select pg_temp.visit('d7a', '87100001', 'K-71', '2027-03-01T15:00:00Z', 'Robin Sample', '555-010-0171', '24 Example Rd');
+select pg_temp.put('d7a', '87100002', 'K-71', '2027-03-16T12:00:00Z', 'Robin Sample', '555-010-0171', '24 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d7a');
+select pg_temp.link_visit('d7a', '87100001', 71);
+select set_config('bd.robin', pg_temp.job_of('d7a', '87100002')::text, false);
+delete from bd_file where src = 'd7a' and ext = '87100002';
+select pg_temp.import('d7a');
+do $$ begin
+  assert (select status = 'cancelled' and cancelled_by_booking from jobs where id = current_setting('bd.robin')::uuid), 'cancelled in ServiceMinder: the job is cancelled';
+  assert pg_temp.sign(71) is null, 'Robin signs while it is cancelled: the quote waits';
+end $$;
+select pg_temp.put('d7a', '87100003', 'K-71', '2027-03-18T12:00:00Z', 'Robin Sample', '555-010-0171', '24 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d7a');
+do $$ declare j jobs := pg_temp.job('d7a', '87100003'); begin
+  assert j.id = current_setting('bd.robin')::uuid, 'the rebooking brings the same job back';
+  assert j.status = 'scheduled' and j.scheduled_start = '2027-03-18' and j.quote_id = pg_temp.qid(71),
+    'on the new day, with Robin''s quote: ' || row_to_json(j)::text;
+  assert (select count(*) from jobs where id = any (pg_temp.jobs_of('d7a')) and status <> 'cancelled') = 1, 'one job for the house';
+end $$;
+-- (b) Morgan (K-72), 28 Example Rd: an install Mar 1 the office never marked done; a visit Mar 8 for
+-- more work, its estimate signed Mar 9; the new install booked Mar 22.
+select pg_temp.quote(72, 'Morgan', 'Sample', '(555) 010-0172', null, '28 Example Rd', '2027-03-08T18:00:00Z');
+select pg_temp.put('d7b', '87200001', 'K-72', '2027-03-01T12:00:00Z', 'Morgan Sample', '555-010-0172', '28 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.visit('d7b', '87200002', 'K-72', '2027-03-08T15:00:00Z', 'Morgan Sample', '555-010-0172', '28 Example Rd');
+select pg_temp.put('d7b', '87200003', 'K-72', '2027-03-22T12:00:00Z', 'Morgan Sample', '555-010-0172', '28 Example Rd', 'a8200000-0000-0000-0000-000000000001');
+select pg_temp.import('d7b');
+select pg_temp.link_visit('d7b', '87200002', 72);
+select pg_temp.sign(72, '2027-03-09T15:00:00Z');
+do $$ begin
+  assert (pg_temp.job('d7b', '87200003')).quote_id = pg_temp.qid(72), 'the quote goes on the install booked after the visit';
+  assert (pg_temp.job('d7b', '87200001')).quote_id is null and (pg_temp.job('d7b', '87200001')).status = 'scheduled',
+    'the past install never marked done is left as it was';
+end $$;
+\echo '  ok R1 cancel, sign, rebook: one job with the quote; a past install never takes new work'
+
+-- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
