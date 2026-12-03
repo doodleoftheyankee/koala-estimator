@@ -74,8 +74,10 @@ export ANTHROPIC_API_KEY=e2e-test-key ANTHROPIC_BASE_URL=http://localhost:$MOCK_
 # Satellite lookups talk to the Roof Takeoff stand-in in the same file (it expects this partner key).
 export ROOF_TAKEOFF_URL=http://localhost:$MOCK_PORT ROOF_TAKEOFF_KEY=e2e-roof-key
 # Automatic appointment updates talk to the ServiceMinder stand-in in the same file; the key the owner
-# pastes is sealed with this secret (lib/appointments/sync/sealKey.ts).
+# pastes is sealed with this secret (lib/appointments/sync/sealKey.ts). Off Vercel they run only when
+# SERVICEMINDER_SYNC_ENABLED says so (on Vercel, only the production deployment runs them).
 export SERVICEMINDER_API_URL=http://localhost:$MOCK_PORT/serviceminder SERVICEMINDER_KEY_SECRET=e2e-serviceminder-key-secret-0123456789
+export SERVICEMINDER_SYNC_ENABLED=true
 NEXT_PUBLIC_SUPABASE_ANON_KEY="$(node -e "import('./tests/e2e/jwt.mjs').then(m=>console.log(m.ANON))")"
 SUPABASE_SERVICE_ROLE_KEY="$(node -e "import('./tests/e2e/jwt.mjs').then(m=>console.log(m.SERVICE))")"
 export NEXT_PUBLIC_SUPABASE_ANON_KEY SUPABASE_SERVICE_ROLE_KEY

@@ -1,6 +1,7 @@
 // Opening the app starts an update after the answer is sent (next/server after()), at most once a
-// minute per server: the database's lock decides whether it is due. Outside a request it does nothing.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+// minute per server: the database's lock decides whether it is due. Outside a request it does nothing,
+// and on a preview deployment (it shares the production database) it never starts one.
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 const s = vi.hoisted(() => ({ after: [] as Array<() => Promise<void>>, throwOutside: false, runs: [] as string[] }));
@@ -25,7 +26,12 @@ beforeEach(() => {
   s.after = [];
   s.runs = [];
   s.throwOutside = false;
+  process.env.VERCEL_ENV = 'production';
+  delete process.env.SERVICEMINDER_SYNC_ENABLED;
   resetOpenCheck();
+});
+afterAll(() => {
+  delete process.env.VERCEL_ENV;
 });
 
 describe('startAutoSync', () => {
@@ -47,5 +53,24 @@ describe('startAutoSync', () => {
   it('does nothing outside a request, and never throws', () => {
     s.throwOutside = true;
     expect(startAutoSync(5_000_000)).toBe(false);
+  });
+
+  it('does nothing on a preview or a development deployment: they share the production database', () => {
+    for (const env of ['preview', 'development']) {
+      process.env.VERCEL_ENV = env;
+      process.env.SERVICEMINDER_SYNC_ENABLED = 'true';
+      resetOpenCheck();
+      expect(startAutoSync(9_000_000)).toBe(false);
+    }
+    expect(s.after).toEqual([]);
+    expect(s.runs).toEqual([]);
+  });
+
+  it('off Vercel, only with SERVICEMINDER_SYNC_ENABLED (the tests)', () => {
+    delete process.env.VERCEL_ENV;
+    expect(startAutoSync(9_000_000)).toBe(false);
+    process.env.SERVICEMINDER_SYNC_ENABLED = 'true';
+    expect(startAutoSync(9_000_000)).toBe(true);
+    expect(s.after).toHaveLength(1);
   });
 });

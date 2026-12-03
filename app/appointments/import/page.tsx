@@ -52,6 +52,7 @@ export default async function ImportAppointmentsPage() {
       <ServiceMinderConnect
         role={owner ? 'owner' : 'office'}
         secretSet={!!serverEnv.serviceMinderKeySecret()}
+        here={serverEnv.serviceMinderSyncHere()}
         connection={owner ? saved.connection : null}
         words={words}
         tested={tested}

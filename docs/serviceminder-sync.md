@@ -68,6 +68,7 @@ updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner
 | ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on (it would clear it). Nothing was updated. Test the connection again; turn on again if the preview is right. |
 | ServiceMinder sent no appointments | An empty download while appointments are booked: nothing was changed (it would have marked them all removed). |
 | Automatic updates are not set up on the server | `SERVICEMINDER_KEY_SECRET` is missing in Vercel (see below). |
+| Not on this copy of the app | A preview (or another copy that shares the live database) never connects, tests or runs updates. Use the live app. |
 | The saved ServiceMinder key cannot be read | `SERVICEMINDER_KEY_SECRET` was changed. Paste the key again (**Replace key**), test, turn on. |
 
 ## Setting it up (whoever runs Vercel and Supabase)
@@ -75,12 +76,18 @@ updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner
 1. **Database.** Apply `supabase/migrations/20261206000001_serviceminder_sync.sql` in Supabase
    (SQL Editor) **before** merging the code. It only adds tables and functions; the live app works
    the same with it applied, and running it twice changes nothing.
-2. **Vercel → Project → Settings → Environment Variables** (Production, and Preview if wanted):
+2. **Vercel → Project → Settings → Environment Variables**, for **Production only, never Preview**:
+   previews use the production database, so a preview must never connect, test or run an update
+   (it would record its own errors on the live status, or write the live appointments with code that
+   is not released). Koala also checks this itself: on Vercel it runs updates, Test connection and
+   the owner's connect buttons only on the production deployment (`VERCEL_ENV=production`); a
+   preview's import page says so and shows the status only.
 
    | Variable | Value |
    |---|---|
    | `SERVICEMINDER_KEY_SECRET` | **Required.** A long random string, at least 32 characters: `openssl rand -base64 32`. Server only, never shown to anyone. The owner's API key is stored locked with it (AES-256-GCM). Changing it later makes the saved key unreadable: the owner pastes the key again. |
    | `SERVICEMINDER_API_URL` | Leave **unset** in production (ServiceMinder itself, `https://serviceminder.com`, is used). Only the tests set it, to their stand-in. |
+   | `SERVICEMINDER_SYNC_ENABLED` | Leave **unset** on Vercel. Off Vercel (a local copy with its **own** database, the end-to-end tests) updates run only when it is `true`. Never set it on a copy that uses the live database. |
 
    `CRON_SECRET` (already set for the nightly learning job) also runs the nightly backstop update.
 3. Redeploy, then the owner follows the steps above.

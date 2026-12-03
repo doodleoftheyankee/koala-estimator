@@ -39,6 +39,18 @@ export const serverEnv = {
     const s = process.env.SERVICEMINDER_KEY_SECRET?.trim() ?? '';
     return s.length >= 32 ? s : null;
   },
+  /**
+   * Whether automatic updates from ServiceMinder may run here (connect, test, switch, update). On
+   * Vercel only the production deployment: a preview shares production's database, so it would
+   * record its own failures there, or write the live appointments with unreleased code. Off Vercel
+   * (no VERCEL_ENV: the tests, a copy with its own database) only when SERVICEMINDER_SYNC_ENABLED is
+   * true.
+   */
+  serviceMinderSyncHere: () => {
+    const env = process.env.VERCEL_ENV?.trim();
+    if (env) return env === 'production';
+    return process.env.SERVICEMINDER_SYNC_ENABLED?.trim() === 'true';
+  },
   /** ServiceMinder's API host (no trailing slash). Only the tests point it elsewhere (their stand-in). */
   serviceMinderApiUrl: () => {
     const raw = process.env.SERVICEMINDER_API_URL?.trim().replace(/\/+$/, '') ?? '';

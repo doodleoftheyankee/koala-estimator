@@ -2,7 +2,7 @@
 // ServiceMinder key and turns automatic updates on or off; the owner and the office run Sync now and
 // choose for new names; nobody else does anything. The key is sealed before it leaves the server for
 // the database, and no answer carries it back (only its last 4 characters).
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 const state = vi.hoisted(() => ({
@@ -71,7 +71,11 @@ beforeEach(() => {
   state.tests = 0;
   state.revalidated = [];
   process.env.SERVICEMINDER_KEY_SECRET = SECRET;
+  process.env.VERCEL_ENV = 'production';
   as('owner');
+});
+afterAll(() => {
+  delete process.env.VERCEL_ENV;
 });
 
 describe('saving the key', () => {
@@ -199,5 +203,37 @@ describe('Sync now and the choices: the owner and the office', () => {
   it('refuses a kind that is not one', async () => {
     expect(await saveSyncChoices(form({ choices: JSON.stringify({ services: { 'Attic Plus': 'roofing' } }) }))).toMatchObject({ ok: false });
     expect(state.upserts).toEqual([]);
+  });
+});
+
+// A preview deployment shares the production database (and, if it is given one, a secret): it never
+// saves, tests, switches or disconnects the live key and never runs an update. The choices are the
+// import's too, so they are saved; the live app's next update applies them.
+describe('on a preview deployment', () => {
+  it('the owner cannot save, test, switch or disconnect, and nobody runs Sync now', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    const answers = [
+      await saveServiceMinderConnection(form({ apiKey: KEY, userId: '4242' })),
+      await disconnectServiceMinder(),
+      await testServiceMinderConnectionNow(),
+      await setAutomaticUpdates(true),
+      await setAutomaticUpdates(false),
+      await syncNow(),
+    ];
+    as('office');
+    answers.push(await syncNow());
+    for (const a of answers) expect(a).toMatchObject({ ok: false, error: expect.stringMatching(/only on the live app/) });
+    expect(state.rpcs).toEqual([]);
+    expect(state.tests).toBe(0);
+    expect(state.runs).toEqual([]);
+  });
+
+  it("the office's choices are saved, and no update runs", async () => {
+    process.env.VERCEL_ENV = 'preview';
+    as('office');
+    const r = await saveSyncChoices(form({ choices: JSON.stringify({ services: { 'Attic Plus': 'install' } }) }));
+    expect(r).toMatchObject({ ok: true, message: 'Saved your choice for that name. The next update on the live app applies it.' });
+    expect(state.upserts).toHaveLength(1);
+    expect(state.runs).toEqual([]);
   });
 });

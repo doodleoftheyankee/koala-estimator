@@ -6,13 +6,15 @@
 //    are shown, with Replace and Disconnect. The key is never sent back to this page.
 //  - The office: the status only (connected or not, on or off, last updated, any problem).
 //  - Both: names new in ServiceMinder waiting for a choice (SyncChoices), and Sync now.
+//  - On a deployment that is not the live app (a preview shares the live database): the status only,
+//    with a word that updates run only on the live app.
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { Banner, Button, Field, Input, LoadingSteps, SectionHead, Select, Tag } from '@/components/daymark';
 import { KpiStrip, type KpiItem } from '@/components/office';
 import { APPOINTMENT_KINDS, KIND_LABELS, type AppointmentKind } from '@/lib/appointments/plan';
 import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
-import type { SyncWords } from '@/lib/appointments/sync/status';
+import { NOT_HERE, type SyncWords } from '@/lib/appointments/sync/status';
 import { formatShortDateTime, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
 import type { TeamOption } from '@/lib/office/appointmentImport';
@@ -31,6 +33,8 @@ export interface ConnectProps {
   role: 'owner' | 'office';
   /** SERVICEMINDER_KEY_SECRET is set on the server (the owner is told when it is not). */
   secretSet: boolean;
+  /** This deployment runs updates (the live app; serverEnv.serviceMinderSyncHere). A preview shows the status only. */
+  here?: boolean;
   /** The owner's view of the saved key: its last 4 characters and the ServiceMinder user (null for the office). */
   connection: { last4: string; userId: string; savedAt: string } | null;
   words: SyncWords | null;
@@ -44,14 +48,15 @@ type Tested = Extract<TestResult, { ok: true }>['test'];
 
 const FAILED = "Can't reach Koala right now. Nothing was changed.";
 
-export function ServiceMinderConnect({ role, secretSet, connection, words, tested, statusError }: ConnectProps) {
+export function ServiceMinderConnect({ role, secretSet, here = true, connection, words, tested, statusError }: ConnectProps) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [busy, setBusy] = useState<null | 'save' | 'test' | 'on' | 'off' | 'disconnect' | 'sync'>(null);
   const [note, setNote] = useState<Note>(null);
   const [replacing, setReplacing] = useState(false);
   const [test, setTest] = useState<Tested | null>(null);
-  const owner = role === 'owner';
+  // On a preview the owner acts as the office does: the status only (the actions refuse there too).
+  const owner = role === 'owner' && here;
   const connected = words?.connected ?? false;
   const on = words?.on ?? false;
 
@@ -94,6 +99,11 @@ export function ServiceMinderConnect({ role, secretSet, connection, words, teste
       <h2 id="sm-connect" className="text-[19px] font-extrabold text-ink">
         {owner ? `Connect ${SOURCE_LABEL}` : `Automatic updates from ${SOURCE_LABEL}`}
       </h2>
+      {here ? null : (
+        <Banner tone="info" live={false} title="Not on this copy of the app">
+          {NOT_HERE}
+        </Banner>
+      )}
       <p className="text-[16px] font-medium text-ink-2">
         {`Once connected, Koala reads the appointments from ${SOURCE_LABEL} on its own (when someone opens the app, at most every 15 minutes, and once a night), so nobody downloads and imports the file by hand. It reads from 14 days back to 180 days ahead, through the same import as a file.`}
       </p>
@@ -106,7 +116,7 @@ export function ServiceMinderConnect({ role, secretSet, connection, words, teste
         </Banner>
       ) : null}
 
-      <StatusLines words={words} connection={owner ? connection : null} />
+      <StatusLines words={words} connection={role === 'owner' ? connection : null} />
 
       {showForm ? (
         <form
@@ -183,7 +193,7 @@ export function ServiceMinderConnect({ role, secretSet, connection, words, teste
         <p className="text-[15px] font-medium text-ink-2">Test the connection first: automatic updates turn on after a test that works with the saved key.</p>
       ) : null}
 
-      {connected && on && !replacing ? (
+      {here && connected && on && !replacing ? (
         <div>
           <Button variant={owner ? 'ghost' : undefined} onClick={() => void act('sync', () => syncNow())} disabled={working} aria-busy={busy === 'sync'}>
             {busy === 'sync' ? 'Updating…' : 'Sync now'}

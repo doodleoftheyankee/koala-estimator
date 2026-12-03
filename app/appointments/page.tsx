@@ -21,6 +21,7 @@ import {
 } from '@/lib/office/appointments';
 import { loadSyncStatus } from '@/lib/appointments/sync/server';
 import { describeSync } from '@/lib/appointments/sync/status';
+import { serverEnv } from '@/lib/env';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { loadAppointments, loadLastImport } from './data';
@@ -72,7 +73,8 @@ export default async function AppointmentsPage({ searchParams }: { searchParams:
         }
       />
 
-      {syncWords ? <SyncBar words={syncWords} canSync={staff} /> : null}
+      {/* Sync now only on the live app: a preview shares its database (serverEnv.serviceMinderSyncHere). */}
+      {syncWords ? <SyncBar words={syncWords} canSync={staff && serverEnv.serviceMinderSyncHere()} /> : null}
 
       <div className="space-y-1 text-[15px] font-medium text-ink-2">
         {staff ? <LastImportLine last={last?.last ?? null} error={last?.error ?? null} /> : null}

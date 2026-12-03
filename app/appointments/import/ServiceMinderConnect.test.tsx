@@ -65,6 +65,22 @@ describe('Connect ServiceMinder: the owner', () => {
   });
 });
 
+describe('Connect ServiceMinder on a preview deployment (it shares the live database)', () => {
+  it('says updates run only on the live app, and offers no form, test, switch, disconnect or Sync now', () => {
+    for (const [words, connection] of [
+      [OFF, null],
+      [ON, SAVED],
+    ] as const) {
+      const html = renderToStaticMarkup(<ServiceMinderConnect role="owner" secretSet here={false} connection={connection} words={words} tested statusError={null} />);
+      expect(text(html)).toContain('run only on the live app');
+      expect(html).not.toMatch(/name="apiKey"|name="userId"/);
+      for (const b of ['Save', 'Test connection', 'Replace key', 'Disconnect', 'Turn off automatic updates', 'Turn on automatic updates', 'Sync now']) expect(html).not.toContain(`>${b}<`);
+    }
+    // The status still shows.
+    expect(text(renderToStaticMarkup(<ServiceMinderConnect role="office" secretSet here={false} connection={null} words={ON} tested statusError={null} />))).toContain('Last updated 10:32 AM');
+  });
+});
+
 describe('Connect ServiceMinder: the office sees the status only', () => {
   it('no key, no user, no form, no test or disconnect', () => {
     const html = renderToStaticMarkup(

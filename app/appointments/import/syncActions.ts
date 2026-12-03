@@ -8,7 +8,10 @@
 //    the next 60 days, nothing written), turn automatic updates on (after a test) or off;
 //  - the owner's and the office's: Sync now, and the choices for names new in ServiceMinder (saved
 //    with their own session, so the audit names them, as on the manual import).
-// Every refusal goes through actionRefusal (Koala unreachable is said in those words).
+// Every refusal goes through actionRefusal (Koala unreachable is said in those words). Only the live
+// app (serverEnv.serviceMinderSyncHere) touches the connection or runs an update: a preview shares
+// the live database, so there the owner's actions and Sync now are refused in words, and saved
+// choices wait for the live app's next update.
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { failure, issuesMessage, type ActionResult } from '@/lib/admin/forms';
@@ -17,6 +20,7 @@ import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
 import { runServiceMinderSync, testServiceMinderConnection, type RunOutcome, type TestOutcome } from '@/lib/appointments/sync/run';
 import { lastFour, sealApiKey } from '@/lib/appointments/sync/sealKey';
 import { productionSyncDeps } from '@/lib/appointments/sync/server';
+import { NOT_HERE } from '@/lib/appointments/sync/status';
 import { serverEnv } from '@/lib/env';
 import { importCountsLine } from '@/lib/office/appointments';
 import { actionRefusal } from '@/lib/server/actionAuth';
@@ -31,6 +35,9 @@ const done = (message: string): ActionResult => ({ ok: true, message, at: Date.n
 const NOT_OWNER = `Only the owner can connect ${SOURCE_LABEL}.`;
 const NOT_STAFF = `Only the office or the owner can update the appointments from ${SOURCE_LABEL}.`;
 const NO_SECRET = `${SOURCE_LABEL} cannot be connected yet: SERVICEMINDER_KEY_SECRET is not set on the server (or is shorter than 32 characters). Add it in Vercel (Project, Settings, Environment Variables), redeploy, then paste the key again.`;
+
+/** The refusal on a deployment that is not the live app, else null. */
+const notHere = (): Refused | null => (serverEnv.serviceMinderSyncHere() ? null : refused(NOT_HERE));
 
 async function as(...roles: Array<SessionProfile['role']>): Promise<{ db: Db; profile: SessionProfile } | null> {
   const profile = await getSessionProfile();
@@ -62,6 +69,8 @@ const connectionSchema = z.object({
 export async function saveServiceMinderConnection(fd: FormData): Promise<ActionResult> {
   const s = await as('owner');
   if (!s) return refused(await actionRefusal(NOT_OWNER));
+  const here = notHere();
+  if (here) return here;
   const secret = serverEnv.serviceMinderKeySecret();
   if (!secret) return refused(NO_SECRET);
   const input = connectionSchema.safeParse({ apiKey: fd.get('apiKey') ?? undefined, userId: fd.get('userId') ?? undefined });
@@ -79,6 +88,8 @@ export async function saveServiceMinderConnection(fd: FormData): Promise<ActionR
 export async function disconnectServiceMinder(): Promise<ActionResult> {
   const s = await as('owner');
   if (!s) return refused(await actionRefusal(NOT_OWNER));
+  const here = notHere();
+  if (here) return here;
   const r = await s.db.rpc('serviceminder_disconnect');
   if (r.error) return refused(r.error.code === '42501' ? NOT_OWNER : `Disconnecting failed: ${r.error.message}`);
   revalidate();
@@ -91,6 +102,8 @@ export type TestResult = { ok: true; test: Extract<TestOutcome, { ok: true }>; a
 export async function testServiceMinderConnectionNow(): Promise<TestResult> {
   const s = await as('owner');
   if (!s) return refused(await actionRefusal(NOT_OWNER));
+  const here = notHere();
+  if (here) return here;
   const test = await testServiceMinderConnection(productionSyncDeps());
   revalidatePath('/appointments/import');
   if (!test.ok) return refused(test.error);
@@ -112,6 +125,8 @@ function runWords(out: RunOutcome): ActionResult {
 export async function setAutomaticUpdates(on: boolean): Promise<ActionResult> {
   const s = await as('owner');
   if (!s) return refused(await actionRefusal(NOT_OWNER));
+  const here = notHere();
+  if (here) return here;
   if (typeof on !== 'boolean') return refused('On or off?');
   const r = await s.db.rpc('appointment_sync_set_auto', { p_on: on });
   if (r.error) {
@@ -130,6 +145,8 @@ export async function setAutomaticUpdates(on: boolean): Promise<ActionResult> {
 export async function syncNow(): Promise<ActionResult> {
   const s = await as('owner', 'office');
   if (!s) return refused(await actionRefusal(NOT_STAFF));
+  const here = notHere();
+  if (here) return here;
   const out = runWords(await runServiceMinderSync('now', productionSyncDeps()));
   revalidate();
   return out;
@@ -169,9 +186,14 @@ export async function saveSyncChoices(fd: FormData): Promise<ActionResult> {
     if (r.error) return refused(r.error.code === '42501' ? NOT_STAFF : `Saving the choices failed: ${r.error.message}`);
     if ((r.data ?? []).length !== rows.length) return refused(NOT_STAFF);
   }
+  const saved = `Saved your choice for ${services.length + people.length === 1 ? 'that name' : `${services.length + people.length} names`}.`;
+  const them = services.length + people.length === 1 ? 'it' : 'them';
+  if (notHere()) {
+    revalidate();
+    return done(`${saved} The next update on the live app applies ${them}.`);
+  }
   const out = await runServiceMinderSync('now', productionSyncDeps());
   revalidate();
   const after = runWords(out);
-  const saved = `Saved your choice for ${services.length + people.length === 1 ? 'that name' : `${services.length + people.length} names`}.`;
-  return after.ok ? done(`${saved} ${after.message ?? ''}`.trim()) : done(`${saved} The next update applies ${services.length + people.length === 1 ? 'it' : 'them'}.`);
+  return after.ok ? done(`${saved} ${after.message ?? ''}`.trim()) : done(`${saved} The next update applies ${them}.`);
 }

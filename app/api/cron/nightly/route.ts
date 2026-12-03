@@ -1,8 +1,8 @@
 // GET /api/cron/nightly: the nightly learning job (vercel.json schedules it for 07:15 UTC,
 // 2:15/3:15 AM Eastern). Vercel Cron authenticates with `Authorization: Bearer <CRON_SECRET>`.
 // First, the backstop for automatic appointment updates from ServiceMinder (lib/appointments/sync):
-// one runs when due, as when someone opens the app; it never stops the learning run, and the answer
-// reports it in counts only.
+// one runs when due, as when someone opens the app (on the production deployment only); it never
+// stops the learning run, and the answer reports it in counts only.
 // POST does the same, for a manual run with curl:
 //   curl -X POST -H "Authorization: Bearer $CRON_SECRET" https://<app>/api/cron/nightly
 import { NextResponse, type NextRequest } from 'next/server';
@@ -43,8 +43,10 @@ async function handle(request: NextRequest): Promise<NextResponse> {
   }
 }
 
-/** The appointment update, in counts only (never a customer's details or the key). */
+/** The appointment update, in counts only (never a customer's details or the key). Production only. */
 async function backstopSync() {
+  // A preview shares the production database: it never runs an update.
+  if (!serverEnv.serviceMinderSyncHere()) return { ran: false, status: null, errorKind: 'not_here', counts: null };
   try {
     const out = await runServiceMinderSync('cron', productionSyncDeps());
     if (!out.ran) return { ran: false, status: null, errorKind: null, counts: null };

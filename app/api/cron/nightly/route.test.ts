@@ -2,7 +2,7 @@
 // the secret it runs one (when due: the database decides) before the learning run, and says what it
 // did in counts only; a failed update never stops the learning run, and without the secret nothing
 // runs at all.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 vi.mock('server-only', () => ({}));
@@ -31,6 +31,10 @@ beforeEach(() => {
   s.nightly = 0;
   s.syncThrows = false;
   process.env.CRON_SECRET = 'cron-test-secret';
+  process.env.VERCEL_ENV = 'production';
+});
+afterAll(() => {
+  delete process.env.VERCEL_ENV;
 });
 
 describe('GET /api/cron/nightly', () => {
@@ -52,6 +56,15 @@ describe('GET /api/cron/nightly', () => {
     s.syncThrows = false;
     s.outcome = { ran: false };
     expect((await (await GET(req('Bearer cron-test-secret'))).json()).appointmentSync).toEqual({ ran: false, status: null, errorKind: null, counts: null });
+  });
+
+  it('on a preview (it shares the production database) the learning run goes on and no update runs', async () => {
+    process.env.VERCEL_ENV = 'preview';
+    const res = await GET(req('Bearer cron-test-secret'));
+    expect(res.status).toBe(200);
+    expect(s.syncs).toEqual([]);
+    expect(s.nightly).toBe(1);
+    expect((await res.json()).appointmentSync).toEqual({ ran: false, status: null, errorKind: 'not_here', counts: null });
   });
 
   it('without the secret nothing runs', async () => {

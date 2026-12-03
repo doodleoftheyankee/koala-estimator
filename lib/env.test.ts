@@ -70,3 +70,36 @@ describe('the ServiceMinder settings', () => {
     expect(serverEnv.serviceMinderApiUrl()).toBe('https://serviceminder.com');
   });
 });
+
+// Previews share the production database (Vercel gives them the same Supabase URL and service key),
+// so automatic updates from ServiceMinder run only on the production deployment: a preview never
+// connects, tests or updates. Off Vercel (the tests, a copy with its own database) they run only when
+// SERVICEMINDER_SYNC_ENABLED=true says so.
+describe('where automatic updates from ServiceMinder run', () => {
+  const was = { env: process.env.VERCEL_ENV, on: process.env.SERVICEMINDER_SYNC_ENABLED };
+  afterEach(() => {
+    if (was.env === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = was.env;
+    if (was.on === undefined) delete process.env.SERVICEMINDER_SYNC_ENABLED;
+    else process.env.SERVICEMINDER_SYNC_ENABLED = was.on;
+  });
+  it('on Vercel, only on the production deployment, whatever else is set', () => {
+    process.env.VERCEL_ENV = 'production';
+    delete process.env.SERVICEMINDER_SYNC_ENABLED;
+    expect(serverEnv.serviceMinderSyncHere()).toBe(true);
+    for (const env of ['preview', 'development']) {
+      process.env.VERCEL_ENV = env;
+      process.env.SERVICEMINDER_SYNC_ENABLED = 'true';
+      expect(serverEnv.serviceMinderSyncHere()).toBe(false);
+    }
+  });
+  it('off Vercel, only when SERVICEMINDER_SYNC_ENABLED is true', () => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.SERVICEMINDER_SYNC_ENABLED;
+    expect(serverEnv.serviceMinderSyncHere()).toBe(false);
+    process.env.SERVICEMINDER_SYNC_ENABLED = 'yes please';
+    expect(serverEnv.serviceMinderSyncHere()).toBe(false);
+    process.env.SERVICEMINDER_SYNC_ENABLED = ' true ';
+    expect(serverEnv.serviceMinderSyncHere()).toBe(true);
+  });
+});

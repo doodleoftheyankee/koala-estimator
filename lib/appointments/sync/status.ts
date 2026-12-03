@@ -7,6 +7,12 @@ import { BUSINESS_TIME_ZONE, businessDate, formatShortDateTime, formatTime, plur
 import { SOURCE_LABEL } from '../serviceminder';
 import { CLAIM } from './claim';
 
+/**
+ * Said on a deployment that is not the live app (a preview shares the live database): nothing here
+ * connects, tests, switches or runs an update (serverEnv.serviceMinderSyncHere).
+ */
+export const NOT_HERE = `Automatic updates from ${SOURCE_LABEL} run only on the live app. This copy of Koala (a preview) shares the live database, so it does not connect, test, switch or run them: use the live app for that.`;
+
 /** The columns the pages read (status only). */
 export const SYNC_STATE_COLUMNS =
   'source, connected, auto_sync, connection_saved_at, test_ok_at, last_attempt_at, last_finished_at, last_success_at, last_status, last_via, last_complete, last_counts, last_error_kind, last_error, needs_choice, running_since';
