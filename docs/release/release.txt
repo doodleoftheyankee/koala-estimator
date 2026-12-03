@@ -374,7 +374,9 @@ deployed; the go-live steps are in section 6.
   does a copy the server refuses. None is left saying "Needs fixing" or "Needs a look" for good.
   DEMO_MODE and DEMO_PASSWORD no longer do anything; remove them from Vercel if they are still
   set. Prices are still the seed set v1. Insights says "Learning
-  starts once real jobs are verified" until the first learning run, and the phones say "Price
+  starts once real jobs are verified", with its sections folded away under that card, until a
+  learning run uses a verified job or a won or lost quote (a nightly run with nothing to learn from
+  does not end it), a win model is live or a set other than the seed exists. The phones say "Price
   suggestions start once enough quotes have been won or lost" until a win model is trained on real
   quotes.
   Rolling back: redeploy origin/main's code (c0ae5f1; on Vercel today that is production

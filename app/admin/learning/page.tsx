@@ -38,6 +38,7 @@ import {
   jobTypeLabel,
   KIND_LABELS,
   learningRunRowSchema,
+  nothingLearned,
   noticeMessage,
   outcomeLabel,
   parseAccuracy,
@@ -110,7 +111,7 @@ async function loadCoefficients(db: Db, setId: string | undefined): Promise<Dash
 }
 
 async function loadDashboard(db: Db) {
-  const [active, candidate, sets, runs, lastCalibration, calibrations, winRun, winModel, changes, settings, products, jobTypes, accessLevels] =
+  const [active, candidate, sets, runs, lastCalibration, calibrations, winRun, winModel, changes, settings, products, jobTypes, accessLevels, usedData] =
     await Promise.all([
       db.from('coefficient_sets').select(SET_COLUMNS).eq('status', 'active').maybeSingle(),
       db.from('coefficient_sets').select(CANDIDATE_SET_COLUMNS).eq('status', 'candidate').order('version', { ascending: false }).limit(1).maybeSingle(),
@@ -132,6 +133,8 @@ async function loadDashboard(db: Db) {
       db.from('products').select('code, label'),
       db.from('job_types').select('code, label'),
       db.from('access_levels').select('code, label'),
+      // Has any run, ever, learned from a verified job or a decided quote? (Not only the run log's last 50.)
+      db.from('learning_runs').select('id').gt('jobs_used', 0).limit(1),
     ]);
 
   const activeSet = parseRow(coefficientSetRowSchema, ok(active, 'the active coefficient set'), 'coefficient set');
@@ -183,6 +186,7 @@ async function loadDashboard(db: Db) {
   const winRunRow = parseRow(learningRunRowSchema, ok(winRun, 'the latest win-model run'), 'learning run');
   const winModelRow = parseRow(winModelRowSchema, ok(winModel, 'the active win model'), 'win model');
   const settingsRow = settingRow.parse(ok(settings, 'learning settings') ?? null);
+  const runsThatUsedData = z.array(z.object({ id: z.string() })).parse(ok(usedData, 'learning runs') ?? []).length;
 
   return {
     activeSet,
@@ -208,6 +212,11 @@ async function loadDashboard(db: Db) {
     names,
     people: peopleById,
     versionBySet,
+    nothingLearned: nothingLearned({
+      runsThatUsedData,
+      activeWinModel: winModelRow !== null,
+      setSources: [...setRows, ...(activeSet ? [activeSet] : []), ...(candidateSet ? [candidateSet] : [])].map((s) => s.source),
+    }),
   };
 }
 
@@ -266,9 +275,31 @@ export default async function LearningPage({ searchParams }: { searchParams: Pro
 }
 
 function LearningContent({ data, isOwner }: { data: Dashboard; isOwner: boolean }) {
+  // Nothing learned yet: the empty state alone, the sections (all empty, or n=0 rows) folded under it.
+  if (data.nothingLearned) {
+    return (
+      <>
+        <NothingLearned data={data} isOwner={isOwner} />
+        <details className="group rounded-xl bg-white ring-1 ring-slate-200">
+          <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 px-4 text-sm font-semibold text-brand-800">
+            Show the details: prices, history and the run log
+            <span aria-hidden="true" className="text-slate-500 group-open:rotate-180">
+              ▾
+            </span>
+          </summary>
+          <div className="space-y-6 border-t border-slate-200 px-4 pt-2 pb-4">
+            <Sections data={data} isOwner={isOwner} />
+          </div>
+        </details>
+      </>
+    );
+  }
+  return <Sections data={data} isOwner={isOwner} />;
+}
+
+function Sections({ data, isOwner }: { data: Dashboard; isOwner: boolean }) {
   return (
     <>
-      {data.runs.length === 0 ? <NothingLearned data={data} /> : null}
       <nav aria-label="Insights sections" className="sticky top-0 z-10 -mx-4 overflow-x-auto border-b border-slate-200 bg-slate-50/95 px-4 py-2 backdrop-blur">
         <ul className="flex gap-2 whitespace-nowrap">
           {SECTIONS.map((s) => (
@@ -376,18 +407,41 @@ const versionLabel = (data: Dashboard, id: string | null) => {
 };
 
 // ---------------------------------------------------------------------------
-// Nothing learned yet (no learning run at all, as on a new or freshly cleaned database)
+// Nothing learned yet (lib/admin/learning nothingLearned: as on a new or freshly cleaned database,
+// also after nightly runs that had no verified job or decided quote to learn from)
 // ---------------------------------------------------------------------------
 
-function NothingLearned({ data }: { data: Dashboard }) {
+/** What the last learning run did, in one line, while nothing has been learned. */
+function lastRunLine(data: Dashboard): ReactNode {
+  const last = data.lastCalibration;
+  if (!last) return `No learning run yet. ${nightlyScheduleWords()}`;
+  if (last.status === 'failed' || data.lastCalibrationStalled) {
+    return (
+      <span className="text-red-700">
+        The last learning run failed ({formatDateTime(last.finished_at ?? last.started_at)}){last.error ? `: ${last.error}` : '.'}
+      </span>
+    );
+  }
+  if (last.status === 'running') return `A learning run started ${formatDateTime(last.started_at)} and is still going.`;
+  return `Last checked ${formatDateTime(last.finished_at)}: no verified jobs to learn from yet.`;
+}
+
+function NothingLearned({ data, isOwner }: { data: Dashboard; isOwner: boolean }) {
   return (
-    <Card className="space-y-2">
+    <Card className="space-y-3">
       <h2 className="text-lg font-semibold text-slate-900">Learning starts once real jobs are verified</h2>
       <p className="text-sm text-slate-600">
         Each night Koala learns from completed jobs whose actuals the office has verified, and price suggestions start once enough quotes have
         been won or lost. Nothing has been learned yet. Prices stay on {data.activeSet ? `v${data.activeSet.version}` : 'the active set'} until
         then.
       </p>
+      <p className="text-sm text-slate-600">{lastRunLine(data)}</p>
+      {isOwner ? (
+        <div className="border-t border-slate-200 pt-3">
+          <p className="mb-3 text-sm text-slate-600">Verified a job today? Learn from it now instead of waiting for tonight.</p>
+          <RunNowForm action={runLearningNow} />
+        </div>
+      ) : null}
     </Card>
   );
 }
@@ -442,7 +496,7 @@ function Overview({ data, isOwner }: { data: Dashboard; isOwner: boolean }) {
             Nightly
           </Stat>
         </div>
-        {isOwner ? (
+        {isOwner && !data.nothingLearned ? (
           <div className="border-t border-slate-200 pt-4">
             <p className="mb-3 text-sm text-slate-600">
               Runs tonight&apos;s job now: recalibrates from verified actuals, retrains the win model and expires stale quotes. The same guardrails

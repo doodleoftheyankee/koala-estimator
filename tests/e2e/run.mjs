@@ -3771,12 +3771,29 @@ step('demo off: no demo sign-in or seed route, a demo estimate cannot come back,
   const offered = await filter.innerText();
   check(offered.includes('Eddie Estimator') && !offered.includes('Fran Former'), `the estimator filter offers active people only: ${offered.replace(/\s+/g, ' ')}`);
   psql(`delete from profiles where id = '${FORMER}'; delete from auth.users where id = '${FORMER}'`);
-  // Insights before the first learning run: one plain line, not a page of empty sections.
+  // Insights before anything is learned: one plain card, the empty sections folded away under it.
   check(psql('select count(*) from learning_runs') === '0', 'no learning run yet');
   await op.goto(BASE + '/admin/learning');
-  await op.getByRole('heading', { name: 'Learning starts once real jobs are verified' }).waitFor();
+  const nothingYet = op.getByRole('heading', { name: 'Learning starts once real jobs are verified' });
+  await nothingYet.waitFor();
   check(true, 'Insights says "Learning starts once real jobs are verified"');
+  check(!(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and the sections are folded away under it, not shown empty');
   await op.screenshot({ path: SHOTS + '18c-learning-empty.png', fullPage: true });
+  // Tonight's run on a database with nothing to learn from records a calibration run with 0 jobs and
+  // a win-model run with 0 quotes (both succeeded): nothing was learned, so the card stays.
+  const ZERO_RUNS = ['0e2e0000-0000-4000-8000-000000000001', '0e2e0000-0000-4000-8000-000000000002'];
+  psql(
+    `insert into learning_runs (id, kind, status, started_at, finished_at, jobs_considered, jobs_used) values ('${ZERO_RUNS[0]}', 'calibration', 'succeeded', now() - interval '2 seconds', now() - interval '1 second', 0, 0), ('${ZERO_RUNS[1]}', 'win_model', 'succeeded', now() - interval '1 second', now(), 0, 0)`,
+  );
+  await op.reload();
+  await nothingYet.waitFor();
+  const card = (await op.locator('main').innerText()).replace(/\s+/g, ' ');
+  check(/Last checked .+: no verified jobs to learn from yet\./.test(card), 'after a nightly run with nothing to learn from, the card stays and says when it last checked');
+  check(!(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and the sections stay folded away');
+  await op.getByText('Show the details: prices, history and the run log').click();
+  await op.getByRole('heading', { name: 'Active coefficients (v1)' }).waitFor();
+  check(true, 'the details open on a tap');
+  psql(`delete from learning_runs where id in ('${ZERO_RUNS.join("', '")}')`);
 }
 
 step('nightly learning run (cron)');
@@ -3791,7 +3808,9 @@ check(psql('select count(*) from learning_runs') !== '0', 'learning run recorded
 step('owner learning dashboard');
 await op.goto(BASE + '/admin/learning');
 await op.getByRole('heading', { name: 'Insights' }).waitFor();
-check((await op.getByText('Learning starts once real jobs are verified').count()) === 0, 'after the first learning run, the empty state is gone');
+check(Number(psql("select coalesce(max(jobs_used), 0) from learning_runs where kind = 'calibration'")) > 0, 'the nightly run learned from the verified job');
+check((await op.getByText('Learning starts once real jobs are verified').count()) === 0, 'after the first learning run that used a verified job, the empty state is gone');
+check(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible(), 'and the full page shows');
 await op.screenshot({ path: SHOTS + '19-learning.png', fullPage: true });
 await op.getByRole('button', { name: 'Run learning now' }).click();
 await op.getByRole('button', { name: 'Run learning now' }).waitFor({ timeout: 120000 });
