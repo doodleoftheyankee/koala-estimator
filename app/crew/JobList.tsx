@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { crewDb, getCachedCrewAppointments, type ActualsSyncState, type LocalActuals, type LocalJob } from '@/lib/offline/crewDb';
 import type { CachedProfile } from '@/lib/offline/db';
 import { dayLabel, nyDate } from '@/lib/jobs/dates';
+import { splitDaysText } from '@/lib/jobs/loadList';
 import { arrivalLine, crewListParts, unlinkedCrewAppointments, upcomingCrewAppointments, type CachedCrewAppointments } from '@/lib/jobs/crewAppointments';
 import { CREW_SECTION_LABELS, CREW_SECTIONS, groupForCrew } from '@/lib/jobs/status';
 import type { BookingFlag, CrewJob } from '@/lib/jobs/crew';
@@ -188,7 +189,8 @@ function JobCard({ job, draft, today, onOpen }: { job: CrewJob; draft: LocalActu
     job.status === 'completed' && job.completedAt
       ? `Completed ${relative(dayLabel(nyDate(job.completedAt), today))}`
       : job.scheduledStart
-        ? `${dayLabel(job.scheduledStart, today)}${job.scheduledDays ? ` · ${job.scheduledDays} day${job.scheduledDays === 1 ? '' : 's'}` : ''}`
+        ? (splitDaysText(job, today) ??
+          `${dayLabel(job.scheduledStart, today)}${job.scheduledDays ? ` · ${job.scheduledDays} day${job.scheduledDays === 1 ? '' : 's'}` : ''}`)
         : 'Not scheduled yet';
   const overdue = job.status === 'scheduled' && job.scheduledStart !== null && job.scheduledStart < today;
   const badge = draft && draft.syncState !== 'synced' ? draft.syncState : null;

@@ -16,7 +16,7 @@ import { ActualsForm } from './ActualsForm';
 import { ActualsTag } from './JobList';
 import { useActualsEditor } from './useActualsEditor';
 import { BlowerDoorLink } from '@/app/field/blower-door/BlowerDoorLink';
-import { isBookedOnly, jobDays, jobLoadList, notesOf, PLUS_UNKNOWN, qtyText } from '@/lib/jobs/loadList';
+import { isBookedOnly, jobDays, jobLoadList, notesOf, PLUS_UNKNOWN, qtyText, splitDaysText } from '@/lib/jobs/loadList';
 import { BookingWords } from './CrewAppointments';
 import { CrewNotesBlock, hasNotes } from './CrewNotes';
 
@@ -236,6 +236,8 @@ function scheduleLine(job: CrewJob, today: string): string {
   if (job.status === 'completed' && job.completedAt) return `Completed ${formatNyDateTime(job.completedAt)}`;
   if (job.status === 'in_progress' && job.startedAt) return `Started ${formatNyDateTime(job.startedAt)}`;
   if (!job.scheduledStart) return 'Not scheduled yet';
+  const split = splitDaysText(job, today);
+  if (split) return split;
   const days = job.scheduledDays ? ` · planned ${num(job.scheduledDays, 1)} day${job.scheduledDays === 1 ? '' : 's'}` : '';
   return `${dayLabel(job.scheduledStart, today)}${days}`;
 }

@@ -91,7 +91,9 @@ estimate.
   back) and takes the date off a signed one. The job page's Link and Unlink correct a wrong
   grouping, audited.
 - **The crew app** shows each house once: a booking that is part of a job is that job's card,
-  with what the booking says (service, parts with how many, notes, answers; never a price). A job
+  with what the booking says (service, parts with how many, notes, answers; never a price), on the
+  days booked (a Friday and a Monday: the card says both, the load list has day 2 on the Monday and
+  nothing on the Saturday). A job
   with no quote takes whole-job person-hours as its actuals. Learning leaves out jobs with no
   Koala quote (there is no prediction to compare with).
 - **Visits.** The estimator's phone lists their visits from this week through 31 days ahead, and

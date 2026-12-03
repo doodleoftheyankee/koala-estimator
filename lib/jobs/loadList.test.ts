@@ -16,6 +16,8 @@ import {
   loadProgress,
   needsBlowerDoorKit,
   notesOf,
+  siteDays,
+  splitDaysText,
   parseAlwaysBring,
   qtyText,
   staleTickKeys,
@@ -387,6 +389,40 @@ describe('a job booked in ServiceMinder with no Koala quote yet', () => {
     const d = dayLoadList([job({ booking })], TODAY);
     expect(d.jobs[0]).toMatchObject({ bookedOnly: false, parts: [] });
     expect(d.lines).toHaveLength(1);
+  });
+
+  // TODAY (Nov 20, 2026) is a Friday: booked Friday and Monday, the crew is not there on Saturday.
+  const MONDAY = '2026-11-23';
+  const friMon = { ...booking, appointmentIds: [...booking.appointmentIds, '33333333-3333-4333-8333-3333333333c2'], days: [TODAY, MONDAY] };
+
+  it('booked on a Friday and a Monday: day 2 is the Monday, nothing on the Saturday', () => {
+    const j = job({ areas: [], booking: friMon, scheduledDays: 2 });
+    expect(siteDays(j)).toEqual([TODAY, MONDAY]);
+    expect(dayOfJob(j, TOMORROW)).toBeNull();
+    expect(dayOfJob(j, MONDAY)).toBe(2);
+    expect(dayLoadList([j], TODAY).jobs).toEqual([expect.objectContaining({ jobId: j.jobId, day: 1, days: 2 })]);
+    expect(dayLoadList([j], TOMORROW)).toEqual({ date: TOMORROW, jobs: [], lines: [], continuing: [] });
+    expect(dayLoadList([j], MONDAY).continuing).toEqual([expect.objectContaining({ jobId: j.jobId, day: 2, days: 2 })]);
+    expect(dayText(dayLoadList([j], MONDAY).continuing[0]!)).toBe('Day 2 of 2');
+    // A signed job with that booking too.
+    const signed = job({ booking: friMon, scheduledDays: 2 });
+    expect(dayOfJob(signed, MONDAY)).toBe(2);
+    expect(dayLoadList([signed], TOMORROW).continuing).toEqual([]);
+  });
+
+  it('says the days when they are not in a row, and nothing more when they are', () => {
+    expect(splitDaysText(job({ areas: [], booking: friMon, scheduledDays: 2 }), TODAY)).toBe('Today + Mon, Nov 23');
+    expect(splitDaysText(job({ areas: [], booking: { ...booking, days: [TODAY, TOMORROW] }, scheduledDays: 2 }), TODAY)).toBeNull();
+    expect(splitDaysText(job({ scheduledDays: 3 }), TODAY)).toBeNull();
+    expect(splitDaysText(job({ scheduledStart: null }), TODAY)).toBeNull();
+  });
+
+  it('a started job the booking moved away from keeps its own days in a row', () => {
+    // The crew started on the Thursday the office typed; ServiceMinder now says Friday and Monday.
+    const j = job({ status: 'in_progress', scheduledStart: '2026-11-19', scheduledDays: 2, booking: { ...friMon, flag: 'changed_after_start' } });
+    expect(siteDays(j)).toEqual(['2026-11-19', TODAY]);
+    expect(dayOfJob(j, TODAY)).toBe(2);
+    expect(dayOfJob(j, MONDAY)).toBeNull();
   });
 
   it('a two-day booked job loads on day 1 and is still on site on day 2', () => {

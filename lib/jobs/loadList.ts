@@ -9,7 +9,9 @@
 // not things to load, and are left out, and so is a material line whose quantity the estimator set
 // to 0 (nothing of it is installed; the engine keeps the line so the quantity can be changed back).
 // A day is the job's scheduled start date in the business time zone (lib/jobs/dates.ts); a job
-// planned over several days loads on its first day only.
+// planned over several days loads on its first day only. Its days on site are the days booked in
+// ServiceMinder when they are its schedule (a Friday and a Monday: nobody on site on the Saturday),
+// else its planned days in a row from its start.
 //
 // A tick on the phone holds the amount it was ticked at, so a material ticked at 20 bags is not
 // "loaded" once the day says 50 (a job moved onto the day after the crew ticked it).
@@ -22,7 +24,7 @@
 import { PRODUCTS, type ProductCode, type ProductUnit } from '@/lib/pricing';
 import { num } from '@/lib/format';
 import { withoutPrices, type CrewJob } from './crew';
-import { addDays, daysBetween, isYmd } from './dates';
+import { addDays, dayLabel, daysBetween, isYmd } from './dates';
 import type { JobStatus } from './status';
 
 // ---------------------------------------------------------------------------
@@ -102,11 +104,35 @@ export function jobDays(job: Pick<LoadSourceJob, 'scheduledDays'>): number {
   return d !== null && Number.isFinite(d) && d > 1 ? Math.ceil(d - 1e-9) : 1;
 }
 
+type DaysOf = Pick<LoadSourceJob, 'scheduledStart' | 'scheduledDays' | 'booking'>;
+
+/**
+ * The days the job is on site (YYYY-MM-DD, in order): the days booked in ServiceMinder when they
+ * are the job's schedule (as many as its days, the first its start), so a Friday and a Monday are
+ * those two days; else (no booking, or a started job that keeps its own dates after the booking
+ * moved) its days in a row from its start. None without a start.
+ */
+export function siteDays(job: DaysOf): string[] {
+  const start = job.scheduledStart;
+  if (!start || !isYmd(start)) return [];
+  const n = jobDays(job);
+  const booked = [...new Set(job.booking?.days ?? [])].filter(isYmd).sort();
+  if (booked.length === n && booked[0] === start) return booked;
+  return Array.from({ length: n }, (_, i) => addDays(start, i));
+}
+
 /** Which day of the job `date` is (1 = its scheduled start), or null when the job is not on site that day. */
-export function dayOfJob(job: Pick<LoadSourceJob, 'scheduledStart' | 'scheduledDays'>, date: string): number | null {
-  if (!job.scheduledStart || !isYmd(job.scheduledStart) || !isYmd(date)) return null;
-  const day = daysBetween(job.scheduledStart, date) + 1;
-  return day >= 1 && day <= jobDays(job) ? day : null;
+export function dayOfJob(job: DaysOf, date: string): number | null {
+  if (!isYmd(date)) return null;
+  const i = siteDays(job).indexOf(date);
+  return i >= 0 ? i + 1 : null;
+}
+
+/** The job's days when they are not in a row ("Fri, Dec 11 + Mon, Dec 14"); null when they are (say "N days" from the start). */
+export function splitDaysText(job: DaysOf, today: string): string | null {
+  const days = siteDays(job);
+  const inRow = days.every((d, i) => i === 0 || daysBetween(days[i - 1]!, d) === 1);
+  return inRow ? null : days.map((d) => dayLabel(d, today)).join(' + ');
 }
 
 /** The YYYY-MM-DD dates a load list is shown for: today and tomorrow (business time zone). */
