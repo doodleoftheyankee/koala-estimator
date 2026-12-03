@@ -418,6 +418,22 @@ describe('testServiceMinderConnection', () => {
     expect(r.preview.counts).toEqual({ added: 0, updated: 0, unchanged: 3, removed: 0 });
   });
 
+  it('part of a big download: the preview marks removed only appointments with the Ids it read', async () => {
+    // Page 1 (90001 to 90003) comes; page 2 is not ready. The next 60 days' appointments are all on page 2.
+    const { planSync, testWindow } = await import('./plan');
+    const fromDownload = planSync({ csv: SAMPLE, window: testWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [], expectedColumns: null, via: 'download' });
+    if (!fromDownload.ok) throw new Error(fromDownload.message);
+    store.existing = fromDownload.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
+    mock.set({ scenario: { pageSize: 3 } });
+    let waits = 0;
+    const r = await testServiceMinderConnection(deps({ pageRecords: 3, sleep: async (ms: number) => void (t += ++waits > 1 ? 60_000 : ms) }));
+    if (!r.ok) throw new Error(r.error);
+    expect(r.preview.counts.removed).toBe(0);
+    expect(r.complete).toBe(false);
+    expect(r.part).toBe(true);
+    expect(r.incomplete).toMatch(/page 2/);
+  });
+
   it('says which columns the office\'s CSV has that the API did not send', async () => {
     mock.set({ scenario: { dropColumns: ['Notes', 'Parts', 'GeoZones'] } });
     const r = await testServiceMinderConnection(deps());

@@ -45,7 +45,7 @@ vi.mock('@/lib/appointments/sync/run', () => ({
   },
   testServiceMinderConnection: async () => {
     state.tests += 1;
-    return { ok: true, window: { start: '2026-12-03', end: '2027-01-31' }, preview: {}, via: 'download', complete: true, incomplete: null, downloadProblem: null, missingColumns: [], needsChoice: { services: [], people: [] } };
+    return { ok: true, window: { start: '2026-12-03', end: '2027-01-31' }, preview: {}, via: 'download', complete: true, part: false, incomplete: null, downloadProblem: null, missingColumns: [], needsChoice: { services: [], people: [] } };
   },
 }));
 

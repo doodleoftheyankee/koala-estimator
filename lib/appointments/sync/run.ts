@@ -320,6 +320,8 @@ export type TestOutcome =
       preview: ImportPreview;
       via: 'download' | 'query';
       complete: boolean;
+      /** Complete for part of the download only (its pages' Ids): only those would be checked. */
+      part: boolean;
       incomplete: string | null;
       /** Why the list was read instead of the download. */
       downloadProblem: string | null;
@@ -368,8 +370,13 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       if (!existing.ok) return fail('context_failed', existing.error);
       // As an update would apply it: what the data does not carry is kept as stored.
       diff = diffAgainstExisting(withStoredFields(plan.rows, existing.rows, plan.notCarried.fields), existing.rows, window, { timeZone: tz });
-      // Data not known to be complete marks nothing removed.
+      // Data not known to be complete marks nothing removed; part of the download, only what has its Ids.
       if (!got.complete) diff = { ...diff, removed: 0, removedRows: [] };
+      else if (got.ids) {
+        const { from, to } = got.ids;
+        const inPart = diff.removedRows.filter((e) => /^\d{1,15}$/.test(e.external_id) && Number(e.external_id) >= from && (to === null || Number(e.external_id) <= to));
+        diff = { ...diff, removed: inPart.length, removedRows: inPart };
+      }
     }
     const preview = buildPreview({
       filename: got.via === 'download' ? `${SOURCE_LABEL}'s download` : `${SOURCE_LABEL}'s appointment list`,
@@ -389,7 +396,9 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       window,
       preview,
       via: got.via,
-      complete: got.complete,
+      // Complete for every appointment (not only part of the download).
+      complete: got.complete && got.ids === null,
+      part: got.complete && got.ids !== null,
       incomplete: got.incomplete,
       downloadProblem: got.downloadProblem?.message ?? null,
       missingColumns: COLUMNS_USED.filter((col) => !columns.includes(col)),

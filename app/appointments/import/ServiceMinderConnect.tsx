@@ -269,7 +269,7 @@ export function TestPreview({ test }: { test: Tested }) {
         </Banner>
       ) : null}
       {!test.complete ? (
-        <Banner tone="warn" live={false} title="Not complete: nothing would be marked removed">
+        <Banner tone="warn" live={false} title={test.part ? 'Part of the download came: only the appointments in it would be checked' : 'Not complete: nothing would be marked removed'}>
           {test.incomplete}
         </Banner>
       ) : null}
