@@ -28,6 +28,7 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }));
 
+import { CREW_APP_HEADER, CREW_APP_READS_BOOKINGS } from '@/lib/jobs/crewBooked';
 import { POST } from './route';
 
 const JOB = '11111111-1111-4111-8111-1111111111c1';
@@ -82,10 +83,16 @@ const jobActual = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const post = (status: string) =>
-  POST(new NextRequest(`http://localhost/api/crew/jobs/${JOB}/status`, { method: 'POST', body: JSON.stringify({ status }) }), {
-    params: Promise.resolve({ id: JOB }),
-  });
+/** The crew app that reads bookings says so in a header; a phone still on the app from before does not. */
+const post = (status: string, readsBookings = true) =>
+  POST(
+    new NextRequest(`http://localhost/api/crew/jobs/${JOB}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+      headers: readsBookings ? { [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS } : {},
+    }),
+    { params: Promise.resolve({ id: JOB }) },
+  );
 
 describe('POST /api/crew/jobs/:id/status, completing a job booked in ServiceMinder with no quote', () => {
   beforeEach(() => {
@@ -107,6 +114,13 @@ describe('POST /api/crew/jobs/:id/status, completing a job booked in ServiceMind
     const body = (await res.json()) as { blockers: string[] };
     expect(body.blockers.join(' ')).toContain('person-hours');
     expect(db.rpc).toEqual([]);
+  });
+
+  it('a phone still on the app from before (no person-hours field on its whole-job row) completes it without them', async () => {
+    db.tables.crew_actuals_view = [jobActual({ actual_hours: null })];
+    const res = await post('completed', false);
+    expect(res.status).toBe(200);
+    expect(db.rpc).toEqual([['crew_set_job_status', { p_job_id: JOB, p_status: 'completed' }]]);
   });
 
   it('a job in neither view is not the crew’s', async () => {
