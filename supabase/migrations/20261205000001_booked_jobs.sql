@@ -1187,9 +1187,11 @@ grant execute on function booking_crew_card(appointments) to authenticated, serv
 -- booking of the job (the crew app hides them as bookings); bookings: each booking still booked, in
 -- day order, with its own days, parts, notes, flash message and answers (booking_crew_card), so a
 -- second day or a second crew's booking says what it says: a crew reads its own crew's and those
--- with no crew (any, when none of them is), the owner and the office every one. No price and no
--- revenue anywhere. Owner and office read every job; a crew its own (is_crew_job) once it has a
--- date or has started.
+-- with no crew (any, when none of them is), the owner and the office every one. On a job of two
+-- crews (a booking of another crew still booked), a crew's first day, days and booking_days are
+-- those of the bookings it reads, so each crew has the house on its own days only (its card, its
+-- load list); the owner and the office read the whole job's. No price and no revenue anywhere.
+-- Owner and office read every job; a crew its own (is_crew_job) once it has a date or has started.
 -- -----------------------------------------------------------------------------
 create or replace view crew_booked_job_view with (security_barrier = true) as
 with jb as (
@@ -1207,6 +1209,18 @@ with jb as (
                  from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
                 where b.job_id = j.id and booking_is_active(a)
                 order by 1) as booking_days,
+         -- The days of the bookings the reader reads, and whether another crew has a booking too.
+         array(select distinct d
+                 from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
+                where b.job_id = j.id and booking_is_active(a)
+                  and (has_role('owner', 'office') or a.crew_id is null
+                       or exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id))
+                order by 1) as own_days,
+         exists (select 1
+                   from job_bookings b join appointments a on a.id = b.appointment_id
+                  where b.job_id = j.id and booking_is_active(a)
+                    and not (has_role('owner', 'office') or a.crew_id is null
+                             or exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id))) as shared,
          array(select b.appointment_id from job_bookings b where b.job_id = j.id order by b.appointment_id) as appointment_ids,
          coalesce((select jsonb_agg(booking_crew_card(a) order by a.starts_at, a.source, a.external_id)
                      from job_bookings b join appointments a on a.id = b.appointment_id
@@ -1221,9 +1235,17 @@ with jb as (
    where exists (select 1 from job_bookings b where b.job_id = j.id)
      and (has_role('owner', 'office')
           or (is_crew_job(j.id) and (j.scheduled_start is not null or j.status <> 'scheduled')))
+), mine as (
+  -- A crew on a job of two crews reads its own days.
+  select jb.*, jb.shared and cardinality(jb.own_days) > 0 as own from jb
 )
-select jb.id as job_id, jb.status, jb.scheduled_start, jb.scheduled_days, jb.crew_id, jb.started_at, jb.completed_at,
-       jb.signed, jb.booking_flag, jb.booking_days, jb.appointment_ids, jb.appointment_id,
+select mine.id as job_id, mine.status,
+       case when mine.own then mine.own_days[1] else mine.scheduled_start end as scheduled_start,
+       case when mine.own then cardinality(mine.own_days)::numeric(4,1) else mine.scheduled_days end as scheduled_days,
+       mine.crew_id, mine.started_at, mine.completed_at,
+       mine.signed, mine.booking_flag,
+       case when mine.own then mine.own_days else mine.booking_days end as booking_days,
+       mine.appointment_ids, mine.appointment_id,
        a.starts_at, a.duration_minutes,
        nullif(appointment_crew_text(a.duration_text), '') as duration_text,
        nullif(appointment_crew_text(a.timeframe), '') as timeframe,
@@ -1243,12 +1265,12 @@ select jb.id as job_id, jb.status, jb.scheduled_start, jb.scheduled_days, jb.cre
                            from jsonb_each_text(a.custom_fields) c
                           where c.key !~* '(price|cost|revenue|margin|financ)') f
                   where f.answer is not null and f.label <> ''), '{}'::jsonb) as custom_fields,
-       crew_notes_without_prices(jb.crew_notes) as job_crew_notes,
-       jb.bookings
-  from jb
-  join appointments a on a.id = jb.appointment_id;
+       crew_notes_without_prices(mine.crew_notes) as job_crew_notes,
+       mine.bookings
+  from mine
+  join appointments a on a.id = mine.appointment_id;
 comment on view crew_booked_job_view is
-  'Every job with a ServiceMinder booking, one row per job, as a crew reads it (owner and office: every job): the job''s status and schedule, the booking it shows and each of its bookings, words without prices. Read only.';
+  'Every job with a ServiceMinder booking, one row per job, as a crew reads it (owner and office: every job): the job''s status and schedule (on a job of two crews, the reading crew''s own days), the booking it shows and each of its bookings, words without prices. Read only.';
 revoke all on table crew_booked_job_view from anon, authenticated;
 grant select on table crew_booked_job_view to authenticated;
 

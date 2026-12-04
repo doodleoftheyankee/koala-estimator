@@ -246,13 +246,15 @@ export function crewJobsFor(jobs: readonly ServerJob[], app: { readsBookings: bo
 
 /**
  * The crew's jobs: crew_job_view's (grouped, each with its booking when it has one), then every
- * booked job crew_job_view did not give, built from its booking. Each job once.
+ * booked job crew_job_view did not give, built from its booking. Each job once. A signed job with
+ * a booking takes its first day and days from crew_booked_job_view, as the reading crew has them:
+ * on a job of two crews, each crew's own days (crew_job_view gives the whole job's); else the same.
  */
 export function withBookedJobs(jobs: readonly ServerJob[], booked: readonly CrewBookedViewRow[]): ServerJob[] {
   const byJob = new Map(booked.map((r) => [r.job_id, r]));
   const out = jobs.map((j) => {
     const r = byJob.get(j.jobId);
-    return r ? { ...j, booking: toCrewJobBooking(r) } : j;
+    return r ? { ...j, scheduledStart: r.scheduled_start, scheduledDays: r.scheduled_days, booking: toCrewJobBooking(r) } : j;
   });
   const seen = new Set(out.map((j) => j.jobId));
   for (const r of booked) {

@@ -3,6 +3,7 @@
 // reads the answer.
 import { describe, expect, it } from 'vitest';
 import { crewJobSchema, crewJobsResponseSchema, crewViewRowSchema, groupViewRows } from './crew';
+import { dayLoadList, siteDays } from './loadList';
 import {
   bookedJobFromRow,
   CREW_APP_HEADER,
@@ -208,6 +209,26 @@ describe('withBookedJobs: one card per house', () => {
 
   it('a job with no booking is left as it was', () => {
     expect(withBookedJobs(signedJobs, [])).toEqual(signedJobs);
+  });
+
+  it('a signed job of two crews is on the reading crew’s own days (its card and its load list)', () => {
+    // crew_job_view gives the whole job: Wed Jan 6 and Thu Jan 7. Crew B reads its own booking, Thursday.
+    const twoDays = groupViewRows([crewViewRowSchema.parse({ ...signedViewRow(), scheduled_days: 2 })]);
+    const crewB = crewBookedViewRowSchema.parse(
+      bookedRow({ job_id: SIGNED, signed: true, scheduled_start: '2027-01-07', scheduled_days: 1, booking_days: ['2027-01-07'], appointment_ids: [APPT3] }),
+    );
+    const [job] = withBookedJobs(twoDays, [crewB]);
+    expect(job).toMatchObject({ scheduledStart: '2027-01-07', scheduledDays: 1 });
+    expect(job!.areas).toHaveLength(1);
+    expect(siteDays(job!)).toEqual(['2027-01-07']);
+    expect(dayLoadList([job!], '2027-01-06').jobs).toEqual([]);
+    expect(dayLoadList([job!], '2027-01-07').jobs.map((j) => [j.day, j.days])).toEqual([[1, 1]]);
+    expect(dayLoadList([job!], '2027-01-07').lines.map((l) => l.qty)).toEqual([40]);
+    // A job of one crew reads as crew_job_view has it (the booked view gives the same schedule).
+    const one = crewBookedViewRowSchema.parse(
+      bookedRow({ job_id: SIGNED, signed: true, scheduled_start: '2027-01-06', scheduled_days: 2, booking_days: ['2027-01-06', '2027-01-07'] }),
+    );
+    expect(withBookedJobs(twoDays, [one])[0]).toMatchObject({ scheduledStart: '2027-01-06', scheduledDays: 2 });
   });
 
   it('the answer reads on the phone, and a phone built before bookings were jobs reads it too', () => {

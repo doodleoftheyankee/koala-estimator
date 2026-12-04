@@ -310,6 +310,51 @@ end $$;
 \echo '  ok R5 D1 a signed quote never moves by itself onto another install of the customer'
 
 -- ---------------------------------------------------------------------------
+-- R5 D2 and D6 "On a two-crew install each crew's phone shows the whole job's days". A crew reads
+-- the job's first day, days and booked days from the bookings it may read (its own crew's and
+-- those with no crew); the owner and the office read the whole job.
+-- ---------------------------------------------------------------------------
+-- Pat (R5-11, 10 Maple Rd): crew A in 3 days, crew B the day after; one job.
+select pg_temp.put('r5t', '85300001', 'R5-11', 3, 'Pat Twocrew', '555-010-0511', '10 Maple Rd', :'ca', '{"notes": "Day 1 attic"}');
+select pg_temp.put('r5t', '85300002', 'R5-11', 4, 'Pat Twocrew', '555-010-0511', '10 Maple Rd', :'cb',
+                   '{"notes": "Day 2 walls, crew B", "parts": ["Dense Pack Walls"], "crew_parts": ["Dense Pack Walls"]}');
+select pg_temp.import('r5t');
+do $$ begin
+  assert pg_temp.job_of('r5t', '85300001') = pg_temp.job_of('r5t', '85300002'), 'one job of both crews'' days';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewb');
+do $$ declare v jsonb := pg_temp.crew_reads(pg_temp.job_of('r5t', '85300002')); begin
+  assert v->>'start' = pg_temp.day(4)::text and (v->>'days')::numeric = 1 and v->'booking_days' = to_jsonb(array[pg_temp.day(4)]),
+    'crew B reads its own day only: ' || v::text;
+end $$;
+select pg_temp.as_who(:'crewa');
+do $$ declare v jsonb := pg_temp.crew_reads(pg_temp.job_of('r5t', '85300001')); begin
+  assert v->>'start' = pg_temp.day(3)::text and (v->>'days')::numeric = 1 and v->'booking_days' = to_jsonb(array[pg_temp.day(3)]),
+    'crew A reads its own day only: ' || v::text;
+end $$;
+select pg_temp.as_who(:'office');
+do $$ declare v jsonb := pg_temp.crew_reads(pg_temp.job_of('r5t', '85300001')); begin
+  assert v->>'start' = pg_temp.day(3)::text and (v->>'days')::numeric = 2 and v->'booking_days' = to_jsonb(array[pg_temp.day(3), pg_temp.day(4)]),
+    'the office reads the whole job: ' || v::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- A job of one crew reads as before (its days as the job has them).
+select pg_temp.put('r5t', '85300011', 'R5-12', 3, 'Sky Onecrew', '555-010-0512', '12 Maple Rd', :'ca');
+select pg_temp.put('r5t', '85300012', 'R5-12', 4, 'Sky Onecrew', '555-010-0512', '12 Maple Rd', null);
+select pg_temp.import('r5t');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare v jsonb := pg_temp.crew_reads(pg_temp.job_of('r5t', '85300011')); begin
+  assert v->>'start' = pg_temp.day(3)::text and (v->>'days')::numeric = 2 and v->'booking_days' = to_jsonb(array[pg_temp.day(3), pg_temp.day(4)]),
+    'one crew, and a day with no crew: both days: ' || v::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+\echo '  ok R5 D2 D6 each crew reads its own days of a two-crew install'
+
+-- ---------------------------------------------------------------------------
 -- R5 D4 "An office-cancelled job that a ServiceMinder change brings back beside a later job of the
 -- same install the crew already started is never joined". A started job takes a job of its install
 -- not started that falls on its days, whichever begins first.
