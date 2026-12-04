@@ -137,7 +137,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         ) : null}
         {job.status === 'cancelled' && !job.cancelledByBooking && !fromBooking && job.bookings.length > 0 && job.quote && !job.actuals.some((a) => a.areaId) ? (
           <Banner tone="info" title="Cancelled, and no longer in ServiceMinder" id="cancelled-quote-waits">
-            Its signed quote waits on Jobs under Signed, waiting for a booking. When the customer books again, Koala puts it on the new install by itself when the estimate was made from their ServiceMinder visit; otherwise link it there.
+            Its signed quote waits on Jobs under Signed, waiting for a booking. When the customer books again, Koala puts it on the new install by itself only when the estimate was made from their ServiceMinder visit, the quote was not linked by hand, and the new install is their only one there; otherwise link it there.
           </Banner>
         ) : null}
         {job.status === 'cancelled' && !job.cancelledByBooking && fromBooking ? (
