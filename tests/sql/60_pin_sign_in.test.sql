@@ -10,7 +10,7 @@
 \set mail  '00000000-0000-0000-0000-0000000006a3'
 
 insert into auth.users (id) values (:'owner'), (:'crew'), (:'mail');
--- As origin/main's code inserts a profile (invite, demo seed): without the new column.
+-- As origin/main's code inserts a profile (the invite): without the new column.
 insert into profiles (id, role, full_name, email) values
   (:'owner', 'owner', 'Owner PIN', 'owner.pin@example.com'),
   (:'mail', 'estimator', 'Email Person', 'email.person@example.com');

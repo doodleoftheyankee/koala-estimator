@@ -4,6 +4,7 @@ import Dexie, { type Table } from 'dexie';
 import { z } from 'zod';
 import { fieldAppointmentSchema, type FieldAppointment } from '@/lib/appointments/wire';
 import type { PricingBundle, Role, Tier } from '@/lib/pricing';
+import { DEMO_ESTIMATE_PREFIX } from '@/lib/sync/demo';
 import type { EstimateDraft } from '@/lib/sync/draft';
 import { CREW_DB_NAME, FIELD_DB_NAME, purgeAppointmentCopies } from './appointmentCopies';
 import type { SavedRoofLookup } from './savedLookups';
@@ -166,6 +167,80 @@ export async function keepOnlyRoofLookupsOf(userId: string): Promise<void> {
 }
 
 /**
+ * Estimates removed from Koala for good (the old demo's, lib/sync/demo.ts): what the phone told
+ * their owner, once, in the Field app (app/field/FieldApp.tsx), until they dismiss it. One meta row
+ * per owner, counting every copy removed and naming the first few.
+ */
+export interface RemovedNotice {
+  count: number;
+  names: string[];
+}
+
+const REMOVED_PREFIX = 'removedEstimates:';
+const REMOVED_NAMES = 20;
+const removedNoticeSchema = z.object({ count: z.number().int().positive(), names: z.array(z.string()) });
+
+/** The meta key of the notice for a person's removed estimates. */
+export function removedNoticeKey(userId: string): string {
+  return `${REMOVED_PREFIX}${userId}`;
+}
+
+/** The person's notice of removed estimates, or null when there is none to show. */
+export async function getRemovedNotice(userId: string): Promise<RemovedNotice | null> {
+  const parsed = removedNoticeSchema.safeParse(await getMeta<unknown>(removedNoticeKey(userId)));
+  return parsed.success ? parsed.data : null;
+}
+
+/** The person read the notice: it is not shown again. */
+export async function dismissRemovedNotice(userId: string): Promise<void> {
+  await db().meta.delete(removedNoticeKey(userId));
+}
+
+/** What the notice calls a removed copy: the customer, else the street, as the list did. */
+function copyName(e: LocalEstimate): string {
+  const name = `${e.draft?.customer?.firstName ?? ''} ${e.draft?.customer?.lastName ?? ''}`.trim();
+  return name || e.draft?.property?.street?.trim() || 'New customer';
+}
+
+/**
+ * Removes the phone's copies of estimates that were removed from Koala for good (the server said so
+ * when one was sent, or it is one of the old demo's), with their photos and their saved roof
+ * lookups, and tells each copy's owner once. Nothing on the phone can save them any more, so they
+ * never stay to say "Needs fixing" for good. Anything else on the phone is left as it is.
+ */
+export async function dropEstimateCopies(ids: readonly string[]): Promise<void> {
+  if (!ids.length) return;
+  const keys = [...ids];
+  await db().transaction('rw', [db().estimates, db().photos, db().roofLookups, db().meta], async () => {
+    const copies = (await db().estimates.bulkGet(keys)).filter((e): e is LocalEstimate => Boolean(e));
+    await db().estimates.bulkDelete(keys);
+    await db().photos.where('estimateId').anyOf(keys).delete();
+    await db().roofLookups.where('estimateId').anyOf(keys).delete();
+    const byOwner = new Map<string, string[]>();
+    for (const c of copies) byOwner.set(c.ownerId, [...(byOwner.get(c.ownerId) ?? []), copyName(c)]);
+    for (const [owner, names] of byOwner) {
+      const prev = await getRemovedNotice(owner);
+      const notice: RemovedNotice = { count: (prev?.count ?? 0) + names.length, names: [...(prev?.names ?? []), ...names].slice(0, REMOVED_NAMES) };
+      await setMeta(removedNoticeKey(owner), notice);
+    }
+  });
+}
+
+/**
+ * Every copy of an old demo estimate (ids de000000-…, deleted from production) still on this phone
+ * goes, whatever its state and whoever's it is: a copy synced before the cleanup, one turned
+ * "Needs fixing" by the server's refusal, one waiting to be sent (it would only be refused). Their
+ * photos and saved roof lookups go too, also those left behind by a copy already gone. Runs each
+ * time the Field app opens (switchUser); after the first time there is nothing left to remove.
+ */
+export async function purgeDemoEstimates(): Promise<void> {
+  const demo = await db().estimates.where('id').startsWithIgnoreCase(DEMO_ESTIMATE_PREFIX).primaryKeys();
+  await dropEstimateCopies(demo);
+  await db().photos.where('estimateId').startsWithIgnoreCase(DEMO_ESTIMATE_PREFIX).delete();
+  await db().roofLookups.where('estimateId').startsWithIgnoreCase(DEMO_ESTIMATE_PREFIX).delete();
+}
+
+/**
  * When a different user signs in on this device, drop the previous user's *synced* copies
  * (they are safe on the server) and the cached bundle. Unsynced work is kept, hidden, until
  * its owner signs back in, so nothing typed in an attic is ever lost. Booked visits are only ever
@@ -173,6 +248,7 @@ export async function keepOnlyRoofLookupsOf(userId: string): Promise<void> {
  * addresses never stay on a shared phone for the next person), here and in the crew app's database
  * (a crew member's installs left on a tablet the estimator now uses: the crew app's own purge never
  * runs here). The satellite lookups saved on the phone (P1-B) go the same way: everyone's but theirs.
+ * And any copy of an old demo estimate still on the phone goes, every time (purgeDemoEstimates).
  */
 export async function switchUser(profile: CachedProfile): Promise<void> {
   const prev = await getMeta<CachedProfile>(META.profile);
@@ -188,5 +264,6 @@ export async function switchUser(profile: CachedProfile): Promise<void> {
   await db().meta.where('key').startsWith(APPOINTMENTS_PREFIX).and((r) => r.key !== mine).delete();
   await keepOnlyRoofLookupsOf(profile.userId);
   await purgeAppointmentCopies(profile.userId, { databases: [CREW_DB_NAME] });
+  await purgeDemoEstimates();
   await setMeta(META.profile, profile);
 }

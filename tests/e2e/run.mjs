@@ -3634,6 +3634,77 @@ step('blower door: the office job page shows the readings, the tier and the vent
   );
 }
 
+step('Insights before anything is learned: one plain card; a real nightly run and "Run learning now" with an expired quote and no verified job keep it');
+{
+  // Insights before anything is learned: one plain card, the empty sections folded away under it.
+  check(psql('select count(*) from learning_runs') === '0', 'no learning run yet');
+  check(psql("select count(*) from jobs where status = 'completed'") === '1' && psql('select count(*) from job_actuals where verified_at is not null') === '0', "the crew's job is completed, its actuals not verified yet");
+  await op.goto(BASE + '/admin/learning');
+  const nothingYet = op.getByRole('heading', { name: 'Learning starts once real jobs are verified' });
+  await nothingYet.waitFor();
+  check(true, 'Insights says "Learning starts once real jobs are verified"');
+  check(!(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and the sections are folded away under it, not shown empty');
+  await op.screenshot({ path: SHOTS + '18c-learning-empty.png', fullPage: true });
+  // As on production after the demo was removed: a draft quoted twice whose v1 was superseded and
+  // whose v2 expired a month after it was sent. An estimate whose newest quote expired is a lost
+  // quote to the win model, so the nightly run's win-model run counts it as used (jobs_used) while
+  // it trains nothing. Its quotes are copies of the signed quote's content, inserted as they stand
+  // (never updated); invented customer.
+  const XC = '7c000000-0000-4000-8000-0000000000c1';
+  const XE = '7c000000-0000-4000-8000-0000000000e1';
+  const xQuote = (v, status, sentDaysAgo, expiresDaysAgo) =>
+    `insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_at, sent_by, sent_to_email) ` +
+    `select '7c000000-0000-4000-8000-0000000000a${v}', '${XE}', ${v}, '${status}', '${XE}/v${v}.pdf', pdf_sha256, snapshot, 'e2e-expired-v${v}', ` +
+    `now() - interval '${expiresDaysAgo} days', now() - interval '${sentDaysAgo} days', '${OWNER.id}', 'alex.sample@example.com' from quotes where status = 'signed'; `;
+  psql(
+    `insert into customers (id, first_name, last_name, email, phone) values ('${XC}', 'Alex', 'Sample', 'alex.sample@example.com', '(555) 010-0142'); ` +
+      `insert into properties (id, customer_id, street, city, zip) values ('7c000000-0000-4000-8000-0000000000d1', '${XC}', '12 Example Rd', 'Newark', '19711'); ` +
+      `insert into estimates (id, customer_id, property_id, estimator_id, status, coefficient_set_id, pricing_snapshot, pricing_snapshot_hash) ` +
+      `select '${XE}', '${XC}', '7c000000-0000-4000-8000-0000000000d1', '${OWNER.id}', 'draft', id, '{}', 'e2e-expired' from coefficient_sets where status = 'active'; ` +
+      xQuote(1, 'superseded', 40, 10) +
+      xQuote(2, 'expired', 32, 2),
+  );
+  const quotesMd5 = "select md5(string_agg(q::text, '' order by q.id)) from quotes q";
+  const quotesBefore = psql(quotesMd5);
+  // Tonight's run, the real one, on that data.
+  const cron0 = await fetch(BASE + '/api/cron/nightly', { method: 'POST', headers: { Authorization: `Bearer ${process.env.CRON_SECRET}` } });
+  const s0 = await cron0.json();
+  console.log('  cron', cron0.status, JSON.stringify({ expiredQuotes: s0.expiredQuotes, calibration: s0.calibration?.jobsUsed, winModel: s0.winModel && { nQuotes: s0.winModel.nQuotes, trained: s0.winModel.trained, reason: s0.winModel.reason } }));
+  check(cron0.status === 200 && s0.calibration.status === 'succeeded' && s0.winModel.status === 'succeeded', 'the nightly run succeeded');
+  check(s0.calibration.jobsConsidered === 0 && s0.calibration.jobsUsed === 0, 'with no verified job to learn from');
+  check(s0.winModel.nQuotes === 2 && s0.winModel.trained === false && /needs at least 40/.test(s0.winModel.reason), 'and 2 decided quotes (the expired one lost, the signed one won), too few to train');
+  check(
+    psql("select string_agg(kind || ':' || jobs_used, ',' order by kind) from learning_runs") === 'calibration:0,win_model:2',
+    'its win-model run records the 2 quotes as used (the run that used to end the empty state)',
+  );
+  check(psql('select count(*) from win_models') === '0' && psql("select string_agg(source || ':' || status, ',') from coefficient_sets") === 'seed:active', 'nothing was learned: no win model, the seed set only');
+  await op.reload();
+  await nothingYet.waitFor();
+  const card = (await op.locator('main').innerText()).replace(/\s+/g, ' ');
+  check(/Last checked .+: no verified jobs to learn from yet\./.test(card), 'after that nightly run, the card stays and says when it last checked');
+  check(!(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and the sections stay folded away');
+  await op.screenshot({ path: SHOTS + '18d-learning-empty-after-nightly.png', fullPage: true });
+  await op.getByText('Show the details: prices, history and the run log').click();
+  await op.getByRole('heading', { name: 'Active coefficients (v1)' }).waitFor();
+  check((await op.getByText('Price suggestions start after 40 decided quotes (you have 2).').count()) === 1, 'the details open on a tap, and count the 2 decided quotes');
+  // "Run learning now" on the card: the same run by hand, the same answer.
+  await op.reload();
+  await nothingYet.waitFor();
+  await op.getByRole('button', { name: 'Run learning now' }).click();
+  const ranNow = op.locator('[aria-live="polite"]').filter({ hasText: 'Learning run finished' });
+  await ranNow.waitFor({ timeout: 120000 });
+  check(!(await ranNow.innerText()).includes('with problems'), `the run by hand finished cleanly: ${(await ranNow.innerText()).trim()}`);
+  check(psql("select string_agg(kind || ':' || jobs_used, ',' order by kind, started_at) from learning_runs") === 'calibration:0,calibration:0,win_model:2,win_model:2', '"Run learning now" records the same two runs');
+  check((await nothingYet.count()) === 1, 'and the card stays after the run');
+  await op.reload();
+  await nothingYet.waitFor();
+  check((await op.getByText('Learning starts once real jobs are verified').count()) === 1 && !(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible()), 'and after a reload, still folded away');
+  check(psql(quotesMd5) === quotesBefore, 'no quote changed (md5 of every quotes row the same before and after both runs)');
+  // Back to before this step: no learning run, and no such draft (the later steps count from there).
+  psql(`delete from learning_runs; delete from quotes where estimate_id = '${XE}'; delete from estimates where id = '${XE}'; delete from customers where id = '${XC}'`);
+  check(psql('select count(*) from learning_runs') === '0' && psql(`select count(*) from estimates where id = '${XE}'`) === '0', 'the runs and the expired draft are removed again');
+}
+
 step('office verifies the actuals');
 await op.goto(BASE + '/jobs/' + jobId);
 await op.screenshot({ path: SHOTS + '18-job-actuals.png', fullPage: true });
@@ -3649,6 +3720,130 @@ check((await op.getByRole('button', { name: 'Unverify' }).count()) === 1, 'the o
 await op.screenshot({ path: SHOTS + '18b-job-verified.png', fullPage: true });
 check(psql(`select count(*) from audit_log where table_name = 'job_actuals'`) !== '0', 'actuals changes are audited');
 
+step('demo off: no demo sign-in or seed route, a demo estimate cannot come back, the estimator filter lists active people only');
+{
+  // The one-tap demo sign-in and the demo seed route are gone (removed, not merely switched off).
+  const login = await (await fetch(BASE + '/login')).text();
+  check(!login.includes('/auth/demo') && !/tap to sign in as/i.test(login), 'the sign-in page has no demo accounts');
+  for (const [method, url] of [['GET', '/auth/demo?as=owner'], ['POST', '/auth/demo']]) {
+    const res = await fetch(BASE + url, { method, redirect: 'manual' });
+    check(res.status === 404, `${method} ${url} is gone: ${res.status}`);
+  }
+  const seedOut = await fetch(BASE + '/api/demo/seed?key=' + process.env.CRON_SECRET, { redirect: 'manual' });
+  check(seedOut.status === 401, `/api/demo/seed is no longer public: signed out, ${seedOut.status}`);
+  const seedIn = await octx.request.get(BASE + '/api/demo/seed?key=' + process.env.CRON_SECRET, { maxRedirects: 0 });
+  check(seedIn.status() === 404, `and signed in as the owner it does not exist: ${seedIn.status()}`);
+  // A phone still holding a copy of a deleted demo estimate (id de000000-…) cannot bring it back.
+  const demoSync = await ctx.request.post(BASE + '/api/sync', {
+    data: { mutationId: crypto.randomUUID(), baseRowVersion: null, draft: { id: 'de000000-0000-4000-8000-0000000000e2' } },
+  });
+  const demoBody = await demoSync.json();
+  check(demoSync.status() === 409 && demoBody.status === 'invalid' && /demo/i.test(demoBody.error), `the sync of a demo estimate is refused with a 409: ${demoSync.status()} ${JSON.stringify(demoBody)}`);
+  check(psql("select count(*) from estimates where id::text like 'de000000-%'") === '0', 'and no demo estimate is in the database');
+  // A phone that kept copies of demo estimates (opened from /estimates before the cleanup): opening
+  // the Field app takes them off, with their photos and saved lookups, and says so once; one the
+  // server refuses later goes the same way. Never "Needs fixing" or "Needs a look" for good.
+  {
+    const dctx = await browser.newContext(phone);
+    await dctx.addCookies([sessionCookie(EST)]);
+    const dp = await dctx.newPage();
+    dp.on('pageerror', (e) => logs.push('DEMO COPY PAGEERROR ' + e.message));
+    await dp.goto(BASE + '/field');
+    await dp.getByRole('heading', { name: 'Estimates' }).waitFor();
+    await dp.locator('main button[data-status]').first().waitFor({ timeout: 20000 }); // the estimator's own, pulled from the server
+    /** Copies one of the phone's estimates as a demo estimate's copy (and a photo and a saved lookup of it), straight into IndexedDB. */
+    const putDemoCopies = (copies) =>
+      dp.evaluate(async (copies) => {
+        const idb = await new Promise((res, rej) => {
+          const r = indexedDB.open('koala-estimator');
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+        const all = await new Promise((res) => {
+          const t = idb.transaction('estimates').objectStore('estimates').getAll();
+          t.onsuccess = () => res(t.result);
+        });
+        const real = all.find((e) => !e.id.startsWith('de000000-'));
+        const tx = idb.transaction(['estimates', 'photos', 'roofLookups'], 'readwrite');
+        for (const c of copies) {
+          const copy = structuredClone(real);
+          Object.assign(copy, { id: c.id, syncState: c.state, lastError: c.error ?? null, mutationId: crypto.randomUUID(), updatedAt: '2026-11-02T15:00:00.000Z' });
+          copy.draft = { ...copy.draft, id: c.id, customer: { ...copy.draft.customer, firstName: c.first, lastName: 'Demo' }, property: { ...copy.draft.property, street: '9 Sample Ct' } };
+          tx.objectStore('estimates').put(copy);
+          tx.objectStore('photos').put({ id: crypto.randomUUID(), estimateId: c.id, areaId: copy.draft.areas[0]?.id ?? 'a', ownerId: copy.ownerId, takenAt: copy.updatedAt, blob: new Blob(['x']), thumb: new Blob(['x']), width: 1, height: 1, state: 'pending', lastError: null });
+          tx.objectStore('roofLookups').put({ key: `${c.id}|9 sample ct`, ownerId: copy.ownerId, estimateId: c.id, address: '9 Sample Ct', addressKeys: ['9 sample ct'], lookupId: crypto.randomUUID(), unsent: null, savedAt: copy.updatedAt });
+        }
+        await new Promise((res, rej) => {
+          tx.oncomplete = res;
+          tx.onerror = () => rej(tx.error);
+        });
+        idb.close();
+      }, copies);
+    /** What of the old demo is on the phone: estimates, photos and saved lookups. */
+    const demoOnPhone = () =>
+      dp.evaluate(async () => {
+        const idb = await new Promise((res) => {
+          const r = indexedDB.open('koala-estimator');
+          r.onsuccess = () => res(r.result);
+        });
+        const out = {};
+        for (const [store, field] of [['estimates', 'id'], ['photos', 'estimateId'], ['roofLookups', 'estimateId']]) {
+          const rows = await new Promise((res) => {
+            const t = idb.transaction(store).objectStore(store).getAll();
+            t.onsuccess = () => res(t.result);
+          });
+          out[store] = rows.filter((r) => String(r[field]).startsWith('de000000-')).length;
+        }
+        idb.close();
+        return out;
+      });
+    const DEMO_ERROR = 'This is an estimate from the old demo. The demo was removed, so it can’t be saved.';
+    await putDemoCopies([
+      { id: 'de000000-0000-4000-8000-0000000000a1', state: 'synced', first: 'Dana' },
+      { id: 'de000000-0000-4000-8000-0000000000a2', state: 'invalid', first: 'Dana J', error: DEMO_ERROR },
+    ]);
+    check(JSON.stringify(await demoOnPhone()) === '{"estimates":2,"photos":2,"roofLookups":2}', 'a phone holding 2 demo copies (one refused before), with a photo and a saved lookup each');
+    await dp.reload();
+    const removedBanner = dp.getByRole('status').filter({ hasText: 'Removed from this phone' });
+    await removedBanner.waitFor();
+    const removedText = (await removedBanner.innerText()).replace(/\s+/g, ' ');
+    check(removedText.includes('2 estimates from the old demo: Dana Demo and Dana J Demo.'), `opening the Field app takes the demo copies off and says so: "${removedText}"`);
+    check(JSON.stringify(await demoOnPhone()) === '{"estimates":0,"photos":0,"roofLookups":0}', 'with their photos and saved lookups');
+    const listText = (await dp.locator('main').innerText()).replace(/\s+/g, ' ');
+    check(!listText.includes('Needs a look') && !listText.includes('Needs fixing') && !listText.includes('9 Sample Ct'), 'no demo row is left, and nothing says "Needs a look" or "Needs fixing"');
+    await dp.screenshot({ path: SHOTS + '18c-field-demo-copies-removed.png' });
+    await removedBanner.getByRole('button', { name: 'OK' }).click();
+    await removedBanner.waitFor({ state: 'detached' });
+    await dp.reload();
+    await dp.getByRole('heading', { name: 'Estimates' }).waitFor();
+    await dp.locator('main button[data-status]').first().waitFor();
+    check((await dp.getByText('Removed from this phone').count()) === 0, 'once read, the notice is not shown again');
+    // A copy edited and waiting to be sent while the app was open (it arrived after the app opened):
+    // the server refuses it, and it goes the same way.
+    const refused = dp.waitForResponse((r) => r.url().endsWith('/api/sync') && r.request().postData()?.includes('de000000-0000-4000-8000-0000000000a3'), {
+      timeout: 90000, // a background sync already running sends it on the next one
+    });
+    await putDemoCopies([{ id: 'de000000-0000-4000-8000-0000000000a3', state: 'pending', first: 'Dana K' }]);
+    await dp.getByRole('button', { name: 'Sync now' }).click();
+    check((await refused).status() === 409, 'the server refuses the queued demo copy');
+    await removedBanner.waitFor();
+    const refusedText = (await removedBanner.innerText()).replace(/\s+/g, ' ');
+    check(refusedText.includes('Dana K Demo was an estimate from the old demo.'), `and the phone takes it off and says so: "${refusedText}"`);
+    check(JSON.stringify(await demoOnPhone()) === '{"estimates":0,"photos":0,"roofLookups":0}', 'with its photo and saved lookup');
+    check(psql("select count(*) from estimates where id::text like 'de000000-%'") === '0', 'and still no demo estimate is in the database');
+    await dctx.close();
+  }
+  // A deactivated person (as the old demo logins are) is not offered in the estimator filter.
+  const FORMER = '44444444-4444-4444-8444-444444444444';
+  psql(`insert into auth.users (id, email) values ('${FORMER}', 'former.estimator@example.com'); insert into profiles (id, role, full_name, email, active) values ('${FORMER}', 'estimator', 'Fran Former', 'former.estimator@example.com', false)`);
+  await op.goto(BASE + '/estimates');
+  const filter = op.getByRole('group', { name: 'Estimator' });
+  await filter.waitFor();
+  const offered = await filter.innerText();
+  check(offered.includes('Eddie Estimator') && !offered.includes('Fran Former'), `the estimator filter offers active people only: ${offered.replace(/\s+/g, ' ')}`);
+  psql(`delete from profiles where id = '${FORMER}'; delete from auth.users where id = '${FORMER}'`);
+}
+
 step('nightly learning run (cron)');
 const unauth = await fetch(BASE + '/api/cron/nightly', { method: 'POST' });
 check(unauth.status === 401, 'cron refuses a request without the secret');
@@ -3661,6 +3856,9 @@ check(psql('select count(*) from learning_runs') !== '0', 'learning run recorded
 step('owner learning dashboard');
 await op.goto(BASE + '/admin/learning');
 await op.getByRole('heading', { name: 'Insights' }).waitFor();
+check(Number(psql("select coalesce(max(jobs_used), 0) from learning_runs where kind = 'calibration'")) > 0, 'the nightly run learned from the verified job');
+check((await op.getByText('Learning starts once real jobs are verified').count()) === 0, 'after the first learning run that used a verified job, the empty state is gone');
+check(await op.getByRole('heading', { name: 'Active coefficients (v1)' }).isVisible(), 'and the full page shows');
 await op.screenshot({ path: SHOTS + '19-learning.png', fullPage: true });
 await op.getByRole('button', { name: 'Run learning now' }).click();
 await op.getByRole('button', { name: 'Run learning now' }).waitFor({ timeout: 120000 });

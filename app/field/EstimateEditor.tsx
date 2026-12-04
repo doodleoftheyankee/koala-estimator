@@ -105,6 +105,14 @@ export function EstimateEditor({
     }
   }, [record]);
 
+  // The copy left the phone while open (Koala removed it for good: an old demo estimate the server
+  // refused): back to the list, which says so, instead of "Opening the estimate" for good.
+  const shown = useRef(false);
+  useEffect(() => {
+    if (record) shown.current = true;
+    else if (shown.current) onBack();
+  }, [record, onBack]);
+
   const priced: PricingResult = useMemo(() => {
     if (!bundle || !draft) return null;
     const areas = priceableAreas(draft);

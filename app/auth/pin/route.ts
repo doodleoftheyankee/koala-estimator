@@ -1,6 +1,6 @@
 // POST /auth/pin {id, pin, next?} (JSON, from the PIN pad on the sign-in page): signs in a person
-// listed for PIN sign-in, like /auth/demo, and answers where to go: `next` when the sign-in page
-// was opened for a page, else the role's home (crew: /crew, never a priced page). The session
+// listed for PIN sign-in and answers where to go: `next` when the sign-in page was opened for a
+// page, else the role's home (crew: /crew, never a priced page). The session
 // cookie is set on this answer; the page then opens the address.
 //
 // The lockout comes first and every refusal reads like a wrong PIN, so nothing says whether a name

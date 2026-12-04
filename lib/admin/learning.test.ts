@@ -30,6 +30,7 @@ import {
   groupByKind,
   hasAccuracy,
   isStalledRun,
+  nothingLearned,
   isStepLimitedNote,
   jobTypeLabel,
   KIND_HELP,
@@ -893,5 +894,24 @@ describe('Insights words the nightly run in the business zone (release review C 
       'Runs nightly at about 11:15 PM Pacific (12:15 AM while daylight saving time is on). All times on this page are Pacific.',
     );
     expect(words('America/Phoenix')).toBe('Runs nightly at about 12:15 AM Mountain. All times on this page are Mountain.');
+  });
+});
+
+describe('nothingLearned: the Insights empty state', () => {
+  const none = { calibrationsThatUsedJobs: 0, winRunsWithEnoughQuotes: 0, activeWinModel: false, setSources: ['seed'] };
+  it('a database with only the seed set and no run that used data has learned nothing', () => {
+    expect(nothingLearned(none)).toBe(true);
+    expect(nothingLearned({ ...none, setSources: [] })).toBe(true);
+  });
+  it('nightly runs that learned nothing do not count: 0 verified jobs, or fewer decided quotes than the win model needs', () => {
+    // Such runs are recorded (the win-model run with jobs_used = its decided quotes, e.g. 1 for one
+    // expired quote), but the page counts neither (app/admin/learning/page.tsx), so both stay 0.
+    expect(nothingLearned({ ...none, calibrationsThatUsedJobs: 0, winRunsWithEnoughQuotes: 0 })).toBe(true);
+  });
+  it('learned: a calibration that used verified jobs, a win-model run with the quotes it needs, a live win model, or a set that is not a seed', () => {
+    expect(nothingLearned({ ...none, calibrationsThatUsedJobs: 1 })).toBe(false);
+    expect(nothingLearned({ ...none, winRunsWithEnoughQuotes: 1 })).toBe(false);
+    expect(nothingLearned({ ...none, activeWinModel: true })).toBe(false);
+    for (const source of ['nightly', 'manual', 'rollback']) expect(nothingLearned({ ...none, setSources: ['seed', source] })).toBe(false);
   });
 });
