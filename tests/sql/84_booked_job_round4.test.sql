@@ -1,0 +1,209 @@
+-- Booked installs are jobs (20261205000001_booked_jobs.sql): the scenarios a fourth review found
+-- wrong, each as it now goes, installs scheduled in ServiceMinder. Each section names the defect it
+-- shows fixed. Every quotes row is the same, md5 for md5, across every import, link, split, merge and
+-- cancel (signing writes the quote as the sign route does, nothing more), and every appointments row
+-- across what is not an import or a visit's link. Made-up people, 555 numbers and example streets
+-- only. Each section imports bookings of its own source, on days counted from today (New York); a
+-- section about a weekend counts from the next Friday or Monday, so the file reads the same on any
+-- day it runs.
+
+\set office '00000000-0000-0000-0000-0000000009b2'
+\set crewa  '00000000-0000-0000-0000-0000000009b4'
+\set crewb  '00000000-0000-0000-0000-0000000009b5'
+\set est    '00000000-0000-0000-0000-0000000009b6'
+\set ca     'a8900000-0000-0000-0000-000000000001'
+\set cb     'a8900000-0000-0000-0000-000000000002'
+
+insert into auth.users (id) values (:'office'), (:'crewa'), (:'crewb'), (:'est');
+insert into profiles (id, role, full_name) values
+  (:'office', 'office', 'Office R4'), (:'crewa', 'crew', 'Crew Lead R4-A'), (:'crewb', 'crew', 'Crew Lead R4-B'), (:'est', 'estimator', 'Estimator R4');
+insert into crews (id, name, size, blended_hourly_cost) values (:'ca', 'Crew R4-A', 2, 35), (:'cb', 'Crew R4-B', 2, 35);
+insert into crew_members (crew_id, profile_id, is_lead) values (:'ca', :'crewa', true), (:'cb', :'crewb', true);
+insert into app_settings (key, value) values ('schedule.source', '"serviceminder"')
+on conflict (key) do update set value = excluded.value;
+
+create function pg_temp.quotes_md5() returns text language sql as $$
+  select md5(coalesce(string_agg(row_to_json(q)::text, ',' order by q.id), '')) from quotes q
+$$;
+create function pg_temp.appts_md5() returns text language sql as $$
+  select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a
+$$;
+create function pg_temp.mark() returns void language sql as $$
+  select set_config('r4.quotes', pg_temp.quotes_md5(), false), set_config('r4.appts', pg_temp.appts_md5(), false)
+$$;
+create function pg_temp.quotes_same() returns boolean language sql as $$ select pg_temp.quotes_md5() = current_setting('r4.quotes') $$;
+create function pg_temp.appts_same() returns boolean language sql as $$ select pg_temp.appts_md5() = current_setting('r4.appts') $$;
+
+-- Today, and a day n days from today (New York), at noon there (or another hour), as a ServiceMinder start.
+create function pg_temp.today() returns date language sql as $$ select (now() at time zone 'America/New_York')::date $$;
+create function pg_temp.at(n int, p_hour int default 12) returns text language sql as $$
+  select ((pg_temp.today() + n)::timestamp + make_interval(hours => p_hour)) at time zone 'America/New_York' || ''
+$$;
+create function pg_temp.day(n int) returns date language sql as $$ select pg_temp.today() + n $$;
+-- Days from today to the next given weekday (ISO: 1 Monday ... 5 Friday), at least 3 days away.
+create function pg_temp.next_dow(p_dow int) returns int language sql as $$
+  select 3 + ((p_dow - extract(isodow from pg_temp.today() + 3)::int + 7) % 7)
+$$;
+
+create temp table r4_file (src text not null, ext text not null, seq serial, r jsonb not null, primary key (src, ext));
+create function pg_temp.put(p_src text, p_ext text, p_contact text, p_day int, p_name text, p_phone text, p_street text,
+                            p_crew text, p_extra jsonb default '{}', p_service text default 'Residential Retrofit')
+returns void language sql as $$
+  insert into r4_file (src, ext, r) values (p_src, p_ext, jsonb_build_object(
+    'external_id', p_ext, 'external_contact_id', p_contact, 'service', p_service, 'kind', 'install',
+    'starts_at', pg_temp.at(p_day), 'duration_minutes', 480, 'duration_text', '8 hours', 'timeframe', '7:00 AM - 7:30 AM',
+    'customer_name', p_name, 'email', null, 'phone', p_phone, 'street', p_street, 'street2', null,
+    'city', 'Newark', 'state', 'DE', 'zip', '19713', 'parts', '["Air Sealing"]'::jsonb,
+    'crew_parts', '["Air Sealing"]'::jsonb, 'agent_name', 'Agent Example', 'additional_agents', '[]'::jsonb,
+    'assigned_profile_id', null, 'crew_id', p_crew, 'notes', null, 'flash_message', null, 'constraints_text', null,
+    'custom_fields', '{}'::jsonb) || p_extra)
+  on conflict (src, ext) do update set r = excluded.r
+$$;
+create function pg_temp.visit(p_src text, p_ext text, p_contact text, p_day int, p_name text, p_phone text, p_street text)
+returns void language sql as $$
+  select pg_temp.put(p_src, p_ext, p_contact, p_day, p_name, p_phone, p_street, null,
+                     jsonb_build_object('kind', 'estimate', 'service', 'Home Evaluation', 'duration_minutes', 60), 'Home Evaluation')
+$$;
+create function pg_temp.mv(p_src text, p_ext text, p_patch jsonb) returns void language sql as $$
+  update r4_file set r = r || p_patch where src = p_src and ext = p_ext
+$$;
+create function pg_temp.drop_row(p_src text, p_ext text) returns void language sql as $$
+  delete from r4_file where src = p_src and ext = p_ext
+$$;
+create function pg_temp.import(p_src text) returns jsonb language sql as $$
+  select appointments_apply_import(
+    jsonb_build_object('source', p_src, 'filename', p_src || '.csv', 'window_start', (pg_temp.today() - 30)::text,
+                       'window_end', (pg_temp.today() + 60)::text, 'tz', 'America/New_York'),
+    coalesce((select jsonb_agg(r order by seq) from r4_file where src = p_src), '[]'))
+$$;
+create function pg_temp.appt(p_src text, p_ext text) returns uuid language sql security definer as $$
+  select id from public.appointments where source = p_src and external_id = p_ext
+$$;
+create function pg_temp.job_of(p_src text, p_ext text) returns uuid language sql security definer as $$
+  select b.job_id from public.job_bookings b where b.appointment_id = pg_temp.appt(p_src, p_ext)
+$$;
+create function pg_temp.job(p_src text, p_ext text) returns jobs language sql as $$
+  select j from jobs j where j.id = pg_temp.job_of(p_src, p_ext)
+$$;
+create function pg_temp.jobs_of(p_src text) returns uuid[] language sql security definer as $$
+  select coalesce(array_agg(distinct b.job_id), '{}') from public.job_bookings b join public.appointments a on a.id = b.appointment_id where a.source = p_src
+$$;
+grant execute on function pg_temp.job_of(text, text), pg_temp.appt(text, text), pg_temp.jobs_of(text) to authenticated;
+-- The job cards (booked or signed) a crew's phone lists as to do for a source's houses.
+create function pg_temp.crew_cards(p_src text) returns int language sql as $$
+  select count(distinct x.job_id)::int
+    from (select v.job_id from crew_booked_job_view v where v.status in ('scheduled', 'in_progress')
+          union all
+          select v.job_id from crew_job_view v where v.status in ('scheduled', 'in_progress')) x
+   where x.job_id = any (pg_temp.jobs_of(p_src))
+$$;
+create function pg_temp.as_who(p_who text) returns void language sql as $$ select set_config('request.jwt.claim.sub', p_who, false) $$;
+-- Quote n, sent, for a customer at a street (ZIP 19713), on an estimate with one area.
+create function pg_temp.quote(n int, p_first text, p_phone text, p_street text) returns uuid language plpgsql as $$
+declare k text := lpad(n::text, 2, '0');
+begin
+  insert into customers (id, first_name, last_name, phone) values (('b8900000-0000-0000-0000-0000000000' || k)::uuid, p_first, 'Sample', p_phone);
+  insert into properties (id, customer_id, street, city, zip)
+  values (('b8900000-0000-0000-0000-0000000001' || k)::uuid, ('b8900000-0000-0000-0000-0000000000' || k)::uuid, p_street, 'Newark', '19713');
+  insert into estimates (id, customer_id, property_id, estimator_id, status, coefficient_set_id, pricing_snapshot, pricing_snapshot_hash, crew_id)
+  values (('e8900000-0000-0000-0000-0000000000' || k)::uuid, ('b8900000-0000-0000-0000-0000000000' || k)::uuid,
+          ('b8900000-0000-0000-0000-0000000001' || k)::uuid, '00000000-0000-0000-0000-0000000009b6', 'sent',
+          (select id from coefficient_sets where status = 'active'), '{}', 'r4-' || k, 'a8900000-0000-0000-0000-000000000001');
+  insert into estimate_areas (id, estimate_id, name, job_type, sqft)
+  values (('a8910000-0000-0000-0000-0000000000' || k)::uuid, ('e8900000-0000-0000-0000-0000000000' || k)::uuid, 'Main attic', 'attic', 900);
+  insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by, sent_at)
+  values (('f8900000-0000-0000-0000-0000000000' || k)::uuid, ('e8900000-0000-0000-0000-0000000000' || k)::uuid, 1, 'sent', 'x/v1.pdf',
+          'sha-r4-' || k, '{"options": [{"tier": "better", "crewDays": 2, "price": 5000}]}', 'r4-token-' || k, now() + interval '30 days',
+          '00000000-0000-0000-0000-0000000009b6', now() - interval '2 days');
+  return ('f8900000-0000-0000-0000-0000000000' || k)::uuid;
+end $$;
+create function pg_temp.estimate(n int) returns uuid language sql as $$ select ('e8900000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid $$;
+create function pg_temp.qid(n int) returns uuid language sql as $$ select ('f8900000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid $$;
+create function pg_temp.area(n int) returns uuid language sql as $$ select ('a8910000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid $$;
+grant execute on function pg_temp.estimate(int), pg_temp.qid(int), pg_temp.area(int) to authenticated;
+-- Quote n signed, as the sign route writes it (the hard rule's mark moves with it).
+create function pg_temp.sign(n int) returns uuid language plpgsql as $$
+begin
+  update quotes set status = 'signed', signed_tier = 'better', signed_price = 5000, signed_at = now(), signer_name = 'Signer Sample'
+   where id = pg_temp.qid(n);
+  perform pg_temp.mark();
+  return (select id from jobs where quote_id = pg_temp.qid(n));
+end $$;
+-- The office links a visit to an estimate, as the Schedule does.
+create function pg_temp.link_visit(p_src text, p_ext text, n int) returns boolean language plpgsql as $$
+declare ok boolean;
+begin
+  perform pg_temp.as_who('00000000-0000-0000-0000-0000000009b2');
+  set local role authenticated;
+  ok := link_appointment_estimate(pg_temp.appt(p_src, p_ext), pg_temp.estimate(n));
+  reset role;
+  perform pg_temp.as_who('');
+  perform set_config('r4.appts', pg_temp.appts_md5(), false);
+  return ok;
+end $$;
+create function pg_temp.quote_job(n int) returns uuid language sql as $$ select id from jobs where quote_id = pg_temp.qid(n) $$;
+
+select pg_temp.mark();
+
+-- ---------------------------------------------------------------------------
+-- R4 "Adding a day to a started job sets a permanent 'Booking moved' flag that nobody can clear".
+-- A started job keeps its first day; days added or taken off after it follow the bookings, and only
+-- a moved first day or another crew is flagged.
+-- ---------------------------------------------------------------------------
+select pg_temp.put('r4f', '84700001', 'R4-61', 3, 'Gil Sample', '555-010-0461', '30 Example Ter', :'ca');
+select pg_temp.put('r4f', '84700011', 'R4-62', 3, 'Hal Sample', '555-010-0462', '32 Example Ter', :'ca');
+select pg_temp.import('r4f');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  perform crew_set_job_status(pg_temp.job_of('r4f', '84700001'), 'in_progress');
+  perform crew_set_job_status(pg_temp.job_of('r4f', '84700011'), 'in_progress');
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- Gil: a second day booked; Hal: the booking lengthened to 2 days.
+select pg_temp.put('r4f', '84700002', 'R4-61', 4, 'Gil Sample', '555-010-0461', '30 Example Ter', :'ca');
+select pg_temp.mv('r4f', '84700011', '{"duration_minutes": 2880, "duration_text": "2 days"}');
+select pg_temp.import('r4f');
+do $$ declare j jobs; begin
+  j := pg_temp.job('r4f', '84700001');
+  assert pg_temp.job_of('r4f', '84700002') = j.id, 'Gil: the day joins the started job';
+  assert j.status = 'in_progress' and j.scheduled_start = pg_temp.day(3) and j.scheduled_days = 2 and j.booking_flag is null,
+    'Gil: two days, no flag: ' || row_to_json(j)::text;
+  j := pg_temp.job('r4f', '84700011');
+  assert j.scheduled_days = 2 and j.booking_flag is null, 'Hal: two days, no flag: ' || row_to_json(j)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert (select booking_flag from crew_booked_job_view where job_id = pg_temp.job_of('r4f', '84700001')) is null, 'the crew phone says nothing moved';
+  perform crew_set_job_status(pg_temp.job_of('r4f', '84700001'), 'completed');
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (pg_temp.job('r4f', '84700001')).booking_flag is null and (pg_temp.job('r4f', '84700001')).scheduled_days = 2, 'completed: two days, no flag';
+end $$;
+-- Hal: another crew, or the first day moved: flagged; back as it was: the flag goes.
+select pg_temp.mv('r4f', '84700011', jsonb_build_object('crew_id', :'cb'));
+select pg_temp.import('r4f');
+do $$ begin assert (pg_temp.job('r4f', '84700011')).booking_flag = 'changed_after_start', 'another crew: flagged'; end $$;
+select pg_temp.mv('r4f', '84700011', jsonb_build_object('crew_id', :'ca', 'starts_at', pg_temp.at(5)));
+select pg_temp.import('r4f');
+do $$ begin
+  assert (pg_temp.job('r4f', '84700011')).booking_flag = 'changed_after_start' and (pg_temp.job('r4f', '84700011')).scheduled_start = pg_temp.day(3),
+    'the first day moved: flagged, the job keeps its day';
+end $$;
+select pg_temp.mv('r4f', '84700011', jsonb_build_object('starts_at', pg_temp.at(3)));
+select pg_temp.import('r4f');
+do $$ begin
+  assert (pg_temp.job('r4f', '84700011')).booking_flag is null and (pg_temp.job('r4f', '84700011')).scheduled_days = 2, 'back on its day: no flag';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+\echo '  ok R4 a day added to a started job is not a moved booking'
+
+-- ---------------------------------------------------------------------------
+
+do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
+delete from app_settings where key = 'schedule.source';
+\echo '  ok'

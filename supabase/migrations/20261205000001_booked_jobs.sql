@@ -19,8 +19,10 @@
 --     is started (merge_booked_job), as a first import makes them.
 --   * The job's date, days and crew follow its bookings still booked (read-only in Koala): the first
 --     New York day, every day they cover (a booking lasting "2 days" covers two), the crew of the
---     earliest one that names a crew. A started job keeps its dates and is flagged
---     ('changed_after_start'). With no booking left: a job not started is cancelled
+--     earliest one that names a crew. A started job keeps its first day and crew, and is flagged
+--     ('changed_after_start') when ServiceMinder moves that day or changes the crew; a day added or
+--     taken off after the first is no move (a job under way follows its days). With no booking
+--     left: a job not started is cancelled
 --     (cancelled_by_booking; it reopens if the booking comes back, or when a booking of the same
 --     install is made again within 7 days); a started job is flagged ('booking_removed'). A job the
 --     office cancelled reopens when ServiceMinder changes its booking (date, crew, length, booked
@@ -332,8 +334,15 @@ begin
     if v_status = 'scheduled' then
       v_sched := v_start; v_sdays := v_days; v_jcrew := v_crew; v_flag := null;
     elsif v_status in ('in_progress', 'completed') then
-      v_flag := case when (j.scheduled_start, j.scheduled_days, j.crew_id) is not distinct from (v_start, v_days::numeric, v_crew)
-                     then null else 'changed_after_start' end;
+      -- A started job keeps the day it began on and its crew: only a moved first day or another
+      -- crew is a moved booking. A day added (or taken off) after the first is not: a job under way
+      -- follows its days; a completed one keeps them as they were.
+      if (j.scheduled_start, j.crew_id) is not distinct from (v_start, v_crew) then
+        v_flag := null;
+        if v_status = 'in_progress' then v_sdays := v_days; end if;
+      else
+        v_flag := 'changed_after_start';
+      end if;
     end if;
   else
     -- Nothing booked any more: a job not started is cancelled (its quote, if any, waits again for
