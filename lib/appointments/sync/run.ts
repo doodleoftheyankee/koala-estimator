@@ -432,11 +432,12 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
     ? `${plural(unlooked.ids.length, 'booked appointment')} the appointment list no longer has on these days (${idList(unlooked.ids)}) could not be looked for on later days, so ${lone ? 'it was' : 'they were'} kept as ${lone ? 'it was' : 'they were'} in Koala, not marked removed. ${unlooked.why}`
     : null;
   // No columns expected yet (the appointment list answered the test that turned updates on): this
-  // download is checked as a test would be. Without a question the appointments here have answers
-  // to, it would clear them, so each keeps its answers (custom_fields held) until a test reads the
-  // download; else its columns become the ones later updates expect (download_columns).
+  // download is checked as a test would be. Without a question the appointments it updates have
+  // answers to, it would clear them, so each keeps its answers (custom_fields held) until a test
+  // reads the download; else its columns become the ones later updates expect (download_columns).
   const unchecked = got.via === 'download' && (state?.expected_columns ?? null) === null;
-  const questionsKept = unchecked ? questionsNotSent(plan.parse.customColumns, planned.existing) : [];
+  const updates = new Set(plan.rows.map((r) => r.external_id));
+  const questionsKept = unchecked ? questionsNotSent(plan.parse.customColumns, planned.existing.filter((e) => updates.has(e.external_id))) : [];
   const questionsWords = questionsKept.length
     ? `${SOURCE_LABEL}'s download has no ${andList(questionsKept)} column${questionsKept.length === 1 ? '' : 's'}, which appointments in Koala have answers to. The connection was tested with the appointment list, so the download's columns were not known: each appointment keeps its answers. Test the connection again: a test that reads the download says what an update would clear.`
     : null;

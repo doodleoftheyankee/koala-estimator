@@ -467,7 +467,9 @@ describe('runServiceMinderSync', () => {
 
   it("turned on after such a test, a download with every question: its columns are the ones later updates expect, the status column too", async () => {
     store.state.expected_columns = null;
-    store.existing = await storedAsSample();
+    // An answer on an appointment this download does not update (gone from ServiceMinder) is not one it would clear.
+    const stored = await storedAsSample();
+    store.existing = [...stored, { ...stored[0]!, id: id(990), external_id: '70999', custom_fields: { 'Retired question': 'Yes' } }];
     mock.set({ scenario: { addColumns: { Status: { '90002': 'Cancelled', '90001': 'Scheduled' } } } });
     await runServiceMinderSync('now', deps());
     expect(store.applied[0]!.hold.fields).toEqual([]);
