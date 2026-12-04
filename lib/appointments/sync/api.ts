@@ -8,8 +8,9 @@
 //   POST /api/download/getdownload    {ApiKey, UserId, DownloadId}                   -> the file
 // At most 25,000 records a download, from RowId up in Id order: the next page starts at the highest
 // Id + 1. The data is complete for every appointment only when every page came (the last one not
-// full); the pages that came are complete for their Ids, and a page not ready yet is kept, so the
-// next update reads on from there.
+// full) holding the Records its status counted; the pages that came are complete for their Ids, and
+// a page not ready yet is kept, so the next update reads on from there. A page holding other than
+// its Records (cut short) is not used; a status without Records leaves the data not known complete.
 //
 // The appointment list (only when the download cannot be had: the user has no Reports access, the
 // queue is full, the download is not ready in time or cannot be read):
@@ -296,7 +297,14 @@ function maxId(page: Page): number | null {
   return max;
 }
 
-type Waited = { ready: true } | { ready: false; gone: boolean } | { error: ServiceMinderError };
+/** Ready, with the records the file holds as its status counts them (null: the status did not say). */
+type Waited = { ready: true; records: number | null } | { ready: false; gone: boolean } | { error: ServiceMinderError };
+
+/** A count ServiceMinder sends: a whole number from 0, else null. */
+function count(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*\d+\s*$/.test(v) ? Number(v) : NaN;
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
 
 async function waitReady(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, id: string, deadline: number): Promise<Waited> {
   for (let look = 0; ; look++) {
@@ -307,7 +315,7 @@ async function waitReady(deps: Required<ApiDeps>, creds: ServiceMinderCredential
     }
     const o = a.json && typeof a.json === 'object' ? (a.json as Record<string, unknown>) : null;
     if (!o) return { error: notJson('download status') };
-    if (o.Ready === true || o.Ready === 'true' || o.Ready === 1) return { ready: true };
+    if (o.Ready === true || o.Ready === 'true' || o.Ready === 1) return { ready: true, records: count(o.Records ?? o.RecordCount) };
     // A little longer each time: 1 s, 2 s, ... 5 s.
     const wait = Math.min(1000 * (look + 1), 5000);
     if (deps.now() + wait > deadline) return { ready: false, gone: false };
@@ -343,11 +351,16 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
   let rowId = from;
   // The data is as old as its first page: a kept download's is when its run started.
   let asOf = opts.asOf;
+  // A page whose status did not say how many records it holds: nothing read is known to be complete.
+  let uncounted = false;
+  const NOT_COUNTED = `${SM} did not say how many appointments its download holds, so Koala cannot tell that none is missing.`;
   /** What came before page `n`, which could not be had: complete for its Ids, or not at all when they are not numbers. */
   const partial = (why: string, next: PendingDownload | null = null): DownloadResult =>
-    pages.length > 0
-      ? { ok: true, page: join(pages), pages: pages.length, complete: true, incomplete: why, asOf, ids: { from, to: rowId - 1 }, pending: next }
-      : { ok: false, error: { kind: 'unavailable', message: why }, pending: null };
+    pages.length === 0
+      ? { ok: false, error: { kind: 'unavailable', message: why }, pending: null }
+      : uncounted
+        ? { ok: true, page: join(pages), pages: pages.length, complete: false, incomplete: `${why} ${NOT_COUNTED}`, asOf, ids: null, pending: next }
+        : { ok: true, page: join(pages), pages: pages.length, complete: true, incomplete: why, asOf, ids: { from, to: rowId - 1 }, pending: next };
 
   for (let n = firstPage; ; n++) {
     let id: string;
@@ -392,11 +405,19 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
     if (pages.length && page.header.length && page.header.join('\u0000') !== pages[0]!.header.join('\u0000')) {
       return partial(`Page ${n} of the download had other columns than the page before.`);
     }
+    // The file must hold the records its status counted: one cut short would mark the rest removed.
+    const held = page.rows.filter((r) => r.some((f) => f.trim() !== '')).length;
+    if (w.records !== null && held !== w.records) {
+      const what = `${pages.length ? `Page ${n} of the download` : `${SM}'s download`} held ${held === 1 ? '1 appointment' : `${held} appointments`}, but ${SM} said ${w.records}`;
+      return pages.length ? partial(`${what}, so that page was not used.`) : { ok: false, error: { kind: 'unavailable', message: `${what} (cut short), so it was not used.` }, pending: null };
+    }
+    if (w.records === null) uncounted = true;
     pages.push(page);
     if (pages.length === 1) asOf = askedAs;
     if (page.rows.length < deps.pageRecords) {
       // The last page. From the start: every appointment; from a kept part: the Ids from there on.
       const done = from > 0 ? `This update read the download from page ${firstPage} on (appointment ${from} on), which ${SM} had been preparing.` : null;
+      if (uncounted) return { ok: true, page: join(pages), pages: pages.length, complete: false, incomplete: [done, NOT_COUNTED].filter(Boolean).join(' '), asOf, ids: null, pending: null };
       return { ok: true, page: join(pages), pages: pages.length, complete: true, incomplete: done, asOf, ids: from > 0 ? { from, to: null } : null, pending: null };
     }
     const max = maxId(page);

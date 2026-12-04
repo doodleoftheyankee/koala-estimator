@@ -18,6 +18,8 @@ export interface MockScenario {
   notJson: boolean;
   queryPageSize: number;
   listDrop: string[];
+  cutAfter: number | null;
+  noRecords: boolean;
 }
 
 export interface MockCall {

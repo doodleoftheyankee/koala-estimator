@@ -221,6 +221,53 @@ describe('a download that is not ready in time', () => {
   });
 });
 
+// downloadstatus says how many records the file holds (Records): a file with fewer (cut short before
+// it was written out, or by a fault on the way) must never be taken for every appointment, and one
+// whose status does not say is not known to be complete.
+describe('a download that does not hold what ServiceMinder said', () => {
+  it('a file cut short: not used (it would mark the rest removed), and the list is read instead', async () => {
+    mock.set({ scenario: { cutAfter: 2 } });
+    const o = ok((await run()).out);
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem?.kind).toBe('unavailable');
+    expect(o.downloadProblem?.message).toMatch(/held 2 appointments, but ServiceMinder said 8/);
+    // The list for the window: every appointment in it.
+    expect(ids(o.csv)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
+  });
+
+  it('a file cut short and no list either: nothing to use, said plainly', async () => {
+    mock.set({ scenario: { cutAfter: 2, queryDown: true } });
+    const o = (await run()).out;
+    expect(o.ok).toBe(false);
+  });
+
+  it('a later page cut short: the pages before it are complete for their Ids, and that page is not used', async () => {
+    mock.set({ scenario: { pageSize: 3 } });
+    const c = clock();
+    const cut: typeof fetch = async (url, init) => {
+      const res = await fetch(url, init);
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (!String(url).endsWith('/api/download/getdownload') || body.DownloadId !== 'DL-2') return res;
+      // The header and one of its three records.
+      return new Response((await res.text()).split('\r\n').slice(0, 2).join('\r\n') + '\r\n', { headers: { 'content-type': 'text/csv' } });
+    };
+    const o = ok(
+      await fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, pageRecords: 3, now: c.now, sleep: c.sleep, fetch: cut }),
+    );
+    expect(o).toMatchObject({ via: 'download', complete: true, ids: { from: 0, to: 90003 }, pending: null });
+    expect(ids(o.csv)).toEqual(['90001', '90002', '90003']);
+    expect(o.incomplete).toMatch(/Page 2 of the download held 1 appointment, but ServiceMinder said 3/);
+  });
+
+  it('a status that does not say how many: the file is used, but not known to be complete', async () => {
+    mock.set({ scenario: { noRecords: true } });
+    const o = ok((await run()).out);
+    expect(o).toMatchObject({ via: 'download', complete: false, ids: null, pending: null });
+    expect(o.incomplete).toMatch(/did not say how many appointments its download holds/);
+    expect(ids(o.csv)).toHaveLength(8);
+  });
+});
+
 describe('errors that come back as HTTP 200', () => {
   it('a wrong key is a wrong key: said plainly, and the list is not tried', async () => {
     const o = (await run({ creds: { apiKey: 'sm-wrong-key-9999', userId: MOCK_USER_ID } })).out;

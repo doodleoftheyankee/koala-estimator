@@ -71,8 +71,13 @@ updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner
   marked removed within a few updates however long ServiceMinder takes, and the status says "Part of
   ServiceMinder's download came in" meanwhile.
 - **When not everything could be read** (the appointment list used instead and it came in more than
-  one part, or a page of the download whose numbers are not numbers), Koala brings in only new and
-  changed appointments, marks nothing removed, and says so.
+  one part, a page of the download whose numbers are not numbers, or a download whose status does not
+  say how many appointments it holds), Koala brings in only new and changed appointments, marks
+  nothing removed, and says so.
+- **A download cut short.** ServiceMinder says how many appointments each download holds. A file
+  that holds fewer (or more) is not used: it could mark real bookings removed. Koala reads the
+  appointment list instead (or, for a later page of a big download, checks only the pages before it)
+  and says so; the next update asks for the download again.
 
 ## What the messages mean
 

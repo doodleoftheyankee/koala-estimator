@@ -247,6 +247,22 @@ describe('runServiceMinderSync', () => {
     expect(last().error).not.toMatch(/Sample|Example|Placeholder/);
   });
 
+  it('a download cut short is never taken for every appointment: the list is read, and nothing is marked removed for it', async () => {
+    // ServiceMinder's status counts 8 records; the file holds its first 2.
+    mock.set({ scenario: { cutAfter: 2 } });
+    await runServiceMinderSync('open', deps());
+    expect(store.applied).toHaveLength(1);
+    expect(store.applied[0]!.rows.map((r) => r.external_id)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', error_kind: 'download_fallback' });
+    expect(last().error).toMatch(/held 2 appointments, but ServiceMinder said 8/);
+    // And with no list either: nothing applied.
+    mock.set({ scenario: { cutAfter: 2, queryDown: true } });
+    t += 16 * 60_000;
+    await runServiceMinderSync('open', deps());
+    expect(store.applied).toHaveLength(1);
+    expect(last()).toMatchObject({ status: 'failed' });
+  });
+
   it('a download not ready in time is kept for the next run', async () => {
     mock.set({ scenario: { neverReady: true } });
     await runServiceMinderSync('open', deps());

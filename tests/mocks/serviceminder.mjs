@@ -13,8 +13,8 @@
 // order. The scenario switches the paths the tests need: ServiceMinder down (HTTP 503), a download
 // that is never ready or ready after some polls, a user without Reports access (the download refused,
 // the query still works), a full queue, a column missing from the download, a status column, the
-// download sent as JSON or as a zip, an answer that is not JSON, and an appointment list without
-// some fields.
+// download sent as JSON or as a zip, an answer that is not JSON, an appointment list without
+// some fields, a file cut short (fewer records than its status said) and a status without Records.
 //
 // Control (tests and the e2e run): mock.set({csv, scenario}), mock.reset(); over HTTP,
 // POST /__e2e/serviceminder {csv?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
@@ -37,6 +37,10 @@ const DEFAULT_SCENARIO = {
   queryPageSize: 500,
   // Fields the appointment list leaves out of every slot (its fields are not documented).
   listDrop: [],
+  // The file holds only its first `cutAfter` records, while its status counts them all (null: whole).
+  cutAfter: null,
+  // The download's status says Ready but not how many Records the file holds.
+  noRecords: false,
 };
 
 /** RFC 4180 records (enough for the made-up files the tests write). */
@@ -191,10 +195,12 @@ export function createServiceMinderMock(initial = {}) {
       const ready = !s.neverReady && d.polls >= s.readyAfterPolls;
       if (path === '/api/download/downloadstatus') {
         d.polls += 1;
+        if (s.noRecords) return { status: 200, json: ok({ Ready: ready }) };
         return { status: 200, json: ok({ Ready: ready, Records: ready ? page(d.rowId).rows.length : 0 }) };
       }
       if (!ready) return { status: 200, json: refuse(6, 'The download is not ready yet.') };
-      const p = page(d.rowId);
+      const whole = page(d.rowId);
+      const p = s.cutAfter === null ? whole : { ...whole, rows: whole.rows.slice(0, s.cutAfter) };
       if (s.downloadAs === 'zip') return { status: 200, text: 'PK\u0003\u0004 not really a zip', type: 'application/zip' };
       if (s.downloadAs === 'json') {
         return { status: 200, json: p.rows.map((r) => Object.fromEntries(p.header.map((h, i) => [h, r[i] ?? '']))) };
