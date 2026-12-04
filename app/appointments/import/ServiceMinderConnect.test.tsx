@@ -19,7 +19,7 @@ vi.mock('./syncActions', () => ({
 }));
 vi.mock('./actions', () => ({ previewAppointmentImport: async () => null, saveAppointmentImport: async () => null }));
 
-const { pickChoice, ServiceMinderConnect, SyncChoices } = await import('./ServiceMinderConnect');
+const { pickChoice, ServiceMinderConnect, SyncChoices, TestPreview } = await import('./ServiceMinderConnect');
 const { SyncBar } = await import('../SyncBar');
 
 const ON: SyncWords = { connected: true, on: true, updated: 'Last updated 10:32 AM', problem: null, needsChoice: null, problems: null, due: false, running: false };
@@ -62,6 +62,58 @@ describe('Connect ServiceMinder: the owner', () => {
     expect(html).toContain('>Sync now<');
     expect(text(html)).toContain('Last updated 10:32 AM');
     expect(text(html)).toContain('Automatic updates on');
+  });
+});
+
+describe('Test connection: what came, and what an update would check', () => {
+  type Tested = Parameters<typeof TestPreview>[0]['test'];
+  const TESTED: Tested = {
+    ok: true,
+    window: { start: '2026-12-03', end: '2027-01-31' },
+    preview: {
+      filename: "ServiceMinder's download",
+      rowCount: 0,
+      cancelled: 0,
+      counts: { added: 0, updated: 0, unchanged: 0, removed: 0 },
+      window: { start: '2026-12-03', end: '2027-01-31' },
+      windowFrom: 'chosen',
+      outsideWindow: 0,
+      rows: [],
+      services: [],
+      people: [],
+      parts: [],
+      team: [],
+      removed: [],
+      problems: [],
+      cannotSave: null,
+    },
+    via: 'download',
+    complete: true,
+    part: false,
+    incomplete: null,
+    downloadProblem: null,
+    missingColumns: [],
+    needsChoice: { services: [], people: [] },
+  };
+
+  it('complete: no warning about what would be marked removed', () => {
+    const html = text(renderToStaticMarkup(<TestPreview test={TESTED} />));
+    expect(html).toContain('Nothing was saved');
+    expect(html).not.toMatch(/Not complete|Part of the download/);
+  });
+
+  it('not complete: nothing would be marked removed', () => {
+    const html = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, complete: false, incomplete: 'The appointment list came in more than one part.' }} />));
+    expect(html).toContain('Not complete: nothing would be marked removed');
+    expect(html).toContain('The appointment list came in more than one part.');
+  });
+
+  it('part of a big download: only the appointments in it would be checked', () => {
+    const incomplete = 'ServiceMinder had not finished preparing page 2 of the download (appointment 90004 on); the next update picks it up.';
+    const html = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, complete: false, part: true, incomplete }} />));
+    expect(html).toContain('Part of the download came: only the appointments in it would be checked');
+    expect(html).toContain(incomplete);
+    expect(html).not.toContain('nothing would be marked removed');
   });
 });
 
