@@ -146,6 +146,80 @@ create function pg_temp.quote_job(n int) returns uuid language sql as $$ select 
 select pg_temp.mark();
 
 -- ---------------------------------------------------------------------------
+-- R4 "A carry-on day booked after the crew started (Friday install, Monday finish) becomes a
+-- second job and a second crew card for the same house". A job under way takes a day that carries
+-- the install on: within 2 working days after its last booked day (a weekend in between does not
+-- count). A day that bridges the gap to a later job of the install, booked meanwhile, makes the two
+-- one job, the started one, whatever order the days were imported in.
+-- ---------------------------------------------------------------------------
+-- (a) 99 Example Ter: a Friday install; the crew starts it; it runs over, and the office books the
+-- Monday, then the Tuesday, and later a return visit the Monday after.
+select set_config('r4.fri', pg_temp.next_dow(5)::text, false);
+select pg_temp.put('r4a', '84000001', 'R4-01', current_setting('r4.fri')::int, 'Robin Sample', '555-010-0401', '99 Example Ter', :'ca');
+select pg_temp.import('r4a');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('r4a', '84000001'), 'in_progress'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.put('r4a', '84000002', 'R4-01', current_setting('r4.fri')::int + 3, 'Robin Sample', '555-010-0401', '99 Example Ter', :'ca');
+select pg_temp.import('r4a');
+do $$ begin
+  assert pg_temp.job_of('r4a', '84000002') = pg_temp.job_of('r4a', '84000001'),
+    'the Monday after the started Friday install carries it on: one job';
+end $$;
+select pg_temp.put('r4a', '84000003', 'R4-01', current_setting('r4.fri')::int + 4, 'Robin Sample', '555-010-0401', '99 Example Ter', :'ca');
+select pg_temp.put('r4a', '84000004', 'R4-01', current_setting('r4.fri')::int + 10, 'Robin Sample', '555-010-0401', '99 Example Ter', :'ca',
+                   '{"notes": "Return visit: garage ceiling missed"}');
+select pg_temp.import('r4a');
+do $$ declare j jobs := pg_temp.job('r4a', '84000001'); begin
+  assert pg_temp.job_of('r4a', '84000003') = j.id, 'the Tuesday too';
+  assert pg_temp.job_of('r4a', '84000004') <> j.id, 'a return visit the Monday after is a job of its own';
+  assert j.status = 'in_progress' and j.scheduled_start = pg_temp.day(current_setting('r4.fri')::int), 'the started job keeps its first day: ' || row_to_json(j)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('r4a') = 2, 'crew A: one card for the install, one for the return visit';
+  assert (select booking_days from crew_booked_job_view where job_id = pg_temp.job_of('r4a', '84000001'))
+         = array[pg_temp.day(current_setting('r4.fri')::int), pg_temp.day(current_setting('r4.fri')::int + 3), pg_temp.day(current_setting('r4.fri')::int + 4)],
+    'the install''s card has Friday, Monday and Tuesday';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- (b) 97 Example Ter: a Monday install, started; a Thursday day is booked (a job of its own: 3 days
+-- after), then the Tuesday that carries the install on to it. One job, as if read in another order.
+select set_config('r4.mon', pg_temp.next_dow(1)::text, false);
+select pg_temp.put('r4b', '84100001', 'R4-02', current_setting('r4.mon')::int, 'Sam Sample', '555-010-0402', '97 Example Ter', :'ca');
+select pg_temp.import('r4b');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('r4b', '84100001'), 'in_progress'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.put('r4b', '84100003', 'R4-02', current_setting('r4.mon')::int + 3, 'Sam Sample', '555-010-0402', '97 Example Ter', :'ca');
+select pg_temp.import('r4b');
+do $$ begin
+  assert pg_temp.job_of('r4b', '84100003') <> pg_temp.job_of('r4b', '84100001'), 'the Thursday alone does not carry Monday on';
+end $$;
+select set_config('r4.thu_job', pg_temp.job_of('r4b', '84100003')::text, false);
+select pg_temp.put('r4b', '84100002', 'R4-02', current_setting('r4.mon')::int + 1, 'Sam Sample', '555-010-0402', '97 Example Ter', :'ca');
+select pg_temp.import('r4b');
+do $$ declare j jobs := pg_temp.job('r4b', '84100001'); begin
+  assert cardinality(pg_temp.jobs_of('r4b')) = 1, 'the Tuesday bridges Monday and Thursday: one job';
+  assert j.status = 'in_progress' and j.scheduled_start = pg_temp.day(current_setting('r4.mon')::int) and j.scheduled_days = 3,
+    'the started job, of three days: ' || row_to_json(j)::text;
+  assert (select count(*) from audit_log where action = 'job.merged' and row_id = j.id::text) = 1, 'audited';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin assert pg_temp.crew_cards('r4b') = 1, 'crew A: one card for 97 Example Ter'; end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
+\echo '  ok R4 a carry-on day after a weekend joins the started job; a day that bridges the gap makes one job'
+
+-- ---------------------------------------------------------------------------
 -- R4 "Adding a day to a started job sets a permanent 'Booking moved' flag that nobody can clear".
 -- A started job keeps its first day; days added or taken off after it follow the bookings, and only
 -- a moved first day or another crew is flagged.
@@ -283,11 +357,26 @@ do $$ begin
   assert (select actual_hours from job_actuals where job_id = pg_temp.job_of('r4m', '84800012') and area_id is null) = 11,
     'Y2''s actuals are on the job that stays';
 end $$;
+-- (c) The started job of R4 (b) above took the Thursday job: its id leads there too.
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  r := sync_job_actuals('d8900000-0000-0000-0000-000000000074', current_setting('r4.thu_job')::uuid, jsonb_build_array(
+    jsonb_build_object('id', 'ad890000-0000-0000-0000-000000000074', 'area_id', null, 'product', null,
+                       'actual_hours', 30, 'actual_drive_minutes', 15, 'actual_days', 3, 'actual_crew_size', 2, 'base_row_version', null)));
+  assert r->>'status' = 'applied', 'the Thursday job''s actuals are applied: ' || r::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select actual_hours from job_actuals where job_id = pg_temp.job_of('r4b', '84100001') and area_id is null) = 30, 'on the started job';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
 \echo '  ok R4 a merged job''s offline actuals and tests land on the job that stays'
 
 -- ---------------------------------------------------------------------------
 do $$ declare f text; begin
-  foreach f in array array['booked_job_forward(uuid)'] loop
+  foreach f in array array['booking_carries_on(date, date)', 'booked_job_forward(uuid)'] loop
     assert not has_function_privilege('authenticated', f, 'execute'), format('signed-in users cannot run %s', f);
     assert not has_function_privilege('anon', f, 'execute'), format('nor can the public: %s', f);
   end loop;

@@ -134,8 +134,9 @@ select pg_temp.mark();
 -- its own. A job completed or cancelled while a later booking of it is still booked lets that
 -- booking go to a job of its own, so the crew keeps a card for it.
 -- ---------------------------------------------------------------------------
--- (a) 14 Example Rd: the install in 4 days; crew A starts it; a return visit 4 days later is booked
--- and imported before the crew taps Complete. A day booked right after the install carries it on.
+-- (a) 14 Example Rd: the install in 4 days; crew A starts it; a return visit 6 days later is booked
+-- and imported before the crew taps Complete (5 days after the day that carries it on: never within
+-- 2 working days, whatever weekday). A day booked right after the install carries it on.
 select pg_temp.put('r3a', '83000001', 'R3-01', 4, 'Bo Sample', '555-010-0102', '14 Example Rd', :'ca');
 select pg_temp.import('r3a');
 set role authenticated;
@@ -143,12 +144,12 @@ select pg_temp.as_who(:'crewa');
 do $$ begin perform crew_set_job_status(pg_temp.job_of('r3a', '83000001'), 'in_progress'); end $$;
 reset role;
 select pg_temp.as_who('');
-select pg_temp.put('r3a', '83000002', 'R3-01', 8, 'Bo Sample', '555-010-0102', '14 Example Rd', :'ca', '{"notes": "Return visit: garage ceiling missed"}');
+select pg_temp.put('r3a', '83000002', 'R3-01', 10, 'Bo Sample', '555-010-0102', '14 Example Rd', :'ca', '{"notes": "Return visit: garage ceiling missed"}');
 select pg_temp.put('r3a', '83000003', 'R3-01', 5, 'Bo Sample', '555-010-0102', '14 Example Rd', :'ca');
 select pg_temp.import('r3a');
 do $$ declare j jobs := pg_temp.job('r3a', '83000002'); begin
   assert j.id <> pg_temp.job_of('r3a', '83000001'), 'the return visit is a job of its own, not the started one';
-  assert j.status = 'scheduled' and j.scheduled_start = pg_temp.day(8) and j.booking_flag is null, 'on its own day: ' || row_to_json(j)::text;
+  assert j.status = 'scheduled' and j.scheduled_start = pg_temp.day(10) and j.booking_flag is null, 'on its own day: ' || row_to_json(j)::text;
   assert pg_temp.job_of('r3a', '83000003') = pg_temp.job_of('r3a', '83000001'), 'the day right after the started install carries it on';
 end $$;
 set role authenticated;
@@ -164,14 +165,14 @@ end $$;
 reset role;
 select pg_temp.as_who('');
 -- (b) 12 Example Rd, as production after the release: an install 2 days ago the crew never tapped
--- (still scheduled); today the office books a return visit in 2 days and imports again.
+-- (still scheduled); today the office books a return visit in 3 days and imports again.
 select pg_temp.put('r3b', '83100001', 'R3-02', -2, 'Alex Sample', '555-010-0101', '12 Example Rd', :'ca');
 select pg_temp.import('r3b');
-select pg_temp.put('r3b', '83100002', 'R3-02', 2, 'Alex Sample', '555-010-0101', '12 Example Rd', :'ca', '{"notes": "Return visit: garage ceiling missed"}');
+select pg_temp.put('r3b', '83100002', 'R3-02', 3, 'Alex Sample', '555-010-0101', '12 Example Rd', :'ca', '{"notes": "Return visit: garage ceiling missed"}');
 select pg_temp.import('r3b');
 do $$ begin
   assert pg_temp.job_of('r3b', '83100002') <> pg_temp.job_of('r3b', '83100001'), 'the return visit does not join the past install''s job';
-  assert (pg_temp.job('r3b', '83100001')).scheduled_days = 1 and (pg_temp.job('r3b', '83100002')).scheduled_start = pg_temp.day(2),
+  assert (pg_temp.job('r3b', '83100001')).scheduled_days = 1 and (pg_temp.job('r3b', '83100002')).scheduled_start = pg_temp.day(3),
     'each on its own day';
 end $$;
 set role authenticated;
@@ -188,7 +189,7 @@ select pg_temp.as_who('');
 insert into r3_file (src, ext, r) select 'r3b2', ext, r from r3_file where src = 'r3b' order by seq;
 select pg_temp.import('r3b2');
 do $$ begin
-  assert cardinality(pg_temp.jobs_of('r3b2')) = 1, 'read together, the days 4 apart are one install, as before';
+  assert cardinality(pg_temp.jobs_of('r3b2')) = 1, 'read together, the days 5 apart are one install, as before';
 end $$;
 -- (c) 16 Example Rd: one install booked tomorrow and in 5 days (one job of two days); the crew
 -- finishes tomorrow's work today and taps Complete. The day in 5 days goes to a job of its own.
@@ -350,7 +351,8 @@ do $$ begin assert pg_temp.crew_cards('r3n') = 2, 'crew A: one card per house'; 
 reset role;
 select pg_temp.as_who('');
 -- (C) 26 Example Rd: the first job has the signed quote (linked); the later day moves within 4
--- days: one job, with the quote. 28 Example Rd: the first job started: never merged.
+-- days: one job, with the quote. 28 Example Rd: the first job started, the later day moved to 5
+-- days after it (within 7, but never within 2 working days): not merged.
 select pg_temp.quote(21, 'Mo', '(555) 010-0124', '26 Example Rd');
 select pg_temp.sign(21);
 select pg_temp.put('r3p', '83700001', 'R3-24', 20, 'Mo Sample', '555-010-0124', '26 Example Rd', :'ca');
@@ -366,12 +368,12 @@ do $$ begin perform crew_set_job_status(pg_temp.job_of('r3p', '83700011'), 'in_p
 reset role;
 select pg_temp.as_who('');
 select pg_temp.mv('r3p', '83700002', jsonb_build_object('starts_at', pg_temp.at(24)));
-select pg_temp.mv('r3p', '83700012', jsonb_build_object('starts_at', pg_temp.at(10)));
+select pg_temp.mv('r3p', '83700012', jsonb_build_object('starts_at', pg_temp.at(11)));
 select pg_temp.import('r3p');
 do $$ begin
   assert pg_temp.job_of('r3p', '83700002') = pg_temp.job_of('r3p', '83700001') and (pg_temp.job('r3p', '83700002')).quote_id = pg_temp.qid(21),
     '26 Example Rd: one job, with the quote';
-  assert pg_temp.job_of('r3p', '83700012') <> pg_temp.job_of('r3p', '83700011'), '28 Example Rd: a started job is never merged';
+  assert pg_temp.job_of('r3p', '83700012') <> pg_temp.job_of('r3p', '83700011'), '28 Example Rd: a started job takes no later job that does not carry it on';
   assert pg_temp.quotes_same(), 'no quote written';
 end $$;
 \echo '  ok R3 two jobs of one install that come within 7 days become one'

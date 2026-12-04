@@ -12,11 +12,13 @@
 --     booking read twice). The bookings of an import are put on jobs at commit, oldest first, so a
 --     file gives the same jobs whatever order its rows are in. A completed job or one the office
 --     cancelled never takes a new booking, and a job under way (started, or its booked days over
---     when the booking came in) takes only a day that carries the install on (booked_job_takes): a
---     return visit is a job of its own. Completing or cancelling a job lets a booking after the work
---     go to a job of its own (split_booked_job). Two jobs of one install that come within 7 days of
---     one another (a moved day, a job reopened beside one booked meanwhile) become one while neither
---     is started (merge_booked_job), as a first import makes them. The job that stays remembers the
+--     when the booking came in) takes only a day that carries the install on (booked_job_takes:
+--     within 2 working days of its last day, so a Monday carries a Friday on): a return visit is a
+--     job of its own. Completing or cancelling a job lets a booking after the work go to a job of
+--     its own (split_booked_job). Two jobs of one install that come within 7 days of one another (a
+--     moved day, a job reopened beside one booked meanwhile) become one while neither is started,
+--     as a first import makes them, and a started job takes a later job of its install once a day
+--     booked between carries it on (merge_booked_job). The job that stays remembers the
 --     other's id (merged_job_ids): a crew phone that still holds it sends its actuals and blower
 --     door tests there (booked_job_forward).
 --   * The job's date, days and crew follow its bookings still booked (read-only in Koala): the first
@@ -246,12 +248,22 @@ create or replace function booking_today() returns date
 language sql stable set search_path = public as $$ select (now() at time zone business_time_zone())::date $$;
 revoke all on function booking_today() from public, anon, authenticated;
 
+-- Does a day carry on an install whose last booked day is p_last? Within 2 working days after it: a
+-- Saturday and a Sunday in between do not count (a Friday install finished on the Monday or the
+-- Tuesday; a Wednesday one on the Thursday or the Friday). Later is another visit.
+create or replace function booking_carries_on(p_last date, p_day date) returns boolean
+language sql immutable set search_path = public as $$
+  select p_day <= p_last + case extract(isodow from p_last)::int when 4 then 4 when 5 then 4 when 6 then 3 else 2 end
+$$;
+revoke all on function booking_carries_on(date, date) from public, anon, authenticated;
+
 -- May job p_job take booking a of the same install? Not once the install is under way and a came in
 -- after it: a job the crew started, or one whose booked days were all over when a was imported (in
 -- an import after the job's own bookings: the backfill and a first import read a file's bookings
--- together), takes only a booking that carries the install on, within 2 days after the last day its
--- bookings cover. A return visit booked after the install is a job of its own. Any other job takes
--- it (a multi-day install whose days arrive in any order, in any number of imports).
+-- together), takes only a booking that carries the install on (booking_carries_on: within 2 working
+-- days after the last day its bookings cover). A return visit booked after the install is a job of
+-- its own. Any other job takes it (a multi-day install whose days arrive in any order, in any number
+-- of imports).
 create or replace function booked_job_takes(p_job uuid, a appointments) returns boolean
 language plpgsql stable set search_path = public as $$
 declare v_started timestamptz; v_last date; v_active_last date; v_newest timestamptz;
@@ -266,7 +278,7 @@ begin
               and v_active_last < (a.created_at at time zone business_time_zone())::date) then
     return true;
   end if;
-  return (a.starts_at at time zone business_time_zone())::date <= coalesce(v_active_last, v_last) + 2;
+  return booking_carries_on(coalesce(v_active_last, v_last), (a.starts_at at time zone business_time_zone())::date);
 end $$;
 revoke all on function booked_job_takes(uuid, appointments) from public, anon, authenticated;
 
@@ -433,17 +445,6 @@ revoke all on function sync_booked_jobs() from public, anon, authenticated;
 grant execute on function sync_booked_jobs() to service_role;
 
 -- -----------------------------------------------------------------------------
--- One install, one job, as a first import of the same bookings makes it: when ServiceMinder moves a
--- booking so that two jobs of one install are within 7 days of one another, or a job comes back
--- (reopened by the office or by a change in ServiceMinder) beside another job of the install booked
--- meanwhile, the two become one, while neither is started and at most one has a quote. The bookings
--- of the later job go on the earlier one (on the one with the quote, if either has it; on p_job when
--- p_keep, as the office's Reopen does); the emptied job, which has no actuals and no blower door
--- test on the server, is removed, its notes for the crew kept on the job that stays, and its id too
--- (merged_job_ids): a crew phone that still holds it, with actuals or a test typed offline, sends
--- them to the job that stays (booked_job_forward). Audited. Returns the job that stays. Only reads
--- appointments.
--- -----------------------------------------------------------------------------
 -- A job merged into another, or replaced by the booked job its quote went on (put_quote_on_job), is
 -- gone, but a crew phone may still hold it: its id leads to the job that took it. Any other id is
 -- itself.
@@ -455,6 +456,20 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function booked_job_forward(uuid) from public, anon, authenticated;
 
+
+-- -----------------------------------------------------------------------------
+-- One install, one job, as a first import of the same bookings makes it: when ServiceMinder moves a
+-- booking so that two jobs of one install are within 7 days of one another, a job comes back
+-- (reopened by the office or by a change in ServiceMinder) beside another job of the install booked
+-- meanwhile, or a day is booked that carries a started job on to a later job of its install booked
+-- before it, the two become one, while at most one is started and at most one has a quote. The
+-- bookings of the later job go on the earlier one (on the started one; else on the one with the
+-- quote, if either has it; on p_job when p_keep, as the office's Reopen does); the emptied job,
+-- which has no actuals and no blower door test on the server, is removed, its notes for the crew
+-- kept on the job that stays, and its id too (merged_job_ids): a crew phone that still holds it,
+-- with actuals or a test typed offline, sends them to the job that stays (booked_job_forward).
+-- Audited. Returns the job that stays. Only reads appointments.
+-- -----------------------------------------------------------------------------
 create or replace function merge_booked_job(p_job uuid, p_keep boolean default false) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -463,10 +478,11 @@ declare
 begin
   loop
     select * into k from jobs where id = v_job;
-    if not found or k.status <> 'scheduled' or k.started_at is not null then return v_job; end if;
+    if not found or k.status not in ('scheduled', 'in_progress') then return v_job; end if;
     select x.* into o
       from jobs x
-     where x.id <> k.id and x.status = 'scheduled' and x.started_at is null
+     where x.id <> k.id and x.status in ('scheduled', 'in_progress')
+       and (x.started_at is null or k.started_at is null)
        and (x.quote_id is null or k.quote_id is null)
        and exists (select 1
                      from job_bookings b1 join appointments a1 on a1.id = b1.appointment_id,
@@ -490,7 +506,11 @@ begin
      order by a.starts_at, a.source, a.external_id
      limit 1;
     if not booked_job_takes(v_early.id, v_late_first) then return v_job; end if;
-    if o.quote_id is not null or (k.quote_id is null and not p_keep and v_early.id = o.id) then
+    if k.started_at is not null or o.started_at is not null then
+      -- A started job stays: it takes a later job of its install, with no quote, that carries it on.
+      if v_early.started_at is null or v_late.quote_id is not null then return v_job; end if;
+      v_keep := v_early; v_drop := v_late;
+    elsif o.quote_id is not null or (k.quote_id is null and not p_keep and v_early.id = o.id) then
       v_keep := o; v_drop := k;
     else
       v_keep := k; v_drop := o;
@@ -521,11 +541,12 @@ revoke all on function merge_booked_job(uuid, boolean) from public, anon, authen
 
 -- -----------------------------------------------------------------------------
 -- A job completed or cancelled while ServiceMinder still books it later: the bookings after the
--- work (more than 2 days after the last day booked up to today, and for a completed job after
--- today) are not part of it. They go on a job of their own (sync_booked_jobs), so the crew still has
--- a card for them: a return visit, or a later day the office has not taken off in ServiceMinder
--- yet. A cancelled job none of whose days has come keeps every booking (the whole install is off),
--- and a job always keeps at least one. Audited. Returns the jobs made. Only reads appointments.
+-- work (that do not carry on the last day booked up to today, booking_carries_on, and for a
+-- completed job today) are not part of it. They go on a job of their own (sync_booked_jobs), so the
+-- crew still has a card for them: a return visit, or a later day the office has not taken off in
+-- ServiceMinder yet. A cancelled job none of whose days has come keeps every booking (the whole
+-- install is off), and a job always keeps at least one. Audited. Returns the jobs made. Only reads
+-- appointments.
 -- -----------------------------------------------------------------------------
 create or replace function split_booked_job(p_job uuid) returns uuid[]
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -541,7 +562,7 @@ begin
   if v_anchor is null then return '{}'; end if;
   select array_agg(a.id order by a.starts_at) into v_moved
     from job_bookings b join appointments a on a.id = b.appointment_id
-   where b.job_id = p_job and booking_is_active(a) and (a.starts_at at time zone business_time_zone())::date > v_anchor + 2;
+   where b.job_id = p_job and booking_is_active(a) and not booking_carries_on(v_anchor, (a.starts_at at time zone business_time_zone())::date);
   if v_moved is null or cardinality(v_moved) >= (select count(*) from job_bookings b where b.job_id = p_job) then
     return '{}';
   end if;
