@@ -49,7 +49,7 @@ export function WaitingSection({ quotes, jobs, today }: { quotes: readonly Waiti
               </div>
               {q.cancelledJobId ? (
                 <p className="text-[15px] font-medium text-ink-2">
-                  Its booking was cancelled in ServiceMinder.{' '}
+                  Its job was cancelled, and ServiceMinder no longer has the booking.{' '}
                   <Link href={`/jobs/${q.cancelledJobId}`} prefetch={false} className="font-bold text-ink underline underline-offset-4">
                     The cancelled job
                   </Link>

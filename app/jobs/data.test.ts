@@ -135,6 +135,32 @@ describe('signed, waiting for a booking', () => {
       .toMatchObject({ cancelledJobId: JOB });
   });
 
+  it('one on a job the office cancelled waits once ServiceMinder no longer has any of its bookings, and no area actuals are on it', () => {
+    const office = (over: Record<string, unknown>) =>
+      toWaitingQuote(
+        waitingRowSchema.parse(
+          quoteRow({
+            job: {
+              id: JOB,
+              status: 'cancelled',
+              cancelled_by_booking: false,
+              started_at: null,
+              bookings: [{ appointment_id: APPT1, appointment: { kind: 'install', status: 'removed' } }],
+              actuals: [],
+              ...over,
+            },
+          }),
+        ),
+      );
+    expect(office({})).toMatchObject({ quoteId: QUOTE, cancelledJobId: JOB, signedJobId: null });
+    expect(office({ actuals: [{ id: APPT2, area_id: null }] })).toMatchObject({ cancelledJobId: JOB });
+    // Still booked in ServiceMinder (Reopen it), or the crew's numbers on the quote's areas: it stays.
+    expect(office({ bookings: [{ appointment_id: APPT1, appointment: { kind: 'install', status: 'scheduled' } }] })).toBeNull();
+    expect(office({ actuals: [{ id: APPT2, area_id: APPT1 }] })).toBeNull();
+    expect(office({ bookings: [{ appointment_id: APPT1 }] })).toBeNull();
+    expect(office({ status: 'completed' })).toBeNull();
+  });
+
   it('one on a job signed in Koala before installs followed ServiceMinder (no booking, never started, no actuals) still waits for its booking', () => {
     const before = (over: Record<string, unknown>) =>
       toWaitingQuote(waitingRowSchema.parse(quoteRow({ job: { id: JOB, status: 'scheduled', cancelled_by_booking: false, started_at: null, bookings: [], actuals: [], ...over } })));

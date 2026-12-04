@@ -440,8 +440,11 @@ const waitingRow = z.object({
       status: z.enum(JOB_STATUSES),
       cancelled_by_booking: z.boolean().nullable().optional(),
       started_at: z.string().nullable().optional(),
-      bookings: z.array(z.object({ appointment_id: z.guid() })).nullable().optional(),
-      actuals: z.array(z.object({ id: z.guid() })).nullable().optional(),
+      bookings: z
+        .array(z.object({ appointment_id: z.guid(), appointment: one(z.object({ kind: z.string(), status: z.string() })) }))
+        .nullable()
+        .optional(),
+      actuals: z.array(z.object({ id: z.guid(), area_id: z.guid().nullable().optional() })).nullable().optional(),
     }),
   ),
 });
@@ -463,11 +466,28 @@ function signedBeforeBookings(j: NonNullable<z.infer<typeof waitingRow>['job']>)
 }
 
 /**
- * A signed quote's row -> a waiting quote, or null when it is on a job (not one ServiceMinder's
- * cancellation closed, nor one signed before installs followed ServiceMinder).
+ * A cancelled job closed for good, which lets its quote wait (the database's job_lets_quote_wait):
+ * cancelled by its booking's removal, or by the office once ServiceMinder no longer has any of its
+ * bookings either, with no actuals on the quote's areas. Unknown (not read): no.
+ */
+function closedForGood(j: NonNullable<z.infer<typeof waitingRow>['job']>): boolean {
+  if (j.status !== 'cancelled') return false;
+  if (j.cancelled_by_booking === true) return true;
+  const bookings = j.bookings ?? [];
+  return (
+    bookings.length > 0 &&
+    bookings.every((b) => b.appointment != null && !(b.appointment.kind === 'install' && b.appointment.status === 'scheduled')) &&
+    Array.isArray(j.actuals) &&
+    j.actuals.every((a) => a.area_id == null)
+  );
+}
+
+/**
+ * A signed quote's row -> a waiting quote, or null when it is on a job (not one closed for good, nor
+ * one signed before installs followed ServiceMinder).
  */
 export function toWaitingQuote(r: z.infer<typeof waitingRow>): WaitingQuote | null {
-  const closed = r.job && r.job.status === 'cancelled' && r.job.cancelled_by_booking === true;
+  const closed = r.job ? closedForGood(r.job) : false;
   const before = r.job ? signedBeforeBookings(r.job) : false;
   if (r.job && !closed && !before) return null;
   const est = r.estimate;
@@ -550,7 +570,7 @@ export async function loadWaiting(db: Db): Promise<Waiting> {
         `id, version, estimate_id, signed_at, signed_price, signed_tier,
          estimate:estimates(customer:customers(first_name, last_name, phone, email), property:properties(street, city, zip),
            visits:appointments(source, external_contact_id, kind)),
-         job:jobs(id, status, cancelled_by_booking, started_at, bookings:job_bookings(appointment_id), actuals:job_actuals(id))`,
+         job:jobs(id, status, cancelled_by_booking, started_at, bookings:job_bookings(appointment_id, appointment:appointments(kind, status)), actuals:job_actuals(id, area_id))`,
       )
       .eq('status', 'signed')
       .order('signed_at', { ascending: false })

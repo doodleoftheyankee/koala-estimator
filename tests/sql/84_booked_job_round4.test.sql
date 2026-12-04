@@ -304,6 +304,91 @@ end $$;
 \echo '  ok R4 the office gives a second quote''s booking a job of its own'
 
 -- ---------------------------------------------------------------------------
+-- R4 "After the office cancels a job in Koala and the customer later rebooks, the signed quote is
+-- stuck on the cancelled job". A job the office cancelled whose bookings ServiceMinder no longer has
+-- lets its quote wait, as one cancelled by its booking's removal does: the visit's chain puts it on
+-- the job booked again, or the office links it.
+-- ---------------------------------------------------------------------------
+-- Dana (R4-21, 70 Golf St): the estimate made from the visit. Ely (R4-22, 72 Golf St): no visit;
+-- the office linked the quote.
+select pg_temp.quote(21, 'Dana', '(555) 010-0421', '70 Golf St');
+select pg_temp.quote(22, 'Ely', '(555) 010-0422', '72 Golf St');
+select pg_temp.visit('r4c', '84300001', 'R4-21', -5, 'Dana Sample', '555-010-0421', '70 Golf St');
+select pg_temp.put('r4c', '84300002', 'R4-21', 10, 'Dana Sample', '555-010-0421', '70 Golf St', :'ca');
+select pg_temp.put('r4c', '84300012', 'R4-22', 10, 'Ely Sample', '555-010-0422', '72 Golf St', :'ca');
+select pg_temp.import('r4c');
+select pg_temp.link_visit('r4c', '84300001', 21);
+select pg_temp.sign(21);
+select pg_temp.sign(22);
+select set_config('r4.dana_old', pg_temp.job_of('r4c', '84300002')::text, false);
+select set_config('r4.ely_old', pg_temp.job_of('r4c', '84300012')::text, false);
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  assert (pg_temp.job('r4c', '84300002')).quote_id = pg_temp.qid(21), 'Dana''s quote on the job by itself';
+  r := link_job_quote(pg_temp.job_of('r4c', '84300012'), pg_temp.qid(22));
+  -- The customers call to cancel: the office cancels in Koala, and in ServiceMinder.
+  r := crew_set_job_status(pg_temp.job_of('r4c', '84300002'), 'cancelled');
+  r := crew_set_job_status(pg_temp.job_of('r4c', '84300012'), 'cancelled');
+end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.drop_row('r4c', '84300002');
+select pg_temp.drop_row('r4c', '84300012');
+select pg_temp.import('r4c');
+-- They change their minds: new appointments two days later.
+select pg_temp.put('r4c', '84300003', 'R4-21', 12, 'Dana Sample', '555-010-0421', '70 Golf St', :'ca');
+select pg_temp.put('r4c', '84300013', 'R4-22', 12, 'Ely Sample', '555-010-0422', '72 Golf St', :'ca');
+select pg_temp.import('r4c');
+do $$ begin
+  assert (pg_temp.job('r4c', '84300003')).quote_id = pg_temp.qid(21), 'Dana: the visit''s chain puts the quote on the job booked again';
+  assert (select quote_id from jobs where id = current_setting('r4.dana_old')::uuid) is null, 'and off the cancelled one';
+  assert job_lets_quote_wait((select j from jobs j where j.id = current_setting('r4.ely_old')::uuid)), 'Ely''s quote waits for the office';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := link_job_quote(pg_temp.job_of('r4c', '84300013'), pg_temp.qid(22));
+  assert r->>'from_job' = current_setting('r4.ely_old'), 'Ely: Link takes the quote from the cancelled job: ' || r::text;
+  assert (pg_temp.job('r4c', '84300013')).quote_id = pg_temp.qid(22), 'on the job booked again';
+end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert (select count(*) from crew_job_view where job_id in (pg_temp.job_of('r4c', '84300003'), pg_temp.job_of('r4c', '84300013'))) = 2,
+    'crew A has both houses with their signed scope';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- A job the office cancelled that ServiceMinder still has keeps its quote (Reopen it, or cancel in ServiceMinder).
+select pg_temp.quote(23, 'Fay', '(555) 010-0423', '74 Golf St');
+select pg_temp.sign(23);
+select pg_temp.put('r4c', '84300021', 'R4-23', 10, 'Fay Sample', '555-010-0423', '74 Golf St', :'ca');
+select pg_temp.import('r4c');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; ok boolean := false; begin
+  r := link_job_quote(pg_temp.job_of('r4c', '84300021'), pg_temp.qid(23));
+  r := crew_set_job_status(pg_temp.job_of('r4c', '84300021'), 'cancelled');
+end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.put('r4c', '84300022', 'R4-23', 25, 'Fay Sample', '555-010-0423', '74 Golf St', :'ca');
+select pg_temp.import('r4c');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; ok boolean := false; begin
+  begin
+    r := link_job_quote(pg_temp.job_of('r4c', '84300022'), pg_temp.qid(23));
+  exception when invalid_parameter_value then ok := true;
+  end;
+  assert ok, 'Fay: still booked in ServiceMinder, the cancelled job keeps the quote';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
+\echo '  ok R4 a quote on a job the office cancelled waits once ServiceMinder no longer has the booking'
+
+-- ---------------------------------------------------------------------------
 -- R4 "Adding a day to a started job sets a permanent 'Booking moved' flag that nobody can clear".
 -- A started job keeps its first day; days added or taken off after it follow the bookings, and only
 -- a moved first day or another crew is flagged.
@@ -460,7 +545,7 @@ end $$;
 
 -- ---------------------------------------------------------------------------
 do $$ declare f text; begin
-  foreach f in array array['booking_carries_on(date, date)', 'booked_job_forward(uuid)'] loop
+  foreach f in array array['booking_carries_on(date, date)', 'booked_job_forward(uuid)', 'job_lets_quote_wait(jobs)'] loop
     assert not has_function_privilege('authenticated', f, 'execute'), format('signed-in users cannot run %s', f);
     assert not has_function_privilege('anon', f, 'execute'), format('nor can the public: %s', f);
   end loop;

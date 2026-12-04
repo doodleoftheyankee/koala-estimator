@@ -135,6 +135,11 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
             Koala made this job when the quote was signed. Installs are now scheduled in ServiceMinder, so its quote waits on Jobs under Signed, waiting for a booking. Link it there to the install booked in ServiceMinder: the booked job takes this one&apos;s place, with its notes for the crew, and the crew has the house once. Giving this job a date instead would show the crew the house twice.
           </Banner>
         ) : null}
+        {job.status === 'cancelled' && !job.cancelledByBooking && !fromBooking && job.bookings.length > 0 && job.quote && !job.actuals.some((a) => a.areaId) ? (
+          <Banner tone="info" title="Cancelled, and no longer in ServiceMinder" id="cancelled-quote-waits">
+            Its signed quote waits on Jobs under Signed, waiting for a booking. When the customer books again, Koala puts it on the new install by itself when the estimate was made from their ServiceMinder visit; otherwise link it there.
+          </Banner>
+        ) : null}
         {job.status === 'cancelled' && !job.cancelledByBooking && fromBooking ? (
           <Banner tone="warn" title="Cancelled here, but still booked in ServiceMinder" id="cancelled-still-booked">
             ServiceMinder still has this install booked{job.scheduledStart ? ` (${formatYmd(job.scheduledStart, today)})` : ''}, and no crew sees it while it is cancelled here. If the customer cancelled, cancel the booking in ServiceMinder too. If not, reopen the job below. A change to the booking in ServiceMinder reopens it by itself. Reopened beside a job of this install booked meanwhile, the two become this one job, and whatever the crew saved on the other comes here.
