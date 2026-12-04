@@ -630,13 +630,46 @@ end $$;
 revoke all on function merge_booked_job(uuid, boolean) from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
+-- The last day of a completed job's work: the day it was completed, or a later day a booking that
+-- began by then covers (a 2-day booking finished early). Null for a job not completed.
+-- -----------------------------------------------------------------------------
+create or replace function booked_job_work_end(p_job uuid) returns date
+language sql stable security definer set search_path = public as $$
+  select greatest(x.done,
+                  (select max(d)
+                     from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
+                    where b.job_id = x.id and booking_is_active(a) and (a.starts_at at time zone business_time_zone())::date <= x.done))
+    from (select j.id, coalesce((j.completed_at at time zone business_time_zone())::date, booking_today()) as done
+            from jobs j where j.id = p_job and j.status = 'completed') x
+$$;
+revoke all on function booked_job_work_end(uuid) from public, anon, authenticated;
+
+-- Is booking a, still booked, after the work of its job p_job, a completed job: it does not carry
+-- the work on (booking_carries_on) from its last day (booked_job_work_end)? ServiceMinder booked or
+-- moved it there after the crew tapped Complete: it is no day of that job's work. It goes on a job
+-- of its own (split_booked_job); one the job keeps (its only booking: the job's customer and house)
+-- reaches the crew's phone as a booked install (crew_appointment_view.job_id is null), as before
+-- bookings were jobs. False for a job not completed. (The crew views call it, so signed-in users
+-- may; it says nothing but this.)
+create or replace function booking_after_work(p_job uuid, a appointments) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce(booking_is_active(a)
+                  and not booking_carries_on(booked_job_work_end(p_job), (a.starts_at at time zone business_time_zone())::date),
+                  false)
+$$;
+revoke all on function booking_after_work(uuid, appointments) from public, anon;
+grant execute on function booking_after_work(uuid, appointments) to authenticated, service_role;
+
+-- -----------------------------------------------------------------------------
 -- A job completed or cancelled while ServiceMinder still books it later: the bookings after the
--- work (that do not carry on the last day booked up to today, booking_carries_on, and for a
--- completed job today) are not part of it. They go on a job of their own (sync_booked_jobs), so the
--- crew still has a card for them: a return visit, or a later day the office has not taken off in
--- ServiceMinder yet. A cancelled job none of whose days has come keeps every booking (the whole
--- install is off), and a job always keeps at least one. Audited. Returns the jobs made. Only reads
--- appointments.
+-- work are not part of it. For a completed job: those after its work (booking_after_work, from the
+-- day it was completed). For a cancelled job: those that do not carry on the last day booked up to
+-- today. They go on a job
+-- of their own (sync_booked_jobs), so the crew still has a card for them: a return visit, a later
+-- day the office has not taken off in ServiceMinder yet, or one ServiceMinder moved there after the
+-- crew tapped Complete (tg_appointments_booked_job). A cancelled job none of whose days has come
+-- keeps every booking (the whole install is off), and a job always keeps at least one. Audited.
+-- Returns the jobs made. Only reads appointments.
 -- -----------------------------------------------------------------------------
 create or replace function split_booked_job(p_job uuid) returns uuid[]
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -645,14 +678,19 @@ begin
   if not schedule_follows_serviceminder() then return '{}'; end if;
   select * into j from jobs where id = p_job;
   if not found or j.status not in ('completed', 'cancelled') then return '{}'; end if;
-  select max(d) into v_anchor
-    from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
-   where b.job_id = p_job and booking_is_active(a) and (a.starts_at at time zone business_time_zone())::date <= v_today;
-  if j.status = 'completed' then v_anchor := greatest(v_anchor, v_today); end if;
-  if v_anchor is null then return '{}'; end if;
-  select array_agg(a.id order by a.starts_at) into v_moved
-    from job_bookings b join appointments a on a.id = b.appointment_id
-   where b.job_id = p_job and booking_is_active(a) and not booking_carries_on(v_anchor, (a.starts_at at time zone business_time_zone())::date);
+  if j.status = 'completed' then
+    select array_agg(a.id order by a.starts_at) into v_moved
+      from job_bookings b join appointments a on a.id = b.appointment_id
+     where b.job_id = p_job and booking_is_active(a) and booking_after_work(p_job, a);
+  else
+    select max(d) into v_anchor
+      from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
+     where b.job_id = p_job and booking_is_active(a) and (a.starts_at at time zone business_time_zone())::date <= v_today;
+    if v_anchor is null then return '{}'; end if;
+    select array_agg(a.id order by a.starts_at) into v_moved
+      from job_bookings b join appointments a on a.id = b.appointment_id
+     where b.job_id = p_job and booking_is_active(a) and not booking_carries_on(v_anchor, (a.starts_at at time zone business_time_zone())::date);
+  end if;
   if v_moved is null or cardinality(v_moved) >= (select count(*) from job_bookings b where b.job_id = p_job) then
     return '{}';
   end if;
@@ -856,6 +894,11 @@ begin
   select b.job_id into v_job from job_bookings b where b.appointment_id = new.id;
   if v_job is not null and refresh_booked_job(v_job, v_changed) then
     v_jobs := v_jobs || v_job;
+  end if;
+  -- A booking ServiceMinder moved past a completed job's work (the crew tapped Complete, the work
+  -- goes on another day): a job of its own, as on Complete, so the crew has a card for that day.
+  if v_job is not null and (select j.status from jobs j where j.id = v_job) = 'completed' then
+    v_jobs := v_jobs || split_booked_job(v_job);
   end if;
   -- The job of the changed booking let its quote go (its last booking removed): the quote may go on
   -- the job booked again, made by this import's sync above.
@@ -1190,8 +1233,10 @@ grant execute on function booking_crew_card(appointments) to authenticated, serv
 -- with no crew (any, when none of them is), the owner and the office every one. On a job of two
 -- crews (a booking of another crew still booked), a crew's first day, days and booking_days are
 -- those of the bookings it reads, so each crew has the house on its own days only (its card, its
--- load list); the owner and the office read the whole job's. No price and no revenue anywhere.
--- Owner and office read every job; a crew its own (is_crew_job) once it has a date or has started.
+-- load list); the owner and the office read the whole job's. A booking ServiceMinder moved past a
+-- completed job's work (booking_after_work) is none of these: the job keeps it, and the crew's phone
+-- has it as a booked install. No price and no revenue anywhere. Owner and office read every job; a
+-- crew its own (is_crew_job) once it has a date or has started.
 -- -----------------------------------------------------------------------------
 create or replace view crew_booked_job_view with (security_barrier = true) as
 with jb as (
@@ -1207,29 +1252,32 @@ with jb as (
            limit 1) as appointment_id,
          array(select distinct d
                  from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
-                where b.job_id = j.id and booking_is_active(a)
+                where b.job_id = j.id and booking_is_active(a) and not booking_after_work(j.id, a)
                 order by 1) as booking_days,
          -- The days of the bookings the reader reads, and whether another crew has a booking too.
          array(select distinct d
                  from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
-                where b.job_id = j.id and booking_is_active(a)
+                where b.job_id = j.id and booking_is_active(a) and not booking_after_work(j.id, a)
                   and (has_role('owner', 'office') or a.crew_id is null
                        or exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id))
                 order by 1) as own_days,
          exists (select 1
                    from job_bookings b join appointments a on a.id = b.appointment_id
-                  where b.job_id = j.id and booking_is_active(a)
+                  where b.job_id = j.id and booking_is_active(a) and not booking_after_work(j.id, a)
                     and not (has_role('owner', 'office') or a.crew_id is null
                              or exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id))) as shared,
-         array(select b.appointment_id from job_bookings b where b.job_id = j.id order by b.appointment_id) as appointment_ids,
+         array(select b.appointment_id
+                 from job_bookings b join appointments a on a.id = b.appointment_id
+                where b.job_id = j.id and not booking_after_work(j.id, a)
+                order by b.appointment_id) as appointment_ids,
          coalesce((select jsonb_agg(booking_crew_card(a) order by a.starts_at, a.source, a.external_id)
                      from job_bookings b join appointments a on a.id = b.appointment_id
-                    where b.job_id = j.id and booking_is_active(a)
+                    where b.job_id = j.id and booking_is_active(a) and not booking_after_work(j.id, a)
                       and (has_role('owner', 'office') or a.crew_id is null
                            or exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id))),
                   (select jsonb_agg(booking_crew_card(a) order by a.starts_at, a.source, a.external_id)
                      from job_bookings b join appointments a on a.id = b.appointment_id
-                    where b.job_id = j.id and booking_is_active(a)),
+                    where b.job_id = j.id and booking_is_active(a) and not booking_after_work(j.id, a)),
                   '[]'::jsonb) as bookings
     from jobs j
    where exists (select 1 from job_bookings b where b.job_id = j.id)
@@ -1276,8 +1324,10 @@ grant select on table crew_booked_job_view to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- crew_appointment_view: the appointments migration's definition, word for word, with job_id
--- appended (the job the booking is on, null when none). The crew app shows a booking that is a job
--- as the job only; the code already running reads the same columns as before.
+-- appended (the job the booking is on; null when none, or when ServiceMinder moved it past its
+-- completed job's work, booking_after_work: the crew's phone shows it as a booked install). The
+-- crew app shows a booking that is a job as the job only; the code already running reads the same
+-- columns as before.
 -- -----------------------------------------------------------------------------
 create or replace view crew_appointment_view with (security_barrier = true) as
 select a.id as appointment_id, a.starts_at, a.duration_minutes,
@@ -1300,7 +1350,7 @@ select a.id as appointment_id, a.starts_at, a.duration_minutes,
                           where c.key !~* '(price|cost|revenue|margin|financ)') f
                   where f.answer is not null and f.label <> ''), '{}'::jsonb) as custom_fields,
        a.crew_id, a.updated_at,
-       (select b.job_id from job_bookings b where b.appointment_id = a.id) as job_id
+       (select b.job_id from job_bookings b where b.appointment_id = a.id and not booking_after_work(b.job_id, a)) as job_id
   from appointments a
  where a.kind = 'install' and a.status = 'scheduled'
    and (has_role('owner', 'office')

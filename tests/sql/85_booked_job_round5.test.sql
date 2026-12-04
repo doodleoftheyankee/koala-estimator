@@ -355,6 +355,87 @@ select pg_temp.as_who('');
 \echo '  ok R5 D2 D6 each crew reads its own days of a two-crew install'
 
 -- ---------------------------------------------------------------------------
+-- R5 D3 "A booking ServiceMinder moves after the crew tapped Complete disappears from the crew's
+-- phone". A booking moved past a completed job's work (not carrying it on from the day it was
+-- completed) goes on a job of its own, as on Complete; when it is the job's only booking (the job
+-- keeps it: its customer and house), the crew's phone shows it as a booked install.
+-- ---------------------------------------------------------------------------
+-- (a) Rae (R5-31, 30 Maple Rd): today and tomorrow, completed today; ServiceMinder moves the
+-- second day to next week.
+select pg_temp.put('r5m', '85500001', 'R5-31', 0, 'Rae Moved', '555-010-0531', '30 Maple Rd', :'ca');
+select pg_temp.put('r5m', '85500002', 'R5-31', 1, 'Rae Moved', '555-010-0531', '30 Maple Rd', :'ca');
+select pg_temp.import('r5m');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  r := crew_set_job_status(pg_temp.job_of('r5m', '85500001'), 'in_progress');
+  r := crew_set_job_status(pg_temp.job_of('r5m', '85500001'), 'completed');
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert pg_temp.job_of('r5m', '85500002') = pg_temp.job_of('r5m', '85500001'), 'tomorrow carries the work on: it stays'; end $$;
+select pg_temp.mv('r5m', '85500002', jsonb_build_object('starts_at', pg_temp.at(8)));
+select pg_temp.import('r5m');
+do $$ declare a jobs := pg_temp.job('r5m', '85500001'); b jobs := pg_temp.job('r5m', '85500002'); begin
+  assert b.id <> a.id and b.status = 'scheduled' and b.scheduled_start = pg_temp.day(8), 'the moved day is a job of its own: ' || row_to_json(b)::text;
+  assert a.status = 'completed' and a.booking_flag is null, 'the completed job as it was: ' || row_to_json(a)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert (pg_temp.crew_reads(pg_temp.job_of('r5m', '85500002')))->>'start' = pg_temp.day(8)::text, 'crew A has a card on the new day';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- (b) Quinn (R5-32, 32 Maple Rd): one booking, completed 5 days ago; ServiceMinder moves it to
+-- tomorrow. The completed job keeps it (its only booking); the crew's phone gets it as a booked
+-- install on its new day.
+select pg_temp.put('r5m', '85500011', 'R5-32', -5, 'Quinn Moved', '555-010-0532', '32 Maple Rd', :'ca');
+select pg_temp.import('r5m');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  r := crew_set_job_status(pg_temp.job_of('r5m', '85500011'), 'in_progress');
+  r := crew_set_job_status(pg_temp.job_of('r5m', '85500011'), 'completed');
+end $$;
+reset role;
+select pg_temp.as_who('');
+update jobs set started_at = now() - interval '5 days', completed_at = now() - interval '5 days' where id = pg_temp.job_of('r5m', '85500011');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert not exists (select 1 from crew_appointment_view where appointment_id = pg_temp.appt('r5m', '85500011') and job_id is null),
+    'before the move: the job''s booking';
+end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r5m', '85500011', jsonb_build_object('starts_at', pg_temp.at(1)));
+select pg_temp.import('r5m');
+do $$ declare a jobs := pg_temp.job('r5m', '85500011'); begin
+  assert a.status = 'completed' and a.booking_flag = 'changed_after_start', 'the completed job keeps it, flagged for the office: ' || row_to_json(a)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert exists (select 1 from crew_appointment_view where appointment_id = pg_temp.appt('r5m', '85500011') and job_id is null
+                                                       and (starts_at at time zone 'America/New_York')::date = pg_temp.day(1)),
+    'crew A''s phone gets the booking on its new day';
+  assert not exists (select 1 from crew_booked_job_view
+                      where job_id = pg_temp.job_of('r5m', '85500011') and pg_temp.appt('r5m', '85500011') = any (appointment_ids)),
+    'and does not hide it under the completed job';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert pg_temp.quotes_same(), 'no quote written';
+  assert not has_function_privilege('authenticated', 'booked_job_work_end(uuid)', 'execute')
+     and not has_function_privilege('anon', 'booked_job_work_end(uuid)', 'execute'), 'a job''s last day of work: the server''s own';
+  assert has_function_privilege('authenticated', 'booking_after_work(uuid, appointments)', 'execute')
+     and not has_function_privilege('anon', 'booking_after_work(uuid, appointments)', 'execute'), 'the crew views'' check: signed-in users only';
+end $$;
+\echo '  ok R5 D3 a booking moved past a completed job''s work reaches the crew''s phone'
+
+-- ---------------------------------------------------------------------------
 -- R5 D4 "An office-cancelled job that a ServiceMinder change brings back beside a later job of the
 -- same install the crew already started is never joined". A started job takes a job of its install
 -- not started that falls on its days, whichever begins first.
