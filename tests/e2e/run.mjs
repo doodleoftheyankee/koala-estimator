@@ -5213,7 +5213,18 @@ step('booked jobs: a quote signed in Koala for Jordan Placeholder waits for its 
   check(psql(`select count(*) from audit_log where action = 'job.quote_linked' and row_id = '${jordanJob}' and actor_id = '${OWNER.id}'`) === '1', 'the link is audited with who made it');
   await op.goto(BASE + '/jobs');
   await op.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
-  check((await op.getByTestId('waiting-for-booking').count()) === 0, 'nothing waits any more');
+  // Jordan's quote waits no more. What still waits is the quote Dana Loader signed earlier in this
+  // flow, while signing made the job: that job has no booking, and no crew started it or entered
+  // actuals, so its quote waits for its install, with a link to the job Koala made for it.
+  const stillWaiting = op.getByTestId('waiting-for-booking');
+  const stillText = (await stillWaiting.count()) === 1 ? await stillWaiting.innerText() : '';
+  check(!stillText.includes('Jordan Placeholder'), 'Jordan’s quote waits no more');
+  check(
+    (await stillWaiting.locator('[data-waiting-quote]').count()) === 1 &&
+      has(stillText, ['Dana Loader', 'Signed before installs followed ServiceMinder']) &&
+      (await stillWaiting.locator(`a[href="/jobs/${loadJobId}"]`).count()) === 1,
+    'what still waits is the quote Dana Loader signed before installs followed ServiceMinder, with a link to the job Koala made for it',
+  );
   check((await op.getByRole('link', { name: 'Jordan Placeholder', exact: true }).count()) === 1, 'and Jobs has one row for Jordan');
   await cpg.getByRole('button', { name: 'Sync now' }).click();
   await cpg.waitForTimeout(1500);
