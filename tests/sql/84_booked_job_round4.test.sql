@@ -479,6 +479,45 @@ do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R4 the same house number on another street is another house'
 
 -- ---------------------------------------------------------------------------
+-- R4 "A late visit link puts the install's signed quote on a later return-visit job, because the
+-- install was already completed". The chain takes only the first install of the visit's customer
+-- at that house since the visit: when that one is done with no quote, the office links it.
+-- ---------------------------------------------------------------------------
+select pg_temp.quote(51, 'Harper', '(555) 010-0451', '80 Hotel St');
+select pg_temp.sign(51);
+select pg_temp.visit('r4e', '84600001', 'R4-51', -14, 'Harper Sample', '555-010-0451', '80 Hotel St');
+select pg_temp.put('r4e', '84600002', 'R4-51', -3, 'Harper Sample', '555-010-0451', '80 Hotel St', :'ca');
+select pg_temp.import('r4e');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  perform crew_set_job_status(pg_temp.job_of('r4e', '84600002'), 'in_progress');
+  perform crew_set_job_status(pg_temp.job_of('r4e', '84600002'), 'completed');
+end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.put('r4e', '84600003', 'R4-51', 4, 'Harper Sample', '555-010-0451', '80 Hotel St', :'ca', '{"duration_minutes": 120, "duration_text": "2 hours"}');
+select pg_temp.import('r4e');
+do $$ begin assert pg_temp.job_of('r4e', '84600003') <> pg_temp.job_of('r4e', '84600002'), 'the touch-up is a job of its own'; end $$;
+-- The office tidies the Schedule's "Visited, no estimate yet": links the visit to the estimate.
+select pg_temp.link_visit('r4e', '84600001', 51);
+do $$ begin
+  assert (pg_temp.job('r4e', '84600003')).quote_id is null, 'the touch-up does not take the install''s quote';
+  assert pg_temp.quote_job(51) is null, 'the quote waits for the office';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := link_job_quote(pg_temp.job_of('r4e', '84600002'), pg_temp.qid(51));
+  assert (pg_temp.job('r4e', '84600002')).quote_id = pg_temp.qid(51) and (pg_temp.job('r4e', '84600002')).status = 'completed',
+    'the office links it to the completed install';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
+\echo '  ok R4 a late visit link never puts the install''s quote on a return visit'
+
+-- ---------------------------------------------------------------------------
 -- R4 "Adding a day to a started job sets a permanent 'Booking moved' flag that nobody can clear".
 -- A started job keeps its first day; days added or taken off after it follow the bookings, and only
 -- a moved first day or another crew is flagged.

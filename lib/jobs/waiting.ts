@@ -97,10 +97,14 @@ export function matchReasons(quote: Pick<WaitingQuote, 'match' | 'visitContacts'
 const WEIGHT: Record<MatchReason, number> = { serviceminder: 10, address: 3, phone: 1, email: 1 };
 const rank = (reasons: readonly MatchReason[]) => reasons.reduce((n, r) => n + WEIGHT[r], 0);
 
-/** The booked jobs a waiting quote may be for, the likeliest first (then the earliest booked). Never a cancelled or completed job. */
+/**
+ * The booked jobs a waiting quote may be for, the likeliest first (then the earliest booked). A
+ * completed job with no quote is one (the install done before its visit was linked: the chain leaves
+ * it to the office); a cancelled job never.
+ */
 export function possibleJobs(quote: WaitingQuote, jobs: readonly OpenBookedJob[]): Array<PossibleMatch<OpenBookedJob>> {
   return jobs
-    .filter((j) => j.status === 'scheduled' || j.status === 'in_progress')
+    .filter((j) => j.status === 'scheduled' || j.status === 'in_progress' || (j.status === 'completed' && !j.hasQuote))
     .map((j) => ({ item: j, reasons: matchReasons(quote, j) }))
     .filter((m) => m.reasons.length > 0)
     .sort(

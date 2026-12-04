@@ -213,5 +213,8 @@ describe('signed, waiting for a booking', () => {
     expect(offeredForWaiting(row(QUOTE, 2))).toBe(true);
     expect(toOpenBookedJob(row(QUOTE, 2)).hasQuote).toBe(true);
     expect(offeredForWaiting(row(null, 0))).toBe(false);
+    // A completed job: offered with no quote (the install done before the visit was linked), never split.
+    expect(offeredForWaiting({ ...row(null, 1), status: 'completed' })).toBe(true);
+    expect(offeredForWaiting({ ...row(QUOTE, 2), status: 'completed' })).toBe(false);
   });
 });

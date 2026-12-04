@@ -36,7 +36,9 @@
 --     itself only through an exact chain: the estimate is linked to a ServiceMinder estimate visit
 --     (appointments.estimate_id), the install booking is of the same ServiceMinder contact at the
 --     same house as that visit (both as ServiceMinder writes them), its job has no quote, is
---     scheduled or in progress and starts on the visit's day or later, and that is the only such job
+--     scheduled or in progress and starts on the visit's day or later (and no install of that
+--     customer at that house completed with no quote since the visit came before it: a return
+--     visit never takes the install's quote), and that is the only such job
 --     for the quote and the only such quote for the job. Checked when the quote is signed, when the
 --     visit is linked, and when a booked job is made, moved or reopened; the estimate's own house
 --     must be the install's too (booking_house_close: the same house number and ZIP on the same
@@ -684,6 +686,17 @@ language sql stable security definer set search_path = public as $$
      and coalesce(booking_house_close(p.street, null, p.zip, a.street, a.street2, a.zip), true)
      and j.quote_id is null and j.status in ('scheduled', 'in_progress')
      and booked_job_first_day(j.id) >= (v.starts_at at time zone business_time_zone())::date
+     -- The first install of the visit's customer at that house since the visit: one completed with
+     -- no quote before this job (the visit's install, done before the visit was linked) leaves the
+     -- quote to the office, never to a later booking (a return visit).
+     and not exists (select 1
+                       from job_bookings b2 join appointments a2 on a2.id = b2.appointment_id join jobs j2 on j2.id = b2.job_id
+                      where j2.id <> j.id and j2.status = 'completed' and j2.quote_id is null and a2.kind = 'install'
+                        and split_part(a2.source, '.', 1) = split_part(v.source, '.', 1)
+                        and btrim(a2.external_contact_id) = btrim(v.external_contact_id)
+                        and coalesce(booking_same_house(v.street, v.street2, v.zip, a2.street, a2.street2, a2.zip), false)
+                        and booked_job_first_day(j2.id) >= (v.starts_at at time zone business_time_zone())::date
+                        and booked_job_first_day(j2.id) < booked_job_first_day(j.id))
      -- The quote waits for a booking: on no job, or on a job that lets it wait (job_lets_quote_wait).
      and not exists (select 1 from jobs x where x.quote_id = q.id and not job_lets_quote_wait(x))
      and not (q.id = any (j.unlinked_quote_ids))

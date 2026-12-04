@@ -77,7 +77,7 @@ export function WaitingSection({ quotes, jobs, today }: { quotes: readonly Waiti
                           {m.item.address}
                         </p>
                         <p>
-                          {[m.item.scheduledStart ? dayLabel(m.item.scheduledStart, today) : null, m.item.service, m.item.crew, m.item.status === 'in_progress' ? 'crew started' : null]
+                          {[m.item.scheduledStart ? dayLabel(m.item.scheduledStart, today) : null, m.item.service, m.item.crew, m.item.status === 'in_progress' ? 'crew started' : m.item.status === 'completed' ? 'done' : null]
                             .filter(Boolean)
                             .join(' · ')}
                         </p>

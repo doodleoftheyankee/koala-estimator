@@ -10,6 +10,7 @@ import { BOOKING_FLAGS, CREW_VIEW_COLUMNS, crewViewRowSchema, groupViewRows, PRO
 import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, withBookedJobs } from '@/lib/jobs/crewBooked';
 import { BOOKINGS_EMBED, bookingAddress, bookingCustomerName, followsBooking, jobBookingsSchema, shownBooking, sortBookings, type JobBooking } from '@/lib/jobs/booked';
 import { contactKey, possibleQuotes, type OpenBookedJob, type PossibleMatch, type WaitingQuote } from '@/lib/jobs/waiting';
+import { recentCutoffIso } from '@/lib/jobs/dates';
 import { parseAlwaysBring } from '@/lib/jobs/loadList';
 import type { OfficeActual } from '@/lib/jobs/office';
 import { fetchRows, isHistoryGroup, officeListQueries, uniqueById, type HistoryGroup, type ListQuery } from '@/lib/jobs/officeList';
@@ -518,12 +519,14 @@ const openJobRow = z.object({
 });
 
 /**
- * A booked job a waiting quote may be for: one with no quote, or one with a quote and more than one
- * booking still booked (the office may make one of them a job of its own, for a second quote).
+ * A booked job a waiting quote may be for: one with no quote (a completed one too: the install done
+ * before its visit was linked), or one under way with a quote and more than one booking still
+ * booked (the office may make one of them a job of its own, for a second quote).
  */
 export function offeredForWaiting(r: z.infer<typeof openJobRow>): boolean {
   if (r.bookings.length === 0) return false;
-  return !r.quote_id || r.bookings.filter((b) => b.active).length > 1;
+  if (!r.quote_id) return r.status !== 'cancelled';
+  return (r.status === 'scheduled' || r.status === 'in_progress') && r.bookings.filter((b) => b.active).length > 1;
 }
 
 /** A booked job -> what the suggestions read. */
@@ -548,8 +551,9 @@ export interface Waiting {
   followsServiceMinder: boolean;
   quotes: WaitingQuote[];
   /**
-   * The booked jobs scheduled or in progress a waiting quote may be for: with no quote (Link), or
-   * with a quote and more than one booking (one may be made a job of its own, then linked).
+   * The booked jobs a waiting quote may be for: scheduled, in progress or completed lately with no
+   * quote (Link), or under way with a quote and more than one booking (one may be made a job of its
+   * own, then linked).
    */
   jobs: OpenBookedJob[];
   error: string | null;
@@ -557,6 +561,9 @@ export interface Waiting {
 
 /** More signed quotes than wait at once; a cap on the read. */
 const WAITING_LIMIT = 300;
+
+/** A job completed within this many days may still be a waiting quote's install. */
+const COMPLETED_DAYS = 60;
 
 /** The signed quotes waiting for their booking and the booked jobs they may be for (owner and office), when installs are scheduled in ServiceMinder. */
 export async function loadWaiting(db: Db): Promise<Waiting> {
@@ -578,7 +585,7 @@ export async function loadWaiting(db: Db): Promise<Waiting> {
     db
       .from('jobs')
       .select(`id, status, scheduled_start, quote_id, crew:crews(name), ${BOOKINGS_EMBED}`)
-      .in('status', ['scheduled', 'in_progress'])
+      .or(`status.in.(scheduled,in_progress),and(status.eq.completed,completed_at.gte."${recentCutoffIso(new Date(), COMPLETED_DAYS)}")`)
       .order('scheduled_start', { ascending: true })
       .limit(500),
   ]);

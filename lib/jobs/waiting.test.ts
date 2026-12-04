@@ -67,9 +67,15 @@ describe('possible matches', () => {
     expect(reasons).toEqual(['phone']);
   });
 
-  it('never suggests a completed or cancelled job', () => {
+  it('suggests a completed job with no quote (the install done before the visit was linked), never a cancelled one', () => {
     const same = { match: { phone: '(555) 010-0141' } };
-    expect(possibleJobs(quote(), [job('done', { ...same, status: 'completed' }), job('off', { ...same, status: 'cancelled' }), job('on', { ...same, status: 'in_progress' })]).map((m) => m.item.jobId)).toEqual(['on']);
+    expect(
+      possibleJobs(quote(), [
+        job('done', { ...same, status: 'completed', scheduledStart: '2027-01-02' }),
+        job('off', { ...same, status: 'cancelled' }),
+        job('on', { ...same, status: 'in_progress' }),
+      ]).map((m) => m.item.jobId),
+    ).toEqual(['done', 'on']);
   });
 
   it('offers a job that already has a quote, of more than one booking (a second quote’s booking can be made a job of its own), never to Link as it is', () => {
