@@ -29,6 +29,12 @@ manual import of a download for the same days gives. The manual import on
      otherwise keep importing the CSV by hand and tell us. If they are missing from the **appointment
      list** (read when the download cannot be had), nothing is cleared: each appointment keeps what
      it already has for them, and new ones get them once the download is used.
+   - "Part of the download came: only the appointments in it would be checked": a big account's
+     download comes in pages (see **Big accounts** below) and a later page was not ready in time.
+     The preview marks removed only appointments whose ServiceMinder number is in the pages that came,
+     as an update would (an update in that case keeps the page still being prepared and reads on from
+     it next time), so nothing needs doing. "Not complete: nothing would be marked removed" means Koala could not tell that it
+     read everything (for example the appointment list came in more than one part).
    - Names "waiting for a choice": see below.
 5. **Turn on automatic updates.** The first update runs right away and says what it did.
 
