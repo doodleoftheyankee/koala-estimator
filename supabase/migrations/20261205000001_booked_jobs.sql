@@ -92,6 +92,9 @@ alter table jobs add column if not exists cancelled_by_booking boolean not null 
 alter table jobs add column if not exists unlinked_quote_ids uuid[] not null default '{}';
 alter table jobs add column if not exists merged_job_ids uuid[] not null default '{}';
 alter table jobs add column if not exists kept_apart_from uuid[] not null default '{}';
+alter table jobs add column if not exists quote_linked_by text;
+alter table jobs drop constraint if exists jobs_quote_linked_by_check;
+alter table jobs add constraint jobs_quote_linked_by_check check (quote_linked_by in ('visit', 'office'));
 create index if not exists jobs_merged_job_ids_idx on jobs using gin (merged_job_ids);
 comment on column jobs.booking_flag is
   'Set when the ServiceMinder booking moved after the job started (changed_after_start) or is no longer booked (booking_removed). Cleared when the booking matches again.';
@@ -103,6 +106,8 @@ comment on column jobs.merged_job_ids is
   'The jobs that became this one (one install, one job; a job signed before installs followed ServiceMinder): a crew phone that still holds one sends its actuals and blower door tests here.';
 comment on column jobs.kept_apart_from is
   'The jobs the office made of the same install, one per signed quote (split_job_booking): never merged with this one.';
+comment on column jobs.quote_linked_by is
+  'How the quote went on this booked job: by the visit''s chain (visit) or the office''s Link (office). A quote the office linked waits for the office again when its job closes.';
 
 -- -----------------------------------------------------------------------------
 -- The bookings of a job
@@ -638,8 +643,9 @@ revoke all on function split_booked_job(uuid) from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- A signed quote and its booked job: the exact chain (see the header). booked_quote_pairs lists
--- every (quote, job) the chain allows; attach_booked_quotes puts a quote on its job when the pair
--- is the only one of both, for the given quotes or jobs.
+-- every (quote, job) the chain leads to, and whether the job may take the quote by itself
+-- (by_itself); attach_booked_quotes puts a quote on its job when the pair is the only one of both
+-- and the job may take it, for the given quotes or jobs.
 -- -----------------------------------------------------------------------------
 -- A job Koala made when a quote was signed before installs followed ServiceMinder (or while the
 -- setting was "koala"): it has no booking, no crew started it and it has no actuals. Its quote still
@@ -671,9 +677,33 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function job_lets_quote_wait(jobs) from public, anon, authenticated;
 
-create or replace function booked_quote_pairs() returns table (quote_id uuid, job_id uuid)
+-- The pairs: the visit's customer's installs at that house since the visit, open and with no quote,
+-- for each signed quote that waits. Every one of them counts, so a quote with two installs to go on
+-- waits for the office. One may take the quote by itself (by_itself) only when it was booked for it:
+--   * an install already in Koala when the estimate was started (on the phone, or on the server)
+--     was booked before there was a quote to book it for (an air sealing job booked before the
+--     attic estimate): it is another project of the customer, unless the quote was signed in Koala
+--     before installs followed ServiceMinder (the office booked its install with no chain to follow,
+--     in whatever order Koala heard of the two);
+--   * a quote its closed booked job let go follows only that install booked again: a job of the same
+--     service whose bookings all came into Koala since the closed job's last booking left
+--     ServiceMinder (in the same import, or a later one), never the customer's other install already
+--     booked (a crawlspace a month later); and a quote the office linked by hand waits for the office.
+drop function if exists booked_quote_pairs();
+create function booked_quote_pairs() returns table (quote_id uuid, job_id uuid, by_itself boolean)
 language sql stable security definer set search_path = public as $$
-  select distinct q.id, j.id
+  select q.id, j.id,
+         bool_or(
+           (booked.at >= least(e.created_at, coalesce(e.client_created_at, e.created_at))
+            or (h.id is not null and job_signed_before_bookings(h)))
+           and (h.id is null or job_signed_before_bookings(h)
+                or (h.quote_linked_by is distinct from 'office'
+                    and booked.at >= (select max(x.updated_at)
+                                        from job_bookings xb join appointments x on x.id = xb.appointment_id
+                                       where xb.job_id = h.id)
+                    and exists (select 1
+                                  from job_bookings xb join appointments x on x.id = xb.appointment_id
+                                 where xb.job_id = h.id and lower(btrim(x.service)) = lower(btrim(a.service))))))
     from quotes q
     join estimates e on e.id = q.estimate_id
     join properties p on p.id = e.property_id
@@ -683,6 +713,12 @@ language sql stable security definer set search_path = public as $$
                        and btrim(a.external_contact_id) = btrim(v.external_contact_id)
     join job_bookings b on b.appointment_id = a.id
     join jobs j on j.id = b.job_id
+    -- When the job's bookings came into Koala (the earliest of them).
+    cross join lateral (select min(x.created_at) as at
+                          from job_bookings xb join appointments x on x.id = xb.appointment_id
+                         where xb.job_id = j.id) booked
+    -- The job the quote is on now, if any (one at most).
+    left join jobs h on h.quote_id = q.id
    where q.status = 'signed'
      and v.kind = 'estimate' and nullif(btrim(v.external_contact_id), '') is not null
      and coalesce(booking_same_house(v.street, v.street2, v.zip, a.street, a.street2, a.zip), false)
@@ -702,8 +738,9 @@ language sql stable security definer set search_path = public as $$
                         and booked_job_first_day(j2.id) >= (v.starts_at at time zone business_time_zone())::date
                         and booked_job_first_day(j2.id) < booked_job_first_day(j.id))
      -- The quote waits for a booking: on no job, or on a job that lets it wait (job_lets_quote_wait).
-     and not exists (select 1 from jobs x where x.quote_id = q.id and not job_lets_quote_wait(x))
+     and (h.id is null or job_lets_quote_wait(h))
      and not (q.id = any (j.unlinked_quote_ids))
+   group by q.id, j.id
 $$;
 revoke all on function booked_quote_pairs() from public, anon, authenticated;
 
@@ -722,10 +759,10 @@ begin
     if not job_lets_quote_wait(h) then
       raise exception 'this quote is on another job' using errcode = '22023';
     end if;
-    update jobs set quote_id = null, estimate_id = null, revenue = null where id = h.id;
+    update jobs set quote_id = null, estimate_id = null, revenue = null, quote_linked_by = null where id = h.id;
     v_from := h.id; v_replaced := job_signed_before_bookings(h);
   end if;
-  update jobs set quote_id = q.id, estimate_id = q.estimate_id, revenue = q.signed_price,
+  update jobs set quote_id = q.id, estimate_id = q.estimate_id, revenue = q.signed_price, quote_linked_by = p_how,
                   unlinked_quote_ids = array_remove(unlinked_quote_ids, q.id)
    where id = p_job;
   if v_replaced then
@@ -757,6 +794,7 @@ begin
     with p as materialized (select * from booked_quote_pairs())
     select p.quote_id, p.job_id from p
      where (p.quote_id = any (coalesce(p_quotes, '{}')) or p.job_id = any (coalesce(p_jobs, '{}')))
+       and p.by_itself
        and (select count(*) from p x where x.quote_id = p.quote_id) = 1
        and (select count(*) from p x where x.job_id = p.job_id) = 1
      order by p.job_id
@@ -906,7 +944,7 @@ begin
   if exists (select 1 from job_actuals x where x.job_id = j.id and x.area_id is not null) then
     raise exception 'the crew recorded actuals on the quote''s areas' using errcode = '22023';
   end if;
-  update jobs set quote_id = null, estimate_id = null, revenue = null,
+  update jobs set quote_id = null, estimate_id = null, revenue = null, quote_linked_by = null,
                   unlinked_quote_ids = array_append(array_remove(unlinked_quote_ids, j.quote_id), j.quote_id)
    where id = j.id;
   perform log_event('job.quote_unlinked', 'jobs', j.id::text, jsonb_build_object('quote_id', j.quote_id, 'estimate_id', j.estimate_id));
