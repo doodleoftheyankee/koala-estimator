@@ -26,7 +26,7 @@ import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImpo
 import { SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
 import { cleanMessage, fetchServiceMinderAppointments, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
-import { COLUMNS_USED, planSync, syncWindow, testWindow, withStoredFields, type HeldField, type NeedsChoice } from './plan';
+import { COLUMNS_USED, planSync, syncWindow, withStoredFields, type HeldField, type NeedsChoice } from './plan';
 import { openApiKey } from './sealKey';
 
 export type { SyncTrigger };
@@ -345,9 +345,10 @@ export type TestOutcome =
   | { ok: false; kind: SyncErrorKind; error: string };
 
 /**
- * The next 60 days from ServiceMinder through the import's preview: what an import would add,
- * change and mark removed, the problems and the names that need a choice. Writes no appointment;
- * records only whether it worked and the columns it saw (automatic updates turn on after a test).
+ * The days an update covers (14 days back to 180 ahead) from ServiceMinder through the import's
+ * preview: what the first update would add, change and mark removed, the problems and the names
+ * that need a choice. Writes no appointment; records only whether it worked and the columns it saw
+ * (automatic updates turn on after a test), for the key it tested.
  */
 export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOutcome> {
   const now = (deps.now ?? (() => new Date()))();
@@ -364,7 +365,8 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     savedAt = c.savedAt;
     if (!c.ok) return fail(c.result.error_kind ?? 'error', c.result.error ?? 'The connection could not be tested.');
     creds = c;
-    const window = testWindow(now, tz);
+    // The update's own days: what the preview says would be marked removed is what the update marks.
+    const window = syncWindow(now, tz);
     const got = await fetchServiceMinderAppointments(
       { apiKey: c.apiKey, userId: c.userId },
       { window, deadline: now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS), pending: null, asOf: now.toISOString() },

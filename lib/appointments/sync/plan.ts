@@ -104,20 +104,17 @@ export function withStoredFields(rows: readonly AppointmentImportRow[], existing
 /** appointment_imports.filename of an automatic update. */
 export const SYNC_FILENAME = `${SOURCE_LABEL} automatic update`;
 
-/** The days an update speaks for: from 14 days back to 180 days ahead (business days). */
+/**
+ * The days an update speaks for: from 14 days back to 180 days ahead (business days). "Test
+ * connection" previews the same days, so what it says an update would mark removed is what the
+ * first update marks removed.
+ */
 export const SYNC_DAYS_BACK = 14;
 export const SYNC_DAYS_AHEAD = 180;
-/** The days "Test connection" looks at: today and the next 59. */
-export const TEST_DAYS = 60;
 
 export function syncWindow(now: Date, timeZone: string = BUSINESS_TIME_ZONE): ImportWindow {
   const today = businessDate(now, timeZone) ?? now.toISOString().slice(0, 10);
   return { start: addDays(today, -SYNC_DAYS_BACK), end: addDays(today, SYNC_DAYS_AHEAD) };
-}
-
-export function testWindow(now: Date, timeZone: string = BUSINESS_TIME_ZONE): ImportWindow {
-  const today = businessDate(now, timeZone) ?? now.toISOString().slice(0, 10);
-  return { start: today, end: addDays(today, TEST_DAYS - 1) };
 }
 
 export interface NeedsChoice {

@@ -1,8 +1,8 @@
 'use client';
 // Automatic updates from ServiceMinder, at the top of the import page.
 //  - The owner: paste the API key and the ServiceMinder user id (where to find them is written
-//    under each field), Save; then Test connection (the import's preview of the next 60 days,
-//    nothing written), then Turn on automatic updates. Once saved, only the key's last 4 characters
+//    under each field), Save; then Test connection (the import's preview of the days an update
+//    covers, 14 days back to 180 ahead, nothing written), then Turn on automatic updates. Once saved, only the key's last 4 characters
 //    are shown, with Replace and Disconnect. The key is never sent back to this page.
 //  - The office: the status only (connected or not, on or off, last updated, any problem).
 //  - Both: names new in ServiceMinder waiting for a choice (SyncChoices), and Sync now.
@@ -204,7 +204,7 @@ export function ServiceMinderConnect({ role, secretSet, here = true, connection,
       {busy === 'test' ? (
         <LoadingSteps
           steps={[
-            { label: `Asking ${SOURCE_LABEL} for the next 60 days (this can take up to a minute)`, state: 'doing' },
+            { label: `Asking ${SOURCE_LABEL} for 14 days back to 180 days ahead, the days an update covers (this can take up to a minute)`, state: 'doing' },
             { label: 'Comparing them with the appointments already here', state: 'todo' },
           ]}
         />
@@ -248,7 +248,7 @@ export function StatusLines({ words, connection }: { words: SyncWords | null; co
   );
 }
 
-/** What Test connection found: the import's preview of the next 60 days, and what to check first. */
+/** What Test connection found: the import's preview of the days an update covers, and what to check first. */
 export function TestPreview({ test }: { test: Tested }) {
   const p = test.preview;
   const items: KpiItem[] = [
@@ -261,7 +261,7 @@ export function TestPreview({ test }: { test: Tested }) {
   return (
     <div className="space-y-4" data-testid="serviceminder-test">
       <Banner tone="ok" title={`${SOURCE_LABEL} answered`}>
-        {`${plural(p.rowCount, 'appointment')} from ${formatYmd(test.window.start)} to ${formatYmd(test.window.end)}, read from its ${test.via === 'download' ? 'download (the same file as the office’s CSV)' : 'appointment list'}${p.cancelled ? `, ${p.cancelled} cancelled (left out)` : ''}. Nothing was saved: this is what an update would do.`}
+        {`${plural(p.rowCount, 'appointment')} from ${formatYmd(test.window.start)} to ${formatYmd(test.window.end)} (the days an update covers), read from its ${test.via === 'download' ? 'download (the same file as the office’s CSV)' : 'appointment list'}${p.cancelled ? `, ${p.cancelled} cancelled (left out)` : ''}. Nothing was saved: this is what the first update would do.`}
       </Banner>
       {test.downloadProblem ? (
         <Banner tone="warn" live={false} title={`The download could not be used, so the appointment list was read`}>

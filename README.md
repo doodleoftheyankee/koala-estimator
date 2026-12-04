@@ -70,7 +70,8 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    see **Reports** (Control Panel → Users → open the user).
 2. In Koala: **Appointments → Import from ServiceMinder → Connect ServiceMinder**: paste the key and
    the user id, **Save** (only the key's last 4 characters are shown from then on), **Test
-   connection** (the import's preview of the next 60 days; nothing is saved), then **Turn on
+   connection** (the import's preview of the days an update covers, 14 back to 180 ahead; nothing
+   is saved), then **Turn on
    automatic updates**.
 3. From then on an update runs when anyone opens the app and the last one is over 15 minutes old
    (one at a time), every night as a backstop, and on **Sync now**. The Appointments page says

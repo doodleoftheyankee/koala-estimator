@@ -5101,7 +5101,7 @@ step('automatic updates: the owner connects ServiceMinder: the key is sealed, on
   noConsoleErrors('Connect ServiceMinder');
 }
 
-step('automatic updates: Test connection shows the import preview of the next 60 days, and writes nothing');
+step('automatic updates: Test connection shows the import preview of the days an update covers, and writes nothing');
 {
   const before = apptState();
   const imports = psql('select count(*) from appointment_imports');
@@ -5110,7 +5110,10 @@ step('automatic updates: Test connection shows the import preview of the next 60
   const test = ap.getByTestId('serviceminder-test');
   await test.waitFor({ timeout: 90000 });
   const tt = await test.innerText();
-  check(has(tt, ['ServiceMinder answered', '5 appointments', 'download', 'Nothing was saved']), 'ServiceMinder answered: 5 appointments in the next 60 days, from its download, nothing saved');
+  check(
+    has(tt, ['ServiceMinder answered', '5 appointments', '(the days an update covers)', 'download', 'Nothing was saved: this is what the first update would do']),
+    'ServiceMinder answered: 5 appointments from 14 days back to 180 ahead (the days an update covers), from its download, nothing saved',
+  );
   const kpis = await test.locator('dl > div').evaluateAll((els) => els.map((e) => `${e.querySelector('dt').textContent}=${e.querySelector('dd').textContent}`));
   check(kpis.join(' ') === 'Added=0 Changed=0 Unchanged=5 Removed=0', `the same counts a manual import of this download would show: ${kpis.join(' ')}`);
   check(has(tt, ['waiting for a choice', 'Blake Installer', 'Taylor Fieldhand', 'Jamie Office']), 'and the people new to Koala, waiting for a choice (never guessed)');

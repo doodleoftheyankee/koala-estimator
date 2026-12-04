@@ -414,25 +414,46 @@ describe('runServiceMinderSync', () => {
 });
 
 describe('testServiceMinderConnection', () => {
-  it('shows the import preview of the next 60 days against what is stored, and writes nothing', async () => {
+  it('shows the import preview of the days an update covers against what is stored, and writes nothing', async () => {
     const r = await testServiceMinderConnection(deps());
     if (!r.ok) throw new Error(r.error);
     expect(store.applied).toHaveLength(0);
     expect(store.finished).toHaveLength(0);
-    expect(r.window).toEqual({ start: '2026-12-03', end: '2027-01-31' });
-    // December 3rd to 7th: Jordan Placeholder, Casey Example and Drew Sample.
-    expect(r.preview.rowCount).toBe(3);
-    expect(r.preview.counts).toEqual({ added: 3, updated: 0, unchanged: 0, removed: 0 });
+    // 14 days back to 180 ahead, as the update: the six December appointments.
+    expect(r.window).toEqual({ start: '2026-11-19', end: '2027-06-01' });
+    expect(r.preview.rowCount).toBe(6);
+    expect(r.preview.counts).toEqual({ added: 6, updated: 0, unchanged: 0, removed: 0 });
     expect(r.via).toBe('download');
     expect(r.complete).toBe(true);
     expect(r.missingColumns).toEqual([]);
     expect(store.tests).toEqual([{ ok: true, columns: [...STANDARD_COLUMNS], savedAt: SAVED_AT }]);
   });
 
+  it('previews the days the update covers, so what it would mark removed is what the first update marks removed', async () => {
+    // Booked in Koala, no longer in ServiceMinder: 3 days back, 90 and 150 days ahead (outside the
+    // next 60 days, inside the update's 14 days back to 180 ahead).
+    const { planSync, syncWindow } = await import('./plan');
+    const w = syncWindow(NOW, NY);
+    const fromDownload = planSync({ csv: SAMPLE, window: w, timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
+    if (!fromDownload.ok) throw new Error(fromDownload.message);
+    const base = fromDownload.rows.find((r) => r.external_id === '90001')!;
+    const gone = [
+      ['70901', '2026-11-30T13:00:00.000Z'],
+      ['70903', '2027-03-03T13:00:00.000Z'],
+      ['70904', '2027-05-02T14:00:00.000Z'],
+    ].map(([ext, at], i) => ({ ...base, external_id: ext!, starts_at: at!, id: id(950 + i), source: 'serviceminder', status: 'scheduled' as const }));
+    store.existing = [...fromDownload.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const })), ...gone];
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.window).toEqual(w);
+    expect(r.preview.counts).toEqual({ added: 0, updated: 0, unchanged: 6, removed: 3 });
+    expect(r.preview.removed.map((x) => x.externalId).sort()).toEqual(['70901', '70903', '70904']);
+  });
+
   it("read from the list: what it does not carry is compared as Koala has it, never counted as a change", async () => {
     // Stored as a download brought them (with the business's own questions and notes).
-    const { planSync, testWindow } = await import('./plan');
-    const w = testWindow(NOW, NY);
+    const { planSync, syncWindow } = await import('./plan');
+    const w = syncWindow(NOW, NY);
     const fromDownload = planSync({ csv: SAMPLE, window: w, timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
     if (!fromDownload.ok) throw new Error(fromDownload.message);
     expect(fromDownload.rows.some((r) => Object.keys(r.custom_fields).length > 0)).toBe(true);
@@ -441,13 +462,13 @@ describe('testServiceMinderConnection', () => {
     const r = await testServiceMinderConnection(deps());
     if (!r.ok) throw new Error(r.error);
     expect(r.via).toBe('query');
-    expect(r.preview.counts).toEqual({ added: 0, updated: 0, unchanged: 3, removed: 0 });
+    expect(r.preview.counts).toEqual({ added: 0, updated: 0, unchanged: 6, removed: 0 });
   });
 
   it('part of a big download: the preview marks removed only appointments with the Ids it read', async () => {
-    // Page 1 (90001 to 90003) comes; page 2 is not ready. The next 60 days' appointments are all on page 2.
-    const { planSync, testWindow } = await import('./plan');
-    const fromDownload = planSync({ csv: SAMPLE, window: testWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [], expectedColumns: null, via: 'download' });
+    // Page 1 (90001 to 90003) comes; page 2 is not ready. Those stored from page 2 are not marked removed.
+    const { planSync, syncWindow } = await import('./plan');
+    const fromDownload = planSync({ csv: SAMPLE, window: syncWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [], expectedColumns: null, via: 'download' });
     if (!fromDownload.ok) throw new Error(fromDownload.message);
     store.existing = fromDownload.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
     mock.set({ scenario: { pageSize: 3 } });
@@ -473,8 +494,9 @@ describe('testServiceMinderConnection', () => {
     store.saved = { services: [], people: [], parts: [] };
     const r = await testServiceMinderConnection(deps());
     if (!r.ok) throw new Error(r.error);
-    // Every person here is a team member's exact full name; neither service has a saved kind.
-    expect(r.needsChoice).toEqual({ services: ['Residential Retrofit', 'Evaluation'], people: [] });
+    // Neither service has a saved kind; Morgan Sample (December 1st) is nobody on the team, and the
+    // other people are team members' exact full names.
+    expect(r.needsChoice).toEqual({ services: ['Evaluation', 'Residential Retrofit'], people: ['Morgan Sample'] });
   });
 
   it('a wrong key fails the test plainly and records it', async () => {

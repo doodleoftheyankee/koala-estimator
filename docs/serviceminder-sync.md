@@ -16,10 +16,10 @@ manual import of a download for the same days gives. The manual import on
 3. **Paste them in Koala.** Appointments → **Import from ServiceMinder** → **Connect ServiceMinder**:
    paste the API key and the user id, tap **Save**. Koala locks the key on the server; from then on
    it shows only its last 4 characters ("the key ending in 3333").
-4. **Test connection.** Koala asks ServiceMinder for the next 60 days and shows the same preview the
-   manual import shows: how many appointments would be added, changed, left as they are and marked
-   removed, every appointment, the rows that have a problem, and the names that need a choice.
-   **Nothing is saved by a test.** Check especially:
+4. **Test connection.** Koala asks ServiceMinder for the days an update covers (14 days back to 180
+   days ahead) and shows the same preview the manual import shows: how many appointments the first
+   update would add, change, leave as they are and mark removed, every appointment, the rows that
+   have a problem, and the names that need a choice. **Nothing is saved by a test.** Check especially:
    - "ServiceMinder answered … read from its download": good. If it says the **appointment list**
      was read instead, the user id probably cannot see Reports (fix it in ServiceMinder, or use
      another user, and test again).

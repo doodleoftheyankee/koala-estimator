@@ -5,7 +5,7 @@
 //    with SERVICEMINDER_KEY_SECRET and stored through serviceminder_save_connection with the owner's
 //    own session: the database checks the role and audits the change; the key never comes back to a
 //    browser, only its last 4 characters), disconnect, test the connection (the import's preview of
-//    the next 60 days, nothing written), turn automatic updates on (after a test) or off;
+//    the days an update covers, nothing written), turn automatic updates on (after a test) or off;
 //  - the owner's and the office's: Sync now, and the choices for names new in ServiceMinder (saved
 //    with their own session, so the audit names them, as on the manual import).
 // Every refusal goes through actionRefusal (Koala unreachable is said in those words). Only the live
@@ -98,7 +98,7 @@ export async function disconnectServiceMinder(): Promise<ActionResult> {
 
 export type TestResult = { ok: true; test: Extract<TestOutcome, { ok: true }>; at: number } | Refused;
 
-/** The next 60 days through the import's preview. Writes no appointment. */
+/** The days an update covers (14 back to 180 ahead) through the import's preview. Writes no appointment. */
 export async function testServiceMinderConnectionNow(): Promise<TestResult> {
   const s = await as('owner');
   if (!s) return refused(await actionRefusal(NOT_OWNER));
