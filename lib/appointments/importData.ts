@@ -87,6 +87,35 @@ export async function loadImportContext(db: Db): Promise<{ ok: true; context: Im
   }
 }
 
+/**
+ * The stored appointments of this download's source on the window's days that an import named
+ * `filename` (the automatic update's) marked removed: the last import that wrote them is that one.
+ */
+export async function loadRemovedByImport(db: Db, window: ImportWindow, filename: string): Promise<{ ok: true; rows: ExistingAppointment[] } | { ok: false; error: string }> {
+  try {
+    const { rows } = await fetchRows(
+      (a, b) =>
+        db
+          .from('appointments')
+          .select(`${EXISTING_APPOINTMENT_COLUMNS}, appointment_imports!inner(filename)`, { count: 'exact' })
+          .eq('source', SOURCE)
+          .eq('status', 'removed')
+          .eq('appointment_imports.filename', filename)
+          .gte('starts_at', nyStartOfDay(window.start).toISOString())
+          .lt('starts_at', nyStartOfDay(addDays(window.end, 1)).toISOString())
+          .order('starts_at')
+          .order('id')
+          .range(a, b),
+      null,
+    );
+    const parsed = z.array(existingAppointmentSchema).safeParse(rows);
+    if (!parsed.success) return { ok: false, error: 'Unexpected data from the server for the removed appointments.' };
+    return { ok: true, rows: parsed.data };
+  } catch (e) {
+    return { ok: false, error: `Loading the removed appointments failed: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
 /** Ids per request (the list goes in the URL). */
 const ID_CHUNK = 100;
 const PARALLEL = 4;

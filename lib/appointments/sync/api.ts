@@ -19,7 +19,8 @@
 // Its fields are not documented, so each slot is read by the likely names into the download's
 // columns. It counts as complete only when one answer held all of it (Count, in one page): Skip and
 // Take over a list that changes between pages can skip one, and a skipped appointment must never be
-// taken for a removed one.
+// taken for a removed one. It holds only the days asked for, so an update also asks it for the days
+// after its own (fetchServiceMinderList) for a booking it no longer has on them (moved, not gone).
 //
 // Errors usually come back as HTTP 200 with a ResultCode and a Message: a ResultCode other than 0
 // (or "Success") is an error. The key is sent only in request bodies and never put in a message.
@@ -543,7 +544,7 @@ const COLUMN_ORDER = [
 
 type QueryResult = { ok: true; page: Page; complete: boolean; incomplete: string | null; pages: number } | { ok: false; error: ServiceMinderError };
 
-async function query(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, opts: FetchOptions, timeZone: string): Promise<QueryResult> {
+async function query(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, opts: Pick<FetchOptions, 'window' | 'deadline'>, timeZone: string): Promise<QueryResult> {
   const slots: Obj[] = [];
   let count: number | null = null;
   let answers = 0;
@@ -571,6 +572,47 @@ async function query(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, o
     const header = COLUMN_ORDER.filter((col) => present.has(col));
     return { ok: true, page: { header, rows: records.map((r) => header.map((h) => r[h] ?? '')) }, complete: why === null, incomplete: why, pages: answers };
   }
+}
+
+export type ListOutcome = { ok: true; csv: string; complete: boolean; incomplete: string | null } | { ok: false; error: ServiceMinderError };
+
+/**
+ * The appointment list for some days on its own: an update that read the list for its days asks it
+ * for the days after them too, for a booking the list no longer has on its days (moved, not gone).
+ * Complete only when one answer held it all, as for the update's days. Never throws.
+ */
+export async function fetchServiceMinderList(
+  creds: ServiceMinderCredentials,
+  opts: Pick<FetchOptions, 'window' | 'deadline'>,
+  deps: ApiDeps,
+  timeZone = BUSINESS_TIME_ZONE,
+): Promise<ListOutcome> {
+  const d: Required<ApiDeps> = {
+    baseUrl: deps.baseUrl.replace(/\/+$/, ''),
+    pageRecords: deps.pageRecords ?? DOWNLOAD_PAGE_RECORDS,
+    fetch: deps.fetch ?? fetch,
+    sleep: deps.sleep ?? ((ms) => new Promise((ok) => setTimeout(ok, ms))),
+    now: deps.now ?? Date.now,
+  };
+  const q = await query(d, creds, opts, timeZone);
+  return q.ok ? { ok: true, csv: toCsv(q.page.header, q.page.rows), complete: q.complete, incomplete: q.incomplete } : q;
+}
+
+/**
+ * `csv` with the records of `more` (a file with an Id column) whose Id `take` keeps added at its
+ * end, in `csv`'s columns: a column only `more` has is left out, one only `csv` has is empty.
+ */
+export function addRecords(csv: string, more: string, take: (externalId: string) => boolean): string {
+  const [head] = parseCsvRecords(csv);
+  const [theirs, ...records] = parseCsvRecords(more);
+  const idAt = theirs?.fields.findIndex((h) => /^\s*id\s*$/i.test(h)) ?? -1;
+  if (!head || !theirs || idAt < 0) return csv;
+  const at = new Map(theirs.fields.map((h, i) => [h.trim().toLowerCase(), i]));
+  const added = records
+    .filter((r) => take((r.fields[idAt] ?? '').trim()))
+    .map((r) => head.fields.map((h) => r.fields[at.get(h.trim().toLowerCase()) ?? -1] ?? ''));
+  if (added.length === 0) return csv;
+  return `${csv.replace(/[\r\n]+$/, '')}\r\n${added.map((r) => r.map(quote).join(',')).join('\r\n')}\r\n`;
 }
 
 // ---------------------------------------------------------------------------------------------

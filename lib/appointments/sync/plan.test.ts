@@ -299,6 +299,22 @@ describe('planSync: a booking moved out of the window', () => {
     if (!s.ok) throw new Error(s.message);
     expect(s.rows.map((r) => r.external_id)).not.toContain('90003');
   });
+
+  // An earlier update marked it removed (the appointment list could not see its new day): the
+  // download, which lists it on its new day, books it there again, as a manual import of it does.
+  it('one an earlier automatic update marked removed is booked again on its new day', () => {
+    const removed = stored(SAMPLE).map((e) => (e.external_id === '90003' ? { ...e, status: 'removed' as const } : e));
+    const s = plan({ csv: moved, stored: removed, removedByUpdate: ['90003'] });
+    if (!s.ok) throw new Error(s.message);
+    const row = s.rows.find((r) => r.external_id === '90003');
+    expect(row).toMatchObject({ starts_at: '2027-07-11T12:00:00.000Z', kind: 'install', crew_id: CREW_A.id });
+    expect(row).toEqual(manualSave(moved, { start: '2026-12-01', end: '2027-12-31' }, SAVED).rows.find((r) => r.external_id === '90003'));
+    // Marked removed on other days than the window's: left alone.
+    const elsewhere = stored(SAMPLE.replace('12/2/2026 7:00:00 AM', '1/20/2027 7:00:00 AM'), { start: '2026-12-01', end: '2027-01-31' }).map((e) => (e.external_id === '90003' ? { ...e, status: 'removed' as const } : e));
+    const other = plan({ csv: moved, stored: elsewhere, removedByUpdate: ['90003'] });
+    if (!other.ok) throw new Error(other.message);
+    expect(other.rows.map((r) => r.external_id)).not.toContain('90003');
+  });
 });
 
 describe('syncWindow', () => {

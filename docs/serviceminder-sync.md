@@ -65,7 +65,12 @@ sees these buttons.
 - **Which days.** From 14 days back to 180 days ahead (business days, Eastern unless the business's
   time zone is set). Appointments on other days are left alone, except a booking Koala has on those
   days that ServiceMinder moved to another day (a customer who postponed to next summer): it is
-  moved to its new day, as a manual import of the download moves it, never marked removed.
+  moved to its new day, as a manual import of the download moves it, never marked removed. The
+  appointment list (read when the download cannot be had) holds only these days, so for a booking it
+  no longer has on them Koala asks it for the two years after them too: found there, the booking is
+  moved there; on none of them (or listed as cancelled), it is marked removed; if those days cannot
+  be read, it is kept as it was and the status says which. A booking an earlier update marked removed
+  that the download lists on another day is booked again on that day.
 - **New names are never guessed.** A service with no kind chosen yet, or a person who is not a team
   member's exact full name and has no choice saved, shows under **Needs a choice** (and the update
   says so as a warning). Until someone chooses, an appointment new to Koala with such a name is
@@ -184,7 +189,9 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `as_of`, when the data was asked for by the database's clock (the run's lock time, carried by a
   kept download), so an appointment changed after it is neither changed nor marked removed;
   `fields`, the fields the appointment list does not carry, which a stored appointment keeps;
-  `keep`, the Ids of rows that could not be read, which complete data does not mark removed;
+  `keep`, the Ids of rows that could not be read (and of bookings the appointment list no longer
+  has on the update's days that could not be looked for on the days after them), which complete
+  data does not mark removed;
   `from_id`/`to_id`, the Ids of the part of the download read, outside which nothing is marked
   removed; `keep_removed`, data that cannot tell a cancelled appointment, which books no removed
   appointment again). A download page still being prepared is kept in `appointment_sync_state.pending_download`

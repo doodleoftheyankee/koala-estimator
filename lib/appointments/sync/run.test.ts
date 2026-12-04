@@ -59,6 +59,8 @@ interface Fake extends Store {
   saved: SavedMappings;
   scheduledInWindow: number;
   existing: ExistingAppointment[];
+  /** Stored on the update's days and marked removed by an earlier automatic update. */
+  removedByUpdate: ExistingAppointment[];
   /** Each apply, with what was held and when (the test's clock, which the database's follows here). */
   applied: Array<{ header: AppointmentImportHeader; rows: AppointmentImportRow[]; complete: boolean; hold: Hold; at: number }>;
   finished: Array<{ run: string; result: Finish }>;
@@ -78,6 +80,7 @@ function fakeStore(): Fake {
     saved: SAVED,
     scheduledInWindow: 0,
     existing: [],
+    removedByUpdate: [],
     applied: [],
     finished: [],
     tests: [],
@@ -94,6 +97,7 @@ function fakeStore(): Fake {
     loadContext: async () => ({ ok: true, context: { saved: f.saved, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })) } }),
     countScheduled: async () => f.scheduledInWindow,
     loadExisting: async () => ({ ok: true, rows: f.existing }),
+    loadRemovedByUpdate: async () => ({ ok: true, rows: f.removedByUpdate }),
     apply: async (header, rows, complete, hold) => {
       if (f.applyFails) throw new Error('the database said no');
       f.applied.push({ header, rows, complete, hold, at: t });
@@ -134,6 +138,18 @@ const deps = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const last = () => store.finished.at(-1)!.result;
+/** The sample's December appointments as a download stored them (booked). */
+const storedAsSample = async () => {
+  const { planSync, syncWindow } = await import('./plan');
+  const s = planSync({ csv: SAMPLE, window: syncWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
+  if (!s.ok) throw new Error(s.message);
+  return s.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
+};
+/** The sample without one appointment (its records start with a five-digit Id; 90003's notes run over two lines). */
+const sampleWithout = (ext: string) =>
+  SAMPLE.split(/\r?\n(?=\d{5},C\d{3},)/)
+    .filter((r) => !r.startsWith(`${ext},`))
+    .join('\r\n');
 
 describe('runServiceMinderSync', () => {
   it('does nothing when it is not due (fresh, running elsewhere, off): ServiceMinder is not asked', async () => {
@@ -295,6 +311,83 @@ describe('runServiceMinderSync', () => {
     expect(a.rows.find((r) => r.external_id === '90003')).toMatchObject({ starts_at: '2027-07-11T12:00:00.000Z', kind: 'install', crew_id: CREW_A.id });
     expect(a.header).toMatchObject({ window_start: '2026-11-19', window_end: '2027-06-01' });
     // The test shows it as a change, not a removal.
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.preview.counts).toEqual({ added: 0, updated: 1, unchanged: 5, removed: 0 });
+  });
+
+  // The appointment list reads only the update's days: a booking Koala has on them that ServiceMinder
+  // moved past them (a customer postponed to next summer) is not on it, and must not be taken for
+  // removed. The list is asked for the later days too.
+  const moved = SAMPLE.replace('12/2/2026 7:00:00 AM', '7/11/2027 8:00:00 AM');
+  const listDays = () => mock.state.calls.filter((c) => c.path === '/api/appointments/query').map((c) => `${c.body.FromDate}..${c.body.ThroughDate}`);
+
+  it("the appointment list: a booking moved past the update's days is found on the later days and moved there, never marked removed", async () => {
+    store.existing = await storedAsSample();
+    mock.set({ csv: moved, scenario: { neverReady: true } });
+    await runServiceMinderSync('now', deps());
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true });
+    const a = store.applied[0]!;
+    expect(a.complete).toBe(true);
+    expect(a.hold.keep).toEqual([]);
+    expect(a.rows.find((r) => r.external_id === '90003')).toMatchObject({ starts_at: '2027-07-11T12:00:00.000Z', kind: 'install', crew_id: CREW_A.id });
+    // The update's days, then the 730 days after them.
+    expect(listDays()).toEqual(['2026-11-19..2027-06-02', '2027-06-02..2029-06-01']);
+    // The test shows it as a change, not a removal.
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.via).toBe('query');
+    expect(r.preview.counts).toEqual({ added: 0, updated: 1, unchanged: 5, removed: 0 });
+  });
+
+  it('the appointment list: a booking on none of the later days either is gone from ServiceMinder, so it can be marked removed', async () => {
+    store.existing = await storedAsSample();
+    mock.set({ csv: sampleWithout('90003'), scenario: { downloadRefused: true } });
+    await runServiceMinderSync('now', deps());
+    expect(listDays()).toEqual(['2026-11-19..2027-06-02', '2027-06-02..2029-06-01']);
+    expect(store.applied[0]).toMatchObject({ complete: true, hold: { keep: [] } });
+    expect(store.applied[0]!.rows.map((r) => r.external_id)).not.toContain('90003');
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.preview.removed.map((x) => x.externalId)).toEqual(['90003']);
+    // Every booking on the list: nothing to look for.
+    mock.reset();
+    mock.set({ csv: SAMPLE, scenario: { downloadRefused: true } });
+    await runServiceMinderSync('now', deps());
+    expect(listDays()).toEqual(['2026-11-19..2027-06-02']);
+  });
+
+  it('the appointment list: when the later days cannot be read, the booking is kept as it is, never marked removed, and the status says so', async () => {
+    store.existing = await storedAsSample();
+    mock.set({ csv: sampleWithout('90003'), scenario: { downloadRefused: true } });
+    const laterDown: typeof fetch = async (url, init) => {
+      if (String(url).endsWith('/api/appointments/query') && JSON.parse(String(init?.body)).FromDate !== '2026-11-19') return new Response('Service Unavailable', { status: 503 });
+      return fetch(url, init);
+    };
+    await runServiceMinderSync('now', deps({ fetch: laterDown }));
+    expect(store.applied[0]).toMatchObject({ complete: true, hold: { keep: ['90003'] } });
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', error_kind: 'download_fallback' });
+    expect(last().error).toMatch(/1 booked appointment the appointment list no longer has on these days \(90003\) could not be looked for on later days/);
+    expect(last().error).toMatch(/kept as it was in Koala, not marked removed/);
+    const r = await testServiceMinderConnection(deps({ fetch: laterDown }));
+    if (!r.ok) throw new Error(r.error);
+    expect(r.preview.counts.removed).toBe(0);
+    // A later list that came in more than one part cannot say it is gone either.
+    mock.set({ scenario: { downloadRefused: true, queryPageSize: 3 } });
+    store.applied = [];
+    t += 16 * 60_000;
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.complete).toBe(false);
+  });
+
+  it('a download after a list run: a booking an earlier update marked removed is booked again on its new day, as a manual import of it does', async () => {
+    const stored = await storedAsSample();
+    store.existing = stored.filter((e) => e.external_id !== '90003');
+    store.removedByUpdate = stored.filter((e) => e.external_id === '90003').map((e) => ({ ...e, status: 'removed' as const }));
+    mock.set({ csv: moved });
+    await runServiceMinderSync('now', deps());
+    expect(last()).toMatchObject({ status: 'ok', via: 'download' });
+    expect(store.applied[0]!.rows.find((r) => r.external_id === '90003')).toMatchObject({ starts_at: '2027-07-11T12:00:00.000Z', kind: 'install', crew_id: CREW_A.id });
     const r = await testServiceMinderConnection(deps());
     if (!r.ok) throw new Error(r.error);
     expect(r.preview.counts).toEqual({ added: 0, updated: 1, unchanged: 5, removed: 0 });
@@ -553,12 +646,6 @@ describe('testServiceMinderConnection', () => {
 
   // What the preview says the first update would mark removed is what it marks removed: a booking
   // whose row could not be read is kept (p_hold.keep), and an empty download changes nothing.
-  const storedAsSample = async () => {
-    const { planSync, syncWindow } = await import('./plan');
-    const s = planSync({ csv: SAMPLE, window: syncWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
-    if (!s.ok) throw new Error(s.message);
-    return s.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
-  };
 
   it('a row ServiceMinder sent that cannot be read: the preview keeps its booking, as the update does, never shows it removed', async () => {
     store.existing = await storedAsSample();

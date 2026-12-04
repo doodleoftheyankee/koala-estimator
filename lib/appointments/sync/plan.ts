@@ -151,6 +151,12 @@ export const SYNC_FILENAME = `${SOURCE_LABEL} automatic update`;
  */
 export const SYNC_DAYS_BACK = 14;
 export const SYNC_DAYS_AHEAD = 180;
+/**
+ * The appointment list reads only the update's days: for a booking Koala has on them that it no
+ * longer lists, the update asks it for this many days after them (a customer who postponed to next
+ * summer), and moves the booking there rather than mark it removed.
+ */
+export const SYNC_LOOK_PAST_DAYS = 730;
 
 export function syncWindow(now: Date, timeZone: string = BUSINESS_TIME_ZONE): ImportWindow {
   const today = businessDate(now, timeZone) ?? now.toISOString().slice(0, 10);
@@ -182,6 +188,13 @@ export interface SyncPlanInput {
    * another day is moved there.
    */
   stored?: readonly ExistingAppointment[] | null;
+  /**
+   * The Ids of stored appointments on the window's days that an earlier automatic update marked
+   * removed (loadRemovedByUpdate; they are in `stored` too). One the data lists on another day was
+   * moved there, not removed (the appointment list could not see that day): it is booked there again,
+   * as a manual import of the same data books it.
+   */
+  removedByUpdate?: readonly string[] | null;
 }
 
 export type SyncPlan =
@@ -234,9 +247,13 @@ export function planSync(input: SyncPlanInput): SyncPlan {
   }
   const { start, end } = input.window;
   const inWindow = (day: string | null) => day !== null && day >= start && day <= end;
-  // Booked on the window's days in Koala: listed on another day, it was moved there (not removed).
+  // Booked on the window's days in Koala (or marked removed there by an earlier update): listed on
+  // another day, it was moved there (not removed).
+  const rebook = new Set(input.removedByUpdate ?? []);
   const bookedHere = new Set(
-    (input.stored ?? []).filter((e) => e.source === SOURCE && e.status === 'scheduled' && inWindow(businessDate(e.starts_at, input.timeZone))).map((e) => e.external_id),
+    (input.stored ?? [])
+      .filter((e) => e.source === SOURCE && (e.status === 'scheduled' || rebook.has(e.external_id)) && inWindow(businessDate(e.starts_at, input.timeZone)))
+      .map((e) => e.external_id),
   );
   const parse = narrowParse(all, inWindow, (externalId) => bookedHere.has(externalId));
   const saved = settingsFromSaved(input.saved);

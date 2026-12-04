@@ -11,7 +11,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID } from '@/tests/mocks/serviceminder.mjs';
 import { parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
-import { cleanMessage, fetchServiceMinderAppointments, slotToRecord, type FetchOutcome, type PendingDownload } from './api';
+import { addRecords, cleanMessage, fetchServiceMinderAppointments, slotToRecord, type FetchOutcome, type PendingDownload } from './api';
 
 const NY = 'America/New_York';
 const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
@@ -357,6 +357,24 @@ describe('the appointment list (the fallback)', () => {
     });
     expect(slotToRecord({ Id: 5, Service: 'X', ScheduledStart: '/Date(1764594900000)/' }, NY).ScheduledStart).toBe('2025-12-01 08:15:00');
     expect(slotToRecord({ Id: 6, Service: 'X', ScheduledStart: '2026-12-01T08:15:00.000' }, NY).ScheduledStart).toBe('2026-12-01 08:15:00');
+  });
+});
+
+// The list for the days after the update's: the bookings it was asked to look for are added to the
+// update's data, in the update's columns.
+describe('addRecords', () => {
+  const csv = 'Id,Service,ScheduledStart,Notes\r\n1,Evaluation,12/1/2026 8:00:00 AM,"Ring, twice"\r\n';
+  const later = 'Id,Service,ScheduledStart,Status,Notes\r\n7,Evaluation,7/11/2027 8:00:00 AM,Scheduled,"Moved, by the customer"\r\n8,Evaluation,7/12/2027 8:00:00 AM,Scheduled,\r\n';
+
+  it('adds the records asked for, in the first file\'s columns, and leaves a column only the later one has out', () => {
+    const out = addRecords(csv, later, (id) => id === '7');
+    expect(out).toBe('Id,Service,ScheduledStart,Notes\r\n1,Evaluation,12/1/2026 8:00:00 AM,"Ring, twice"\r\n7,Evaluation,7/11/2027 8:00:00 AM,"Moved, by the customer"\r\n');
+    expect(parseServiceMinderExport(out, { timeZone: 'America/New_York' }).rows.map((r) => r.externalId)).toEqual(['1', '7']);
+  });
+
+  it('none asked for, or a later file with no Id column: the first file as it was', () => {
+    expect(addRecords(csv, later, () => false)).toBe(csv);
+    expect(addRecords(csv, 'Service,ScheduledStart\r\nEvaluation,7/11/2027 8:00:00 AM\r\n', () => true)).toBe(csv);
   });
 });
 

@@ -9,7 +9,9 @@ import 'server-only';
 //      back to 180 days ahead;
 //   4. plan the rows exactly as the office's import does (plan.ts), never guessing a new name, with
 //      what Koala has stored (a booking on the window's days that ServiceMinder moved elsewhere is
-//      moved there, not marked removed);
+//      moved there, not marked removed, and one an earlier update marked removed is booked there
+//      again; the appointment list, which reads only the window's days, is asked for the days after
+//      them for a booking it no longer lists, which is kept as it is when it cannot be looked for);
 //   5. apply them through the import (appointments_apply_sync): appointments missing from the data
 //      are marked removed only when the data is complete (for part of the download, only those with
 //      the Ids its pages hold; the next update reads on from there), and an appointment Koala
@@ -23,12 +25,12 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { BUSINESS_TIME_ZONE, businessDate, plural } from '@/lib/format';
 import { addDays, nyStartOfDay } from '@/lib/jobs/dates';
 import { buildPreview, type ImportPreview } from '@/lib/office/appointmentImport';
-import { loadExisting, loadImportContext, type ImportContext } from '../importData';
+import { loadExisting, loadImportContext, loadRemovedByImport, type ImportContext } from '../importData';
 import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImportRow, type ExistingAppointment, type ImportWindow } from '../plan';
-import { headerKey, SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
+import { headerKey, parseServiceMinderExport, SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
-import { cleanMessage, fetchServiceMinderAppointments, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
-import { COLUMNS_USED, columnsReliedOn, planSync, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan, type SyncPlanInput } from './plan';
+import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceMinderList, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
+import { COLUMNS_USED, columnsReliedOn, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
 import { openApiKey } from './sealKey';
 import { WAITING_KEEPS } from './status';
 
@@ -106,6 +108,8 @@ export interface SyncStore {
   loadContext(): Promise<{ ok: true; context: ImportContext } | { ok: false; error: string }>;
   countScheduled(window: ImportWindow): Promise<number>;
   loadExisting(externalIds: readonly string[], window: ImportWindow): Promise<{ ok: true; rows: ExistingAppointment[] } | { ok: false; error: string }>;
+  /** The stored appointments on the window's days that an automatic update marked removed. */
+  loadRemovedByUpdate(window: ImportWindow): Promise<{ ok: true; rows: ExistingAppointment[] } | { ok: false; error: string }>;
   apply(header: AppointmentImportHeader, rows: AppointmentImportRow[], complete: boolean, hold: SyncHold): Promise<ApplyAnswer>;
   finish(run: string, result: SyncResult): Promise<boolean>;
   /**
@@ -206,7 +210,21 @@ function safeWords(e: unknown, creds: { apiKey: string; userId: string } | null)
   return (creds ? cleanMessage(m, creds) : cleanMessage(m, { apiKey: '', userId: '' })) ?? 'no detail';
 }
 
-type Planned = { ok: true; plan: Extract<SyncPlan, { ok: true }>; existing: ExistingAppointment[] } | { ok: false; kind: SyncErrorKind; message: string };
+type Planned =
+  | {
+      ok: true;
+      plan: Extract<SyncPlan, { ok: true }>;
+      existing: ExistingAppointment[];
+      /**
+       * Stored appointments this data never marks removed (p_hold.keep): those whose rows could not
+       * be read, and the bookings the appointment list no longer has on the window's days that could
+       * not be looked for on later days (unlooked).
+       */
+      keep: string[];
+      /** Those bookings, and why they could not be looked for. */
+      unlooked: { ids: string[]; why: string } | null;
+    }
+  | { ok: false; kind: SyncErrorKind; message: string };
 
 /**
  * The Ids of the rows ServiceMinder sent that could not be read: an update keeps their bookings as
@@ -232,27 +250,88 @@ function nothingToApply(plan: Extract<SyncPlan, { ok: true }>, got: { complete: 
 const emptyWords = (booked: number, done: 'nothing was changed' | 'an update would change nothing') =>
   `${SOURCE_LABEL} sent no appointments for these days, but Koala has ${booked} booked on them, so ${done} (an empty download would mark them all removed).`;
 
+/** What api.ts needs of the run's dependencies. */
+const apiDeps = (deps: RunDeps) => ({
+  baseUrl: deps.apiBase,
+  fetch: deps.fetch,
+  sleep: deps.sleep,
+  now: deps.now ? () => deps.now!().getTime() : undefined,
+  pageRecords: deps.pageRecords,
+});
+
 /**
- * The plan with what Koala has stored (the window's booked appointments and those with the data's
- * Ids), so a booking moved off the window's days is moved, not marked removed. The data is read
- * once to know its Ids, then planned with what is stored.
+ * The plan of what was read, with what Koala has stored: the window's booked appointments, those
+ * with the data's Ids, and those an earlier update marked removed on the window's days. A booking
+ * moved off the window's days is moved, not marked removed (one an earlier update marked removed is
+ * booked again there). The data is read once to know its Ids, then planned with what is stored.
+ *
+ * The appointment list, complete for the window's days, cannot see a booking moved past them: for a
+ * booking Koala has on those days that it no longer lists, the list is asked for the days after them
+ * (SYNC_LOOK_PAST_DAYS). Found booked there, it is moved there; found cancelled, or on none of them
+ * in a list that is complete, it is gone and may be marked removed; else it could not be told, and
+ * it is kept as it is (keep), never marked removed for it.
  */
-async function planWithStored(
-  store: SyncStore,
+async function planRead(
+  deps: RunDeps,
+  creds: { apiKey: string; userId: string },
   context: ImportContext,
-  input: Omit<SyncPlanInput, 'saved' | 'profiles' | 'crews' | 'crewMembers' | 'stored'>,
+  got: { csv: string; via: 'download' | 'query'; complete: boolean },
+  input: { window: ImportWindow; timeZone: string; expectedColumns: readonly string[] | null; deadline: number },
 ): Promise<Planned> {
   const { saved, profiles, crews, crewMembers } = context;
-  const first = planSync({ ...input, saved, profiles, crews, crewMembers });
+  const { window, timeZone, expectedColumns } = input;
+  const on = { window, timeZone, expectedColumns, via: got.via, saved, profiles, crews, crewMembers };
+  const first = planSync({ ...on, csv: got.csv });
   if (!first.ok) return first;
-  const existing = await store.loadExisting(
-    first.rows.map((r) => r.external_id),
-    input.window,
-  );
-  if (!existing.ok) return { ok: false, kind: 'context_failed', message: `The appointments already in Koala could not be read, so nothing was changed: ${existing.error}` };
-  const plan = planSync({ ...input, saved, profiles, crews, crewMembers, stored: existing.rows });
+  const [existing, removed] = await Promise.all([
+    deps.store.loadExisting(
+      first.rows.map((r) => r.external_id),
+      window,
+    ),
+    deps.store.loadRemovedByUpdate(window),
+  ]);
+  if (!existing.ok || !removed.ok) {
+    return { ok: false, kind: 'context_failed', message: `The appointments already in Koala could not be read, so nothing was changed: ${!existing.ok ? existing.error : !removed.ok ? removed.error : ''}` };
+  }
+  const stored = [...new Map([...existing.rows, ...removed.rows].map((e) => [e.id, e])).values()];
+  const removedByUpdate = removed.rows.map((e) => e.external_id);
+  let plan = planSync({ ...on, csv: got.csv, stored, removedByUpdate });
   if (!plan.ok) return plan;
-  return { ok: true, plan, existing: existing.rows };
+  let unlooked: { ids: string[]; why: string } | null = null;
+
+  if (got.via === 'query' && got.complete) {
+    const listed = new Set([...plan.rows.map((r) => r.external_id), ...plan.parse.cancelled.map((c) => c.externalId), ...leftOutIds(plan)]);
+    const onDays = (e: ExistingAppointment) => {
+      const day = businessDate(e.starts_at, timeZone);
+      return day !== null && day >= window.start && day <= window.end;
+    };
+    const missing = stored.filter((e) => e.source === SOURCE && e.status === 'scheduled' && onDays(e) && !listed.has(e.external_id)).map((e) => e.external_id);
+    if (missing.length > 0) {
+      const later = await fetchServiceMinderList(
+        creds,
+        { window: { start: addDays(window.end, 1), end: addDays(window.end, SYNC_LOOK_PAST_DAYS) }, deadline: input.deadline },
+        apiDeps(deps),
+        timeZone,
+      );
+      if (later.ok) {
+        const seen = parseServiceMinderExport(later.csv, { timeZone });
+        const booked = new Set(seen.rows.map((r) => r.externalId));
+        const cancelled = new Set(seen.cancelled.map((r) => r.externalId));
+        const unreadable = new Set(seen.leftOut.map((r) => r.externalId));
+        const wanted = new Set(missing);
+        const csv = addRecords(got.csv, later.csv, (id) => wanted.has(id) && booked.has(id));
+        if (csv !== got.csv) {
+          plan = planSync({ ...on, csv, stored, removedByUpdate });
+          if (!plan.ok) return plan;
+        }
+        const unclear = missing.filter((id) => !booked.has(id) && !cancelled.has(id) && (unreadable.has(id) || !later.complete));
+        if (unclear.length) unlooked = { ids: unclear, why: later.incomplete ?? `${SOURCE_LABEL} sent a row Koala could not read.` };
+      } else {
+        unlooked = { ids: missing, why: later.error.message };
+      }
+    }
+  }
+  return { ok: true, plan, existing: stored, keep: [...new Set([...leftOutIds(plan), ...(unlooked?.ids ?? [])])], unlooked };
 }
 
 /**
@@ -295,10 +374,11 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   // When this run took the lock, by the database's clock (the same clock as appointments.updated_at):
   // nothing asked for here is older.
   const started = state?.last_attempt_at && Number.isFinite(Date.parse(state.last_attempt_at)) ? new Date(state.last_attempt_at).toISOString() : now.toISOString();
+  const deadline = now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS);
   const got = await fetchServiceMinderAppointments(
     { apiKey: c.apiKey, userId: c.userId },
-    { window, deadline: now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS), pending: pendingFrom(state?.pending_download), asOf: started },
-    { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined, pageRecords: deps.pageRecords },
+    { window, deadline, pending: pendingFrom(state?.pending_download), asOf: started },
+    apiDeps(deps),
     tz,
   );
   if (!got.ok) return failed(got.error.kind, got.error.message, { pending_download: got.pending });
@@ -308,7 +388,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   // Complete for every appointment, or only for part of the download (its Ids).
   const whole = got.complete && got.ids === null;
   const base = { via: got.via, complete: whole, pending_download: got.pending };
-  const planned = await planWithStored(deps.store, ctx.context, { csv: got.csv, window, timeZone: tz, expectedColumns: state?.expected_columns ?? null, via: got.via });
+  const planned = await planRead(deps, c, ctx.context, got, { window, timeZone: tz, expectedColumns: state?.expected_columns ?? null, deadline });
   if (!planned.ok) return failed(planned.kind, planned.message, base);
   const plan = planned.plan;
 
@@ -333,12 +413,18 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const leftOutWords = leftOut.length
     ? `${plural(leftOut.length, 'appointment')} ${SOURCE_LABEL} sent could not be read (${idList(leftOut)}), so ${one ? 'it was' : 'they were'} left out and kept as ${one ? 'it was' : 'they were'} in Koala, not marked removed. Check ${one ? 'it' : 'them'} in ${SOURCE_LABEL}.`
     : null;
+  // Bookings the list no longer has on these days that could not be looked for on later days: kept.
+  const unlooked = planned.unlooked;
+  const lone = unlooked?.ids.length === 1;
+  const unlookedWords = unlooked
+    ? `${plural(unlooked.ids.length, 'booked appointment')} the appointment list no longer has on these days (${idList(unlooked.ids)}) could not be looked for on later days, so ${lone ? 'it was' : 'they were'} kept as ${lone ? 'it was' : 'they were'} in Koala, not marked removed. ${unlooked.why}`
+    : null;
   // Names that wait for a choice are a warning, not ok: said in words (the names are in needs_choice).
   const waiting = plan.needsChoice.services.length + plan.needsChoice.people.length;
   const waitingWords = waiting
     ? `${plural(waiting, 'name')} in ${SOURCE_LABEL} ${waiting === 1 ? 'waits' : 'wait'} for a choice: appointments new to Koala with ${waiting === 1 ? 'it' : 'them'} are listed as Other or with nobody assigned, and ${WAITING_KEEPS}, until someone chooses.`
     : null;
-  const notes = (extra: string | null) => [extra, leftOutWords, fallback].filter(Boolean).join(' ') || null;
+  const notes = (extra: string | null) => [extra, leftOutWords, fallback, unlookedWords].filter(Boolean).join(' ') || null;
   const okKind: SyncErrorKind | null = leftOut.length ? 'left_out' : fallback ? 'download_fallback' : waiting ? 'needs_choice' : null;
   const okWords = () => notes(null) ?? waitingWords;
   const counts = (a: Omit<ApplyAnswer, 'import_id'>) => ({
@@ -371,7 +457,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
     applied = await deps.store.apply(plan.header, plan.rows, got.complete, {
       as_of: got.asOf,
       fields: plan.notCarried.fields,
-      keep: leftOut,
+      keep: planned.keep,
       from_id: got.complete && got.ids ? got.ids.from : null,
       to_id: got.complete && got.ids ? got.ids.to : null,
       keep_removed: plan.keepRemoved,
@@ -449,17 +535,13 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     creds = c;
     // The update's own days: what the preview says would be marked removed is what the update marks.
     const window = syncWindow(now, tz);
-    const got = await fetchServiceMinderAppointments(
-      { apiKey: c.apiKey, userId: c.userId },
-      { window, deadline: now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS), pending: null, asOf: now.toISOString() },
-      { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined, pageRecords: deps.pageRecords },
-      tz,
-    );
+    const deadline = now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS);
+    const got = await fetchServiceMinderAppointments({ apiKey: c.apiKey, userId: c.userId }, { window, deadline, pending: null, asOf: now.toISOString() }, apiDeps(deps), tz);
     if (!got.ok) return fail(got.error.kind, got.error.message);
     const ctx = await deps.store.loadContext();
     if (!ctx.ok) return fail('context_failed', `The team and the saved choices could not be read: ${ctx.error}`);
     const { profiles } = ctx.context;
-    const planned = await planWithStored(deps.store, ctx.context, { csv: got.csv, window, timeZone: tz, expectedColumns: null, via: got.via });
+    const planned = await planRead(deps, c, ctx.context, got, { window, timeZone: tz, expectedColumns: null, deadline });
     if (!planned.ok) return fail(planned.kind, planned.message);
     const { plan, existing } = planned;
     // What the first update would do with this data, by the update's own rules (runServiceMinderSync).
@@ -468,9 +550,10 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     if (plan.rows.length > 0 || got.complete) {
       // As an update would apply it: what the data does not carry is kept as stored.
       diff = diffAgainstExisting(withStoredFields(plan.rows, existing, plan.notCarried.fields), existing, window, { timeZone: tz });
-      // A booking whose row could not be read is kept (p_hold.keep); data not known to be complete
-      // marks nothing removed; part of the download, only what has its Ids.
-      const keep = new Set(leftOutIds(plan));
+      // A booking whose row could not be read, or that the list no longer has on these days and could
+      // not be looked for on later days, is kept (p_hold.keep); data not known to be complete marks
+      // nothing removed; part of the download, only what has its Ids.
+      const keep = new Set(planned.keep);
       const inPart = (e: ExistingAppointment) =>
         !got.ids || (/^\d{1,15}$/.test(e.external_id) && Number(e.external_id) >= got.ids.from && (got.ids.to === null || Number(e.external_id) <= got.ids.to));
       let removedRows = got.complete && !nothingToApply(plan, got) ? diff.removedRows.filter((e) => !keep.has(e.external_id) && inPart(e)) : [];
@@ -554,6 +637,7 @@ export function supabaseSyncStore(db: SupabaseClient): SyncStore {
       return r.count ?? 0;
     },
     loadExisting: (ids, w) => loadExisting(db, ids, w),
+    loadRemovedByUpdate: (w) => loadRemovedByImport(db, w, SYNC_FILENAME),
     apply: async (header, rows, complete, hold) => {
       if (rows.length > MAX_ROWS) throw new Error(`${rows.length} appointments in the window; one update takes at most ${MAX_ROWS}`);
       const data = must(await db.rpc('appointments_apply_sync', { p_import: header, p_rows: rows, p_complete: complete, p_hold: hold })) as Record<string, unknown>;
