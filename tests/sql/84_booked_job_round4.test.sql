@@ -216,6 +216,26 @@ select pg_temp.as_who(:'crewa');
 do $$ begin assert pg_temp.crew_cards('r4b') = 1, 'crew A: one card for 97 Example Ter'; end $$;
 reset role;
 select pg_temp.as_who('');
+-- (c) 95 Example Ter: a Monday install, started; a Thursday day and a day 9 days later booked
+-- (two jobs of their own); the later one moves to the Saturday. The started job cannot take it, but
+-- the Thursday job can: one job of the Thursday and the Saturday, beside the started one.
+select pg_temp.put('r4b3', '84110001', 'R4-03', current_setting('r4.mon')::int, 'Tay Sample', '555-010-0403', '95 Example Ter', :'ca');
+select pg_temp.import('r4b3');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('r4b3', '84110001'), 'in_progress'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.put('r4b3', '84110002', 'R4-03', current_setting('r4.mon')::int + 3, 'Tay Sample', '555-010-0403', '95 Example Ter', :'ca');
+select pg_temp.put('r4b3', '84110003', 'R4-03', current_setting('r4.mon')::int + 12, 'Tay Sample', '555-010-0403', '95 Example Ter', :'ca');
+select pg_temp.import('r4b3');
+do $$ begin assert cardinality(pg_temp.jobs_of('r4b3')) = 3, 'three jobs: the started Monday, the Thursday, 9 days after it'; end $$;
+select pg_temp.mv('r4b3', '84110003', jsonb_build_object('starts_at', pg_temp.at(current_setting('r4.mon')::int + 5)));
+select pg_temp.import('r4b3');
+do $$ begin
+  assert pg_temp.job_of('r4b3', '84110003') = pg_temp.job_of('r4b3', '84110002') and pg_temp.job_of('r4b3', '84110002') <> pg_temp.job_of('r4b3', '84110001'),
+    'the Saturday joins the Thursday job; the started Monday stays as it is';
+end $$;
 do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R4 a carry-on day after a weekend joins the started job; a day that bridges the gap makes one job'
 

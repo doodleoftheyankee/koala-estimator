@@ -529,52 +529,56 @@ create or replace function merge_booked_job(p_job uuid, p_keep boolean default f
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_job uuid := p_job; k jobs; o jobs; v_early jobs; v_late jobs; v_keep jobs; v_drop jobs; v_late_first appointments;
-  v_moved uuid[];
+  v_moved uuid[]; v_found boolean;
 begin
   loop
     select * into k from jobs where id = v_job;
     if not found or k.status not in ('scheduled', 'in_progress') then return v_job; end if;
-    select x.* into o
-      from jobs x
-     where x.id <> k.id and x.status in ('scheduled', 'in_progress')
-       and (x.started_at is null or k.started_at is null)
-       and (x.quote_id is null or k.quote_id is null)
-       and not (x.id = any (k.kept_apart_from)) and not (k.id = any (x.kept_apart_from))
-       and exists (select 1
-                     from job_bookings b1 join appointments a1 on a1.id = b1.appointment_id,
-                          job_bookings b2 join appointments a2 on a2.id = b2.appointment_id
-                    where b1.job_id = k.id and b2.job_id = x.id and booking_is_active(a1) and booking_is_active(a2)
-                      and booking_same_install(a2, a1))
-     order by (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id
-                where b.job_id = x.id and booking_is_active(a)), x.id
-     limit 1;
-    if not found then return v_job; end if;
-    -- The earlier job (by its first booking still booked) must take the later one's first booking.
-    if (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = o.id and booking_is_active(a))
-       < (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = k.id and booking_is_active(a)) then
-      v_early := o; v_late := k;
-    else
-      v_early := k; v_late := o;
-    end if;
-    select a.* into v_late_first
-      from job_bookings b join appointments a on a.id = b.appointment_id
-     where b.job_id = v_late.id and booking_is_active(a)
-     order by a.starts_at, a.source, a.external_id
-     limit 1;
-    if not booked_job_takes(v_early.id, v_late_first) then return v_job; end if;
-    if k.started_at is not null or o.started_at is not null then
-      -- A started job stays: it takes a later job of its install, with no quote, that carries it on.
-      if v_early.started_at is null or v_late.quote_id is not null then return v_job; end if;
-      v_keep := v_early; v_drop := v_late;
-    elsif o.quote_id is not null or (k.quote_id is null and not p_keep and v_early.id = o.id) then
-      v_keep := o; v_drop := k;
-    else
-      v_keep := k; v_drop := o;
-    end if;
-    if exists (select 1 from job_actuals x where x.job_id = v_drop.id)
-       or exists (select 1 from blower_door_tests t where t.job_id = v_drop.id) then
-      return v_job;
-    end if;
+    -- The other open jobs of the install, the earliest first: the first that can become one with k.
+    v_found := false;
+    for o in
+      select x.*
+        from jobs x
+       where x.id <> k.id and x.status in ('scheduled', 'in_progress')
+         and (x.started_at is null or k.started_at is null)
+         and (x.quote_id is null or k.quote_id is null)
+         and not (x.id = any (k.kept_apart_from)) and not (k.id = any (x.kept_apart_from))
+         and exists (select 1
+                       from job_bookings b1 join appointments a1 on a1.id = b1.appointment_id,
+                            job_bookings b2 join appointments a2 on a2.id = b2.appointment_id
+                      where b1.job_id = k.id and b2.job_id = x.id and booking_is_active(a1) and booking_is_active(a2)
+                        and booking_same_install(a2, a1))
+       order by (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id
+                  where b.job_id = x.id and booking_is_active(a)), x.id
+    loop
+      -- The earlier job (by its first booking still booked) must take the later one's first booking.
+      if (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = o.id and booking_is_active(a))
+         < (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = k.id and booking_is_active(a)) then
+        v_early := o; v_late := k;
+      else
+        v_early := k; v_late := o;
+      end if;
+      select a.* into v_late_first
+        from job_bookings b join appointments a on a.id = b.appointment_id
+       where b.job_id = v_late.id and booking_is_active(a)
+       order by a.starts_at, a.source, a.external_id
+       limit 1;
+      continue when not booked_job_takes(v_early.id, v_late_first);
+      if k.started_at is not null or o.started_at is not null then
+        -- A started job stays: it takes a later job of its install, with no quote, that carries it on.
+        continue when v_early.started_at is null or v_late.quote_id is not null;
+        v_keep := v_early; v_drop := v_late;
+      elsif o.quote_id is not null or (k.quote_id is null and not p_keep and v_early.id = o.id) then
+        v_keep := o; v_drop := k;
+      else
+        v_keep := k; v_drop := o;
+      end if;
+      continue when exists (select 1 from job_actuals x where x.job_id = v_drop.id)
+                 or exists (select 1 from blower_door_tests t where t.job_id = v_drop.id);
+      v_found := true;
+      exit;
+    end loop;
+    if not v_found then return v_job; end if;
     perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
     with moved as (update job_bookings set job_id = v_keep.id where job_id = v_drop.id returning appointment_id)
     select array_agg(appointment_id order by appointment_id) into v_moved from moved;
