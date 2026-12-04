@@ -10,7 +10,7 @@
 //  - On a deployment that is not the live app (a preview shares the live database): the status only,
 //    with a word that updates run only on the live app.
 import { useRouter } from 'next/navigation';
-import { useState, useTransition } from 'react';
+import { useActionState, useState, useTransition } from 'react';
 import { Banner, Button, Field, Input, LoadingSteps, SectionHead, Select, Tag } from '@/components/daymark';
 import { KpiStrip, type KpiItem } from '@/components/office';
 import { APPOINTMENT_KINDS, KIND_LABELS, type AppointmentKind } from '@/lib/appointments/plan';
@@ -23,6 +23,7 @@ import { Problems, Removed, Rows } from './ImportScreen';
 import {
   disconnectServiceMinder,
   saveServiceMinderConnection,
+  saveServiceMinderConnectionForm,
   saveSyncChoices,
   setAutomaticUpdates,
   syncNow,
@@ -46,6 +47,10 @@ export interface ConnectProps {
 
 type Note = { tone: 'ok' | 'bad'; text: string } | null;
 type Tested = Extract<TestResult, { ok: true }>['test'];
+type Answer = Awaited<ReturnType<typeof saveServiceMinderConnectionForm>>;
+
+/** An action's answer as the section says it. */
+const noteOf = (r: Answer | null): Note => (!r ? null : r.ok ? (r.message ? { tone: 'ok', text: r.message } : null) : { tone: 'bad', text: r.error });
 
 const FAILED = "Can't reach Koala right now. Nothing was changed.";
 
@@ -53,7 +58,10 @@ export function ServiceMinderConnect({ role, secretSet, here = true, connection,
   const router = useRouter();
   const [pending, start] = useTransition();
   const [busy, setBusy] = useState<null | 'save' | 'test' | 'on' | 'off' | 'disconnect' | 'sync'>(null);
-  const [note, setNote] = useState<Note>(null);
+  // A Save tapped before the page's JavaScript loaded posts the form to its server action (never a GET
+  // with the key in the address); the page comes back with the answer, shown here.
+  const [posted, postAction] = useActionState(saveServiceMinderConnectionForm, null);
+  const [note, setNote] = useState<Note>(() => noteOf(posted));
   const [replacing, setReplacing] = useState(false);
   const [test, setTest] = useState<Tested | null>(null);
   // On a preview the owner acts as the office does: the status only (the actions refuse there too).
@@ -121,10 +129,16 @@ export function ServiceMinderConnect({ role, secretSet, here = true, connection,
 
       {showForm ? (
         <form
+          // Before the page's JavaScript has loaded: a POST to the server action (React renders the
+          // form for it), so the key never goes in the address. Once loaded, onSubmit sends it and
+          // keeps what was typed when it is refused.
+          action={postAction}
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault();
-            const fd = new FormData(e.currentTarget);
+            const typed = new FormData(e.currentTarget);
+            const fd = new FormData();
+            for (const k of ['apiKey', 'userId']) fd.set(k, String(typed.get(k) ?? ''));
             void act('save', () => saveServiceMinderConnection(fd));
           }}
         >

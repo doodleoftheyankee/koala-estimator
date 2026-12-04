@@ -5073,6 +5073,34 @@ const keepSent = async (r) => {
   }
 };
 
+// A Save tapped before the page's JavaScript has loaded (a slow phone) must never be the browser's own
+// GET of the form, which would put the key in the address bar, the history and the request log: the
+// form posts to its server action, and the page comes back with the answer (here a refused user id,
+// so nothing is saved and the owner's connection below starts from nothing).
+step("automatic updates: a Save before the page's JavaScript has loaded posts the form: the key is never in the address");
+{
+  await smControl({ reset: true, csv: smCsv(SM_ROWS) });
+  const noJs = await browser.newContext({ ...phone, javaScriptEnabled: false });
+  await noJs.addCookies([sessionCookie(OWNER)]);
+  const np = await noJs.newPage();
+  const asked = [];
+  np.on('request', (r) => asked.push(`${r.method()} ${r.url()}`));
+  await np.goto(BASE + '/appointments/import');
+  const conn = np.getByTestId('serviceminder-connect');
+  await conn.getByLabel('ServiceMinder API key').fill(SM_KEY);
+  await conn.getByLabel('ServiceMinder user id').fill('not a user id!');
+  await conn.getByRole('button', { name: 'Save', exact: true }).click();
+  await np.getByText('A user id is letters, digits and . _ @ + - only.', { exact: false }).waitFor({ timeout: 20000 });
+  check(
+    new URL(np.url()).pathname === '/appointments/import' && new URL(np.url()).search === '' && !asked.some((u) => u.includes(SM_KEY) || /[?&](apiKey|userId)=/.test(u)),
+    `the address never has the key or the user id (${np.url()}), nor does any request's`,
+  );
+  check(asked.some((u) => u === `POST ${BASE}/appointments/import`), 'Save posted the form to the page (its server action), not a GET');
+  check(psql('select count(*) from serviceminder_connection') === '0' && psql("select count(*) from audit_log where action = 'serviceminder.connect'") === '0', 'the refused user id saved nothing');
+  await np.screenshot({ path: SHOTS + '53b-serviceminder-save-without-javascript.png', fullPage: true });
+  await noJs.close();
+}
+
 step('automatic updates: the owner connects ServiceMinder: the key is sealed, only its last 4 characters ever show');
 {
   await smControl({ reset: true, csv: smCsv(SM_ROWS) });

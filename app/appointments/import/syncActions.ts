@@ -85,6 +85,16 @@ export async function saveServiceMinderConnection(fd: FormData): Promise<ActionR
   return done(`Saved the key ending in ${lastFour(apiKey)}. Now test the connection.`);
 }
 
+/**
+ * The Connect form's own action (useActionState), for a Save tapped before the page's JavaScript has
+ * loaded: the form then posts here (a POST carrying this action, never a GET), so the key is never in
+ * the page's address, its history or a request log, and the page comes back with the answer. Once the
+ * page has loaded, the form calls saveServiceMinderConnection itself.
+ */
+export async function saveServiceMinderConnectionForm(_previous: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  return saveServiceMinderConnection(fd);
+}
+
 export async function disconnectServiceMinder(): Promise<ActionResult> {
   const s = await as('owner');
   if (!s) return refused(await actionRefusal(NOT_OWNER));

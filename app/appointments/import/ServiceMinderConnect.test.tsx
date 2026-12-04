@@ -11,6 +11,7 @@ vi.mock('server-only', () => ({}));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {} }) }));
 vi.mock('./syncActions', () => ({
   saveServiceMinderConnection: async () => null,
+  saveServiceMinderConnectionForm: async () => null,
   disconnectServiceMinder: async () => null,
   testServiceMinderConnectionNow: async () => null,
   setAutomaticUpdates: async () => null,
@@ -37,6 +38,15 @@ describe('Connect ServiceMinder: the owner', () => {
     expect(text(html)).toContain('must be allowed to see Reports');
     expect(html).toContain('>Save<');
     expect(html).not.toContain('Turn on automatic updates');
+  });
+
+  // Before the page's JavaScript has loaded (a slow phone), a tap on Save must not do the browser's
+  // own submit of a form with no action: a GET that puts the key in the page's address and history.
+  it("the key is never sent in the page's address: the form is React's action form, never a plain GET", () => {
+    const html = renderToStaticMarkup(<ServiceMinderConnect role="owner" secretSet connection={null} words={OFF} tested={false} statusError={null} />);
+    const form = /<form[^>]*>/.exec(html)?.[0] ?? '';
+    expect(form).toMatch(/\saction="/);
+    expect(form).not.toMatch(/method="get"/i);
   });
 
   it('with no key secret on the server: says what to add, and no form', () => {

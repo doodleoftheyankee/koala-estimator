@@ -49,7 +49,7 @@ vi.mock('@/lib/appointments/sync/run', () => ({
   },
 }));
 
-const { disconnectServiceMinder, saveServiceMinderConnection, saveSyncChoices, setAutomaticUpdates, syncNow, testServiceMinderConnectionNow } = await import('./syncActions');
+const { disconnectServiceMinder, saveServiceMinderConnection, saveServiceMinderConnectionForm, saveSyncChoices, setAutomaticUpdates, syncNow, testServiceMinderConnectionNow } = await import('./syncActions');
 const { openApiKey, SEALED_SHAPE } = await import('@/lib/appointments/sync/sealKey');
 
 const SECRET = 'actions-test-secret-0123456789abcdefghijkl';
@@ -120,6 +120,18 @@ describe('saving the key', () => {
     const r3 = await saveServiceMinderConnection(form({ apiKey: KEY, userId: '' }));
     expect(r3).toMatchObject({ ok: false });
     expect(state.rpcs).toEqual([]);
+  });
+
+  // A Save tapped before the page's JavaScript loaded posts the form to this action (useActionState):
+  // the same checks and the same answer, which the page comes back with.
+  it("the form's own action (a Save before the page's JavaScript loaded) saves the same way, and is the owner's alone", async () => {
+    const r = await saveServiceMinderConnectionForm(null, form({ apiKey: KEY, userId: '4242' }));
+    expect(r).toMatchObject({ ok: true, message: 'Saved the key ending in WXYZ. Now test the connection.' });
+    expect(JSON.stringify(r)).not.toContain(KEY);
+    expect(openApiKey(String(state.rpcs[0]!.args!.p_sealed), SECRET)).toBe(KEY);
+    as('office');
+    expect(await saveServiceMinderConnectionForm(r, form({ apiKey: KEY, userId: '4242' }))).toMatchObject({ ok: false, error: 'Only the owner can connect ServiceMinder.' });
+    expect(state.rpcs).toHaveLength(1);
   });
 
   it('the database refusing the role is the owner-only answer', async () => {

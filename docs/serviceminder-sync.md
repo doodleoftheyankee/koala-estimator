@@ -150,7 +150,10 @@ sees these buttons.
 ## How the key is kept
 
 - The owner pastes the key once. The server locks it with `SERVICEMINDER_KEY_SECRET` before it is
-  stored; the database never holds the key in the clear.
+  stored; the database never holds the key in the clear. The key is always posted to the server,
+  never put in the page's address (where the browser's history and a request log would keep it), even
+  when Save is tapped before the page has finished loading on a slow phone: the form then posts to its
+  server action and the page comes back with the answer.
 - It is stored in a table no signed-in user can read or write, not even the owner (only the server
   reads it, to call ServiceMinder). The owner's screen gets only its last 4 characters and the
   ServiceMinder user id; the office gets the status only; estimators, crews and the public get
