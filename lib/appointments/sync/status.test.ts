@@ -105,7 +105,7 @@ describe('describeSync', () => {
 
   it('lists the names that need a choice, and what happens to their appointments meanwhile', () => {
     expect(say({ needs_choice: { services: ['Attic Plus'], people: ['Jordan Placeholder', 'Sam Placeholder'] } }).needsChoice).toBe(
-      'New in ServiceMinder, waiting for your choice: 1 service (Attic Plus) and 2 people (Jordan Placeholder, Sam Placeholder). Until you choose, appointments new to Koala with them are listed as Other, or with nobody assigned; those Koala already has keep their kind, crew and team member.',
+      'New in ServiceMinder, waiting for your choice: 1 service (Attic Plus) and 2 people (Jordan Placeholder, Sam Placeholder). Until you choose, appointments new to Koala with them are listed as Other, or with nobody assigned; those Koala already has keep their kind, and keep their team member and crew unless the new name now leads them or the team members Koala knows on them are now on another crew.',
     );
     expect(say({ needs_choice: { services: [], people: ['Jordan Placeholder'] } }).needsChoice).toMatch(/^New in ServiceMinder, waiting for your choice: 1 person \(Jordan Placeholder\)\./);
     // Said once, in the names' own banner: the update's warning of the same is not a second banner.

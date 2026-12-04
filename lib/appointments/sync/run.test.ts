@@ -383,7 +383,7 @@ describe('runServiceMinderSync', () => {
     const installs = store.applied[0]!.rows.filter((r) => r.service === 'Residential Retrofit (Attic)');
     expect(installs.map((r) => `${r.external_id}:${r.kind}:${r.crew_id}`)).toEqual(['90003', '90004', '90006'].map((x) => `${x}:install:${CREW_A.id}`));
     expect(last()).toMatchObject({ status: 'ok', error_kind: 'needs_choice', needs_choice: { services: ['Residential Retrofit (Attic)'], people: [] } });
-    expect(last().error).toMatch(/already has keep their kind, crew and team member/);
+    expect(last().error).toMatch(/already has keep their kind, and keep their team member and crew unless the new name now leads them/);
   });
 
   it('an empty download while appointments are booked: nothing changed', async () => {

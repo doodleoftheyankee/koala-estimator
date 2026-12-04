@@ -30,6 +30,7 @@ import { CLAIM, type SyncTrigger } from './claim';
 import { cleanMessage, fetchServiceMinderAppointments, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
 import { COLUMNS_USED, columnsReliedOn, planSync, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan, type SyncPlanInput } from './plan';
 import { openApiKey } from './sealKey';
+import { WAITING_KEEPS } from './status';
 
 export type { SyncTrigger };
 
@@ -335,7 +336,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   // Names that wait for a choice are a warning, not ok: said in words (the names are in needs_choice).
   const waiting = plan.needsChoice.services.length + plan.needsChoice.people.length;
   const waitingWords = waiting
-    ? `${plural(waiting, 'name')} in ${SOURCE_LABEL} ${waiting === 1 ? 'waits' : 'wait'} for a choice: appointments new to Koala with ${waiting === 1 ? 'it' : 'them'} are listed as Other or with nobody assigned, and those Koala already has keep their kind, crew and team member until someone chooses.`
+    ? `${plural(waiting, 'name')} in ${SOURCE_LABEL} ${waiting === 1 ? 'waits' : 'wait'} for a choice: appointments new to Koala with ${waiting === 1 ? 'it' : 'them'} are listed as Other or with nobody assigned, and ${WAITING_KEEPS}, until someone chooses.`
     : null;
   const notes = (extra: string | null) => [extra, leftOutWords, fallback].filter(Boolean).join(' ') || null;
   const okKind: SyncErrorKind | null = leftOut.length ? 'left_out' : fallback ? 'download_fallback' : waiting ? 'needs_choice' : null;

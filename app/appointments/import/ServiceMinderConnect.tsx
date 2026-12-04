@@ -15,7 +15,7 @@ import { Banner, Button, Field, Input, LoadingSteps, SectionHead, Select, Tag } 
 import { KpiStrip, type KpiItem } from '@/components/office';
 import { APPOINTMENT_KINDS, KIND_LABELS, type AppointmentKind } from '@/lib/appointments/plan';
 import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
-import { NOT_HERE, type SyncWords } from '@/lib/appointments/sync/status';
+import { NOT_HERE, WAITING_KEEPS, type SyncWords } from '@/lib/appointments/sync/status';
 import { formatShortDateTime, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
 import type { TeamOption } from '@/lib/office/appointmentImport';
@@ -298,7 +298,7 @@ export function TestPreview({ test }: { test: Tested }) {
           {[
             test.needsChoice.services.length ? `Services: ${test.needsChoice.services.join(', ')}.` : null,
             test.needsChoice.people.length ? `People: ${test.needsChoice.people.join(', ')}.` : null,
-            'Automatic updates never guess: until someone chooses below, appointments new to Koala with them are listed as Other, or with nobody assigned; those Koala already has keep their kind, crew and team member.',
+            `Automatic updates never guess: until someone chooses below, appointments new to Koala with them are listed as Other, or with nobody assigned; ${WAITING_KEEPS}.`,
           ]
             .filter(Boolean)
             .join(' ')}
@@ -373,7 +373,7 @@ export function SyncChoices({ services, people, team }: { services: readonly str
         Needs a choice
       </SectionHead>
       <p className="text-[16px] font-medium text-ink-2">
-        {`New in ${SOURCE_LABEL}. Automatic updates never guess: until you choose, appointments new to Koala with these names are listed as Other, or with nobody assigned, and are on nobody's phone; those Koala already has keep their kind, crew and team member. Your choice is kept for every later update and import.`}
+        {`New in ${SOURCE_LABEL}. Automatic updates never guess: until you choose, appointments new to Koala with these names are listed as Other, or with nobody assigned, and are on nobody's phone; ${WAITING_KEEPS}. Your choice is kept for every later update and import.`}
       </p>
       <ul className="divide-y divide-solid divide-line">
         {services.map((name) => (

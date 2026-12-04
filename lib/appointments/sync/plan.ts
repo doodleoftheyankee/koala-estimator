@@ -5,10 +5,12 @@
 // kind from its name, a person matched by first name only); an update has nobody to show it to, so
 // it never guesses. On an appointment new to Koala, a service with no saved kind waits as Other
 // (on the list, on nobody's phone, no crew) and a person not matched by a saved choice or their
-// exact full name gets no team member; an appointment Koala already has keeps what Koala knows of
-// it (its kind; its people, team member and crew together: KeptMapping) rather than leave the
-// crew's phones overnight. Each such name is listed as needing a choice (the office chooses on the
-// import page; the next update applies it). A booking Koala has on the update's days that
+// exact full name gets no team member; an appointment Koala already has keeps what Koala still knows
+// of it (its kind; its team member while its lead is the one Koala has, and an install's crew while
+// the team members on it still make it that crew: KeptMapping) rather than leave the crew's phones
+// overnight, and is never left on the old lead's or the old crew's phones under a new name. Each
+// such name is listed as needing a choice (the office chooses on the import page; the next update
+// applies it). A booking Koala has on the update's days that
 // ServiceMinder moved to another day (a customer postponed to next summer) is applied on its new
 // day, as a manual import of the download moves it, never marked removed for want of a row on those
 // days; the download's other days are left alone. When the data is ServiceMinder's appointment list
@@ -24,6 +26,7 @@ import {
   applyMappings,
   importHeader,
   matchPerson,
+  resolveCrew,
   resolveService,
   type AppointmentImportHeader,
   type AppointmentImportRow,
@@ -249,21 +252,31 @@ export function planSync(input: SyncPlanInput): SyncPlan {
     services: { ...saved.services, ...Object.fromEntries(services.map((n) => [n, 'other' as const])) },
     people: { ...saved.people, ...Object.fromEntries(people.map((n) => [n, null])) },
   };
-  // An appointment Koala has keeps its kind, or its people with their team member and crew, while a
-  // name on it waits: Koala knows what it is and who does it.
+  // An appointment Koala has keeps its kind while its service waits: Koala knows what it is. While a
+  // person on it waits, it keeps who does it only as far as Koala still knows it: the lead's team
+  // member while the lead is the one Koala has (a waiting name that took the lead's place is nobody
+  // yet, as a manual import makes it: never the old lead's), and an install's crew while the team
+  // members on it still make it that crew (else none until the office chooses: the new name may be
+  // on another crew). The names on it are ServiceMinder's, so a change of people is a change.
   const storedById = new Map((input.stored ?? []).filter((e) => e.source === SOURCE).map((e) => [e.external_id, e]));
   const serviceWaits = new Set(services.map(nameKey));
   const personWaits = new Set(people.map(nameKey));
+  const waits = (n: string | null) => n !== null && personWaits.has(nameKey(n));
+  const profileOf = (n: string) => matchPerson(n, input.profiles, settings, parse.peopleNames).profileId;
   const kept = (r: ParsedAppointment): KeptMapping | null => {
     const e = storedById.get(r.externalId);
     if (!e) return null;
     const kind = serviceWaits.has(nameKey(r.service));
-    const who = [r.agentName, ...r.additionalAgents].some((n) => n !== null && personWaits.has(nameKey(n)));
+    const who = [r.agentName, ...r.additionalAgents].some(waits);
     if (!kind && !who) return null;
-    return {
-      ...(kind ? { kind: e.kind } : {}),
-      ...(who ? { people: { agentName: e.agent_name, additionalAgents: e.additional_agents, profileId: e.assigned_profile_id, crewId: e.crew_id } } : {}),
-    };
+    let people: KeptMapping['people'];
+    if (who) {
+      const lead = r.agentName === null ? null : !waits(r.agentName) ? profileOf(r.agentName) : nameKey(r.agentName) === nameKey(e.agent_name ?? '') ? e.assigned_profile_id : null;
+      const known = [lead, ...r.additionalAgents.map((n) => (waits(n) ? null : profileOf(n)))];
+      const crew = resolveCrew(known, input.crewMembers, input.profiles, input.crews).crewId;
+      people = { profileId: lead, crewId: crew !== null && crew === e.crew_id ? crew : null };
+    }
+    return { ...(kind ? { kind: e.kind } : {}), ...(people ? { people } : {}) };
   };
   const plan = applyMappings(parse, settings, input.profiles, input.crewMembers, input.crews, kept);
   const header = importHeader({ filename: SYNC_FILENAME, window: input.window, timeZone: input.timeZone, problems: [...parse.problems, ...plan.problems] });

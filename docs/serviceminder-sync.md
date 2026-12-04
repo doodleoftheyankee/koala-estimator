@@ -70,9 +70,13 @@ sees these buttons.
   member's exact full name and has no choice saved, shows under **Needs a choice** (and the update
   says so as a warning). Until someone chooses, an appointment new to Koala with such a name is
   listed as Other (on nobody's phone, no crew) or with nobody assigned. An appointment Koala already
-  has keeps what Koala knows of it: a service renamed in ServiceMinder keeps the appointment's kind
-  (an install stays on its crew's phones), and someone new on it keeps its people, team member and
-  crew as they were. Choose on the import page (**Needs a choice** → Save choices; "Not on the team"
+  has keeps what Koala still knows of it: a service renamed in ServiceMinder keeps the appointment's
+  kind (an install stays on its crew's phones), and a new helper on it keeps its team member and
+  crew. It shows ServiceMinder's names either way. When the new name now leads it (a visit given to
+  a new estimator, an install to a new crew), it is never left on the old lead's or the old crew's
+  phones: nobody is assigned, as a manual import of the download does, and an install keeps its
+  crew only while the team members Koala knows on it are still on that crew (else it has no crew).
+  Choose on the import page (**Needs a choice** → Save choices; "Not on the team"
   is a choice too); the update that follows applies it, and the choice is kept for every later
   update and import.
 - **Removed appointments.** An appointment that ServiceMinder no longer lists on those days (or lists

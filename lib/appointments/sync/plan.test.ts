@@ -136,25 +136,69 @@ describe('planSync: a name waiting for a choice on an appointment Koala has', ()
     expect(s.header.problems.filter((x) => /No crew/.test(x.message))).toEqual([]);
   });
 
-  it('a person not on the team: the appointment keeps its people, team member and crew together', () => {
-    const csv = SAMPLE.replace('Kendall Crewman,Blake Installer,', 'Dana Newhire,Eli Newhire,');
+  it('a new helper not on the team: the install keeps its lead\'s team member and its crew, with ServiceMinder\'s names', () => {
+    const csv = SAMPLE.replace('Kendall Crewman,Blake Installer,', 'Kendall Crewman,Eli Newhire,');
     const s = plan({ csv, stored: before });
     if (!s.ok) throw new Error(s.message);
-    expect(s.needsChoice.people).toEqual(['Dana Newhire', 'Eli Newhire']);
+    expect(s.needsChoice.people).toEqual(['Eli Newhire']);
     const was = of(before, '90003');
     expect(of(s.rows, '90003')).toMatchObject({
       agent_name: 'Kendall Crewman',
-      additional_agents: ['Blake Installer'],
+      additional_agents: ['Eli Newhire'],
       assigned_profile_id: id(2),
       crew_id: CREW_A.id,
       crew_parts: was.crew_parts,
       kind: 'install',
     });
-    expect(s.plan.rows.find((r) => r.row.external_id === '90003')).toMatchObject({ assignedName: 'Kendall Crewman', crewName: 'Crew A' });
-    // New to Koala, the same people: nobody and no crew until chosen.
+    expect(s.plan.rows.find((r) => r.row.external_id === '90003')).toMatchObject({ assignedName: 'Kendall Crewman', crewName: 'Crew A', crewHow: 'kept' });
+    // New to Koala, the same people: the lead's team member and the crew a manual import gives.
     const fresh = plan({ csv });
     if (!fresh.ok) throw new Error(fresh.message);
-    expect(of(fresh.rows, '90003')).toMatchObject({ agent_name: 'Dana Newhire', assigned_profile_id: null, crew_id: null });
+    expect(of(fresh.rows, '90003')).toMatchObject({ agent_name: 'Kendall Crewman', assigned_profile_id: id(2), crew_id: CREW_A.id });
+  });
+
+  it('the same lead, waiting for a choice (no longer matched): the appointment keeps its team member and crew', () => {
+    // Kendall Crewman left the team (inactive), so the name is not a team member's any more.
+    const team = TEAM.map((x) => (x.id === id(2) ? { ...x, active: false } : x));
+    const s = plan({ stored: before, profiles: team });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.needsChoice.people).toEqual(['Kendall Crewman']);
+    for (const ext of ['90003', '90004']) expect(of(s.rows, ext)).toMatchObject({ agent_name: 'Kendall Crewman', assigned_profile_id: id(2), crew_id: CREW_A.id });
+  });
+
+  // A waiting name that replaced the lead is nobody yet: the appointment is never left on the old
+  // lead's phone (or the old crew's) under the new name, nor shown unchanged.
+  it('a visit given to someone not on the team: nobody is assigned, as a manual import does', () => {
+    const csv = SAMPLE.replace('8:00 AM - 9:00 AM,,,Pat Example,Pat.Example@Example.com,(555) 010-0101,12 Sample Street,,Testville,PA,19001,Riley Tester,', '8:00 AM - 9:00 AM,,,Pat Example,Pat.Example@Example.com,(555) 010-0101,12 Sample Street,,Testville,PA,19001,Nina Newhire,');
+    const s = plan({ csv, stored: before });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.needsChoice.people).toEqual(['Nina Newhire']);
+    expect(of(s.rows, '90001')).toMatchObject({ kind: 'estimate', agent_name: 'Nina Newhire', assigned_profile_id: null, crew_id: null });
+    expect(of(s.rows, '90001')).toEqual(manualSave(csv, DECEMBER, SAVED).rows.find((r) => r.external_id === '90001'));
+    expect(s.plan.rows.find((r) => r.row.external_id === '90001')).toMatchObject({ assignedName: null });
+  });
+
+  it('an install given to a new crew not on the team: nobody assigned and no crew, never left on the old crew\'s phones', () => {
+    const csv = SAMPLE.replace('Kendall Crewman,Blake Installer,', 'Bo Newlead,Al Newhelper,');
+    const s = plan({ csv, stored: before });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.needsChoice.people).toEqual(['Bo Newlead', 'Al Newhelper']);
+    expect(of(s.rows, '90003')).toMatchObject({ kind: 'install', agent_name: 'Bo Newlead', additional_agents: ['Al Newhelper'], assigned_profile_id: null, crew_id: null });
+    expect(s.header.problems.map((x) => x.message).join(' ')).toMatch(/No crew for Alex Sample .*: someone on it \(Bo Newlead, Al Newhelper\) waits for a choice/);
+    // A new lead with a known helper still on the install: the crew stays while those Koala knows make it that crew.
+    const helperStays = plan({ csv: SAMPLE.replace('Kendall Crewman,Blake Installer,', 'Bo Newlead,Blake Installer,'), stored: before });
+    if (!helperStays.ok) throw new Error(helperStays.message);
+    expect(of(helperStays.rows, '90003')).toMatchObject({ agent_name: 'Bo Newlead', additional_agents: ['Blake Installer'], assigned_profile_id: null, crew_id: CREW_A.id });
+    // Those Koala knows on it are now on another crew: no crew until the office chooses for the new name.
+    const CREW_B: CrewLite = { id: 'c9000000-0000-0000-0000-000000000002', name: 'Crew B', active: true };
+    const moved = plan({
+      csv: SAMPLE.replace('Kendall Crewman,Blake Installer,', 'Bo Newlead,Blake Installer,'),
+      stored: before,
+      crews: [CREW_A, CREW_B],
+      crewMembers: [...MEMBERS.filter((m) => m.profileId !== id(3)), { crewId: CREW_B.id, profileId: id(3) }],
+    });
+    if (!moved.ok) throw new Error(moved.message);
+    expect(of(moved.rows, '90003')).toMatchObject({ assigned_profile_id: null, crew_id: null });
   });
 
   it('names with a choice are applied as they are, on appointments Koala has too', () => {

@@ -11,6 +11,13 @@ import { CLAIM } from './claim';
  * Said on a deployment that is not the live app (a preview shares the live database): nothing here
  * connects, tests, switches or runs an update (serverEnv.serviceMinderSyncHere).
  */
+/**
+ * What an appointment Koala already has keeps while a name on it waits for a choice (plan.ts planSync):
+ * said wherever the names waiting are.
+ */
+export const WAITING_KEEPS =
+  'those Koala already has keep their kind, and keep their team member and crew unless the new name now leads them or the team members Koala knows on them are now on another crew';
+
 export const NOT_HERE = `Automatic updates from ${SOURCE_LABEL} run only on the live app. This copy of Koala (a preview) shares the live database, so it does not connect, test, switch or run them: use the live app for that.`;
 
 /** The columns the pages read (status only). */
@@ -163,7 +170,7 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
     ppl.length ? `${plural(ppl.length, 'person', 'people')} (${ppl.join(', ')})` : null,
   ].filter(Boolean);
   const needsChoice = parts.length
-    ? `New in ${SOURCE_LABEL}, waiting for your choice: ${parts.join(' and ')}. Until you choose, appointments new to Koala with them are listed as Other, or with nobody assigned; those Koala already has keep their kind, crew and team member.`
+    ? `New in ${SOURCE_LABEL}, waiting for your choice: ${parts.join(' and ')}. Until you choose, appointments new to Koala with them are listed as Other, or with nobody assigned; ${WAITING_KEEPS}.`
     : null;
 
   const t = now.getTime();

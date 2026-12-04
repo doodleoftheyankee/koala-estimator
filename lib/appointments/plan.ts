@@ -218,8 +218,12 @@ export function matchPerson(
 // Crews
 // ---------------------------------------------------------------------------
 
-/** 'kept': an automatic update kept the crew Koala had (KeptMapping), a name on it waiting for a choice. */
-export type CrewHow = 'majority' | 'tie' | 'none' | 'kept';
+/**
+ * 'kept': an automatic update kept the crew Koala had (KeptMapping), a name on it waiting for a
+ * choice; 'waits': it gave no crew, because a name on it waits for a choice and the team members on
+ * it no longer make it the crew Koala had.
+ */
+export type CrewHow = 'majority' | 'tie' | 'none' | 'kept' | 'waits';
 
 export interface CrewResolution {
   crewId: string | null;
@@ -360,13 +364,14 @@ function distinct(values: Iterable<string>): string[] {
 /**
  * What an automatic update keeps of an appointment Koala already has while a name on it waits for
  * the office's choice (lib/appointments/sync/plan.ts), instead of what the update would otherwise
- * give it (Other, nobody, no crew): its kind (its service has no kind chosen), and its people with
- * their team member and crew, together (someone on it is not matched). Koala's own stored values,
- * never a guess. The manual import keeps nothing (it shows the office every name first).
+ * give it (Other, nobody, no crew): its kind (its service has no kind chosen), and who does it
+ * (someone on it is not matched): the team member and the crew it gets, which the update decides
+ * from Koala's own stored values and the team members on it, never a guess. The names on it are
+ * always the file's. The manual import keeps nothing (it shows the office every name first).
  */
 export interface KeptMapping {
   kind?: AppointmentKind;
-  people?: { agentName: string | null; additionalAgents: readonly string[]; profileId: string | null; crewId: string | null };
+  people?: { profileId: string | null; crewId: string | null };
 }
 
 /**
@@ -406,25 +411,28 @@ export function applyMappings(
     const keep = kept?.(r) ?? null;
     const service = serviceOf.get(nameKey(r.service)) ?? resolveService(r.service, settings);
     const kind = keep?.kind ?? service.kind;
-    // Kept people come with their team member and crew, as Koala has them.
+    // Who does it, while a name on it waits: the team member and the crew the update decided.
     const held = keep?.people ?? null;
-    const agentName = held ? held.agentName : r.agentName;
-    const additionalAgents = held ? [...held.additionalAgents] : [...r.additionalAgents];
+    const agentName = r.agentName;
+    const additionalAgents = [...r.additionalAgents];
     const agent = !held && r.agentName ? (personOf.get(nameKey(r.agentName)) ?? null) : null;
     const install = kind === 'install';
     let crew: CrewResolution | null = null;
     if (install) {
-      if (held) crew = held.crewId ? { crewId: held.crewId, how: 'kept' } : { crewId: null, how: 'none' };
+      if (held) crew = held.crewId ? { crewId: held.crewId, how: 'kept' } : { crewId: null, how: 'waits' };
       else {
         const ids = [agent, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)].map((p) => p?.profileId ?? null);
         crew = resolveCrew(ids, crewMembers, profiles, crews);
       }
       if (crew.crewId === null) {
         const team = [agentName, ...additionalAgents].filter(Boolean).join(', ');
+        const waiting = [agentName, ...additionalAgents].filter((n): n is string => !!n && personOf.get(nameKey(n))?.profileId == null);
         const why =
           crew.how === 'tie'
             ? `the people on it (${team}) are on different crews in equal numbers`
-            : team
+            : crew.how === 'waits'
+              ? `someone on it (${waiting.join(', ')}) waits for a choice`
+              : team
               ? `nobody on it (${team}) is matched to a crew member`
               : 'nobody is on it';
         problems.push({
