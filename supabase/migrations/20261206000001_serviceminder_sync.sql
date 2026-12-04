@@ -21,7 +21,9 @@
 --     ago. A lock older than `lock` seconds (a run whose function was stopped) is taken over.
 --   * appointment_sync_finish(run, result): records the run (only the run that holds the lock) and
 --     audits it with counts only (no name, no customer, no key, not the error's words).
---   * appointment_sync_record_test(result): what the owner's last "Test connection" saw.
+--   * appointment_sync_record_test(result, saved_at): what the owner's last "Test connection" saw,
+--     recorded only for the key it tested (the connection saved at saved_at): a test that ends after
+--     the key was replaced or disconnected counts for nothing.
 --   * appointments_apply_sync(import, rows, complete, hold): the import for an update. Complete data
 --     (every page fetched, no error): appointments_apply_import, which marks the window's missing
 --     appointments removed. Data not known to be complete: adds and changes only, nothing removed.
@@ -193,22 +195,32 @@ grant execute on function appointment_sync_set_auto(boolean) to authenticated, s
 -- -----------------------------------------------------------------------------
 -- The server's
 -- -----------------------------------------------------------------------------
-create or replace function appointment_sync_record_test(p_result jsonb)
-returns void language plpgsql security definer set search_path = public, pg_temp as $$
+-- An earlier draft of this function took no saved_at (never released): one function only.
+drop function if exists appointment_sync_record_test(jsonb);
+create or replace function appointment_sync_record_test(p_result jsonb, p_saved_at timestamptz)
+returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
 begin
   if p_result is null or jsonb_typeof(p_result) <> 'object' or jsonb_typeof(p_result->'ok') <> 'boolean' then
     raise exception 'the test result must say ok' using errcode = '22023';
   end if;
+  -- The result speaks for the key the test opened (the connection saved at p_saved_at). A key saved
+  -- since (Replace key in another tab while the test waited for ServiceMinder) or none at all is not
+  -- what was tested: nothing is recorded, so neither an old success nor an old failure counts. The
+  -- share lock makes a save of another key that comes now wait for this, then clear it.
+  perform 1 from serviceminder_connection where saved_at = p_saved_at for share;
+  if not found then return false; end if;
   update appointment_sync_state
      set test_ok_at = case when (p_result->>'ok')::boolean then now() else null end,
          test_columns = case when (p_result->>'ok')::boolean
                              then array(select jsonb_array_elements_text(coalesce(p_result->'columns', '[]'))) else null end,
          updated_at = now()
    where source = 'serviceminder';
+  return true;
 end $$;
-comment on function appointment_sync_record_test(jsonb) is 'What the owner''s last Test connection saw: {ok, columns}. Server only.';
-revoke all on function appointment_sync_record_test(jsonb) from public, anon, authenticated;
-grant execute on function appointment_sync_record_test(jsonb) to service_role;
+comment on function appointment_sync_record_test(jsonb, timestamptz) is
+  'What the owner''s last Test connection saw ({ok, columns}), for the key it tested (the connection saved at p_saved_at; false and nothing recorded when that key is no longer the saved one). Server only.';
+revoke all on function appointment_sync_record_test(jsonb, timestamptz) from public, anon, authenticated;
+grant execute on function appointment_sync_record_test(jsonb, timestamptz) to service_role;
 
 create or replace function appointment_sync_claim(p_trigger text, p_min_age_seconds int, p_retry_seconds int, p_lock_seconds int)
 returns uuid language plpgsql security definer set search_path = public, pg_temp as $$

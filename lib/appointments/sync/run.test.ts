@@ -54,7 +54,7 @@ afterAll(() => new Promise<void>((ok) => server.close(() => ok())));
 
 interface Fake extends Store {
   due: boolean;
-  connection: { api_key_sealed: string; sm_user_id: string } | null;
+  connection: { api_key_sealed: string; sm_user_id: string; saved_at: string } | null;
   state: { expected_columns: string[] | null; pending_download: unknown; last_attempt_at: string | null };
   saved: SavedMappings;
   scheduledInWindow: number;
@@ -62,14 +62,18 @@ interface Fake extends Store {
   /** Each apply, with what was held and when (the test's clock, which the database's follows here). */
   applied: Array<{ header: AppointmentImportHeader; rows: AppointmentImportRow[]; complete: boolean; hold: Hold; at: number }>;
   finished: Array<{ run: string; result: Finish }>;
-  tests: Array<{ ok: boolean; columns: string[] }>;
+  tests: Array<{ ok: boolean; columns: string[]; savedAt: string }>;
+  /** The key saved now (a test of another key is not recorded). */
+  savedNow: string | null;
   applyFails: boolean;
 }
+
+const SAVED_AT = '2026-12-03T14:30:00.123456+00:00';
 
 function fakeStore(): Fake {
   const f: Fake = {
     due: true,
-    connection: { api_key_sealed: sealApiKey(MOCK_API_KEY, SECRET), sm_user_id: MOCK_USER_ID },
+    connection: { api_key_sealed: sealApiKey(MOCK_API_KEY, SECRET), sm_user_id: MOCK_USER_ID, saved_at: SAVED_AT },
     state: { expected_columns: null, pending_download: null, last_attempt_at: null },
     saved: SAVED,
     scheduledInWindow: 0,
@@ -77,6 +81,7 @@ function fakeStore(): Fake {
     applied: [],
     finished: [],
     tests: [],
+    savedNow: SAVED_AT,
     applyFails: false,
     // The lock records when the run started, by the database's clock.
     claim: async () => {
@@ -98,7 +103,12 @@ function fakeStore(): Fake {
       f.finished.push({ run, result });
       return true;
     },
-    recordTest: async (ok, columns) => void f.tests.push({ ok, columns }),
+    // As appointment_sync_record_test: recorded only for the key saved now.
+    recordTest: async (ok, columns, savedAt) => {
+      if (savedAt !== f.savedNow) return false;
+      f.tests.push({ ok, columns, savedAt });
+      return true;
+    },
   };
   return f;
 }
@@ -416,7 +426,7 @@ describe('testServiceMinderConnection', () => {
     expect(r.via).toBe('download');
     expect(r.complete).toBe(true);
     expect(r.missingColumns).toEqual([]);
-    expect(store.tests).toEqual([{ ok: true, columns: [...STANDARD_COLUMNS] }]);
+    expect(store.tests).toEqual([{ ok: true, columns: [...STANDARD_COLUMNS], savedAt: SAVED_AT }]);
   });
 
   it("read from the list: what it does not carry is compared as Koala has it, never counted as a change", async () => {
@@ -471,6 +481,29 @@ describe('testServiceMinderConnection', () => {
     mock.set({ apiKey: 'sm-another-key-0000' });
     const r = await testServiceMinderConnection(deps());
     expect(r).toMatchObject({ ok: false, kind: 'bad_key' });
-    expect(store.tests).toEqual([{ ok: false, columns: [] }]);
+    expect(store.tests).toEqual([{ ok: false, columns: [], savedAt: SAVED_AT }]);
+  });
+
+  it('a test that ends after the key was replaced (another tab) counts for nothing, and says so', async () => {
+    // The owner saved another key while this test waited for ServiceMinder.
+    store.savedNow = '2026-12-03T15:00:02.654321+00:00';
+    const r = await testServiceMinderConnection(deps());
+    expect(r).toMatchObject({ ok: false, kind: 'key_changed' });
+    if (!r.ok) expect(r.error).toMatch(/replaced .* while this test ran/);
+    expect(store.tests).toEqual([]);
+    // A failing test of the old key does not clear the new key's test either.
+    mock.set({ apiKey: 'sm-another-key-0000' });
+    expect(await testServiceMinderConnection(deps())).toMatchObject({ ok: false, kind: 'key_changed' });
+    expect(store.tests).toEqual([]);
+  });
+
+  it('a test with no key saved, or without the server\'s secret, records nothing against another key', async () => {
+    store.connection = null;
+    expect(await testServiceMinderConnection(deps())).toMatchObject({ ok: false, kind: 'not_connected' });
+    expect(store.tests).toEqual([]);
+    store.connection = { api_key_sealed: sealApiKey(MOCK_API_KEY, SECRET), sm_user_id: MOCK_USER_ID, saved_at: SAVED_AT };
+    expect(await testServiceMinderConnection(deps({ keySecret: null }))).toMatchObject({ ok: false, kind: 'not_set_up' });
+    // The saved key's test failed: recorded for that key.
+    expect(store.tests).toEqual([{ ok: false, columns: [], savedAt: SAVED_AT }]);
   });
 });

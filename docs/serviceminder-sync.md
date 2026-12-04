@@ -38,8 +38,11 @@ manual import of a download for the same days gives. The manual import on
    - Names "waiting for a choice": see below.
 5. **Turn on automatic updates.** The first update runs right away and says what it did.
 
-To change the key later: **Replace key** (then test and turn on again). To stop: **Turn off automatic
-updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner sees these buttons.
+To change the key later: **Replace key** (then test and turn on again). A test counts only for the key
+it tested: one still waiting for ServiceMinder when the key is replaced (in another tab, say) counts
+for nothing and says so, so automatic updates never turn on with a key no test has tried. To stop:
+**Turn off automatic updates** (the key stays) or **Disconnect** (the key is deleted). Only the owner
+sees these buttons.
 
 ## Every day
 
@@ -152,7 +155,8 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `app/appointments/SyncBar.tsx`, the nightly cron (`app/api/cron/nightly`).
 - Database: `supabase/migrations/20261206000001_serviceminder_sync.sql`
   (`serviceminder_connection`, `appointment_sync_state`, the lock `appointment_sync_claim` /
-  `appointment_sync_finish`, and `appointments_apply_sync`, which is `appointments_apply_import`
+  `appointment_sync_finish`, the test's result `appointment_sync_record_test`, recorded only for the
+  key it tested (the connection's `saved_at`), and `appointments_apply_sync`, which is `appointments_apply_import`
   for complete data and adds and changes only otherwise; its `p_hold` says what it leaves as it is:
   `as_of`, when the data was asked for by the database's clock (the run's lock time, carried by a
   kept download), so an appointment changed after it is neither changed nor marked removed;

@@ -47,6 +47,7 @@ export type SyncErrorKind =
   | 'left_out'
   | 'part_checked'
   | 'incomplete'
+  | 'key_changed'
   | 'error';
 
 /** appointment_sync_finish's p_result. Counts and plain words only: never a customer's details or the key. */
@@ -94,13 +95,18 @@ export interface SyncStore {
   claim(trigger: SyncTrigger, minAge: number, retry: number, lock: number): Promise<string | null>;
   /** After the claim: last_attempt_at is when this run took the lock, by the database's clock. */
   loadState(): Promise<{ expected_columns: string[] | null; pending_download: unknown; last_attempt_at: string | null } | null>;
-  loadConnection(): Promise<{ api_key_sealed: string; sm_user_id: string } | null>;
+  /** The saved key (sealed), the ServiceMinder user, and when the key was saved (which key it is). */
+  loadConnection(): Promise<{ api_key_sealed: string; sm_user_id: string; saved_at: string } | null>;
   loadContext(): Promise<{ ok: true; context: ImportContext } | { ok: false; error: string }>;
   countScheduled(window: ImportWindow): Promise<number>;
   loadExisting(externalIds: readonly string[], window: ImportWindow): Promise<{ ok: true; rows: ExistingAppointment[] } | { ok: false; error: string }>;
   apply(header: AppointmentImportHeader, rows: AppointmentImportRow[], complete: boolean, hold: SyncHold): Promise<ApplyAnswer>;
   finish(run: string, result: SyncResult): Promise<boolean>;
-  recordTest(ok: boolean, columns: string[]): Promise<void>;
+  /**
+   * What a test saw, for the key it tested (the connection saved at savedAt): false, and nothing
+   * recorded, when that key is no longer the saved one (replaced or disconnected meanwhile).
+   */
+  recordTest(ok: boolean, columns: string[], savedAt: string): Promise<boolean>;
 }
 
 export interface RunDeps {
@@ -140,26 +146,33 @@ const pendingFrom = (v: unknown): PendingDownload | null => {
   return { id: p.id, rowId, page, queuedAt: p.queuedAt, asOf: p.asOf };
 };
 
-type Credentials = { ok: true; apiKey: string; userId: string } | { ok: false; result: SyncResult };
+/** The saved key, opened; savedAt says which key it is (a test is recorded for that key only). */
+type Credentials = { ok: true; apiKey: string; userId: string; savedAt: string } | { ok: false; result: SyncResult; savedAt: string | null };
 
 async function credentials(deps: RunDeps): Promise<Credentials> {
+  const c = await deps.store.loadConnection();
+  const savedAt = c?.saved_at ?? null;
   if (!deps.keySecret) {
     return {
       ok: false,
+      savedAt,
       result: failed('not_set_up', `Automatic updates are not set up on the server: SERVICEMINDER_KEY_SECRET is missing (or shorter than 32 characters) in Vercel's settings.`),
     };
   }
-  const c = await deps.store.loadConnection();
-  if (!c) return { ok: false, result: failed('not_connected', `${SOURCE_LABEL} is not connected: the owner pastes the API key on the import page.`) };
+  if (!c) return { ok: false, savedAt, result: failed('not_connected', `${SOURCE_LABEL} is not connected: the owner pastes the API key on the import page.`) };
   const apiKey = openApiKey(c.api_key_sealed, deps.keySecret);
   if (apiKey === null) {
     return {
       ok: false,
+      savedAt,
       result: failed('key_unreadable', `The saved ${SOURCE_LABEL} key cannot be read with the server's secret (SERVICEMINDER_KEY_SECRET changed). The owner pastes the key again.`),
     };
   }
-  return { ok: true, apiKey, userId: c.sm_user_id };
+  return { ok: true, apiKey, userId: c.sm_user_id, savedAt: c.saved_at };
 }
+
+/** A test whose key was replaced (or disconnected) while it ran. */
+const KEY_CHANGED = `The ${SOURCE_LABEL} key was replaced (or disconnected) while this test ran, so this test does not count. Test the connection again.`;
 
 /** "90003", "90003, 90004 and 3 more" (at most five Ids). */
 const idList = (ids: readonly string[]) => (ids.length <= 5 ? ids.join(', ') : `${ids.slice(0, 5).join(', ')} and ${ids.length - 5} more`);
@@ -339,13 +352,16 @@ export type TestOutcome =
 export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOutcome> {
   const now = (deps.now ?? (() => new Date()))();
   const tz = deps.timeZone ?? BUSINESS_TIME_ZONE;
+  // Which key this test is of (the connection's saved_at): its result is recorded for that key only.
+  let savedAt: string | null = null;
   const fail = async (kind: SyncErrorKind, error: string): Promise<TestOutcome> => {
-    await deps.store.recordTest(false, []).catch(() => undefined);
-    return { ok: false, kind, error };
+    const recorded = savedAt === null ? true : await deps.store.recordTest(false, [], savedAt).catch(() => true);
+    return recorded ? { ok: false, kind, error } : { ok: false, kind: 'key_changed', error: KEY_CHANGED };
   };
   let creds: { apiKey: string; userId: string } | null = null;
   try {
     const c = await credentials(deps);
+    savedAt = c.savedAt;
     if (!c.ok) return fail(c.result.error_kind ?? 'error', c.result.error ?? 'The connection could not be tested.');
     creds = c;
     const window = testWindow(now, tz);
@@ -390,7 +406,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       dayOf: (iso) => businessDate(iso, tz) ?? iso.slice(0, 10),
     });
     const columns = [...plan.parse.columns];
-    await deps.store.recordTest(true, columns);
+    if (!(await deps.store.recordTest(true, columns, c.savedAt))) return { ok: false, kind: 'key_changed', error: KEY_CHANGED };
     return {
       ok: true,
       window,
@@ -430,7 +446,8 @@ export function supabaseSyncStore(db: SupabaseClient): SyncStore {
         pending_download: unknown;
         last_attempt_at: string | null;
       } | null,
-    loadConnection: async () => must(await db.from('serviceminder_connection').select('api_key_sealed, sm_user_id').maybeSingle()) as { api_key_sealed: string; sm_user_id: string } | null,
+    loadConnection: async () =>
+      must(await db.from('serviceminder_connection').select('api_key_sealed, sm_user_id, saved_at').maybeSingle()) as { api_key_sealed: string; sm_user_id: string; saved_at: string } | null,
     loadContext: () => loadImportContext(db),
     countScheduled: async (w) => {
       const r = await db
@@ -451,8 +468,6 @@ export function supabaseSyncStore(db: SupabaseClient): SyncStore {
       return { import_id: String(data?.import_id ?? ''), added: num('added'), updated: num('updated'), unchanged: num('unchanged'), removed: num('removed'), held: num('held') };
     },
     finish: async (run, result) => must(await db.rpc('appointment_sync_finish', { p_run: run, p_result: result })) === true,
-    recordTest: async (ok, columns) => {
-      must(await db.rpc('appointment_sync_record_test', { p_result: { ok, columns } }));
-    },
+    recordTest: async (ok, columns, savedAt) => must(await db.rpc('appointment_sync_record_test', { p_result: { ok, columns }, p_saved_at: savedAt })) === true,
   };
 }

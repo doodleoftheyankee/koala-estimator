@@ -51,7 +51,7 @@ begin
   end loop;
 
   foreach f in array array['appointment_sync_claim(text, integer, integer, integer)', 'appointment_sync_finish(uuid, jsonb)',
-                           'appointment_sync_record_test(jsonb)', 'appointments_apply_sync(jsonb, jsonb, boolean, jsonb)'] loop
+                           'appointment_sync_record_test(jsonb, timestamptz)', 'appointments_apply_sync(jsonb, jsonb, boolean, jsonb)'] loop
     assert not has_function_privilege('anon', f, 'execute'), format('the public cannot call %s', f);
     assert not has_function_privilege('authenticated', f, 'execute'), format('signed-in users cannot call %s (the server''s)', f);
     assert has_function_privilege('service_role', f, 'execute'), format('the server calls %s', f);
@@ -229,7 +229,7 @@ do $$ begin
 end $$;
 reset role;
 set role service_role;
-select appointment_sync_record_test('{"ok": false, "columns": []}');
+select appointment_sync_record_test('{"ok": false, "columns": []}', (select saved_at from serviceminder_connection));
 reset role;
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'owner', false);
@@ -242,7 +242,7 @@ do $$ begin
 end $$;
 reset role;
 set role service_role;
-select appointment_sync_record_test('{"ok": true, "columns": ["Id", "Service", "ScheduledStart", "Notes", "Parts"]}');
+select appointment_sync_record_test('{"ok": true, "columns": ["Id", "Service", "ScheduledStart", "Notes", "Parts"]}', (select saved_at from serviceminder_connection));
 reset role;
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'owner', false);
@@ -258,6 +258,7 @@ begin
 end $$;
 
 -- A new key: tested again before automatic updates run with it.
+select set_config('sm.key1_saved', (select saved_at::text from serviceminder_connection), false);
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'owner', false);
 select serviceminder_save_connection('v1.bmV3LWl2.bmV3LXRhZw.bmV3LWtleQ', 'N2CD', '1002');
@@ -270,9 +271,38 @@ begin
   assert (select count(*) from serviceminder_connection) = 1 and (select key_last4 || sm_user_id from serviceminder_connection) = 'N2CD1002', 'one connection, the new one';
   assert (select count(*) from audit_log where action = 'serviceminder.connect' and context = '{"replaced": true}') = 1, 'audited as a replacement';
 end $$;
+-- A test of the old key that ends only now (it waited for ServiceMinder while the key was replaced in
+-- another tab): it speaks for the key it tested, not the new one, so it is not recorded and automatic
+-- updates still cannot be turned on with the untested key.
 set role service_role;
-select appointment_sync_record_test('{"ok": true, "columns": ["Id", "Service", "ScheduledStart"]}');
+select set_config('sm.late_ok', appointment_sync_record_test('{"ok": true, "columns": ["Id", "Service", "ScheduledStart", "Notes"]}',
+                                                              current_setting('sm.key1_saved')::timestamptz)::text, false);
 reset role;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'owner', false);
+do $$ begin
+  assert current_setting('sm.late_ok') = 'false', 'the old key''s test is not recorded';
+  assert (select test_ok_at is null and test_columns is null from appointment_sync_state), 'the new key is still untested';
+  begin
+    perform appointment_sync_set_auto(true);
+    assert false, 'automatic updates turned on with a key no test has tried';
+  exception when sqlstate '22023' then null;
+  end;
+end $$;
+reset role;
+set role service_role;
+select set_config('sm.new_ok', appointment_sync_record_test('{"ok": true, "columns": ["Id", "Service", "ScheduledStart"]}',
+                                                             (select saved_at from serviceminder_connection))::text, false);
+-- An old failure that ends after the new key's test worked does not clear it either.
+select set_config('sm.late_fail', appointment_sync_record_test('{"ok": false, "columns": []}', current_setting('sm.key1_saved')::timestamptz)::text, false);
+-- Nor does a test of no key at all.
+select set_config('sm.no_key', appointment_sync_record_test('{"ok": false, "columns": []}', null)::text, false);
+reset role;
+do $$ begin
+  assert current_setting('sm.new_ok') = 'true', 'the new key''s own test is recorded';
+  assert current_setting('sm.late_fail') = 'false' and current_setting('sm.no_key') = 'false', 'an old failure, or a test of no key, is not';
+  assert (select test_ok_at is not null and test_columns = array['Id', 'Service', 'ScheduledStart'] from appointment_sync_state), 'the new key stays tested';
+end $$;
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'owner', false);
 select appointment_sync_set_auto(true);
