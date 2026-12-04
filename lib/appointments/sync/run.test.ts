@@ -210,6 +210,15 @@ describe('runServiceMinderSync', () => {
     expect(last().error).not.toMatch(/test the connection|download has no/i);
   });
 
+  it('the list without the helpers: each appointment keeps its people, team member and crew together, and the status says so', async () => {
+    mock.set({ scenario: { downloadRefused: true, listDrop: ['AdditionalAgents'] } });
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.hold.fields).toEqual(['agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id', 'custom_fields']);
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', error_kind: 'download_fallback' });
+    expect(last().error).toMatch(/does not carry AdditionalAgents or the business's own questions/);
+    expect(last().error).toMatch(/keeps its people, team member and crew together/);
+  });
+
   it('data not known to be complete: adds and changes only, and says nothing was marked removed', async () => {
     mock.set({ scenario: { downloadRefused: true, queryPageSize: 4 } });
     const out = await runServiceMinderSync('now', deps());

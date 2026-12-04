@@ -274,8 +274,12 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   // The list carries none of the business's own questions, and maybe not every column: what it does
   // not carry, each appointment already in Koala keeps.
   const lacks = [...plan.notCarried.columns, ...(got.via === 'query' ? ["the business's own questions"] : [])];
+  // Without everyone on an appointment, who is on it is kept whole (plan.ts PEOPLE).
+  const peopleKept = plan.notCarried.fields.includes('agent_name')
+    ? ' Without everyone on an appointment, each keeps its people, team member and crew together, as Koala has them.'
+    : '';
   const fallback = got.downloadProblem
-    ? `${SOURCE_LABEL}'s download could not be used, so Koala read its appointment list instead: ${got.downloadProblem.message} The list does not carry ${orList(lacks)}, so every appointment already in Koala keeps what it had for ${lacks.length === 1 ? 'it' : 'them'}.`
+    ? `${SOURCE_LABEL}'s download could not be used, so Koala read its appointment list instead: ${got.downloadProblem.message} The list does not carry ${orList(lacks)}, so every appointment already in Koala keeps what it had for ${lacks.length === 1 ? 'it' : 'them'}.${peopleKept}`
     : null;
   // Rows ServiceMinder sent that could not be read: what Koala has for them is kept (never marked
   // removed for want of a row), and the owner and the office are told which (Ids only: no customer).

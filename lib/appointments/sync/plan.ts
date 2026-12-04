@@ -55,8 +55,15 @@ import {
 export const COLUMNS_USED: readonly StandardColumn[] = STANDARD_COLUMNS.filter((c) => !['ActualStart', 'ActualDuration', 'EnRouteDisplay', 'GeoZones'].includes(c));
 
 /**
- * The import's fields each column fills (a person's columns also decide the team member and the
- * crew; the parts, what the crew sees). Id, Service and ScheduledStart are always there.
+ * Who is on an appointment: the lead, the helpers, the team member and the crew, decided together
+ * (the crew from everyone on it). Data without one of the two people columns keeps all of them as
+ * stored, never a new lead with the old helpers' crew.
+ */
+const PEOPLE: readonly HeldField[] = ['agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id'];
+
+/**
+ * The import's fields each column fills (the parts also decide what the crew sees; a person's
+ * column, who is on it: PEOPLE). Id, Service and ScheduledStart are always there.
  */
 const FIELDS_OF: Partial<Record<StandardColumn, readonly HeldField[]>> = {
   ContactId: ['external_contact_id'],
@@ -71,8 +78,8 @@ const FIELDS_OF: Partial<Record<StandardColumn, readonly HeldField[]>> = {
   City: ['city'],
   State: ['state'],
   Zip: ['zip'],
-  ServiceAgentName: ['agent_name', 'assigned_profile_id', 'crew_id'],
-  AdditionalAgents: ['additional_agents', 'crew_id'],
+  ServiceAgentName: PEOPLE,
+  AdditionalAgents: PEOPLE,
   Notes: ['notes'],
   Constraints: ['constraints_text'],
   FlashMessage: ['flash_message'],

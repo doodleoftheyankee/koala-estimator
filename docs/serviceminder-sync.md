@@ -28,7 +28,9 @@ manual import of a download for the same days gives. The manual import on
      Parts) on every appointment it updates. Turn automatic updates on only if that is fine;
      otherwise keep importing the CSV by hand and tell us. If they are missing from the **appointment
      list** (read when the download cannot be had), nothing is cleared: each appointment keeps what
-     it already has for them, and new ones get them once the download is used.
+     it already has for them, and new ones get them once the download is used. A list without one of
+     the people columns (ServiceAgentName, AdditionalAgents) keeps each appointment's people, team
+     member and crew together, so a new lead is never put with the old crew.
    - "Part of the download came: only the appointments in it would be checked": a big account's
      download comes in pages (see **Big accounts** below) and a later page was not ready in time.
      The preview marks removed only appointments whose ServiceMinder number is in the pages that came,

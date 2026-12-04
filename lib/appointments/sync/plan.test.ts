@@ -269,6 +269,19 @@ describe('planSync: the appointment list', () => {
       .join('\n');
     const s = plan({ csv: noPeople, via: 'query' });
     if (!s.ok) throw new Error(s.message);
-    expect(s.notCarried).toEqual({ columns: ['Parts', 'ServiceAgentName'], fields: ['parts', 'crew_parts', 'agent_name', 'assigned_profile_id', 'crew_id', 'custom_fields'] });
+    expect(s.notCarried).toEqual({
+      columns: ['Parts', 'ServiceAgentName'],
+      fields: ['parts', 'crew_parts', 'agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id', 'custom_fields'],
+    });
+  });
+
+  it('a list without the helpers never puts a new lead with the old crew: the people, team member and crew are kept together', () => {
+    // ServiceMinder moved the install from Crew A to Crew B; the list names the new lead but no helpers.
+    const noHelpers = SAMPLE.split(/\r?\n/)
+      .map((l, i) => (i === 0 ? l.replace(',AdditionalAgents,', ',Helpers X,') : l))
+      .join('\n');
+    const s = plan({ csv: noHelpers, via: 'query' });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.notCarried).toEqual({ columns: ['AdditionalAgents'], fields: ['agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id', 'custom_fields'] });
   });
 });
