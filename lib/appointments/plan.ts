@@ -218,7 +218,8 @@ export function matchPerson(
 // Crews
 // ---------------------------------------------------------------------------
 
-export type CrewHow = 'majority' | 'tie' | 'none';
+/** 'kept': an automatic update kept the crew Koala had (KeptMapping), a name on it waiting for a choice. */
+export type CrewHow = 'majority' | 'tie' | 'none' | 'kept';
 
 export interface CrewResolution {
   crewId: string | null;
@@ -357,6 +358,18 @@ function distinct(values: Iterable<string>): string[] {
 }
 
 /**
+ * What an automatic update keeps of an appointment Koala already has while a name on it waits for
+ * the office's choice (lib/appointments/sync/plan.ts), instead of what the update would otherwise
+ * give it (Other, nobody, no crew): its kind (its service has no kind chosen), and its people with
+ * their team member and crew, together (someone on it is not matched). Koala's own stored values,
+ * never a guess. The manual import keeps nothing (it shows the office every name first).
+ */
+export interface KeptMapping {
+  kind?: AppointmentKind;
+  people?: { agentName: string | null; additionalAgents: readonly string[]; profileId: string | null; crewId: string | null };
+}
+
+/**
  * The rows for the database, with the office's choices applied:
  *  - kind: the saved kind for the service, else guessKind;
  *  - assigned_profile_id: the team member the agent is (matchPerson), for every kind (estimators
@@ -370,6 +383,7 @@ export function applyMappings(
   profiles: readonly ProfileLite[],
   crewMembers: readonly CrewMemberLite[],
   crews?: readonly CrewLite[],
+  kept?: (row: ParsedAppointment) => KeptMapping | null,
 ): MappingPlan {
   const rows = parsed.rows;
   const serviceNames = distinct(rows.map((r) => r.service));
@@ -389,15 +403,24 @@ export function applyMappings(
   const problems: ImportProblem[] = [];
 
   const planned = rows.map((r): PlannedAppointment => {
+    const keep = kept?.(r) ?? null;
     const service = serviceOf.get(nameKey(r.service)) ?? resolveService(r.service, settings);
-    const agent = r.agentName ? (personOf.get(nameKey(r.agentName)) ?? null) : null;
-    const install = service.kind === 'install';
+    const kind = keep?.kind ?? service.kind;
+    // Kept people come with their team member and crew, as Koala has them.
+    const held = keep?.people ?? null;
+    const agentName = held ? held.agentName : r.agentName;
+    const additionalAgents = held ? [...held.additionalAgents] : [...r.additionalAgents];
+    const agent = !held && r.agentName ? (personOf.get(nameKey(r.agentName)) ?? null) : null;
+    const install = kind === 'install';
     let crew: CrewResolution | null = null;
     if (install) {
-      const ids = [agent, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)].map((p) => p?.profileId ?? null);
-      crew = resolveCrew(ids, crewMembers, profiles, crews);
+      if (held) crew = held.crewId ? { crewId: held.crewId, how: 'kept' } : { crewId: null, how: 'none' };
+      else {
+        const ids = [agent, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)].map((p) => p?.profileId ?? null);
+        crew = resolveCrew(ids, crewMembers, profiles, crews);
+      }
       if (crew.crewId === null) {
-        const team = [r.agentName, ...r.additionalAgents].filter(Boolean).join(', ');
+        const team = [agentName, ...additionalAgents].filter(Boolean).join(', ');
         const why =
           crew.how === 'tie'
             ? `the people on it (${team}) are on different crews in equal numbers`
@@ -410,18 +433,19 @@ export function applyMappings(
         });
       }
     }
+    const assignedId = held ? held.profileId : (agent?.profileId ?? null);
     return {
       line: r.line,
       localDay: r.localDay,
       kindSaved: service.saved,
-      assignedName: agent?.fullName ?? null,
+      assignedName: held ? (profiles.find((p) => p.id === held.profileId)?.fullName ?? null) : (agent?.fullName ?? null),
       crewName: crew?.crewId ? (crewName.get(crew.crewId) ?? null) : null,
       crewHow: crew?.how ?? null,
       row: {
         external_id: r.externalId,
         external_contact_id: r.externalContactId,
         service: r.service,
-        kind: service.kind,
+        kind,
         starts_at: r.startsAt,
         duration_minutes: r.durationMinutes,
         duration_text: r.durationText,
@@ -436,9 +460,9 @@ export function applyMappings(
         zip: r.zip,
         parts: [...r.parts],
         crew_parts: install ? crewPartsWithCounts(r.parts, hidden).map(formatCrewPart) : [],
-        agent_name: r.agentName,
-        additional_agents: [...r.additionalAgents],
-        assigned_profile_id: agent?.profileId ?? null,
+        agent_name: agentName,
+        additional_agents: additionalAgents,
+        assigned_profile_id: assignedId,
         crew_id: crew?.crewId ?? null,
         notes: r.notes,
         flash_message: r.flashMessage,

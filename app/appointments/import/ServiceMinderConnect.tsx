@@ -285,7 +285,7 @@ export function TestPreview({ test }: { test: Tested }) {
           {[
             test.needsChoice.services.length ? `Services: ${test.needsChoice.services.join(', ')}.` : null,
             test.needsChoice.people.length ? `People: ${test.needsChoice.people.join(', ')}.` : null,
-            'Automatic updates never guess: until someone chooses below, their appointments are listed as Other, or with nobody assigned.',
+            'Automatic updates never guess: until someone chooses below, appointments new to Koala with them are listed as Other, or with nobody assigned; those Koala already has keep their kind, crew and team member.',
           ]
             .filter(Boolean)
             .join(' ')}
@@ -360,7 +360,7 @@ export function SyncChoices({ services, people, team }: { services: readonly str
         Needs a choice
       </SectionHead>
       <p className="text-[16px] font-medium text-ink-2">
-        {`New in ${SOURCE_LABEL}. Automatic updates never guess: until you choose, these appointments are listed as Other, or with nobody assigned, and are on nobody's phone. Your choice is kept for every later update and import.`}
+        {`New in ${SOURCE_LABEL}. Automatic updates never guess: until you choose, appointments new to Koala with these names are listed as Other, or with nobody assigned, and are on nobody's phone; those Koala already has keep their kind, crew and team member. Your choice is kept for every later update and import.`}
       </p>
       <ul className="divide-y divide-solid divide-line">
         {services.map((name) => (

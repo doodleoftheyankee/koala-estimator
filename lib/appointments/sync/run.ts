@@ -47,6 +47,7 @@ export type SyncErrorKind =
   | 'context_failed'
   | 'download_fallback'
   | 'left_out'
+  | 'needs_choice'
   | 'part_checked'
   | 'incomplete'
   | 'key_changed'
@@ -283,8 +284,14 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const leftOutWords = leftOut.length
     ? `${plural(leftOut.length, 'appointment')} ${SOURCE_LABEL} sent could not be read (${idList(leftOut)}), so ${one ? 'it was' : 'they were'} left out and kept as ${one ? 'it was' : 'they were'} in Koala, not marked removed. Check ${one ? 'it' : 'them'} in ${SOURCE_LABEL}.`
     : null;
+  // Names that wait for a choice are a warning, not ok: said in words (the names are in needs_choice).
+  const waiting = plan.needsChoice.services.length + plan.needsChoice.people.length;
+  const waitingWords = waiting
+    ? `${plural(waiting, 'name')} in ${SOURCE_LABEL} ${waiting === 1 ? 'waits' : 'wait'} for a choice: appointments new to Koala with ${waiting === 1 ? 'it' : 'them'} are listed as Other or with nobody assigned, and those Koala already has keep their kind, crew and team member until someone chooses.`
+    : null;
   const notes = (extra: string | null) => [extra, leftOutWords, fallback].filter(Boolean).join(' ') || null;
-  const okKind: SyncErrorKind | null = leftOut.length ? 'left_out' : fallback ? 'download_fallback' : null;
+  const okKind: SyncErrorKind | null = leftOut.length ? 'left_out' : fallback ? 'download_fallback' : waiting ? 'needs_choice' : null;
+  const okWords = () => notes(null) ?? waitingWords;
   const counts = (a: Omit<ApplyAnswer, 'import_id'>) => ({
     row_count: plan.rows.length,
     ...a,
@@ -316,7 +323,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
         base,
       );
     }
-    return { ...NOTHING, ...base, status: 'ok', error_kind: okKind, error: notes(null), counts: zero, needs_choice: plan.needsChoice };
+    return { ...NOTHING, ...base, status: 'ok', error_kind: okKind, error: okWords(), counts: zero, needs_choice: plan.needsChoice };
   }
 
   let applied: ApplyAnswer;
@@ -333,7 +340,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   }
   const { import_id, ...n } = applied;
   if (whole) {
-    return { ...base, status: 'ok', error_kind: okKind, error: notes(null), counts: counts(n), needs_choice: plan.needsChoice, import_id };
+    return { ...base, status: 'ok', error_kind: okKind, error: okWords(), counts: counts(n), needs_choice: plan.needsChoice, import_id };
   }
   if (got.complete && got.ids) {
     return { ...base, status: 'partial', error_kind: 'part_checked', error: partWords(got.ids), counts: counts(n), needs_choice: plan.needsChoice, import_id };

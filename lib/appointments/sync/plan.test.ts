@@ -108,6 +108,64 @@ describe('planSync: new names are never guessed', () => {
   });
 });
 
+// A name with no choice yet on an appointment Koala already has (ServiceMinder renamed the service,
+// or put someone on it who is not on the team): Koala knows what it is and who does it, so it keeps
+// that (the kind, the people, the team member, the crew) until the office chooses, instead of taking
+// it off the crew's phones overnight. Only appointments new to Koala wait as Other or with nobody.
+describe('planSync: a name waiting for a choice on an appointment Koala has', () => {
+  const storedFrom = (csv: string) => {
+    const s = plan({ csv });
+    if (!s.ok) throw new Error(s.message);
+    return s.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
+  };
+  const before = storedFrom(SAMPLE);
+  const of = <R extends { external_id: string }>(rows: readonly R[], ext: string): R => rows.find((r) => r.external_id === ext)!;
+
+  it('a renamed service: the installs Koala has stay installs on their crew, with the parts the crew sees; a new one waits as Other', () => {
+    const extra = SAMPLE.split(/\r?\n/).find((l) => l.startsWith('90006,'))!.replace(/^90006,C506/, '90009,C509');
+    const csv = `${SAMPLE.trimEnd()}\r\n${extra}\r\n`.replaceAll('Residential Retrofit', 'Residential Retrofit (Attic)');
+    const s = plan({ csv, stored: before });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.needsChoice.services).toEqual(['Residential Retrofit (Attic)']);
+    for (const ext of ['90003', '90004', '90006']) {
+      const was = of(before, ext);
+      expect(of(s.rows, ext)).toMatchObject({ service: 'Residential Retrofit (Attic)', kind: 'install', crew_id: CREW_A.id, crew_parts: was.crew_parts, assigned_profile_id: was.assigned_profile_id });
+    }
+    expect(of(s.rows, '90009')).toMatchObject({ kind: 'other', crew_id: null, crew_parts: [] });
+    // No "No crew" problem for the installs kept on their crew.
+    expect(s.header.problems.filter((x) => /No crew/.test(x.message))).toEqual([]);
+  });
+
+  it('a person not on the team: the appointment keeps its people, team member and crew together', () => {
+    const csv = SAMPLE.replace('Kendall Crewman,Blake Installer,', 'Dana Newhire,Eli Newhire,');
+    const s = plan({ csv, stored: before });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.needsChoice.people).toEqual(['Dana Newhire', 'Eli Newhire']);
+    const was = of(before, '90003');
+    expect(of(s.rows, '90003')).toMatchObject({
+      agent_name: 'Kendall Crewman',
+      additional_agents: ['Blake Installer'],
+      assigned_profile_id: id(2),
+      crew_id: CREW_A.id,
+      crew_parts: was.crew_parts,
+      kind: 'install',
+    });
+    expect(s.plan.rows.find((r) => r.row.external_id === '90003')).toMatchObject({ assignedName: 'Kendall Crewman', crewName: 'Crew A' });
+    // New to Koala, the same people: nobody and no crew until chosen.
+    const fresh = plan({ csv });
+    if (!fresh.ok) throw new Error(fresh.message);
+    expect(of(fresh.rows, '90003')).toMatchObject({ agent_name: 'Dana Newhire', assigned_profile_id: null, crew_id: null });
+  });
+
+  it('names with a choice are applied as they are, on appointments Koala has too', () => {
+    const csv = SAMPLE.replace('Kendall Crewman,Blake Installer,', 'Taylor Fieldhand,Blake Installer,');
+    const s = plan({ csv, stored: before });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.needsChoice).toEqual({ services: [], people: [] });
+    expect(of(s.rows, '90003')).toMatchObject({ agent_name: 'Taylor Fieldhand', assigned_profile_id: id(4), crew_id: CREW_A.id });
+  });
+});
+
 describe('planSync: what is never written', () => {
   it('a download that lost a column the update was turned on with', () => {
     const noNotes = SAMPLE.split(/\r?\n/)

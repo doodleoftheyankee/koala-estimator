@@ -3,10 +3,12 @@
 // and the import header are exactly what the office's Save import sends for a download of the same
 // days. One difference, on purpose: Save import shows the office every guess first (a service's
 // kind from its name, a person matched by first name only); an update has nobody to show it to, so
-// it never guesses. A service with no saved kind waits as Other (on the list, on nobody's phone, no
-// crew), a person not matched by a saved choice or their exact full name gets no team member, and
-// each such name is listed as needing a choice (the office chooses on the import page; the next
-// update applies it). A booking Koala has on the update's days that ServiceMinder moved to another
+// it never guesses. On an appointment new to Koala, a service with no saved kind waits as Other (on
+// the list, on nobody's phone, no crew) and a person not matched by a saved choice or their exact
+// full name gets no team member; an appointment Koala already has keeps what Koala knows of it (its
+// kind; its people, team member and crew together: KeptMapping) rather than leave the crew's phones
+// overnight. Each such name is listed as needing a choice (the office chooses on the import page; the
+// next update applies it). A booking Koala has on the update's days that ServiceMinder moved to another
 // day (a customer postponed to next summer) is applied on its new day, as a manual import of the
 // download moves it, never marked removed for want of a row on those days; the download's other
 // days are left alone. When the data is ServiceMinder's appointment list (the download could not be
@@ -30,10 +32,21 @@ import {
   type ExistingAppointment,
   type ImportSettings,
   type ImportWindow,
+  type KeptMapping,
   type MappingPlan,
   type ProfileLite,
 } from '../plan';
-import { narrowParse, parseServiceMinderExport, SOURCE, SOURCE_LABEL, STANDARD_COLUMNS, type ServiceMinderParse, type StandardColumn } from '../serviceminder';
+import {
+  nameKey,
+  narrowParse,
+  parseServiceMinderExport,
+  SOURCE,
+  SOURCE_LABEL,
+  STANDARD_COLUMNS,
+  type ParsedAppointment,
+  type ServiceMinderParse,
+  type StandardColumn,
+} from '../serviceminder';
 
 /**
  * The download's columns Koala reads (ActualStart, ActualDuration, EnRouteDisplay and GeoZones are
@@ -203,7 +216,23 @@ export function planSync(input: SyncPlanInput): SyncPlan {
     services: { ...saved.services, ...Object.fromEntries(services.map((n) => [n, 'other' as const])) },
     people: { ...saved.people, ...Object.fromEntries(people.map((n) => [n, null])) },
   };
-  const plan = applyMappings(parse, settings, input.profiles, input.crewMembers, input.crews);
+  // An appointment Koala has keeps its kind, or its people with their team member and crew, while a
+  // name on it waits: Koala knows what it is and who does it.
+  const storedById = new Map((input.stored ?? []).filter((e) => e.source === SOURCE).map((e) => [e.external_id, e]));
+  const serviceWaits = new Set(services.map(nameKey));
+  const personWaits = new Set(people.map(nameKey));
+  const kept = (r: ParsedAppointment): KeptMapping | null => {
+    const e = storedById.get(r.externalId);
+    if (!e) return null;
+    const kind = serviceWaits.has(nameKey(r.service));
+    const who = [r.agentName, ...r.additionalAgents].some((n) => n !== null && personWaits.has(nameKey(n)));
+    if (!kind && !who) return null;
+    return {
+      ...(kind ? { kind: e.kind } : {}),
+      ...(who ? { people: { agentName: e.agent_name, additionalAgents: e.additional_agents, profileId: e.assigned_profile_id, crewId: e.crew_id } } : {}),
+    };
+  };
+  const plan = applyMappings(parse, settings, input.profiles, input.crewMembers, input.crews, kept);
   const header = importHeader({ filename: SYNC_FILENAME, window: input.window, timeZone: input.timeZone, problems: [...parse.problems, ...plan.problems] });
   return {
     ok: true,

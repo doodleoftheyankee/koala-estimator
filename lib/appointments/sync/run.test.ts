@@ -312,11 +312,26 @@ describe('runServiceMinderSync', () => {
     expect(last().error).toMatch(/no Notes column/);
   });
 
-  it('names that need a choice are recorded, and their appointments wait', async () => {
+  it('names that need a choice are recorded as a warning, and their appointments new to Koala wait', async () => {
     store.saved = { ...SAVED, services: [{ name: 'Evaluation', kind: 'estimate' }] };
     await runServiceMinderSync('open', deps());
-    expect(last()).toMatchObject({ status: 'ok', needs_choice: { services: ['Residential Retrofit'], people: [] } });
+    expect(last()).toMatchObject({ status: 'ok', error_kind: 'needs_choice', needs_choice: { services: ['Residential Retrofit'], people: [] } });
+    expect(last().error).toMatch(/1 name in ServiceMinder waits for a choice/);
     expect(store.applied[0]!.rows.filter((r) => r.service === 'Residential Retrofit').every((r) => r.kind === 'other')).toBe(true);
+  });
+
+  it('a service renamed in ServiceMinder: the installs Koala has stay on their crew\'s phones until the office chooses', async () => {
+    // Imported as installs on Crew A; then the service is renamed and has no kind chosen.
+    const { planSync, syncWindow } = await import('./plan');
+    const before = planSync({ csv: SAMPLE, window: syncWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
+    if (!before.ok) throw new Error(before.message);
+    store.existing = before.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
+    mock.set({ csv: SAMPLE.replaceAll('Residential Retrofit', 'Residential Retrofit (Attic)') });
+    await runServiceMinderSync('open', deps());
+    const installs = store.applied[0]!.rows.filter((r) => r.service === 'Residential Retrofit (Attic)');
+    expect(installs.map((r) => `${r.external_id}:${r.kind}:${r.crew_id}`)).toEqual(['90003', '90004', '90006'].map((x) => `${x}:install:${CREW_A.id}`));
+    expect(last()).toMatchObject({ status: 'ok', error_kind: 'needs_choice', needs_choice: { services: ['Residential Retrofit (Attic)'], people: [] } });
+    expect(last().error).toMatch(/already has keep their kind, crew and team member/);
   });
 
   it('an empty download while appointments are booked: nothing changed', async () => {

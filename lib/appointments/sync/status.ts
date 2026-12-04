@@ -163,7 +163,7 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
     ppl.length ? `${plural(ppl.length, 'person', 'people')} (${ppl.join(', ')})` : null,
   ].filter(Boolean);
   const needsChoice = parts.length
-    ? `New in ${SOURCE_LABEL}, waiting for your choice: ${parts.join(' and ')}. Their appointments are listed as Other, or with nobody assigned, until you choose.`
+    ? `New in ${SOURCE_LABEL}, waiting for your choice: ${parts.join(' and ')}. Until you choose, appointments new to Koala with them are listed as Other, or with nobody assigned; those Koala already has keep their kind, crew and team member.`
     : null;
 
   const t = now.getTime();

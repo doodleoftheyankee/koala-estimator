@@ -59,11 +59,14 @@ sees these buttons.
   days that ServiceMinder moved to another day (a customer who postponed to next summer): it is
   moved to its new day, as a manual import of the download moves it, never marked removed.
 - **New names are never guessed.** A service with no kind chosen yet, or a person who is not a team
-  member's exact full name and has no choice saved, shows under **Needs a choice**. Until someone
-  chooses, those appointments are listed as Other (on nobody's phone, no crew) or with nobody
-  assigned. Choose on the import page (**Needs a choice** → Save choices; "Not on the team" is a
-  choice too); the update that follows applies it, and the choice is kept for every later update
-  and import.
+  member's exact full name and has no choice saved, shows under **Needs a choice** (and the update
+  says so as a warning). Until someone chooses, an appointment new to Koala with such a name is
+  listed as Other (on nobody's phone, no crew) or with nobody assigned. An appointment Koala already
+  has keeps what Koala knows of it: a service renamed in ServiceMinder keeps the appointment's kind
+  (an install stays on its crew's phones), and someone new on it keeps its people, team member and
+  crew as they were. Choose on the import page (**Needs a choice** → Save choices; "Not on the team"
+  is a choice too); the update that follows applies it, and the choice is kept for every later
+  update and import.
 - **Removed appointments.** An appointment that ServiceMinder no longer lists on those days (or lists
   as cancelled, if its download has a status column) is marked **Removed from ServiceMinder**,
   exactly as a manual import marks it, but only when Koala knows it read everything that appointment

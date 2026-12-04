@@ -103,11 +103,13 @@ describe('describeSync', () => {
     expect(say({ last_status: 'partial', last_error_kind: 'incomplete', last_error: 'x', last_counts: { problems: 1 } }).problems).toMatch(/^1 row ServiceMinder sent had a problem/);
   });
 
-  it('lists the names that need a choice', () => {
+  it('lists the names that need a choice, and what happens to their appointments meanwhile', () => {
     expect(say({ needs_choice: { services: ['Attic Plus'], people: ['Jordan Placeholder', 'Sam Placeholder'] } }).needsChoice).toBe(
-      'New in ServiceMinder, waiting for your choice: 1 service (Attic Plus) and 2 people (Jordan Placeholder, Sam Placeholder). Their appointments are listed as Other, or with nobody assigned, until you choose.',
+      'New in ServiceMinder, waiting for your choice: 1 service (Attic Plus) and 2 people (Jordan Placeholder, Sam Placeholder). Until you choose, appointments new to Koala with them are listed as Other, or with nobody assigned; those Koala already has keep their kind, crew and team member.',
     );
     expect(say({ needs_choice: { services: [], people: ['Jordan Placeholder'] } }).needsChoice).toMatch(/^New in ServiceMinder, waiting for your choice: 1 person \(Jordan Placeholder\)\./);
+    // Said once, in the names' own banner: the update's warning of the same is not a second banner.
+    expect(say({ last_status: 'ok', last_error_kind: 'needs_choice', last_error: '1 name in ServiceMinder waits for a choice.', needs_choice: { services: ['Attic Plus'], people: [] } }).problem).toBeNull();
   });
 
   it('says when an update is running, and when it is off or not connected', () => {
