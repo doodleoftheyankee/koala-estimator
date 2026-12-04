@@ -273,6 +273,24 @@ describe('runServiceMinderSync', () => {
     expect(last()).toMatchObject({ status: 'failed' });
   });
 
+  it('a booking ServiceMinder moved past the update\'s days is moved, never marked removed (as a manual import moves it)', async () => {
+    // Stored on December 2nd; postponed in ServiceMinder to July 11th, 2027 (220 days out).
+    const { planSync, syncWindow } = await import('./plan');
+    const before = planSync({ csv: SAMPLE, window: syncWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
+    if (!before.ok) throw new Error(before.message);
+    store.existing = before.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
+    mock.set({ csv: SAMPLE.replace('12/2/2026 7:00:00 AM', '7/11/2027 8:00:00 AM') });
+    await runServiceMinderSync('now', deps());
+    const a = store.applied[0]!;
+    expect(a.complete).toBe(true);
+    expect(a.rows.find((r) => r.external_id === '90003')).toMatchObject({ starts_at: '2027-07-11T12:00:00.000Z', kind: 'install', crew_id: CREW_A.id });
+    expect(a.header).toMatchObject({ window_start: '2026-11-19', window_end: '2027-06-01' });
+    // The test shows it as a change, not a removal.
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.preview.counts).toEqual({ added: 0, updated: 1, unchanged: 5, removed: 0 });
+  });
+
   it('a download not ready in time is kept for the next run', async () => {
     mock.set({ scenario: { neverReady: true } });
     await runServiceMinderSync('open', deps());

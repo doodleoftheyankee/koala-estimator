@@ -141,6 +141,39 @@ describe('planSync: what is never written', () => {
   });
 });
 
+// A booking Koala has on the update's days that ServiceMinder moved past them (a customer postponed
+// to next summer): the download lists it on its new day. A manual import of the file moves it; an
+// update must too, never mark it removed for want of a row on those days.
+describe('planSync: a booking moved out of the window', () => {
+  const stored = (csv: string, window = DECEMBER) => {
+    const s = plan({ csv, window });
+    if (!s.ok) throw new Error(s.message);
+    return s.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
+  };
+  const moved = SAMPLE.replace('12/2/2026 7:00:00 AM', '7/11/2027 8:00:00 AM');
+
+  it('is applied as a move, as a manual import of the same file moves it', () => {
+    const s = plan({ csv: moved, stored: stored(SAMPLE) });
+    if (!s.ok) throw new Error(s.message);
+    const row = s.rows.find((r) => r.external_id === '90003');
+    expect(row).toMatchObject({ starts_at: '2027-07-11T12:00:00.000Z', kind: 'install', crew_id: CREW_A.id });
+    expect(row).toEqual(manualSave(moved, { start: '2026-12-01', end: '2027-12-31' }, SAVED).rows.find((r) => r.external_id === '90003'));
+    // The March and November rows are still left alone (Koala does not have them on these days).
+    expect(s.rows.map((r) => r.external_id)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
+    expect(s.outsideWindow).toBe(2);
+    expect(s.header).toMatchObject({ window_start: '2026-12-01', window_end: '2026-12-31' });
+  });
+
+  it('only for an appointment Koala has booked on the window\'s days: a stored one elsewhere, or a removed one, is left alone', () => {
+    const elsewhere = stored(SAMPLE.replace('12/2/2026 7:00:00 AM', '1/20/2027 7:00:00 AM'), { start: '2026-12-01', end: '2027-01-31' });
+    expect(plan({ csv: moved, stored: elsewhere }).ok && (plan({ csv: moved, stored: elsewhere }) as { rows: { external_id: string }[] }).rows.map((r) => r.external_id)).not.toContain('90003');
+    const removed = stored(SAMPLE).map((e) => (e.external_id === '90003' ? { ...e, status: 'removed' as const } : e));
+    const s = plan({ csv: moved, stored: removed });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.rows.map((r) => r.external_id)).not.toContain('90003');
+  });
+});
+
 describe('syncWindow', () => {
   it('runs from 14 days back to 180 days ahead, in business days', () => {
     expect(syncWindow(new Date('2026-12-03T15:00:00Z'), NY)).toEqual({ start: '2026-11-19', end: '2027-06-01' });

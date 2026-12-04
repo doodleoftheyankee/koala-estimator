@@ -365,19 +365,21 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
 }
 
 /**
- * The same parse kept to the business days `keepDay` accepts: their rows and cancelled rows, the
- * names and days of those rows, the problems of kept rows and of rows that have no day (a row that
- * could not be read is never known to be on another day, so every row left out stays). The automatic
- * update downloads the whole account and keeps the days it speaks for, as a download of only those
- * days would read.
+ * The same parse kept to the business days `keepDay` accepts (and to the rows whose Id `keepId`
+ * accepts, whatever their day): their rows and cancelled rows, the names and days of those rows, the
+ * problems of kept rows and of rows that have no day (a row that could not be read is never known to
+ * be on another day, so every row left out stays). The automatic update downloads the whole account
+ * and keeps the days it speaks for, as a download of only those days would read, and the bookings it
+ * has on those days that ServiceMinder moved elsewhere.
  */
-export function narrowParse(parse: ServiceMinderParse, keepDay: (localDay: string) => boolean): ServiceMinderParse {
-  const rows = parse.rows.filter((r) => keepDay(r.localDay));
-  const otherDays = new Set([...parse.rows.filter((r) => !keepDay(r.localDay)), ...parse.cancelled.filter((c) => !keepDay(c.localDay))].map((r) => r.line));
+export function narrowParse(parse: ServiceMinderParse, keepDay: (localDay: string) => boolean, keepId: (externalId: string) => boolean = () => false): ServiceMinderParse {
+  const keep = (r: { localDay: string; externalId: string }) => keepDay(r.localDay) || keepId(r.externalId);
+  const rows = parse.rows.filter(keep);
+  const otherDays = new Set([...parse.rows.filter((r) => !keep(r)), ...parse.cancelled.filter((c) => !keep(c))].map((r) => r.line));
   return result(
     rows,
     parse.problems.filter((p) => !otherDays.has(p.line)),
-    parse.cancelled.filter((c) => keepDay(c.localDay)),
+    parse.cancelled.filter(keep),
     parse.columns,
     parse.leftOut,
   );

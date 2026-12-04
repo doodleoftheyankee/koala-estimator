@@ -6,7 +6,10 @@
 // it never guesses. A service with no saved kind waits as Other (on the list, on nobody's phone, no
 // crew), a person not matched by a saved choice or their exact full name gets no team member, and
 // each such name is listed as needing a choice (the office chooses on the import page; the next
-// update applies it). When the data is ServiceMinder's appointment list (the download could not be
+// update applies it). A booking Koala has on the update's days that ServiceMinder moved to another
+// day (a customer postponed to next summer) is applied on its new day, as a manual import of the
+// download moves it, never marked removed for want of a row on those days; the download's other
+// days are left alone. When the data is ServiceMinder's appointment list (the download could not be
 // had), it carries none of the business's own questions and maybe not every column: an appointment
 // already stored keeps its own values for those (notCarried, applied as appointments_apply_sync's
 // p_hold.fields), so a list run never wipes them, and a column the list lacks is no reason to stop.
@@ -136,6 +139,12 @@ export interface SyncPlanInput {
   expectedColumns: readonly string[] | null;
   /** The download, or the appointment list (which never stops for a column it lacks: notCarried). */
   via: 'download' | 'query';
+  /**
+   * The appointments Koala has (loadExisting: the window's booked ones and those with the data's
+   * Ids), or null when not read yet. A booked one on the window's days that the data lists on
+   * another day is moved there.
+   */
+  stored?: readonly ExistingAppointment[] | null;
 }
 
 export type SyncPlan =
@@ -148,7 +157,7 @@ export type SyncPlan =
       rows: AppointmentImportRow[];
       header: AppointmentImportHeader;
       needsChoice: NeedsChoice;
-      /** Appointments in the download on other days (left alone). */
+      /** Appointments in the download on other days (left alone; a booking moved there from the window's days is not one). */
       outsideWindow: number;
       /** What the data does not carry: kept as stored. */
       notCarried: NotCarried;
@@ -175,7 +184,12 @@ export function planSync(input: SyncPlanInput): SyncPlan {
     }
   }
   const { start, end } = input.window;
-  const parse = narrowParse(all, (day) => day >= start && day <= end);
+  const inWindow = (day: string | null) => day !== null && day >= start && day <= end;
+  // Booked on the window's days in Koala: listed on another day, it was moved there (not removed).
+  const bookedHere = new Set(
+    (input.stored ?? []).filter((e) => e.source === SOURCE && e.status === 'scheduled' && inWindow(businessDate(e.starts_at, input.timeZone))).map((e) => e.external_id),
+  );
+  const parse = narrowParse(all, inWindow, (externalId) => bookedHere.has(externalId));
   const saved = settingsFromSaved(input.saved);
 
   // Names a manual import would show the office first: never guessed here.

@@ -7,7 +7,9 @@ import 'server-only';
 //   2. open the saved key with SERVICEMINDER_KEY_SECRET;
 //   3. read ServiceMinder (api.ts: the download, else the appointment list) for the window, 14 days
 //      back to 180 days ahead;
-//   4. plan the rows exactly as the office's import does (plan.ts), never guessing a new name;
+//   4. plan the rows exactly as the office's import does (plan.ts), never guessing a new name, with
+//      what Koala has stored (a booking on the window's days that ServiceMinder moved elsewhere is
+//      moved there, not marked removed);
 //   5. apply them through the import (appointments_apply_sync): appointments missing from the data
 //      are marked removed only when the data is complete (for part of the download, only those with
 //      the Ids its pages hold; the next update reads on from there), and an appointment Koala
@@ -26,7 +28,7 @@ import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImpo
 import { SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
 import { cleanMessage, fetchServiceMinderAppointments, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
-import { COLUMNS_USED, planSync, syncWindow, withStoredFields, type HeldField, type NeedsChoice } from './plan';
+import { COLUMNS_USED, planSync, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan, type SyncPlanInput } from './plan';
 import { openApiKey } from './sealKey';
 
 export type { SyncTrigger };
@@ -186,6 +188,31 @@ function safeWords(e: unknown, creds: { apiKey: string; userId: string } | null)
   return (creds ? cleanMessage(m, creds) : cleanMessage(m, { apiKey: '', userId: '' })) ?? 'no detail';
 }
 
+type Planned = { ok: true; plan: Extract<SyncPlan, { ok: true }>; existing: ExistingAppointment[] } | { ok: false; kind: SyncErrorKind; message: string };
+
+/**
+ * The plan with what Koala has stored (the window's booked appointments and those with the data's
+ * Ids), so a booking moved off the window's days is moved, not marked removed. The data is read
+ * once to know its Ids, then planned with what is stored.
+ */
+async function planWithStored(
+  store: SyncStore,
+  context: ImportContext,
+  input: Omit<SyncPlanInput, 'saved' | 'profiles' | 'crews' | 'crewMembers' | 'stored'>,
+): Promise<Planned> {
+  const { saved, profiles, crews, crewMembers } = context;
+  const first = planSync({ ...input, saved, profiles, crews, crewMembers });
+  if (!first.ok) return first;
+  const existing = await store.loadExisting(
+    first.rows.map((r) => r.external_id),
+    input.window,
+  );
+  if (!existing.ok) return { ok: false, kind: 'context_failed', message: `The appointments already in Koala could not be read, so nothing was changed: ${existing.error}` };
+  const plan = planSync({ ...input, saved, profiles, crews, crewMembers, stored: existing.rows });
+  if (!plan.ok) return plan;
+  return { ok: true, plan, existing: existing.rows };
+}
+
 /**
  * One automatic update. Answers { ran: false } when it was not due (nothing asked of ServiceMinder),
  * else what it recorded.
@@ -236,12 +263,12 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
 
   const ctx = await deps.store.loadContext();
   if (!ctx.ok) return failed('context_failed', `The team and the saved choices could not be read, so nothing was updated: ${ctx.error}`, { via: got.via, pending_download: got.pending });
-  const { saved, profiles, crews, crewMembers } = ctx.context;
-  const plan = planSync({ csv: got.csv, window, timeZone: tz, saved, profiles, crews, crewMembers, expectedColumns: state?.expected_columns ?? null, via: got.via });
   // Complete for every appointment, or only for part of the download (its Ids).
   const whole = got.complete && got.ids === null;
   const base = { via: got.via, complete: whole, pending_download: got.pending };
-  if (!plan.ok) return failed(plan.kind, plan.message, base);
+  const planned = await planWithStored(deps.store, ctx.context, { csv: got.csv, window, timeZone: tz, expectedColumns: state?.expected_columns ?? null, via: got.via });
+  if (!planned.ok) return failed(planned.kind, planned.message, base);
+  const plan = planned.plan;
 
   // The list carries none of the business's own questions, and maybe not every column: what it does
   // not carry, each appointment already in Koala keeps.
@@ -376,18 +403,14 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     if (!got.ok) return fail(got.error.kind, got.error.message);
     const ctx = await deps.store.loadContext();
     if (!ctx.ok) return fail('context_failed', `The team and the saved choices could not be read: ${ctx.error}`);
-    const { saved, profiles, crews, crewMembers } = ctx.context;
-    const plan = planSync({ csv: got.csv, window, timeZone: tz, saved, profiles, crews, crewMembers, expectedColumns: null, via: got.via });
-    if (!plan.ok) return fail(plan.kind, plan.message);
+    const { profiles } = ctx.context;
+    const planned = await planWithStored(deps.store, ctx.context, { csv: got.csv, window, timeZone: tz, expectedColumns: null, via: got.via });
+    if (!planned.ok) return fail(planned.kind, planned.message);
+    const { plan, existing } = planned;
     let diff = null;
     if (plan.rows.length > 0 || got.complete) {
-      const existing = await deps.store.loadExisting(
-        plan.rows.map((r) => r.external_id),
-        window,
-      );
-      if (!existing.ok) return fail('context_failed', existing.error);
       // As an update would apply it: what the data does not carry is kept as stored.
-      diff = diffAgainstExisting(withStoredFields(plan.rows, existing.rows, plan.notCarried.fields), existing.rows, window, { timeZone: tz });
+      diff = diffAgainstExisting(withStoredFields(plan.rows, existing, plan.notCarried.fields), existing, window, { timeZone: tz });
       // Data not known to be complete marks nothing removed; part of the download, only what has its Ids.
       if (!got.complete) diff = { ...diff, removed: 0, removedRows: [] };
       else if (got.ids) {

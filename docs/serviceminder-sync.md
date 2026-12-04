@@ -55,7 +55,9 @@ sees these buttons.
   went wrong with the latest update in plain words, and which names need a choice. The office sees
   the same status on the import page, never the key.
 - **Which days.** From 14 days back to 180 days ahead (business days, Eastern unless the business's
-  time zone is set). Appointments on other days are left alone.
+  time zone is set). Appointments on other days are left alone, except a booking Koala has on those
+  days that ServiceMinder moved to another day (a customer who postponed to next summer): it is
+  moved to its new day, as a manual import of the download moves it, never marked removed.
 - **New names are never guessed.** A service with no kind chosen yet, or a person who is not a team
   member's exact full name and has no choice saved, shows under **Needs a choice**. Until someone
   chooses, those appointments are listed as Other (on nobody's phone, no crew) or with nobody
