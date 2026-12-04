@@ -445,6 +445,40 @@ end $$;
 \echo '  ok R4 cancelled and booked again in one import: the quote follows'
 
 -- ---------------------------------------------------------------------------
+-- R4 "A visit linked to another house's estimate still carries that quote onto this install when
+-- the house number and ZIP match on a different street". Another street name is another house; a
+-- street spelled another way (one or two letters) is still the same.
+-- ---------------------------------------------------------------------------
+select pg_temp.quote(41, 'Lane', '(555) 010-0441', '12 Elm Street');
+select pg_temp.visit('r4h', '84500001', 'R4-41', -3, 'Lane Sample', '555-010-0441', '12 Oak St');
+select pg_temp.visit('r4h', '84500002', 'R4-41', -3, 'Lane Sample', '555-010-0441', '12 Elm St');
+select pg_temp.import('r4h');
+select pg_temp.link_visit('r4h', '84500001', 41);
+select pg_temp.sign(41);
+select pg_temp.put('r4h', '84500003', 'R4-41', 12, 'Lane Sample', '555-010-0441', '12 Oak St', :'ca');
+select pg_temp.import('r4h');
+do $$ begin
+  assert (pg_temp.job('r4h', '84500003')).quote_id is null, 'the install at 12 Oak St does not take the quote for 12 Elm Street';
+  assert booking_house_close('12 Elm Street', null, '19713', '12 Oak St', null, '19713') is false, 'Elm and Oak: two houses';
+  assert booking_house_close('27 Birch Lane', null, '19713', '27 Beech Ln', null, '19713') is false, 'Birch and Beech: two houses';
+  assert booking_house_close('44 Example Rd', null, '19713', '44 Exmaple Rd', null, '19713'), 'a typo: one house';
+  assert booking_house_close('8 Willowbrook Drive', null, '19713', '8 Wilowbrok Dr', null, '19713'), 'two letters out of a long name: one house';
+  assert booking_house_close('5 Pine St', null, '19713', '5 Pine Ave', null, '19713') is false, 'another street type: another house';
+  assert booking_house_close('5 N Main St', null, '19713', '5 S Main St', null, '19713') is false, 'another direction: another house';
+  assert booking_text_distance('kitten', 'sitting') = 3 and booking_text_distance('example', 'exmaple') = 1
+     and booking_text_distance('', 'oak') = 3 and booking_text_distance('elm', 'elm') = 0, 'letters apart';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert not exists (select 1 from crew_job_view where street = '12 Elm Street'), 'crew A is never sent to 12 Elm Street';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
+\echo '  ok R4 the same house number on another street is another house'
+
+-- ---------------------------------------------------------------------------
 -- R4 "Adding a day to a started job sets a permanent 'Booking moved' flag that nobody can clear".
 -- A started job keeps its first day; days added or taken off after it follow the bookings, and only
 -- a moved first day or another crew is flagged.
@@ -601,7 +635,7 @@ end $$;
 
 -- ---------------------------------------------------------------------------
 do $$ declare f text; begin
-  foreach f in array array['booking_carries_on(date, date)', 'booked_job_forward(uuid)', 'job_lets_quote_wait(jobs)'] loop
+  foreach f in array array['booking_carries_on(date, date)', 'booked_job_forward(uuid)', 'job_lets_quote_wait(jobs)', 'booking_text_distance(text, text)', 'booking_street_name(text)'] loop
     assert not has_function_privilege('authenticated', f, 'execute'), format('signed-in users cannot run %s', f);
     assert not has_function_privilege('anon', f, 'execute'), format('nor can the public: %s', f);
   end loop;

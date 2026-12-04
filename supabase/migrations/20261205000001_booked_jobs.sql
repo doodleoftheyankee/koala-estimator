@@ -39,7 +39,8 @@
 --     scheduled or in progress and starts on the visit's day or later, and that is the only such job
 --     for the quote and the only such quote for the job. Checked when the quote is signed, when the
 --     visit is linked, and when a booked job is made, moved or reopened; the estimate's own house
---     must be the install's too (booking_house_close). A quote on a job closed for good (cancelled by
+--     must be the install's too (booking_house_close: the same house number and ZIP on the same
+--     street, spelled another way at most). A quote on a job closed for good (cancelled by
 --     its booking's removal, or by the office once ServiceMinder no longer has the booking either)
 --     waits again (job_lets_quote_wait). Otherwise the office links it (link_job_quote;
 --     Jobs suggests the possible matches by phone, email and house) and can unlink it
@@ -289,10 +290,49 @@ begin
 end $$;
 revoke all on function booked_job_takes(uuid, appointments) from public, anon, authenticated;
 
+-- How many one-letter edits (a letter added, dropped or changed, or two side by side swapped) make
+-- one text the other.
+create or replace function booking_text_distance(a text, b text) returns int
+language plpgsql immutable set search_path = public as $$
+declare la int := length(coalesce(a, '')); lb int := length(coalesce(b, '')); w int; d int[]; i int; j int;
+begin
+  if a is not distinct from b then return 0; end if;
+  if la = 0 or lb = 0 then return greatest(la, lb); end if;
+  w := lb + 1;
+  d := array_fill(0, array[(la + 1) * w]);
+  for i in 0..la loop d[i * w + 1] := i; end loop;
+  for j in 0..lb loop d[j + 1] := j; end loop;
+  for i in 1..la loop
+    for j in 1..lb loop
+      d[i * w + j + 1] := least(d[(i - 1) * w + j + 1] + 1, d[i * w + j] + 1,
+                                d[(i - 1) * w + j] + case when substr(a, i, 1) = substr(b, j, 1) then 0 else 1 end);
+      if i > 1 and j > 1 and substr(a, i, 1) = substr(b, j - 1, 1) and substr(a, i - 1, 1) = substr(b, j, 1) then
+        d[i * w + j + 1] := least(d[i * w + j + 1], d[(i - 2) * w + j - 1] + 1);
+      end if;
+    end loop;
+  end loop;
+  return d[la * w + lb + 1];
+end $$;
+revoke all on function booking_text_distance(text, text) from public, anon, authenticated;
+
+-- A house key's street after its house number: its direction and type words (n, st, ave...), and
+-- the rest, its name.
+create or replace function booking_street_name(p_key text, out tags text[], out name text)
+language sql immutable set search_path = public as $$
+  select array(select u.w from unnest(x.words[2:]) with ordinality u(w, i) where u.w = any (x.kinds) order by u.i),
+         array_to_string(array(select u.w from unnest(x.words[2:]) with ordinality u(w, i) where not (u.w = any (x.kinds)) order by u.i), ' ')
+    from (select regexp_split_to_array(split_part(coalesce(p_key, ''), '|', 1), ' ') as words,
+                 array['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw', 'st', 'rd', 'ave', 'dr', 'ln', 'ct', 'pl', 'blvd', 'cir',
+                       'ter', 'pkwy', 'hwy', 'sq', 'trl', 'way'] as kinds) x
+$$;
+revoke all on function booking_street_name(text) from public, anon, authenticated;
+
 -- The house of a signed estimate and the house of a booked install: the same house
--- (booking_same_house), or the same house number in the same ZIP with no other unit (a street name
--- spelled another way: a typo ServiceMinder kept and the estimator corrected). Another house number,
--- ZIP or unit is another house (a landlord's other rental). Null when one has no house to compare.
+-- (booking_same_house), or the same house number in the same ZIP with no other unit, on the same
+-- street spelled another way (a typo ServiceMinder kept and the estimator corrected): the same
+-- direction and street type, and a name at most one letter off (two for a name of 8 letters or
+-- more). Another house number, ZIP, unit or street (12 Elm St and 12 Oak St, a landlord's two
+-- rentals) is another house. Null when one has no house to compare.
 create or replace function booking_house_close(p_street text, p_street2 text, p_zip text,
                                                q_street text, q_street2 text, q_zip text) returns boolean
 language sql immutable set search_path = public as $$
@@ -300,11 +340,16 @@ language sql immutable set search_path = public as $$
               when same then true
               else n1 is not null and n1 = n2 and split_part(h1, '|', 2) = split_part(h2, '|', 2)
                    and (u1 is null or u2 is null or u1 = u2)
+                   and (s1).tags = (s2).tags
+                   and booking_text_distance((s1).name, (s2).name)
+                       <= case when least(length((s1).name), length((s2).name)) >= 8 then 2 else 1 end
          end
     from (select booking_same_house(p_street, p_street2, p_zip, q_street, q_street2, q_zip) as same,
                  booking_house_key(p_street, p_zip) as h1, booking_house_key(q_street, q_zip) as h2,
                  substring(booking_house_key(p_street, p_zip) from '^([0-9]+[a-z]?) ') as n1,
                  substring(booking_house_key(q_street, q_zip) from '^([0-9]+[a-z]?) ') as n2,
+                 booking_street_name(booking_house_key(p_street, p_zip)) as s1,
+                 booking_street_name(booking_house_key(q_street, q_zip)) as s2,
                  booking_unit_key(p_street, p_street2) as u1, booking_unit_key(q_street, q_street2) as u2) x
 $$;
 revoke all on function booking_house_close(text, text, text, text, text, text) from public, anon, authenticated;
