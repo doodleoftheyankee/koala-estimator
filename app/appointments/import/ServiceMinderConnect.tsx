@@ -2,8 +2,9 @@
 // Automatic updates from ServiceMinder, at the top of the import page.
 //  - The owner: paste the API key and the ServiceMinder user id (where to find them is written
 //    under each field), Save; then Test connection (the import's preview of the days an update
-//    covers, 14 days back to 180 ahead, nothing written), then Turn on automatic updates. Once saved, only the key's last 4 characters
-//    are shown, with Replace and Disconnect. The key is never sent back to this page.
+//    covers, 14 days back to 180 ahead, nothing written), then Turn on automatic updates. Once
+//    saved, only the key's last 4 characters are shown, with Replace and Disconnect. The key is
+//    never sent back to this page.
 //  - The office: the status only (connected or not, on or off, last updated, any problem).
 //  - Both: names new in ServiceMinder waiting for a choice (SyncChoices), and Sync now.
 //  - On a deployment that is not the live app (a preview shares the live database): the status only,

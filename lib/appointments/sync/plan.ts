@@ -3,19 +3,19 @@
 // and the import header are exactly what the office's Save import sends for a download of the same
 // days. One difference, on purpose: Save import shows the office every guess first (a service's
 // kind from its name, a person matched by first name only); an update has nobody to show it to, so
-// it never guesses. On an appointment new to Koala, a service with no saved kind waits as Other (on
-// the list, on nobody's phone, no crew) and a person not matched by a saved choice or their exact
-// full name gets no team member; an appointment Koala already has keeps what Koala knows of it (its
-// kind; its people, team member and crew together: KeptMapping) rather than leave the crew's phones
-// overnight. Each such name is listed as needing a choice (the office chooses on the import page; the
-// next update applies it). A booking Koala has on the update's days that ServiceMinder moved to another
-// day (a customer postponed to next summer) is applied on its new day, as a manual import of the
-// download moves it, never marked removed for want of a row on those days; the download's other
-// days are left alone. When the data is ServiceMinder's appointment list (the download could not be
-// had), it carries none of the business's own questions and maybe not every column: an appointment
-// already stored keeps its own values for those (notCarried, applied as appointments_apply_sync's
-// p_hold.fields), so a list run never wipes them, and a column the list lacks is no reason to stop.
-// Pure.
+// it never guesses. On an appointment new to Koala, a service with no saved kind waits as Other
+// (on the list, on nobody's phone, no crew) and a person not matched by a saved choice or their
+// exact full name gets no team member; an appointment Koala already has keeps what Koala knows of
+// it (its kind; its people, team member and crew together: KeptMapping) rather than leave the
+// crew's phones overnight. Each such name is listed as needing a choice (the office chooses on the
+// import page; the next update applies it). A booking Koala has on the update's days that
+// ServiceMinder moved to another day (a customer postponed to next summer) is applied on its new
+// day, as a manual import of the download moves it, never marked removed for want of a row on those
+// days; the download's other days are left alone. When the data is ServiceMinder's appointment list
+// (the download could not be had), it carries none of the business's own questions and maybe not
+// every column: an appointment already stored keeps its own values for those (notCarried, applied
+// as appointments_apply_sync's p_hold.fields), so a list run never wipes them, and a column the
+// list lacks is no reason to stop. Pure.
 
 import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
