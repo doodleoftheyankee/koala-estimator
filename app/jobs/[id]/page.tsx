@@ -137,7 +137,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         ) : null}
         {job.status === 'cancelled' && !job.cancelledByBooking && fromBooking ? (
           <Banner tone="warn" title="Cancelled here, but still booked in ServiceMinder" id="cancelled-still-booked">
-            ServiceMinder still has this install booked{job.scheduledStart ? ` (${formatYmd(job.scheduledStart, today)})` : ''}, and no crew sees it while it is cancelled here. If the customer cancelled, cancel the booking in ServiceMinder too. If not, reopen the job below. A change to the booking in ServiceMinder reopens it by itself.
+            ServiceMinder still has this install booked{job.scheduledStart ? ` (${formatYmd(job.scheduledStart, today)})` : ''}, and no crew sees it while it is cancelled here. If the customer cancelled, cancel the booking in ServiceMinder too. If not, reopen the job below. A change to the booking in ServiceMinder reopens it by itself. Reopened beside a job of this install booked meanwhile, the two become this one job, and whatever the crew saved on the other comes here.
           </Banner>
         ) : null}
 

@@ -16,7 +16,9 @@
 --     return visit is a job of its own. Completing or cancelling a job lets a booking after the work
 --     go to a job of its own (split_booked_job). Two jobs of one install that come within 7 days of
 --     one another (a moved day, a job reopened beside one booked meanwhile) become one while neither
---     is started (merge_booked_job), as a first import makes them.
+--     is started (merge_booked_job), as a first import makes them. The job that stays remembers the
+--     other's id (merged_job_ids): a crew phone that still holds it sends its actuals and blower
+--     door tests there (booked_job_forward).
 --   * The job's date, days and crew follow its bookings still booked (read-only in Koala): the first
 --     New York day, every day they cover (a booking lasting "2 days" covers two), the crew of the
 --     earliest one that names a crew. A started job keeps its first day and crew, and is flagged
@@ -79,12 +81,16 @@ alter table jobs drop constraint if exists jobs_booking_flag_check;
 alter table jobs add constraint jobs_booking_flag_check check (booking_flag in ('changed_after_start', 'booking_removed'));
 alter table jobs add column if not exists cancelled_by_booking boolean not null default false;
 alter table jobs add column if not exists unlinked_quote_ids uuid[] not null default '{}';
+alter table jobs add column if not exists merged_job_ids uuid[] not null default '{}';
+create index if not exists jobs_merged_job_ids_idx on jobs using gin (merged_job_ids);
 comment on column jobs.booking_flag is
   'Set when the ServiceMinder booking moved after the job started (changed_after_start) or is no longer booked (booking_removed). Cleared when the booking matches again.';
 comment on column jobs.cancelled_by_booking is
   'The job was cancelled because its booking was removed in ServiceMinder; it reopens if the booking comes back.';
 comment on column jobs.unlinked_quote_ids is
   'Signed quotes the office took off this booked job: Koala never puts one of them back on it by itself (the office may, with Link).';
+comment on column jobs.merged_job_ids is
+  'The jobs that became this one (one install, one job; a job signed before installs followed ServiceMinder): a crew phone that still holds one sends its actuals and blower door tests here.';
 
 -- -----------------------------------------------------------------------------
 -- The bookings of a job
@@ -433,9 +439,22 @@ grant execute on function sync_booked_jobs() to service_role;
 -- meanwhile, the two become one, while neither is started and at most one has a quote. The bookings
 -- of the later job go on the earlier one (on the one with the quote, if either has it; on p_job when
 -- p_keep, as the office's Reopen does); the emptied job, which has no actuals and no blower door
--- test, is removed, its notes for the crew kept on the job that stays. Audited. Returns the job that
--- stays. Only reads appointments.
+-- test on the server, is removed, its notes for the crew kept on the job that stays, and its id too
+-- (merged_job_ids): a crew phone that still holds it, with actuals or a test typed offline, sends
+-- them to the job that stays (booked_job_forward). Audited. Returns the job that stays. Only reads
+-- appointments.
 -- -----------------------------------------------------------------------------
+-- A job merged into another, or replaced by the booked job its quote went on (put_quote_on_job), is
+-- gone, but a crew phone may still hold it: its id leads to the job that took it. Any other id is
+-- itself.
+create or replace function booked_job_forward(p_job uuid) returns uuid
+language sql stable security definer set search_path = public as $$
+  select coalesce((select j.id from jobs j where j.id = p_job),
+                  (select j.id from jobs j where j.merged_job_ids @> array[p_job] order by j.id limit 1),
+                  p_job)
+$$;
+revoke all on function booked_job_forward(uuid) from public, anon, authenticated;
+
 create or replace function merge_booked_job(p_job uuid, p_keep boolean default false) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -489,6 +508,8 @@ begin
              unlinked_quote_ids = array(select distinct u from unnest(v_keep.unlinked_quote_ids || v_drop.unlinked_quote_ids) u order by u)
        where id = v_keep.id;
     end if;
+    update jobs set merged_job_ids = array(select distinct u from unnest(v_keep.merged_job_ids || v_drop.merged_job_ids || v_drop.id) u order by u)
+     where id = v_keep.id;
     delete from jobs where id = v_drop.id;
     perform log_event('job.merged', 'jobs', v_keep.id::text,
                       jsonb_build_object('merged_job', v_drop.id, 'appointment_ids', to_jsonb(v_moved)));
@@ -602,6 +623,9 @@ begin
     if nullif(btrim(h.crew_notes), '') is not null then
       update jobs set crew_notes = left(concat_ws(E'\n\n', nullif(btrim(crew_notes), ''), btrim(h.crew_notes)), 2000) where id = p_job;
     end if;
+    -- A crew phone that held the old job (it had a date) sends what it saved there to this one.
+    update jobs set merged_job_ids = array(select distinct u from unnest(merged_job_ids || h.merged_job_ids || h.id) u order by u)
+     where id = p_job;
     delete from jobs where id = h.id;
   end if;
   perform log_event('job.quote_linked', 'jobs', p_job::text,
@@ -1038,7 +1062,9 @@ select a.id as appointment_id, a.starts_at, a.duration_minutes,
 -- another linked since) while a crew phone held that scope offline. Such a row is not saved and
 -- comes back under 'skipped' ({area_id, product}); the batch's other rows (the whole-job row: drive,
 -- days, crew size, person-hours) are saved as before. The phase 2 function refused the whole batch,
--- and the phone could never send it. An area that was never the job's is refused, as before.
+-- and the phone could never send it. An area that was never the job's is refused, as before. A job
+-- merged into another (or replaced by the booked job its quote went on) while a crew phone held it
+-- offline: its rows go to the job that took it (booked_job_forward).
 -- -----------------------------------------------------------------------------
 create or replace function sync_job_actuals(p_mutation_id uuid, p_job_id uuid, p_rows jsonb)
 returns jsonb language plpgsql security definer set search_path = public as $$
@@ -1056,6 +1082,7 @@ begin
     end if;
     return v_prev;
   end if;
+  p_job_id := booked_job_forward(p_job_id);
   if not (has_role('owner', 'office') or is_crew_job(p_job_id)) then
     raise exception 'job not found' using errcode = '42501';
   end if;
@@ -1141,6 +1168,99 @@ grant execute on function sync_job_actuals(uuid, uuid, jsonb) to authenticated;
 alter table blower_door_tests alter column estimate_id drop not null;
 alter table blower_door_tests drop constraint if exists blower_door_tests_job_or_estimate;
 alter table blower_door_tests add constraint blower_door_tests_job_or_estimate check (estimate_id is not null or job_id is not null);
+
+-- The blower door migration's sync_blower_door_test, word for word, but for a reading of a job
+-- merged into another (or replaced by the booked job its quote went on) while a crew phone held it
+-- offline: it is stored on the job that took it (booked_job_forward), not refused.
+create or replace function sync_blower_door_test(p_mutation_id uuid, p_test jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_prev jsonb; v_by uuid; v_result jsonb; v_program jsonb;
+  r blower_door_tests; v_cur blower_door_tests; v_est uuid; v_at timestamptz;
+begin
+  if auth.uid() is null then raise exception 'not authenticated' using errcode = '28000'; end if;
+  if not has_role('owner', 'office', 'estimator', 'crew') then
+    raise exception 'this role cannot record blower door tests' using errcode = '42501';
+  end if;
+  if p_test is null or jsonb_typeof(p_test) <> 'object' then
+    raise exception 'the reading must be an object' using errcode = '22023';
+  end if;
+
+  select result, profile_id into v_prev, v_by from sync_mutations where mutation_id = p_mutation_id;
+  if found then
+    if v_by is distinct from auth.uid() then
+      return jsonb_build_object('status', 'rejected', 'error', 'This reading was saved by someone else signed in on this phone.');
+    end if;
+    return v_prev;
+  end if;
+
+  r := jsonb_populate_record(null::blower_door_tests, p_test);
+  if r.id is null then raise exception 'the reading needs an id' using errcode = '22023'; end if;
+  if r.job_id is not null then r.job_id := booked_job_forward(r.job_id); end if;
+
+  -- Sent before, but the answer was lost: the reading is already stored.
+  select * into v_cur from blower_door_tests where id = r.id;
+  if found then
+    if v_cur.recorded_by is distinct from auth.uid() then
+      return jsonb_build_object('status', 'rejected', 'error', 'This reading was saved by someone else signed in on this phone.');
+    end if;
+    v_result := jsonb_build_object('status', 'applied', 'id', v_cur.id, 'recorded_at', v_cur.recorded_at);
+    insert into sync_mutations (mutation_id, profile_id, entity, entity_id, result)
+    values (p_mutation_id, auth.uid(), 'blower_door_test', v_cur.id, v_result);
+    return v_result;
+  end if;
+
+  if r.job_id is not null then
+    select estimate_id into v_est from jobs where id = r.job_id;
+    if not found then
+      return jsonb_build_object('status', 'refused', 'error', 'This job is no longer in the office system.');
+    end if;
+  else
+    if r.estimate_id is null then raise exception 'the reading needs a job or an estimate' using errcode = '22023'; end if;
+    if not exists (select 1 from estimates where id = r.estimate_id) then
+      return jsonb_build_object('status', 'waiting');
+    end if;
+    v_est := r.estimate_id;
+  end if;
+
+  if not can_record_blower_door(r.job_id, v_est) then
+    return jsonb_build_object('status', 'refused', 'error',
+      case when r.job_id is not null then 'This job is not assigned to your crew.' else 'This estimate is not yours.' end);
+  end if;
+
+  -- A crew never sends a price (crews are never shown one), so a price sent by a crew is not kept:
+  -- it would move the cost cap the office sees for the job (release review C SEC-1).
+  if has_role('crew') then r.air_sealing_cost := null; end if;
+
+  -- When it was taken, as the phone says (never in the future).
+  v_at := least(coalesce(r.recorded_at, now()), now());
+
+  -- The program as the franchise has it now (never the phone's copy, which anyone could make up).
+  select p into v_program
+    from app_settings s,
+         jsonb_array_elements(case when jsonb_typeof(s.value->'programs') = 'array' then s.value->'programs' else '[]'::jsonb end) p
+   where s.key = 'blower_door' and r.program_key is not null and p->>'key' = r.program_key
+   limit 1;
+
+  begin
+    insert into blower_door_tests (id, estimate_id, job_id, kind, cfm, pa, exponent, cfm50, program_key, program,
+                                   air_sealing_cost, bas_audit, volume, occupants, stories, n_factor, result,
+                                   recorded_by, recorded_at)
+    values (r.id, v_est, r.job_id, r.kind, r.cfm, r.pa, r.exponent, r.cfm50, r.program_key, v_program,
+            r.air_sealing_cost, r.bas_audit, r.volume, r.occupants, r.stories, r.n_factor, r.result,
+            auth.uid(), v_at)
+    returning * into v_cur;
+  exception when check_violation or not_null_violation or numeric_value_out_of_range then
+    return jsonb_build_object('status', 'invalid', 'error', 'The reading is outside what a gauge can show: check the CFM and the pressure.');
+  end;
+
+  v_result := jsonb_build_object('status', 'applied', 'id', v_cur.id, 'recorded_at', v_cur.recorded_at);
+  insert into sync_mutations (mutation_id, profile_id, entity, entity_id, result)
+  values (p_mutation_id, auth.uid(), 'blower_door_test', v_cur.id, v_result);
+  return v_result;
+end $$;
+revoke all on function sync_blower_door_test(uuid, jsonb) from public, anon;
+grant execute on function sync_blower_door_test(uuid, jsonb) to authenticated;
 
 -- The blower door migration's definition, with a booked job's label (its booking, without prices
 -- for a crew) and readings (on the job) when the job has no estimate.

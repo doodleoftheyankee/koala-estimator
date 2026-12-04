@@ -203,6 +203,96 @@ end $$;
 \echo '  ok R4 a day added to a started job is not a moved booking'
 
 -- ---------------------------------------------------------------------------
+-- R4 "An office Reopen, or an import alone, merges away (deletes) the booked job a crew is working
+-- offline: its actuals never arrive". A job merged into another is remembered on the job that stays
+-- (merged_job_ids): a crew phone's actuals and blower door test for it land on that job.
+-- ---------------------------------------------------------------------------
+-- (a) 74 Test Ln: X in 2 days, cancelled by the office in Koala only; the customer is booked again
+-- for today as a new appointment (Y). Crew A opens Y with no signal and types the whole-job actuals
+-- and a blower door test-out. The office taps Reopen on X: one job, X.
+select pg_temp.put('r4m', '84800001', 'R4-71', 2, 'Kit Sample', '555-010-0471', '74 Test Ln', :'ca');
+select pg_temp.import('r4m');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('r4m', '84800001'), 'cancelled'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.put('r4m', '84800002', 'R4-71', 0, 'Kit Sample', '555-010-0471', '74 Test Ln', :'ca');
+select pg_temp.import('r4m');
+select set_config('r4.x', pg_temp.job_of('r4m', '84800001')::text, false);
+select set_config('r4.y', pg_temp.job_of('r4m', '84800002')::text, false);
+do $$ begin assert current_setting('r4.x') <> current_setting('r4.y'), 'two jobs before the Reopen'; end $$;
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := crew_set_job_status(current_setting('r4.x')::uuid, 'scheduled');
+  assert r->>'id' = current_setting('r4.x'), 'Reopen: X stays';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert not exists (select 1 from jobs where id = current_setting('r4.y')::uuid), 'Y is merged into X';
+  assert (select current_setting('r4.y')::uuid = any (merged_job_ids) from jobs where id = current_setting('r4.x')::uuid), 'X remembers Y';
+end $$;
+-- Back online: the phone sends Y's actuals and test.
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  r := sync_job_actuals('d8900000-0000-0000-0000-000000000071', current_setting('r4.y')::uuid, jsonb_build_array(
+    jsonb_build_object('id', 'ad890000-0000-0000-0000-000000000071', 'area_id', null, 'product', null,
+                       'actual_hours', 15, 'actual_drive_minutes', 25, 'actual_days', 1, 'actual_crew_size', 2, 'base_row_version', null)));
+  assert r->>'status' = 'applied' and (r->>'rows')::int = 1, 'Y''s actuals are applied: ' || r::text;
+  r := sync_blower_door_test('d8900000-0000-0000-0000-000000000072', jsonb_build_object(
+    'id', 'bd890000-0000-0000-0000-000000000071', 'job_id', current_setting('r4.y'), 'kind', 'test_out',
+    'cfm', 1800, 'pa', 50, 'exponent', 0.65, 'cfm50', 1800, 'recorded_at', now()));
+  assert r->>'status' = 'applied', 'and its blower door test: ' || r::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select actual_hours = 15 and actual_drive_minutes = 25 and actual_crew_size = 2 from job_actuals
+           where job_id = current_setting('r4.x')::uuid and area_id is null), 'Y''s actuals are on X';
+  assert (select job_id from blower_door_tests where id = 'bd890000-0000-0000-0000-000000000071') = current_setting('r4.x')::uuid, 'and the test';
+end $$;
+-- (b) 76 Test Ln, with no office action: X2 cancelled in Koala yesterday's install, Y2 booked again
+-- for today; ServiceMinder changes X2's arrival time, which reopens X2 beside Y2.
+select pg_temp.put('r4m', '84800011', 'R4-72', -1, 'Lin Sample', '555-010-0472', '76 Test Ln', :'ca');
+select pg_temp.import('r4m');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('r4m', '84800011'), 'cancelled'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.put('r4m', '84800012', 'R4-72', 0, 'Lin Sample', '555-010-0472', '76 Test Ln', :'ca');
+select pg_temp.import('r4m');
+select set_config('r4.y2', pg_temp.job_of('r4m', '84800012')::text, false);
+select pg_temp.mv('r4m', '84800011', jsonb_build_object('starts_at', pg_temp.at(-1, 14)));
+select pg_temp.import('r4m');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  r := sync_job_actuals('d8900000-0000-0000-0000-000000000073', current_setting('r4.y2')::uuid, jsonb_build_array(
+    jsonb_build_object('id', 'ad890000-0000-0000-0000-000000000073', 'area_id', null, 'product', null,
+                       'actual_hours', 11, 'actual_drive_minutes', 10, 'actual_days', 1, 'actual_crew_size', 2, 'base_row_version', null)));
+  assert r->>'status' = 'applied', 'Y2''s actuals are applied: ' || r::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert cardinality(pg_temp.jobs_of('r4m')) = 2, 'one job per house';
+  assert (select actual_hours from job_actuals where job_id = pg_temp.job_of('r4m', '84800012') and area_id is null) = 11,
+    'Y2''s actuals are on the job that stays';
+end $$;
+\echo '  ok R4 a merged job''s offline actuals and tests land on the job that stays'
+
+-- ---------------------------------------------------------------------------
+do $$ declare f text; begin
+  foreach f in array array['booked_job_forward(uuid)'] loop
+    assert not has_function_privilege('authenticated', f, 'execute'), format('signed-in users cannot run %s', f);
+    assert not has_function_privilege('anon', f, 'execute'), format('nor can the public: %s', f);
+  end loop;
+end $$;
+\echo '  ok R4 the new functions are the server''s own'
 
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
