@@ -663,8 +663,9 @@ grant execute on function booking_after_work(uuid, appointments) to authenticate
 -- -----------------------------------------------------------------------------
 -- A job completed or cancelled while ServiceMinder still books it later: the bookings after the
 -- work are not part of it. For a completed job: those after its work (booking_after_work, from the
--- day it was completed). For a cancelled job: those that do not carry on the last day booked up to
--- today. They go on a job
+-- day it was completed), and another crew's booking on a later day (a second crew's day still to
+-- come: another crew than the one that completed it, or than the job's crew when the office did).
+-- For a cancelled job: those that do not carry on the last day booked up to today. They go on a job
 -- of their own (sync_booked_jobs), so the crew still has a card for them: a return visit, a later
 -- day the office has not taken off in ServiceMinder yet, or one ServiceMinder moved there after the
 -- crew tapped Complete (tg_appointments_booked_job). A cancelled job none of whose days has come
@@ -673,15 +674,22 @@ grant execute on function booking_after_work(uuid, appointments) to authenticate
 -- -----------------------------------------------------------------------------
 create or replace function split_booked_job(p_job uuid) returns uuid[]
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare j jobs; v_today date := booking_today(); v_anchor date; v_moved uuid[]; v_new uuid[];
+declare j jobs; v_today date := booking_today(); v_done date; v_anchor date; v_crews uuid[]; v_moved uuid[]; v_new uuid[];
 begin
   if not schedule_follows_serviceminder() then return '{}'; end if;
   select * into j from jobs where id = p_job;
   if not found or j.status not in ('completed', 'cancelled') then return '{}'; end if;
   if j.status = 'completed' then
+    v_done := coalesce((j.completed_at at time zone business_time_zone())::date, v_today);
+    -- The crews whose work it was: the completing crew member's, else (the office) the job's crew.
+    v_crews := case when has_role('crew') then array(select cm.crew_id from crew_members cm where cm.profile_id = auth.uid())
+                    else array[j.crew_id] end;
     select array_agg(a.id order by a.starts_at) into v_moved
       from job_bookings b join appointments a on a.id = b.appointment_id
-     where b.job_id = p_job and booking_is_active(a) and booking_after_work(p_job, a);
+     where b.job_id = p_job and booking_is_active(a)
+       and (booking_after_work(p_job, a)
+            or (a.crew_id is not null and not (a.crew_id = any (v_crews))
+                and (a.starts_at at time zone business_time_zone())::date > v_done));
   else
     select max(d) into v_anchor
       from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d

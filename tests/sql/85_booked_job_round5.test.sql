@@ -355,6 +355,56 @@ select pg_temp.as_who('');
 \echo '  ok R5 D2 D6 each crew reads its own days of a two-crew install'
 
 -- ---------------------------------------------------------------------------
+-- R5 D2 and D5 "Crew A completing a two-crew install closes crew B's later booked day". Another
+-- crew's booking on a day after the job is completed is that crew's work still to do: it goes on a
+-- job of its own, which that crew can start. The completing crew's own next day stays.
+-- ---------------------------------------------------------------------------
+-- Lee (R5-21, 20 Maple Rd): crew A today and tomorrow, crew B tomorrow.
+select pg_temp.put('r5d', '85400001', 'R5-21', 0, 'Lee Twocrew', '555-010-0521', '20 Maple Rd', :'ca', '{"notes": "Day 1 attic"}');
+select pg_temp.put('r5d', '85400003', 'R5-21', 1, 'Lee Twocrew', '555-010-0521', '20 Maple Rd', :'ca', '{"notes": "Crew A clean-up"}');
+select pg_temp.put('r5d', '85400002', 'R5-21', 1, 'Lee Twocrew', '555-010-0521', '20 Maple Rd', :'cb',
+                   '{"notes": "Day 2 walls, crew B", "parts": ["Dense Pack Walls"], "crew_parts": ["Dense Pack Walls"]}');
+select pg_temp.import('r5d');
+do $$ begin
+  assert cardinality(pg_temp.jobs_of('r5d')) = 1, 'one job';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  r := crew_set_job_status(pg_temp.job_of('r5d', '85400001'), 'in_progress');
+  r := crew_set_job_status(pg_temp.job_of('r5d', '85400001'), 'completed');
+  assert r->>'status' = 'completed', 'crew A completes its day';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ declare a jobs := pg_temp.job('r5d', '85400001'); b jobs := pg_temp.job('r5d', '85400002'); begin
+  assert b.id <> a.id, 'crew B''s day is a job of its own';
+  assert b.status = 'scheduled' and b.scheduled_start = pg_temp.day(1) and b.crew_id = 'a8a00000-0000-0000-0000-000000000002',
+    'scheduled on its day, crew B''s: ' || row_to_json(b)::text;
+  assert pg_temp.job_of('r5d', '85400003') = a.id, 'crew A''s own next day stays on the completed job';
+  assert (select count(*) from audit_log where action = 'job.bookings_split' and row_id = a.id::text) = 1, 'audited';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewb');
+do $$ declare r jsonb; begin
+  assert pg_temp.crew_cards('r5d') = 1 and (pg_temp.crew_reads(pg_temp.job_of('r5d', '85400002')))->>'status' = 'scheduled',
+    'crew B''s phone has its day to do';
+  assert not exists (select 1 from crew_booked_job_view where job_id = pg_temp.job_of('r5d', '85400001')), 'not crew A''s completed job';
+  r := crew_set_job_status(pg_temp.job_of('r5d', '85400002'), 'in_progress');
+  assert r->>'status' = 'in_progress', 'crew B starts it';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- An import after it changes nothing.
+select pg_temp.import('r5d');
+do $$ begin
+  assert pg_temp.job_of('r5d', '85400002') <> pg_temp.job_of('r5d', '85400001') and (pg_temp.job('r5d', '85400001')).status = 'completed'
+     and (pg_temp.job('r5d', '85400002')).status = 'in_progress', 'two jobs, as they were';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+\echo '  ok R5 D2 D5 one crew''s Complete never closes another crew''s day still to come'
+
+-- ---------------------------------------------------------------------------
 -- R5 D3 "A booking ServiceMinder moves after the crew tapped Complete disappears from the crew's
 -- phone". A booking moved past a completed job's work (not carrying it on from the day it was
 -- completed) goes on a job of its own, as on Complete; when it is the job's only booking (the job
