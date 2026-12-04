@@ -121,6 +121,14 @@ describe('Test connection: what came, and what an update would check', () => {
     expect(text(renderToStaticMarkup(<TestPreview test={TESTED} />))).not.toContain('own questions');
   });
 
+  it("answered by the appointment list: the download's columns are checked by the first update that reads it", () => {
+    const html = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query' }} />));
+    expect(html).toContain('The download’s columns are checked later');
+    expect(html).toContain('the first update that reads the download keeps its columns as the ones later updates expect');
+    expect(html).toContain('keeps its answers');
+    expect(text(renderToStaticMarkup(<TestPreview test={TESTED} />))).not.toContain('checked later');
+  });
+
   it('an empty download while Koala has bookings on these days: an update would change nothing, and says why', () => {
     const empty = 'ServiceMinder sent no appointments for these days, but Koala has 6 booked on them, so an update would change nothing (an empty download would mark them all removed).';
     const html = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, empty }} />));

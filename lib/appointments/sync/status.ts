@@ -156,6 +156,9 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
     problem = { tone: 'warn', title: `Some appointments from ${SOURCE_LABEL} could not be read`, text };
   } else if (s.lastErrorKind === 'download_fallback') {
     problem = { tone: 'info', title: `Read ${SOURCE_LABEL}'s appointment list instead of the download`, text };
+  } else if (s.lastErrorKind === 'questions_kept') {
+    // The download's columns were not known (the list answered the test): the answers were kept.
+    problem = { tone: 'warn', title: `${SOURCE_LABEL}'s download lacks some of the business's questions`, text };
   }
   const n = Number(s.lastCounts.problems);
   const problems =

@@ -20,10 +20,14 @@
 --     last success is fresher than min_age seconds, or the last run ended less than retry seconds
 --     ago. A lock older than `lock` seconds (a run whose function was stopped) is taken over.
 --   * appointment_sync_finish(run, result): records the run (only the run that holds the lock) and
---     audits it with counts only (no name, no customer, no key, not the error's words).
+--     audits it with counts only (no name, no customer, no key, not the error's words). With no
+--     columns expected yet (the list answered the test), the download columns a run that worked
+--     sends (result.download_columns) are kept as the ones later updates expect.
 --   * appointment_sync_record_test(result, saved_at): what the owner's last "Test connection" saw,
 --     recorded only for the key it tested (the connection saved at saved_at): a test that ends after
---     the key was replaced or disconnected counts for nothing.
+--     the key was replaced or disconnected counts for nothing. A test the appointment list answered
+--     (the download was not ready) records no columns: the download's are not known yet, and the
+--     first update that reads the download keeps its columns (appointment_sync_finish).
 --   * appointments_apply_sync(import, rows, complete, hold): the import for an update. Complete data
 --     (every page fetched, no error): appointments_apply_import, which marks the window's missing
 --     appointments removed. Data not known to be complete: adds and changes only, nothing removed.
@@ -95,8 +99,10 @@ create table if not exists appointment_sync_state (
 comment on table appointment_sync_state is
   'Automatic appointment updates, one row per source: connected, on or off, the last test and run (counts, error in plain words, names needing a choice) and the one-run-at-a-time lock. Owner and office read it; only the server writes it.';
 comment on column appointment_sync_state.test_ok_at is 'The last successful Test connection with the current key: automatic updates turn on only after one.';
+comment on column appointment_sync_state.test_columns is
+  'The columns of the download the last successful test read (the standard ones, the status column and the business''s own questions); null when the appointment list answered the test (the download''s columns not known yet).';
 comment on column appointment_sync_state.expected_columns is
-  'The download''s standard columns when automatic updates were turned on: an update whose download lost one of them writes nothing (it would clear that column).';
+  'The download''s columns an update relies on, from the test when automatic updates were turned on (or, when the list answered that test, from the first update that read the download): an update whose download lost one of them writes nothing (it would clear that column, or book a cancelled appointment again). Null: not known yet.';
 comment on column appointment_sync_state.last_success_at is 'The last run that read ServiceMinder and applied what it read: "Last updated".';
 comment on column appointment_sync_state.last_complete is
   'Whether the last run''s data was known to be complete for every appointment. Only complete data marks anything removed; part of the download (last_error_kind part_checked) only among the Ids it holds.';
@@ -210,16 +216,17 @@ begin
   -- share lock makes a save of another key that comes now wait for this, then clear it.
   perform 1 from serviceminder_connection where saved_at = p_saved_at for share;
   if not found then return false; end if;
+  -- columns: the download's; null (the appointment list answered the test) when not known.
   update appointment_sync_state
      set test_ok_at = case when (p_result->>'ok')::boolean then now() else null end,
-         test_columns = case when (p_result->>'ok')::boolean
-                             then array(select jsonb_array_elements_text(coalesce(p_result->'columns', '[]'))) else null end,
+         test_columns = case when (p_result->>'ok')::boolean and jsonb_typeof(p_result->'columns') = 'array'
+                             then array(select jsonb_array_elements_text(p_result->'columns')) else null end,
          updated_at = now()
    where source = 'serviceminder';
   return true;
 end $$;
 comment on function appointment_sync_record_test(jsonb, timestamptz) is
-  'What the owner''s last Test connection saw ({ok, columns}), for the key it tested (the connection saved at p_saved_at; false and nothing recorded when that key is no longer the saved one). Server only.';
+  'What the owner''s last Test connection saw ({ok, columns}; columns null when the appointment list answered it), for the key it tested (the connection saved at p_saved_at; false and nothing recorded when that key is no longer the saved one). Server only.';
 revoke all on function appointment_sync_record_test(jsonb, timestamptz) from public, anon, authenticated;
 grant execute on function appointment_sync_record_test(jsonb, timestamptz) to service_role;
 
@@ -269,6 +276,12 @@ begin
          needs_choice = case when jsonb_typeof(v_choice) = 'object' then v_choice else needs_choice end,
          last_import_id = coalesce((p_result->>'import_id')::uuid, last_import_id),
          pending_download = case when jsonb_typeof(p_result->'pending_download') = 'object' then p_result->'pending_download' end,
+         -- The download's columns were not known (the appointment list answered the test): the first
+         -- run that read the download and worked keeps them, so a later download that loses one stops.
+         expected_columns = case when expected_columns is null and auto_sync and v_status <> 'failed'
+                                      and jsonb_typeof(p_result->'download_columns') = 'array'
+                                 then array(select jsonb_array_elements_text(p_result->'download_columns'))
+                                 else expected_columns end,
          updated_at = now()
    where source = 'serviceminder' and run_id = p_run
   returning last_trigger into v_trigger;
@@ -287,7 +300,7 @@ begin
   return true;
 end $$;
 comment on function appointment_sync_finish(uuid, jsonb) is
-  'Records an automatic update (only the run holding the lock) and frees the lock; audited with counts only. Server only.';
+  'Records an automatic update (only the run holding the lock) and frees the lock; audited with counts only. With no columns expected yet, keeps the download columns a run that worked sends. Server only.';
 revoke all on function appointment_sync_finish(uuid, jsonb) from public, anon, authenticated;
 grant execute on function appointment_sync_finish(uuid, jsonb) to service_role;
 

@@ -64,7 +64,7 @@ interface Fake extends Store {
   /** Each apply, with what was held and when (the test's clock, which the database's follows here). */
   applied: Array<{ header: AppointmentImportHeader; rows: AppointmentImportRow[]; complete: boolean; hold: Hold; at: number }>;
   finished: Array<{ run: string; result: Finish }>;
-  tests: Array<{ ok: boolean; columns: string[]; savedAt: string }>;
+  tests: Array<{ ok: boolean; columns: string[] | null; savedAt: string }>;
   /** The key saved now (a test of another key is not recorded). */
   savedNow: string | null;
   applyFails: boolean;
@@ -177,6 +177,8 @@ describe('runServiceMinderSync', () => {
       needs_choice: { services: [], people: [] },
       import_id: 'd9100000-0000-0000-0000-000000000001',
       pending_download: null,
+      // Turned on with no columns known (as here): the download's are kept as the ones to expect.
+      download_columns: [...STANDARD_COLUMNS, 'How did you hear about us?', 'Attic access'],
     });
     expect(store.finished[0]!.run).toBe('r9100000-0000-0000-0000-000000000001');
   });
@@ -439,6 +441,45 @@ describe('runServiceMinderSync', () => {
     expect(store.applied).toHaveLength(1);
     expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed' });
     expect(last().error).toMatch(/no Attic access column/);
+  });
+
+  // A test the appointment list answered does not know the download's columns: Turn on keeps none,
+  // and the first update that reads the download checks them as a test would.
+  it('a test the appointment list answered records no columns: the download\'s are not known yet', async () => {
+    mock.set({ scenario: { neverReady: true } });
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.via).toBe('query');
+    expect(store.tests).toEqual([{ ok: true, columns: null, savedAt: SAVED_AT }]);
+  });
+
+  it("turned on after such a test, a download without a question the appointments here answer keeps their answers, and says so", async () => {
+    store.state.expected_columns = null;
+    store.existing = await storedAsSample();
+    mock.set({ scenario: { dropColumns: ['Attic access'] } });
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.hold.fields).toEqual(['custom_fields']);
+    expect(last()).toMatchObject({ status: 'ok', via: 'download', error_kind: 'questions_kept', download_columns: null });
+    expect(last().error).toMatch(/ServiceMinder's download has no Attic access column, which appointments in Koala have answers to/);
+    expect(last().error).toMatch(/each appointment keeps its answers/);
+    expect(last().error).toMatch(/Test the connection again/);
+  });
+
+  it("turned on after such a test, a download with every question: its columns are the ones later updates expect, the status column too", async () => {
+    store.state.expected_columns = null;
+    store.existing = await storedAsSample();
+    mock.set({ scenario: { addColumns: { Status: { '90002': 'Cancelled', '90001': 'Scheduled' } } } });
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.hold.fields).toEqual([]);
+    expect(last()).toMatchObject({ status: 'ok', via: 'download', error_kind: null, download_columns: [...STANDARD_COLUMNS, 'Status', 'How did you hear about us?', 'Attic access'] });
+    // Kept (appointment_sync_finish): a later download that loses one of them updates nothing.
+    store.state.expected_columns = last().download_columns;
+    mock.set({ scenario: { addColumns: {}, dropColumns: [] } });
+    t += 16 * 60_000;
+    await runServiceMinderSync('now', deps());
+    expect(store.applied).toHaveLength(1);
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed', download_columns: null });
+    expect(last().error).toMatch(/no Status column/);
   });
 
   it('the list without the status column the update was turned on with: a booking marked removed stays removed', async () => {

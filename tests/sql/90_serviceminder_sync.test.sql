@@ -404,6 +404,48 @@ do $$ begin
   assert (select count(*) from audit_log where action = 'serviceminder.auto_off') = 1, 'turning them off is audited';
 end $$;
 
+-- A test the appointment list answered (ServiceMinder's download was not ready): the download's
+-- columns are not known, so none is kept. Turned on, the first update that reads the download keeps
+-- its columns as the ones later updates expect; a failed run, or one that read the list, does not.
+set role service_role;
+select appointment_sync_record_test('{"ok": true, "columns": null}', (select saved_at from serviceminder_connection));
+reset role;
+do $$ begin
+  assert (select test_ok_at is not null and test_columns is null from appointment_sync_state), 'the list''s test works, with no columns known';
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'owner', false);
+select appointment_sync_set_auto(true);
+reset role;
+do $$ begin
+  assert (select auto_sync and expected_columns is null from appointment_sync_state), 'on, with no columns to expect yet';
+end $$;
+set role service_role;
+select set_config('sm.run12', appointment_sync_claim('now', 0, 0, 300)::text, false);
+select appointment_sync_finish(current_setting('sm.run12')::uuid,
+  '{"status": "failed", "error_kind": "unavailable", "error": "ServiceMinder did not answer.", "download_columns": ["Id", "Service"]}');
+select set_config('sm.run13', appointment_sync_claim('now', 0, 0, 300)::text, false);
+select appointment_sync_finish(current_setting('sm.run13')::uuid, '{"status": "ok", "via": "query", "complete": true, "download_columns": null}');
+reset role;
+do $$ begin
+  assert (select expected_columns is null from appointment_sync_state), 'a failed run, or one that read the list, keeps no columns';
+end $$;
+set role service_role;
+select set_config('sm.run14', appointment_sync_claim('now', 0, 0, 300)::text, false);
+select appointment_sync_finish(current_setting('sm.run14')::uuid,
+  '{"status": "ok", "via": "download", "complete": true, "download_columns": ["Id", "Service", "ScheduledStart", "Status", "Attic access"]}');
+select set_config('sm.run15', appointment_sync_claim('now', 0, 0, 300)::text, false);
+select appointment_sync_finish(current_setting('sm.run15')::uuid, '{"status": "ok", "via": "download", "complete": true, "download_columns": ["Id", "Service"]}');
+reset role;
+do $$ begin
+  assert (select expected_columns = array['Id', 'Service', 'ScheduledStart', 'Status', 'Attic access'] from appointment_sync_state),
+    'the first download''s columns are kept as the ones later updates expect, and a later run does not change them';
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'owner', false);
+select appointment_sync_set_auto(false);
+reset role;
+
 -- ---------------------------------------------------------------------------
 -- Applying an update: complete data is exactly the import; data not known to be complete adds and
 -- changes only

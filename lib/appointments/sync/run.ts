@@ -50,6 +50,7 @@ export type SyncErrorKind =
   | 'context_failed'
   | 'download_fallback'
   | 'left_out'
+  | 'questions_kept'
   | 'needs_choice'
   | 'part_checked'
   | 'incomplete'
@@ -67,6 +68,12 @@ export interface SyncResult {
   needs_choice: NeedsChoice | null;
   import_id: string | null;
   pending_download: PendingDownload | null;
+  /**
+   * The download's columns (columnsReliedOn), sent when no columns were expected yet (the appointment
+   * list answered the test that turned updates on): appointment_sync_finish keeps them as the ones
+   * later updates expect. Null otherwise.
+   */
+  download_columns: string[] | null;
 }
 
 export interface ApplyAnswer {
@@ -114,9 +121,10 @@ export interface SyncStore {
   finish(run: string, result: SyncResult): Promise<boolean>;
   /**
    * What a test saw, for the key it tested (the connection saved at savedAt): false, and nothing
-   * recorded, when that key is no longer the saved one (replaced or disconnected meanwhile).
+   * recorded, when that key is no longer the saved one (replaced or disconnected meanwhile). Columns
+   * null: the appointment list answered it, so the download's columns are not known.
    */
-  recordTest(ok: boolean, columns: string[], savedAt: string): Promise<boolean>;
+  recordTest(ok: boolean, columns: string[] | null, savedAt: string): Promise<boolean>;
 }
 
 export interface RunDeps {
@@ -142,6 +150,7 @@ const NOTHING: Omit<SyncResult, 'status'> = {
   needs_choice: null,
   import_id: null,
   pending_download: null,
+  download_columns: null,
 };
 
 const failed = (kind: SyncErrorKind, error: string, extra: Partial<SyncResult> = {}): SyncResult => ({ ...NOTHING, status: 'failed', error_kind: kind, error, ...extra });
@@ -200,6 +209,9 @@ const KEY_CHANGED = `The ${SOURCE_LABEL} key was replaced (or disconnected) whil
 
 /** "90003", "90003, 90004 and 3 more" (at most five Ids). */
 const idList = (ids: readonly string[]) => (ids.length <= 5 ? ids.join(', ') : `${ids.slice(0, 5).join(', ')} and ${ids.length - 5} more`);
+
+/** "a", "a and b", "a, b and c". */
+const andList = (items: readonly string[]) => (items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`);
 
 /** "a", "a or b", "a, b or c". */
 const orList = (items: readonly string[]) => (items.length <= 1 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`);
@@ -419,13 +431,24 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const unlookedWords = unlooked
     ? `${plural(unlooked.ids.length, 'booked appointment')} the appointment list no longer has on these days (${idList(unlooked.ids)}) could not be looked for on later days, so ${lone ? 'it was' : 'they were'} kept as ${lone ? 'it was' : 'they were'} in Koala, not marked removed. ${unlooked.why}`
     : null;
+  // No columns expected yet (the appointment list answered the test that turned updates on): this
+  // download is checked as a test would be. Without a question the appointments here have answers
+  // to, it would clear them, so each keeps its answers (custom_fields held) until a test reads the
+  // download; else its columns become the ones later updates expect (download_columns).
+  const unchecked = got.via === 'download' && (state?.expected_columns ?? null) === null;
+  const questionsKept = unchecked ? questionsNotSent(plan.parse.customColumns, planned.existing) : [];
+  const questionsWords = questionsKept.length
+    ? `${SOURCE_LABEL}'s download has no ${andList(questionsKept)} column${questionsKept.length === 1 ? '' : 's'}, which appointments in Koala have answers to. The connection was tested with the appointment list, so the download's columns were not known: each appointment keeps its answers. Test the connection again: a test that reads the download says what an update would clear.`
+    : null;
+  const held: HeldField[] = questionsKept.length ? [...new Set<HeldField>([...plan.notCarried.fields, 'custom_fields'])] : plan.notCarried.fields;
+  const learned = unchecked && !questionsKept.length ? { download_columns: columnsReliedOn(plan.parse) } : {};
   // Names that wait for a choice are a warning, not ok: said in words (the names are in needs_choice).
   const waiting = plan.needsChoice.services.length + plan.needsChoice.people.length;
   const waitingWords = waiting
     ? `${plural(waiting, 'name')} in ${SOURCE_LABEL} ${waiting === 1 ? 'waits' : 'wait'} for a choice: appointments new to Koala with ${waiting === 1 ? 'it' : 'them'} are listed as Other or with nobody assigned, and ${WAITING_KEEPS}, until someone chooses.`
     : null;
-  const notes = (extra: string | null) => [extra, leftOutWords, fallback, unlookedWords].filter(Boolean).join(' ') || null;
-  const okKind: SyncErrorKind | null = leftOut.length ? 'left_out' : fallback ? 'download_fallback' : waiting ? 'needs_choice' : null;
+  const notes = (extra: string | null) => [extra, leftOutWords, fallback, unlookedWords, questionsWords].filter(Boolean).join(' ') || null;
+  const okKind: SyncErrorKind | null = leftOut.length ? 'left_out' : fallback ? 'download_fallback' : questionsKept.length ? 'questions_kept' : waiting ? 'needs_choice' : null;
   const okWords = () => notes(null) ?? waitingWords;
   const counts = (a: Omit<ApplyAnswer, 'import_id'>) => ({
     row_count: plan.rows.length,
@@ -443,20 +466,20 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   // Not complete, or a part of the download with nothing in it at all: nothing to apply.
   if (nothingToApply(plan, got)) {
     const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0, held: 0 });
-    return { ...NOTHING, ...base, status: 'partial', error_kind: 'incomplete', error: partialWords(), counts: zero, needs_choice: plan.needsChoice };
+    return { ...NOTHING, ...base, ...learned, status: 'partial', error_kind: 'incomplete', error: partialWords(), counts: zero, needs_choice: plan.needsChoice };
   }
   if (plan.rows.length === 0 && whole) {
     const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0, held: 0 });
     const booked = await deps.store.countScheduled(window);
     if (booked > 0) return failed('empty', emptyWords(booked, 'nothing was changed'), base);
-    return { ...NOTHING, ...base, status: 'ok', error_kind: okKind, error: okWords(), counts: zero, needs_choice: plan.needsChoice };
+    return { ...NOTHING, ...base, ...learned, status: 'ok', error_kind: okKind, error: okWords(), counts: zero, needs_choice: plan.needsChoice };
   }
 
   let applied: ApplyAnswer;
   try {
     applied = await deps.store.apply(plan.header, plan.rows, got.complete, {
       as_of: got.asOf,
-      fields: plan.notCarried.fields,
+      fields: held,
       keep: planned.keep,
       from_id: got.complete && got.ids ? got.ids.from : null,
       to_id: got.complete && got.ids ? got.ids.to : null,
@@ -467,13 +490,15 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   }
   const { import_id, ...n } = applied;
   if (whole) {
-    return { ...base, status: 'ok', error_kind: okKind, error: okWords(), counts: counts(n), needs_choice: plan.needsChoice, import_id };
+    return { ...NOTHING, ...base, ...learned, status: 'ok', error_kind: okKind, error: okWords(), counts: counts(n), needs_choice: plan.needsChoice, import_id };
   }
   if (got.complete && got.ids) {
-    return { ...base, status: 'partial', error_kind: 'part_checked', error: partWords(got.ids), counts: counts(n), needs_choice: plan.needsChoice, import_id };
+    return { ...NOTHING, ...base, ...learned, status: 'partial', error_kind: 'part_checked', error: partWords(got.ids), counts: counts(n), needs_choice: plan.needsChoice, import_id };
   }
   return {
+    ...NOTHING,
     ...base,
+    ...learned,
     status: 'partial',
     error_kind: 'incomplete',
     error: partialWords(),
@@ -578,8 +603,10 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       choices: {},
       dayOf: (iso) => businessDate(iso, tz) ?? iso.slice(0, 10),
     });
-    // What an update relies on: the standard columns, the status column and the business's own questions.
-    const columns = columnsReliedOn(plan.parse);
+    // What an update relies on: the standard columns, the status column and the business's own
+    // questions. Only the download's: when the appointment list answered, the download's columns are
+    // not known (none recorded), and the first update that reads the download checks them.
+    const columns = got.via === 'download' ? columnsReliedOn(plan.parse) : null;
     if (!(await deps.store.recordTest(true, columns, c.savedAt))) return { ok: false, kind: 'key_changed', error: KEY_CHANGED };
     return {
       ok: true,

@@ -269,6 +269,11 @@ export function TestPreview({ test }: { test: Tested }) {
           {test.downloadProblem}
         </Banner>
       ) : null}
+      {test.via === 'query' ? (
+        <Banner tone="info" live={false} title="The download’s columns are checked later">
+          {`The appointment list answered this test, so the download’s columns are not known yet: the first update that reads the download keeps its columns as the ones later updates expect. If it lacks one of the business’s own questions the appointments here have answers to, each appointment keeps its answers until a test reads the download.`}
+        </Banner>
+      ) : null}
       {test.empty ? (
         <Banner tone="warn" live={false} title={`${SOURCE_LABEL} sent no appointments for these days`}>
           {test.empty}
