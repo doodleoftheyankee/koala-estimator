@@ -673,6 +673,48 @@ end $$;
 \echo '  ok R4 a merged job''s offline actuals and tests land on the job that stays'
 
 -- ---------------------------------------------------------------------------
+-- R4 "A crew phone still running main's app wipes a booked job's whole-job person-hours with its
+-- next edit". An actuals row that leaves out the person-hours keeps those stored (the server leaves
+-- them out for an app that never shows them); the app that shows them may still clear them.
+-- ---------------------------------------------------------------------------
+select pg_temp.put('r4p', '84900001', 'R4-81', 0, 'Quinn Sample', '555-010-0481', '90 Example Ter', :'ca');
+select pg_temp.import('r4p');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; v int; begin
+  r := sync_job_actuals('d8900000-0000-0000-0000-000000000081', pg_temp.job_of('r4p', '84900001'), jsonb_build_array(
+    jsonb_build_object('id', 'ad890000-0000-0000-0000-000000000081', 'area_id', null, 'product', null,
+                       'actual_hours', 14, 'actual_drive_minutes', 20, 'actual_days', 1, 'actual_crew_size', 2, 'base_row_version', null)));
+  v := (r->'saved'->0->>'row_version')::int;
+  -- The second phone, on main's app: drive 25; no person-hours in the row.
+  r := sync_job_actuals('d8900000-0000-0000-0000-000000000082', pg_temp.job_of('r4p', '84900001'), jsonb_build_array(
+    jsonb_build_object('id', 'ad890000-0000-0000-0000-000000000081', 'area_id', null, 'product', null,
+                       'actual_drive_minutes', 25, 'actual_days', 1, 'actual_crew_size', 2, 'base_row_version', v)));
+  assert r->>'status' = 'applied' and (r->>'rows')::int = 1, 'the old phone''s edit is applied: ' || r::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select actual_hours = 14 and actual_drive_minutes = 25 from job_actuals where job_id = pg_temp.job_of('r4p', '84900001') and area_id is null),
+    'the person-hours stay; the drive is 25';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  r := sync_job_actuals('d8900000-0000-0000-0000-000000000083', pg_temp.job_of('r4p', '84900001'), jsonb_build_array(
+    jsonb_build_object('id', 'ad890000-0000-0000-0000-000000000081', 'area_id', null, 'product', null, 'actual_hours', null,
+                       'actual_drive_minutes', 25, 'actual_days', 1, 'actual_crew_size', 2,
+                       'base_row_version', (select row_version from crew_actuals_view where job_id = pg_temp.job_of('r4p', '84900001') and area_id is null))));
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select actual_hours from job_actuals where job_id = pg_temp.job_of('r4p', '84900001') and area_id is null) is null,
+    'the app that shows the person-hours clears them when the crew does';
+end $$;
+\echo '  ok R4 a row without the person-hours keeps them'
+
+-- ---------------------------------------------------------------------------
 do $$ declare f text; begin
   foreach f in array array['booking_carries_on(date, date)', 'booked_job_forward(uuid)', 'job_lets_quote_wait(jobs)', 'booking_text_distance(text, text)', 'booking_street_name(text)'] loop
     assert not has_function_privilege('authenticated', f, 'execute'), format('signed-in users cannot run %s', f);

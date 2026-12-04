@@ -1226,7 +1226,10 @@ select a.id as appointment_id, a.starts_at, a.duration_minutes,
 -- days, crew size, person-hours) are saved as before. The phase 2 function refused the whole batch,
 -- and the phone could never send it. An area that was never the job's is refused, as before. A job
 -- merged into another (or replaced by the booked job its quote went on) while a crew phone held it
--- offline: its rows go to the job that took it (booked_job_forward).
+-- offline: its rows go to the job that took it (booked_job_forward). A row that leaves out
+-- actual_hours keeps the person-hours stored: POST /api/crew/actuals leaves them out of the
+-- whole-job row of a phone on the app from before bookings were jobs, which has no such field and
+-- sent them blank, erasing what the crew entered on the new app.
 -- -----------------------------------------------------------------------------
 create or replace function sync_job_actuals(p_mutation_id uuid, p_job_id uuid, p_rows jsonb)
 returns jsonb language plpgsql security definer set search_path = public as $$
@@ -1295,7 +1298,7 @@ begin
       update job_actuals set
         actual_material_qty  = r.actual_material_qty,
         actual_material_unit = r.actual_material_unit,
-        actual_hours         = r.actual_hours,
+        actual_hours         = case when v_item ? 'actual_hours' then r.actual_hours else v_cur.actual_hours end,
         actual_crew_size     = r.actual_crew_size,
         actual_drive_minutes = r.actual_drive_minutes,
         actual_days          = r.actual_days,

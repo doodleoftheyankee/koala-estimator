@@ -3,8 +3,14 @@
 // function never takes costs, exclusions or verification from a phone. Only the rows the crew
 // changed are sent, each with the server version it is based on; rows changed on the server
 // meanwhile come back as conflicts for the phone to merge. Idempotent on mutationId.
+//
+// A phone still running the app from before bookings were jobs (no x-koala-crew-app header) has
+// no whole-job person-hours field and always sends them blank: its whole-job row goes without
+// them, and sync_job_actuals keeps those stored (the new app's crew entered them). The app that
+// shows them sends them as it holds them, so a crew can still clear them.
 import { NextResponse, type NextRequest } from 'next/server';
 import { actualsBodySchema, fromSyncResult, syncActualsResultSchema, toDbActualRow, type ActualsSyncResponse } from '@/lib/jobs/crew';
+import { readsBookings } from '@/lib/jobs/crewBooked';
 import { authorize } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 
@@ -23,11 +29,16 @@ export async function POST(request: NextRequest) {
   }
   const { mutationId, jobId, rows } = parsed.data;
   const supabase = await createClient();
+  const showsJobHours = readsBookings(request.headers);
 
   const { data, error: rpcError } = await supabase.rpc('sync_job_actuals', {
     p_mutation_id: mutationId,
     p_job_id: jobId,
-    p_rows: rows.map(toDbActualRow),
+    p_rows: rows.map((r) => {
+      const row = toDbActualRow(r);
+      if (r.areaId === null && !showsJobHours) delete row.actual_hours;
+      return row;
+    }),
   });
   if (rpcError) {
     // Not (or no longer) this crew's job. Retryable, not a data error: the office may assign the

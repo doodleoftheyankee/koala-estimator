@@ -41,7 +41,12 @@ const offlineMessage = () => (navigator.onLine ? 'Could not reach the server.' :
 async function postActuals(body: unknown): Promise<ActualsSyncResponse> {
   let res: Response;
   try {
-    res = await fetch('/api/crew/actuals', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    // The header says this app shows the whole job's person-hours (and sends them as it holds them).
+    res = await fetch('/api/crew/actuals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS },
+      body: JSON.stringify(body),
+    });
   } catch {
     return { status: 'error', error: offlineMessage() };
   }
