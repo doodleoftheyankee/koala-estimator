@@ -159,6 +159,10 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   cancelled appointment simply drops out of the download, which a complete update also marks removed.
   The test records the status column and the business's own question columns with the standard ones;
   a download that later lacks one of them (renamed or dropped in ServiceMinder) updates nothing.
+- That the download's status counts the appointments the file holds (Records, as the documentation
+  says). Koala uses a download only when the file holds exactly that many; if the test says the
+  download "held 8 appointments, but ServiceMinder said 9" every time, tell us (the count may include
+  something else), and meanwhile the appointment list is read instead.
 - That a ResultCode of 0 means success (any other ResultCode, with its Message, is an error).
 - The appointment list's field names (only used when the download cannot be had).
 
