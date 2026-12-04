@@ -93,6 +93,7 @@ describe('Test connection: what came, and what an update would check', () => {
     incomplete: null,
     downloadProblem: null,
     missingColumns: [],
+    missingQuestions: [],
     needsChoice: { services: [], people: [] },
   };
 
@@ -106,6 +107,17 @@ describe('Test connection: what came, and what an update would check', () => {
     const html = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, complete: false, incomplete: 'The appointment list came in more than one part.' }} />));
     expect(html).toContain('Not complete: nothing would be marked removed');
     expect(html).toContain('The appointment list came in more than one part.');
+  });
+
+  it("the business's own questions the appointments here have answers to, that ServiceMinder did not send, by name", () => {
+    const missingQuestions = ['Attic access', 'How did you hear about us?'];
+    const html = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, missingQuestions }} />));
+    expect(html).toContain('ServiceMinder did not send 2 of the business’s own questions');
+    expect(html).toContain('Missing: Attic access, How did you hear about us?. With automatic updates on, Koala would clear the answers to them on every appointment it updates.');
+    // Read from the list, the answers are kept.
+    const list = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query', missingQuestions }} />));
+    expect(list).toContain('an update keeps the answers each appointment already has');
+    expect(text(renderToStaticMarkup(<TestPreview test={TESTED} />))).not.toContain('own questions');
   });
 
   it('part of a big download: only the appointments in it would be checked', () => {

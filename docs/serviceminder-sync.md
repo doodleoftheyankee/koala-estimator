@@ -31,6 +31,12 @@ manual import of a download for the same days gives. The manual import on
      it already has for them, and new ones get them once the download is used. A list without one of
      the people columns (ServiceAgentName, AdditionalAgents) keeps each appointment's people, team
      member and crew together, so a new lead is never put with the old crew.
+   - "ServiceMinder did not send … of the business's own questions": appointments already in Koala
+     have answers to questions (for example "Attic access") that ServiceMinder did not send. From the
+     **download**, an update would clear those answers on every appointment it updates, so turn
+     automatic updates on only if that is fine. From the **appointment list**, each appointment keeps
+     its answers. Once turned on, a download that loses one of the questions the test saw updates
+     nothing until the connection is tested again.
    - "Part of the download came: only the appointments in it would be checked": a big account's
      download comes in pages (see **Big accounts** below) and a later page was not ready in time.
      The preview marks removed only appointments whose ServiceMinder number is in the pages that came,

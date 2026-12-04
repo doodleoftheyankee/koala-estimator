@@ -280,6 +280,13 @@ export function TestPreview({ test }: { test: Tested }) {
             : `Missing: ${test.missingColumns.join(', ')}. Read from the appointment list, an update keeps what each appointment already has for ${test.missingColumns.length === 1 ? 'it' : 'them'}${test.missingColumns.some((c) => c === 'ServiceAgentName' || c === 'AdditionalAgents') ? ' (and its people, team member and crew together)' : ''}; new appointments come without ${test.missingColumns.length === 1 ? 'it' : 'them'} until the download can be used.`}
         </Banner>
       ) : null}
+      {test.missingQuestions.length ? (
+        <Banner tone="warn" live={false} title={`${SOURCE_LABEL} did not send ${test.missingQuestions.length} of the business’s own questions`}>
+          {test.via === 'download'
+            ? `Missing: ${test.missingQuestions.join(', ')}. With automatic updates on, Koala would clear the answers to ${test.missingQuestions.length === 1 ? 'it' : 'them'} on every appointment it updates. Turn them on only if that is fine; the office can keep importing the CSV by hand instead.`
+            : `Missing: ${test.missingQuestions.join(', ')}. Read from the appointment list, an update keeps the answers each appointment already has; new appointments come without them until the download can be used.`}
+        </Banner>
+      ) : null}
       {needs ? (
         <Banner tone="warn" live={false} title={`${plural(needs, 'name')} new to Koala, waiting for a choice`}>
           {[

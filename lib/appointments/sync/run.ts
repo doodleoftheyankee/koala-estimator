@@ -25,7 +25,7 @@ import { addDays, nyStartOfDay } from '@/lib/jobs/dates';
 import { buildPreview, type ImportPreview } from '@/lib/office/appointmentImport';
 import { loadExisting, loadImportContext, type ImportContext } from '../importData';
 import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImportRow, type ExistingAppointment, type ImportWindow } from '../plan';
-import { SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
+import { headerKey, SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
 import { cleanMessage, fetchServiceMinderAppointments, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
 import { COLUMNS_USED, columnsReliedOn, planSync, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan, type SyncPlanInput } from './plan';
@@ -174,6 +174,20 @@ async function credentials(deps: RunDeps): Promise<Credentials> {
     };
   }
   return { ok: true, apiKey, userId: c.sm_user_id, savedAt: c.saved_at };
+}
+
+/**
+ * The business's own questions (custom_fields' labels) the stored appointments have answers to that
+ * the data has no column for, by name in first-seen order.
+ */
+function questionsNotSent(sent: readonly string[], existing: readonly ExistingAppointment[]): string[] {
+  const has = new Set(sent.map(headerKey));
+  const out = new Map<string, string>();
+  for (const e of existing) {
+    if (e.source !== SOURCE) continue;
+    for (const label of Object.keys(e.custom_fields)) if (!has.has(headerKey(label)) && !out.has(headerKey(label))) out.set(headerKey(label), label);
+  }
+  return [...out.values()];
 }
 
 /** A test whose key was replaced (or disconnected) while it ran. */
@@ -385,6 +399,11 @@ export type TestOutcome =
       downloadProblem: string | null;
       /** Columns the office's CSV has (and Koala uses) that ServiceMinder's API did not send. */
       missingColumns: StandardColumn[];
+      /**
+       * The business's own questions the appointments here have answers to that ServiceMinder did not
+       * send (an update from the download would clear those answers; one from the list keeps them).
+       */
+      missingQuestions: string[];
       needsChoice: NeedsChoice;
     }
   | { ok: false; kind: SyncErrorKind; error: string };
@@ -462,6 +481,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       incomplete: got.incomplete,
       downloadProblem: got.downloadProblem?.message ?? null,
       missingColumns: COLUMNS_USED.filter((col) => !plan.parse.columns.includes(col)),
+      missingQuestions: questionsNotSent(plan.parse.customColumns, existing),
       needsChoice: plan.needsChoice,
     };
   } catch (e) {

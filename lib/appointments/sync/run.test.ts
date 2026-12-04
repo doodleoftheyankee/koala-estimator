@@ -576,6 +576,24 @@ describe('testServiceMinderConnection', () => {
     expect(store.tests[0]!.columns).not.toContain('Notes');
   });
 
+  it("names the business's own questions the appointments here have answers to that ServiceMinder did not send", async () => {
+    const { planSync, syncWindow } = await import('./plan');
+    const stored = planSync({ csv: SAMPLE, window: syncWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
+    if (!stored.ok) throw new Error(stored.message);
+    store.existing = stored.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
+    mock.set({ scenario: { dropColumns: ['Attic access', 'How did you hear about us?'] } });
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.missingQuestions).toEqual(['How did you hear about us?', 'Attic access']);
+    // Their answers are what an update would change: the preview counts those four appointments as changed.
+    expect(r.preview.counts.updated).toBe(4);
+    // A download that has them: nothing to say.
+    mock.set({ scenario: { dropColumns: [] } });
+    const again = await testServiceMinderConnection(deps());
+    if (!again.ok) throw new Error(again.error);
+    expect(again.missingQuestions).toEqual([]);
+  });
+
   it('lists the names that need a choice', async () => {
     store.saved = { services: [], people: [], parts: [] };
     const r = await testServiceMinderConnection(deps());
