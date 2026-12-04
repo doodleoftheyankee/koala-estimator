@@ -269,6 +269,11 @@ export function TestPreview({ test }: { test: Tested }) {
           {test.downloadProblem}
         </Banner>
       ) : null}
+      {test.empty ? (
+        <Banner tone="warn" live={false} title={`${SOURCE_LABEL} sent no appointments for these days`}>
+          {test.empty}
+        </Banner>
+      ) : null}
       {!test.complete ? (
         <Banner tone="warn" live={false} title={test.part ? 'Part of the download came: only the appointments in it would be checked' : 'Not complete: nothing would be marked removed'}>
           {test.incomplete}

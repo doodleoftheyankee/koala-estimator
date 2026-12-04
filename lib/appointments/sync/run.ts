@@ -208,6 +208,30 @@ function safeWords(e: unknown, creds: { apiKey: string; userId: string } | null)
 type Planned = { ok: true; plan: Extract<SyncPlan, { ok: true }>; existing: ExistingAppointment[] } | { ok: false; kind: SyncErrorKind; message: string };
 
 /**
+ * The Ids of the rows ServiceMinder sent that could not be read: an update keeps their bookings as
+ * Koala has them (p_hold.keep), never marks them removed, and the test's preview does the same.
+ */
+const leftOutIds = (plan: Extract<SyncPlan, { ok: true }>) => [...new Set(plan.parse.leftOut.map((r) => r.externalId))];
+
+/**
+ * No row for the window, from data not known to be complete or from a part of the download that held
+ * nothing at all: an update has nothing to apply and marks nothing removed (said as partial).
+ */
+function nothingToApply(plan: Extract<SyncPlan, { ok: true }>, got: { complete: boolean; ids: IdRange | null }): boolean {
+  if (plan.rows.length > 0) return false;
+  const readNothing = plan.outsideWindow + plan.parse.cancelled.length + plan.parse.leftOut.length === 0;
+  return !got.complete || (got.ids !== null && readNothing);
+}
+
+/**
+ * Complete data with no row for the window while Koala has bookings on its days: an update changes
+ * nothing (an empty download would mark them all removed), and the test says so instead of
+ * previewing them as removed.
+ */
+const emptyWords = (booked: number, done: 'nothing was changed' | 'an update would change nothing') =>
+  `${SOURCE_LABEL} sent no appointments for these days, but Koala has ${booked} booked on them, so ${done} (an empty download would mark them all removed).`;
+
+/**
  * The plan with what Koala has stored (the window's booked appointments and those with the data's
  * Ids), so a booking moved off the window's days is moved, not marked removed. The data is read
  * once to know its Ids, then planned with what is stored.
@@ -303,7 +327,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
     : null;
   // Rows ServiceMinder sent that could not be read: what Koala has for them is kept (never marked
   // removed for want of a row), and the owner and the office are told which (Ids only: no customer).
-  const leftOut = [...new Set(plan.parse.leftOut.map((r) => r.externalId))];
+  const leftOut = leftOutIds(plan);
   const one = leftOut.length === 1;
   const leftOutWords = leftOut.length
     ? `${plural(leftOut.length, 'appointment')} ${SOURCE_LABEL} sent could not be read (${idList(leftOut)}), so ${one ? 'it was' : 'they were'} left out and kept as ${one ? 'it was' : 'they were'} in Koala, not marked removed. Check ${one ? 'it' : 'them'} in ${SOURCE_LABEL}.`
@@ -329,24 +353,15 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
     notes(
       `${got.incomplete ?? ''} Every appointment numbered ${ids.to === null ? `${ids.from} or higher` : ids.from === 0 ? `up to ${ids.to}` : `${ids.from} to ${ids.to}`} was checked: new and changed ones came in, and any no longer in ${SOURCE_LABEL} was marked removed. The others come with ${ids.to === null ? 'the next update, which reads the download from the start' : 'the next update'}.`.trim(),
     );
-  if (plan.rows.length === 0) {
+  // Not complete, or a part of the download with nothing in it at all: nothing to apply.
+  if (nothingToApply(plan, got)) {
     const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0, held: 0 });
-    // Not complete, or a part of the download with nothing in it at all: nothing to apply.
-    const readNothing = plan.outsideWindow + plan.parse.cancelled.length + plan.parse.leftOut.length === 0;
-    if (!got.complete || (!whole && readNothing)) {
-      return { ...NOTHING, ...base, status: 'partial', error_kind: 'incomplete', error: partialWords(), counts: zero, needs_choice: plan.needsChoice };
-    }
+    return { ...NOTHING, ...base, status: 'partial', error_kind: 'incomplete', error: partialWords(), counts: zero, needs_choice: plan.needsChoice };
   }
   if (plan.rows.length === 0 && whole) {
     const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0, held: 0 });
     const booked = await deps.store.countScheduled(window);
-    if (booked > 0) {
-      return failed(
-        'empty',
-        `${SOURCE_LABEL} sent no appointments for these days, but Koala has ${booked} booked on them, so nothing was changed (an empty download would mark them all removed).`,
-        base,
-      );
-    }
+    if (booked > 0) return failed('empty', emptyWords(booked, 'nothing was changed'), base);
     return { ...NOTHING, ...base, status: 'ok', error_kind: okKind, error: okWords(), counts: zero, needs_choice: plan.needsChoice };
   }
 
@@ -405,6 +420,8 @@ export type TestOutcome =
        */
       missingQuestions: string[];
       needsChoice: NeedsChoice;
+      /** ServiceMinder sent no appointment for these days while Koala has some booked: an update would change nothing (why, in words). */
+      empty: string | null;
     }
   | { ok: false; kind: SyncErrorKind; error: string };
 
@@ -444,17 +461,27 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     const planned = await planWithStored(deps.store, ctx.context, { csv: got.csv, window, timeZone: tz, expectedColumns: null, via: got.via });
     if (!planned.ok) return fail(planned.kind, planned.message);
     const { plan, existing } = planned;
+    // What the first update would do with this data, by the update's own rules (runServiceMinderSync).
     let diff = null;
+    let empty: string | null = null;
     if (plan.rows.length > 0 || got.complete) {
       // As an update would apply it: what the data does not carry is kept as stored.
       diff = diffAgainstExisting(withStoredFields(plan.rows, existing, plan.notCarried.fields), existing, window, { timeZone: tz });
-      // Data not known to be complete marks nothing removed; part of the download, only what has its Ids.
-      if (!got.complete) diff = { ...diff, removed: 0, removedRows: [] };
-      else if (got.ids) {
-        const { from, to } = got.ids;
-        const inPart = diff.removedRows.filter((e) => /^\d{1,15}$/.test(e.external_id) && Number(e.external_id) >= from && (to === null || Number(e.external_id) <= to));
-        diff = { ...diff, removed: inPart.length, removedRows: inPart };
+      // A booking whose row could not be read is kept (p_hold.keep); data not known to be complete
+      // marks nothing removed; part of the download, only what has its Ids.
+      const keep = new Set(leftOutIds(plan));
+      const inPart = (e: ExistingAppointment) =>
+        !got.ids || (/^\d{1,15}$/.test(e.external_id) && Number(e.external_id) >= got.ids.from && (got.ids.to === null || Number(e.external_id) <= got.ids.to));
+      let removedRows = got.complete && !nothingToApply(plan, got) ? diff.removedRows.filter((e) => !keep.has(e.external_id) && inPart(e)) : [];
+      // No row for the window while Koala has bookings on its days: an update changes nothing.
+      if (plan.rows.length === 0 && got.complete && got.ids === null) {
+        const booked = await deps.store.countScheduled(window);
+        if (booked > 0) {
+          empty = emptyWords(booked, 'an update would change nothing');
+          removedRows = [];
+        }
       }
+      diff = { ...diff, removed: removedRows.length, removedRows };
     }
     const preview = buildPreview({
       filename: got.via === 'download' ? `${SOURCE_LABEL}'s download` : `${SOURCE_LABEL}'s appointment list`,
@@ -483,6 +510,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       missingColumns: COLUMNS_USED.filter((col) => !plan.parse.columns.includes(col)),
       missingQuestions: questionsNotSent(plan.parse.customColumns, existing),
       needsChoice: plan.needsChoice,
+      empty,
     };
   } catch (e) {
     return fail('error', `The test stopped: ${safeWords(e, creds)}.`);

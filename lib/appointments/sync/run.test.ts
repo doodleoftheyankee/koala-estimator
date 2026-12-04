@@ -551,6 +551,50 @@ describe('testServiceMinderConnection', () => {
     expect(r.preview.counts).toEqual({ added: 0, updated: 0, unchanged: 6, removed: 0 });
   });
 
+  // What the preview says the first update would mark removed is what it marks removed: a booking
+  // whose row could not be read is kept (p_hold.keep), and an empty download changes nothing.
+  const storedAsSample = async () => {
+    const { planSync, syncWindow } = await import('./plan');
+    const s = planSync({ csv: SAMPLE, window: syncWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
+    if (!s.ok) throw new Error(s.message);
+    return s.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
+  };
+
+  it('a row ServiceMinder sent that cannot be read: the preview keeps its booking, as the update does, never shows it removed', async () => {
+    store.existing = await storedAsSample();
+    // ServiceMinder sends install 90003 with a start Koala cannot read.
+    mock.set({ csv: SAMPLE.replace('12/2/2026 7:00:00 AM', 'TBD') });
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.complete).toBe(true);
+    expect(r.preview.counts).toEqual({ added: 0, updated: 0, unchanged: 5, removed: 0 });
+    expect(r.preview.removed).toEqual([]);
+    // The update keeps it too.
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.hold.keep).toEqual(['90003']);
+  });
+
+  it('an empty download while appointments are booked: the preview marks nothing removed and says the update would change nothing', async () => {
+    store.existing = await storedAsSample();
+    store.scheduledInWindow = 6;
+    mock.set({ csv: SAMPLE.split(/\r?\n/)[0] + '\r\n' });
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r.preview.counts).toEqual({ added: 0, updated: 0, unchanged: 0, removed: 0 });
+    expect(r.preview.removed).toEqual([]);
+    expect(r.empty).toMatch(/sent no appointments for these days, but Koala has 6 booked on them, so an update would change nothing/);
+    // The update says the same, and applies nothing.
+    await runServiceMinderSync('now', deps());
+    expect(store.applied).toHaveLength(0);
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'empty' });
+    // Nothing booked here: nothing to say.
+    store.existing = [];
+    store.scheduledInWindow = 0;
+    const none = await testServiceMinderConnection(deps());
+    if (!none.ok) throw new Error(none.error);
+    expect(none.empty).toBeNull();
+  });
+
   it('part of a big download: the preview marks removed only appointments with the Ids it read', async () => {
     // Page 1 (90001 to 90003) comes; page 2 is not ready. Those stored from page 2 are not marked removed.
     const { planSync, syncWindow } = await import('./plan');

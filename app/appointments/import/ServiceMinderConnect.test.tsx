@@ -95,6 +95,7 @@ describe('Test connection: what came, and what an update would check', () => {
     missingColumns: [],
     missingQuestions: [],
     needsChoice: { services: [], people: [] },
+    empty: null,
   };
 
   it('complete: no warning about what would be marked removed', () => {
@@ -118,6 +119,14 @@ describe('Test connection: what came, and what an update would check', () => {
     const list = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query', missingQuestions }} />));
     expect(list).toContain('an update keeps the answers each appointment already has');
     expect(text(renderToStaticMarkup(<TestPreview test={TESTED} />))).not.toContain('own questions');
+  });
+
+  it('an empty download while Koala has bookings on these days: an update would change nothing, and says why', () => {
+    const empty = 'ServiceMinder sent no appointments for these days, but Koala has 6 booked on them, so an update would change nothing (an empty download would mark them all removed).';
+    const html = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, empty }} />));
+    expect(html).toContain('ServiceMinder sent no appointments for these days');
+    expect(html).toContain(empty);
+    expect(text(renderToStaticMarkup(<TestPreview test={TESTED} />))).not.toContain('sent no appointments');
   });
 
   it('part of a big download: only the appointments in it would be checked', () => {
