@@ -140,9 +140,13 @@ if [ -n "$(q $A "select 1 from pg_proc where proname = 'sync_booked_jobs'")" ]; 
                     or has_function_privilege('authenticated', 'attach_booked_quotes(uuid[], uuid[])', 'execute')
                     or has_function_privilege('anon', 'link_job_quote(uuid, uuid)', 'execute')
                     or has_function_privilege('anon', 'unlink_job_quote(uuid)', 'execute')
+                    or has_function_privilege('anon', 'split_job_booking(uuid, uuid)', 'execute')
+                    or not has_function_privilege('authenticated', 'split_job_booking(uuid, uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'booked_job_forward(uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'job_lets_quote_wait(jobs)', 'execute')
                     or not has_function_privilege('authenticated', 'link_job_quote(uuid, uuid)', 'execute')")
   if [ "$BJ_FN" != f ]; then echo "  BOOKED JOB FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
-  echo "  sync_booked_jobs, refresh_booked_job and attach_booked_quotes: never a signed-in user or the public; link_job_quote and unlink_job_quote: signed-in users only"
+  echo "  sync_booked_jobs, refresh_booked_job, attach_booked_quotes, booked_job_forward and job_lets_quote_wait: never a signed-in user or the public; link_job_quote, unlink_job_quote and split_job_booking: signed-in users only"
 fi
 # Satellite lookups (20261202000001_roof_lookup_choices.sql): the public has nothing; signed-in users
 # read (RLS decides which) and update only the house check and the choices; only the server writes the rest.
