@@ -310,6 +310,45 @@ end $$;
 \echo '  ok R5 D1 a signed quote never moves by itself onto another install of the customer'
 
 -- ---------------------------------------------------------------------------
+-- R5 D4 "An office-cancelled job that a ServiceMinder change brings back beside a later job of the
+-- same install the crew already started is never joined". A started job takes a job of its install
+-- not started that falls on its days, whichever begins first.
+-- ---------------------------------------------------------------------------
+-- Ari (R5-41, 5 Finch Way): booked in 3 days; the office cancels in Koala only; the customer is
+-- booked again in 5 days (a new appointment, a job of its own) and the crew starts it; the office
+-- then moves the old appointment onto that day too.
+select pg_temp.put('r5f', '85600001', 'R5-41', 3, 'Ari Sample', '555-010-0541', '5 Finch Way', :'ca');
+select pg_temp.import('r5f');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('r5f', '85600001'), 'cancelled'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.put('r5f', '85600002', 'R5-41', 5, 'Ari Sample', '555-010-0541', '5 Finch Way', :'ca');
+select pg_temp.import('r5f');
+select set_config('r5.ari_old', pg_temp.job_of('r5f', '85600001')::text, false);
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('r5f', '85600002'), 'in_progress'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r5f', '85600001', jsonb_build_object('starts_at', pg_temp.at(5)));
+select pg_temp.import('r5f');
+do $$ declare s jobs := pg_temp.job('r5f', '85600002'); begin
+  assert pg_temp.job_of('r5f', '85600001') = s.id, 'the old appointment joins the started job';
+  assert s.status = 'in_progress' and s.scheduled_start = pg_temp.day(5) and s.booking_flag is null, 'started, on its day: ' || row_to_json(s)::text;
+  assert current_setting('r5.ari_old')::uuid = any (s.merged_job_ids) and not exists (select 1 from jobs where id = current_setting('r5.ari_old')::uuid),
+    'the reopened job is merged into it (a phone holding it forwards)';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin assert pg_temp.crew_cards('r5f') = 1, 'crew A: one card for 5 Finch Way'; end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
+\echo '  ok R5 D4 a job brought back beside the started job of its install joins it'
+
+-- ---------------------------------------------------------------------------
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

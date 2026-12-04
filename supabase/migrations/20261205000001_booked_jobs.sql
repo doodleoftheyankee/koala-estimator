@@ -521,14 +521,15 @@ revoke all on function booked_job_forward(uuid) from public, anon, authenticated
 -- booking so that two jobs of one install are within 7 days of one another, a job comes back
 -- (reopened by the office or by a change in ServiceMinder) beside another job of the install booked
 -- meanwhile, or a day is booked that carries a started job on to a later job of its install booked
--- before it, the two become one, while at most one is started and at most one has a quote, unless
--- the office made them two jobs (split_job_booking: one per signed quote). The
--- bookings of the later job go on the earlier one (on the started one; else on the one with the
--- quote, if either has it; on p_job when p_keep, as the office's Reopen does); the emptied job,
--- which has no actuals and no blower door test on the server, is removed, its notes for the crew
--- kept on the job that stays, and its id too (merged_job_ids): a crew phone that still holds it,
--- with actuals or a test typed offline, sends them to the job that stays (booked_job_forward).
--- Audited. Returns the job that stays. Only reads appointments.
+-- before it, or a job not started falls on a started job's days (whichever begins first: one
+-- brought back beside the job the crew started meanwhile), the two become one, while at most one is
+-- started and at most one has a quote, unless the office made them two jobs (split_job_booking: one
+-- per signed quote). The bookings of the later job go on the earlier one (on the started one; else
+-- on the one with the quote, if either has it; on p_job when p_keep, as the office's Reopen does);
+-- the emptied job, which has no actuals and no blower door test on the server, is removed, its
+-- notes for the crew kept on the job that stays, and its id too (merged_job_ids): a crew phone
+-- that still holds it, with actuals or a test typed offline, sends them to the job that stays
+-- (booked_job_forward). Audited. Returns the job that stays. Only reads appointments.
 -- -----------------------------------------------------------------------------
 create or replace function merge_booked_job(p_job uuid, p_keep boolean default false) returns uuid
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -556,27 +557,50 @@ begin
        order by (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id
                   where b.job_id = x.id and booking_is_active(a)), x.id
     loop
-      -- The earlier job (by its first booking still booked) must take the later one's first booking.
-      if (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = o.id and booking_is_active(a))
-         < (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = k.id and booking_is_active(a)) then
-        v_early := o; v_late := k;
+      if (k.started_at is null) <> (o.started_at is null) then
+        -- One of the two is started: it stays, whichever begins first, and takes the other (with no
+        -- quote) when that one falls on its days or carries it on (booked_job_takes: on or before its
+        -- last day, or within 2 working days after it), and, beginning before it, ends within 2
+        -- working days of its first day (a job brought back, by the office or a ServiceMinder change,
+        -- beside the job the crew started meanwhile).
+        if k.started_at is not null then v_keep := k; v_drop := o; else v_keep := o; v_drop := k; end if;
+        continue when v_drop.quote_id is not null;
+        select a.* into v_late_first
+          from job_bookings b join appointments a on a.id = b.appointment_id
+         where b.job_id = v_drop.id and booking_is_active(a)
+         order by a.starts_at, a.source, a.external_id
+         limit 1;
+        continue when not booked_job_takes(v_keep.id, v_late_first);
+        continue when (v_late_first.starts_at at time zone business_time_zone())::date
+                        < (select min((a.starts_at at time zone business_time_zone())::date)
+                             from job_bookings b join appointments a on a.id = b.appointment_id
+                            where b.job_id = v_keep.id and booking_is_active(a))
+                  and not booking_carries_on((select max(d)
+                                                from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
+                                               where b.job_id = v_drop.id and booking_is_active(a)),
+                                             (select min((a.starts_at at time zone business_time_zone())::date)
+                                                from job_bookings b join appointments a on a.id = b.appointment_id
+                                               where b.job_id = v_keep.id and booking_is_active(a)));
       else
-        v_early := k; v_late := o;
-      end if;
-      select a.* into v_late_first
-        from job_bookings b join appointments a on a.id = b.appointment_id
-       where b.job_id = v_late.id and booking_is_active(a)
-       order by a.starts_at, a.source, a.external_id
-       limit 1;
-      continue when not booked_job_takes(v_early.id, v_late_first);
-      if k.started_at is not null or o.started_at is not null then
-        -- A started job stays: it takes a later job of its install, with no quote, that carries it on.
-        continue when v_early.started_at is null or v_late.quote_id is not null;
-        v_keep := v_early; v_drop := v_late;
-      elsif o.quote_id is not null or (k.quote_id is null and not p_keep and v_early.id = o.id) then
-        v_keep := o; v_drop := k;
-      else
-        v_keep := k; v_drop := o;
+        -- Neither started: the earlier job (by its first booking still booked) must take the later
+        -- one's first booking.
+        if (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = o.id and booking_is_active(a))
+           < (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id where b.job_id = k.id and booking_is_active(a)) then
+          v_early := o; v_late := k;
+        else
+          v_early := k; v_late := o;
+        end if;
+        select a.* into v_late_first
+          from job_bookings b join appointments a on a.id = b.appointment_id
+         where b.job_id = v_late.id and booking_is_active(a)
+         order by a.starts_at, a.source, a.external_id
+         limit 1;
+        continue when not booked_job_takes(v_early.id, v_late_first);
+        if o.quote_id is not null or (k.quote_id is null and not p_keep and v_early.id = o.id) then
+          v_keep := o; v_drop := k;
+        else
+          v_keep := k; v_drop := o;
+        end if;
       end if;
       continue when exists (select 1 from job_actuals x where x.job_id = v_drop.id)
                  or exists (select 1 from blower_door_tests t where t.job_id = v_drop.id);
