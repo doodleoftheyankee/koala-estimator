@@ -389,6 +389,62 @@ do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R4 a quote on a job the office cancelled waits once ServiceMinder no longer has the booking'
 
 -- ---------------------------------------------------------------------------
+-- R4 "Cancel and rebook in ServiceMinder more than 7 days later, saved in ONE import: the new job
+-- never gets the quote". A quote its job's cancellation frees is put on its job in the same import.
+-- ---------------------------------------------------------------------------
+select pg_temp.quote(31, 'Casey', '(555) 010-0431', '50 Echo St');
+select pg_temp.visit('r4d', '84400001', 'R4-31', -5, 'Casey Sample', '555-010-0431', '50 Echo St');
+select pg_temp.import('r4d');
+select pg_temp.link_visit('r4d', '84400001', 31);
+select pg_temp.sign(31);
+select pg_temp.put('r4d', '84400002', 'R4-31', 10, 'Casey Sample', '555-010-0431', '50 Echo St', :'ca');
+select pg_temp.import('r4d');
+do $$ begin assert (pg_temp.job('r4d', '84400002')).quote_id = pg_temp.qid(31), 'the quote on the install by itself'; end $$;
+select set_config('r4.casey_old', pg_temp.job_of('r4d', '84400002')::text, false);
+-- One import: the install off, and booked again 14 days later as a new appointment.
+select pg_temp.drop_row('r4d', '84400002');
+select pg_temp.put('r4d', '84400003', 'R4-31', 24, 'Casey Sample', '555-010-0431', '50 Echo St', :'ca');
+select pg_temp.import('r4d');
+do $$ begin
+  assert (select status from jobs where id = current_setting('r4.casey_old')::uuid) = 'cancelled', 'the old job is cancelled';
+  assert (pg_temp.job('r4d', '84400003')).quote_id = pg_temp.qid(31), 'the job booked again has the quote, in the same import';
+  assert not exists (select 1 from booked_quote_pairs() where quote_id = pg_temp.qid(31)), 'nothing left waiting';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+-- Drew (52 Echo St): the crew started today's install; the customer stopped it, and ServiceMinder
+-- dropped it and booked it again in 3 weeks. The started job keeps the quote (flagged) until the
+-- office cancels it: then the quote goes on the install booked again.
+select pg_temp.quote(32, 'Drew', '(555) 010-0432', '52 Echo St');
+select pg_temp.visit('r4d', '84400011', 'R4-32', -5, 'Drew Sample', '555-010-0432', '52 Echo St');
+select pg_temp.put('r4d', '84400012', 'R4-32', 0, 'Drew Sample', '555-010-0432', '52 Echo St', :'ca');
+select pg_temp.import('r4d');
+select pg_temp.link_visit('r4d', '84400011', 32);
+select pg_temp.sign(32);
+select set_config('r4.drew_old', pg_temp.job_of('r4d', '84400012')::text, false);
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin perform crew_set_job_status(pg_temp.job_of('r4d', '84400012'), 'in_progress'); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.drop_row('r4d', '84400012');
+select pg_temp.put('r4d', '84400013', 'R4-32', 21, 'Drew Sample', '555-010-0432', '52 Echo St', :'ca');
+select pg_temp.import('r4d');
+do $$ begin
+  assert pg_temp.quote_job(32) = current_setting('r4.drew_old')::uuid
+     and (select booking_flag from jobs where id = current_setting('r4.drew_old')::uuid) = 'booking_removed', 'the started job keeps the quote, flagged';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ begin perform crew_set_job_status(current_setting('r4.drew_old')::uuid, 'cancelled'); end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (pg_temp.job('r4d', '84400013')).quote_id = pg_temp.qid(32), 'cancelled by the office: the quote goes on the install booked again';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+\echo '  ok R4 cancelled and booked again in one import: the quote follows'
+
+-- ---------------------------------------------------------------------------
 -- R4 "Adding a day to a started job sets a permanent 'Booking moved' flag that nobody can clear".
 -- A started job keeps its first day; days added or taken off after it follow the bookings, and only
 -- a moved first day or another crew is flagged.

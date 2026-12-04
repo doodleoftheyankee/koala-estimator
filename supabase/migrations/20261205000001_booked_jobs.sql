@@ -709,7 +709,8 @@ revoke all on function attach_booked_quotes(uuid[], uuid[]) from public, anon, a
 -- -----------------------------------------------------------------------------
 -- The import's trigger: at commit (so a file's rows are all in, whatever their order), every
 -- install not yet on a job goes on one; the job of the changed booking follows it; and a quote goes
--- on its job when the chain allows (a job made or reopened, a visit linked to an estimate).
+-- on its job when the chain allows (a job made or reopened, a visit linked to an estimate, a quote
+-- its job's cancellation let go: cancelled and booked again in one import, whichever row comes first).
 -- -----------------------------------------------------------------------------
 create or replace function tg_appointments_booked_job() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -732,6 +733,9 @@ begin
   if v_job is not null and refresh_booked_job(v_job, v_changed) then
     v_jobs := v_jobs || v_job;
   end if;
+  -- The job of the changed booking let its quote go (its last booking removed): the quote may go on
+  -- the job booked again, made by this import's sync above.
+  v_quotes := v_quotes || array(select j.quote_id from jobs j where j.id = v_job and job_lets_quote_wait(j));
   -- One install, one job: the job of the changed booking, and a job made or reopened, joins another
   -- open job of the same install it is now within 7 days of (merge_booked_job).
   v_jobs := array(select distinct merge_booked_job(x) from unnest(v_jobs || v_job) x where x is not null);
@@ -955,6 +959,8 @@ begin
     elsif p_status in ('completed', 'cancelled') then
       -- A later booking (a return visit) is a job of its own, still on the crew's phone.
       perform split_booked_job(p_job_id);
+      -- Cancelled with nothing booked in ServiceMinder: its quote may go on the install booked again.
+      perform attach_booked_quotes(array(select j.quote_id from jobs j where j.id = p_job_id and job_lets_quote_wait(j)), '{}');
     end if;
   end if;
   return jsonb_build_object('id', v.id, 'status', v.status, 'started_at', v.started_at, 'completed_at', v.completed_at);
