@@ -10,9 +10,9 @@ import 'server-only';
 //   4. plan the rows exactly as the office's import does (plan.ts), never guessing a new name;
 //   5. apply them through the import (appointments_apply_sync): appointments missing from the data
 //      are marked removed only when the data is complete (for part of the download, only those with
-//      the Ids its pages hold; the next update reads on from there), and an appointment Koala changed after the
-//      data was asked for (by the office's import or another update, from newer data) is held as it
-//      is, so data kept from an earlier run never takes anything back;
+//      the Ids its pages hold; the next update reads on from there), and an appointment Koala
+//      changed after the data was asked for (by the office's import or another update, from newer
+//      data) is held as it is, so data kept from an earlier run never takes anything back;
 //   6. record the outcome (appointment_sync_finish): counts, the names that need a choice, any row
 //      that could not be read (kept as it was: never marked removed for it), and any error in plain
 //      words. Never the key; the audit log gets counts only.

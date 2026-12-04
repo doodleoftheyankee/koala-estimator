@@ -1,10 +1,9 @@
 'use client';
 // Automatic updates from ServiceMinder on the Schedule page (/appointments), for the owner and the
 // office: "Last updated 10:32 AM", what went wrong in plain words, how many rows had a problem, the
-// names that need a choice
-// (with the way to choose), and Sync now. An update that is due or running when the page opens is
-// started by the server (lib/appointments/sync/server.ts startAutoSync); the page reloads its list
-// a little later, a few times at most, to show what came in.
+// names that need a choice (with the way to choose), and Sync now. An update that is due or running
+// when the page opens is started by the server (lib/appointments/sync/server.ts startAutoSync); the
+// page reloads its list a little later, a few times at most, to show what came in.
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
