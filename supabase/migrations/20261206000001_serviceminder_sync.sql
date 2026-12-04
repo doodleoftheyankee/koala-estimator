@@ -95,7 +95,8 @@ comment on column appointment_sync_state.test_ok_at is 'The last successful Test
 comment on column appointment_sync_state.expected_columns is
   'The download''s standard columns when automatic updates were turned on: an update whose download lost one of them writes nothing (it would clear that column).';
 comment on column appointment_sync_state.last_success_at is 'The last run that read ServiceMinder and applied what it read: "Last updated".';
-comment on column appointment_sync_state.last_complete is 'Whether the last run''s data was known to be complete (only then is anything marked removed).';
+comment on column appointment_sync_state.last_complete is
+  'Whether the last run''s data was known to be complete for every appointment. Only complete data marks anything removed; part of the download (last_error_kind part_checked) only among the Ids it holds.';
 comment on column appointment_sync_state.needs_choice is
   '{services: [...], people: [...]}: names in ServiceMinder with no saved choice (a service''s kind, a person''s team member). Never guessed: their appointments wait for the office''s choice.';
 comment on column appointment_sync_state.pending_download is
