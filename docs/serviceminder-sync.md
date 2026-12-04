@@ -98,7 +98,7 @@ sees these buttons.
 | ServiceMinder did not answer / is having trouble | ServiceMinder is down or slow. Nothing changed; Koala tries again (next app opening after 5 minutes, or Sync now). |
 | Part of ServiceMinder's download came in | A big download, read a part (a page) at a time: the appointments in the pages that came were all checked; the next update reads on from the page ServiceMinder was still preparing. Nothing to do. |
 | ServiceMinder was still preparing the download | Big accounts take time. Koala waits on the same download next time instead of asking for another. That download is as old as when it was asked for, so whatever changed in Koala since (an import by hand, or an update that read the appointment list meanwhile) is newer and is left as it is: a booking is never moved back to an older time or marked removed by it. |
-| ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on (it would clear it). Nothing was updated. Test the connection again; turn on again if the preview is right. (Only the download is checked this way: when the appointment list is read instead, a column it lacks is kept as it was on each appointment, and the status says which.) |
+| ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on: a standard column or one of the business's own questions (an update would clear it on every appointment), or its status column (a cancelled appointment it still lists would be booked again). Nothing was updated. Test the connection again; turn on again if the preview is right. (Only the download is checked this way: when the appointment list is read instead, a column it lacks is kept as it was on each appointment, and the status says which.) |
 | ServiceMinder sent no appointments | An empty download while appointments are booked: nothing was changed (it would have marked them all removed). |
 | Some appointments from ServiceMinder could not be read | ServiceMinder sent a row Koala cannot read (a start that is not a date and time, no service, a comma out of place). That appointment was left out and kept as it was in Koala (never marked removed for it); the message gives its ServiceMinder Id. Fix it in ServiceMinder; the next update reads it. |
 | "… rows ServiceMinder sent had a problem in the last update" | The count of rows that were left out or used without something (for example an install with no crew, which crews do not see). Importing a download of the same days by hand lists each one in its preview. |
@@ -151,6 +151,8 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
 - How a cancelled appointment appears. If the download has a Status (or Cancelled) column, a row it
   calls cancelled, deleted or void is left out and, on a complete update, marked removed. If not, a
   cancelled appointment simply drops out of the download, which a complete update also marks removed.
+  The test records the status column and the business's own question columns with the standard ones;
+  a download that later lacks one of them (renamed or dropped in ServiceMinder) updates nothing.
 - That a ResultCode of 0 means success (any other ResultCode, with its Message, is an error).
 - The appointment list's field names (only used when the download cannot be had).
 

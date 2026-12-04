@@ -37,6 +37,8 @@ import {
   type ProfileLite,
 } from '../plan';
 import {
+  headerKey,
+  isStatusHeader,
   nameKey,
   narrowParse,
   parseServiceMinderExport,
@@ -53,6 +55,18 @@ import {
  * not used): a download without one of them would clear it on every appointment it updates.
  */
 export const COLUMNS_USED: readonly StandardColumn[] = STANDARD_COLUMNS.filter((c) => !['ActualStart', 'ActualDuration', 'EnRouteDisplay', 'GeoZones'].includes(c));
+const NOT_USED = new Set(STANDARD_COLUMNS.filter((c) => !COLUMNS_USED.includes(c)).map(headerKey));
+
+/**
+ * The columns of a download an update relies on, as Test connection records them (test_columns,
+ * kept as expected_columns when automatic updates are turned on): the standard ones, the status
+ * column (without it a cancelled appointment the download still lists is read as booked) and the
+ * business's own questions (without one, its answers are cleared). A download that later lacks one
+ * writes nothing (planSync: columns_changed).
+ */
+export function columnsReliedOn(parse: ServiceMinderParse): string[] {
+  return [...parse.columns, ...parse.statusColumns, ...parse.customColumns];
+}
 
 /**
  * Who is on an appointment: the lead, the helpers, the team member and the crew, decided together
@@ -155,7 +169,7 @@ export interface SyncPlanInput {
   profiles: readonly ProfileLite[];
   crews: readonly CrewLite[];
   crewMembers: readonly CrewMemberLite[];
-  /** The download's standard columns when automatic updates were turned on (null: not checked, as on a test). */
+  /** The download's columns when automatic updates were turned on (columnsReliedOn; null: not checked, as on a test). */
   expectedColumns: readonly string[] | null;
   /** The download, or the appointment list (which never stops for a column it lacks: notCarried). */
   via: 'download' | 'query';
@@ -194,12 +208,19 @@ export function planSync(input: SyncPlanInput): SyncPlan {
   }
   // The columns the update was turned on with are the download's: the list's are another matter.
   if (input.expectedColumns && input.via === 'download') {
-    const missing = input.expectedColumns.filter((c) => (COLUMNS_USED as readonly string[]).includes(c) && !(all.columns as readonly string[]).includes(c));
+    const present = new Set(columnsReliedOn(all).map(headerKey));
+    const missing = input.expectedColumns.filter((c) => !NOT_USED.has(headerKey(c)) && !present.has(headerKey(c)));
     if (missing.length) {
+      const status = missing.filter((c) => isStatusHeader(headerKey(c)));
+      const cleared = missing.filter((c) => !isStatusHeader(headerKey(c)));
+      const why = [
+        cleared.length ? `it would clear ${status.length ? (cleared.length === 1 ? cleared[0] : list(cleared)) : cleared.length === 1 ? 'it' : 'them'} on every appointment` : null,
+        status.length ? `without ${cleared.length ? `the ${list(status)} column${status.length === 1 ? '' : 's'}` : status.length === 1 ? 'it' : 'them'} a cancelled appointment would be booked again` : null,
+      ];
       return {
         ok: false,
         kind: 'columns_changed',
-        message: `${SOURCE_LABEL}'s download has no ${list(missing)} column${missing.length === 1 ? '' : 's'} any more, so nothing was updated (it would clear ${missing.length === 1 ? 'it' : 'them'} on every appointment). The owner can test the connection again and turn automatic updates back on.`,
+        message: `${SOURCE_LABEL}'s download has no ${list(missing)} column${missing.length === 1 ? '' : 's'} any more, so nothing was updated (${why.filter(Boolean).join(', and ')}). The owner can test the connection again and turn automatic updates back on.`,
       };
     }
   }

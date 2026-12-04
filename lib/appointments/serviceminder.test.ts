@@ -393,6 +393,14 @@ describe('parseServiceMinderExport: the columns found and cancelled appointments
     }
   });
 
+  it('names the status column and the business\'s own question columns it found, as the file writes them', () => {
+    expect(parse(withStatus('Appointment Status', 'Scheduled', 'Cancelled')).statusColumns).toEqual(['Appointment Status']);
+    expect(parse(withStatus('IsCanceled', 'false', 'true')).statusColumns).toEqual(['IsCanceled']);
+    expect(parse(withStatus('Status', 'Scheduled', 'Cancelled')).customColumns).toEqual([]);
+    expect(parse(SAMPLE).statusColumns).toEqual([]);
+    expect(parse(SAMPLE).customColumns).toEqual(['How did you hear about us?', 'Attic access']);
+  });
+
   it('leaves the cancelled row out of the names and days, and the manual CSV (no status column) has none', () => {
     const r = parse(withStatus('Status', 'Scheduled', 'Cancelled').replace('Evaluation,12/2', 'Other Service,12/2'));
     expect(r.serviceNames).toEqual(['Evaluation']);
@@ -421,6 +429,7 @@ describe('narrowParse', () => {
     expect(december.peopleNames).toEqual(['Kendall Crewman', 'Riley Tester']);
     expect([december.firstDay, december.lastDay]).toEqual(['2026-12-02', '2026-12-05']);
     expect(december.columns).toEqual(all.columns);
+    expect([december.statusColumns, december.customColumns]).toEqual([['Status'], []]);
   });
 
   it('keeps the problems of kept rows and of rows with no day, never those of rows on other days', () => {

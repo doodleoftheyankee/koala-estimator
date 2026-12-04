@@ -178,6 +178,31 @@ describe('planSync: what is never written', () => {
     expect(plan({ csv: noNotes, expectedColumns: STANDARD_COLUMNS.filter((c) => c !== 'Notes') }).ok).toBe(true);
   });
 
+  // The status column (without it a cancelled appointment the download still lists is booked again)
+  // and the business's own questions (without one, its answers are cleared) are columns the update
+  // relies on too.
+  it('a download that lost the status column, or a question, the update was turned on with', () => {
+    const header = 'Id,Service,ScheduledStart,Name,Notes,Status,Attic access';
+    const rows = ['1,Evaluation,12/1/2026 8:15:00 AM,Alex Sample,,Scheduled,Pull-down stairs', '2,Evaluation,12/2/2026 8:15:00 AM,Sam Placeholder,,Cancelled,'];
+    const file = (h: string) => [h, ...rows].join('\r\n') + '\r\n';
+    const expectedColumns = ['Id', 'Service', 'ScheduledStart', 'Name', 'Notes', 'Status', 'Attic access'];
+    const kept = plan({ csv: file(header), expectedColumns });
+    expect(kept.ok).toBe(true);
+    if (kept.ok) expect(kept.parse.cancelled.map((c) => c.externalId)).toEqual(['2']);
+    // ServiceMinder renames its status column: read as a question, the cancelled install would be booked again.
+    const renamed = plan({ csv: file(header.replace(',Status,', ',Slot Status,')), expectedColumns });
+    expect(renamed).toMatchObject({ ok: false, kind: 'columns_changed' });
+    if (!renamed.ok) expect(renamed.message).toMatch(/no Status column any more, so nothing was updated \(without it a cancelled appointment would be booked again\)/);
+    const noQuestion = plan({ csv: file(header.replace(',Attic access', ',Other question')), expectedColumns });
+    expect(noQuestion).toMatchObject({ ok: false, kind: 'columns_changed' });
+    if (!noQuestion.ok) expect(noQuestion.message).toMatch(/no Attic access column any more, so nothing was updated \(it would clear it on every appointment\)/);
+    const both = plan({ csv: file(header.replace(',Status,', ',Slot Status,').replace(',Notes,', ',Remarks,')), expectedColumns });
+    expect(both.ok).toBe(false);
+    if (!both.ok) expect(both.message).toMatch(/no Notes and Status columns any more, so nothing was updated \(it would clear Notes on every appointment, and without the Status column a cancelled appointment would be booked again\)/);
+    // Turned on without them (the test saw none): it goes ahead.
+    expect(plan({ csv: file(header.replace(',Status,', ',Slot Status,')), expectedColumns: ['Id', 'Service', 'ScheduledStart', 'Name', 'Notes'] }).ok).toBe(true);
+  });
+
   it('the download carries every column: nothing is kept from what is stored', () => {
     const s = plan();
     if (!s.ok) throw new Error(s.message);

@@ -321,6 +321,33 @@ describe('runServiceMinderSync', () => {
     expect(last().error).toMatch(/no Notes column/);
   });
 
+  it('the status column and the questions the test saw: an update stops when the download loses one', async () => {
+    // The API's download has a status column (which the office's CSV does not).
+    mock.set({ scenario: { addColumns: { Status: { '90002': 'Cancelled', '90001': 'Scheduled' } } } });
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(store.tests[0]!.columns).toEqual([...STANDARD_COLUMNS, 'Status', 'How did you hear about us?', 'Attic access']);
+    // Turned on: the columns the test saw are the ones later updates expect.
+    store.state.expected_columns = store.tests[0]!.columns;
+    await runServiceMinderSync('now', deps());
+    expect(store.applied).toHaveLength(1);
+    expect(last()).toMatchObject({ status: 'ok', counts: { cancelled: 1 } });
+    // ServiceMinder renames its status column: the cancelled install would be read as booked.
+    mock.set({ scenario: { addColumns: { 'Slot Status': { '90002': 'Cancelled', '90001': 'Scheduled' } } } });
+    t += 16 * 60_000;
+    await runServiceMinderSync('open', deps());
+    expect(store.applied).toHaveLength(1);
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed' });
+    expect(last().error).toMatch(/no Status column/);
+    // Or drops one of the business's own questions: its answers would be cleared.
+    mock.set({ scenario: { addColumns: { Status: { '90002': 'Cancelled' } }, dropColumns: ['Attic access'] } });
+    t += 16 * 60_000;
+    await runServiceMinderSync('open', deps());
+    expect(store.applied).toHaveLength(1);
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed' });
+    expect(last().error).toMatch(/no Attic access column/);
+  });
+
   it('names that need a choice are recorded as a warning, and their appointments new to Koala wait', async () => {
     store.saved = { ...SAVED, services: [{ name: 'Evaluation', kind: 'estimate' }] };
     await runServiceMinderSync('open', deps());
@@ -468,7 +495,8 @@ describe('testServiceMinderConnection', () => {
     expect(r.via).toBe('download');
     expect(r.complete).toBe(true);
     expect(r.missingColumns).toEqual([]);
-    expect(store.tests).toEqual([{ ok: true, columns: [...STANDARD_COLUMNS], savedAt: SAVED_AT }]);
+    // The columns an update relies on: the standard ones and the business's own questions.
+    expect(store.tests).toEqual([{ ok: true, columns: [...STANDARD_COLUMNS, 'How did you hear about us?', 'Attic access'], savedAt: SAVED_AT }]);
   });
 
   it('previews the days the update covers, so what it would mark removed is what the first update marks removed', async () => {

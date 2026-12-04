@@ -91,6 +91,10 @@ export interface ServiceMinderParse {
   cancelled: CancelledRow[];
   /** The standard columns the file has, in STANDARD_COLUMNS order (none when it could not be read). */
   columns: StandardColumn[];
+  /** The file's status or cancelled columns, as its header writes them (the office's CSV has none). */
+  statusColumns: string[];
+  /** The business's own question columns (the custom fields' labels), in file order. */
+  customColumns: string[];
   /** Distinct services, people (agents and additional agents) and parts, in first-seen order. */
   serviceNames: string[];
   peopleNames: string[];
@@ -141,6 +145,11 @@ const STATUS_HEADERS = new Set(['status', 'appointmentstatus']);
 const CANCELLED_FLAG_HEADERS = new Set(['cancelled', 'canceled', 'iscancelled', 'iscanceled', 'deleted', 'isdeleted']);
 const CANCELLED_STATUS = /cancel|delet|\bvoid/i;
 const YES = /^(true|yes|y|1|x)$/i;
+
+/** A status or cancelled column's header (as headerKey writes it): what tells a cancelled appointment. */
+export function isStatusHeader(key: string): boolean {
+  return STATUS_HEADERS.has(key) || CANCELLED_FLAG_HEADERS.has(key);
+}
 
 /** A header as it is matched: case, spaces and punctuation do not count ("Scheduled Start" = "ScheduledStart"). */
 export function headerKey(header: string): string {
@@ -197,7 +206,15 @@ function distinct(values: Iterable<string>): string[] {
   return [...seen.values()];
 }
 
-function result(rows: ParsedAppointment[], problems: ImportProblem[], cancelled: CancelledRow[] = [], columns: StandardColumn[] = [], leftOut: LeftOutRow[] = []): ServiceMinderParse {
+function result(
+  rows: ParsedAppointment[],
+  problems: ImportProblem[],
+  cancelled: CancelledRow[] = [],
+  columns: StandardColumn[] = [],
+  leftOut: LeftOutRow[] = [],
+  statusColumns: string[] = [],
+  customColumns: string[] = [],
+): ServiceMinderParse {
   const days = rows.map((r) => r.localDay).sort();
   return {
     rows,
@@ -205,6 +222,8 @@ function result(rows: ParsedAppointment[], problems: ImportProblem[], cancelled:
     leftOut,
     cancelled,
     columns,
+    statusColumns,
+    customColumns,
     serviceNames: distinct(rows.map((r) => r.service)),
     peopleNames: distinct(rows.flatMap((r) => [...(r.agentName ? [r.agentName] : []), ...r.additionalAgents])),
     partNames: distinct(rows.flatMap((r) => r.parts)),
@@ -232,6 +251,7 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
   const labels = new Set<string>();
   const statusAt: number[] = [];
   const flagAt: number[] = [];
+  const statusColumns: string[] = [];
   header.fields.forEach((raw, index) => {
     const name = raw.replace(/\s+/g, ' ').trim();
     const key = headerKey(name);
@@ -240,6 +260,7 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
       at.set(std, index);
       return;
     }
+    if (STATUS_HEADERS.has(key) || CANCELLED_FLAG_HEADERS.has(key)) statusColumns.push(name);
     if (STATUS_HEADERS.has(key)) return void statusAt.push(index);
     if (CANCELLED_FLAG_HEADERS.has(key)) return void flagAt.push(index);
     let label = name || `Column ${index + 1}`;
@@ -361,7 +382,15 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
       customFields,
     });
   }
-  return result(rows, problems, cancelled, columns, leftOut);
+  return result(
+    rows,
+    problems,
+    cancelled,
+    columns,
+    leftOut,
+    statusColumns,
+    custom.map((c) => c.label),
+  );
 }
 
 /**
@@ -382,5 +411,7 @@ export function narrowParse(parse: ServiceMinderParse, keepDay: (localDay: strin
     parse.cancelled.filter(keep),
     parse.columns,
     parse.leftOut,
+    parse.statusColumns,
+    parse.customColumns,
   );
 }

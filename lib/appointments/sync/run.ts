@@ -28,7 +28,7 @@ import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImpo
 import { SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
 import { cleanMessage, fetchServiceMinderAppointments, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
-import { COLUMNS_USED, planSync, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan, type SyncPlanInput } from './plan';
+import { COLUMNS_USED, columnsReliedOn, planSync, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan, type SyncPlanInput } from './plan';
 import { openApiKey } from './sealKey';
 
 export type { SyncTrigger };
@@ -441,7 +441,8 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       choices: {},
       dayOf: (iso) => businessDate(iso, tz) ?? iso.slice(0, 10),
     });
-    const columns = [...plan.parse.columns];
+    // What an update relies on: the standard columns, the status column and the business's own questions.
+    const columns = columnsReliedOn(plan.parse);
     if (!(await deps.store.recordTest(true, columns, c.savedAt))) return { ok: false, kind: 'key_changed', error: KEY_CHANGED };
     return {
       ok: true,
@@ -453,7 +454,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       part: got.complete && got.ids !== null,
       incomplete: got.incomplete,
       downloadProblem: got.downloadProblem?.message ?? null,
-      missingColumns: COLUMNS_USED.filter((col) => !columns.includes(col)),
+      missingColumns: COLUMNS_USED.filter((col) => !plan.parse.columns.includes(col)),
       needsChoice: plan.needsChoice,
     };
   } catch (e) {
