@@ -5,7 +5,9 @@
 // the office links it. These are the suggestions the office sees ("Possible match"): the booked jobs
 // with no quote whose booking has the same ServiceMinder customer as a visit linked to the estimate,
 // or the same phone, email or house (street, unit and ZIP) as the estimate's customer. Only a
-// suggestion: the office checks the house and taps Link. Pure.
+// suggestion: the office checks the house and taps Link. A job that already has a quote is offered
+// when it has more than one booking: a second quote for the house, booked the same week, goes on
+// the booking the office makes a job of its own. Pure.
 import { matchedOn, type MatchFields } from '@/lib/appointments/matchKeys';
 import type { JobStatus } from './status';
 
@@ -57,7 +59,11 @@ export interface WaitingQuote {
   signedJobId: string | null;
 }
 
-/** A booked job with no quote, as the suggestions read it. */
+/**
+ * A booked job a waiting quote may be for, as the suggestions read it: one with no quote, or one with
+ * a quote already and more than one booking (hasQuote: one of its bookings may be the second quote's,
+ * once the office makes it a job of its own; never linked as it is).
+ */
 export interface OpenBookedJob {
   jobId: string;
   status: JobStatus;
@@ -70,6 +76,8 @@ export interface OpenBookedJob {
   match: MatchFields;
   /** The ServiceMinder customers of its bookings (contactKey). */
   contacts: string[];
+  /** It has a signed quote already: the office makes the right booking a job of its own first. */
+  hasQuote: boolean;
 }
 
 export interface PossibleMatch<T> {
@@ -95,7 +103,13 @@ export function possibleJobs(quote: WaitingQuote, jobs: readonly OpenBookedJob[]
     .filter((j) => j.status === 'scheduled' || j.status === 'in_progress')
     .map((j) => ({ item: j, reasons: matchReasons(quote, j) }))
     .filter((m) => m.reasons.length > 0)
-    .sort((a, b) => rank(b.reasons) - rank(a.reasons) || (a.item.scheduledStart ?? '').localeCompare(b.item.scheduledStart ?? '') || a.item.jobId.localeCompare(b.item.jobId));
+    .sort(
+      (a, b) =>
+        rank(b.reasons) - rank(a.reasons) ||
+        Number(a.item.hasQuote) - Number(b.item.hasQuote) ||
+        (a.item.scheduledStart ?? '').localeCompare(b.item.scheduledStart ?? '') ||
+        a.item.jobId.localeCompare(b.item.jobId),
+    );
 }
 
 /** The waiting quotes a booked job with no quote may be for, the likeliest first (then the latest signed). */

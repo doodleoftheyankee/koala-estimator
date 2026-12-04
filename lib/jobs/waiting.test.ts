@@ -29,6 +29,7 @@ const job = (id: string, over: Partial<OpenBookedJob> = {}): OpenBookedJob => ({
   service: 'Attic Insulation',
   match: { phone: '(555) 010-0199', email: null, street: '9 Other Rd', zip: '19711' },
   contacts: [],
+  hasQuote: false,
   ...over,
 });
 
@@ -69,6 +70,15 @@ describe('possible matches', () => {
   it('never suggests a completed or cancelled job', () => {
     const same = { match: { phone: '(555) 010-0141' } };
     expect(possibleJobs(quote(), [job('done', { ...same, status: 'completed' }), job('off', { ...same, status: 'cancelled' }), job('on', { ...same, status: 'in_progress' })]).map((m) => m.item.jobId)).toEqual(['on']);
+  });
+
+  it('offers a job that already has a quote, of more than one booking (a second quote’s booking can be made a job of its own), never to Link as it is', () => {
+    const same = { match: { phone: '(555) 010-0141', street: '40 Example Rd', zip: '19711' } };
+    const ranked = possibleJobs(quote(), [job('taken', { ...same, hasQuote: true }), job('open', { ...same, scheduledStart: '2027-01-30' })]);
+    expect(ranked.map((m) => [m.item.jobId, m.item.hasQuote])).toEqual([
+      ['open', false],
+      ['taken', true],
+    ]);
   });
 
   it('a booked job lists the quotes it may be for, the latest signed first among equals', () => {

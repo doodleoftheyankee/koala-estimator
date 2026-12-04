@@ -16,6 +16,7 @@ import {
   jobIdForm,
   linkQuoteForm,
   scheduleForm,
+  splitBookingForm,
   statusForm,
   unlinkQuoteForm,
   valuesChanged,
@@ -122,6 +123,37 @@ export async function linkQuote(_prev: ActionResult | null, fd: FormData): Promi
   refresh(job_id);
   if (from) revalidatePath(`/jobs/${from}`);
   return success('Quote linked. The crew sees the signed scope on this job after their next sync.');
+}
+
+/**
+ * Makes one booking of a booked job a job of its own (split_job_booking: owner and office, audited),
+ * so a second signed quote for the same house, booked the same week, can be linked to it. The two
+ * jobs are never merged again; neither is deleted, so a crew phone keeps the job it has. Opens the
+ * new job, where its Possible match lists the quote.
+ */
+export async function splitBooking(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  const s = await staff();
+  if (!s) return failure(await actionRefusal(NOT_STAFF));
+  const parsed = parseWith(splitBookingForm, formToObject(fd));
+  if (!parsed.ok) return failure(parsed.error);
+  const { job_id, appointment_id } = parsed.data;
+  const res = await s.db.rpc('split_job_booking', { p_job: job_id, p_appointment: appointment_id });
+  if (res.error) {
+    if (res.error.code === 'P0002') return failure('That job or booking was not found. Reload the page.');
+    if (res.error.code === '42501') return failure(NOT_STAFF);
+    if (res.error.code === '22023') {
+      if (/at least one/.test(res.error.message)) return failure('A job keeps at least one booking.');
+      if (/began on/.test(res.error.message)) return failure('The crew started this job: it keeps the day it began on.');
+      if (/no longer in ServiceMinder/.test(res.error.message)) return failure('That booking is no longer in ServiceMinder. Import again, then reload the page.');
+      return failure('Only a job not completed or cancelled can be split. Reload the page.');
+    }
+    return failure(`Making the booking a job of its own failed: ${res.error.message}`);
+  }
+  const created = typeof res.data === 'string' ? res.data : null;
+  refresh(job_id);
+  if (!created) return success('Done. Reload the page.');
+  refresh(created);
+  redirect(`/jobs/${created}`, RedirectType.push);
 }
 
 /**

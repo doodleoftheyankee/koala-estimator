@@ -220,6 +220,90 @@ do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R4 a carry-on day after a weekend joins the started job; a day that bridges the gap makes one job'
 
 -- ---------------------------------------------------------------------------
+-- R4 "A second signed quote for the same house, installed the same week, can never go on any job".
+-- The office makes a booking a job of its own (split_job_booking), and links the second quote to
+-- it; an import never puts the two together again.
+-- ---------------------------------------------------------------------------
+-- Rory (R4-11), 100 Juliet St: the attic estimate made from the visit, a crawlspace estimate at the
+-- door. Both signed; the attic booked in 10 days and the crawlspace 2 days later, same service.
+select pg_temp.quote(11, 'Rory', '(555) 010-0411', '100 Juliet St');
+select pg_temp.quote(12, 'Rory', '(555) 010-0411', '100 Juliet St');
+select pg_temp.visit('r4g', '84200001', 'R4-11', -5, 'Rory Sample', '555-010-0411', '100 Juliet St');
+select pg_temp.import('r4g');
+select pg_temp.link_visit('r4g', '84200001', 11);
+select pg_temp.sign(11);
+select pg_temp.sign(12);
+select pg_temp.put('r4g', '84200002', 'R4-11', 10, 'Rory Sample', '555-010-0411', '100 Juliet St', :'ca', '{"notes": "Attic"}');
+select pg_temp.put('r4g', '84200003', 'R4-11', 12, 'Rory Sample', '555-010-0411', '100 Juliet St', :'ca', '{"notes": "Crawlspace"}');
+select pg_temp.import('r4g');
+do $$ begin
+  assert pg_temp.job_of('r4g', '84200002') = pg_temp.job_of('r4g', '84200003') and (pg_temp.job('r4g', '84200002')).quote_id = pg_temp.qid(11),
+    'one job of both days, with the attic quote (the visit''s)';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare ok boolean := false; begin
+  begin
+    perform split_job_booking(pg_temp.job_of('r4g', '84200002'), pg_temp.appt('r4g', '84200003'));
+  exception when insufficient_privilege then ok := true;
+  end;
+  assert ok, 'a crew cannot split a job';
+end $$;
+select pg_temp.as_who(:'office');
+do $$ declare v_new uuid; r jsonb; begin
+  v_new := split_job_booking(pg_temp.job_of('r4g', '84200002'), pg_temp.appt('r4g', '84200003'));
+  assert v_new = pg_temp.job_of('r4g', '84200003') and v_new <> pg_temp.job_of('r4g', '84200002'), 'the crawlspace day is a job of its own';
+  assert (pg_temp.job('r4g', '84200003')).scheduled_start = pg_temp.day(12) and (pg_temp.job('r4g', '84200003')).quote_id is null,
+    'on its day, with no quote yet';
+  assert (pg_temp.job('r4g', '84200002')).scheduled_days = 1 and (pg_temp.job('r4g', '84200002')).quote_id = pg_temp.qid(11),
+    'the attic job keeps its day and its quote';
+  r := link_job_quote(v_new, pg_temp.qid(12));
+  assert (pg_temp.job('r4g', '84200003')).quote_id = pg_temp.qid(12), 'Link: the crawlspace quote goes on it';
+end $$;
+do $$ declare ok boolean := false; begin
+  begin
+    perform split_job_booking(pg_temp.job_of('r4g', '84200003'), pg_temp.appt('r4g', '84200003'));
+  exception when invalid_parameter_value then ok := true;
+  end;
+  assert ok, 'a job keeps at least one booking';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- The office unlinks the crawlspace quote; ServiceMinder moves the crawlspace a day earlier; the
+-- office cancels, reopens and links again: never one job again.
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin r := unlink_job_quote(pg_temp.job_of('r4g', '84200003')); end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r4g', '84200003', jsonb_build_object('starts_at', pg_temp.at(11)));
+select pg_temp.import('r4g');
+do $$ begin
+  assert pg_temp.job_of('r4g', '84200003') <> pg_temp.job_of('r4g', '84200002'), 'moved, with no quote: still a job of its own';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := crew_set_job_status(pg_temp.job_of('r4g', '84200003'), 'cancelled');
+  r := crew_set_job_status(pg_temp.job_of('r4g', '84200003'), 'scheduled');
+  r := link_job_quote(pg_temp.job_of('r4g', '84200003'), pg_temp.qid(12));
+end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('r4g') = 2, 'crew A: a card for each quote''s day';
+  assert (select count(distinct job_id) from crew_job_view where job_id = any (pg_temp.jobs_of('r4g'))) = 2, 'each with its signed scope';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert pg_temp.job_of('r4g', '84200003') <> pg_temp.job_of('r4g', '84200002') and (pg_temp.job('r4g', '84200003')).scheduled_start = pg_temp.day(11)
+     and (pg_temp.job('r4g', '84200003')).quote_id = pg_temp.qid(12), 'still two jobs, the crawlspace on its new day with its quote';
+  assert (select count(*) from audit_log where action = 'job.booking_split' and row_id = pg_temp.job_of('r4g', '84200002')::text) = 1, 'audited';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+\echo '  ok R4 the office gives a second quote''s booking a job of its own'
+
+-- ---------------------------------------------------------------------------
 -- R4 "Adding a day to a started job sets a permanent 'Booking moved' flag that nobody can clear".
 -- A started job keeps its first day; days added or taken off after it follow the bookings, and only
 -- a moved first day or another crew is flagged.
@@ -380,6 +464,8 @@ do $$ declare f text; begin
     assert not has_function_privilege('authenticated', f, 'execute'), format('signed-in users cannot run %s', f);
     assert not has_function_privilege('anon', f, 'execute'), format('nor can the public: %s', f);
   end loop;
+  assert has_function_privilege('authenticated', 'split_job_booking(uuid, uuid)', 'execute')
+     and not has_function_privilege('anon', 'split_job_booking(uuid, uuid)', 'execute'), 'split_job_booking: signed-in users only (the office and the owner, inside)';
 end $$;
 \echo '  ok R4 the new functions are the server''s own'
 

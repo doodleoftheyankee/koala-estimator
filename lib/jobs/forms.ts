@@ -32,6 +32,12 @@ export const linkQuoteForm = z.object({
   quote_id: uuidField('Quote'),
 });
 
+/** Make one booking of a booked job a job of its own (split_job_booking), for a second signed quote. */
+export const splitBookingForm = z.object({
+  job_id: uuidField('Job'),
+  appointment_id: uuidField('Booking'),
+});
+
 /** Take the quote off a booked job (unlink_job_quote): it waits for a booking again. */
 export const unlinkQuoteForm = z.object({
   job_id: uuidField('Job'),

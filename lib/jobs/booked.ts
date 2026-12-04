@@ -100,6 +100,19 @@ export function shownBooking(bookings: readonly JobBooking[]): JobBooking | null
   return sorted.find((b) => b.active) ?? sorted[sorted.length - 1] ?? null;
 }
 
+/**
+ * The bookings the office may make a job of their own (split_job_booking), for a second signed quote
+ * at the house booked the same week: each still booked, of a job not completed or cancelled that
+ * keeps another booked; never the day a started job began on.
+ */
+export function splittableBookings(job: { status: string; startedAt: string | null; bookings: readonly JobBooking[] }): Set<string> {
+  if (job.status !== 'scheduled' && job.status !== 'in_progress') return new Set();
+  const active = sortBookings(job.bookings).filter((b) => b.active);
+  if (active.length < 2) return new Set();
+  const first = active[0]!;
+  return new Set(active.filter((b) => !(job.startedAt && time(b) <= time(first))).map((b) => b.id));
+}
+
 /** True when the job's date, days and crew follow its ServiceMinder bookings (read-only in Koala). */
 export function followsBooking(bookings: readonly JobBooking[]): boolean {
   return bookings.some((b) => b.active);

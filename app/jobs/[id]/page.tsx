@@ -17,9 +17,9 @@ import { formatVariance, varianceTone } from '@/lib/jobs/variance';
 import type { ProductCode, ProductUnit } from '@/lib/pricing';
 import { ActionForm, ToggleInput } from '../../admin/pricing/ActionForm';
 import { NumberField, TextField } from '../../admin/pricing/fields';
-import { changeStatus, linkQuote, saveActual, saveCrewNotes, saveSchedule, setExcluded, unlinkQuote, unverifyActuals, verifyActuals } from '../actions';
+import { changeStatus, linkQuote, saveActual, saveCrewNotes, saveSchedule, setExcluded, splitBooking, unlinkQuote, unverifyActuals, verifyActuals } from '../actions';
 import { loadCrewCopy, loadCrews, loadFollowsServiceMinder, loadJob, loadPossibleQuotes, type JobDetail } from '../data';
-import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, followsBooking, FOLLOWS_BOOKING_TEXT, type JobBooking } from '@/lib/jobs/booked';
+import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, followsBooking, FOLLOWS_BOOKING_TEXT, splittableBookings, type JobBooking } from '@/lib/jobs/booked';
 import { matchText, type PossibleMatch, type WaitingQuote } from '@/lib/jobs/waiting';
 import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
@@ -603,9 +603,12 @@ function QuoteCard({ job, possible }: { job: JobDetail; possible: Array<Possible
 /**
  * The ServiceMinder bookings the job is made of: each with its day, time, crew and service, and
  * whether ServiceMinder still has it. Read-only: each import keeps them up to date (a job booked in
- * ServiceMinder is its bookings; the office never moves one).
+ * ServiceMinder is its bookings; the office never moves one). With more than one booked, the office
+ * may make one a job of its own: a second signed quote for the house, booked the same week, then
+ * goes on it (split_job_booking).
  */
 function BookingCard({ job, today }: { job: JobDetail; today: string }) {
+  const splittable = splittableBookings(job);
   return (
     <Card aria-labelledby="bookings-title">
       <h2 id="bookings-title" className="mb-1 text-lg font-semibold text-slate-900">
@@ -620,9 +623,22 @@ function BookingCard({ job, today }: { job: JobDetail; today: string }) {
         {job.bookings.map((b) => (
           <li key={b.id} className="py-3" data-booking={b.id}>
             <BookingLine booking={b} today={today} />
+            {splittable.has(b.id) ? (
+              <div className="mt-2">
+                <ActionForm action={splitBooking} readOnly={false} submitLabel="Make it a job of its own" submitVariant="secondary">
+                  <input type="hidden" name="job_id" value={job.id} />
+                  <input type="hidden" name="appointment_id" value={b.id} />
+                </ActionForm>
+              </div>
+            ) : null}
           </li>
         ))}
       </ul>
+      {splittable.size ? (
+        <p className="mt-2 text-sm text-slate-600">
+          A second signed quote for this house, booked on another of these days? Make that day a job of its own, then link the quote there. Koala never puts the two back together.
+        </p>
+      ) : null}
     </Card>
   );
 }

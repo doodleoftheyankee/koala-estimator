@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
-import { listRowSchema, openJobRowSchema, toListItem, toOpenBookedJob, toWaitingQuote, waitingRowSchema } from './data';
+import { listRowSchema, offeredForWaiting, openJobRowSchema, toListItem, toOpenBookedJob, toWaitingQuote, waitingRowSchema } from './data';
 
 const JOB = '11111111-1111-4111-8111-1111111111c1';
 const APPT1 = '33333333-3333-4333-8333-3333333333c1';
@@ -164,6 +164,28 @@ describe('signed, waiting for a booking', () => {
       service: 'Attic Insulation',
       contacts: ['serviceminder:80000041'],
       match: { phone: '(555) 010-0142', email: 'alex.sample@example.com', street: '12 Example Rd', zip: '19711' },
+      hasQuote: false,
     });
+  });
+
+  it('a booked job with a quote is offered only with more than one booking still booked (one may be a second quote’s)', () => {
+    const row = (quote: string | null, n: number, removed = 0) =>
+      openJobRowSchema.parse({
+        id: JOB,
+        status: 'scheduled',
+        scheduled_start: '2027-01-04',
+        quote_id: quote,
+        crew: { name: 'Crew A' },
+        bookings: [
+          ...Array.from({ length: n }, (_, i) => ({ appointment_id: [APPT1, APPT2][i], linked_at: null, appointment: appointment({ id: [APPT1, APPT2][i] }) })),
+          ...Array.from({ length: removed }, () => ({ appointment_id: APPT2, linked_at: null, appointment: appointment({ id: APPT2, status: 'removed' }) })),
+        ],
+      });
+    expect(offeredForWaiting(row(null, 1))).toBe(true);
+    expect(offeredForWaiting(row(QUOTE, 1))).toBe(false);
+    expect(offeredForWaiting(row(QUOTE, 1, 1))).toBe(false);
+    expect(offeredForWaiting(row(QUOTE, 2))).toBe(true);
+    expect(toOpenBookedJob(row(QUOTE, 2)).hasQuote).toBe(true);
+    expect(offeredForWaiting(row(null, 0))).toBe(false);
   });
 });

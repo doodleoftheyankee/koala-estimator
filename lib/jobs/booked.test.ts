@@ -1,6 +1,6 @@
 // A job's ServiceMinder bookings as the office reads them. Made-up people and example streets only.
 import { describe, expect, it } from 'vitest';
-import { followsBooking, jobBookingsSchema, shownBooking } from './booked';
+import { followsBooking, jobBookingsSchema, shownBooking, splittableBookings } from './booked';
 
 const appt = (id: string, over: Record<string, unknown> = {}) => ({
   appointment_id: id,
@@ -44,5 +44,28 @@ describe('a job’s bookings', () => {
     expect(shownBooking(list)?.id).toBe('11111111-1111-4111-8111-1111111111b3');
     expect(followsBooking(list)).toBe(true);
     expect(followsBooking(list.filter((b) => !b.active))).toBe(false);
+  });
+});
+
+describe('a booking the office can make a job of its own (a second signed quote at the house)', () => {
+  const list = jobBookingsSchema.parse([
+    appt('11111111-1111-4111-8111-1111111111c1', { starts_at: '2027-01-14T14:00:00Z' }),
+    appt('11111111-1111-4111-8111-1111111111c2', { starts_at: '2027-01-16T14:00:00Z' }),
+    appt('11111111-1111-4111-8111-1111111111c3', { starts_at: '2027-01-15T14:00:00Z', status: 'removed' }),
+  ]);
+  const ids = (s: Set<string>) => [...s].sort();
+
+  it('is any booking still booked of an open job that has another', () => {
+    expect(ids(splittableBookings({ status: 'scheduled', startedAt: null, bookings: list }))).toEqual([
+      '11111111-1111-4111-8111-1111111111c1',
+      '11111111-1111-4111-8111-1111111111c2',
+    ]);
+  });
+
+  it('never the day a started job began on, the last booking still booked, or one of a job done or cancelled', () => {
+    expect(ids(splittableBookings({ status: 'in_progress', startedAt: '2027-01-14T13:00:00Z', bookings: list }))).toEqual(['11111111-1111-4111-8111-1111111111c2']);
+    expect(ids(splittableBookings({ status: 'scheduled', startedAt: null, bookings: list.slice(0, 1) }))).toEqual([]);
+    expect(ids(splittableBookings({ status: 'completed', startedAt: '2027-01-14T13:00:00Z', bookings: list }))).toEqual([]);
+    expect(ids(splittableBookings({ status: 'cancelled', startedAt: null, bookings: list }))).toEqual([]);
   });
 });

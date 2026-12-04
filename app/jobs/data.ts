@@ -492,11 +492,21 @@ const openJobRow = z.object({
   id: z.guid(),
   status: z.enum(JOB_STATUSES),
   scheduled_start: z.string().nullable(),
+  quote_id: z.guid().nullable().optional(),
   crew: one(z.object({ name: z.string() })),
   bookings: jobBookingsSchema,
 });
 
-/** A booked job with no quote -> what the suggestions read. */
+/**
+ * A booked job a waiting quote may be for: one with no quote, or one with a quote and more than one
+ * booking still booked (the office may make one of them a job of its own, for a second quote).
+ */
+export function offeredForWaiting(r: z.infer<typeof openJobRow>): boolean {
+  if (r.bookings.length === 0) return false;
+  return !r.quote_id || r.bookings.filter((b) => b.active).length > 1;
+}
+
+/** A booked job -> what the suggestions read. */
 export function toOpenBookedJob(r: z.infer<typeof openJobRow>): OpenBookedJob {
   const b = shownBooking(r.bookings);
   return {
@@ -508,6 +518,7 @@ export function toOpenBookedJob(r: z.infer<typeof openJobRow>): OpenBookedJob {
     crew: r.crew?.name ?? null,
     service: b?.service || null,
     ...bookedAs(r.bookings),
+    hasQuote: !!r.quote_id,
   };
 }
 export const openJobRowSchema = openJobRow;
@@ -516,7 +527,10 @@ export interface Waiting {
   /** Installs are scheduled in ServiceMinder: signed quotes wait for their booked job. */
   followsServiceMinder: boolean;
   quotes: WaitingQuote[];
-  /** The booked jobs with no quote, scheduled or in progress: what a waiting quote may be linked to. */
+  /**
+   * The booked jobs scheduled or in progress a waiting quote may be for: with no quote (Link), or
+   * with a quote and more than one booking (one may be made a job of its own, then linked).
+   */
   jobs: OpenBookedJob[];
   error: string | null;
 }
@@ -524,7 +538,7 @@ export interface Waiting {
 /** More signed quotes than wait at once; a cap on the read. */
 const WAITING_LIMIT = 300;
 
-/** The signed quotes waiting for their booking and the booked jobs with no quote (owner and office), when installs are scheduled in ServiceMinder. */
+/** The signed quotes waiting for their booking and the booked jobs they may be for (owner and office), when installs are scheduled in ServiceMinder. */
 export async function loadWaiting(db: Db): Promise<Waiting> {
   const followsServiceMinder = await loadFollowsServiceMinder(db);
   // Not scheduled in ServiceMinder: signing makes the job, so no quote waits.
@@ -543,8 +557,7 @@ export async function loadWaiting(db: Db): Promise<Waiting> {
       .limit(WAITING_LIMIT),
     db
       .from('jobs')
-      .select(`id, status, scheduled_start, crew:crews(name), ${BOOKINGS_EMBED}`)
-      .is('quote_id', null)
+      .select(`id, status, scheduled_start, quote_id, crew:crews(name), ${BOOKINGS_EMBED}`)
       .in('status', ['scheduled', 'in_progress'])
       .order('scheduled_start', { ascending: true })
       .limit(500),
@@ -557,7 +570,7 @@ export async function loadWaiting(db: Db): Promise<Waiting> {
   return {
     followsServiceMinder,
     quotes: q.data.flatMap((r) => toWaitingQuote(r) ?? []),
-    jobs: j.data.filter((r) => r.bookings.length > 0).map(toOpenBookedJob),
+    jobs: j.data.filter(offeredForWaiting).map(toOpenBookedJob),
     error: null,
   };
 }

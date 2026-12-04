@@ -2,7 +2,7 @@
 // ServiceMinder: each signed quote not yet on a booked job, and the booked jobs it may be for
 // ("Possible match", lib/jobs/waiting.ts), each with a one-tap Link. Not a job: no crew sees it.
 import Link from 'next/link';
-import { Download, Icon, SectionHead, Tag } from '@/components/daymark';
+import { ButtonLink, Download, Icon, SectionHead, Tag } from '@/components/daymark';
 import { formatDateTime, formatMoney } from '@/lib/format';
 import { dayLabel } from '@/lib/jobs/dates';
 import { matchText, possibleJobs, type OpenBookedJob, type WaitingQuote } from '@/lib/jobs/waiting';
@@ -86,11 +86,22 @@ export function WaitingSection({ quotes, jobs, today }: { quotes: readonly Waiti
                             Possible match: {matchText(m.reasons)}
                           </Tag>
                         </p>
+                        {m.item.hasQuote ? (
+                          <p className="mt-1" data-testid="possible-job-has-quote">
+                            It has another signed quote. If one of its days is for this quote, open the job, make that day a job of its own, then Link.
+                          </p>
+                        ) : null}
                       </div>
-                      <ActionForm action={linkQuote} readOnly={false} submitLabel="Link">
-                        <input type="hidden" name="job_id" value={m.item.jobId} />
-                        <input type="hidden" name="quote_id" value={q.quoteId} />
-                      </ActionForm>
+                      {m.item.hasQuote ? (
+                        <ButtonLink href={`/jobs/${m.item.jobId}`} size="sm" prefetch={false}>
+                          Open the job
+                        </ButtonLink>
+                      ) : (
+                        <ActionForm action={linkQuote} readOnly={false} submitLabel="Link">
+                          <input type="hidden" name="job_id" value={m.item.jobId} />
+                          <input type="hidden" name="quote_id" value={q.quoteId} />
+                        </ActionForm>
+                      )}
                     </li>
                   ))}
                 </ul>

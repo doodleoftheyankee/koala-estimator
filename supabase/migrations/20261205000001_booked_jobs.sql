@@ -41,7 +41,9 @@
 --     visit is linked, and when a booked job is made, moved or reopened; the estimate's own house
 --     must be the install's too (booking_house_close). Otherwise the office links it (link_job_quote;
 --     Jobs suggests the possible matches by phone, email and house) and can unlink it
---     (unlink_job_quote; Koala never puts that quote back on that job by itself). Linking only sets
+--     (unlink_job_quote; Koala never puts that quote back on that job by itself). A second signed
+--     quote for the same house, booked the same week, goes on a booking the office makes a job of
+--     its own (split_job_booking; never merged back). Linking only sets
 --     the job's quote, estimate and price; unlinking only clears them. No booked job is ever merged,
 --     deleted or cancelled by linking, so a crew phone's job never disappears. A job signed in Koala
 --     before installs followed ServiceMinder (no booking, never started, no actuals) still lets its
@@ -84,6 +86,7 @@ alter table jobs add constraint jobs_booking_flag_check check (booking_flag in (
 alter table jobs add column if not exists cancelled_by_booking boolean not null default false;
 alter table jobs add column if not exists unlinked_quote_ids uuid[] not null default '{}';
 alter table jobs add column if not exists merged_job_ids uuid[] not null default '{}';
+alter table jobs add column if not exists kept_apart_from uuid[] not null default '{}';
 create index if not exists jobs_merged_job_ids_idx on jobs using gin (merged_job_ids);
 comment on column jobs.booking_flag is
   'Set when the ServiceMinder booking moved after the job started (changed_after_start) or is no longer booked (booking_removed). Cleared when the booking matches again.';
@@ -93,6 +96,8 @@ comment on column jobs.unlinked_quote_ids is
   'Signed quotes the office took off this booked job: Koala never puts one of them back on it by itself (the office may, with Link).';
 comment on column jobs.merged_job_ids is
   'The jobs that became this one (one install, one job; a job signed before installs followed ServiceMinder): a crew phone that still holds one sends its actuals and blower door tests here.';
+comment on column jobs.kept_apart_from is
+  'The jobs the office made of the same install, one per signed quote (split_job_booking): never merged with this one.';
 
 -- -----------------------------------------------------------------------------
 -- The bookings of a job
@@ -462,7 +467,8 @@ revoke all on function booked_job_forward(uuid) from public, anon, authenticated
 -- booking so that two jobs of one install are within 7 days of one another, a job comes back
 -- (reopened by the office or by a change in ServiceMinder) beside another job of the install booked
 -- meanwhile, or a day is booked that carries a started job on to a later job of its install booked
--- before it, the two become one, while at most one is started and at most one has a quote. The
+-- before it, the two become one, while at most one is started and at most one has a quote, unless
+-- the office made them two jobs (split_job_booking: one per signed quote). The
 -- bookings of the later job go on the earlier one (on the started one; else on the one with the
 -- quote, if either has it; on p_job when p_keep, as the office's Reopen does); the emptied job,
 -- which has no actuals and no blower door test on the server, is removed, its notes for the crew
@@ -484,6 +490,7 @@ begin
      where x.id <> k.id and x.status in ('scheduled', 'in_progress')
        and (x.started_at is null or k.started_at is null)
        and (x.quote_id is null or k.quote_id is null)
+       and not (x.id = any (k.kept_apart_from)) and not (k.id = any (x.kept_apart_from))
        and exists (select 1
                      from job_bookings b1 join appointments a1 on a1.id = b1.appointment_id,
                           job_bookings b2 join appointments a2 on a2.id = b2.appointment_id
@@ -528,7 +535,8 @@ begin
              unlinked_quote_ids = array(select distinct u from unnest(v_keep.unlinked_quote_ids || v_drop.unlinked_quote_ids) u order by u)
        where id = v_keep.id;
     end if;
-    update jobs set merged_job_ids = array(select distinct u from unnest(v_keep.merged_job_ids || v_drop.merged_job_ids || v_drop.id) u order by u)
+    update jobs set merged_job_ids = array(select distinct u from unnest(v_keep.merged_job_ids || v_drop.merged_job_ids || v_drop.id) u order by u),
+                    kept_apart_from = array(select distinct u from unnest(v_keep.kept_apart_from || v_drop.kept_apart_from) u order by u)
      where id = v_keep.id;
     delete from jobs where id = v_drop.id;
     perform log_event('job.merged', 'jobs', v_keep.id::text,
@@ -823,6 +831,56 @@ comment on function unlink_job_quote(uuid) is
   'Office and owner: takes the quote off a booked job (it waits for a booking again; Koala never puts it back on this job by itself). Audited.';
 revoke all on function unlink_job_quote(uuid) from public, anon;
 grant execute on function unlink_job_quote(uuid) to authenticated;
+
+-- The office's split (owner and office): one booking of an open job goes on a job of its own, with
+-- no quote, so a second signed quote for the same house (the crawlspace booked two days after the
+-- attic) can be linked to it. The two are never merged again (kept_apart_from). The job keeps at
+-- least one booking still booked, and a started job keeps the day it began on. No job is deleted:
+-- a crew phone keeps the job it has, and gets the new one at its next pull. Audited.
+create or replace function split_job_booking(p_job uuid, p_appointment uuid) returns uuid
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare j jobs; a appointments; v_new uuid;
+begin
+  if not has_role('owner', 'office') then
+    raise exception 'only the office or the owner can make a booking a job of its own' using errcode = '42501';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
+  select * into j from jobs where id = p_job for update;
+  if not found then raise exception 'job not found' using errcode = 'P0002'; end if;
+  select x.* into a from job_bookings b join appointments x on x.id = b.appointment_id
+   where b.job_id = p_job and b.appointment_id = p_appointment;
+  if not found then raise exception 'that booking is not on this job' using errcode = 'P0002'; end if;
+  if j.status not in ('scheduled', 'in_progress') then
+    raise exception 'only a job not completed or cancelled is split' using errcode = '22023';
+  end if;
+  if not booking_is_active(a) then
+    raise exception 'that booking is no longer in ServiceMinder' using errcode = '22023';
+  end if;
+  if not exists (select 1 from job_bookings b join appointments x on x.id = b.appointment_id
+                  where b.job_id = p_job and b.appointment_id <> p_appointment and booking_is_active(x)) then
+    raise exception 'a job keeps at least one booking' using errcode = '22023';
+  end if;
+  if j.started_at is not null
+     and a.starts_at <= (select min(x.starts_at) from job_bookings b join appointments x on x.id = b.appointment_id
+                          where b.job_id = p_job and booking_is_active(x)) then
+    raise exception 'a started job keeps the day it began on' using errcode = '22023';
+  end if;
+  insert into jobs (quote_id, estimate_id, crew_id, status, scheduled_start, scheduled_days, revenue, kept_apart_from)
+  values (null, null, a.crew_id, 'scheduled', (a.starts_at at time zone business_time_zone())::date, 1, null, array[p_job])
+  returning id into v_new;
+  update job_bookings set job_id = v_new where appointment_id = p_appointment;
+  update jobs set kept_apart_from = array_append(array_remove(kept_apart_from, v_new), v_new) where id = p_job;
+  perform log_event('job.booking_split', 'jobs', p_job::text, jsonb_build_object('appointment_id', p_appointment, 'new_job', v_new));
+  perform log_event('job.booked', 'jobs', v_new::text, jsonb_build_object('appointment_id', p_appointment, 'split_from', p_job));
+  perform refresh_booked_job(p_job);
+  perform refresh_booked_job(v_new);
+  perform attach_booked_quotes('{}', array[v_new]);
+  return v_new;
+end $$;
+comment on function split_job_booking(uuid, uuid) is
+  'Office and owner: one booking of an open booked job becomes a job of its own (for a second signed quote at the house); the two are never merged. Audited.';
+revoke all on function split_job_booking(uuid, uuid) from public, anon;
+grant execute on function split_job_booking(uuid, uuid) to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Crews: a job is a crew's when it is assigned to the crew, or one of its bookings still booked is
