@@ -230,7 +230,7 @@ describe('runServiceMinderSync', () => {
 
   it('applies what it read holding every appointment changed in Koala since this run started', async () => {
     await runServiceMinderSync('now', deps());
-    expect(store.applied[0]!.hold).toEqual({ as_of: NOW.toISOString(), fields: [], keep: [], from_id: null, to_id: null });
+    expect(store.applied[0]!.hold).toEqual({ as_of: NOW.toISOString(), fields: [], keep: [], from_id: null, to_id: null, keep_removed: false });
   });
 
   it('a download kept from an earlier run never takes back what Koala has newer: what changed since it was asked for is held', async () => {
@@ -249,7 +249,7 @@ describe('runServiceMinderSync', () => {
     await runServiceMinderSync('open', deps());
     expect(last()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
     const run2 = store.applied[1]!;
-    expect(run2.hold).toEqual({ as_of: kept.asOf, fields: [], keep: [], from_id: null, to_id: null });
+    expect(run2.hold).toEqual({ as_of: kept.asOf, fields: [], keep: [], from_id: null, to_id: null, keep_removed: false });
     expect(Date.parse(run2.hold.as_of)).toBeLessThan(run1.at);
   });
 
@@ -346,6 +346,22 @@ describe('runServiceMinderSync', () => {
     expect(store.applied).toHaveLength(1);
     expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed' });
     expect(last().error).toMatch(/no Attic access column/);
+  });
+
+  it('the list without the status column the update was turned on with: a booking marked removed stays removed', async () => {
+    // Turned on with a download that has a status column; now only the list can be read, and it has none.
+    store.state.expected_columns = [...STANDARD_COLUMNS, 'Status'];
+    mock.set({ scenario: { downloadRefused: true } });
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.hold.keep_removed).toBe(true);
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', error_kind: 'download_fallback' });
+    expect(last().error).toMatch(/cannot tell a cancelled appointment, so one marked removed stays removed/);
+    // A list that has the status column, or an update turned on without one: no need.
+    mock.set({ scenario: { downloadRefused: true, listDrop: [] } });
+    store.state.expected_columns = [...STANDARD_COLUMNS];
+    t += 16 * 60_000;
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[1]!.hold.keep_removed).toBe(false);
   });
 
   it('names that need a choice are recorded as a warning, and their appointments new to Koala wait', async () => {

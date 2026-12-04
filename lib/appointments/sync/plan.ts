@@ -195,6 +195,11 @@ export type SyncPlan =
       outsideWindow: number;
       /** What the data does not carry: kept as stored. */
       notCarried: NotCarried;
+      /**
+       * The data cannot tell a cancelled appointment (the appointment list, without the status column
+       * the update was turned on with): an appointment marked removed stays removed (p_hold.keep_removed).
+       */
+      keepRemoved: boolean;
     }
   | { ok: false; kind: 'unreadable' | 'columns_changed'; message: string };
 
@@ -272,5 +277,6 @@ export function planSync(input: SyncPlanInput): SyncPlan {
     needsChoice: { services, people },
     outsideWindow: all.rows.length - parse.rows.length,
     notCarried: notCarried(all.columns, input.via),
+    keepRemoved: input.via === 'query' && all.statusColumns.length === 0 && (input.expectedColumns ?? []).some((c) => isStatusHeader(headerKey(c))),
   };
 }

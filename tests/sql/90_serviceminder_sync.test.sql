@@ -602,6 +602,35 @@ begin
   assert (select count(*) from appointments where source = 'smsynctest' and status = 'scheduled') = 4, '7002 and S-1, S-3, S-5 stay booked';
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- Data that cannot tell a cancelled appointment (the appointment list, without the status column the
+-- update was turned on with): one marked removed stays removed, whatever the data says; the others
+-- are applied as usual
+-- ---------------------------------------------------------------------------
+select set_config('sm.before_removed', (select string_agg(external_id || ':' || status || ':' || content_hash, ',' order by external_id) from appointments where source = 'smsynctest' and status = 'removed'), false);
+set role service_role;
+-- 7001 (removed) is listed again; 7002 (booked) moved an hour.
+select set_config('sm.a15', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('7001', '2027-03-09T14:00:00Z', 'Lee Sample'), pg_temp.sm_row('7002', '2027-03-10T15:00:00Z', 'Kim Example')),
+  false, '{"keep_removed": true}')::text, false);
+reset role;
+do $$
+declare r jsonb := current_setting('sm.a15')::jsonb;
+begin
+  assert r - 'import_id' = '{"added": 0, "updated": 1, "unchanged": 0, "removed": 0, "complete": false, "held": 1}', '7001 held, 7002 moved: ' || r::text;
+  assert (select string_agg(external_id || ':' || status || ':' || content_hash, ',' order by external_id) from appointments where source = 'smsynctest' and status = 'removed')
+         = current_setting('sm.before_removed'), 'every removed appointment is still removed, as it was';
+  assert (select starts_at from appointments where source = 'smsynctest' and external_id = '7002') = '2027-03-10 15:00:00+00', '7002 moved';
+end $$;
+set role service_role;
+-- Without it, the same data books 7001 again (as the import does).
+select set_config('sm.a16', appointments_apply_sync(current_setting('sm.import')::jsonb, jsonb_build_array(
+  pg_temp.sm_row('7001', '2027-03-09T14:00:00Z', 'Lee Sample')), false)::text, false);
+reset role;
+do $$ begin
+  assert (select status from appointments where source = 'smsynctest' and external_id = '7001') = 'scheduled', 'without keep_removed, 7001 is booked again';
+end $$;
+
 -- Bad input is refused as the import refuses it, and stores nothing.
 set role service_role;
 do $$ begin
@@ -648,6 +677,11 @@ do $$ begin
   begin
     perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"from_id": 9000, "to_id": 7000}');
     assert false, 'an Id range that ends before it starts was taken';
+  exception when sqlstate '22023' then null;
+  end;
+  begin
+    perform appointments_apply_sync(current_setting('sm.import')::jsonb, '[]', true, '{"keep_removed": "maybe"}');
+    assert false, 'a keep_removed that is not yes or no was taken';
   exception when sqlstate '22023' then null;
   end;
 end $$;

@@ -91,6 +91,8 @@ export interface SyncHold {
    */
   from_id: number | null;
   to_id: number | null;
+  /** The data cannot tell a cancelled appointment: one marked removed stays removed, whatever it says. */
+  keep_removed: boolean;
 }
 
 /** What a run reads and writes in Koala's database (the server's client: supabaseSyncStore). */
@@ -278,8 +280,12 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const peopleKept = plan.notCarried.fields.includes('agent_name')
     ? ' Without everyone on an appointment, each keeps its people, team member and crew together, as Koala has them.'
     : '';
+  // Without the status column the update was turned on with, a cancelled appointment cannot be told.
+  const removedKept = plan.keepRemoved
+    ? ` Without the status column the update was turned on with, the list cannot tell a cancelled appointment, so one marked removed stays removed.`
+    : '';
   const fallback = got.downloadProblem
-    ? `${SOURCE_LABEL}'s download could not be used, so Koala read its appointment list instead: ${got.downloadProblem.message} The list does not carry ${orList(lacks)}, so every appointment already in Koala keeps what it had for ${lacks.length === 1 ? 'it' : 'them'}.${peopleKept}`
+    ? `${SOURCE_LABEL}'s download could not be used, so Koala read its appointment list instead: ${got.downloadProblem.message} The list does not carry ${orList(lacks)}, so every appointment already in Koala keeps what it had for ${lacks.length === 1 ? 'it' : 'them'}.${peopleKept}${removedKept}`
     : null;
   // Rows ServiceMinder sent that could not be read: what Koala has for them is kept (never marked
   // removed for want of a row), and the owner and the office are told which (Ids only: no customer).
@@ -338,6 +344,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
       keep: leftOut,
       from_id: got.complete && got.ids ? got.ids.from : null,
       to_id: got.complete && got.ids ? got.ids.to : null,
+      keep_removed: plan.keepRemoved,
     });
   } catch (e) {
     return failed('apply_failed', `Koala could not save the update: ${safeWords(e, c)}. Nothing was changed.`, base);
