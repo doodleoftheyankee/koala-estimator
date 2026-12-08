@@ -942,6 +942,18 @@ describe('where each booking came from', () => {
     expect(store.stored.get(70001)).toMatchObject({ lines_read: true });
   });
 
+  it('ServiceMinder asking Koala to slow down for a proposal list: nothing more is asked that update (no appointment list, no details)', async () => {
+    mock.set({ csv: CSV, roots: { '90003': 70001 } });
+    let lists = 0;
+    const busyOnSecond: typeof fetch = async (url, init) =>
+      String(url).includes('/api/proposal/query') && ++lists === 2 ? new Response('Too Many Requests', { status: 429 }) : fetch(url, init);
+    const out = await step({ api: { baseUrl, fetch: busyOnSecond, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
+    expect(rootCalls()).toHaveLength(0);
+    expect(details()).toEqual([]);
+    expect(out.ran && out.result).toMatchObject({ status: 'partial', complete: false, counts: { roots_read: false, details: 0 } });
+    expect(out.ran && out.result.error).toContain('ServiceMinder asked Koala to slow down');
+  });
+
   it('ServiceMinder asking Koala to slow down for the appointment list: no details are asked after it', async () => {
     mock.set({ csv: CSV, roots: { '90003': 70001 } });
     const slow: typeof fetch = async (url, init) => (String(url).includes('/api/appointments/query') ? new Response('Too Many Requests', { status: 429 }) : fetch(url, init));

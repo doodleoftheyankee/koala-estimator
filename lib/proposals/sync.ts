@@ -455,8 +455,12 @@ async function read(
   }
 
   // Where each booking came from (see the header): kept before the details, so a root Koala does not
-  // have yet is read in this update. Its failure fails nothing else.
-  const roots = await readRoots(input, api, tz);
+  // have yet is read in this update. Its failure fails nothing else. ServiceMinder asked Koala to slow
+  // down (or refused the key) for the lists: nothing more is asked this update.
+  const listStop = g.error && (g.error.kind === 'busy' || g.error.kind === 'bad_key') ? g.error.message : null;
+  const roots: RootsRead = listStop
+    ? { read: false, listed: 0, named: 0, why: rootsNotRead(listStop), stop: listStop }
+    : await readRoots(input, api, tz);
 
   let stored: Map<number, StoredProposal>;
   let jobContacts: Set<string>;
@@ -598,7 +602,7 @@ async function read(
   // A complete full read: one it did not list and would have (open, accepted in its window, or its details refused) is gone.
   const complete = g.complete && !g.error;
 
-  // Saved in parts; the last part links them to the booked jobs (also when nothing came: a job may have moved).
+  // Saved in parts; the last part counts the jobs with a proposal and those that ask (also when nothing came).
   const counts: ProposalCounts = {
     listed: 0,
     added: 0,
@@ -697,13 +701,16 @@ function rootDays(input: Pick<ProposalStepInput, 'window' | 'now'>, tz: string):
   return { from: w.start, through: w.end };
 }
 
+/** Why the proposal links were not read, in plain words (the jobs keep what was read before). */
+const rootsNotRead = (why: string): string => `The proposal links (which proposal each booking was booked from) were not read this time: ${why} The jobs keep the ones read before.`;
+
 /**
  * ServiceMinder's appointment list for the update's days, each appointment's RootProposalId kept
  * (serviceminder_roots_apply). What came is kept even when the list stopped part way (an appointment
  * not sent keeps its root). Never throws.
  */
 async function readRoots(input: ProposalStepInput, api: ProposalApiDeps, tz: string): Promise<RootsRead> {
-  const notRead = (why: string): string => `The proposal links (which proposal each booking was booked from) were not read this time: ${why} The jobs keep the ones read before.`;
+  const notRead = rootsNotRead;
   const r = await queryAppointmentRoots(input.apiKey, rootDays(input, tz), api);
   if (!r.ok) {
     const stop = r.error.kind === 'busy' || r.error.kind === 'bad_key' ? r.error.message : null;
