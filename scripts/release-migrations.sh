@@ -8,9 +8,10 @@
 # appended), and main's crew app queries run on it as a crew member and as the office. Bookings
 # shaped like production's (8 installs on one crew, 2 estimate visits; made-up people) are in the
 # database before the first run: the checks the release runs on production after the migration are
-# run here too (one job per booked install, every appointment and quote row the same, md5 for md5).
-# Then every SQL test on that database (the made-up bookings taken out first). Every database made
-# here is dropped.
+# run here too (8 jobs, one per booked install, every appointment and quote row the same, md5 for
+# md5). Then the first automatic update from ServiceMinder over those bookings, as the server runs it
+# (rolled back): the same bookings change no appointment and no job. Then every SQL test on that
+# database (the made-up bookings taken out first). Every database made here is dropped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${OUT:-$(mktemp -d)}"
@@ -68,7 +69,8 @@ snapshot $A 1-first
 if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE FIRST RUN WROTE AN APPOINTMENT OR A QUOTE"; exit 1; fi
 echo "  the first run wrote no appointment and no quote (md5 of every row of each, before and after)"
 if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
-  echo "  the checks the release runs on production after the migration (expected: 8, 8, 0, 0):"
+  echo "  the checks the release runs on production after the migration (expected: 8, 8, 8, 0, 0):"
+  q $A "select 'jobs: ' || count(*) from jobs"
   q $A "select 'job_bookings: ' || count(*) from job_bookings"
   q $A "select 'jobs where quote_id is null: ' || count(*) from jobs where quote_id is null"
   q $A "select 'scheduled install appointments without a job_bookings row: ' || count(*) from appointments a
@@ -86,10 +88,10 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
   q $A "select 'of them started, or with actuals (Link refused): ' || count(*) from jobs j
          where j.quote_id is not null and not exists (select 1 from job_bookings b where b.job_id = j.id)
            and (j.started_at is not null or exists (select 1 from job_actuals x where x.job_id = j.id))"
-  CHECKS=$(q $A "select (select count(*) from job_bookings) || ',' || (select count(*) from jobs where quote_id is null) || ',' ||
+  CHECKS=$(q $A "select (select count(*) from jobs) || ',' || (select count(*) from job_bookings) || ',' || (select count(*) from jobs where quote_id is null) || ',' ||
                         (select count(*) from appointments a where a.kind = 'install' and a.status = 'scheduled'
                             and not exists (select 1 from job_bookings b where b.appointment_id = a.id))")
-  if [ "$CHECKS" != "8,8,0" ]; then echo "  THE BACKFILL DID NOT MAKE ONE JOB PER BOOKED INSTALL: $CHECKS"; exit 1; fi
+  if [ "$CHECKS" != "8,8,8,0" ]; then echo "  THE BACKFILL DID NOT MAKE ONE JOB PER BOOKED INSTALL (jobs, links, no quote, installs with none): $CHECKS"; exit 1; fi
   SOURCE=$(q $A "select value #>> '{}' from app_settings where key = 'schedule.source'")
   echo "  schedule.source (a ServiceMinder download is in: installs are scheduled there): $SOURCE"
   if [ "$SOURCE" != serviceminder ]; then echo "  THE MIGRATION DID NOT TURN ON SCHEDULING IN SERVICEMINDER"; exit 1; fi
@@ -210,6 +212,38 @@ SQL
   echo "  main's crew jobs query, settings read, job read and crew bookings query run as $(q $A "select role from profiles where id = '$who'")"
 done
 q $A "delete from profiles where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2'); delete from auth.users where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2')" >/dev/null
+
+# The first automatic update from ServiceMinder (20261206000001_serviceminder_sync.sql), as the server
+# runs it, over the same bookings (every one still booked, the December window, complete data): it
+# changes no appointment's content and no job, and its installs stay the 8 jobs (the booked jobs
+# trigger runs at commit, as for an import). Rolled back: the database stays as the release leaves it.
+if [ -n "$(q $A "select 1 from pg_proc where proname = 'appointments_apply_sync'")" ] && [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
+  echo "== the first automatic update over production's bookings (rolled back)"
+  JOBS_MD5="select count(*) || ':' || md5(coalesce(string_agg(row_to_json(j)::text, ',' order by j.id), '')) from jobs j"
+  JOBS_BEFORE=$(q $A "$JOBS_MD5")
+  SEEN=$(psql "$(url $A)" -qAt -v ON_ERROR_STOP=1 <<'SQL'
+begin;
+create temp table before_sync as select id, content_hash, status, starts_at, crew_id, duration_minutes from appointments;
+set local role service_role;
+select appointments_apply_sync(
+  '{"source": "serviceminder", "filename": "ServiceMinder automatic update", "window_start": "2026-12-01", "window_end": "2026-12-31", "tz": "America/New_York"}',
+  (select jsonb_agg(to_jsonb(a) order by a.external_id) from appointments a where a.source = 'serviceminder' and a.status = 'scheduled'),
+  true, '{}') - 'import_id';
+set constraints all immediate;
+reset role;
+select 'appointments changed: ' || count(*) from appointments a join before_sync b on b.id = a.id
+ where (a.status, a.starts_at, a.crew_id, a.duration_minutes) is distinct from (b.status, b.starts_at, b.crew_id, b.duration_minutes);
+select 'jobs after: ' || count(*) || ':' || md5(coalesce(string_agg(row_to_json(j)::text, ',' order by j.id), '')) from jobs j;
+rollback;
+SQL
+)
+  echo "$SEEN" | sed 's/^/  /'
+  if ! echo "$SEEN" | grep -q '"added": 0, "removed": 0, "updated": 0, "complete": true, "unchanged": 10'; then echo "  THE FIRST UPDATE WOULD CHANGE PRODUCTION'S BOOKINGS"; exit 1; fi
+  if ! echo "$SEEN" | grep -qx 'appointments changed: 0'; then echo "  THE FIRST UPDATE WOULD CHANGE AN APPOINTMENT"; exit 1; fi
+  if ! echo "$SEEN" | grep -qx "jobs after: $JOBS_BEFORE"; then echo "  THE FIRST UPDATE WOULD CHANGE A JOB (before: $JOBS_BEFORE)"; exit 1; fi
+  if [ "${JOBS_BEFORE%%:*}" != 8 ]; then echo "  NOT 8 JOBS: $JOBS_BEFORE"; exit 1; fi
+  echo "  the first update finds the 10 bookings as the import left them: no appointment and no job changes, still 8 jobs"
+fi
 
 # The made-up bookings out again (the SQL tests import December bookings of their own), and the
 # setting the migration turned on for them: the SQL tests start where a fresh database starts.
