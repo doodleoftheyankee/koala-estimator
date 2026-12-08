@@ -504,13 +504,17 @@ revoke all on function refresh_booked_job(uuid, boolean) from public, anon, auth
 -- Every install still booked and not on a job, oldest first: onto the job of the same install
 -- (booking_same_install with one of its bookings; scheduled, in progress, or cancelled by its
 -- booking's removal; one that takes it, booked_job_takes; none of its bookings still booked at
--- another place, booking_same_place; the nearest first), else a new job with no quote. Returns the
--- jobs it made or reopened. Does nothing unless installs are scheduled in ServiceMinder. Only reads
--- appointments.
+-- another place, booking_same_place; the nearest first), else a new job with no quote. Then the
+-- merge pass of an import: each job a booking went on joins another open job of its install it
+-- now comes within 7 days of (merge_booked_job: a Friday nearest the Thursday's job, and the
+-- Monday's job of the same service, are one job), the earliest first, so the migration's backfill,
+-- a booking let go on Complete or Cancel, and an import give the same jobs. Returns the jobs it
+-- made or reopened, as they are after the merge. Does nothing unless installs are scheduled in
+-- ServiceMinder. Only reads appointments.
 -- -----------------------------------------------------------------------------
 create or replace function sync_booked_jobs() returns uuid[]
 language plpgsql security definer set search_path = public, pg_temp as $$
-declare a appointments; v_job uuid; v_day date; v_out uuid[] := '{}';
+declare a appointments; v_job uuid; v_day date; v_out uuid[] := '{}'; v_touched uuid[] := '{}';
 begin
   if not schedule_follows_serviceminder() then return v_out; end if;
   -- One at a time: two imports at once must not both make a job for the same house.
@@ -551,8 +555,16 @@ begin
       perform log_event('job.booking_joined', 'jobs', v_job::text, jsonb_build_object('appointment_id', a.id));
       if refresh_booked_job(v_job) then v_out := v_out || v_job; end if;
     end if;
+    v_touched := v_touched || v_job;
   end loop;
-  return v_out;
+  -- One install, one job, as a first import makes it (a job merged away meanwhile is passed over).
+  foreach v_job in array array(select x.id from jobs x where x.id = any (v_touched)
+                                order by (select min(o.starts_at) from job_bookings b join appointments o on o.id = b.appointment_id
+                                           where b.job_id = x.id and booking_is_active(o)), x.id)
+  loop
+    perform merge_booked_job(v_job);
+  end loop;
+  return array(select distinct booked_job_forward(x) from unnest(v_out) x);
 end $$;
 comment on function sync_booked_jobs() is
   'Puts every install still booked and not on a job on its job (the same install, else a new job), oldest first. Only reads the appointments.';
@@ -1805,8 +1817,9 @@ grant execute on function blower_door_context(uuid, uuid) to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- A franchise with a ServiceMinder download (or email) already in Koala schedules there: every
--- install already imported goes on its job (the rules above, oldest first). Reads the appointments;
--- running it again changes nothing.
+-- install already imported goes on its job (the rules above, oldest first, and the merge pass of an
+-- import: the backfill gives the jobs a first import of the same file gives). Reads the
+-- appointments; running it again changes nothing.
 -- -----------------------------------------------------------------------------
 insert into app_settings (key, value, description)
 select 'schedule.source', to_jsonb('serviceminder'::text),

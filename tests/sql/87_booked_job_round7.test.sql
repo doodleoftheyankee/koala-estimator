@@ -245,5 +245,40 @@ end $$;
 do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R7 D3 a booking with no unit never joins two units into one job'
 
+-- ---------------------------------------------------------------------------
+-- R7 D4 "The migration's backfill gives different jobs from a first import of the same file". The
+-- backfill (production's path: December imported before the release) runs the same merge pass as an
+-- import: one crew's Residential Retrofit on a Monday, Air Sealing on the Thursday and Residential
+-- Retrofit on the Friday at one house are one job either way. (Last in the file: it runs the
+-- migrations again, as the release does.)
+-- ---------------------------------------------------------------------------
+-- The same file as a first import, installs following ServiceMinder.
+select pg_temp.put('r7e', '87400001', 'R7-41', pg_temp.monday(), 'Uma Linden', '555-010-0741', '3 Linden Way', :'ca');
+select pg_temp.put('r7e', '87400002', 'R7-41', pg_temp.monday() + 3, 'Uma Linden', '555-010-0741', '3 Linden Way', :'ca',
+                   '{"parts": ["Foam Kit"], "crew_parts": ["Foam Kit"]}', 'Air Sealing');
+select pg_temp.put('r7e', '87400003', 'R7-41', pg_temp.monday() + 4, 'Uma Linden', '555-010-0741', '3 Linden Way', :'ca', '{"crew_parts": ["Dense Pack Walls"]}');
+select pg_temp.import('r7e');
+do $$ begin assert cardinality(pg_temp.jobs_of('r7e')) = 1, 'a first import: one job'; end $$;
+-- Imported before the release, then the migrations.
+update app_settings set value = '"koala"' where key = 'schedule.source';
+insert into r7_file (src, ext, r)
+select 'r7e2', ext, r || jsonb_build_object('external_contact_id', 'R7-42', 'street', '5 Linden Way') from r7_file where src = 'r7e';
+select pg_temp.import('r7e2');
+do $$ begin assert cardinality(pg_temp.jobs_of('r7e2')) = 0, 'no job before the release'; end $$;
+update app_settings set value = '"serviceminder"' where key = 'schedule.source';
+\ir ../../supabase/migrations/20261205000001_booked_jobs.sql
+\ir ../../supabase/migrations/20261205000002_visit_links.sql
+do $$ declare j jobs := pg_temp.job('r7e2', '87400001'); begin
+  assert cardinality(pg_temp.jobs_of('r7e2')) = 1, 'the backfill: one job, as the first import';
+  assert j.scheduled_start = pg_temp.day(pg_temp.monday()) and j.scheduled_days = 3, 'Monday, Thursday and Friday: ' || row_to_json(j)::text;
+end $$;
+-- The unchanged file again after the release changes nothing.
+select pg_temp.import('r7e2');
+do $$ begin
+  assert cardinality(pg_temp.jobs_of('r7e2')) = 1, 'still one job';
+  assert pg_temp.quotes_same(), 'every quotes row as it was';
+end $$;
+\echo '  ok R7 D4 the backfill gives the jobs a first import gives'
+
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
