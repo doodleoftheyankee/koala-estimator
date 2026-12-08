@@ -41,10 +41,15 @@
 --     outside the Ids of the part of the download the data is (hold.from_id, hold.to_id); data that
 --     cannot tell a cancelled appointment never books a removed one again (hold.keep_removed).
 --   * serviceminder_save_connection, serviceminder_disconnect, appointment_sync_set_auto: the owner's.
+--   * Booked jobs (20261205000001_booked_jobs.sql): an update is an import, so its installs become
+--     jobs, move them and cancel them as a manual import's do, through the same trigger at commit.
+--     crew_set_job_status takes the booked jobs lock before the job's row, as that trigger does, so
+--     a crew's Complete and an update never deadlock (the end of this file).
 --
--- Additive and idempotent: new tables and functions only; no existing table, view or function
--- changes (appointments_apply_import is called, not replaced), so the live app works the same with
--- this applied. Appointments rows are still written only by the import functions (and the existing
+-- Additive and idempotent: new tables and functions only; no existing table or view changes, and
+-- one existing function: crew_set_job_status, word for word with one lock added
+-- (appointments_apply_import is called, not replaced), so the live app works the same with this
+-- applied. Appointments rows are still written only by the import functions (and the existing
 -- estimate link). Running it twice changes nothing.
 -- =============================================================================
 
@@ -464,3 +469,75 @@ comment on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) is
   'appointments_apply_import for an automatic update: complete data marks the window''s missing appointments removed; data not known to be complete only adds and changes; p_hold.as_of leaves alone what changed after the data was asked for, p_hold.fields keeps the stored values of fields the data does not carry, p_hold.keep never removes the appointments whose rows could not be read, p_hold.from_id/to_id limit removal to the Ids of the part of the download read, p_hold.keep_removed never books a removed appointment again. Server only.';
 revoke all on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) from public, anon, authenticated;
 grant execute on function appointments_apply_sync(jsonb, jsonb, boolean, jsonb) to service_role;
+
+-- -----------------------------------------------------------------------------
+-- One lock order for booked jobs. Every update is an import, and its trigger
+-- (tg_appointments_booked_job) takes the booked jobs lock, then the rows of the jobs it changes.
+-- crew_set_job_status (20261205000001_booked_jobs.sql) took the job's row first and the lock after
+-- (on Complete, Cancel or Undo start, when a booking moves to a job of its own or two jobs become
+-- one). A crew tapping Complete while an update changed that job's booking could then deadlock:
+-- Postgres stopped one of the two (the tap, or the update). Updates run on their own many times a
+-- day (an app opening, the nightly run, Sync now), so this takes the lock first. The function is
+-- the booked jobs migration's, word for word, with that one statement added.
+-- -----------------------------------------------------------------------------
+create or replace function crew_set_job_status(p_job_id uuid, p_status job_status)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v jobs;
+begin
+  -- The booked jobs lock first, then the job's row: the order the import's trigger takes them in.
+  if schedule_follows_serviceminder() then
+    perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
+  end if;
+  select * into v from jobs where id = p_job_id for update;
+  if not found then raise exception 'job not found' using errcode = 'P0002'; end if;
+  if not (has_role('owner', 'office') or is_crew_job(p_job_id)) then
+    raise exception 'not your job' using errcode = '42501';
+  end if;
+  if v.status = 'in_progress' and p_status = 'scheduled' and not has_role('owner', 'office')
+     and exists (select 1 from job_bookings b where b.job_id = p_job_id)
+     and not exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                      where b.job_id = p_job_id and booking_is_active(a)) then
+    raise exception 'this job''s booking is no longer in ServiceMinder: the office decides what becomes of it' using errcode = '55000';
+  end if;
+  if not ((v.status = 'scheduled' and p_status = 'in_progress')
+       or (v.status = 'in_progress' and p_status in ('completed', 'scheduled'))
+       or (v.status = 'completed' and p_status = 'in_progress' and has_role('owner', 'office'))
+       or (p_status = 'cancelled' and has_role('owner', 'office'))
+       or (v.status = 'cancelled' and p_status = 'scheduled' and has_role('owner', 'office')
+           and exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                        where b.job_id = p_job_id and booking_is_active(a)))) then
+    raise exception 'cannot move a job from % to %', v.status, p_status using errcode = '22023';
+  end if;
+  update jobs set
+    status       = p_status,
+    started_at   = case when p_status = 'in_progress' then coalesce(started_at, now())
+                        -- Undo start with nothing recorded: never started.
+                        when v.status = 'in_progress' and p_status = 'scheduled'
+                             and not exists (select 1 from job_actuals x where x.job_id = p_job_id)
+                             and not exists (select 1 from blower_door_tests t where t.job_id = p_job_id)
+                             and (not exists (select 1 from job_bookings b where b.job_id = p_job_id)
+                                  or exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                                              where b.job_id = p_job_id and booking_is_active(a))) then null
+                        else started_at end,
+    completed_at = case when p_status = 'completed' then now() else null end,
+    -- The office's own cancel or reopen: no longer the booking's doing.
+    cancelled_by_booking = case when p_status = status then cancelled_by_booking else false end
+  where id = p_job_id
+  returning * into v;
+  perform log_event('job.status', 'jobs', p_job_id::text, jsonb_build_object('status', p_status));
+  if exists (select 1 from job_bookings b where b.job_id = p_job_id) then
+    if p_status = 'scheduled' then
+      -- Back to its booking's date and crew, and one job with another of the install booked meanwhile.
+      perform refresh_booked_job(p_job_id);
+      select * into v from jobs where id = merge_booked_job(p_job_id, true);
+    elsif p_status in ('completed', 'cancelled') then
+      -- A later booking (a return visit) is a job of its own, still on the crew's phone.
+      perform split_booked_job(p_job_id);
+      -- Cancelled with nothing booked in ServiceMinder: its quote may go on the install booked again.
+      perform attach_booked_quotes(array(select j.quote_id from jobs j where j.id = p_job_id and job_lets_quote_wait(j)), '{}');
+    end if;
+  end if;
+  return jsonb_build_object('id', v.id, 'status', v.status, 'started_at', v.started_at, 'completed_at', v.completed_at);
+end $$;
+revoke all on function crew_set_job_status(uuid, job_status) from public, anon;
+grant execute on function crew_set_job_status(uuid, job_status) to authenticated;
