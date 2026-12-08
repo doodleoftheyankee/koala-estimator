@@ -18,13 +18,21 @@ ServiceMinder, for the owner and the office. The code is
 Turning it on later: set the value, and the next import (or `select sync_booked_jobs()` as the
 server) puts every install still booked on a job.
 
+`app_settings` key `schedule.quote_services` (optional): the ServiceMinder services a signed quote
+goes on by itself, as a JSON array of names (`["Residential Retrofit"]`; spaces and capitals do not
+matter). Not set: a service named as an install, a retrofit, insulation or a project, and not as a
+return, a trip, a touch-up, a warranty visit or a repair. A Return Trip or an Air Sealing day on its
+own never takes a quote by itself (see the chain below).
+
 ## What a job is
 
 A job is an install booked in ServiceMinder. Nothing else makes one.
 
 - One job per install. Bookings of the same ServiceMinder customer (contact id) and service, at the
   same house and unit, within 7 days of one another, are one job: a multi-day install, a weekend or
-  a holiday between its days, a second crew on the same day.
+  a holiday between its days, a second crew on the same day. One crew's bookings of other services
+  at the house on days that touch (Air Sealing at 7 AM and Residential Retrofit at 11 AM, or the next
+  day) are that job too: one house, one card. Two crews on two services are two jobs, each crew's.
 - An import puts its new bookings on jobs when it is saved, oldest first. The order of the rows in
   the file never changes the result, and the first import of a file gives the same jobs as the
   migration's backfill.
@@ -75,9 +83,10 @@ A job is an install booked in ServiceMinder. Nothing else makes one.
 |---|---|
 | The booking moves (date, crew, length) before the crew starts | Moves with it |
 | A day is added or taken off after the crew started (or the booking lengthened) | Its days follow; no flag |
-| The first day moves, or the crew changes, after the crew started | Keeps its first day and crew; the office sees "The booking moved after the crew started" |
+| The first day moves, or the crew changes, after the crew started | The crews' phones follow the booking: the house is on the days still booked, on the phone of the crew booked for them (the crew that started it keeps the job, on no day, for its actuals). On Jobs the job keeps its first day and crew; the office sees "The booking moved after the crew started" and **Set back to Scheduled (follow ServiceMinder)** |
 | The booking is removed, the job not started | Cancelled; no crew sees it. A quote on it waits on Jobs again |
-| The booking is removed, the job started | Flagged "The booking is no longer in ServiceMinder" |
+| The booking is removed, the job started | Flagged "The booking is no longer in ServiceMinder" and kept open, set back to scheduled too (only the office can set it back; the crew's Undo start is gone). Never cancelled for it, and its quote stays |
+| A completed job's booking moves past the work to another crew | That crew has the booking as a booked install, never the first crew's completed job or its actuals |
 | The removed booking comes back, or the install is booked again within 7 days | The same job comes back (with its quote) |
 | The install is booked again later, as a new appointment | A new job; the waiting quote goes on it by itself (in the same import too) when it is the customer's only install there since the visit and the office had not linked the quote by hand; else with Link |
 | A booking moves past the work after the crew tapped Complete | A job of its own, with a card for its day; the job's only booking stays on it (flagged) and reaches the crew's phone as a booked install |
@@ -110,7 +119,10 @@ It goes on its booked job by itself only through an exact chain:
    return visit never takes the install's quote), and
 3. it is the only such open job (scheduled or in progress, with no quote), and the quote is the only
    such quote, and
-4. the job was booked for that quote: it was not already in Koala when the estimate was started (an
+4. the job was booked for that quote: one of its bookings is of a service quotes go on (an install,
+   a retrofit or insulation, or the owner's list in `schedule.quote_services`: a Return Trip or an Air
+   Sealing day on its own never takes the quote by itself, and still counts as one of the customer's
+   installs, so the quote waits for the office); it was not already in Koala when the estimate was started (an
    air sealing job booked before the attic estimate is another project of the customer; a quote
    signed in Koala before installs followed ServiceMinder is the exception). For a quote whose job
    closed (its booking removed, or cancelled by the office once ServiceMinder no longer has it), only
@@ -174,8 +186,13 @@ afternoon). A quote the crew already entered area actuals against cannot be unli
   they get the booking's words in the job's notes ("From the estimator: From the ServiceMinder
   booking ...") and can complete a booked job without the person-hours field their screen lacks.
   Their edits never erase the whole job's person-hours another phone entered: the server leaves
-  the person-hours out of their whole-job row. The service worker's new version gives them the new
-  app at their next launch.
+  the person-hours out of their whole-job row. A row they hold for an area the office took off the
+  job (Unlink) comes back to them as saved (nothing is stored for it), so they never stay at
+  "Syncing…" and can complete the job. The service worker's new version gives them the new app at
+  their next launch.
+- A started job ServiceMinder moved is on the days still booked, on the phone of the crew booked
+  for them; its booking card says the day ("Booked on Wed, Dec 9"), a one-day booking too. The crew
+  that started it keeps it under In progress on no day ("Started Fri, Dec 4"), for its actuals.
 
 ## The estimator's phone
 
@@ -250,3 +267,14 @@ A fifth review found 6 more, each fixed at its cause:
 | An office-cancelled job brought back by a ServiceMinder change beside the started job of its install was never joined: two cards for one house on one day | A started job takes a job not started that falls on its days, whichever begins first (merge_booked_job) | 85 R5 D4 |
 | Crew A completing a two-crew install closed crew B's later day: off crew B's phone, no Start, no warning | Same cause as the second row: crew B's day becomes its own job, which crew B starts | 85 R5 D2 D5 |
 | On a two-crew install crew B got the job, and its parts on the load list, on crew A's day | Same cause as the second row: each crew reads its own first day, days and booked days | 85 R5 D2 D6; `lib/jobs/crewBooked.test.ts` |
+
+A sixth review found 6 more, each fixed at its cause:
+
+| Defect | How | Test |
+|---|---|---|
+| ServiceMinder moved a started job's booking to another day or crew: the phones kept the old day (a 2-day job showed a phantom day after it), the new day had no card | The crew view gives a job not completed the days its bookings still book, started or not, each crew its own; the crew that started it keeps it on no day; the office's banner offers Set back to Scheduled (follow ServiceMinder); a one-day booking card says its day | `tests/sql/86_booked_job_round6.test.sql` R6 D1; `lib/jobs/crewBooked.test.ts`, `lib/jobs/loadList.test.ts`, `lib/jobs/booked.test.ts` |
+| One house, one day, Air Sealing and Residential Retrofit: two jobs, two cards, the quote on neither; the office's Cancel of the extra one undone by a time change | One crew's bookings of other services at the house on days that touch are one job (booking_same_install): no extra job to cancel | 86 R6 D2 |
+| The visit's chain put the signed quote on a Return Trip or an Air Sealing day booked before the install | A quote goes on a job by itself only with a booking of a service quotes go on (booking_takes_quote; the owner's `schedule.quote_services`); the other still counts, so the quote waits for the office | 86 R6 D3 |
+| ServiceMinder moved a completed job's booking to another crew: that crew read and overwrote the first crew's actuals | A booking after a completed job's work makes no crew a crew of the job (is_crew_job, crew_job_view) | 86 R6 D4 |
+| Undo start on a started job whose booking left ServiceMinder cancelled it for good, its quote back to waiting | A started job (or one with actuals) is never cancelled for its booking's removal; a crew cannot set it back; actuals on the quote's areas keep the quote | 86 R6 D5; `lib/jobs/status.test.ts`, `app/api/crew/jobs/[id]/status/route.test.ts` |
+| A phone on main's app stuck at "Syncing…" after Unlink, never able to Complete | The answer to that app reports a skipped row as saved | `app/api/crew/actuals/route.test.ts` (with main's own answer handling) |
