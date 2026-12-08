@@ -511,6 +511,10 @@ export interface JobsMergePlan {
  * Decides what to store after GET /api/crew/jobs. Every listed job is cached and gets a draft
  * (merged without clobbering unsynced values). Jobs that dropped off the list (older than the
  * window, reassigned, cancelled) are removed unless their draft still has unsynced work.
+ *
+ * keepStatusOf: the jobs this phone started, completed or put back while the answer was on its way
+ * (the server confirmed it). The answer may have been read before that change, so those jobs keep
+ * the status the phone has; the next pull brings the server's again.
  */
 export function mergeServerJobs(args: {
   jobs: readonly LocalJob[];
@@ -519,10 +523,15 @@ export function mergeServerJobs(args: {
   ownerId: string;
   now: string;
   newId: () => string;
+  keepStatusOf?: ReadonlySet<string>;
 }): JobsMergePlan {
-  const { jobs, drafts, server, ownerId, now, newId } = args;
-  const listed = new Set(server.map((j) => j.jobId));
+  const { jobs, drafts, ownerId, now, newId, keepStatusOf } = args;
   const localJobs = new Map(jobs.map((j) => [j.id, j]));
+  const server = args.server.map((j) => {
+    const mine = keepStatusOf?.has(j.jobId) ? localJobs.get(j.jobId) : undefined;
+    return mine && mine.ownerId === ownerId ? withStatus(j, mine.job) : j;
+  });
+  const listed = new Set(server.map((j) => j.jobId));
   const localDrafts = new Map(drafts.map((d) => [d.jobId, d]));
   const plan: JobsMergePlan = { putJobs: [], deleteJobIds: [], putDrafts: [], deleteDraftIds: [] };
 
