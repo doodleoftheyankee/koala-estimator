@@ -315,7 +315,10 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   in a row, at most 4 hours); **Sync now** always tries.
 - **Test connection** also counts the proposals the first update would bring (how many are open and
   accepted, how many it would add and change), and how many install bookings in its days name their
-  proposal. It saves none and asks for no details.
+  proposal. It saves none and asks for no details. The test's own result is recorded before these
+  counts, so they never hold it back. They share one short time limit: what is left of 100 seconds after the
+  appointments, 40 seconds at most (the page allows 120). With less than 10 seconds left, they say
+  "Not checked", and updates read the proposals as usual.
 - **What Koala keeps.** Each proposal (its ServiceMinder number, customer name and service address,
   dates, status, title, service, tax and total) and each line as ServiceMinder sends it, with every
   cost taken out (a line's unit cost is never stored or shown); for each booking, the proposal

@@ -726,17 +726,33 @@ async function readRoots(input: ProposalStepInput, api: ProposalApiDeps, tz: str
   }
 }
 
+/**
+ * A preview Test connection had no time left for (lib/appointments/sync/run.ts): not checked, said in
+ * plain words. The test itself is recorded either way.
+ */
+export const NOT_CHECKED = 'Not checked: the test had no time left for it after the appointments.';
+export const notChecked = (): { ok: false; error: string; notChecked: true } => ({ ok: false, error: NOT_CHECKED, notChecked: true });
+
+/** What a Test connection preview may take: until `deadline` (ms; shared by both previews), else PROPOSALS_BUDGET_MS from now. */
+interface PreviewTime {
+  deadline?: number;
+}
+
 /** Test connection: how many install bookings in the window name their ServiceMinder proposal. Saves nothing. */
-export type RootsPreview = { ok: true; installs: number; named: number; complete: boolean; incomplete: string | null } | { ok: false; error: string };
+export type RootsPreview =
+  | { ok: true; installs: number; named: number; complete: boolean; incomplete: string | null }
+  | { ok: false; error: string; notChecked?: boolean };
 
 /** The appointment list's RootProposalId for the window's installs (their ServiceMinder Ids). Never throws. */
 export async function previewRoots(
-  input: Pick<ProposalStepInput, 'apiKey' | 'now' | 'timeZone' | 'api' | 'deps' | 'window'> & { installs: ReadonlySet<string> },
+  input: Pick<ProposalStepInput, 'apiKey' | 'now' | 'timeZone' | 'api' | 'deps' | 'window'> & PreviewTime & { installs: ReadonlySet<string> },
 ): Promise<RootsPreview> {
   const tz = input.timeZone ?? BUSINESS_TIME_ZONE;
   const clock = input.api.now ?? (() => Date.now());
   try {
-    const api: ProposalApiDeps = { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline: clock() + (input.deps.budgetMs ?? PROPOSALS_BUDGET_MS) };
+    const deadline = input.deadline ?? clock() + (input.deps.budgetMs ?? PROPOSALS_BUDGET_MS);
+    if (deadline <= clock()) return notChecked();
+    const api: ProposalApiDeps = { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline };
     const r = await queryAppointmentRoots(input.apiKey, rootDays(input, tz), api);
     if (!r.ok) return { ok: false, error: r.error.message };
     let named = 0;
@@ -753,14 +769,16 @@ export async function previewRoots(
 
 export type ProposalPreview =
   | { ok: true; listed: number; added: number; changed: number; unchanged: number; accepted: number; open: number; complete: boolean; incomplete: string | null }
-  | { ok: false; error: string };
+  | { ok: false; error: string; notChecked?: boolean };
 
 /** The full read's lists, compared with what Koala has. Writes nothing; asks for no details. Never throws. */
-export async function previewProposals(input: Pick<ProposalStepInput, 'apiKey' | 'now' | 'timeZone' | 'api' | 'deps'>): Promise<ProposalPreview> {
+export async function previewProposals(input: Pick<ProposalStepInput, 'apiKey' | 'now' | 'timeZone' | 'api' | 'deps'> & PreviewTime): Promise<ProposalPreview> {
   const tz = input.timeZone ?? BUSINESS_TIME_ZONE;
   const clock = input.api.now ?? (() => Date.now());
   try {
-    const api: ProposalApiDeps = { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline: clock() + (input.deps.budgetMs ?? PROPOSALS_BUDGET_MS) };
+    const deadline = input.deadline ?? clock() + (input.deps.budgetMs ?? PROPOSALS_BUDGET_MS);
+    if (deadline <= clock()) return notChecked();
+    const api: ProposalApiDeps = { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline };
     const g = await gather(input.apiKey, readQueries('full', null, input.now, tz), api);
     if (g.error && g.found.size === 0) return { ok: false, error: g.error.message };
     const stored = await input.deps.store.loadStored([...g.found.keys()]);

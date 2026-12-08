@@ -1157,4 +1157,61 @@ describe('in the whole update', () => {
     expect(p.roots.size).toBe(0);
     expect(log).toEqual([]);
   });
+
+  // Test connection runs in a page action of 120 s (app/appointments/import/page.tsx maxDuration). A
+  // slow ServiceMinder: the download never ready, each appointment list answer takes `apptMs`, each
+  // proposal list answer `propMs` (on the test's clock). When each request starts, and when the test
+  // was recorded.
+  async function slowTest(apptMs: number, propMs: number) {
+    mock.set({ csv: SAMPLE_CSV, scenario: { neverReady: true } });
+    const log: string[] = [];
+    const s = syncStore(log);
+    const started: Array<{ at: number; path: string }> = [];
+    let recordedAt: number | null = null;
+    const slow: typeof fetch = async (url, init) => {
+      const p = new URL(String(url)).pathname;
+      started.push({ at: clock.t - NOW.getTime(), path: p });
+      clock.t += p.endsWith('/appointments/query') ? apptMs : p.endsWith('/proposal/query') ? propMs : 0;
+      return fetch(url, init);
+    };
+    const store = {
+      ...s.store,
+      recordTest: async () => {
+        recordedAt = clock.t - NOW.getTime();
+        log.push('test.recorded');
+        return true;
+      },
+    };
+    const deps = { ...runDeps(store as unknown as typeof s.store, fakeStore(log)), budgetMs: undefined, fetch: slow };
+    const t = await testServiceMinderConnection(deps);
+    return { t, started, recordedAt: recordedAt as number | null, log };
+  }
+
+  it('Test connection is recorded before its previews, which share one budget within RUN_LIMIT_MS: a slow ServiceMinder never holds the test back', async () => {
+    const { t, started, recordedAt } = await slowTest(20_000, 14_000);
+    expect(t.ok).toBe(true);
+    // The appointments part: the download waited for, then the appointment list.
+    const previews = started.filter((c) => c.at >= (recordedAt ?? Infinity));
+    expect(recordedAt).not.toBeNull();
+    expect(recordedAt!).toBeLessThanOrEqual(70_000);
+    // Recorded before any proposal was asked for.
+    expect(started.filter((c) => c.path.startsWith('/api/proposal/')).every((c) => c.at >= recordedAt!)).toBe(true);
+    expect(previews.length).toBeGreaterThan(0);
+    // No preview request starts once RUN_LIMIT_MS is up (each is cut at it): within the page's 120 s.
+    expect(Math.max(...previews.map((c) => c.at))).toBeLessThan(RUN_LIMIT_MS);
+    // One budget for both: what was left when the appointments were done, at most PROPOSALS_BUDGET_MS.
+    expect(Math.max(...previews.map((c) => c.at)) - recordedAt!).toBeLessThan(PROPOSALS_BUDGET_MS);
+    expect(t.ok && t.proposalLinks).toMatchObject({ ok: true });
+  });
+
+  it('Test connection with too little time left after the appointments checks no proposals and says so', async () => {
+    const { t, started, recordedAt, log } = await slowTest(50_000, 14_000);
+    expect(t.ok).toBe(true);
+    expect(log).toEqual(['test.recorded']);
+    expect(recordedAt!).toBeGreaterThan(RUN_LIMIT_MS - 10_000);
+    expect(started.filter((c) => c.at >= recordedAt!)).toEqual([]);
+    expect(t.ok && t.proposals).toMatchObject({ ok: false, notChecked: true });
+    expect(t.ok && t.proposalLinks).toMatchObject({ ok: false, notChecked: true });
+    expect(t.ok && t.proposals && !t.proposals.ok && t.proposals.error).toMatch(/not checked/i);
+  });
 });

@@ -313,6 +313,10 @@ export function TestPreview({ test, again = null }: { test: Tested; again?: Turn
               {test.proposals.complete ? '' : ` Not every proposal could be listed: ${test.proposals.incomplete ?? 'the rest come with the updates.'}`}
             </span>
           </Banner>
+        ) : test.proposals.notChecked ? (
+          <Banner tone="info" live={false} title={`${SOURCE_LABEL}'s proposals were not checked`}>
+            {`${test.proposals.error} The test itself went through. Updates bring the proposals in as usual.`}
+          </Banner>
         ) : (
           <Banner tone="warn" live={false} title={`${SOURCE_LABEL}'s proposals could not be read`}>
             {`${test.proposals.error} The appointments are not affected: updates bring them in either way, and try the proposals again each time.`}
@@ -333,6 +337,10 @@ export function TestPreview({ test, again = null }: { test: Tested; again?: Turn
                 : 'Nothing for the office to choose.'}
               {test.proposalLinks.complete ? '' : ` Not every appointment could be read: ${test.proposalLinks.incomplete ?? 'the rest come with the updates.'}`}
             </span>
+          </Banner>
+        ) : test.proposalLinks.notChecked ? (
+          <Banner tone="info" live={false} title="Which proposal each install was booked from was not checked">
+            {`${test.proposalLinks.error} The test itself went through. Each update reads it as usual.`}
           </Banner>
         ) : (
           <Banner tone="warn" live={false} title="Which proposal each install was booked from could not be read">

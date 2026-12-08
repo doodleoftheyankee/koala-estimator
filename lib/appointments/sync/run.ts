@@ -40,7 +40,7 @@ import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceM
 import { COLUMNS_USED, columnsReliedOn, downloadDays, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
 import { openApiKey } from './sealKey';
 import { WAITING_KEEPS } from './status';
-import { previewProposals, previewRoots, PROPOSALS_BUDGET_MS, runProposalsStep, type ProposalDeps, type ProposalPreview, type ProposalStepOutcome, type RootsPreview } from '@/lib/proposals/sync';
+import { notChecked, previewProposals, previewRoots, PROPOSALS_BUDGET_MS, runProposalsStep, type ProposalDeps, type ProposalPreview, type ProposalStepOutcome, type RootsPreview } from '@/lib/proposals/sync';
 
 export type { SyncTrigger };
 
@@ -48,8 +48,9 @@ export type { SyncTrigger };
 export const WAIT_BUDGET_MS = 45_000;
 /**
  * A whole run (appointments, then proposals) stays within this, well inside the time a server
- * action or the nightly run may take (Sync now and the pages: 120 s; the nightly run: 300 s): the
- * proposals get what is left, at most PROPOSALS_BUDGET_MS.
+ * action or the nightly run may take (Sync now, Test connection and the pages: 120 s; the nightly
+ * run: 300 s): the proposals (in a test, their previews) get what is left, at most
+ * PROPOSALS_BUDGET_MS.
  */
 export const RUN_LIMIT_MS = 100_000;
 /** With less than this left after the appointments, the proposals wait for the next update. */
@@ -638,6 +639,30 @@ export type TestOutcome =
   | { ok: false; kind: SyncErrorKind; error: string };
 
 /**
+ * Test connection's previews of the proposals, after the test is recorded: whether the installs
+ * name their proposal (RootProposalId: confirmed on the owner's first test), then the proposals the
+ * first update would bring (their lists only, no details). Nothing saved. One budget for both, as an
+ * update gives the proposals: what is left of RUN_LIMIT_MS since the test began, at most
+ * PROPOSALS_BUDGET_MS (the page allows 120 s). With less than PROPOSALS_MIN_MS left, neither is
+ * checked, and each says so. Never throws.
+ */
+async function testPreviews(
+  deps: RunDeps,
+  t: { apiKey: string; now: Date; timeZone: string; window: ImportWindow; installs: ReadonlySet<string> },
+): Promise<{ proposals: ProposalPreview | null; proposalLinks: RootsPreview | null }> {
+  if (!deps.proposals) return { proposals: null, proposalLinks: null };
+  const clock = () => (deps.now ?? (() => new Date()))().getTime();
+  const left = Math.min(deps.proposals.budgetMs ?? PROPOSALS_BUDGET_MS, RUN_LIMIT_MS - (clock() - t.now.getTime()));
+  if (left < PROPOSALS_MIN_MS) return { proposals: notChecked(), proposalLinks: notChecked() };
+  const deadline = clock() + left;
+  const api = { baseUrl: deps.apiBase, fetch: deps.fetch, now: deps.now ? () => deps.now!().getTime() : undefined };
+  const common = { apiKey: t.apiKey, now: t.now, timeZone: t.timeZone, api, deps: deps.proposals, deadline };
+  const proposalLinks = await previewRoots({ ...common, window: t.window, installs: t.installs }).catch(() => notChecked());
+  const proposals = await previewProposals(common).catch(() => notChecked());
+  return { proposals, proposalLinks };
+}
+
+/**
  * The days an update covers (14 days back to 180 ahead) from ServiceMinder through the import's
  * preview: what the first update would add, change and mark removed, the problems and the names
  * that need a choice. Writes no appointment; records only whether it worked and the columns it saw
@@ -707,29 +732,16 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     // questions. Only the download's: when the appointment list answered, the download's columns are
     // not known (none recorded), and the first update that reads the download checks them.
     const columns = got.via === 'download' ? columnsReliedOn(plan.parse) : null;
-    // The proposals the first update would bring: their lists only (no details), nothing saved.
-    const proposals = deps.proposals
-      ? await previewProposals({
-          apiKey: c.apiKey,
-          now,
-          timeZone: tz,
-          api: { baseUrl: deps.apiBase, fetch: deps.fetch, now: deps.now ? () => deps.now!().getTime() : undefined },
-          deps: deps.proposals,
-        })
-      : null;
-    // And whether the installs name their proposal (RootProposalId): confirmed on the owner's first test.
-    const proposalLinks = deps.proposals
-      ? await previewRoots({
-          apiKey: c.apiKey,
-          now,
-          timeZone: tz,
-          window,
-          api: { baseUrl: deps.apiBase, fetch: deps.fetch, now: deps.now ? () => deps.now!().getTime() : undefined },
-          deps: deps.proposals,
-          installs: new Set(plan.rows.filter((r) => r.kind === 'install').map((r) => r.external_id)),
-        })
-      : null;
+    // Recorded now, before the proposals' previews: they only inform, so whatever they take (a slow
+    // ServiceMinder) never holds back the result automatic updates turn on with.
     if (!(await deps.store.recordTest(true, columns, c.savedAt))) return { ok: false, kind: 'key_changed', error: KEY_CHANGED };
+    const { proposals, proposalLinks } = await testPreviews(deps, {
+      apiKey: c.apiKey,
+      now,
+      timeZone: tz,
+      window,
+      installs: new Set(plan.rows.filter((r) => r.kind === 'install').map((r) => r.external_id)),
+    });
     return {
       ok: true,
       window,
