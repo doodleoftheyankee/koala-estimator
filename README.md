@@ -141,25 +141,13 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
 5. Each update also reads ServiceMinder's proposals in bulk, so nobody downloads them one by one: a
    booked job shows **Sold in ServiceMinder** (every line, rebates as negatives, the total and the
    customer's copy) for the owner and the office, the Jobs list its sold price, Estimates the open
-   and accepted proposals, and the crew's phone the scope with no price. Koala puts a proposal on a
-   job only when exactly one recent accepted proposal fits, no older one is beside it, and nothing
-   newer may be the job's own; otherwise the office taps the right one. Each sale and each choice is
-   kept on the install's booking, not on the job: a job keeps its proposal when its install moves
-   (even months out) or the proposal gets a later accepted date, an install cancelled and booked
-   again keeps its sale and the office's choice (any service name, in either order; a proposal new
-   there makes Koala ask), a booking moved to another house or customer takes no sale with it, the
-   customer's address changed in ServiceMinder takes none off, two jobs that become one stay two
-   installs for the proposals (each its own sale, its own questions and its own days; the office says
-   which install a proposal it adds is for), and each sale goes back with its own booking when the
-   job is split again. Koala keeps its own sale only while one read of the data would make it again,
-   so two accepted proposals are never a guess, whatever order they came in; a quote only written
-   (open) never takes a sale away; a proposal is counted on one job only, also once it is bundled
-   later; a change order or a bundled proposal counts once accepted, and an office choice the
-   customer declined or ServiceMinder deleted is no longer counted. The proposals are read after the
-   appointments are recorded, and lines left for later are read by the next updates (never the same
-   unchanged proposal's again and again); lines
-   ServiceMinder will not send for one proposal are asked for at most once a day, after the others,
-   and a proposal it deleted leaves its job and the Estimates list.
+   and accepted proposals, and the crew's phone the scope with no price. Which proposal is on which
+   job comes from ServiceMinder's own record (each appointment names the proposal it was booked
+   from, read in the same update) or from the office's one tap (**Use for this job**, or **No
+   proposal for this job**). Koala never guesses: a job ServiceMinder names no proposal for asks the
+   office. A job's proposals are worked out from the bookings it holds now, so moves, merges, splits,
+   cancels and rebooks need no rule of their own. A proposal on two jobs is counted once (on the
+   earlier job). The owner's first Test connection says how many installs name their proposal.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.
 
