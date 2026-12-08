@@ -10,7 +10,7 @@ import { ActionForm } from '../admin/pricing/ActionForm';
 import { linkQuote } from './actions';
 
 export const WAITING_HINT =
-  'Signed in Koala. A quote becomes a job’s scope once it is on the install booked in ServiceMinder: Koala links it by itself only when the estimate was made from the customer’s ServiceMinder estimate visit and one install was booked for it since; otherwise check the house and tap Link. No crew sees these until then.';
+  'Signed in Koala. A quote becomes a job’s scope once it is on the install booked in ServiceMinder: Koala links it by itself only when the estimate was made from the customer’s ServiceMinder estimate visit and one install was booked for it since (an install or retrofit, not a return trip or an air sealing day on its own); otherwise check the house and tap Link. No crew sees these until then.';
 
 export function WaitingSection({ quotes, jobs, today }: { quotes: readonly WaitingQuote[]; jobs: readonly OpenBookedJob[]; today: string }) {
   if (quotes.length === 0) return null;

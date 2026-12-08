@@ -764,9 +764,29 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function job_lets_quote_wait(jobs) from public, anon, authenticated;
 
+-- Is a ServiceMinder service one a signed quote goes on by itself: the install the customer signed
+-- for, not a visit after it (a Return Trip) or work booked as a service of its own (Air Sealing)?
+-- The owner's list when there is one (app_settings 'schedule.quote_services', a JSON array of
+-- service names, spaces and capitals aside); else a service named as an install, a retrofit,
+-- insulation or a project, and not as a return, a trip, a touch-up, a warranty visit or a repair.
+-- Any other service still counts as one of the customer's installs: the quote waits for the office.
+create or replace function booking_takes_quote(p_service text) returns boolean
+language sql stable set search_path = public as $$
+  select case when jsonb_typeof(s.value) = 'array'
+              then exists (select 1 from jsonb_array_elements(s.value) x
+                            where jsonb_typeof(x) = 'string'
+                              and lower(regexp_replace(btrim(x #>> '{}'), '\s+', ' ', 'g')) = lower(regexp_replace(btrim(coalesce(p_service, '')), '\s+', ' ', 'g')))
+              else coalesce(p_service, '') ~* '(install|retrofit|insulat|project)'
+                   and coalesce(p_service, '') !~* '(return|trip|touch|warrant|repair|call ?back|punch|redo)'
+         end
+    from (select (select a.value from app_settings a where a.key = 'schedule.quote_services') as value) s
+$$;
+revoke all on function booking_takes_quote(text) from public, anon, authenticated;
+
 -- The pairs: the visit's customer's installs at that house since the visit, open and with no quote,
 -- for each signed quote that waits. Every one of them counts, so a quote with two installs to go on
--- waits for the office. One may take the quote by itself (by_itself) only when it was booked for it:
+-- waits for the office. One may take the quote by itself (by_itself) only when one of its bookings
+-- still booked is of a service quotes go on (booking_takes_quote), and when it was booked for it:
 --   * an install already in Koala when the estimate was started (on the phone, or on the server)
 --     was booked before there was a quote to book it for (an air sealing job booked before the
 --     attic estimate): it is another project of the customer, unless the quote was signed in Koala
@@ -791,6 +811,8 @@ language sql stable security definer set search_path = public as $$
                     and exists (select 1
                                   from job_bookings xb join appointments x on x.id = xb.appointment_id
                                  where xb.job_id = h.id and lower(btrim(x.service)) = lower(btrim(a.service))))))
+         -- A booking of the install the quote is for (not a return trip or an air sealing day alone).
+         and bool_or(booking_is_active(a) and booking_takes_quote(a.service))
     from quotes q
     join estimates e on e.id = q.estimate_id
     join properties p on p.id = e.property_id

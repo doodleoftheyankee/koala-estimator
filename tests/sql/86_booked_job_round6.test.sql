@@ -277,6 +277,94 @@ do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R6 D2 one customer, one house, one day, one crew: one job whatever the service'
 
 -- ---------------------------------------------------------------------------
+-- R6 D3 "The visit chain puts the signed quote on whatever install of the customer is booked first
+-- after the estimate (a 2-hour Return Trip, or the Air Sealing day)". A quote goes on a job by
+-- itself only when one of its bookings is of a service quotes go on (app_settings
+-- schedule.quote_services when the owner set it; else a service named as an install, a retrofit or
+-- insulation): a Return Trip or an Air Sealing day never takes it by itself, and still counts, so
+-- the quote waits for the office.
+-- ---------------------------------------------------------------------------
+-- (a) Morgan (R6-21, 21 Fir St): the visit linked, the quote signed; a 2-hour Return Trip (an older
+-- job's touch-up) is booked on day 9, then the 2-day attic install on day 21.
+select pg_temp.quote(21, 'Morgan', '(555) 010-0621', '21 Fir St');
+select pg_temp.visit('r6d', '86300001', 'R6-21', -5, 'Morgan Vale', '555-010-0621', '21 Fir St');
+select pg_temp.import('r6d');
+select pg_temp.link_visit('r6d', '86300001', 21);
+select pg_temp.sign(21);
+select pg_temp.put('r6d', '86300002', 'R6-21', 9, 'Morgan Vale', '555-010-0621', '21 Fir St', :'ca',
+                   '{"duration_minutes": 120, "duration_text": "2 hours", "parts": [], "crew_parts": []}', 'Return Trip');
+select pg_temp.import('r6d');
+do $$ begin
+  assert (pg_temp.job('r6d', '86300002')).quote_id is null and pg_temp.quote_job(21) is null, 'the return trip takes no quote: it waits';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert not exists (select 1 from crew_job_view where job_id = pg_temp.job_of('r6d', '86300002')), 'no attic scope on the return trip''s card';
+end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.put('r6d', '86300003', 'R6-21', 21, 'Morgan Vale', '555-010-0621', '21 Fir St', :'ca', '{"duration_minutes": 2880, "duration_text": "2 days"}');
+select pg_temp.import('r6d');
+do $$ begin
+  assert (pg_temp.job('r6d', '86300002')).quote_id is null, 'the return trip still has none';
+  assert (select bool_and(not by_itself) from booked_quote_pairs() where quote_id = pg_temp.qid(21) and job_id = pg_temp.job_of('r6d', '86300002'))
+     and (select bool_and(by_itself) from booked_quote_pairs() where quote_id = pg_temp.qid(21) and job_id = pg_temp.job_of('r6d', '86300003')),
+    'the install may take it, the return trip never by itself';
+  assert pg_temp.quote_job(21) is null, 'two installs since the visit: the quote waits for the office';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin r := link_job_quote(pg_temp.job_of('r6d', '86300003'), pg_temp.qid(21)); end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert (pg_temp.job('r6d', '86300003')).quote_id = pg_temp.qid(21), 'the office links the install'; end $$;
+-- (b) Sky (R6-22, 22 Fir St): Air Sealing on day 10 in one import, Residential Retrofit on day 11
+-- in the next. The air sealing day takes no quote; the retrofit carries it on (one job), which takes it.
+select pg_temp.quote(22, 'Sky', '(555) 010-0622', '22 Fir St');
+select pg_temp.visit('r6e', '86310001', 'R6-22', -5, 'Sky Noor', '555-010-0622', '22 Fir St');
+select pg_temp.import('r6e');
+select pg_temp.link_visit('r6e', '86310001', 22);
+select pg_temp.sign(22);
+select pg_temp.put('r6e', '86310002', 'R6-22', 10, 'Sky Noor', '555-010-0622', '22 Fir St', :'ca',
+                   '{"duration_minutes": 240, "duration_text": "4 hours", "parts": ["Air Sealing"], "crew_parts": ["Air Sealing"]}', 'Air Sealing');
+select pg_temp.import('r6e');
+do $$ begin assert pg_temp.quote_job(22) is null, 'the air sealing day takes no quote by itself'; end $$;
+select pg_temp.put('r6e', '86310003', 'R6-22', 11, 'Sky Noor', '555-010-0622', '22 Fir St', :'ca');
+select pg_temp.import('r6e');
+do $$ declare j jobs := pg_temp.job('r6e', '86310003'); begin
+  assert pg_temp.job_of('r6e', '86310002') = j.id and j.scheduled_start = pg_temp.day(10) and j.scheduled_days = 2,
+    'the retrofit carries the air sealing day on: one job of two days: ' || row_to_json(j)::text;
+  assert j.quote_id = pg_temp.qid(22), 'the job with the retrofit takes the quote';
+end $$;
+-- (c) The owner's list: a service the owner lists takes a quote by itself; one not listed does not.
+insert into app_settings (key, value) values ('schedule.quote_services', '["Crawlspace Encapsulation"]')
+on conflict (key) do update set value = excluded.value;
+select pg_temp.quote(23, 'Kit', '(555) 010-0623', '23 Fir St');
+select pg_temp.visit('r6f', '86320001', 'R6-23', -5, 'Kit Sample', '555-010-0623', '23 Fir St');
+select pg_temp.import('r6f');
+select pg_temp.link_visit('r6f', '86320001', 23);
+select pg_temp.sign(23);
+select pg_temp.put('r6f', '86320002', 'R6-23', 12, 'Kit Sample', '555-010-0623', '23 Fir St', :'ca', '{}', 'Crawlspace  encapsulation');
+select pg_temp.quote(24, 'Kat', '(555) 010-0624', '24 Fir St');
+select pg_temp.visit('r6f', '86320011', 'R6-24', -5, 'Kat Sample', '555-010-0624', '24 Fir St');
+select pg_temp.import('r6f');
+select pg_temp.link_visit('r6f', '86320011', 24);
+select pg_temp.sign(24);
+select pg_temp.put('r6f', '86320012', 'R6-24', 12, 'Kat Sample', '555-010-0624', '24 Fir St', :'ca');
+select pg_temp.import('r6f');
+do $$ begin
+  assert (pg_temp.job('r6f', '86320002')).quote_id = pg_temp.qid(23), 'a listed service takes the quote by itself';
+  assert (pg_temp.job('r6f', '86320012')).quote_id is null and pg_temp.quote_job(24) is null,
+    'with the owner''s list, a service not on it (Residential Retrofit) does not';
+  assert not has_function_privilege('authenticated', 'booking_takes_quote(text)', 'execute')
+     and not has_function_privilege('anon', 'booking_takes_quote(text)', 'execute'), 'the server''s own';
+end $$;
+delete from app_settings where key = 'schedule.quote_services';
+do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
+\echo '  ok R6 D3 a return trip or an air sealing day never takes the install''s quote by itself'
+
+-- ---------------------------------------------------------------------------
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

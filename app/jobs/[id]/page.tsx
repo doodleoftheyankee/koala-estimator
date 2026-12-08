@@ -577,7 +577,7 @@ function QuoteCard({ job, possible }: { job: JobDetail; possible: Array<Possible
       ) : (
         <>
           <p className="mb-3 text-sm text-slate-600">
-            No quote on this job yet. Koala links the customer’s signed quote by itself only when the estimate was made from their ServiceMinder estimate visit. Otherwise check the house, then tap Link.
+            No quote on this job yet. Koala links the customer’s signed quote by itself only when the estimate was made from their ServiceMinder estimate visit and this is the install booked for it (not a return trip or an air sealing day on its own). Otherwise check the house, then tap Link.
           </p>
           {possible.length ? (
             <ul className="divide-y divide-slate-100" aria-label="Possible matches">
