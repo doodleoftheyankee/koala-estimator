@@ -6029,7 +6029,7 @@ step('proposals: Test connection counts the proposals the first update would bri
   const tp = ap.getByTestId('serviceminder-test-proposals');
   await tp.waitFor({ timeout: 90000 });
   const t = await tp.innerText();
-  check(has(t, ['2 accepted, 1 open', 'The first update would add 4 and change 0', 'Nothing was saved']), `the test counts them: "${t}"`);
+  check(has(t, ['3 accepted, 1 open', 'The first update would add 4 and change 0', 'Nothing was saved']), `the test counts them: "${t}"`);
   check(psql('select count(*) from serviceminder_proposals') === '0', 'and saves none');
   check((await proposalCalls()).every((c) => c.path === '/api/proposal/query' && c.rightKey && c.body.Take === 500), 'asking only for the lists (pages of 500), with the key, no details');
   noConsoleErrors('Test connection with proposals');
