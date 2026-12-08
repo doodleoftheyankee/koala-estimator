@@ -121,9 +121,14 @@ export async function testServiceMinderConnectionNow(): Promise<TestResult> {
   return { ok: true, test, at: Date.now() };
 }
 
-/** What the proposals part of a run did, in one sentence (after the appointments'); empty when it did not run. */
+/** What the proposals part of a run did, in one sentence (after the appointments'); empty when it was not due. */
 function proposalWords(out: RunOutcome): string {
-  if (!out.ran || !out.proposals || !out.proposals.ran) return '';
+  if (!out.ran || !out.proposals) return '';
+  if (!out.proposals.ran) {
+    if (out.proposals.why === 'busy') return ' The proposals were not read this time: another update is still reading them.';
+    if (out.proposals.why === 'no_time') return ' The proposals were not read this time: the appointments took most of the time. They come with the next update.';
+    return '';
+  }
   const r = out.proposals.result;
   if (r.status === 'failed') return ` The proposals could not be read this time: ${r.error ?? 'no detail'} The appointments are not affected.`;
   const c = r.counts;

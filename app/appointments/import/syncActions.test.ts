@@ -188,6 +188,21 @@ describe('Sync now and the choices: the owner and the office', () => {
     expect(state.revalidated).toContain('/appointments');
   });
 
+  it('says what the proposals did, and when they were left to the next update', async () => {
+    const base = state.runOutcome as Record<string, unknown>;
+    const counts = { listed: 4, added: 4, changed: 0, unchanged: 0, linked: 1, possible: 2, details: 4, details_left: 0 };
+    try {
+      state.runOutcome = { ...base, proposals: { ran: true, result: { status: 'ok', counts, error: null } } };
+      expect(await syncNow()).toMatchObject({ ok: true, message: expect.stringContaining('Proposals: 4 new, 0 changed, 2 to choose on their jobs.') });
+      state.runOutcome = { ...base, proposals: { ran: false, why: 'busy' } };
+      expect(await syncNow()).toMatchObject({ ok: true, message: expect.stringContaining('The proposals were not read this time: another update is still reading them.') });
+      state.runOutcome = { ...base, proposals: { ran: false, why: 'no_time' } };
+      expect(await syncNow()).toMatchObject({ ok: true, message: expect.stringContaining('The proposals were not read this time: the appointments took most of the time. They come with the next update.') });
+    } finally {
+      state.runOutcome = base;
+    }
+  });
+
   it('says when an update is already running or automatic updates are off', async () => {
     state.runOutcome = { ran: false };
     expect(await syncNow()).toMatchObject({ ok: false, error: expect.stringMatching(/already running, one ran less than a minute ago, or automatic updates are off/) });

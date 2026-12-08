@@ -50,7 +50,7 @@ const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
   ...over,
 });
 
-const sold = (over: Partial<JobSold> = {}): JobSold => ({ sold: [entry()], possible: [], others: [], notThisJob: [], soldTotal: 4510, error: null, ...over });
+const sold = (over: Partial<JobSold> = {}): JobSold => ({ sold: [entry()], possible: [], others: [], notThisJob: [], elsewhere: {}, soldTotal: 4510, error: null, ...over });
 const render = (s: JobSold) => renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today="2026-12-08" />);
 
 describe('SoldCard', () => {
@@ -90,6 +90,28 @@ describe('SoldCard', () => {
     expect(html).toContain('This customer&#x27;s other proposals (1)');
     expect(html).toContain('Use for this job');
     expect(html).toContain('Not this job (your choice)');
+  });
+
+  it("says when one of the customer's proposals is sold on another job, and asks before moving it here", () => {
+    const otherJob = '00000000-0000-4000-8000-0000000000b2';
+    const html = render(
+      sold({
+        sold: [],
+        soldTotal: null,
+        others: [entry({ id: 70001, title: 'Attic' }), entry({ id: 70030, title: 'Basement', acceptedOn: null, status: 'Open' })],
+        elsewhere: { 70001: { jobId: otherJob, day: '2026-12-14' } },
+      }),
+    );
+    const attic = html.slice(html.indexOf('data-other="70001"'), html.indexOf('data-other="70030"'));
+    expect(attic).toContain('Sold on another job: Mon, Dec 14');
+    expect(attic).toContain(`href="/jobs/${otherJob}"`);
+    expect(attic).toContain('Move to this job');
+    expect(attic).toMatch(/<input type="checkbox" required=""[^>]* name="move" value="true"\/>/);
+    expect(attic).toContain('Take it off that job');
+    expect(attic).not.toContain('Use for this job');
+    const basement = html.slice(html.indexOf('data-other="70030"'));
+    expect(basement).toContain('Use for this job');
+    expect(basement).not.toContain('name="move"');
   });
 
   it('says when the lines are still being read', () => {

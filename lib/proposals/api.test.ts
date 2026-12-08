@@ -4,7 +4,7 @@
 // a page that fails after the first gives what came, not complete; the details carry the lines.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServiceMinderMock, MOCK_API_KEY } from '@/tests/mocks/serviceminder.mjs';
 import { SAMPLE_PROPOSAL, smProposal } from './__fixtures__/proposals';
 import { proposalDetails, queryProposals } from './api';
@@ -92,6 +92,26 @@ describe('queryProposals', () => {
     let t = 0;
     const r = await queryProposals(MOCK_API_KEY, { Scope: 'all' }, { baseUrl, now: () => (t += 1000), deadline: 2500 });
     expect(r).toMatchObject({ ok: true, complete: false, incomplete: expect.stringContaining('took too long') });
+  });
+
+  it('asks for nothing past the deadline (not even a first page), and no request may take longer than what is left', async () => {
+    const timeouts = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      const late = await queryProposals(MOCK_API_KEY, { Scope: 'all' }, { baseUrl, now: () => 5000, deadline: 4000 });
+      expect(late).toMatchObject({ ok: true, complete: false, pages: 0, proposals: [], incomplete: expect.stringContaining('took too long') });
+      expect(calls()).toHaveLength(0);
+      await queryProposals(MOCK_API_KEY, { Scope: 'all' }, { baseUrl, now: () => 1000, deadline: 8000 });
+      expect(timeouts).toHaveBeenLastCalledWith(7000);
+      await queryProposals(MOCK_API_KEY, { Scope: 'all' }, { baseUrl });
+      expect(timeouts).toHaveBeenLastCalledWith(30_000);
+      expect(await proposalDetails(MOCK_API_KEY, 70001, { baseUrl, now: () => 9000, deadline: 8000 })).toEqual({
+        ok: false,
+        error: { kind: 'unavailable', message: "ServiceMinder's proposal 70001 took too long; the rest comes with the next update." },
+      });
+      expect(calls()).toHaveLength(2);
+    } finally {
+      timeouts.mockRestore();
+    }
   });
 
   it('is not complete when the answer does not say how many there are, and an answer that is not JSON is an error', async () => {

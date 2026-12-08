@@ -55,7 +55,9 @@ GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_n
   or has_table_privilege('authenticated', 'serviceminder_proposal_lines', 'insert') or has_table_privilege('authenticated', 'serviceminder_job_proposals', 'insert')
   or has_table_privilege('authenticated', 'serviceminder_job_sold_base', 'select')
   or has_function_privilege('authenticated', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
-  or has_function_privilege('authenticated', 'serviceminder_relink(text[])', 'execute')")"
+  or has_function_privilege('authenticated', 'serviceminder_relink(text[])', 'execute')
+  or has_function_privilege('authenticated', 'serviceminder_proposals_claim(uuid, integer)', 'execute')
+  or has_function_privilege('authenticated', 'serviceminder_proposals_release(uuid)', 'execute')")"
 if [ "$GRANTS" != f ]; then echo "The test database grants signed-in users more than production does" >&2; exit 2; fi
 D -c "do \$\$ begin create role authenticator login noinherit; exception when duplicate_object then null; end \$\$" -c "grant anon, authenticated, service_role to authenticator"
 D -c "insert into auth.users (id, email) select (u->>'id')::uuid, u->>'email' from jsonb_array_elements('$(cat tests/e2e/users.json)'::jsonb) u"

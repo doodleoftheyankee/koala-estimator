@@ -4,7 +4,9 @@
 // and the total, and the customer's own copy to open. Its bundled proposals and change orders follow
 // it; a change order not accepted yet is listed, not counted. When Koala could not tell which
 // accepted proposal was sold, each possible one has "This is the one"; any linked one has "Not this
-// job"; the customer's other proposals can be put on the job. Every choice is kept by the updates.
+// job"; the customer's other proposals can be put on the job. A proposal is sold on one job only: one
+// already sold on another job says which (with a link), and moving it here asks first (a box to tick).
+// Every choice is kept by the updates.
 // The crew reads the scope from the same lines, without a price (crew_serviceminder_scope_view).
 import { Card, FileText, Icon, Tag, buttonClass } from '@/components/daymark';
 import { formatMoney } from '@/lib/format';
@@ -22,11 +24,18 @@ function when(p: ProposalView, today: string): string {
   return 'No date';
 }
 
-function ChoiceForm({ jobId, proposalId, label, notThis = false }: { jobId: string; proposalId: number; label: string; notThis?: boolean }) {
+function ChoiceForm({ jobId, proposalId, label, notThis = false, move = false }: { jobId: string; proposalId: number; label: string; notThis?: boolean; move?: boolean }) {
   return (
     <ActionForm action={notThis ? notThisJobProposal : chooseProposal} readOnly={false} submitLabel={label} submitVariant={notThis ? 'danger' : 'secondary'}>
       <input type="hidden" name="job_id" value={jobId} />
       <input type="hidden" name="proposal_id" value={proposalId} />
+      {move ? (
+        // Asked first: the browser does not send the form until it is ticked.
+        <label className="flex min-h-12 cursor-pointer items-center gap-3 text-[15px] font-semibold text-ink">
+          <input type="checkbox" name="move" value="true" required className="size-5 shrink-0 accent-current" />
+          Take it off that job
+        </label>
+      ) : null}
     </ActionForm>
   );
 }
@@ -218,8 +227,20 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
                       <Tag tone="draft">Not this job (your choice)</Tag>
                     </p>
                   ) : null}
+                  {sold.elsewhere[p.id] ? (
+                    <p className="mt-1 text-[15px] font-medium text-ink-2" data-sold-elsewhere={sold.elsewhere[p.id]!.jobId}>
+                      <Tag tone="info">{`Sold on another job${sold.elsewhere[p.id]!.day ? `: ${formatYmd(sold.elsewhere[p.id]!.day!, today)}` : ''}`}</Tag>{' '}
+                      <a href={`/jobs/${sold.elsewhere[p.id]!.jobId}`} className="font-bold text-ink underline underline-offset-4">
+                        Open that job
+                      </a>
+                    </p>
+                  ) : null}
                 </div>
-                <ChoiceForm jobId={jobId} proposalId={p.id} label="Use for this job" />
+                {sold.elsewhere[p.id] ? (
+                  <ChoiceForm jobId={jobId} proposalId={p.id} label="Move to this job" move />
+                ) : (
+                  <ChoiceForm jobId={jobId} proposalId={p.id} label="Use for this job" />
+                )}
               </li>
             ))}
           </ul>

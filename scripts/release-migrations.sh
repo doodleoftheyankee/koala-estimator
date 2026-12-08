@@ -205,12 +205,21 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
   if grep -qE "^authenticated serviceminder_job_sold_base " "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS READ THE PRIVATE BASE VIEW"; exit 1; fi
   PR_FN=$(q $A "select has_function_privilege('authenticated', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_proposals_finish(uuid, jsonb)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_proposals_claim(uuid, integer)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_proposals_release(uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_proposals_run_holds(uuid)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_relink(text[])', 'execute')
-                    or has_function_privilege('anon', 'serviceminder_job_choice(uuid, bigint, text)', 'execute')
-                    or not has_function_privilege('authenticated', 'serviceminder_job_choice(uuid, bigint, text)', 'execute')
-                    or not has_function_privilege('service_role', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')")
+                    or has_function_privilege('authenticated', 'serviceminder_link_candidates(uuid, text, date)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_link_sold_fits(uuid, text, bigint, date, uuid[])', 'execute')
+                    or has_function_privilege('anon', 'serviceminder_job_choice(uuid, bigint, text, boolean)', 'execute')
+                    or not has_function_privilege('authenticated', 'serviceminder_job_choice(uuid, bigint, text, boolean)', 'execute')
+                    or to_regprocedure('serviceminder_job_choice(uuid, bigint, text)') is not null
+                    or not has_function_privilege('service_role', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
+                    or not has_function_privilege('service_role', 'serviceminder_proposals_claim(uuid, integer)', 'execute')")
   if [ "$PR_FN" != f ]; then echo "  PROPOSAL FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
-  echo "  serviceminder_proposals_apply, _finish and serviceminder_relink: the service role only; serviceminder_job_choice: signed-in users only (owner and office, checked inside)"
+  echo "  serviceminder_proposals_apply, _finish, _claim, _release and serviceminder_relink: the service role only; serviceminder_job_choice: signed-in users only (owner and office, checked inside)"
+  if [ "$(q $A "select count(*) from pg_indexes where indexname = 'serviceminder_job_proposals_one_sold'")" != 1 ]; then echo "  A PROPOSAL CAN BE SOLD ON TWO JOBS"; exit 1; fi
+  echo "  a proposal is sold on one job at most (serviceminder_job_proposals_one_sold)"
   echo "  the checks the release runs on production after the migration (expected: 0, 0, 0, 1 never read):"
   q $A "select 'serviceminder_proposals: ' || count(*) from serviceminder_proposals"
   q $A "select 'serviceminder_proposal_lines: ' || count(*) from serviceminder_proposal_lines"

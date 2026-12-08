@@ -18,12 +18,14 @@ import 'server-only';
 //      the Ids its pages hold; the next update reads on from there), and an appointment Koala
 //      changed after the data was asked for (by the office's import or another update, from newer
 //      data) is held as it is, so data kept from an earlier run never takes anything back;
-//   6. read ServiceMinder's proposals, still holding the lock (lib/proposals/sync.ts: what each booked
-//      job was sold for), once the appointments are saved: recorded on their own, so a failure there
-//      never fails the appointments or changes what they did;
-//   7. record the outcome (appointment_sync_finish): counts, the names that need a choice, any row
-//      that could not be read (kept as it was: never marked removed for it), and any error in plain
-//      words. Never the key; the audit log gets counts only.
+//   6. take the proposals' own lock while still holding the update's (serviceminder_proposals_claim:
+//      no other update reads them meanwhile), when this update has the time for them;
+//   7. record the outcome (appointment_sync_finish, which frees the update's lock): counts, the names
+//      that need a choice, any row that could not be read (kept as it was: never marked removed for
+//      it), and any error in plain words. Never the key; the audit log gets counts only;
+//   8. then read ServiceMinder's proposals (lib/proposals/sync.ts: what each booked job was sold for)
+//      under their own lock, within what is left of RUN_LIMIT_MS: recorded on their own, so nothing
+//      there fails the appointments, changes what they did, or holds back their result.
 // Nothing here throws: every failure is recorded and answered.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BUSINESS_TIME_ZONE, businessDate, plural } from '@/lib/format';
@@ -37,12 +39,20 @@ import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceM
 import { COLUMNS_USED, columnsReliedOn, downloadDays, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
 import { openApiKey } from './sealKey';
 import { WAITING_KEEPS } from './status';
-import { previewProposals, runProposalsStep, type ProposalDeps, type ProposalPreview, type ProposalStepOutcome } from '@/lib/proposals/sync';
+import { previewProposals, PROPOSALS_BUDGET_MS, runProposalsStep, type ProposalDeps, type ProposalPreview, type ProposalStepOutcome } from '@/lib/proposals/sync';
 
 export type { SyncTrigger };
 
 /** How long a run waits for ServiceMinder to prepare the download before using what it has. */
 export const WAIT_BUDGET_MS = 45_000;
+/**
+ * A whole run (appointments, then proposals) stays within this, well inside the time a server
+ * action or the nightly run may take (Sync now and the pages: 120 s; the nightly run: 300 s): the
+ * proposals get what is left, at most PROPOSALS_BUDGET_MS.
+ */
+export const RUN_LIMIT_MS = 100_000;
+/** With less than this left after the appointments, the proposals wait for the next update. */
+export const PROPOSALS_MIN_MS = 10_000;
 
 export type SyncErrorKind =
   | ServiceMinderErrorKind
@@ -373,6 +383,8 @@ async function planRead(
  */
 export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, claim: readonly [number, number, number] = CLAIM[trigger]): Promise<RunOutcome> {
   const [minAge, retry, lock] = claim;
+  const clock = () => (deps.now ?? (() => new Date()))().getTime();
+  const startedAt = clock();
   let run: string | null;
   try {
     run = await deps.store.claim(trigger, minAge, retry, lock);
@@ -396,23 +408,20 @@ export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, 
   } catch (e) {
     result = failed('error', `The update stopped: ${safeWords(e, creds)}.`);
   }
-  // The proposals, after the appointments are saved, while this run still holds the lock.
+  // The proposals come after the appointments, under a lock of their own taken now, while this run
+  // still holds its own: the appointments' result is recorded first, whatever the proposals take.
   let proposals: ProposalStepOutcome | null = null;
-  if (deps.proposals && seen.c && seen.asOf && !(result.status === 'failed' && result.error_kind && PROPOSALS_WAIT_ON.has(result.error_kind))) {
-    try {
-      proposals = await runProposalsStep({
-        run,
-        trigger,
-        apiKey: seen.c.apiKey,
-        keySavedAt: seen.c.savedAt,
-        asOf: seen.asOf,
-        now: (deps.now ?? (() => new Date()))(),
-        timeZone: deps.timeZone,
-        api: { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined },
-        deps: deps.proposals,
+  let proposalsBudget = 0;
+  const c = seen.c;
+  if (deps.proposals && c && seen.asOf && !(result.status === 'failed' && result.error_kind && PROPOSALS_WAIT_ON.has(result.error_kind))) {
+    proposalsBudget = Math.min(deps.proposals.budgetMs ?? PROPOSALS_BUDGET_MS, RUN_LIMIT_MS - (clock() - startedAt));
+    if (proposalsBudget < PROPOSALS_MIN_MS) proposals = { ran: false, why: 'no_time' };
+    else {
+      const claimed = await deps.proposals.store.claim(run, lock).catch((e: unknown) => {
+        console.error(`[proposals sync] the proposals' lock could not be taken: ${safeWords(e, c)}`);
+        return false;
       });
-    } catch (e) {
-      console.error(`[proposals sync] stopped: ${safeWords(e, seen.c)}`);
+      if (!claimed) proposals = { ran: false, why: 'busy' };
     }
   }
   try {
@@ -420,6 +429,26 @@ export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, 
   } catch (e) {
     // Seen in the server's log; the lock frees itself after its time and the next run records its own outcome.
     console.error(`[appointments sync] the result could not be recorded: ${safeWords(e, creds)}`);
+  }
+  if (deps.proposals && c && seen.asOf && proposalsBudget >= PROPOSALS_MIN_MS && proposals === null) {
+    try {
+      proposals = await runProposalsStep({
+        run,
+        trigger,
+        apiKey: c.apiKey,
+        keySavedAt: c.savedAt,
+        asOf: seen.asOf,
+        now: (deps.now ?? (() => new Date()))(),
+        timeZone: deps.timeZone,
+        api: { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined },
+        deps: deps.proposals,
+        budgetMs: proposalsBudget,
+      });
+    } catch (e) {
+      console.error(`[proposals sync] stopped: ${safeWords(e, c)}`);
+      // Never left held: the next update reads them.
+      await deps.proposals.store.release(run).catch(() => false);
+    }
   }
   return { ran: true, status: result.status, result, ...(deps.proposals ? { proposals } : {}) };
 }

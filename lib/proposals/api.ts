@@ -8,7 +8,8 @@
 // Errors come back as HTTP 200 with ResultCode 1 and a Message. ServiceMinder's API guidelines: page
 // one after another (never in parallel), Take at most 500, back off on errors, never fetch the same
 // record again and again. Nothing here writes anything, and nothing throws: every failure is an
-// answer. The key is sent only in request bodies and never put in a message.
+// answer. The key is sent only in request bodies and never put in a message. With a deadline (the
+// proposals' share of an update), no request starts after it and none may run past it.
 import { cleanMessage, type ServiceMinderError, type ServiceMinderErrorKind } from '@/lib/appointments/sync/api';
 
 export const PROPOSAL_TAKE = 500;
@@ -34,9 +35,18 @@ export interface ProposalApiDeps {
   baseUrl: string;
   fetch?: typeof fetch;
   now?: () => number;
-  /** Stop asking for more pages after this time (ms since 1970). */
+  /** No request starts after this time (ms since 1970), and none may run past it. */
   deadline?: number;
 }
+
+/** How long the next request may take (null: the deadline has passed, ask nothing more). */
+function timeLeft(deps: ProposalApiDeps): number | null {
+  if (deps.deadline === undefined) return REQUEST_TIMEOUT_MS;
+  const left = deps.deadline - (deps.now ?? Date.now)();
+  return left > 0 ? Math.min(REQUEST_TIMEOUT_MS, left) : null;
+}
+
+const tooLong = (what: string) => `${SM}'s ${what} took too long; the rest comes with the next update.`;
 
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -84,16 +94,21 @@ type Answer = { ok: true; json: unknown } | { ok: false; error: ServiceMinderErr
 /** One POST, its JSON answer, or an error in plain words. Never throws. */
 async function post(deps: ProposalApiDeps, path: string, body: Obj, apiKey: string, what: string): Promise<Answer> {
   const doFetch = deps.fetch ?? fetch;
+  const left = timeLeft(deps);
+  if (left === null) return { ok: false, error: { kind: 'unavailable', message: tooLong(what) } };
   let res: Response;
   try {
     res = await doFetch(`${deps.baseUrl.replace(/\/+$/, '')}${path}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ ApiKey: apiKey, ...body }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(left),
       cache: 'no-store',
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof Error && e.name === 'TimeoutError') {
+      return { ok: false, error: { kind: 'unavailable', message: `${SM} took too long to answer (its ${what}). Koala tries again later.` } };
+    }
     return { ok: false, error: { kind: 'unavailable', message: `${SM} could not be reached for its ${what}. Koala tries again later.` } };
   }
   let text: string;
@@ -149,9 +164,9 @@ const idOf = (p: Obj): string | null => {
 /**
  * Every proposal the query matches, page after page (Skip and Take 500, one at a time). Complete
  * when the pages held all of Count; a page that fails after the first gives what came, not complete.
+ * Past the deadline no page is asked for (not even the first): what came, not complete.
  */
 export async function queryProposals(apiKey: string, q: ProposalQuery, deps: ProposalApiDeps): Promise<QueryOutcome> {
-  const now = deps.now ?? Date.now;
   const seen = new Map<string, Obj>();
   let received = 0;
   let count: number | null = null;
@@ -159,6 +174,7 @@ export async function queryProposals(apiKey: string, q: ProposalQuery, deps: Pro
   const what = 'proposal list';
   const partly = (why: string): QueryOutcome => ({ ok: true, proposals: [...seen.values()], count, complete: false, incomplete: why, pages });
   for (;;) {
+    if (timeLeft(deps) === null) return partly(tooLong(what));
     const a = await post(deps, '/api/proposal/query', { ...q, Skip: received, Take: PROPOSAL_TAKE }, apiKey, what);
     if (!a.ok) return pages === 0 || a.error.kind === 'bad_key' ? { ok: false, error: a.error } : partly(`${SM}'s ${what} failed part way: ${a.error.message}`);
     pages += 1;
@@ -177,7 +193,6 @@ export async function queryProposals(apiKey: string, q: ProposalQuery, deps: Pro
       if (id && !seen.has(id)) seen.set(id, p);
     }
     if (list.length === 0 || (count !== null && received >= count) || (count === null && list.length < PROPOSAL_TAKE)) break;
-    if (deps.deadline !== undefined && now() > deps.deadline) return partly(`${SM}'s ${what} took too long; the rest comes next time.`);
   }
   if (count === null) return partly(`${SM}'s ${what} did not say how many there are.`);
   if (received < count) return partly(`${SM}'s ${what} held ${received} of the ${count} it counted.`);

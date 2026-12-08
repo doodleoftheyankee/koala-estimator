@@ -137,19 +137,26 @@ async function chooseProposalAs(fd: FormData, state: 'sold' | 'not_this_job'): P
   if (!s) return failure(await actionRefusal(NOT_STAFF));
   const parsed = parseWith(proposalChoiceForm, formToObject(fd));
   if (!parsed.ok) return failure(parsed.error);
-  const { job_id, proposal_id } = parsed.data;
-  const res = await s.db.rpc('serviceminder_job_choice', { p_job: job_id, p_proposal: proposal_id, p_state: state });
+  const { job_id, proposal_id, move } = parsed.data;
+  const res = await s.db.rpc('serviceminder_job_choice', { p_job: job_id, p_proposal: proposal_id, p_state: state, p_move: state === 'sold' && move });
   if (res.error) {
     if (res.error.code === 'P0002') return failure('That job or proposal was not found. Reload the page.');
     if (res.error.code === '42501') return failure(NOT_STAFF);
     if (res.error.code === '22023') return failure('That proposal is for another ServiceMinder customer than this job’s booking.');
+    if (res.error.code === '23505') {
+      // A proposal is sold on one job only (serviceminder_job_choice): moved only when asked.
+      const day = /\(the job of ([^)]+)\)/.exec(res.error.message)?.[1];
+      return failure(`That proposal is already sold on another job${day ? ` (the job of ${day})` : ''}. To move it here, tick “Take it off that job” and try again.`);
+    }
     return failure(`Saving the choice failed: ${res.error.message}`);
   }
   refresh(job_id);
   revalidatePath('/estimates');
+  const moved = (res.data as { moved_from?: unknown } | null)?.moved_from;
+  for (const other of Array.isArray(moved) ? moved : []) if (typeof other === 'string') revalidatePath(`/jobs/${other}`);
   return success(
     state === 'sold'
-      ? 'Saved: this proposal was sold on this job. The crew sees its scope after their next sync, and every update keeps your choice.'
+      ? `Saved: this proposal was sold on this job${Array.isArray(moved) && moved.length ? ', and it is off the other job now' : ''}. The crew sees its scope after their next sync, and every update keeps your choice.`
       : 'Saved: not this job. Koala does not put it back on this job by itself.',
   );
 }

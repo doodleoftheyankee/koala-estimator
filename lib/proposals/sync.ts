@@ -1,18 +1,25 @@
 import 'server-only';
 // The proposals part of an automatic update from ServiceMinder (docs/serviceminder-sync.md
-// "Proposals"). It runs in the same update as the appointments, after them, while the update still
-// holds the lock (appointment_sync_claim): lib/appointments/sync/run.ts calls it once the
-// appointments are saved, and nothing it does can fail the appointments or change what they did.
+// "Proposals"). It runs in the same update as the appointments, after them: while the update still
+// holds its lock (appointment_sync_claim), lib/appointments/sync/run.ts takes the proposals' own lock
+// (serviceminder_proposals_claim), records the appointments, and then calls this. So nothing it does
+// can fail the appointments, change what they did, or hold back their result. It keeps to its own
+// share of time (PROPOSALS_BUDGET_MS, less when the appointments took long): no request starts after
+// it, and none may run past it.
 //
 //  1. Which read: a full one (every open proposal, every one changed in the last 180 days and every
 //     one accepted in them) when Koala has none yet, the last full one is over a day old, or the key
 //     changed; else only what changed since the last complete read started (UpdatedFrom, less an
-//     overlap: ServiceMinder's clock and time zone are not documented). Pages of 500, one after
-//     another (ServiceMinder's API guidelines).
+//     overlap: ServiceMinder's clock and time zone are not documented). A full read asks for what
+//     changed since then too, so a change only to a proposal's lines (a price, a description) is
+//     never missed. Pages of 500, one after another (ServiceMinder's API guidelines).
 //  2. The lines: when the list does not carry them, each proposal's details, for a proposal new to
-//     Koala, changed, or whose lines Koala does not have, at most MAX_DETAILS a run, one after
-//     another, a little apart, within the run's budget: the accepted proposals of the customers with
-//     a booked job first, then the open ones, newest first. The rest come with the next update.
+//     Koala, changed (in the list of what changed, or its head is not what Koala has), or whose lines
+//     Koala does not have, at most MAX_DETAILS a run, one after another, a little apart, within the
+//     run's budget: the accepted proposals of the customers with a booked job first, then the open
+//     ones, newest first. The rest come with the next update. The details add the lines: a field
+//     they leave out or send empty (the Contact) keeps what the list said, and the proposal's head
+//     (what tells a change) is the list's.
 //  3. Saved through serviceminder_proposals_apply (the server, for the update holding the lock),
 //     which links them to booked jobs; then serviceminder_proposals_finish records what happened in
 //     plain words (counts only in the audit log).
@@ -22,7 +29,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
 import type { SyncTrigger } from '@/lib/appointments/sync/claim';
-import { pick, proposalDetails, queryProposals, type Obj, type ProposalApiDeps, type ProposalQuery } from './api';
+import { isObj, pick, proposalDetails, queryProposals, type Obj, type ProposalApiDeps, type ProposalQuery } from './api';
 import { linesOf, normalizeProposal, type NormalizedProposal } from './normalize';
 
 /** Proposals changed or accepted within this many days are read, and every open one. */
@@ -31,7 +38,7 @@ export const PROPOSALS_WINDOW_DAYS = 180;
 export const FULL_EVERY_MS = 24 * 60 * 60_000;
 /** A read of changes asks from this long before the last complete read started. */
 export const CHANGES_OVERLAP_MS = 6 * 60 * 60_000;
-/** The proposals' share of an update. */
+/** The proposals' share of an update, at most (lib/appointments/sync/run.ts gives less when the appointments took long). */
 export const PROPOSALS_BUDGET_MS = 40_000;
 /** At most this many proposals' details a run. */
 export const MAX_DETAILS = 100;
@@ -90,6 +97,13 @@ export interface ProposalRunResult {
 }
 
 export interface ProposalStore {
+  /**
+   * Takes the proposals' own lock for the update (serviceminder_proposals_claim), while the update
+   * still holds the appointments' lock: false when another update is still reading the proposals.
+   */
+  claim(run: string, lockSeconds: number): Promise<boolean>;
+  /** Lets the proposals' lock go without recording a read (serviceminder_proposals_release). */
+  release(run: string): Promise<boolean>;
   loadState(): Promise<ProposalSyncState | null>;
   loadStored(ids: readonly number[]): Promise<Map<number, StoredProposal>>;
   /** The ServiceMinder contacts with a booked job: their proposals' lines are read first. */
@@ -117,9 +131,15 @@ export interface ProposalStepInput {
   timeZone?: string;
   api: { baseUrl: string; fetch?: typeof fetch; now?: () => number; sleep?: (ms: number) => Promise<void> };
   deps: ProposalDeps;
+  /** This update's time for the proposals, when less than deps.budgetMs (or PROPOSALS_BUDGET_MS). */
+  budgetMs?: number;
 }
 
-export type ProposalStepOutcome = { ran: false; why: 'backoff' } | { ran: true; result: ProposalRunResult; recorded: boolean };
+/**
+ * Not read: waiting after failures (backoff), another update still reading them (busy), or the
+ * appointments took nearly all of this update's time (no_time). Else what was read and recorded.
+ */
+export type ProposalStepOutcome = { ran: false; why: 'backoff' | 'busy' | 'no_time' } | { ran: true; result: ProposalRunResult; recorded: boolean };
 
 const SM = 'ServiceMinder';
 
@@ -150,26 +170,51 @@ export function readMode(state: ProposalSyncState | null, keySavedAt: string, no
 
 interface Listed {
   query: ProposalQuery;
+  /** The list of every open proposal. */
   open: boolean;
+  /** The list of what changed since the last complete read: each one's lines are read again. */
+  changed: boolean;
 }
 
 /** The lists a read asks for. */
 export function readQueries(mode: 'full' | 'changes', state: ProposalSyncState | null, now: Date, timeZone: string): Listed[] {
-  if (mode === 'changes' && state?.changes_from) {
-    const from = new Date(at(state.changes_from) - CHANGES_OVERLAP_MS);
-    return [{ query: { Scope: 'all', UpdatedFrom: wallTime(from, timeZone), IncludeContact: true }, open: false }];
-  }
+  // What changed since the last complete read started, less an overlap.
+  const changes: Listed[] = state?.changes_from
+    ? [{ query: { Scope: 'all', UpdatedFrom: wallTime(new Date(at(state.changes_from) - CHANGES_OVERLAP_MS), timeZone), IncludeContact: true }, open: false, changed: true }]
+    : [];
+  if (mode === 'changes' && changes.length) return changes;
   const since = addDays(businessDate(now, timeZone) ?? now.toISOString().slice(0, 10), -PROPOSALS_WINDOW_DAYS);
   return [
-    { query: { Scope: 'open', IncludeContact: true }, open: true },
-    { query: { Scope: 'all', UpdatedFrom: since, IncludeContact: true }, open: false },
-    { query: { Scope: 'accepted', FromAccepted: since, IncludeContact: true }, open: false },
+    { query: { Scope: 'open', IncludeContact: true }, open: true, changed: false },
+    { query: { Scope: 'all', UpdatedFrom: since, IncludeContact: true }, open: false, changed: false },
+    { query: { Scope: 'accepted', FromAccepted: since, IncludeContact: true }, open: false, changed: false },
+    // A full read too: a change to a proposal's lines only (its head as it was) is seen here.
+    ...changes,
   ];
 }
 
+/**
+ * A proposal's details over what the list said of it: a field the details leave out or send empty
+ * (null, or blank text) keeps the list's value, an object (the Contact) is merged the same way, and a
+ * field is the same field whatever the case of its name. ServiceMinder documents no Contact on the
+ * details' answer, and a .NET answer sends a property it does not fill as null.
+ */
+export function overList(list: Obj, details: Obj): Obj {
+  const out: Obj = { ...list };
+  const keyOf = new Map(Object.keys(out).map((k) => [k.toLowerCase(), k]));
+  for (const [k, v] of Object.entries(details)) {
+    if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) continue;
+    const key = keyOf.get(k.toLowerCase()) ?? k;
+    keyOf.set(k.toLowerCase(), key);
+    const was = out[key];
+    out[key] = isObj(was) && isObj(v) ? overList(was, v) : v;
+  }
+  return out;
+}
+
 interface Gathered {
-  /** By Id: the fullest answer (one with lines first) and whether the open list had it. */
-  found: Map<number, { o: Obj; open: boolean }>;
+  /** By Id: the fullest answer (one with lines first), whether the open list had it, and whether the list of changes did. */
+  found: Map<number, { o: Obj; open: boolean; changed: boolean }>;
   /** The open list was read whole. */
   openComplete: boolean;
   /** Every list was read whole. */
@@ -186,7 +231,14 @@ const pid = (o: Obj): number | null => {
 
 async function gather(apiKey: string, lists: readonly Listed[], api: ProposalApiDeps): Promise<Gathered> {
   const g: Gathered = { found: new Map(), openComplete: false, complete: true, incomplete: null, error: null };
+  const clock = api.now ?? Date.now;
   for (const l of lists) {
+    // The proposals' time is up: the lists not asked for come with the next update.
+    if (api.deadline !== undefined && clock() >= api.deadline) {
+      g.complete = false;
+      g.incomplete = `${SM}'s proposal lists took too long; the rest come with the next update.`;
+      break;
+    }
     const r = await queryProposals(apiKey, l.query, api);
     if (!r.ok) {
       // Back off: a failed list stops the read (the next update tries again).
@@ -203,7 +255,7 @@ async function gather(apiKey: string, lists: readonly Listed[], api: ProposalApi
       if (id === null) continue;
       const had = g.found.get(id);
       const better = !had || (linesOf(had.o) === null && linesOf(o) !== null) ? o : had.o;
-      g.found.set(id, { o: better, open: (had?.open ?? false) || l.open });
+      g.found.set(id, { o: better, open: (had?.open ?? false) || l.open, changed: (had?.changed ?? false) || l.changed });
     }
   }
   return g;
@@ -233,7 +285,11 @@ export async function runProposalsStep(input: ProposalStepInput): Promise<Propos
     state = null;
   }
   if (input.trigger !== 'now' && state?.last_status === 'failed' && state.last_finished_at) {
-    if (input.now.getTime() - at(state.last_finished_at) < backoffMs(state.failures)) return { ran: false, why: 'backoff' };
+    if (input.now.getTime() - at(state.last_finished_at) < backoffMs(state.failures)) {
+      // Not read this time: the proposals' lock is let go at once.
+      await store.release(input.run).catch(() => false);
+      return { ran: false, why: 'backoff' };
+    }
   }
   const mode = readMode(state, input.keySavedAt, input.now);
   const result = await read(input, state, mode, tz, clock, sleep);
@@ -255,7 +311,7 @@ async function read(
   sleep: (ms: number) => Promise<void>,
 ): Promise<ProposalRunResult> {
   const { store } = input.deps;
-  const deadline = clock() + (input.deps.budgetMs ?? PROPOSALS_BUDGET_MS);
+  const deadline = clock() + Math.min(input.deps.budgetMs ?? PROPOSALS_BUDGET_MS, input.budgetMs ?? Infinity);
   const api: ProposalApiDeps = { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline };
   const base = { mode, complete: false, full: false, changes_from: null, key_saved_at: input.keySavedAt } as const;
   const failed = (kind: string, error: string): ProposalRunResult => ({ ...base, status: 'failed', counts: null, error_kind: kind, error });
@@ -277,14 +333,14 @@ async function read(
   const fullOpen = mode === 'full' && g.openComplete;
   const items = [...g.found.entries()].flatMap(([id, f]) => {
     const n = normalizeProposal(f.o, { open: f.open ? true : fullOpen ? false : undefined, wasOpen: stored.get(id)?.is_open, timeZone: tz });
-    return n ? [{ n, o: f.o, open: f.open }] : [];
+    return n ? [{ n, o: f.o, open: f.open, changed: f.changed }] : [];
   });
 
   // The lines the list did not carry: the details, of those that need them, in order, within the budget.
-  const needs = items.filter(({ n }) => {
+  const needs = items.filter(({ n, changed }) => {
     if (n.lines !== null) return false;
     const s = stored.get(n.id);
-    return !s || s.head_hash !== n.head_hash || !s.lines_read || mode === 'changes';
+    return !s || s.head_hash !== n.head_hash || !s.lines_read || mode === 'changes' || changed;
   });
   needs.sort((a, b) => {
     const [ra, da, ia] = detailsOrder(a.n, jobContacts);
@@ -310,8 +366,10 @@ async function read(
       continue;
     }
     details += 1;
-    const n = normalizeProposal({ ...it.o, ...d.proposal }, { open: it.open ? true : fullOpen ? false : undefined, wasOpen: stored.get(it.n.id)?.is_open, timeZone: tz });
-    if (n && n.lines !== null) got.set(n.id, n);
+    // The details over the list (a field they leave out or send empty keeps the list's); the head the
+    // list's, so the next list of the same proposal tells no change.
+    const n = normalizeProposal(overList(it.o, d.proposal), { open: it.open ? true : fullOpen ? false : undefined, wasOpen: stored.get(it.n.id)?.is_open, timeZone: tz });
+    if (n && n.lines !== null) got.set(n.id, { ...n, head_hash: it.n.head_hash });
   }
   const out = items.map(({ n }) => {
     const r = got.get(n.id);
@@ -422,6 +480,8 @@ export function supabaseProposalStore(db: SupabaseClient): ProposalStore {
     return r.data;
   };
   return {
+    claim: async (run, lockSeconds) => must(await db.rpc('serviceminder_proposals_claim', { p_run: run, p_lock_seconds: lockSeconds })) === true,
+    release: async (run) => must(await db.rpc('serviceminder_proposals_release', { p_run: run })) === true,
     loadState: async () =>
       (must(
         await db

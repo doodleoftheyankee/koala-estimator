@@ -26,6 +26,7 @@ export interface MockScenario {
   proposalsRefused: boolean;
   queryLines: boolean;
   proposalPageSize: number;
+  detailsContactNull: boolean;
 }
 
 export interface MockCall {

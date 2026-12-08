@@ -42,6 +42,11 @@ export const splitBookingForm = z.object({
 export const proposalChoiceForm = z.object({
   job_id: uuidField('Job'),
   proposal_id: z.coerce.number({ error: 'Pick a proposal' }).int().positive({ error: 'Pick a proposal' }),
+  /** Take it off the other job it is sold on (asked on the page before it is sent). */
+  move: z
+    .enum(['true', 'on'])
+    .optional()
+    .transform((v) => v !== undefined),
 });
 
 /** Take the quote off a booked job (unlink_job_quote): it waits for a booking again. */

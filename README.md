@@ -142,7 +142,9 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    booked job shows **Sold in ServiceMinder** (every line, rebates as negatives, the total and the
    customer's copy) for the owner and the office, the Jobs list its sold price, Estimates the open
    and accepted proposals, and the crew's phone the scope with no price. Koala puts a proposal on a
-   job only when exactly one accepted proposal fits; otherwise the office taps the right one.
+   job only when exactly one recent accepted proposal fits and nothing newer may be the job's own;
+   otherwise the office taps the right one. A job keeps its proposal when its install moves, and a
+   proposal is sold on one job only. The proposals are read after the appointments are recorded.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.
 

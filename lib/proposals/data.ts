@@ -171,6 +171,12 @@ export interface JobSold {
   others: ProposalView[];
   /** The proposals the owner or the office said are not this job's. */
   notThisJob: number[];
+  /**
+   * Of the customer's other proposals, those sold on another job (as its proposal, bundled with it or
+   * a change order of it): that job and its first day. A proposal is sold on one job only: putting
+   * one of these on this job moves it, and asks first.
+   */
+  elsewhere: Record<number, { jobId: string; day: string | null }>;
   /** What was sold, all told: null when a proposal in it has no total yet (its lines are being read), or none is sold. */
   soldTotal: number | null;
   error: string | null;
@@ -181,7 +187,7 @@ const soldRow = z.object({ proposal_id: bigId, root_id: bigId, role: z.enum(['so
 
 /** The proposals of a booked job, for its page (owner and office). */
 export async function loadJobSold(db: Db, jobId: string, contacts: readonly string[]): Promise<JobSold> {
-  const empty: JobSold = { sold: [], possible: [], others: [], notThisJob: [], soldTotal: null, error: null };
+  const empty: JobSold = { sold: [], possible: [], others: [], notThisJob: [], elsewhere: {}, soldTotal: null, error: null };
   try {
     const [links, sold] = await Promise.all([
       db.from('serviceminder_job_proposals').select('proposal_id, state, set_by').eq('job_id', jobId),
@@ -217,17 +223,33 @@ export async function loadJobSold(db: Db, jobId: string, contacts: readonly stri
     const counted = soldEntries.filter((e) => e.inTotal);
     const soldTotal = counted.length && counted.every((e) => e.total !== null) ? Math.round(counted.reduce((sum, e) => sum + e.total! * 100, 0)) / 100 : null;
     const newest = (a: ProposalView, b: ProposalView) => (b.acceptedOn ?? b.proposalDate ?? '').localeCompare(a.acceptedOn ?? a.proposalDate ?? '') || b.id - a.id;
+    const others = [...byId.values()].filter((p) => !inSold.has(p.id) && !possibleIds.has(p.id)).sort(newest);
     return {
       sold: soldEntries,
       possible: [...byId.values()].filter((p) => possibleIds.has(p.id)).sort(newest),
-      others: [...byId.values()].filter((p) => !inSold.has(p.id) && !possibleIds.has(p.id)).sort(newest),
+      others,
       notThisJob: l.data.filter((x) => x.state === 'not_this_job').map((x) => x.proposal_id),
+      elsewhere: await soldElsewhere(db, jobId, [...others, ...[...byId.values()].filter((p) => possibleIds.has(p.id))].map((p) => p.id)),
       soldTotal,
       error: null,
     };
   } catch (e) {
     return { ...empty, error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/** Which of these proposals are sold on another job than this one, and that job's first day (none when it cannot be read). */
+async function soldElsewhere(db: Db, jobId: string, ids: readonly number[]): Promise<JobSold['elsewhere']> {
+  const out: JobSold['elsewhere'] = {};
+  if (!ids.length) return out;
+  const sold = await db.from('serviceminder_job_sold').select('job_id, proposal_id').in('proposal_id', [...ids]).neq('job_id', jobId);
+  const rows = z.array(z.object({ job_id: z.guid(), proposal_id: bigId })).safeParse(sold.data ?? []);
+  if (sold.error || !rows.success || !rows.data.length) return out;
+  const jobs = await db.from('jobs').select('id, scheduled_start').in('id', [...new Set(rows.data.map((r) => r.job_id))]);
+  const days = z.array(z.object({ id: z.guid(), scheduled_start: text })).safeParse(jobs.data ?? []);
+  const dayOf = new Map(!jobs.error && days.success ? days.data.map((j) => [j.id, j.scheduled_start]) : []);
+  for (const r of rows.data) if (!out[r.proposal_id]) out[r.proposal_id] = { jobId: r.job_id, day: dayOf.get(r.job_id) ?? null };
+  return out;
 }
 
 // ---------------------------------------------------------------------------

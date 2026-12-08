@@ -11,12 +11,12 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID } from '@/tests/mocks/serviceminder.mjs';
-import { SAMPLE_PROPOSAL, smLine, smProposal } from './__fixtures__/proposals';
+import { SAMPLE_LINES, SAMPLE_PROPOSAL, smLine, smProposal } from './__fixtures__/proposals';
 import type { NormalizedProposal } from './normalize';
 
 vi.mock('server-only', () => ({}));
-const { runProposalsStep, previewProposals, readMode, wallTime, backoffMs } = await import('./sync');
-const { runServiceMinderSync, testServiceMinderConnection } = await import('@/lib/appointments/sync/run');
+const { runProposalsStep, previewProposals, readMode, wallTime, backoffMs, PROPOSALS_BUDGET_MS } = await import('./sync');
+const { runServiceMinderSync, testServiceMinderConnection, RUN_LIMIT_MS } = await import('@/lib/appointments/sync/run');
 const { sealApiKey } = await import('@/lib/appointments/sync/sealKey');
 type Store = import('./sync').ProposalStore;
 type State = import('./sync').ProposalSyncState;
@@ -55,6 +55,8 @@ interface Fake extends Store {
   applied: Array<{ run: string; proposals: readonly NormalizedProposal[]; meta: { open_ids?: number[]; relink: boolean } }>;
   finished: Array<{ run: string; result: Result }>;
   applyFails: boolean;
+  /** Whether the proposals' lock is free for the update (serviceminder_proposals_claim). */
+  claimOk: boolean;
   log: string[];
 }
 
@@ -65,7 +67,16 @@ function fakeStore(log: string[] = []): Fake {
     applied: [],
     finished: [],
     applyFails: false,
+    claimOk: true,
     log,
+    claim: async () => {
+      f.log.push('proposals.claim');
+      return f.claimOk;
+    },
+    release: async () => {
+      f.log.push('proposals.release');
+      return true;
+    },
     loadState: async () => f.state,
     loadStored: async (ids) => new Map(ids.flatMap((id) => (f.stored.has(id) ? [[id, { id, ...f.stored.get(id)! }] as const] : []))),
     loadJobContacts: async () => new Set(['506']),
@@ -221,6 +232,8 @@ describe('runProposalsStep', () => {
     expect(store.state).toMatchObject({ failures: 1, last_status: 'failed' });
     clock.t += 60_000;
     expect(await step({ trigger: 'open' })).toEqual({ ran: false, why: 'backoff' });
+    // Not read: the proposals' lock is let go at once.
+    expect(store.log.at(-1)).toBe('proposals.release');
     expect(backoffMs(1)).toBe(5 * 60_000);
     expect(backoffMs(3)).toBe(20 * 60_000);
     expect(backoffMs(20)).toBe(4 * 60 * 60_000);
@@ -239,6 +252,44 @@ describe('runProposalsStep', () => {
     store.applyFails = true;
     const out = await step();
     expect(out.ran && out.result).toMatchObject({ status: 'failed', error_kind: 'apply_failed', error: expect.stringContaining('the database said no') });
+  });
+
+  it('a line changed after the proposal was read reaches Koala when the first read after the change is a full one', async () => {
+    await step();
+    expect(store.stored.get(70001)!.total).toBe(4510);
+    // A read of changes nearly a day later: nothing changed.
+    clock.t += (23 * 60 + 50) * 60_000;
+    await step();
+    expect(store.finished.at(-1)!.result).toMatchObject({ mode: 'changes', status: 'ok' });
+    // Then the office raises the Fiberglass line from 2,700.00 to 3,000.00 in ServiceMinder (no field
+    // of the proposal's head changes), and the next read is a full one (the last full one is a day old).
+    const raised = SAMPLE_LINES.map(([part, total, description], i) => smLine(i, part, i === 0 ? 3000 : total, description));
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, ProposalLines: raised, Updated: wallTime(new Date(clock.t + 6 * 60 * 60_000), NY) }, ...FIVE.slice(1)] });
+    mock.state.calls = [];
+    clock.t += 24 * 60 * 60_000;
+    await step();
+    expect(store.finished.at(-1)!.result).toMatchObject({ mode: 'full', status: 'ok', complete: true });
+    // The full read also asks what changed since the last complete read (less the overlap), and reads its lines.
+    expect(queries().at(-1)).toEqual({ Scope: 'all', UpdatedFrom: '2026-12-09T03:50:00', IncludeContact: true, Skip: 0, Take: 500 });
+    expect(details()).toEqual([70001]);
+    expect(store.stored.get(70001)!.total).toBe(4810);
+  });
+
+  it('a details answer with an empty Contact keeps the customer and the house from the list, and is not read again for nothing', async () => {
+    mock.set({ scenario: { detailsContactNull: true } });
+    await step();
+    expect(store.applied.at(-1)!.proposals.find((x) => x.id === 70001)).toMatchObject({ customer_name: 'Drew Sample', street: '11 Madeup Blvd', city: 'Testville', zip: '19001', total: 4510 });
+    // Its head is the list's: a full read a day later, with nothing changed, asks for no details again.
+    mock.state.calls = [];
+    clock.t += 25 * 60 * 60_000;
+    await step();
+    expect(store.finished.at(-1)!.result).toMatchObject({ mode: 'full', status: 'ok' });
+    expect(details()).toEqual([]);
+    // Nor does one with no details left: the total stays.
+    clock.t += 25 * 60 * 60_000;
+    await step({ deps: { store, maxDetails: 0, spacingMs: 100 } });
+    expect(store.applied.at(-1)!.proposals.find((x) => x.id === 70001)).toMatchObject({ customer_name: 'Drew Sample', street: '11 Madeup Blvd', lines: null });
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4510 });
   });
 
   it('links the jobs even when nothing came (a job may have moved)', async () => {
@@ -313,15 +364,84 @@ describe('in the whole update', () => {
     proposals: { store: p, spacingMs: 0 },
   });
 
-  it('reads the proposals after the appointments are saved, while the update holds the lock', async () => {
+  it('records the appointments first, then reads the proposals under a lock of their own taken while the update held its lock', async () => {
     mock.set({ csv: SAMPLE_CSV });
     const log: string[] = [];
     const s = syncStore(log);
     const p = fakeStore(log);
     const out = await runServiceMinderSync('now', runDeps(s.store, p));
     expect(out).toMatchObject({ ran: true, status: 'ok', proposals: { ran: true, result: { status: 'ok' } } });
-    expect(log).toEqual(['appointments.apply', 'proposals.apply', 'proposals.finish', 'appointments.finish']);
+    expect(log).toEqual(['appointments.apply', 'proposals.claim', 'appointments.finish', 'proposals.apply', 'proposals.finish']);
     expect(p.finished[0]!.run).toBe('r1');
+  });
+
+  it('a slow ServiceMinder never holds back the appointments, and the proposals stay within their own time', async () => {
+    mock.set({ csv: SAMPLE_CSV });
+    const log: string[] = [];
+    const s = syncStore(log);
+    const p = fakeStore(log);
+    const start = clock.t;
+    const at: Record<string, number> = {};
+    const store = {
+      ...s.store,
+      finish: async (run: string, r: { status: string; error_kind: string | null }) => {
+        at.appointments = clock.t - start;
+        return s.store.finish(run, r);
+      },
+    };
+    // Each proposal request answers after 25 s (under the 30 s a request may take).
+    const asked: number[] = [];
+    const slow: typeof fetch = async (url, init) => {
+      if (String(url).includes('/api/proposal/')) {
+        asked.push(clock.t - start);
+        clock.t += 25_000;
+      }
+      return fetch(url, init);
+    };
+    const timeouts = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      const out = await runServiceMinderSync('now', { ...runDeps(store, p), fetch: slow });
+      expect(out).toMatchObject({ ran: true, status: 'ok', proposals: { ran: true, result: { status: 'partial', complete: false } } });
+      // The appointments were recorded before any proposal was asked for.
+      expect(log.slice(0, 3)).toEqual(['appointments.apply', 'proposals.claim', 'appointments.finish']);
+      expect(at.appointments).toBeLessThan(asked[0]! + 1);
+      // No request starts once the proposals' 40 s are up, and none may take longer than what is left.
+      expect(asked).toEqual([asked[0]!, asked[0]! + 25_000]);
+      const proposalTimeouts = timeouts.mock.calls.map(([ms]) => ms).slice(-asked.length);
+      expect(proposalTimeouts).toEqual([30_000, PROPOSALS_BUDGET_MS - 25_000]);
+      expect(p.finished.at(-1)!.result.error).toContain('took too long');
+    } finally {
+      timeouts.mockRestore();
+    }
+  });
+
+  it('another update still reading the proposals: this one reads none, and says so', async () => {
+    mock.set({ csv: SAMPLE_CSV });
+    const log: string[] = [];
+    const p = fakeStore(log);
+    p.claimOk = false;
+    const out = await runServiceMinderSync('now', runDeps(syncStore(log).store, p));
+    expect(out).toMatchObject({ ran: true, status: 'ok', proposals: { ran: false, why: 'busy' } });
+    expect(log).toEqual(['appointments.apply', 'proposals.claim', 'appointments.finish']);
+    expect(proposalCalls()).toHaveLength(0);
+  });
+
+  it('an update whose appointments took nearly all its time leaves the proposals to the next one', async () => {
+    mock.set({ csv: SAMPLE_CSV });
+    const log: string[] = [];
+    const s = syncStore(log);
+    const p = fakeStore(log);
+    const store = {
+      ...s.store,
+      apply: async (h: unknown, rows: unknown[]) => {
+        clock.t += RUN_LIMIT_MS - 3_000;
+        return s.store.apply(h, rows);
+      },
+    };
+    const out = await runServiceMinderSync('now', runDeps(store, p));
+    expect(out).toMatchObject({ ran: true, status: 'ok', proposals: { ran: false, why: 'no_time' } });
+    expect(log).toEqual(['appointments.apply', 'appointments.finish']);
+    expect(proposalCalls()).toHaveLength(0);
   });
 
   it('a proposals failure never fails the appointments or changes what they did', async () => {

@@ -31,7 +31,8 @@
 // ProposalLines, plus Updated (when it last changed, an ISO time the stand-in filters UpdatedFrom on and
 // never sends). The scenario's proposal switches: proposalsDown (HTTP 503 on the proposal endpoints
 // only), proposalsRefused (ResultCode 1 on them), queryLines (the list carries the lines),
-// proposalPageSize (fewer than 500 a page).
+// proposalPageSize (fewer than 500 a page), detailsContactNull (proposal/details sends "Contact": null,
+// as a .NET answer sends a property it does not fill).
 //
 // Control (tests and the e2e run): mock.set({csv, proposals, scenario}), mock.reset(); over HTTP,
 // POST /__e2e/serviceminder {csv?, proposals?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
@@ -68,6 +69,7 @@ const DEFAULT_SCENARIO = {
   proposalsRefused: false,
   queryLines: false,
   proposalPageSize: 500,
+  detailsContactNull: false,
 };
 
 /** RFC 4180 records (enough for the made-up files the tests write). */
@@ -341,7 +343,7 @@ export function createServiceMinderMock(initial = {}) {
     if (path === '/api/proposal/details') {
       const p = all.find((x) => Number(x.Id) === Number(body.Id));
       if (!p) return { status: 200, json: refuse(1, 'Proposal not found.') };
-      return { status: 200, json: ok(sent(p, { contact: false, lines: true })) };
+      return { status: 200, json: ok({ ...sent(p, { contact: false, lines: true }), ...(s.detailsContactNull ? { Contact: null } : {}) }) };
     }
     const scope = String(body.Scope ?? '');
     if (!['all', 'open', 'accepted', 'won', 'unscheduled', 'projects'].includes(scope)) return { status: 200, json: refuse(1, 'Scope must be all, open, accepted, won, unscheduled or projects.') };
