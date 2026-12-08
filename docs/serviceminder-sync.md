@@ -315,13 +315,14 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
 - **How it reads them.** The first time, and once a day: every open proposal, and every one changed
   or accepted in the last 180 days, and also those changed since the last complete read. In between,
   only those changed since the last complete read (with a few hours of overlap, as ServiceMinder's
-  clock and time zone are not documented). Pages of 500, one after another. The list may not carry
+  clock and time zone are not documented), and, apart, those changed since it began. Pages of 500, one after another. The list may not carry
   each proposal's lines; then Koala asks for that proposal's details, for a proposal new to Koala,
-  changed, or in the list of what changed when Koala read its lines more than six hours ago (the
-  overlap lists the same change again for hours; a price or a description changed on one line is
-  read once that time is past, while the list still carries it, so it is never missed, whichever read
-  sees it first). A proposal whose lines are not read this time keeps its lines and its total while
-  its head is the same; if ServiceMinder asked Koala to slow down for that read, the next read of
+  changed, or listed as changed since the last complete read began (a second, short list), so a
+  price or a description changed on one line is read by the next update, whichever read sees it
+  first. The overlap lists the same proposal again for hours: Koala reads it again then only when it
+  read its lines more than six hours ago (ServiceMinder's clock is not documented), never at every
+  update. A proposal whose lines are not read this time keeps its lines and its total while its head
+  is the same; if ServiceMinder asked Koala to slow down for a read it was due, the next read of
   changes starts where this one did, so it lists it again. At most 100 requests a run (one that fails counts too), 0.1
   seconds apart: those the lists carry this time first, then the accepted ones of booked jobs, then
   the open ones. The rest come with the next update, and the job says "being read". Every

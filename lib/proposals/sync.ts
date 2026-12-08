@@ -14,10 +14,11 @@ import 'server-only';
 //     changed since then too, so a change only to a proposal's lines (a price, a description) is
 //     never missed. Pages of 500, one after another (ServiceMinder's API guidelines).
 //  2. The lines: when the list does not carry them, each proposal's details, for a proposal new to
-//     Koala, changed (its head is not what Koala has, or it is in the list of what changed and Koala
-//     read its lines more than CHANGES_OVERLAP_MS ago: the overlap lists the same change again for
-//     hours, and a change to its lines alone is read once that time is past, while the list still
-//     carries it), or whose lines Koala does not have, listed this time or not (one left by an earlier
+//     Koala, changed (its head is not what Koala has; or ServiceMinder lists it as changed since the
+//     last complete read began, so a change to its lines alone is read right away; or the list of
+//     changes, with its overlap, still carries it and Koala read its lines more than
+//     CHANGES_OVERLAP_MS ago: never the same proposal again and again), or whose lines Koala does not
+//     have, listed this time or not (one left by an earlier
 //     update is asked for by the next ones until its lines are read, a read of changes too). A
 //     proposal whose lines are not read this time keeps the lines and the total Koala has while its
 //     head is the same; if that was a read of its lines due because of a change, the next read of
@@ -245,8 +246,10 @@ interface Listed {
   query: ProposalQuery;
   /** The list of every open proposal. */
   open: boolean;
-  /** The list of what changed since the last complete read: each one's lines are read again. */
+  /** The list of what changed since the last complete read (with the overlap). */
   changed: boolean;
+  /** The list of what changed since the last complete read began (no overlap): each one's lines are read again. */
+  recent?: boolean;
 }
 
 /** The lists a read asks for. */
@@ -256,9 +259,13 @@ export function windowFrom(now: Date, timeZone: string): string {
 }
 
 export function readQueries(mode: 'full' | 'changes', state: ProposalSyncState | null, now: Date, timeZone: string): Listed[] {
-  // What changed since the last complete read started, less an overlap.
+  // What changed since the last complete read started, less an overlap; and what changed since it
+  // started (its lines are read again: a change to the lines alone is read right away, once).
   const changes: Listed[] = state?.changes_from
-    ? [{ query: { Scope: 'all', UpdatedFrom: wallTime(new Date(at(state.changes_from) - CHANGES_OVERLAP_MS), timeZone), IncludeContact: true }, open: false, changed: true }]
+    ? [
+        { query: { Scope: 'all', UpdatedFrom: wallTime(new Date(at(state.changes_from) - CHANGES_OVERLAP_MS), timeZone), IncludeContact: true }, open: false, changed: true },
+        { query: { Scope: 'all', UpdatedFrom: wallTime(new Date(at(state.changes_from)), timeZone), IncludeContact: true }, open: false, changed: true, recent: true },
+      ]
     : [];
   if (mode === 'changes' && changes.length) return changes;
   const since = windowFrom(now, timeZone);
@@ -291,8 +298,8 @@ export function overList(list: Obj, details: Obj): Obj {
 }
 
 interface Gathered {
-  /** By Id: the fullest answer (one with lines first), whether the open list had it, and whether the list of changes did. */
-  found: Map<number, { o: Obj; open: boolean; changed: boolean }>;
+  /** By Id: the fullest answer (one with lines first), whether the open list had it, and whether the lists of changes did. */
+  found: Map<number, { o: Obj; open: boolean; changed: boolean; recent: boolean }>;
   /** The open list was read whole. */
   openComplete: boolean;
   /** Every list was read whole. */
@@ -333,7 +340,7 @@ async function gather(apiKey: string, lists: readonly Listed[], api: ProposalApi
       if (id === null) continue;
       const had = g.found.get(id);
       const better = !had || (linesOf(had.o) === null && linesOf(o) !== null) ? o : had.o;
-      g.found.set(id, { o: better, open: (had?.open ?? false) || l.open, changed: (had?.changed ?? false) || l.changed });
+      g.found.set(id, { o: better, open: (had?.open ?? false) || l.open, changed: (had?.changed ?? false) || l.changed, recent: (had?.recent ?? false) || !!l.recent });
     }
   }
   return g;
@@ -425,22 +432,23 @@ async function read(
   const fullOpen = mode === 'full' && g.openComplete;
   const items = [...g.found.entries()].flatMap(([id, f]) => {
     const n = normalizeProposal(f.o, { open: f.open ? true : fullOpen ? false : undefined, wasOpen: stored.get(id)?.is_open, timeZone: tz });
-    return n ? [{ n, o: f.o, open: f.open, changed: f.changed }] : [];
+    return n ? [{ n, o: f.o, open: f.open, changed: f.changed, recent: f.recent }] : [];
   });
 
   // The lines the list did not carry: the details, of those that need them, in order, within the
   // budget. Those Koala has without their lines and no list carried this time too (o: null). One
   // whose details ServiceMinder refused less than a day ago waits. One Koala has with its lines and
-  // the same head is read again only when a list of changes carries it and its lines were read more
-  // than the overlap ago (a read of it again: rereads).
+  // the same head is read again (reread) only when ServiceMinder lists it as changed since the last
+  // complete read began, or a list of changes still carries it and its lines were read more than the
+  // overlap ago (ServiceMinder's clock and time zone are not documented): never again and again.
   const reread = (n: NormalizedProposal) => {
     const s = stored.get(n.id);
     return !!s && s.lines_read && s.head_hash === n.head_hash;
   };
   const due = (s: StoredProposal | undefined) => !s?.details_at || at(s.details_at) <= input.now.getTime() - CHANGES_OVERLAP_MS;
-  const listedNeeds = items.filter(({ n, changed }) => {
+  const listedNeeds = items.filter(({ n, changed, recent }) => {
     if (n.lines !== null) return false;
-    return !reread(n) || (changed && due(stored.get(n.id)));
+    return !reread(n) || recent || (changed && due(stored.get(n.id)));
   });
   const waiting = new Set([...unread.waiting.filter((id) => !g.found.has(id)), ...listedNeeds.filter(({ n }) => waits(stored.get(n.id))).map(({ n }) => n.id)]);
   const refusedBeforeIds = new Set([...unread.refused, ...listedNeeds.filter(({ n }) => !!stored.get(n.id)?.details_refused_at).map(({ n }) => n.id)]);

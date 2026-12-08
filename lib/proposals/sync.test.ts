@@ -244,7 +244,11 @@ describe('runProposalsStep', () => {
     mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, Status: 'Won', Updated: '2026-12-08T10:30:00' }, ...FIVE.slice(1)] });
     await step();
     expect(readMode(store.state, SAVED_AT, new Date(clock.t))).toBe('changes');
-    expect(queries()).toEqual([{ Scope: 'all', UpdatedFrom: '2026-12-08T04:00:00', IncludeContact: true, Skip: 0, Take: 500 }]);
+    // What changed since the last read began, less six hours; and since it began (lines read again).
+    expect(queries()).toEqual([
+      { Scope: 'all', UpdatedFrom: '2026-12-08T04:00:00', IncludeContact: true, Skip: 0, Take: 500 },
+      { Scope: 'all', UpdatedFrom: '2026-12-08T10:00:00', IncludeContact: true, Skip: 0, Take: 500 },
+    ]);
     expect(details()).toEqual([70001]);
     expect(store.finished.at(-1)!.result).toMatchObject({ mode: 'changes', status: 'ok', complete: true, full: false, counts: { listed: 1, changed: 1, details: 1 } });
     expect(wallTime(new Date('2026-12-08T09:00:00Z'), NY)).toBe('2026-12-08T04:00:00');
@@ -276,7 +280,7 @@ describe('runProposalsStep', () => {
     mock.state.calls = [];
     clock.t += 60 * 60_000;
     const next = await step();
-    expect(queries()).toHaveLength(1);
+    expect(queries()).toHaveLength(2);
     expect(details()).toEqual([70002, 70005, 70003]);
     expect(next.ran && next.result).toMatchObject({ mode: 'changes', status: 'ok', error: null, counts: { details: 3, details_left: 0 } });
     expect(store.stored.get(70002)).toMatchObject({ lines_read: true, total: 1900 });
@@ -376,7 +380,7 @@ describe('runProposalsStep', () => {
     store.state = { ...store.state!, full_at: new Date(clock.t - 60 * 60_000).toISOString() };
     mock.state.calls = [];
     const later = await step();
-    expect(queries()).toHaveLength(1);
+    expect(queries()).toHaveLength(2);
     expect(details()).toEqual([70002]);
     expect(later.ran && later.result).toMatchObject({ mode: 'changes', status: 'ok', counts: { details: 1, details_left: 0 } });
     expect(store.stored.get(70002)).toMatchObject({ lines_read: true, total: 1900 });
@@ -441,7 +445,10 @@ describe('runProposalsStep', () => {
     await step();
     expect(store.finished.at(-1)!.result).toMatchObject({ mode: 'full', status: 'ok', complete: true });
     // The full read also asks what changed since the last complete read (less the overlap), and reads its lines.
-    expect(queries().at(-1)).toEqual({ Scope: 'all', UpdatedFrom: '2026-12-09T03:50:00', IncludeContact: true, Skip: 0, Take: 500 });
+    expect(queries().slice(-2)).toEqual([
+      { Scope: 'all', UpdatedFrom: '2026-12-09T03:50:00', IncludeContact: true, Skip: 0, Take: 500 },
+      { Scope: 'all', UpdatedFrom: '2026-12-09T09:50:00', IncludeContact: true, Skip: 0, Take: 500 },
+    ]);
     expect(details()).toEqual([70001]);
     expect(store.stored.get(70001)!.total).toBe(4810);
   });
@@ -478,7 +485,7 @@ describe('runProposalsStep', () => {
       return new Response('Too Many Requests', { status: 429 });
     };
     const out = await step({ api: { baseUrl, fetch: busyDetails, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
-    expect(queries()).toEqual([{ Scope: 'all', UpdatedFrom: '2026-12-08T04:00:00', IncludeContact: true, Skip: 0, Take: 500 }]);
+    expect(queries()).toEqual([{ Scope: 'all', UpdatedFrom: '2026-12-08T04:00:00', IncludeContact: true, Skip: 0, Take: 500 }, { Scope: 'all', UpdatedFrom: '2026-12-08T10:00:00', IncludeContact: true, Skip: 0, Take: 500 }]);
     expect(asked).toEqual([]);
     expect(lastSent(70001)).toMatchObject({ head_hash: sent(70001).head_hash, lines: null });
     expect(lastSent(70001)).not.toHaveProperty('lines_stale');
@@ -486,21 +493,23 @@ describe('runProposalsStep', () => {
     expect(out.ran && out.result).toMatchObject({ mode: 'changes', status: 'ok', error_kind: null, counts: { details: 0, details_left: 0 } });
   });
 
-  it('six hours after its lines were read, a proposal still listed as changed is read once more (a line changed meanwhile is never missed)', async () => {
+  it('a line changed after the last read is read by the next one, and at most once more while the list still carries it', async () => {
     mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, Updated: '2026-12-08T09:30:00' }, ...FIVE.slice(1)] });
     await step();
-    // An hour later the office raises a line (no field of the head changes): the list still carries it.
+    // Half an hour later the office raises a line (no field of the head changes).
     const raised = SAMPLE_LINES.map(([part, total, description], i) => smLine(i, part, i === 0 ? 3000 : total, description));
-    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, ProposalLines: raised, Updated: '2026-12-08T11:00:00' }, ...FIVE.slice(1)] });
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, ProposalLines: raised, Updated: '2026-12-08T10:30:00' }, ...FIVE.slice(1)] });
     const reads: number[][] = [];
     for (let h = 0; h < 8; h += 1) {
       clock.t += 60 * 60_000;
       mock.state.calls = [];
       await step();
       reads.push(details());
+      if (h === 0) expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4810 });
     }
-    // Read once, six hours after the last time, while the list still carries the change.
-    expect(reads.flat()).toEqual([70001]);
+    // Read by the next update; then once more six hours after that (ServiceMinder's clock is not
+    // documented), while the list of changes still carries it; never at every update.
+    expect(reads).toEqual([[70001], [], [], [], [], [], [70001], []]);
     expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4810 });
   });
 
@@ -526,7 +535,10 @@ describe('runProposalsStep', () => {
     clock.t += 60 * 60_000;
     mock.state.calls = [];
     await step();
-    expect(queries()).toEqual([{ Scope: 'all', UpdatedFrom: wallTime(new Date(Date.parse(from!) - 6 * 60 * 60_000), NY), IncludeContact: true, Skip: 0, Take: 500 }]);
+    expect(queries()).toEqual([
+      { Scope: 'all', UpdatedFrom: wallTime(new Date(Date.parse(from!) - 6 * 60 * 60_000), NY), IncludeContact: true, Skip: 0, Take: 500 },
+      { Scope: 'all', UpdatedFrom: wallTime(new Date(Date.parse(from!)), NY), IncludeContact: true, Skip: 0, Take: 500 },
+    ]);
     expect(details()).toEqual([70001]);
     expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4810 });
   });
