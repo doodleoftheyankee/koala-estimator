@@ -13,7 +13,8 @@
 --     proposal was accepted (90 days is for making a link, not for keeping one);
 --   * a bundled proposal counts in the sold price, and goes on the crew's scope, only once it is
 --     accepted (a declined one, or an alternative the customer did not choose, never);
---   * two booked jobs that become one keep the office's choices of both (moved, audited);
+--   * two booked jobs that become one keep the office's choices of both (moved, audited), and Koala's
+--     own sale beside them as Koala's;
 --   * a customer's second install (another house, or the same house once the office chose for the
 --     first) gets its own accepted proposal: no "after the previous job's first day" bound;
 --   * a proposal is sold on one job only: the office's choice on a second job is refused, or moves it
@@ -491,7 +492,8 @@ do $$ begin
     'and the next update keeps them: ' || pg_temp.links('9315');
   assert pg_temp.rows_md5() = current_setting('pl.rows'), 'no quote, appointment, job or booking changed by the proposals';
 end $$;
--- Koala's own sale on the job that stays, the office's choice on the one that goes: both stay sold.
+-- Koala's own sale on the job that stays, the office's choice on the one that goes: both stay sold,
+-- each as who made it (Koala's kept from the merge: tests/sql/94 has the rest).
 select pg_temp.pl_book('9317', 'PL-612', 10, '65 Sample Row');
 select pg_temp.pl_book('9318', 'PL-612', 25, '65 Sample Row');
 select pg_temp.pl_import() is not null as booked_k2 \gset
@@ -512,12 +514,12 @@ select set_config('pl.rows', pg_temp.rows_md5(), false);
 select pg_temp.apply('[]') as k8 \gset
 do $$ begin
   assert pg_temp.job_of('9317') = pg_temp.job_of('9318') and pg_temp.job_of('9317') = current_setting('pl.jk3')::uuid, 'one job now';
-  assert pg_temp.links('9317') = '93110:sold:office,93111:sold:office' and pg_temp.sold_total('9317') = 3900.00,
+  assert pg_temp.links('9317') = '93110:sold:koala,93111:sold:office' and pg_temp.sold_total('9317') = 3900.00,
     'both sales stay on it, after the next update too: ' || pg_temp.links('9317');
   assert (select count(*) from audit_log where action = 'serviceminder.proposal_choices_moved' and row_id = current_setting('pl.jk3')
             and context->>'from_job' = current_setting('pl.jk4') and context->'moved' = '[{"proposal_id": 93111, "state": "sold", "set_by": "office"}]'
-            and context->'kept_as_office' = '[93110]') = 1,
-    'audited: the office''s choice moved, Koala''s sale kept beside it as the office''s';
+            and context->'koala_kept' = '[93110]') = 1,
+    'audited: the office''s choice moved, Koala''s sale kept beside it as Koala''s';
 end $$;
 -- A job deleted outright (no job takes its bookings): the office's choices go with it, audited.
 delete from jobs where id = current_setting('pl.jk3')::uuid;
@@ -525,7 +527,7 @@ select set_config('pl.rows', pg_temp.rows_md5(), false);
 do $$ begin
   assert not exists (select 1 from serviceminder_job_proposals where job_id = current_setting('pl.jk3')::uuid), 'nothing left of the job';
   assert (select context->'choices' from audit_log where action = 'serviceminder.proposal_choices_dropped' and row_id = current_setting('pl.jk3'))
-       = '[{"proposal_id": 93110, "state": "sold"}, {"proposal_id": 93111, "state": "sold"}]',
+       = '[{"proposal_id": 93111, "state": "sold"}]',
     'the office''s choices that went with it are audited';
 end $$;
 

@@ -210,11 +210,12 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
                     or has_function_privilege('authenticated', 'serviceminder_proposals_run_holds(uuid)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_relink(text[])', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_link_candidates(uuid, text, date)', 'execute')
-                    or has_function_privilege('authenticated', 'serviceminder_link_sold_fits(uuid, text, bigint, date, uuid[], boolean)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_link_sold_fits(uuid, text, bigint, date, uuid[], boolean, boolean)', 'execute')
                     or has_function_privilege('anon', 'serviceminder_job_choice(uuid, bigint, text, boolean)', 'execute')
                     or not has_function_privilege('authenticated', 'serviceminder_job_choice(uuid, bigint, text, boolean)', 'execute')
                     or to_regprocedure('serviceminder_job_choice(uuid, bigint, text)') is not null
                     or to_regprocedure('serviceminder_link_sold_fits(uuid, text, bigint, date, uuid[])') is not null
+                    or to_regprocedure('serviceminder_link_sold_fits(uuid, text, bigint, date, uuid[], boolean)') is not null
                     or not has_function_privilege('service_role', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
                     or not has_function_privilege('service_role', 'serviceminder_proposals_claim(uuid, integer)', 'execute')")
   if [ "$PR_FN" != f ]; then echo "  PROPOSAL FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
