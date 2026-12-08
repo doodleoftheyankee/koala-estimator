@@ -31,6 +31,14 @@ function ChoiceForm({ jobId, proposalId, label, notThis = false }: { jobId: stri
   );
 }
 
+/**
+ * The Description column's cell in a row that has none. The column shows only on a wide card; a
+ * span over it would give a phone's table a third, empty column and squeeze the items.
+ */
+function DescriptionGap() {
+  return <td aria-hidden="true" className="hidden @2xl:table-cell" />;
+}
+
 /** One proposal's lines: the service line, each part line, the tax and the total. */
 function Lines({ p }: { p: ProposalView }) {
   const rows = [
@@ -73,25 +81,27 @@ function Lines({ p }: { p: ProposalView }) {
         ))}
         {p.lines.length === 0 && !p.linesRead ? (
           <tr>
-            <td colSpan={3} className="py-2 font-medium text-ink-2">
-              The lines come with the next update.
-            </td>
+            <td className="py-2 pr-3 font-medium text-ink-2">The lines come with the next update.</td>
+            <DescriptionGap />
+            <td />
           </tr>
         ) : null}
       </tbody>
       <tfoot>
         {p.tax ? (
           <tr className="border-t border-line">
-            <th scope="row" className="py-2 pr-3 font-bold text-ink-2 @2xl:col-span-2" colSpan={2}>
+            <th scope="row" className="py-2 pr-3 font-bold text-ink-2">
               Tax
             </th>
+            <DescriptionGap />
             <td className="py-2 text-right whitespace-nowrap tabular-nums text-ink">{price(p.tax)}</td>
           </tr>
         ) : null}
         <tr className="border-t-2 border-ink">
-          <th scope="row" className="py-2 pr-3 text-[17px] font-extrabold text-ink" colSpan={2}>
+          <th scope="row" className="py-2 pr-3 text-[17px] font-extrabold text-ink">
             Total
           </th>
+          <DescriptionGap />
           <td className="py-2 text-right text-[17px] font-extrabold whitespace-nowrap tabular-nums text-ink" data-testid="proposal-total">
             {p.total === null ? 'Being read' : price(p.total)}
           </td>
