@@ -2,7 +2,8 @@
 // customer accepted in ServiceMinder (read by the automatic updates, lib/proposals), its title,
 // status and accepted day, every line (Item | Description | Price, rebates as negatives), the tax
 // and the total, and the customer's own copy to open. Its bundled proposals and change orders follow
-// it; one not accepted yet (or declined, or not chosen) is listed, not counted. When Koala could not tell which
+// it; one not accepted yet (or declined, or not chosen) is listed, not counted, and so is one that goes
+// with sales on two jobs, until the office puts it on one (asked first). When Koala could not tell which
 // accepted proposal was sold, each possible one has "This is the one"; any linked one has "Not this
 // job"; the customer's other proposals can be put on the job. A proposal is sold on one job only: one
 // already sold on another job says which (with a link), and moving it here asks first (a box to tick).
@@ -17,6 +18,16 @@ import { chooseProposal, notThisJobProposal } from '../actions';
 
 const price = (n: number | null) => (n === null ? '—' : formatMoney(n, { cents: 'always' }));
 const name = (p: ProposalView) => p.title ?? p.serviceName ?? `Proposal ${p.id}`;
+
+/** Why a proposal's lines are not here yet, in plain words. */
+function linesNote(p: ProposalView): string {
+  if (p.linesNote === 'gone') return 'ServiceMinder no longer has this proposal: its lines cannot be read.';
+  if (p.linesNote === 'refused') return 'ServiceMinder refused to send its lines. Koala asks again once a day.';
+  return 'The lines come with the next update.';
+}
+
+/** A proposal's total for a list: its amount, or why there is none yet. */
+const listTotal = (p: ProposalView) => (p.total !== null ? price(p.total) : p.linesNote === 'gone' ? 'total not known' : 'total being read');
 
 function when(p: ProposalView, today: string): string {
   if (p.acceptedOn) return `Accepted ${formatYmd(p.acceptedOn, today)}`;
@@ -98,7 +109,9 @@ function Lines({ p }: { p: ProposalView }) {
         ))}
         {p.lines.length === 0 && !p.linesRead ? (
           <tr>
-            <td className="py-2 pr-3 font-medium text-ink-2">The lines come with the next update.</td>
+            <td className="py-2 pr-3 font-medium text-ink-2" data-lines-note={p.linesNote ?? 'reading'}>
+              {linesNote(p)}
+            </td>
             <DescriptionGap />
             <td />
           </tr>
@@ -120,7 +133,7 @@ function Lines({ p }: { p: ProposalView }) {
           </th>
           <DescriptionGap />
           <td className="py-2 text-right text-[17px] font-extrabold whitespace-nowrap tabular-nums text-ink" data-testid="proposal-total">
-            {p.total === null ? 'Being read' : price(p.total)}
+            {p.total === null ? (p.linesNote === 'gone' ? 'Not known' : 'Being read') : price(p.total)}
           </td>
         </tr>
       </tfoot>
@@ -128,7 +141,14 @@ function Lines({ p }: { p: ProposalView }) {
   );
 }
 
-function ProposalBlock({ jobId, e, today }: { jobId: string; e: SoldEntry; today: string }) {
+/** Why a listed proposal is not in the sold price. */
+function notCounted(e: SoldEntry): string {
+  if (e.shared) return 'Goes with a sale on another job too: not in the sold price until you choose';
+  if (e.acceptedOn) return 'What it goes with is not accepted: not in the sold price';
+  return 'Not accepted yet: not in the sold price';
+}
+
+function ProposalBlock({ jobId, e, today, elsewhere }: { jobId: string; e: SoldEntry; today: string; elsewhere: JobSold['elsewhere'][number] | undefined }) {
   const role = e.role === 'change_order' ? 'Change order' : e.role === 'bundled' ? 'Bundled with the proposal' : null;
   return (
     <article className="border-t border-line pt-4 first:border-t-0 first:pt-0" data-proposal={e.id} aria-label={name(e)}>
@@ -158,11 +178,19 @@ function ProposalBlock({ jobId, e, today }: { jobId: string; e: SoldEntry; today
           ) : null}
           {!e.inTotal ? (
             <Tag tone="warn" wrap>
-              Not accepted yet: not in the sold price
+              {notCounted(e)}
             </Tag>
           ) : null}
         </span>
       </div>
+      {e.shared && elsewhere ? (
+        <p className="mt-2 text-[15px] font-medium text-ink-2" data-shared-with={elsewhere.jobId}>
+          {`Also listed on the job of ${elsewhere.day ? formatYmd(elsewhere.day, today) : 'another day'}. `}
+          <a href={`/jobs/${elsewhere.jobId}`} className="font-bold text-ink underline underline-offset-4">
+            Open that job
+          </a>
+        </p>
+      ) : null}
       <Lines p={e} />
       <div className="mt-3 flex flex-wrap items-center gap-3">
         {e.clientUrl ? (
@@ -172,6 +200,7 @@ function ProposalBlock({ jobId, e, today }: { jobId: string; e: SoldEntry; today
           </a>
         ) : null}
         {e.role === 'sold' ? <ChoiceForm jobId={jobId} proposalId={e.id} label="Not this job" notThis /> : null}
+        {e.shared && e.acceptedOn ? <ChoiceForm jobId={jobId} proposalId={e.id} label="Sold on this job" move /> : null}
       </div>
     </article>
   );
@@ -208,7 +237,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
                 <div className="min-w-0 flex-[1_1_14rem]">
                   <p className="font-bold text-ink [overflow-wrap:anywhere]">{name(p)}</p>
                   <p className="text-[15px] font-medium text-ink-2">
-                    {when(p, today)} · {p.total === null ? 'total being read' : price(p.total)} · proposal {p.id}
+                    {when(p, today)} · {listTotal(p)} · proposal {p.id}
                   </p>
                 </div>
                 <ChoiceForm jobId={jobId} proposalId={p.id} label="This is the one" />
@@ -221,7 +250,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       {sold.sold.length ? (
         <div className="space-y-4">
           {sold.sold.map((e) => (
-            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} />
+            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} elsewhere={sold.elsewhere[e.id]} />
           ))}
         </div>
       ) : null}

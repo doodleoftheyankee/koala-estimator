@@ -55,7 +55,7 @@ export function ServiceMinderProposals({ list, staff, today }: { list: EstimateP
             <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
               <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
                 <span className="sr-only">Total </span>
-                {p.total === null ? <span className="text-[15px] font-semibold text-ink-3">Total being read</span> : formatMoney(p.total, { cents: 'always' })}
+                {p.total === null ? <span className="text-[15px] font-semibold text-ink-3">{p.linesNote === 'gone' ? 'No longer in ServiceMinder' : 'Total being read'}</span> : formatMoney(p.total, { cents: 'always' })}
               </span>
               {staff && p.jobId ? (
                 <Link href={`/jobs/${p.jobId}`} prefetch={false} className="inline-flex min-h-12 items-center font-bold text-ink underline underline-offset-4">

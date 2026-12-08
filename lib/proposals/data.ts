@@ -55,6 +55,8 @@ const proposalRow = z.object({
   change_order_for: bigId.nullable().optional(),
   bundle_with: bigId.nullable().optional(),
   lines_read: z.boolean().nullable().optional(),
+  details_refused_at: text,
+  gone_at: text,
   lines: z.array(lineRow).nullable().optional(),
   url: one(z.object({ client_url: z.string() })),
 });
@@ -92,6 +94,11 @@ export interface ProposalView {
   changeOrderFor: number | null;
   bundleWith: number | null;
   linesRead: boolean;
+  /**
+   * Why its lines are not read yet: ServiceMinder refused its details (Koala asks again once a day),
+   * or ServiceMinder no longer has it (they cannot be read). Null: they come with the next update.
+   */
+  linesNote: 'refused' | 'gone' | null;
   lines: SoldLine[];
   /** The customer's link to view and accept it (owner and office only). */
   clientUrl: string | null;
@@ -100,7 +107,7 @@ export interface ProposalView {
 /** The columns a proposal is read with (lines and the customer's link embedded). */
 const PROPOSAL_SELECT =
   'id, contact_id, customer_name, street, street2, city, proposal_date, status, accepted_on, is_open, title, service_name, description, ' +
-  'service_price, tax, total, change_order_for, bundle_with, lines_read, ' +
+  'service_price, tax, total, change_order_for, bundle_with, lines_read, details_refused_at, gone_at, ' +
   'lines:serviceminder_proposal_lines(line_no, part_name, description, notes, quantity, unit_price, line_total, internal, option_name, counted), ' +
   'url:serviceminder_proposal_urls(client_url)';
 
@@ -123,6 +130,7 @@ function toView(r: z.infer<typeof proposalRow>): ProposalView {
     changeOrderFor: r.change_order_for ?? null,
     bundleWith: r.bundle_with ?? null,
     linesRead: r.lines_read === true,
+    linesNote: r.lines_read === true ? null : r.gone_at ? 'gone' : r.details_refused_at ? 'refused' : null,
     lines: [...(r.lines ?? [])]
       .sort((a, b) => a.line_no - b.line_no)
       .map((l) => ({
@@ -158,6 +166,11 @@ export interface SoldEntry extends ProposalView {
   role: SoldRole;
   /** Counted in the sold price (a change order or a bundled proposal not accepted yet is not). */
   inTotal: boolean;
+  /**
+   * A bundled proposal or a change order that goes with sold proposals of two jobs: listed on both,
+   * counted on neither until the owner or the office puts it on one.
+   */
+  shared: boolean;
   /** Who said it was sold on this job: Koala's own rule, or the owner or the office. */
   setBy: 'koala' | 'office' | null;
 }
@@ -172,9 +185,9 @@ export interface JobSold {
   /** The proposals the owner or the office said are not this job's. */
   notThisJob: number[];
   /**
-   * Of the customer's other proposals, those sold on another job (as its proposal, bundled with it or
-   * a change order of it): that job and its first day. A proposal is sold on one job only: putting
-   * one of these on this job moves it, and asks first.
+   * Of the customer's other proposals (and of this job's shared ones), those sold on another job (as
+   * its proposal, bundled with it or a change order of it): that job and its first day. A proposal is
+   * sold on one job only: putting one of these on this job moves it, and asks first.
    */
   elsewhere: Record<number, { jobId: string; day: string | null }>;
   /** What was sold, all told: null when a proposal in it has no total yet (its lines are being read), or none is sold. */
@@ -183,7 +196,7 @@ export interface JobSold {
 }
 
 const linkRow = z.object({ proposal_id: bigId, state: z.enum(['sold', 'possible', 'not_this_job']), set_by: z.enum(['koala', 'office']) });
-const soldRow = z.object({ proposal_id: bigId, root_id: bigId, role: z.enum(['sold', 'change_order', 'bundled']), in_total: z.boolean() });
+const soldRow = z.object({ proposal_id: bigId, root_id: bigId, role: z.enum(['sold', 'change_order', 'bundled']), in_total: z.boolean(), shared: z.boolean().nullable().optional() });
 
 /** The proposals of a booked job, for its page (owner and office). */
 export async function loadJobSold(db: Db, jobId: string, contacts: readonly string[]): Promise<JobSold> {
@@ -191,7 +204,7 @@ export async function loadJobSold(db: Db, jobId: string, contacts: readonly stri
   try {
     const [links, sold] = await Promise.all([
       db.from('serviceminder_job_proposals').select('proposal_id, state, set_by').eq('job_id', jobId),
-      db.from('serviceminder_job_sold').select('proposal_id, root_id, role, in_total').eq('job_id', jobId),
+      db.from('serviceminder_job_sold').select('proposal_id, root_id, role, in_total, shared').eq('job_id', jobId),
     ]);
     if (links.error) return { ...empty, error: links.error.message };
     if (sold.error) return { ...empty, error: sold.error.message };
@@ -215,7 +228,7 @@ export async function loadJobSold(db: Db, jobId: string, contacts: readonly stri
     const soldEntries: SoldEntry[] = s.data
       .flatMap((x) => {
         const p = byId.get(x.proposal_id);
-        return p ? [{ ...p, role: x.role, inTotal: x.in_total, setBy: setBy.get(x.root_id) ?? null }] : [];
+        return p ? [{ ...p, role: x.role, inTotal: x.in_total, shared: x.shared === true, setBy: setBy.get(x.root_id) ?? null }] : [];
       })
       .sort((a, b) => (rootOf.get(a.id) ?? 0) - (rootOf.get(b.id) ?? 0) || order[a.role] - order[b.role] || a.id - b.id);
     const inSold = new Set(soldEntries.map((e) => e.id));
@@ -229,7 +242,7 @@ export async function loadJobSold(db: Db, jobId: string, contacts: readonly stri
       possible: [...byId.values()].filter((p) => possibleIds.has(p.id)).sort(newest),
       others,
       notThisJob: l.data.filter((x) => x.state === 'not_this_job').map((x) => x.proposal_id),
-      elsewhere: await soldElsewhere(db, jobId, [...others, ...[...byId.values()].filter((p) => possibleIds.has(p.id))].map((p) => p.id)),
+      elsewhere: await soldElsewhere(db, jobId, [...others, ...[...byId.values()].filter((p) => possibleIds.has(p.id)), ...soldEntries.filter((e) => e.shared)].map((p) => p.id)),
       soldTotal,
       error: null,
     };
