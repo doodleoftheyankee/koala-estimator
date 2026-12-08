@@ -456,6 +456,81 @@ do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R6 D4 a booking moved past a completed job''s work makes no other crew its crew'
 
 -- ---------------------------------------------------------------------------
+-- R6 D5 "A crew's Undo start on a started job whose booking left ServiceMinder cancels it for
+-- good". A started job is never cancelled because its booking is gone: back to scheduled, it stays
+-- open, flagged for the office. A crew cannot set such a job back to scheduled (the office
+-- decides), and a job with the crew's actuals on the quote's areas never lets its quote wait.
+-- ---------------------------------------------------------------------------
+-- Pat (R6-41, 15 Example Rd): quote 41 linked by the office; crew A starts and saves the attic's
+-- actuals; ServiceMinder no longer lists the booking.
+select pg_temp.quote(41, 'Pat', '(555) 010-0641', '15 Example Rd');
+select pg_temp.put('r6h', '86600001', 'R6-41', 0, 'Pat Sample', '555-010-0641', '15 Example Rd', :'ca');
+select pg_temp.import('r6h');
+select pg_temp.sign(41);
+select set_config('r6.pat', pg_temp.job_of('r6h', '86600001')::text, false);
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin r := link_job_quote(current_setting('r6.pat')::uuid, pg_temp.qid(41)); end $$;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  perform crew_set_job_status(current_setting('r6.pat')::uuid, 'in_progress');
+  r := pg_temp.actuals(current_setting('r6.pat')::uuid, jsonb_build_array(jsonb_build_object(
+         'id', gen_random_uuid(), 'area_id', 'a9b10000-0000-0000-0000-000000000041', 'product', 'cellulose',
+         'actual_material_qty', 58, 'actual_material_unit', 'bag', 'actual_hours', 11)));
+  assert r->>'status' = 'applied' and (r->>'rows')::int = 1, 'the attic''s actuals: ' || r::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.drop_row('r6h', '86600001');
+select pg_temp.import('r6h');
+do $$ declare j jobs := (select j from jobs j where j.id = current_setting('r6.pat')::uuid); begin
+  assert j.status = 'in_progress' and j.booking_flag = 'booking_removed', 'started, flagged: ' || row_to_json(j)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare ok boolean := false; begin
+  begin
+    perform crew_set_job_status(current_setting('r6.pat')::uuid, 'scheduled');
+  exception when object_not_in_prerequisite_state then ok := true;
+  end;
+  assert ok, 'the crew cannot undo the start of a job whose booking left ServiceMinder';
+  assert (select status from crew_booked_job_view where job_id = current_setting('r6.pat')::uuid) = 'in_progress', 'still in progress';
+end $$;
+-- The office sets it back to scheduled: open, flagged, with its quote; never cancelled.
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin r := crew_set_job_status(current_setting('r6.pat')::uuid, 'scheduled'); end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ declare j jobs := (select j from jobs j where j.id = current_setting('r6.pat')::uuid); begin
+  assert j.status = 'scheduled' and not j.cancelled_by_booking and j.booking_flag = 'booking_removed' and j.quote_id = pg_temp.qid(41),
+    'back to scheduled, never cancelled by the booking: ' || row_to_json(j)::text;
+  assert not job_lets_quote_wait(j), 'its quote stays on it';
+  -- A job cancelled by its booking with the crew's actuals on the quote's areas never lets the quote wait.
+  j.status := 'cancelled'; j.cancelled_by_booking := true;
+  assert not job_lets_quote_wait(j), 'actuals on the quote''s areas keep the quote';
+end $$;
+-- An import after it changes nothing; the crew still has it.
+select pg_temp.import('r6h');
+do $$ begin
+  assert (select status from jobs where id = current_setting('r6.pat')::uuid) = 'scheduled', 'still open';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert exists (select 1 from crew_booked_job_view where job_id = current_setting('r6.pat')::uuid and booking_flag = 'booking_removed'),
+    'on the crew''s phone, flagged';
+end $$;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin
+  r := crew_set_job_status(current_setting('r6.pat')::uuid, 'in_progress');
+  assert r->>'status' = 'in_progress', 'and the office can put it back in progress';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
+\echo '  ok R6 D5 a started job is never cancelled because its booking left ServiceMinder'
+
+-- ---------------------------------------------------------------------------
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

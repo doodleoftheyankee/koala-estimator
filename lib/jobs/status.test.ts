@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allowedTransitions, REOPEN_LABEL, groupForCrew, groupForOffice, isJobStatus, officeGroup, VERIFIED_STATUS_TEXT, type JobStatus } from './status';
+import { allowedTransitions, crewCanUndoStart, REOPEN_LABEL, groupForCrew, groupForOffice, isJobStatus, officeGroup, VERIFIED_STATUS_TEXT, type JobStatus } from './status';
 
 describe('allowedTransitions', () => {
   it('lets crews start, complete and un-start their jobs', () => {
@@ -94,5 +94,15 @@ describe('crew grouping', () => {
     expect(g.in_progress.map((x) => x.id)).toEqual(['started1', 'started2', 'startedUnknown']);
     expect(g.upcoming.map((x) => x.id)).toEqual(['overdue', 'soon', 'later', 'unscheduled']);
     expect(g.recent.map((x) => x.id)).toEqual(['done-new', 'done-old', 'done-unknown']);
+  });
+});
+
+describe('crewCanUndoStart (crew_set_job_status refuses it for a crew when ServiceMinder no longer books the job)', () => {
+  it('a started job: yes, unless its booking left ServiceMinder (the office decides what becomes of it)', () => {
+    expect(crewCanUndoStart({ status: 'in_progress', booking: null })).toBe(true);
+    expect(crewCanUndoStart({ status: 'in_progress', booking: { flag: null } })).toBe(true);
+    expect(crewCanUndoStart({ status: 'in_progress', booking: { flag: 'changed_after_start' } })).toBe(true);
+    expect(crewCanUndoStart({ status: 'in_progress', booking: { flag: 'booking_removed' } })).toBe(false);
+    expect(crewCanUndoStart({ status: 'scheduled', booking: null })).toBe(false);
   });
 });

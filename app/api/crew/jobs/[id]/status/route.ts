@@ -58,6 +58,10 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
   if (rpcError) {
     if (rpcError.code === 'P0002') return NextResponse.json({ error: 'Job not found.' }, { status: 404 });
     if (rpcError.code === '42501') return NextResponse.json({ error: 'This job is not assigned to your crew.' }, { status: 403 });
+    // A started job ServiceMinder no longer books: the crew cannot set it back (the office decides).
+    if (rpcError.code === '55000') {
+      return NextResponse.json({ error: 'This booking is no longer in ServiceMinder. Ask the office before you stop this job: your actuals stay on this phone.' }, { status: 409 });
+    }
     if (rpcError.code === '22023') {
       const from = /from (\w+) to/.exec(rpcError.message)?.[1];
       const label = isJobStatus(from) ? JOB_STATUS_LABELS[from].toLowerCase() : 'its current status';

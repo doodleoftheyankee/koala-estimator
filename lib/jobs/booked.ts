@@ -141,7 +141,7 @@ export const BOOKING_FLAG_TEXT: Record<BookingFlag, { title: string; body: strin
   },
   booking_removed: {
     title: 'The booking is no longer in ServiceMinder',
-    body: 'The last import no longer lists this install, and the crew had already started it. Book it again in ServiceMinder, or finish or cancel the job here.',
+    body: 'The last import no longer lists this install, and the crew had already started it, so Koala keeps it open and the crew cannot undo its start. Book it again in ServiceMinder, or finish or cancel the job here.',
   },
 };
 

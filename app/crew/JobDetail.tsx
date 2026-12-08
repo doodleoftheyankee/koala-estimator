@@ -17,6 +17,7 @@ import { ActualsTag } from './JobList';
 import { useActualsEditor } from './useActualsEditor';
 import { BlowerDoorLink } from '@/app/field/blower-door/BlowerDoorLink';
 import { bookedOnLine, isBookedOnly, jobDays, jobLoadList, notesOf, PLUS_UNKNOWN, qtyText, splitDaysText } from '@/lib/jobs/loadList';
+import { crewCanUndoStart } from '@/lib/jobs/status';
 import { BookingWords } from './CrewAppointments';
 import { CrewNotesBlock, hasNotes } from './CrewNotes';
 
@@ -244,7 +245,7 @@ function scheduleLine(job: CrewJob, today: string): string {
 
 const FLAG_TEXT: Record<NonNullable<CrewJobBooking['flag']>, string> = {
   changed_after_start: 'The booking moved in ServiceMinder after the job started. The office will sort out the dates.',
-  booking_removed: 'This booking is no longer in ServiceMinder. Check with the office before doing more work.',
+  booking_removed: 'This booking is no longer in ServiceMinder. Check with the office before doing more work: the office decides whether it goes on.',
 };
 
 /**
@@ -329,9 +330,12 @@ function StatusPanel({
             {busy === 'complete' ? 'Syncing and completing…' : 'Complete job'}
           </Button>
           {remaining ? <p className="text-center text-sm text-slate-600">{remaining} item{remaining === 1 ? '' : 's'} of actuals still to fill in.</p> : null}
-          <Button variant="ghost" size="sm" className="w-full" onClick={onUndo} disabled={!online || busy !== null}>
-            {busy === 'undo' ? 'Undoing…' : 'Undo start'}
-          </Button>
+          {/* Not once ServiceMinder no longer books it: the office decides what becomes of it. */}
+          {crewCanUndoStart(job) ? (
+            <Button variant="ghost" size="sm" className="w-full" onClick={onUndo} disabled={!online || busy !== null}>
+              {busy === 'undo' ? 'Undoing…' : 'Undo start'}
+            </Button>
+          ) : null}
         </div>
       )}
       {!online ? (

@@ -439,11 +439,12 @@ begin
       end if;
     end if;
   else
-    -- Nothing booked any more: a job not started is cancelled (its quote, if any, waits again for
-    -- a booking); a started one is flagged for the office.
-    if j.status = 'scheduled' then
+    -- Nothing booked any more: a job no crew started, with no actuals, is cancelled (its quote, if
+    -- any, waits again for a booking). A job the crew started is never cancelled for it (set back to
+    -- scheduled after its start, too, or with actuals): it stays open, flagged for the office.
+    if j.status = 'scheduled' and j.started_at is null and not exists (select 1 from job_actuals x where x.job_id = p_job) then
       v_status := 'cancelled'; v_by_booking := true; v_flag := null;
-    elsif j.status in ('in_progress', 'completed') then
+    elsif j.status in ('scheduled', 'in_progress', 'completed') then
       v_flag := 'booking_removed';
     end if;
   end if;
@@ -746,15 +747,16 @@ $$;
 revoke all on function job_signed_before_bookings(jobs) from public, anon, authenticated;
 
 -- Does the job let its quote wait for a booking (on Jobs, under Signed, waiting for a booking)? When
--- the job is closed for good: cancelled by its booking's removal; cancelled by the office with no
--- booking still booked in ServiceMinder (the customer cancelled there too) and no actuals on the
--- quote's areas; or signed in Koala before installs followed ServiceMinder
+-- the job is closed for good with no actuals on the quote's areas: cancelled by its booking's
+-- removal, or by the office with no booking still booked in ServiceMinder (the customer cancelled
+-- there too); or signed in Koala before installs followed ServiceMinder
 -- (job_signed_before_bookings). The visit's chain or the office's Link then puts it on the install
 -- booked again, and the closed job lets it go.
 create or replace function job_lets_quote_wait(j jobs) returns boolean
 language sql stable security definer set search_path = public as $$
   select j.quote_id is not null
-     and ((j.status = 'cancelled' and j.cancelled_by_booking)
+     and ((j.status = 'cancelled' and j.cancelled_by_booking
+           and not exists (select 1 from job_actuals x where x.job_id = j.id and x.area_id is not null))
           or (j.status = 'cancelled'
               and exists (select 1 from job_bookings b where b.job_id = j.id)
               and not exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
@@ -1140,7 +1142,9 @@ grant execute on function is_crew_job(uuid) to authenticated;
 
 -- As before, with the crew check through is_crew_job (a second crew too). A job set back to
 -- scheduled takes its booking's date and crew again. The owner and the office may reopen a
--- cancelled job ServiceMinder still has booked.
+-- cancelled job ServiceMinder still has booked. A crew cannot set back to scheduled a started job
+-- ServiceMinder no longer books (the office decides what becomes of it); the office can, and the
+-- job stays open, flagged (refresh_booked_job never cancels a job the crew started).
 create or replace function crew_set_job_status(p_job_id uuid, p_status job_status)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v jobs;
@@ -1149,6 +1153,12 @@ begin
   if not found then raise exception 'job not found' using errcode = 'P0002'; end if;
   if not (has_role('owner', 'office') or is_crew_job(p_job_id)) then
     raise exception 'not your job' using errcode = '42501';
+  end if;
+  if v.status = 'in_progress' and p_status = 'scheduled' and not has_role('owner', 'office')
+     and exists (select 1 from job_bookings b where b.job_id = p_job_id)
+     and not exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                      where b.job_id = p_job_id and booking_is_active(a)) then
+    raise exception 'this job''s booking is no longer in ServiceMinder: the office decides what becomes of it' using errcode = '55000';
   end if;
   if not ((v.status = 'scheduled' and p_status = 'in_progress')
        or (v.status = 'in_progress' and p_status in ('completed', 'scheduled'))

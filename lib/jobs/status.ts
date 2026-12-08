@@ -38,6 +38,15 @@ export function allowedTransitions(from: JobStatus, role: Role, verifiedCount = 
   return role === 'estimator' ? [] : out;
 }
 
+/**
+ * The crew app's Undo start, on a started job: not once its booking left ServiceMinder
+ * (crew_set_job_status refuses it for a crew; the office decides what becomes of the job, which
+ * is never cancelled for it).
+ */
+export function crewCanUndoStart(job: { status: JobStatus; booking?: { flag: string | null } | null }): boolean {
+  return job.status === 'in_progress' && job.booking?.flag !== 'booking_removed';
+}
+
 /** What the Status card says on a job with verified actuals, by who is looking (only the owner can Unverify). */
 export const VERIFIED_STATUS_TEXT: Record<'owner' | 'office', string> = {
   owner: 'Its actuals are verified, so the status stays as it is. To change it, Unverify the actuals below first.',

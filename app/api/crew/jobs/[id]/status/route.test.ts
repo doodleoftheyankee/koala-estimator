@@ -12,6 +12,7 @@ vi.mock('@/lib/server/auth', () => ({
 const db = vi.hoisted(() => ({
   tables: {} as Record<string, unknown[]>,
   rpc: [] as Array<[string, Record<string, unknown>]>,
+  rpcError: null as null | { code: string; message: string },
 }));
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({
@@ -23,6 +24,7 @@ vi.mock('@/lib/supabase/server', () => ({
     },
     rpc: async (fn: string, args: Record<string, unknown>) => {
       db.rpc.push([fn, args]);
+      if (db.rpcError) return { data: null, error: db.rpcError };
       return { data: { status: args.p_status, started_at: '2026-12-03T13:00:00+00:00', completed_at: '2026-12-03T21:00:00+00:00' }, error: null };
     },
   }),
@@ -98,6 +100,7 @@ describe('POST /api/crew/jobs/:id/status, completing a job booked in ServiceMind
   beforeEach(() => {
     db.tables = { crew_job_view: [], crew_booked_job_view: [bookedRow], crew_actuals_view: [jobActual()] };
     db.rpc = [];
+    db.rpcError = null;
   });
 
   it('completes it once the whole-job numbers are in', async () => {
@@ -128,5 +131,21 @@ describe('POST /api/crew/jobs/:id/status, completing a job booked in ServiceMind
     const res = await post('completed');
     expect(res.status).toBe(404);
     expect(db.rpc).toEqual([]);
+  });
+});
+
+describe('POST /api/crew/jobs/:id/status, Undo start on a job whose booking left ServiceMinder', () => {
+  beforeEach(() => {
+    db.tables = {};
+    db.rpc = [];
+    db.rpcError = { code: '55000', message: "this job's booking is no longer in ServiceMinder: the office decides what becomes of it" };
+  });
+
+  it('is refused with words for the crew (the job stays started; the office decides)', async () => {
+    const res = await post('scheduled');
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toMatch(/no longer in ServiceMinder\. Ask the office/);
+    expect(body.error).not.toMatch(/cannot go from/);
   });
 });
