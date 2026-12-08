@@ -69,6 +69,12 @@ describe('describeProposals', () => {
     expect(describeProposals(row({ last_status: 'ok', last_counts: { added: 0, changed: 0, details_waiting: 1 } }), NOW).problem).toBeNull();
   });
 
+  it('says plainly that the proposal links were not read this time', () => {
+    const text = 'The proposal links (which proposal each booking was booked from) were not read this time: ServiceMinder is having trouble right now (HTTP 503). Koala tries again later. The jobs keep the ones read before.';
+    const w = describeProposals(row({ last_status: 'partial', last_error_kind: 'roots_unread', last_error: text }), NOW);
+    expect(w.problem).toEqual({ tone: 'info', title: 'Proposal links were not read this time', text });
+  });
+
   it('reads no row that is not the status', () => {
     expect(parseProposalStatus({ last_status: 'maybe' })).toBeNull();
     expect(parseProposalStatus(null)).toBeNull();

@@ -10,6 +10,8 @@
 //                                                                                          the business's own questions only with IncludeCustomFields)
 //   POST /api/appointments/query      {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500, IncludeContact}
 //                                     -> {ResultCode, Message, Count, Appointments: [AppointmentSlot, ...] ordered by Id}
+//                                        (each slot's RootProposalId, the customer proposal it was booked from, as
+//                                        mock.set({roots: {appointmentId: id | 0 | null}}) says; an Id not there: no field)
 //   POST /api/proposal/query          {ApiKey, Scope: all|open|accepted|won|unscheduled|projects, FromDate, ThroughDate,
 //                                      FromAccepted, ThroughAccepted, UpdatedFrom, UpdatedThrough, ContactId, Skip, Take <= 500,
 //                                      IncludeContact}
@@ -35,8 +37,8 @@
 // 1 though the lists carry them), detailsContactNull (proposal/details sends "Contact": null,
 // as a .NET answer sends a property it does not fill).
 //
-// Control (tests and the e2e run): mock.set({csv, proposals, scenario}), mock.reset(); over HTTP,
-// POST /__e2e/serviceminder {csv?, proposals?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
+// Control (tests and the e2e run): mock.set({csv, proposals, roots, scenario}), mock.reset(); over HTTP,
+// POST /__e2e/serviceminder {csv?, proposals?, roots?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
 
 export const MOCK_API_KEY = 'sm-test-key-0000-1111-2222-3333';
 export const MOCK_USER_ID = '4242';
@@ -148,6 +150,8 @@ export function createServiceMinderMock(initial = {}) {
     csv: '',
     /** ServiceMinder's proposals (each with Contact, ProposalLines and the stand-in's own Updated). */
     proposals: [],
+    /** Each appointment's RootProposalId by its Id ("90006": 70001; 0 or null: none named; not there: the field left out). */
+    roots: {},
     scenario: { ...DEFAULT_SCENARIO },
     downloads: new Map(),
     next: 1,
@@ -160,6 +164,7 @@ export function createServiceMinderMock(initial = {}) {
   function set(o = {}) {
     if (o.csv !== undefined) state.csv = o.csv;
     if (Array.isArray(o.proposals)) state.proposals = o.proposals;
+    if (o.roots && typeof o.roots === 'object' && !Array.isArray(o.roots)) state.roots = o.roots;
     if (o.scenario) state.scenario = { ...state.scenario, ...o.scenario };
     if (o.apiKey) state.apiKey = o.apiKey;
     if (o.userId) state.userId = o.userId;
@@ -170,6 +175,7 @@ export function createServiceMinderMock(initial = {}) {
     state.userId = MOCK_USER_ID;
     state.csv = '';
     state.proposals = [];
+    state.roots = {};
     state.scenario = { ...DEFAULT_SCENARIO };
     state.downloads.clear();
     state.next = 1;
@@ -239,6 +245,8 @@ export function createServiceMinderMock(initial = {}) {
       Status: cancelled ? 3 : 1,
       CancelReasonId: cancelled ? 2 : null,
       AdditionalServiceAgents: list(get('AdditionalAgents'), /[,;]/).map((name, i) => ({ StartMinute: 0, Duration: minutes, ServiceAgent: { Id: 7000 + i, Name: name } })),
+      // The customer proposal it was booked from (documented: RootProposalId), when the test names one.
+      ...(Object.prototype.hasOwnProperty.call(state.roots, get('Id')) ? { RootProposalId: state.roots[get('Id')] } : {}),
       ...(withContact
         ? {
             Contact: {

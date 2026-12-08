@@ -24,8 +24,9 @@ import 'server-only';
 //      that need a choice, any row that could not be read (kept as it was: never marked removed for
 //      it), and any error in plain words. Never the key; the audit log gets counts only;
 //   8. then read ServiceMinder's proposals (lib/proposals/sync.ts: what each booked job was sold for)
-//      under their own lock, within what is left of RUN_LIMIT_MS: recorded on their own, so nothing
-//      there fails the appointments, changes what they did, or holds back their result.
+//      and, for the same days, which proposal each booking was booked from, under their own lock,
+//      within what is left of RUN_LIMIT_MS: recorded on their own, so nothing there fails the
+//      appointments, changes what they did, or holds back their result.
 // Nothing here throws: every failure is recorded and answered.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BUSINESS_TIME_ZONE, businessDate, plural } from '@/lib/format';
@@ -39,7 +40,7 @@ import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceM
 import { COLUMNS_USED, columnsReliedOn, downloadDays, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
 import { openApiKey } from './sealKey';
 import { WAITING_KEEPS } from './status';
-import { previewProposals, PROPOSALS_BUDGET_MS, runProposalsStep, type ProposalDeps, type ProposalPreview, type ProposalStepOutcome } from '@/lib/proposals/sync';
+import { previewProposals, previewRoots, PROPOSALS_BUDGET_MS, runProposalsStep, type ProposalDeps, type ProposalPreview, type ProposalStepOutcome, type RootsPreview } from '@/lib/proposals/sync';
 
 export type { SyncTrigger };
 
@@ -444,6 +445,8 @@ export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, 
         api: { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined },
         deps: deps.proposals,
         budgetMs: proposalsBudget,
+        // Where each booking came from is read for the days the appointments were.
+        window: syncWindow((deps.now ?? (() => new Date()))(), deps.timeZone ?? BUSINESS_TIME_ZONE),
       });
     } catch (e) {
       console.error(`[proposals sync] stopped: ${safeWords(e, c)}`);
@@ -629,6 +632,8 @@ export type TestOutcome =
       empty: string | null;
       /** ServiceMinder's proposals the first update would bring (null or absent: not checked). */
       proposals?: ProposalPreview | null;
+      /** How many install bookings in the window name the ServiceMinder proposal they were booked from (null or absent: not checked). */
+      proposalLinks?: RootsPreview | null;
     }
   | { ok: false; kind: SyncErrorKind; error: string };
 
@@ -712,6 +717,18 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
           deps: deps.proposals,
         })
       : null;
+    // And whether the installs name their proposal (RootProposalId): confirmed on the owner's first test.
+    const proposalLinks = deps.proposals
+      ? await previewRoots({
+          apiKey: c.apiKey,
+          now,
+          timeZone: tz,
+          window,
+          api: { baseUrl: deps.apiBase, fetch: deps.fetch, now: deps.now ? () => deps.now!().getTime() : undefined },
+          deps: deps.proposals,
+          installs: new Set(plan.rows.filter((r) => r.kind === 'install').map((r) => r.external_id)),
+        })
+      : null;
     if (!(await deps.store.recordTest(true, columns, c.savedAt))) return { ok: false, kind: 'key_changed', error: KEY_CHANGED };
     return {
       ok: true,
@@ -728,6 +745,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       needsChoice: plan.needsChoice,
       empty,
       proposals,
+      proposalLinks,
     };
   } catch (e) {
     return fail('error', `The test stopped: ${safeWords(e, creds)}.`);

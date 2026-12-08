@@ -1,13 +1,14 @@
 // ServiceMinder's proposals API against the stand-in (tests/mocks/serviceminder.mjs) on a free port:
 // the list pages one after another (Skip, Take 500) and is complete only when it held all of Count;
 // errors that come back as HTTP 200 with a ResultCode are errors, in plain words, never with the key;
-// a page that fails after the first gives what came, not complete; the details carry the lines.
+// a page that fails after the first gives what came, not complete; the details carry the lines; the
+// appointment list names the proposal each booking was booked from (RootProposalId), paged the same way.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServiceMinderMock, MOCK_API_KEY } from '@/tests/mocks/serviceminder.mjs';
 import { SAMPLE_PROPOSAL, smProposal } from './__fixtures__/proposals';
-import { proposalDetails, queryProposals } from './api';
+import { proposalDetails, queryAppointmentRoots, queryProposals, rootOf } from './api';
 
 const mock = createServiceMinderMock();
 let server: http.Server;
@@ -179,5 +180,73 @@ describe('proposalDetails', () => {
       throw new TypeError('fetch failed');
     };
     expect(await proposalDetails(MOCK_API_KEY, 70001, { baseUrl, fetch: unreachable })).toMatchObject({ ok: false, record: false, error: { kind: 'unavailable' } });
+  });
+});
+
+describe('queryAppointmentRoots', () => {
+  // Five appointments on the days asked (and one after them), each AppointmentSlot as ServiceMinder documents it.
+  const CSV = [
+    'Id,ContactId,Service,ScheduledStart,Duration,Name,Address1,City,State,Zip',
+    ...[90001, 90002, 90003, 90004, 90005].map((id, i) => `${id},C50${i},Residential Retrofit,12/${10 + i}/2026 8:00:00 AM,8 hours,Pat Example,1${i} Sample Street,Testville,PA,19001`),
+    '90009,C509,Residential Retrofit,1/20/2027 8:00:00 AM,8 hours,Pat Example,19 Sample Street,Testville,PA,19001',
+  ].join('\r\n');
+  const asked = () => mock.state.calls.filter((c) => c.path === '/api/appointments/query');
+
+  it('reads every appointment on the days, Skip and Take 500 while ServiceMinder has more; 0, null and a missing field name none', async () => {
+    mock.set({ csv: CSV, roots: { '90001': 70001, '90002': 0, '90003': null, '90005': '70005' }, scenario: { queryPageSize: 2 } });
+    const r = await queryAppointmentRoots(MOCK_API_KEY, { from: '2026-12-10', through: '2026-12-14' }, { baseUrl });
+    expect(r).toMatchObject({ ok: true, complete: true, incomplete: null, pages: 3 });
+    if (!r.ok) throw new Error('not ok');
+    expect([...r.roots]).toEqual([
+      ['90001', 70001],
+      ['90002', null],
+      ['90003', null],
+      ['90004', null],
+      ['90005', 70005],
+    ]);
+    // ThroughDate is the day after the last one (exclusive), as the appointment update asks it.
+    expect(asked().map((c) => [c.body.FromDate, c.body.ThroughDate, c.body.Skip, c.body.Take, c.rightKey])).toEqual([
+      ['2026-12-10', '2026-12-15', 0, 500, true],
+      ['2026-12-10', '2026-12-15', 2, 500, true],
+      ['2026-12-10', '2026-12-15', 4, 500, true],
+    ]);
+  });
+
+  it('reads a root as ServiceMinder may send it: a number, digits; anything else names none', () => {
+    expect([70001, '70001', ' 70001 ', 0, '0', null, undefined, -3, 1.5, 'abc', {}].map((v) => rootOf({ RootProposalId: v }))).toEqual([
+      70001, 70001, 70001, null, null, null, null, null, null, null, null,
+    ]);
+    expect(rootOf({ rootproposalid: 42 })).toBe(42);
+    expect(rootOf({})).toBeNull();
+  });
+
+  it('says an error that comes back as HTTP 200 with a ResultCode, in plain words, never with the key', async () => {
+    mock.set({ csv: CSV, apiKey: 'another-key-entirely' });
+    const r = await queryAppointmentRoots(MOCK_API_KEY, { from: '2026-12-10', through: '2026-12-14' }, { baseUrl });
+    expect(r).toEqual({
+      ok: false,
+      error: { kind: 'bad_key', message: 'ServiceMinder did not accept the API key for its appointment list (where each booking came from). ServiceMinder said: "Invalid API key."' },
+    });
+    expect(JSON.stringify(r)).not.toContain(MOCK_API_KEY);
+  });
+
+  it('ServiceMinder asking Koala to slow down is said as such; a later page that fails gives what came, not complete', async () => {
+    const busy: typeof fetch = async () => new Response('Too Many Requests', { status: 429 });
+    const r = await queryAppointmentRoots(MOCK_API_KEY, { from: '2026-12-10', through: '2026-12-14' }, { baseUrl, fetch: busy });
+    expect(r).toMatchObject({ ok: false, error: { kind: 'busy' } });
+    mock.set({ csv: CSV, scenario: { queryPageSize: 2 } });
+    let n = 0;
+    const second: typeof fetch = async (url, init) => (++n === 2 ? new Response('down', { status: 503 }) : fetch(url, init));
+    const part = await queryAppointmentRoots(MOCK_API_KEY, { from: '2026-12-10', through: '2026-12-14' }, { baseUrl, fetch: second });
+    expect(part).toMatchObject({ ok: true, complete: false, pages: 1 });
+    expect(part.ok && [...part.roots.keys()]).toEqual(['90001', '90002']);
+    expect(part.ok && part.incomplete).toContain('failed part way');
+  });
+
+  it('asks for nothing past the deadline', async () => {
+    mock.set({ csv: CSV });
+    const r = await queryAppointmentRoots(MOCK_API_KEY, { from: '2026-12-10', through: '2026-12-14' }, { baseUrl, now: () => 1000, deadline: 1000 });
+    expect(r).toMatchObject({ ok: false, error: { kind: 'unavailable' } });
+    expect(asked()).toHaveLength(0);
   });
 });

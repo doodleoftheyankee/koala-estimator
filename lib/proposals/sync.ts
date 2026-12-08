@@ -39,16 +39,26 @@ import 'server-only';
 //     down: both wait a day). A complete full read that no longer lists a proposal it would have
 //     (open, accepted in its window, or one whose details were refused): ServiceMinder no longer has
 //     it (gone, said once); it is not asked for again unless ServiceMinder lists it again.
-//  3. Saved through serviceminder_proposals_apply (the server, for the update holding the lock),
-//     which links them to booked jobs; then serviceminder_proposals_finish records what happened in
-//     plain words (counts only in the audit log).
+//  3. Where each booking came from: ServiceMinder's appointment list for the update's days
+//     (appointments/query, pages of 500 while a page is full) names, for each appointment, the
+//     customer proposal it was booked from (RootProposalId). Kept with serviceminder_roots_apply: a
+//     job's proposals are the roots of the bookings it holds (a view in the database; Koala never
+//     guesses). Asked for after the proposal lists, within the same budget; when ServiceMinder asks
+//     Koala to slow down (or refuses the key) no details are asked for after it. Its failure fails
+//     nothing else: the jobs keep the roots read before, and the read says the links were not read.
+//     A root Koala does not have yet (older than the window, or not listed) is read with its details,
+//     first in the queue, within the same limit; one ServiceMinder refuses waits a day.
+//  4. Saved through serviceminder_proposals_apply (the server, for the update holding the lock);
+//     then serviceminder_proposals_finish records what happened in plain words (counts only in the
+//     audit log).
 // After a failure, an update that starts on its own skips the proposals for a while (5 minutes,
 // doubled after each failure in a row, at most 4 hours); Sync now always tries. Nothing here throws.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
 import type { SyncTrigger } from '@/lib/appointments/sync/claim';
-import { isObj, pick, proposalDetails, queryProposals, type Obj, type ProposalApiDeps, type ProposalQuery } from './api';
+import { syncWindow } from '@/lib/appointments/sync/plan';
+import { isObj, pick, proposalDetails, queryAppointmentRoots, queryProposals, type Obj, type ProposalApiDeps, type ProposalQuery } from './api';
 import { linesOf, normalizeProposal, withLines, type NormalizedProposal } from './normalize';
 
 /** Proposals changed or accepted within this many days are read, and every open one. */
@@ -109,8 +119,8 @@ export interface UnreadProposals {
 export interface ApplyMeta {
   /** A complete read of every open proposal: any other stored as open is not open any more. */
   open_ids?: number[];
-  /** False: another part follows (the last one links the jobs). */
-  relink: boolean;
+  /** False: another part follows (the last one counts the jobs with a proposal, and those that ask the office). */
+  last: boolean;
   /** The proposals whose details ServiceMinder refused this time. */
   details_refused?: number[];
   /** This update read every list whole (a full read) and started then: one it did not list and would have is gone. */
@@ -134,6 +144,26 @@ export interface ApplyResult extends ApplyCounts {
   gone_ids: number[];
 }
 
+/** serviceminder_roots_apply's answer: what the appointment list sent, what Koala has of it, what names a proposal, what changed. */
+export interface RootsApplied {
+  listed: number;
+  known: number;
+  named: number;
+  changed: number;
+}
+
+/** The root proposals of live jobs' bookings Koala does not have yet (serviceminder_roots_to_read). */
+export interface MissingRoots {
+  /** Those to ask for now (none refused since refusedBefore): never refused first; at most the limit. */
+  items: number[];
+  /** Of the items, those whose details ServiceMinder refused before (asked for after every other one). */
+  refused: number[];
+  /** How many there are to ask for now, in all. */
+  count: number;
+  /** How many wait a day after ServiceMinder refused their details. */
+  waiting: number;
+}
+
 export interface ProposalCounts extends ApplyCounts {
   /** Proposals whose details (lines) were read. */
   details: number;
@@ -145,6 +175,12 @@ export interface ProposalCounts extends ApplyCounts {
   details_waiting: number;
   /** Proposals found gone this time: ServiceMinder no longer has them; their lines cannot be read. */
   gone: number;
+  /** Where each booking came from: read this time (the whole list), the appointments it sent, how many named a proposal. */
+  roots_read: boolean;
+  roots_listed: number;
+  roots_named: number;
+  /** Proposals bookings were booked from that Koala does not have yet and did not read this time. */
+  roots_left: number;
 }
 
 /** serviceminder_proposals_finish's p_result. Counts and plain words only. */
@@ -182,6 +218,10 @@ export interface ProposalStore {
    * refusedBefore), at most `limit`, and those waiting after a refusal.
    */
   loadUnread(limit: number, refusedBefore: string): Promise<UnreadProposals>;
+  /** Keeps where each booking came from (serviceminder_roots_apply), for the update holding the lock. */
+  applyRoots(run: string, roots: ReadonlyArray<{ appointment_id: string; root_proposal_id: number | null }>): Promise<RootsApplied>;
+  /** The root proposals of live jobs' bookings Koala does not have yet: those to ask for now (none refused since refusedBefore), at most `limit`. */
+  loadMissingRoots(limit: number, refusedBefore: string): Promise<MissingRoots>;
   apply(run: string, proposals: readonly NormalizedProposal[], meta: ApplyMeta): Promise<ApplyResult>;
   finish(run: string, result: ProposalRunResult): Promise<boolean>;
 }
@@ -207,6 +247,8 @@ export interface ProposalStepInput {
   deps: ProposalDeps;
   /** This update's time for the proposals, when less than deps.budgetMs (or PROPOSALS_BUDGET_MS). */
   budgetMs?: number;
+  /** The days the appointment update covered (its window): where each booking came from is read for them. */
+  window?: { start: string; end: string };
 }
 
 /**
@@ -412,15 +454,21 @@ async function read(
     return failed(g.error.kind, g.error.kind === 'bad_key' ? `${g.error.message} The appointments are not affected.` : g.error.message);
   }
 
+  // Where each booking came from (see the header): kept before the details, so a root Koala does not
+  // have yet is read in this update. Its failure fails nothing else.
+  const roots = await readRoots(input, api, tz);
+
   let stored: Map<number, StoredProposal>;
   let jobContacts: Set<string>;
   let unread: UnreadProposals;
+  let missing: MissingRoots;
   const refusedBefore = new Date(input.now.getTime() - REFUSED_WAIT_MS).toISOString();
   try {
-    [stored, jobContacts, unread] = await Promise.all([
+    [stored, jobContacts, unread, missing] = await Promise.all([
       store.loadStored([...g.found.keys()]),
       store.loadJobContacts(),
       store.loadUnread(UNREAD_LOAD, refusedBefore),
+      store.loadMissingRoots(UNREAD_LOAD, refusedBefore).catch((): MissingRoots => ({ items: [], refused: [], count: 0, waiting: 0 })),
     ]);
   } catch (e) {
     return failed('context_failed', `The proposals already in Koala could not be read: ${e instanceof Error ? e.message : String(e)}`);
@@ -452,15 +500,29 @@ async function read(
   });
   const waiting = new Set([...unread.waiting.filter((id) => !g.found.has(id)), ...listedNeeds.filter(({ n }) => waits(stored.get(n.id))).map(({ n }) => n.id)]);
   const refusedBeforeIds = new Set([...unread.refused, ...listedNeeds.filter(({ n }) => !!stored.get(n.id)?.details_refused_at).map(({ n }) => n.id)]);
-  const needs: Array<{ n: NormalizedProposal; o: Obj | null; open: boolean }> = [
-    ...listedNeeds.filter(({ n }) => !waiting.has(n.id)),
-    ...unread.items.filter((u) => !g.found.has(u.id)).map((n) => ({ n, o: null, open: false })),
+  // The root proposals Koala does not have yet and no list carried this time (n: null: only their Id is known).
+  const rootIds = missing.items.filter((id) => !g.found.has(id));
+  for (const id of missing.refused) refusedBeforeIds.add(id);
+  const needs: Array<{ id: number; n: NormalizedProposal | null; o: Obj | null; open: boolean }> = [
+    ...listedNeeds.filter(({ n }) => !waiting.has(n.id)).map((x) => ({ ...x, id: x.n.id })),
+    ...unread.items.filter((u) => !g.found.has(u.id)).map((n) => ({ id: n.id, n, o: null, open: false })),
+    ...rootIds.map((id) => ({ id, n: null, o: null, open: false })),
   ];
-  // (A read again comes after the new and the changed ones.)
-  const order = new Map(needs.map((x) => [x.n.id, detailsOrder(x.n, x.o !== null && !reread(x.n), refusedBeforeIds.has(x.n.id), jobContacts)]));
+  // (A read again comes after the new and the changed ones; a root Koala does not have, a job shows
+  // as being read, comes first; one refused before goes last.)
+  // (Roots in the store's order: never refused first, then the earliest job's.)
+  const rootAt = new Map(rootIds.map((id, i) => [id, i / Math.max(rootIds.length, 1)]));
+  const order = new Map(
+    needs.map((x): [number, [number, string, number]] => [
+      x.id,
+      x.n === null
+        ? [(refusedBeforeIds.has(x.id) ? 9 : -2) + (rootAt.get(x.id) ?? 0), '', x.id]
+        : detailsOrder(x.n, x.o !== null && !reread(x.n), refusedBeforeIds.has(x.id), jobContacts),
+    ]),
+  );
   needs.sort((a, b) => {
-    const [ra, da, ia] = order.get(a.n.id)!;
-    const [rb, db, ib] = order.get(b.n.id)!;
+    const [ra, da, ia] = order.get(a.id)!;
+    const [rb, db, ib] = order.get(b.id)!;
     return ra - rb || db.localeCompare(da) || ib - ia;
   });
   const max = input.deps.maxDetails ?? MAX_DETAILS;
@@ -468,17 +530,18 @@ async function read(
   // Every request counts toward the run's limit and is spaced from the one before, refused or not.
   let asked = 0;
   let details = 0;
-  let stopped: string | null = null;
+  // ServiceMinder asked Koala to slow down (or refused the key) for where bookings came from: no details now.
+  let stopped: string | null = roots.stop;
   let lastRefusal: string | null = null;
   let failedInARow = 0;
   const refused: number[] = [];
   const got = new Map<number, NormalizedProposal>();
   for (const it of needs) {
-    if (asked >= max || clock() > deadline) break;
+    if (stopped !== null || asked >= max || clock() > deadline) break;
     if (asked > 0 && spacing > 0) await sleep(spacing);
     if (clock() > deadline) break;
     asked += 1;
-    const d = await proposalDetails(input.apiKey, it.n.id, api);
+    const d = await proposalDetails(input.apiKey, it.id, api);
     if (!d.ok) {
       // ServiceMinder as a whole (busy, the key, not reached, out of time): stop asking this time;
       // that proposal is not held back. That proposal's own answer (refused, an error, unreadable,
@@ -488,7 +551,7 @@ async function read(
         stopped = d.error.message;
         break;
       }
-      refused.push(it.n.id);
+      refused.push(it.id);
       lastRefusal = d.error.message;
       failedInARow = d.error.kind === 'refused' ? 0 : failedInARow + 1;
       if (failedInARow >= FAILED_IN_A_ROW) {
@@ -499,6 +562,12 @@ async function read(
     }
     failedInARow = 0;
     details += 1;
+    if (it.n === null) {
+      // A root Koala did not have: the proposal as its details send it (no Contact: the list's later read adds it).
+      const n = normalizeProposal(d.proposal, { timeZone: tz });
+      if (n && n.id === it.id && n.lines !== null) got.set(n.id, n);
+      continue;
+    }
     if (it.o === null) {
       // Not listed this time: its lines over what Koala has of it (its head, so nothing else changes).
       const sentLines = linesOf(d.proposal);
@@ -514,22 +583,39 @@ async function read(
   const out = [
     // Not read this time: Koala keeps the lines it has while the head is the same (else they come with the next update).
     ...items.map(({ n }) => got.get(n.id) ?? n),
-    // Koala's own that no list carried, now with their lines.
-    ...needs.flatMap(({ n, o }) => (o === null && got.has(n.id) ? [got.get(n.id)!] : [])),
+    // Koala's own that no list carried, and the roots it did not have, now with their lines.
+    ...needs.flatMap(({ id, o }) => (o === null && got.has(id) ? [got.get(id)!] : [])),
   ];
   // Left for the next update: those asked for and not read (not refused: those wait a day; not found
   // gone below), and those Koala has without their lines that were not even loaded. A read again not
   // done keeps the lines Koala has: not left, but the next read of changes starts where this one did.
-  const notRead = needs.filter((x) => !got.has(x.n.id) && !refusedSet.has(x.n.id));
-  const leftIds = notRead.filter((x) => !reread(x.n)).map((x) => x.n.id);
-  const rereadLater = notRead.some((x) => reread(x.n));
+  const notRead = needs.filter((x) => !got.has(x.id) && !refusedSet.has(x.id));
+  const leftIds = notRead.filter((x) => x.n !== null && !reread(x.n)).map((x) => x.id);
+  const rereadLater = notRead.some((x) => x.n !== null && reread(x.n));
+  const rootsLeft = notRead.filter((x) => x.n === null).length + Math.max(0, missing.count - missing.items.length);
   const notLoaded = Math.max(0, unread.count - unread.items.length);
   let left = leftIds.length + notLoaded;
   // A complete full read: one it did not list and would have (open, accepted in its window, or its details refused) is gone.
   const complete = g.complete && !g.error;
 
   // Saved in parts; the last part links them to the booked jobs (also when nothing came: a job may have moved).
-  const counts: ProposalCounts = { listed: 0, added: 0, changed: 0, unchanged: 0, linked: 0, possible: 0, details, details_left: left, details_refused: 0, details_waiting: 0, gone: 0 };
+  const counts: ProposalCounts = {
+    listed: 0,
+    added: 0,
+    changed: 0,
+    unchanged: 0,
+    linked: 0,
+    possible: 0,
+    details,
+    details_left: left,
+    details_refused: 0,
+    details_waiting: 0,
+    gone: 0,
+    roots_read: roots.read,
+    roots_listed: roots.listed,
+    roots_named: roots.named,
+    roots_left: rootsLeft,
+  };
   let goneIds: number[] = [];
   try {
     const parts: NormalizedProposal[][] = [];
@@ -538,7 +624,7 @@ async function read(
     for (const [i, part] of parts.entries()) {
       const last = i === parts.length - 1;
       const meta: ApplyMeta = {
-        relink: last,
+        last,
         ...(last && fullOpen ? { open_ids: items.filter((x) => x.open).map((x) => x.n.id) } : {}),
         ...(last && refused.length ? { details_refused: refused } : {}),
         ...(last && complete && mode === 'full' ? { full_read_since: input.asOf, window_from: windowFrom(input.now, tz) } : {}),
@@ -564,20 +650,22 @@ async function read(
   // Refused this time and not found gone: said once, asked for again tomorrow.
   const refusedNow = refused.filter((id) => !gone.has(id));
   counts.details_refused = refusedNow.length;
-  counts.details_waiting = [...waiting].filter((id) => !gone.has(id)).length + Math.max(0, unread.waitingCount - unread.waiting.length);
+  counts.details_waiting = [...waiting].filter((id) => !gone.has(id)).length + Math.max(0, unread.waitingCount - unread.waiting.length) + missing.waiting;
   counts.gone = goneIds.length;
 
   const why = [
     g.error ? `${SM}'s proposal list failed part way: ${g.error.message}` : null,
     !g.error && g.incomplete ? g.incomplete : null,
     left ? `${plural(left, "proposal's lines", "proposals' lines")} come with the next update (${SM} is read a little at a time).` : null,
-    stopped && left ? `The last one asked: ${stopped}` : null,
+    rootsLeft ? `${plural(rootsLeft, 'proposal a booking was', 'proposals bookings were')} booked from ${rootsLeft === 1 ? 'is' : 'are'} read with the next update; the job says "being read" meanwhile.` : null,
+    stopped && (left || rootsLeft) && stopped !== roots.stop ? `The last one asked: ${stopped}` : null,
     refusedNow.length === 1 ? `${lastRefusal} Koala asks for its lines again tomorrow.` : null,
     refusedNow.length > 1 ? `${SM} did not send the details of ${refusedNow.length} proposals (${someIds(refusedNow)}): Koala asks for their lines again tomorrow. The last one: ${lastRefusal}` : null,
-    goneIds.length === 1 ? `${SM} no longer has proposal ${goneIds[0]}: Koala stops reading it and links it to no job by itself.` : null,
-    goneIds.length > 1 ? `${SM} no longer has ${goneIds.length} proposals (${someIds(goneIds)}): Koala stops reading them and links them to no job by itself.` : null,
+    goneIds.length === 1 ? `${SM} no longer has proposal ${goneIds[0]}: Koala stops reading it and counts it on no job.` : null,
+    goneIds.length > 1 ? `${SM} no longer has ${goneIds.length} proposals (${someIds(goneIds)}): Koala stops reading them and counts them on no job.` : null,
+    roots.why,
   ].filter(Boolean);
-  const kind = g.error ? 'incomplete' : left ? 'lines_left' : refusedNow.length ? 'details_refused' : goneIds.length ? 'proposals_gone' : 'incomplete';
+  const kind = g.error ? 'incomplete' : left || rootsLeft ? 'lines_left' : refusedNow.length ? 'details_refused' : goneIds.length ? 'proposals_gone' : roots.why ? 'roots_unread' : 'incomplete';
   return {
     mode,
     status: why.length ? 'partial' : 'ok',
@@ -589,6 +677,67 @@ async function read(
     error_kind: why.length ? kind : null,
     error: why.length ? why.join(' ') : null,
   };
+}
+
+/** What the read of where each booking came from did. */
+interface RootsRead {
+  /** The whole list for the update's days was read and kept. */
+  read: boolean;
+  listed: number;
+  named: number;
+  /** Why not (plain words), or null. */
+  why: string | null;
+  /** ServiceMinder asked Koala to slow down, or refused the key: no more requests this update. */
+  stop: string | null;
+}
+
+/** The update's days, as the appointment update covered them. */
+function rootDays(input: Pick<ProposalStepInput, 'window' | 'now'>, tz: string): { from: string; through: string } {
+  const w = input.window ?? syncWindow(input.now, tz);
+  return { from: w.start, through: w.end };
+}
+
+/**
+ * ServiceMinder's appointment list for the update's days, each appointment's RootProposalId kept
+ * (serviceminder_roots_apply). What came is kept even when the list stopped part way (an appointment
+ * not sent keeps its root). Never throws.
+ */
+async function readRoots(input: ProposalStepInput, api: ProposalApiDeps, tz: string): Promise<RootsRead> {
+  const notRead = (why: string): string => `The proposal links (which proposal each booking was booked from) were not read this time: ${why} The jobs keep the ones read before.`;
+  const r = await queryAppointmentRoots(input.apiKey, rootDays(input, tz), api);
+  if (!r.ok) {
+    const stop = r.error.kind === 'busy' || r.error.kind === 'bad_key' ? r.error.message : null;
+    return { read: false, listed: 0, named: 0, why: notRead(r.error.message), stop };
+  }
+  const list = [...r.roots].map(([appointment_id, root_proposal_id]) => ({ appointment_id, root_proposal_id }));
+  try {
+    const kept = list.length ? await input.deps.store.applyRoots(input.run, list) : { listed: 0, known: 0, named: 0, changed: 0 };
+    const why = r.complete ? null : `Part of the proposal links were read: ${r.incomplete ?? 'the list stopped part way.'} The rest keep the ones read before.`;
+    return { read: r.complete, listed: list.length, named: kept.named, why, stop: null };
+  } catch (e) {
+    return { read: false, listed: list.length, named: 0, why: notRead(`Koala could not save them (${e instanceof Error ? e.message : String(e)}).`), stop: null };
+  }
+}
+
+/** Test connection: how many install bookings in the window name their ServiceMinder proposal. Saves nothing. */
+export type RootsPreview = { ok: true; installs: number; named: number; complete: boolean; incomplete: string | null } | { ok: false; error: string };
+
+/** The appointment list's RootProposalId for the window's installs (their ServiceMinder Ids). Never throws. */
+export async function previewRoots(
+  input: Pick<ProposalStepInput, 'apiKey' | 'now' | 'timeZone' | 'api' | 'deps' | 'window'> & { installs: ReadonlySet<string> },
+): Promise<RootsPreview> {
+  const tz = input.timeZone ?? BUSINESS_TIME_ZONE;
+  const clock = input.api.now ?? (() => Date.now());
+  try {
+    const api: ProposalApiDeps = { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline: clock() + (input.deps.budgetMs ?? PROPOSALS_BUDGET_MS) };
+    const r = await queryAppointmentRoots(input.apiKey, rootDays(input, tz), api);
+    if (!r.ok) return { ok: false, error: r.error.message };
+    let named = 0;
+    for (const id of input.installs) if ((r.roots.get(id) ?? null) !== null) named += 1;
+    return { ok: true, installs: input.installs.size, named, complete: r.complete, incomplete: r.incomplete };
+  } catch (e) {
+    return { ok: false, error: `Where each booking came from could not be checked: ${e instanceof Error ? e.message : String(e)}` };
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -762,6 +911,34 @@ export function supabaseProposalStore(db: SupabaseClient): ProposalStore {
         if (a && c && a.source.split('.')[0] === 'serviceminder') out.add(c);
       }
       return out;
+    },
+    applyRoots: async (run, roots) => {
+      const d = must(await db.rpc('serviceminder_roots_apply', { p_run: run, p_roots: roots })) as Record<string, unknown>;
+      const n = (k: string) => Number(d?.[k] ?? 0) || 0;
+      return { listed: n('listed'), known: n('known'), named: n('named'), changed: n('changed') };
+    },
+    loadMissingRoots: async (limit, refusedBefore) => {
+      const before = `"${new Date(refusedBefore).toISOString()}"`;
+      const r = await db
+        .from('serviceminder_roots_to_read')
+        .select('proposal_id, refusals, refused_at', { count: 'exact' })
+        .or(`refused_at.is.null,refused_at.lt.${before}`)
+        .order('refusals', { ascending: true })
+        .order('first_day', { ascending: true })
+        .order('proposal_id', { ascending: true })
+        .limit(limit);
+      const rows = (must(r) ?? []) as Array<{ proposal_id: number | string; refusals: number | null; refused_at: string | null }>;
+      const w = await db
+        .from('serviceminder_roots_to_read')
+        .select('proposal_id', { count: 'exact', head: true })
+        .gte('refused_at', new Date(refusedBefore).toISOString());
+      if (w.error) throw new Error(w.error.message);
+      return {
+        items: rows.map((x) => Number(x.proposal_id)),
+        refused: rows.filter((x) => x.refused_at !== null && x.refused_at !== undefined).map((x) => Number(x.proposal_id)),
+        count: r.count ?? rows.length,
+        waiting: w.count ?? 0,
+      };
     },
     apply: async (run, proposals, meta) => {
       const d = must(await db.rpc('serviceminder_proposals_apply', { p_run: run, p_proposals: proposals, p_meta: meta })) as Record<string, unknown>;

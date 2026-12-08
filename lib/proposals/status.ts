@@ -3,7 +3,8 @@
 // here never stopped the appointments, and the words say so, unless the appointments' own update did
 // not work either (then the page's banner above says that, and these words never contradict it).
 // Lines ServiceMinder refused, or a proposal it no longer has, are said once (the read that found
-// them), not as "the next update". Pure.
+// them), not as "the next update"; and so is a read of where each booking came from (the proposal
+// links) that did not work: the jobs keep the links read before. Pure.
 import { z } from 'zod';
 import { BUSINESS_TIME_ZONE, businessDate, formatShortDateTime, formatTime, plural } from '@/lib/format';
 
@@ -83,7 +84,12 @@ export function describeProposals(
   }
   if (s.lastStatus === 'partial') {
     // Lines ServiceMinder refused, or proposals it no longer has: said once, nothing comes with the next update.
-    const title = s.lastErrorKind === 'details_refused' || s.lastErrorKind === 'proposals_gone' ? 'Some proposals’ lines could not be read' : 'Part of the proposals came in';
+    const title =
+      s.lastErrorKind === 'details_refused' || s.lastErrorKind === 'proposals_gone'
+        ? 'Some proposals’ lines could not be read'
+        : s.lastErrorKind === 'roots_unread'
+          ? 'Proposal links were not read this time'
+          : 'Part of the proposals came in';
     return { line, problem: { tone: 'info', title, text: s.lastError ?? 'The rest come with the next update.' } };
   }
   return { line, problem: null };

@@ -237,3 +237,74 @@ export async function proposalDetails(apiKey: string, id: number, deps: Proposal
   }
   return { ok: true, proposal: p };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Where each booking came from: ServiceMinder's appointment list names, for each appointment, the
+// customer proposal it was booked from (AppointmentSlot.RootProposalId: "Customer proposal the
+// appointment came from"). The same documented call the automatic update's list path makes:
+//   POST /api/appointments/query {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500}
+//        -> {Count, Appointments: AppointmentSlot[] ordered by Id, ResultCode, Message}
+// ---------------------------------------------------------------------------------------------
+
+export type RootsOutcome =
+  | {
+      ok: true;
+      /** Each appointment the list sent, by its ServiceMinder Id: the proposal it names, or null (0, null or missing: none named). */
+      roots: Map<string, number | null>;
+      /** Every page came (the list's Count): none was missed. */
+      complete: boolean;
+      incomplete: string | null;
+      pages: number;
+    }
+  | { ok: false; error: ServiceMinderError };
+
+/** A RootProposalId as ServiceMinder sends one: a positive whole number names a proposal; 0, null, missing or anything else names none. */
+export function rootOf(slot: Obj): number | null {
+  const v = pick(slot, 'RootProposalId');
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*\d{1,15}\s*$/.test(v) ? Number(v) : NaN;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * The root proposal of every appointment on the days from..through (both included), page after page
+ * (Skip and Take 500, one at a time, while a page is full or ServiceMinder's Count says more are
+ * left). Past the deadline no page is asked for:
+ * what came, not complete. A page that fails after the first gives what came. Never throws.
+ */
+export async function queryAppointmentRoots(apiKey: string, days: { from: string; through: string }, deps: ProposalApiDeps): Promise<RootsOutcome> {
+  const roots = new Map<string, number | null>();
+  let received = 0;
+  let count: number | null = null;
+  let pages = 0;
+  const what = 'appointment list (where each booking came from)';
+  const partly = (why: string): RootsOutcome => ({ ok: true, roots, complete: false, incomplete: why, pages });
+  // ThroughDate is exclusive (as the appointment update asks it): the day after the last one.
+  const through = new Date(`${days.through}T00:00:00Z`);
+  through.setUTCDate(through.getUTCDate() + 1);
+  const throughDate = through.toISOString().slice(0, 10);
+  for (;;) {
+    if (timeLeft(deps) === null) return pages === 0 ? { ok: false, error: { kind: 'unavailable', message: tooLong(what) } } : partly(tooLong(what));
+    const a = await post(deps, '/api/appointments/query', { FromDate: days.from, ThroughDate: throughDate, Skip: received, Take: PROPOSAL_TAKE }, apiKey, what);
+    if (!a.ok) return pages === 0 || a.error.kind === 'bad_key' || a.error.kind === 'busy' ? { ok: false, error: a.error } : partly(`${SM}'s ${what} failed part way: ${a.error.message}`);
+    pages += 1;
+    const o = isObj(a.json) ? a.json : null;
+    const list = o ? pick(o, 'Appointments', 'AppointmentSlots', 'Slots', 'Items') : undefined;
+    if (!o || !Array.isArray(list)) {
+      const error: ServiceMinderError = { kind: 'unavailable', message: `${SM}'s ${what} could not be read (not what its API sends).` };
+      return pages === 1 ? { ok: false, error } : partly(error.message);
+    }
+    const c = Number(pick(o, 'Count', 'TotalCount', 'Total'));
+    if (count === null && Number.isSafeInteger(c) && c >= 0) count = c;
+    received += list.length;
+    for (const s of list) {
+      if (!isObj(s)) continue;
+      const idV = pick(s, 'AppointmentId', 'Id', 'AppointmentSlotId');
+      const id = typeof idV === 'number' || (typeof idV === 'string' && idV.trim() !== '') ? String(idV).trim() : null;
+      if (id) roots.set(id, rootOf(s));
+    }
+    // On while a page is full (or ServiceMinder counted more than came).
+    if (list.length === 0 || (count !== null && received >= count) || (count === null && list.length < PROPOSAL_TAKE)) break;
+  }
+  if (count !== null && received < count) return partly(`${SM}'s ${what} held ${received} of the ${count} it counted.`);
+  return { ok: true, roots, complete: true, incomplete: null, pages };
+}

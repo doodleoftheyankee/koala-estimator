@@ -75,6 +75,14 @@ interface Fake extends Store {
   /** Whether the proposals' lock is free for the update (serviceminder_proposals_claim). */
   claimOk: boolean;
   log: string[];
+  /** Where each booking came from, as serviceminder_roots_apply keeps it (by ServiceMinder appointment Id). */
+  roots: Map<string, number | null>;
+  /** The appointments Koala has (their ServiceMinder Ids): only those get a root. */
+  appointments: Set<string>;
+  /** The roots live jobs' bookings hold (serviceminder_roots_to_read is these less the proposals Koala has). */
+  liveRoots: () => number[];
+  rootRefusals: Map<number, { refusals: number; refused_at: string }>;
+  rootsFail: boolean;
 }
 
 function fakeStore(log: string[] = []): Fake {
@@ -87,6 +95,34 @@ function fakeStore(log: string[] = []): Fake {
     applyFails: false,
     claimOk: true,
     log,
+    roots: new Map(),
+    appointments: new Set(),
+    liveRoots: () => [...new Set([...f.roots.entries()].flatMap(([id, r]) => (r !== null && f.appointments.has(id) ? [r] : [])))],
+    rootRefusals: new Map(),
+    rootsFail: false,
+    applyRoots: async (_run, roots) => {
+      if (f.rootsFail) throw new Error('the database said no');
+      f.log.push('proposals.roots');
+      let known = 0;
+      let named = 0;
+      let changed = 0;
+      for (const r of roots) {
+        if (!f.appointments.has(r.appointment_id)) continue;
+        known += 1;
+        if (r.root_proposal_id !== null) named += 1;
+        if (f.roots.get(r.appointment_id) !== r.root_proposal_id) changed += 1;
+        f.roots.set(r.appointment_id, r.root_proposal_id);
+      }
+      return { listed: roots.length, known, named, changed };
+    },
+    // As serviceminder_roots_to_read: the live roots Koala does not have; those refused since refusedBefore wait.
+    loadMissingRoots: async (limit, refusedBefore) => {
+      const all = f.liveRoots().filter((id) => !f.stored.has(id));
+      const refusedAt = (id: number) => f.rootRefusals.get(id)?.refused_at ?? null;
+      const askable = all.filter((id) => (refusedAt(id) ?? '') < refusedBefore).sort((a, b) => (f.rootRefusals.get(a)?.refusals ?? 0) - (f.rootRefusals.get(b)?.refusals ?? 0) || a - b);
+      const items = askable.slice(0, limit);
+      return { items, refused: items.filter((id) => refusedAt(id) !== null), count: askable.length, waiting: all.length - askable.length };
+    },
     claim: async () => {
       f.log.push('proposals.claim');
       return f.claimOk;
@@ -147,6 +183,7 @@ function fakeStore(log: string[] = []): Fake {
       for (const id of meta.details_refused ?? []) {
         const s = f.stored.get(id);
         if (s && !s.lines_read) f.stored.set(id, { ...s, refusals: (s.refusals ?? 0) + 1, refused_at: new Date(clock.t).toISOString() });
+        if (!s) f.rootRefusals.set(id, { refusals: (f.rootRefusals.get(id)?.refusals ?? 0) + 1, refused_at: new Date(clock.t).toISOString() });
       }
       const goneIds: number[] = [];
       if (meta.full_read_since) {
@@ -222,7 +259,7 @@ describe('runProposalsStep', () => {
     expect(sent(70001).lines).toHaveLength(11);
     expect(JSON.stringify(store.applied)).not.toMatch(/cost/i);
     // A complete full read: it also says when it started and the first day it asked for (one it did not list and would have is gone).
-    expect(store.applied.at(-1)!.meta).toEqual({ relink: true, open_ids: [70002, 70004], full_read_since: AS_OF, window_from: '2026-06-11' });
+    expect(store.applied.at(-1)!.meta).toEqual({ last: true, open_ids: [70002, 70004], full_read_since: AS_OF, window_from: '2026-06-11' });
     expect(store.finished).toHaveLength(1);
     expect(store.finished[0]!.result).toEqual({
       mode: 'full',
@@ -231,7 +268,23 @@ describe('runProposalsStep', () => {
       full: true,
       changes_from: AS_OF,
       key_saved_at: SAVED_AT,
-      counts: { listed: 5, added: 5, changed: 0, unchanged: 0, linked: 1, possible: 0, details: 5, details_left: 0, details_refused: 0, details_waiting: 0, gone: 0 },
+      counts: {
+        listed: 5,
+        added: 5,
+        changed: 0,
+        unchanged: 0,
+        linked: 1,
+        possible: 0,
+        details: 5,
+        details_left: 0,
+        details_refused: 0,
+        details_waiting: 0,
+        gone: 0,
+        roots_read: true,
+        roots_listed: 0,
+        roots_named: 0,
+        roots_left: 0,
+      },
       error_kind: null,
       error: null,
     });
@@ -543,10 +596,10 @@ describe('runProposalsStep', () => {
     expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4810 });
   });
 
-  it('links the jobs even when nothing came (a job may have moved)', async () => {
+  it('counts the jobs even when nothing came (a job may have moved)', async () => {
     mock.set({ proposals: [] });
     await step();
-    expect(store.applied).toEqual([{ run: 'r1', proposals: [], meta: { relink: true, open_ids: [], full_read_since: AS_OF, window_from: '2026-06-11' } }]);
+    expect(store.applied).toEqual([{ run: 'r1', proposals: [], meta: { last: true, open_ids: [], full_read_since: AS_OF, window_from: '2026-06-11' } }]);
   });
 });
 
@@ -591,7 +644,7 @@ describe('details ServiceMinder refuses', () => {
       mode: 'full',
       status: 'partial',
       error_kind: 'proposals_gone',
-      error: 'ServiceMinder no longer has proposal 70003: Koala stops reading it and links it to no job by itself.',
+      error: 'ServiceMinder no longer has proposal 70003: Koala stops reading it and counts it on no job.',
       counts: { details_left: 0, details_waiting: 0, gone: 1 },
     });
     expect(store.stored.get(70003)).toMatchObject({ gone: true, lines_read: false });
@@ -639,7 +692,7 @@ describe('details ServiceMinder refuses', () => {
     expect(details()).toEqual([]);
     expect(full.ran && full.result).toMatchObject({ mode: 'full', status: 'partial', error_kind: 'proposals_gone', counts: { gone: 150, details_left: 0 } });
     expect(full.ran && full.result.error).toBe(
-      'ServiceMinder no longer has 150 proposals (78000, 78001, 78002, 78003, 78004 and 145 more): Koala stops reading them and links them to no job by itself.',
+      'ServiceMinder no longer has 150 proposals (78000, 78001, 78002, 78003, 78004 and 145 more): Koala stops reading them and counts them on no job.',
     );
     clock.t += 60 * 60_000;
     mock.state.calls = [];
@@ -656,7 +709,7 @@ describe('details ServiceMinder refuses', () => {
     const full = await step({ deps: { store, maxDetails: 2, spacingMs: 100 } });
     // Asked for the lines Koala still lacks (two a run, those listed first), then found gone: never "left".
     expect(full.ran && full.result).toMatchObject({ mode: 'full', status: 'partial', error_kind: 'proposals_gone', counts: { gone: 2, details_left: 0 } });
-    expect(full.ran && full.result.error).toBe('ServiceMinder no longer has 2 proposals (70004, 70005): Koala stops reading them and links them to no job by itself.');
+    expect(full.ran && full.result.error).toBe('ServiceMinder no longer has 2 proposals (70004, 70005): Koala stops reading them and counts them on no job.');
     expect([70004, 70005].map((id) => store.stored.get(id)?.gone)).toEqual([true, true]);
     clock.t += 60 * 60_000;
     mock.state.calls = [];
@@ -786,6 +839,121 @@ describe('previewProposals', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// Where each booking came from: ServiceMinder's appointment list (RootProposalId)
+// ---------------------------------------------------------------------------------------------
+
+describe('where each booking came from', () => {
+  // Bookings on the update's days (and one Koala does not have), each AppointmentSlot as documented.
+  const CSV = [
+    'Id,ContactId,Service,ScheduledStart,Duration,Name,Address1,City,State,Zip',
+    '90003,506,Residential Retrofit,12/10/2026 8:00:00 AM,8 hours,Drew Sample,11 Madeup Blvd,Sampleton,PA,19003',
+    '90004,602,Residential Retrofit,12/11/2026 8:00:00 AM,8 hours,Casey Example,90 Pretend Court,Testville,PA,19002',
+    '90006,603,Residential Retrofit,12/12/2026 8:00:00 AM,8 hours,Robin Example,31 Invented Way,Testville,PA,19004',
+    '90007,604,Residential Retrofit,12/13/2026 8:00:00 AM,8 hours,Jordan Placeholder,5 Mock Lane,Testville,PA,19005',
+    '90099,699,Residential Retrofit,12/14/2026 8:00:00 AM,8 hours,Not In Koala,9 Mock Lane,Testville,PA,19005',
+  ].join('\r\n');
+  const rootCalls = () => mock.state.calls.filter((c) => c.path === '/api/appointments/query');
+  beforeEach(() => {
+    store.appointments = new Set(['90003', '90004', '90006', '90007']);
+  });
+
+  it("reads the appointment list for the update's days after the proposal lists, and keeps each root: 0, null and missing name none", async () => {
+    mock.set({ csv: CSV, roots: { '90003': 70001, '90004': 0, '90006': null, '90099': 70005 } });
+    const out = await step({ window: { start: '2026-11-24', end: '2027-06-06' } });
+    expect(rootCalls().map((c) => c.body)).toEqual([{ FromDate: '2026-11-24', ThroughDate: '2027-06-07', Skip: 0, Take: 500 }]);
+    // After the lists, before the details.
+    const paths = mock.state.calls.map((c) => c.path);
+    expect(paths.indexOf('/api/appointments/query')).toBeGreaterThan(paths.lastIndexOf('/api/proposal/query'));
+    expect(paths.indexOf('/api/appointments/query')).toBeLessThan(paths.indexOf('/api/proposal/details'));
+    expect([...store.roots]).toEqual([
+      ['90003', 70001],
+      ['90004', null],
+      ['90006', null],
+      ['90007', null],
+    ]);
+    expect(out.ran && out.result).toMatchObject({ status: 'ok', counts: { roots_read: true, roots_listed: 5, roots_named: 1, roots_left: 0 } });
+    expect(store.log.indexOf('proposals.roots')).toBeLessThan(store.log.indexOf('proposals.apply'));
+  });
+
+  it('pages while ServiceMinder has more (Skip, Take 500)', async () => {
+    mock.set({ csv: CSV, roots: { '90007': 70003 }, scenario: { queryPageSize: 2 } });
+    await step();
+    expect(rootCalls().map((c) => [c.body.Skip, c.body.Take])).toEqual([
+      [0, 500],
+      [2, 500],
+      [4, 500],
+    ]);
+    expect(store.roots.get('90007')).toBe(70003);
+  });
+
+  it("a root Koala does not have yet (older than the proposals' window) is read with its details first, within the same limit", async () => {
+    const old = smProposal({ id: 70009, contactId: 506, accepted: '2025-01-10', date: '2025-01-05', updated: '2025-01-10T00:00:00', lines: [smLine(0, 'Spray Foam Walls', 2200, 'Basement walls 400SQFT')] });
+    mock.set({ csv: CSV, proposals: [...FIVE, old], roots: { '90003': 70009 } });
+    const out = await step({ deps: { store, spacingMs: 100, maxDetails: 2 } });
+    expect(details()).toEqual([70009, 70001]);
+    expect(sent(70009)).toMatchObject({ id: 70009, contact_id: '506', accepted_on: '2025-01-10', total: 2200 });
+    expect(out.ran && out.result).toMatchObject({ status: 'partial', counts: { roots_left: 0, details_left: 4 } });
+  });
+
+  it('a root whose details ServiceMinder refuses is said once and asked for again a day later, after the others', async () => {
+    mock.set({ csv: CSV, roots: { '90003': 70777 } });
+    const first = await step();
+    expect(details()[0]).toBe(70777);
+    expect(store.applied.at(-1)!.meta.details_refused).toEqual([70777]);
+    expect(store.rootRefusals.get(70777)?.refusals).toBe(1);
+    expect(first.ran && first.result.error).toContain('ServiceMinder refused its proposal 70777.');
+    clock.t += 60 * 60_000;
+    mock.state.calls.length = 0;
+    const later = await step();
+    expect(details()).not.toContain(70777);
+    expect(later.ran && later.result).toMatchObject({ status: 'ok', counts: { details_waiting: 1, roots_left: 0 } });
+    clock.t += 24 * 60 * 60_000;
+    mock.state.calls.length = 0;
+    await step();
+    expect(details()).toContain(70777);
+  });
+
+  it('a root still to read when the limit is reached is said, and read by the next update', async () => {
+    mock.set({ csv: CSV, roots: { '90003': 70701, '90004': 70702, '90006': 70703 } });
+    const out = await step({ deps: { store, spacingMs: 0, maxDetails: 1 } });
+    expect(details()).toEqual([70701]);
+    expect(out.ran && out.result).toMatchObject({ status: 'partial', error_kind: 'lines_left', counts: { roots_left: 2 } });
+    expect(out.ran && out.result.error).toContain('2 proposals bookings were booked from are read with the next update; the job says "being read" meanwhile.');
+  });
+
+  it('the appointment list failing fails nothing else: the proposals are saved, the jobs keep their roots, and the status says so', async () => {
+    store.roots.set('90003', 70001);
+    mock.set({ csv: CSV, scenario: { queryDown: true } });
+    const out = await step();
+    expect(details()).toEqual([70001, 70004, 70002, 70005, 70003]);
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4510 });
+    expect(store.roots.get('90003')).toBe(70001);
+    expect(out.ran && out.result).toMatchObject({ status: 'partial', error_kind: 'roots_unread', complete: true, counts: { roots_read: false } });
+    expect(out.ran && out.result.error).toBe(
+      'The proposal links (which proposal each booking was booked from) were not read this time: ServiceMinder is having trouble right now (HTTP 503). Koala tries again later. The jobs keep the ones read before.',
+    );
+  });
+
+  it('a store that cannot keep the roots fails nothing else either', async () => {
+    store.rootsFail = true;
+    mock.set({ csv: CSV, roots: { '90003': 70001 } });
+    const out = await step();
+    expect(out.ran && out.result).toMatchObject({ status: 'partial', error_kind: 'roots_unread' });
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: true });
+  });
+
+  it('ServiceMinder asking Koala to slow down for the appointment list: no details are asked after it', async () => {
+    mock.set({ csv: CSV, roots: { '90003': 70001 } });
+    const slow: typeof fetch = async (url, init) => (String(url).includes('/api/appointments/query') ? new Response('Too Many Requests', { status: 429 }) : fetch(url, init));
+    const out = await step({ api: { baseUrl, fetch: slow, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
+    expect(details()).toEqual([]);
+    expect(store.applied).toHaveLength(1);
+    expect(out.ran && out.result).toMatchObject({ status: 'partial', counts: { roots_read: false, details: 0, details_left: 5 } });
+    expect(out.ran && out.result.error).toContain('ServiceMinder asked Koala to slow down');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 // In the whole update (lib/appointments/sync/run.ts)
 // ---------------------------------------------------------------------------------------------
 
@@ -837,7 +1005,7 @@ describe('in the whole update', () => {
     const p = fakeStore(log);
     const out = await runServiceMinderSync('now', runDeps(s.store, p));
     expect(out).toMatchObject({ ran: true, status: 'ok', proposals: { ran: true, result: { status: 'ok' } } });
-    expect(log).toEqual(['appointments.apply', 'proposals.claim', 'appointments.finish', 'proposals.apply', 'proposals.finish']);
+    expect(log).toEqual(['appointments.apply', 'proposals.claim', 'appointments.finish', 'proposals.roots', 'proposals.apply', 'proposals.finish']);
     expect(p.finished[0]!.run).toBe('r1');
   });
 
@@ -959,6 +1127,22 @@ describe('in the whole update', () => {
     const log: string[] = [];
     const t = await testServiceMinderConnection(runDeps(syncStore(log).store, fakeStore(log)));
     expect(t.ok && t.proposals).toEqual({ ok: true, listed: 5, added: 5, changed: 0, unchanged: 0, accepted: 3, open: 2, complete: true, incomplete: null });
+    expect(log).toEqual([]);
+  });
+
+  it('Test connection also says how many installs name their ServiceMinder proposal, and saves none', async () => {
+    mock.set({ csv: SAMPLE_CSV, roots: { '90003': 70001, '90004': 0, '90001': 70002 } });
+    const log: string[] = [];
+    const p = fakeStore(log);
+    // The owner's services as saved: the retrofits are installs, the evaluations estimate visits.
+    const s = syncStore(log);
+    const saved = { services: [{ name: 'Residential Retrofit', kind: 'install' as const }, { name: 'Evaluation', kind: 'estimate' as const }], people: [], parts: [] };
+    const store = { ...s.store, loadContext: async () => ({ ok: true as const, context: { saved, profiles: [], crews: [], crewMembers: [] } }) };
+    const t = await testServiceMinderConnection(runDeps(store as unknown as typeof s.store, p));
+    // 90003 names its proposal; 90004 names none (0); 90001 is an estimate visit (not counted).
+    expect(t.ok && t.proposalLinks).toMatchObject({ ok: true, named: 1, complete: true });
+    expect(t.ok && t.proposalLinks && t.proposalLinks.ok && t.proposalLinks.installs).toBeGreaterThan(1);
+    expect(p.roots.size).toBe(0);
     expect(log).toEqual([]);
   });
 });
