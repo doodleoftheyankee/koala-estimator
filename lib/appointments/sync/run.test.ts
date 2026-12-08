@@ -448,6 +448,55 @@ describe('runServiceMinderSync', () => {
     expect(last()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
   });
 
+  // ServiceMinder can take minutes to prepare a download, longer than a run waits (45 s), and an app
+  // opening starts an update only once the last success is an hour old (CLAIM.open): the download kept
+  // must still be used then, else every update asks for another and none is ever read.
+  const anHourLater = async (over: Record<string, unknown> = {}) => {
+    const { CLAIM } = await import('./claim');
+    store.state.pending_download = last().pending_download;
+    t += (CLAIM.open[0] + 60) * 1000;
+    await runServiceMinderSync('open', deps({ budgetMs: 45_000, ...over }));
+    return last();
+  };
+
+  it('a download ServiceMinder takes 2 minutes to prepare: the app opening an hour later reads it, never asks for another', async () => {
+    const { TURN_ON } = await import('./claim');
+    mock.set({ now: () => t, scenario: { readyAfterMs: 120_000 } });
+    // Turned on: not ready in the 45 s a run waits, so the list is read and the download kept.
+    await runServiceMinderSync('now', deps({ budgetMs: 45_000 }), TURN_ON);
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', error_kind: 'download_fallback', pending_download: { id: 'DL-1', page: 1 } });
+    expect(last().error).toMatch(/Koala picks it up on the next update/);
+    // The first app opening the claim lets run reads that download, with the business's own questions.
+    expect(await anHourLater()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
+    expect(store.applied[1]!.rows.find((r) => r.external_id === '90003')!.custom_fields).toEqual({ 'How did you hear about us?': 'Online search', 'Attic access': 'Pull-down stairs' });
+    // The next asks for a new one (kept again), and the one after reads it: each download asked for is read.
+    expect(await anHourLater()).toMatchObject({ status: 'ok', via: 'query', pending_download: { id: 'DL-2' } });
+    expect(await anHourLater()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
+    expect(mock.state.calls.filter((c) => c.path === '/api/download/startdownload')).toHaveLength(2);
+    expect(mock.state.calls.filter((c) => c.path === '/api/download/getdownload').map((c) => c.body.DownloadId)).toEqual(['DL-1', 'DL-2']);
+  });
+
+  it('a big download whose second page takes 2 minutes: the app opening an hour later reads that page, so the newest bookings arrive', async () => {
+    // Pages of 5: 90001 to 90005 ready at once, then 90006 (the highest Id: the newest booking), ready 2 minutes after it is asked for.
+    mock.set({ now: () => t, scenario: { pageSize: 5, pageReadyAfterMs: 120_000 } });
+    await runServiceMinderSync('open', deps({ budgetMs: 45_000, pageRecords: 5 }));
+    expect(last()).toMatchObject({ status: 'partial', via: 'download', error_kind: 'part_checked', pending_download: { rowId: 90006, page: 2 } });
+    expect(store.applied[0]!.rows.map((r) => r.external_id)).toEqual(['90001', '90002', '90003', '90004', '90005']);
+    expect(await anHourLater({ pageRecords: 5 })).toMatchObject({ status: 'partial', via: 'download', error_kind: 'part_checked', pending_download: null });
+    expect(store.applied[1]).toMatchObject({ complete: true, hold: { from_id: 90006, to_id: null } });
+    expect(store.applied[1]!.rows.map((r) => r.external_id)).toEqual(['90006']);
+    // Each page was asked for once.
+    expect(mock.state.calls.filter((c) => c.path === '/api/download/startdownload').map((c) => c.body.RowId ?? 0)).toEqual([0, 90006]);
+  });
+
+  it('keeps a download longer than the longest wait before the next update that starts on its own', async () => {
+    const { CLAIM } = await import('./claim');
+    const { PENDING_MAX_AGE_MS } = await import('./api');
+    // An app opening waits an hour after a success (more after failures); the nightly run comes once a day whatever happened.
+    expect(PENDING_MAX_AGE_MS).toBeGreaterThan(CLAIM.open[0] * 1000);
+    expect(PENDING_MAX_AGE_MS).toBeGreaterThan(24 * 3600_000 + CLAIM.cron[2] * 1000);
+  });
+
   it('a column the update was turned on with is gone: nothing applied', async () => {
     store.state.expected_columns = [...STANDARD_COLUMNS];
     mock.set({ scenario: { dropColumns: ['Notes'] } });

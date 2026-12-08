@@ -13,7 +13,8 @@
 // download pages by RowId: at most `pageSize` records (25,000 in ServiceMinder) from RowId up, in Id
 // order, of the appointments scheduled on the days asked for (Appointments.ScheduledFrom and
 // ScheduledThrough, both days included; none asked: every appointment the account has). The scenario switches the paths the tests need: ServiceMinder down (HTTP 503), a download
-// that is never ready or ready after some polls, a user without Reports access (the download refused,
+// that is never ready, ready after some polls or some minutes after it was asked for (by the clock a
+// test gives it), a user without Reports access (the download refused,
 // the query still works), a full queue, a column missing from the download, a status column, the
 // download sent as JSON, as a zip or as a file to save (application/octet-stream), an answer that is not JSON, an appointment list without
 // some fields, a file cut short (fewer records than its status said) and a status without Records.
@@ -30,6 +31,11 @@ const DEFAULT_SCENARIO = {
   readyAfterPolls: 1,
   neverReady: false,
   pageSize: 25000,
+  // A download is ready only this long after it was asked for, by the stand-in's clock (set({now})),
+  // as ServiceMinder takes minutes to prepare a big one (null: by the looks above only). A later page
+  // of a download (RowId above 0) takes pageReadyAfterMs instead, when that is set.
+  readyAfterMs: null,
+  pageReadyAfterMs: null,
   dropColumns: [],
   addColumns: {},
   downloadRefused: false,
@@ -102,6 +108,8 @@ export function createServiceMinderMock(initial = {}) {
     next: 1,
     /** Every request: its path and body, the key replaced by whether it was the right one. */
     calls: [],
+    /** The stand-in's clock (ms): a test sets the run's own clock, so time it skips counts here too. */
+    now: () => Date.now(),
   };
 
   function set(o = {}) {
@@ -109,6 +117,7 @@ export function createServiceMinderMock(initial = {}) {
     if (o.scenario) state.scenario = { ...state.scenario, ...o.scenario };
     if (o.apiKey) state.apiKey = o.apiKey;
     if (o.userId) state.userId = o.userId;
+    if (typeof o.now === 'function') state.now = o.now;
   }
   function reset() {
     state.apiKey = MOCK_API_KEY;
@@ -118,6 +127,7 @@ export function createServiceMinderMock(initial = {}) {
     state.downloads.clear();
     state.next = 1;
     state.calls = [];
+    state.now = () => Date.now();
   }
   set(initial);
 
@@ -198,13 +208,14 @@ export function createServiceMinderMock(initial = {}) {
       const id = `DL-${state.next++}`;
       const days = body.Appointments && typeof body.Appointments === 'object' ? body.Appointments : {};
       const day = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
-      state.downloads.set(id, { rowId: Number(body.RowId ?? 0) || 0, from: day(days.ScheduledFrom), through: day(days.ScheduledThrough), polls: 0 });
+      state.downloads.set(id, { rowId: Number(body.RowId ?? 0) || 0, from: day(days.ScheduledFrom), through: day(days.ScheduledThrough), polls: 0, askedAt: state.now() });
       return { status: 200, json: ok({ DownloadId: id }) };
     }
     if (path === '/api/download/downloadstatus' || path === '/api/download/getdownload') {
       const d = state.downloads.get(body.DownloadId);
       if (!d) return { status: 200, json: refuse(5, 'Download not found.') };
-      const ready = !s.neverReady && d.polls >= s.readyAfterPolls;
+      const takes = d.rowId > 0 && s.pageReadyAfterMs !== null ? s.pageReadyAfterMs : s.readyAfterMs;
+      const ready = !s.neverReady && d.polls >= s.readyAfterPolls && (takes === null || state.now() - (d.askedAt ?? 0) >= takes);
       if (path === '/api/download/downloadstatus') {
         d.polls += 1;
         if (s.noRecords) return { status: 200, json: ok({ Ready: ready }) };

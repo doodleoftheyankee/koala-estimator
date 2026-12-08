@@ -10,6 +10,8 @@ export interface MockScenario {
   readyAfterPolls: number;
   neverReady: boolean;
   pageSize: number;
+  readyAfterMs: number | null;
+  pageReadyAfterMs: number | null;
   dropColumns: string[];
   addColumns: Record<string, Record<string, string>>;
   downloadRefused: boolean;
@@ -29,8 +31,8 @@ export interface MockCall {
 }
 
 export interface ServiceMinderMock {
-  state: { apiKey: string; userId: string; csv: string; scenario: MockScenario; calls: MockCall[]; downloads: Map<string, { rowId: number; polls: number }> };
-  set(o: { csv?: string; scenario?: Partial<MockScenario>; apiKey?: string; userId?: string }): void;
+  state: { apiKey: string; userId: string; csv: string; scenario: MockScenario; calls: MockCall[]; downloads: Map<string, { rowId: number; polls: number; askedAt?: number }>; now: () => number };
+  set(o: { csv?: string; scenario?: Partial<MockScenario>; apiKey?: string; userId?: string; now?: () => number }): void;
   reset(): void;
   handle(req: IncomingMessage, res: ServerResponse, prefix?: string): boolean;
   toCsv(rows: string[][]): string;

@@ -34,8 +34,17 @@ import { parseCsvRecords } from '../csv';
 
 export const DOWNLOAD_PAGE_RECORDS = 25_000;
 export const QUERY_TAKE = 500;
-/** A download kept for the next run is used only while it is this fresh. */
-export const PENDING_MAX_AGE_MS = 30 * 60_000;
+/**
+ * A download kept for the next run is used while it is this fresh: longer than the longest wait
+ * before the next update that starts on its own (an app opening comes at the soonest an hour after a
+ * success, CLAIM.open, and the nightly run once a day whatever happened), so that update reads it
+ * instead of asking for another (each download asked for is read: none is left in ServiceMinder's
+ * queue every hour, and a page still being prepared is not dropped for page 1 again). Its data is as
+ * old as when it was asked for, and whatever Koala changed since is newer and held (p_hold.as_of), so
+ * an older download never takes anything back. Older than this, or no longer in ServiceMinder, it is
+ * asked for again.
+ */
+export const PENDING_MAX_AGE_MS = 26 * 60 * 60_000;
 /** A request that takes longer than this has failed. */
 const REQUEST_TIMEOUT_MS = 30_000;
 

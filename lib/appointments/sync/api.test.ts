@@ -181,10 +181,18 @@ describe('a download that is not ready in time', () => {
     expect(lost.via).toBe('download');
     expect(lost.asOf).toBe(RUN_AS_OF);
     expect(calls('/api/download/startdownload')).toHaveLength(1);
+    // Kept longer than a day (PENDING_MAX_AGE_MS: 26 hours), though ServiceMinder still has it (DL-1).
     mock.state.calls = [];
-    const old = ok((await run({ pending: { id: 'DL-1', rowId: 0, page: 1, queuedAt: '2026-12-03T13:00:00.000Z', asOf: '2026-12-03T13:00:00.000Z' } })).out);
+    const old = ok((await run({ pending: { id: 'DL-1', rowId: 0, page: 1, queuedAt: '2026-12-02T12:00:00.000Z', asOf: '2026-12-02T12:00:00.000Z' } })).out);
     expect(old.asOf).toBe(RUN_AS_OF);
     expect(calls('/api/download/startdownload')).toHaveLength(1);
+  });
+
+  it('a download kept two hours ago (the next app opening comes an hour after a success at the soonest) is still read, never asked for again', async () => {
+    mock.state.downloads.set('DL-5', { rowId: 0, polls: 5 });
+    const o = ok((await run({ pending: { id: 'DL-5', rowId: 0, page: 1, queuedAt: '2026-12-03T13:00:00.000Z', asOf: '2026-12-03T12:59:00.000Z' } })).out);
+    expect(o).toMatchObject({ via: 'download', complete: true, pending: null, asOf: '2026-12-03T12:59:00.000Z' });
+    expect(calls('/api/download/startdownload')).toHaveLength(0);
   });
 
   it('a later page that is not ready in time: the pages read are complete for their Ids, and the rest is kept for the next run', async () => {

@@ -83,8 +83,12 @@ sees these buttons.
 - **What ServiceMinder sees.** Each update asks for one download of these days (start it, look
   whether it is ready a few times, fetch it), and each download is also listed in that ServiceMinder
   user's **Reports → Downloads** queue, where it can be fetched again. So expect at most about one an
-  hour while the team uses the app, one a night, and one for each Sync now. A big download still being
-  prepared is waited on by the next update, never asked for twice.
+  hour while the team uses the app, one a night, and one for each Sync now. A download ServiceMinder
+  is still preparing when an update stops waiting (45 seconds) is kept, and the next update reads it
+  (an app opening an hour later, the nightly run, or Sync now), never asking for another: it is
+  kept for about a day (longer than the longest wait before the next update), and asked for again
+  only when it is older or ServiceMinder no longer has it. The same goes for a page of a big
+  download, so the newest bookings (the highest numbers, on the last page) always come in.
 - **Where to see it.** The Appointments page (owner and office) says "Last updated 10:32 AM", what
   went wrong with the latest update in plain words, and which names need a choice. The office sees
   the same status on the import page, never the key.
@@ -143,7 +147,7 @@ sees these buttons.
 | ServiceMinder did not answer / is having trouble | ServiceMinder is down or slow. Nothing changed; Koala tries again (an app opening 5 minutes later, then longer after each failure in a row, up to 4 hours; or Sync now). |
 | An update is already running, one ran less than a minute ago, or automatic updates are off | Sync now runs at most once a minute. Try again in a minute. |
 | Part of ServiceMinder's download came in | A big download, read a part (a page) at a time: the appointments in the pages that came were all checked; the next update reads on from the page ServiceMinder was still preparing. Nothing to do. |
-| ServiceMinder was still preparing the download | Big accounts take time. Koala waits on the same download next time instead of asking for another. That download is as old as when it was asked for, so whatever changed in Koala since (an import by hand, or an update that read the appointment list meanwhile) is newer and is left as it is: a booking is never moved back to an older time or marked removed by it. |
+| ServiceMinder was still preparing the download | Big accounts take time. Koala reads the appointment list meanwhile and keeps the download: the next update (an app opening an hour later at the soonest, the nightly run, or Sync now) reads that same download instead of asking for another (it is kept for about a day). That download is as old as when it was asked for, so whatever changed in Koala since (an import by hand, or an update that read the appointment list meanwhile) is newer and is left as it is: a booking is never moved back to an older time or marked removed by it. |
 | ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on: a standard column or one of the business's own questions (an update would clear it on every appointment), or its status column (a cancelled appointment it still lists would be booked again). Nothing was updated, and every update stops here (automatic updates stay on) until the owner tests the connection again and, if the preview is right, taps **Turn on again with this test** under it. (Only the download is checked this way: when the appointment list is read instead, a column it lacks is kept as it was on each appointment, and the status says which.) |
 | ServiceMinder's download lacks columns the appointments here have | Automatic updates were turned on after a test the appointment list answered, so the download's columns were not known, and the download has no column for something the appointments it updated have: a standard column (for example Parts, Notes or ServiceAgentName) or one of the business's own questions (for example "Attic access"). Nothing was cleared: each appointment kept what it has (and its people, team member and crew together), and the update counts as only partly done until the columns are known. Test the connection again: a test that reads the download says what an update would clear, and **Turn on again with this test** makes its columns the ones updates expect. |
 | ServiceMinder sent no appointments | An empty download while appointments are booked: nothing was changed (it would have marked them all removed). Test connection says the same instead of previewing them as removed. |
