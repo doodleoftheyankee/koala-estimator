@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   runOutcome: { ran: true, status: 'ok', result: { status: 'ok', counts: { row_count: 10, added: 1, updated: 2, unchanged: 7, removed: 0, cancelled: 0, problems: 0 }, needs_choice: { services: [], people: [] }, error: null } } as unknown,
   tests: 0,
   revalidated: [] as string[],
+  syncStatus: null as null | { connected: boolean; autoSync: boolean; runningSince: string | null },
 }));
 vi.mock('next/cache', () => ({ revalidatePath: (p: string) => void state.revalidated.push(p) }));
 vi.mock('@/lib/server/auth', () => ({
@@ -37,7 +38,10 @@ vi.mock('@/lib/supabase/server', () => ({
     }),
   }),
 }));
-vi.mock('@/lib/appointments/sync/server', () => ({ productionSyncDeps: () => ({}) }));
+vi.mock('@/lib/appointments/sync/server', () => ({
+  productionSyncDeps: () => ({}),
+  loadSyncStatus: async () => ({ status: state.syncStatus, error: state.syncStatus ? null : 'not read' }),
+}));
 vi.mock('@/lib/appointments/sync/run', () => ({
   runServiceMinderSync: async (trigger: string, _deps: unknown, claim?: readonly number[]) => {
     state.runs.push(claim ? `${trigger} (${claim.join(', ')})` : trigger);
@@ -210,7 +214,25 @@ describe('Sync now and the choices: the owner and the office', () => {
       { table: 'appointment_service_kinds', rows: [{ name: 'Attic Plus', kind: 'install' }] },
       { table: 'appointment_people', rows: [{ name: 'Jordan Placeholder', profile_id: null }] },
     ]);
-    expect(state.runs).toEqual(['now']);
+    // Right away, though the update that listed the names ran a moment ago (Sync now's minute is for
+    // someone tapping again and again); still one at a time.
+    expect(state.runs).toEqual(['now (0, 0, 300)']);
+  });
+
+  it('says when the choices apply when no update could run: one already running, or automatic updates off', async () => {
+    as('office');
+    const choose = () => saveSyncChoices(form({ choices: JSON.stringify({ services: { 'Attic Plus': 'install' } }) }));
+    state.runOutcome = { ran: false };
+    state.syncStatus = { connected: true, autoSync: true, runningSince: '2026-12-03T15:39:50Z' };
+    expect(await choose()).toMatchObject({
+      ok: true,
+      message: 'Saved your choice for that name. An update was already running and may have read the choices before you saved: if the name still waits for a choice in a minute, tap Sync now.',
+    });
+    state.syncStatus = { connected: true, autoSync: false, runningSince: null };
+    expect(await choose()).toMatchObject({ ok: true, message: 'Saved your choice for that name. Automatic updates are off, so the next import of a download by hand applies it.' });
+    state.syncStatus = null;
+    expect(await choose()).toMatchObject({ ok: true, message: 'Saved your choice for that name. The next update applies it; tap Sync now in a minute to apply it sooner.' });
+    state.runOutcome = { ran: true, status: 'ok', result: { status: 'ok', counts: { row_count: 10, added: 1, updated: 2, unchanged: 7, removed: 0, cancelled: 0, problems: 0 }, needs_choice: { services: [], people: [] }, error: null } };
   });
 
   it('refuses a kind that is not one', async () => {

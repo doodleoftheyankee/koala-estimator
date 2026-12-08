@@ -73,8 +73,8 @@ sees these buttons.
   the app's own download of its list every minute never asks ServiceMinder for anything
   (ServiceMinder's API guidelines: no calls on every refresh, whether or not anyone is looking). Only
   one update runs at a time, even when several people open the app at once. Sync now runs at most
-  once a minute (tapped sooner, it says so); turning automatic updates on (or on again with a test)
-  runs one right away.
+  once a minute (tapped sooner, it says so); turning automatic updates on (or on again with a test),
+  and saving choices for names that wait, run one right away.
 - **When it fails.** After a failed update, an app opening waits 5 minutes before trying again, then
   10, 20, 40 … minutes after each further failure in a row, at most 4 hours (ServiceMinder's API
   guidelines: back off on errors); the first update that works starts again from nothing. A key
@@ -116,8 +116,9 @@ sees these buttons.
   phones: nobody is assigned, as a manual import of the download does, and an install keeps its
   crew only while the team members Koala knows on it are still on that crew (else it has no crew).
   Choose on the import page (**Needs a choice** → Save choices; "Not on the team"
-  is a choice too); the update that follows applies it, and the choice is kept for every later
-  update and import.
+  is a choice too); an update runs right away and applies it (even a moment after the update that
+  listed the name), and the choice is kept for every later update and import. If an update was
+  already running, or automatic updates are off, the answer says when the choice applies.
 - **Removed appointments.** An appointment that ServiceMinder no longer lists on those days (or lists
   as cancelled, if its download has a status column) is marked **Removed from ServiceMinder**,
   exactly as a manual import marks it, but only when Koala knows it read everything that appointment

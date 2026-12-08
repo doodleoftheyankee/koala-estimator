@@ -19,3 +19,10 @@ export const CLAIM: Readonly<Record<SyncTrigger, readonly [number, number, numbe
 
 /** Turning automatic updates on (again): the first update right away, whatever ran a moment ago (the owner just tested). */
 export const TURN_ON: readonly [number, number, number] = [0, 0, 5 * 60];
+
+/**
+ * Choices just saved for names waiting (Save choices): the update that applies them right away,
+ * whatever ran a moment ago (most likely the update that listed the names, and an app opening would
+ * not start another for an hour), still one at a time.
+ */
+export const CHOICES_SAVED: readonly [number, number, number] = [0, 0, 5 * 60];

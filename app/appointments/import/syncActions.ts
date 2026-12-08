@@ -17,10 +17,10 @@ import { z } from 'zod';
 import { failure, issuesMessage, type ActionResult } from '@/lib/admin/forms';
 import { APPOINTMENT_KINDS } from '@/lib/appointments/plan';
 import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
-import { TURN_ON } from '@/lib/appointments/sync/claim';
+import { CHOICES_SAVED, TURN_ON } from '@/lib/appointments/sync/claim';
 import { runServiceMinderSync, testServiceMinderConnection, type RunOutcome, type TestOutcome } from '@/lib/appointments/sync/run';
 import { lastFour, sealApiKey } from '@/lib/appointments/sync/sealKey';
-import { productionSyncDeps } from '@/lib/appointments/sync/server';
+import { loadSyncStatus, productionSyncDeps } from '@/lib/appointments/sync/server';
 import { NOT_HERE } from '@/lib/appointments/sync/status';
 import { serverEnv } from '@/lib/env';
 import { importCountsLine } from '@/lib/office/appointments';
@@ -171,9 +171,25 @@ const choicesSchema = z.object({
 });
 
 /**
+ * When choices just saved apply, if no update could run to apply them: one already running (it may
+ * have read the choices before they were saved), automatic updates off (the next import by hand), or
+ * not known.
+ */
+async function whenTheyApply(db: Db, one: boolean): Promise<string> {
+  const them = one ? 'it' : 'them';
+  const { status } = await loadSyncStatus(db);
+  if (status && (!status.connected || !status.autoSync)) return `Automatic updates are off, so the next import of a download by hand applies ${them}.`;
+  if (status?.runningSince) {
+    return `An update was already running and may have read the choices before you saved: if ${one ? 'the name still waits' : 'the names still wait'} for a choice in a minute, tap Sync now.`;
+  }
+  return `The next update applies ${them}; tap Sync now in a minute to apply ${them} sooner.`;
+}
+
+/**
  * The office's choice for names new in ServiceMinder (a service's kind, a person's team member, or
  * "not on the team", which is saved too so the name is not asked about again), then an update that
- * applies them.
+ * applies them right away (CHOICES_SAVED: not held to Sync now's minute, as the update that listed
+ * the names most likely ran a moment ago); if none could run, when they apply.
  */
 export async function saveSyncChoices(fd: FormData): Promise<ActionResult> {
   const s = await as('owner', 'office');
@@ -204,8 +220,9 @@ export async function saveSyncChoices(fd: FormData): Promise<ActionResult> {
     revalidate();
     return done(`${saved} The next update on the live app applies ${them}.`);
   }
-  const out = await runServiceMinderSync('now', productionSyncDeps());
+  const out = await runServiceMinderSync('now', productionSyncDeps(), CHOICES_SAVED);
   revalidate();
+  if (!out.ran) return done(`${saved} ${await whenTheyApply(s.db, services.length + people.length === 1)}`);
   const after = runWords(out);
   return after.ok ? done(`${saved} ${after.message ?? ''}`.trim()) : done(`${saved} The next update applies ${them}.`);
 }
