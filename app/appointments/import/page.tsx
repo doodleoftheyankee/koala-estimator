@@ -21,7 +21,7 @@ export default async function ImportAppointmentsPage() {
   return (
     <main className="@container mx-auto max-w-6xl space-y-6 px-4 py-6 md:px-6">
       <PageHeader
-        back={{ href: '/appointments', label: 'Appointments' }}
+        back={{ href: '/appointments', label: 'Schedule' }}
         title={`Import from ${SOURCE_LABEL}`}
         description={`Choose the appointment download from ${SOURCE_LABEL} (a CSV file). Nothing is saved until you check the preview and tap Save import. Estimators see their estimate visits and crews their installs after their next sync.`}
       />

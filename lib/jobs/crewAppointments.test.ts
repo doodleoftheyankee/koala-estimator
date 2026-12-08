@@ -24,6 +24,7 @@ import {
   partCountText,
   readCachedCrewAppointments,
   STALE_AFTER_MS,
+  unlinkedCrewAppointments,
   upcomingCrewAppointments,
 } from './crewAppointments';
 
@@ -216,5 +217,29 @@ describe('what a card says', () => {
     expect(crewAsOfLine(fetchedAt, { online: true, now: at + STALE_AFTER_MS + 1 })).toBe('Booked installs as of Dec 1 · 8:02 AM');
     expect(crewAsOfLine(null, { online: false, now: at })).toBeNull();
     expect(crewAsOfLine('yesterday', { online: false, now: at })).toBeNull();
+  });
+});
+
+describe('a booking that is part of a job is that job only (one card per house)', () => {
+  const A = 'a7000000-0000-4000-8000-0000000000b1';
+  const B = 'a7000000-0000-4000-8000-0000000000b2';
+  const booking = (ids: string[]) => ({ appointmentIds: ids });
+
+  it('leaves out the installs the phone has as jobs, and keeps the rest in order', () => {
+    const items = [appt({ id: A }), appt({ id: B, startsAt: '2026-12-01T15:00:00.000Z' })];
+    expect(unlinkedCrewAppointments(items, [{ booking: booking([A]) }]).map((a) => a.id)).toEqual([B]);
+    expect(unlinkedCrewAppointments(items, [{ booking: booking([A, B]) }])).toEqual([]);
+  });
+
+  it('jobs without a booking, and jobs cached before bookings were jobs, leave every install', () => {
+    const items = [appt({ id: A }), appt({ id: B })];
+    expect(unlinkedCrewAppointments(items, [{}, { booking: null }]).map((a) => a.id)).toEqual([A, B]);
+  });
+
+  it('the Load list counts the day’s jobs plus only the installs that are not jobs', () => {
+    const items = [appt({ id: A }), appt({ id: B })];
+    const left = unlinkedCrewAppointments(items, [{ booking: booking([A]) }]);
+    expect(crewAppointmentsOn(left, '2026-12-01')).toHaveLength(1);
+    expect(bookedInstallsText(crewAppointmentsOn(left, '2026-12-01').length)).toBe('1 booked install');
   });
 });

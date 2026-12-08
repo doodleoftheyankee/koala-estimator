@@ -5,7 +5,8 @@ import { setJobStatus, syncActuals } from '@/lib/offline/crewSync';
 import { completionBlockers } from '@/lib/offline/crewSyncCore';
 import type { CachedProfile } from '@/lib/offline/db';
 import { dayLabel, formatNyDateTime, nyDate } from '@/lib/jobs/dates';
-import { mapsUrl, naturalKey, PRODUCT_LABELS, telUrl, UNIT_LABELS, type CrewArea, type CrewJob } from '@/lib/jobs/crew';
+import { mapsUrl, naturalKey, PRODUCT_LABELS, telUrl, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobBooking } from '@/lib/jobs/crew';
+import { arrivalLine, crewWhenLine } from '@/lib/jobs/crewAppointments';
 import type { ProductCode } from '@/lib/pricing';
 import { ACCESS_LABELS, JOB_TYPE_LABELS, num } from '@/lib/format';
 import { Alert, Button, Card } from '@/components/ui';
@@ -15,7 +16,9 @@ import { ActualsForm } from './ActualsForm';
 import { ActualsTag } from './JobList';
 import { useActualsEditor } from './useActualsEditor';
 import { BlowerDoorLink } from '@/app/field/blower-door/BlowerDoorLink';
-import { jobDays, jobLoadList, notesOf, PLUS_UNKNOWN, qtyText } from '@/lib/jobs/loadList';
+import { bookedOnLine, isBookedOnly, jobDays, jobLoadList, notesOf, otherAddress, PLUS_UNKNOWN, qtyText, splitDaysText } from '@/lib/jobs/loadList';
+import { crewCanUndoStart } from '@/lib/jobs/status';
+import { BookingWords } from './CrewAppointments';
 import { CrewNotesBlock, hasNotes } from './CrewNotes';
 
 type Message = { tone: 'red' | 'green' | 'amber'; text: string; blockers?: string[] };
@@ -116,7 +119,7 @@ export function JobDetail({
             ‹ Back
           </Button>
           <div className="min-w-0 flex-1">
-            <p className="truncate font-semibold">{job.customer.name}</p>
+            <p className="truncate font-semibold">{job.customer.name || 'No name on the booking'}</p>
             <p className="truncate text-xs text-slate-500">{job.address.street}</p>
           </div>
           {/* Verified once the office has locked this job's actuals, as on the office's job page. */}
@@ -180,12 +183,18 @@ export function JobDetail({
           </Alert>
         ) : null}
 
-        <WhatToBring job={job} />
+        {job.booking ? <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} status={job.status} street={job.address.street} today={today} /> : null}
 
-        <h2 className="px-1 pt-2 text-sm font-semibold uppercase tracking-wide text-slate-500">Scope</h2>
-        {job.areas.map((a) => (
-          <AreaCard key={a.areaId} area={a} />
-        ))}
+        {isBookedOnly(job) ? null : (
+          <>
+            <WhatToBring job={job} />
+
+            <h2 className="px-1 pt-2 text-sm font-semibold uppercase tracking-wide text-slate-500">Scope</h2>
+            {job.areas.map((a) => (
+              <AreaCard key={a.areaId} area={a} />
+            ))}
+          </>
+        )}
 
         <BlowerDoorLink
           context={{ kind: 'job', id, label: [job.customer.name, job.address.street].filter(Boolean).join(', ') || null }}
@@ -228,8 +237,90 @@ function scheduleLine(job: CrewJob, today: string): string {
   if (job.status === 'completed' && job.completedAt) return `Completed ${formatNyDateTime(job.completedAt)}`;
   if (job.status === 'in_progress' && job.startedAt) return `Started ${formatNyDateTime(job.startedAt)}`;
   if (!job.scheduledStart) return 'Not scheduled yet';
+  const split = splitDaysText(job, today);
+  if (split) return split;
   const days = job.scheduledDays ? ` · planned ${num(job.scheduledDays, 1)} day${job.scheduledDays === 1 ? '' : 's'}` : '';
   return `${dayLabel(job.scheduledStart, today)}${days}`;
+}
+
+/** A completed job's booking ServiceMinder changed after Complete: the days after the work are their own card. */
+const CHANGED_AFTER_COMPLETE_TEXT =
+  'The booking changed in ServiceMinder after the job was completed. A day booked after the work is on the phone of the crew booked for it, as its own card.';
+const FLAG_TEXT: Record<NonNullable<CrewJobBooking['flag']>, string> = {
+  changed_after_start: 'The booking moved in ServiceMinder after the job started. The office will sort out the dates.',
+  booking_removed: 'This booking is no longer in ServiceMinder. Check with the office before doing more work: the office decides whether it goes on.',
+};
+
+/**
+ * The ServiceMinder booking the job follows: when, the arrival window, the days booked, and what
+ * the booking says (service, parts, notes, answers): with more than one booking (a day booked on
+ * its own, or a second crew), what each one says, under its day. For a job with no Koala quote yet,
+ * its parts are the scope: the booking gives no amounts, so nothing is added up.
+ */
+function BookingCard({
+  booking,
+  bookedOnly,
+  status,
+  street,
+  today,
+}: {
+  booking: CrewJobBooking;
+  bookedOnly: boolean;
+  status: CrewJob['status'];
+  /** The job's street: a booking at another house says its own. */
+  street: string;
+  today: string;
+}) {
+  const arrival = arrivalLine(booking);
+  // Its days, where the job's own line does not say them (several days, or a job already started).
+  const bookedOn = bookedOnLine({ status, booking }, today);
+  return (
+    <Card aria-labelledby="booking-title">
+      <h2 id="booking-title" className="text-[19px] leading-snug font-extrabold text-ink">
+        {bookedOnly ? 'What the booking says' : 'Booked in ServiceMinder'}
+      </h2>
+      {bookedOnly ? (
+        <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2">
+          Booked in ServiceMinder, no Koala quote on it yet. The parts are the job; the booking gives no amounts.
+        </p>
+      ) : null}
+      <div className="mt-2 space-y-3" data-testid="crew-job-booking">
+        {booking.flag ? (
+          <Alert tone="amber">{booking.flag === 'changed_after_start' && status === 'completed' ? CHANGED_AFTER_COMPLETE_TEXT : FLAG_TEXT[booking.flag]}</Alert>
+        ) : null}
+        {booking.startsAt ? (
+          <p className="text-[16px] font-extrabold text-ink">
+            {crewWhenLine({ startsAt: booking.startsAt, durationMinutes: booking.durationMinutes, durationText: booking.durationText })}
+            {arrival ? <span className="font-semibold text-ink-2"> · {arrival}</span> : null}
+          </p>
+        ) : null}
+        {bookedOn ? <p className="text-[15.5px] font-semibold text-ink-2">{bookedOn}</p> : null}
+        {(booking.perBooking?.length ?? 0) > 1 ? (
+          <ul className="space-y-3" aria-label="Each booking">
+            {booking.perBooking!.map((b, i) => (
+              <li key={`${i}:${b.days.join(',')}`} className="space-y-2 border-t border-line pt-3 first:border-t-0 first:pt-0" data-booking-day={b.days[0] ?? ''}>
+                <p className="text-[16px] font-extrabold text-ink">
+                  {b.days.length ? b.days.map((d) => dayLabel(d, today)).join(', ') : 'Booked'}
+                  {b.startsAt ? (
+                    <span className="font-semibold text-ink-2"> · {crewWhenLine({ startsAt: b.startsAt, durationMinutes: b.durationMinutes, durationText: b.durationText })}</span>
+                  ) : null}
+                  {arrivalLine(b) ? <span className="font-semibold text-ink-2"> · {arrivalLine(b)}</span> : null}
+                </p>
+                {otherAddress(street, b) ? (
+                  <p className="text-[15.5px] font-bold text-ink [overflow-wrap:anywhere]" data-testid="booking-other-house">
+                    At {otherAddress(street, b)}
+                  </p>
+                ) : null}
+                <BookingWords booking={b} showService={b.service !== booking.service} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <BookingWords booking={booking} />
+        )}
+      </div>
+    </Card>
+  );
 }
 
 function StatusPanel({
@@ -262,9 +353,12 @@ function StatusPanel({
             {busy === 'complete' ? 'Syncing and completing…' : 'Complete job'}
           </Button>
           {remaining ? <p className="text-center text-sm text-slate-600">{remaining} item{remaining === 1 ? '' : 's'} of actuals still to fill in.</p> : null}
-          <Button variant="ghost" size="sm" className="w-full" onClick={onUndo} disabled={!online || busy !== null}>
-            {busy === 'undo' ? 'Undoing…' : 'Undo start'}
-          </Button>
+          {/* Not once ServiceMinder no longer books it: the office decides what becomes of it. */}
+          {crewCanUndoStart(job) ? (
+            <Button variant="ghost" size="sm" className="w-full" onClick={onUndo} disabled={!online || busy !== null}>
+              {busy === 'undo' ? 'Undoing…' : 'Undo start'}
+            </Button>
+          ) : null}
         </div>
       )}
       {!online ? (

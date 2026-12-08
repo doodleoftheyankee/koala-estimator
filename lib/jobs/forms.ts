@@ -26,6 +26,23 @@ export const scheduleForm = z.object({
   scheduled_days: optionalNumberField('Scheduled days', { gt: 0, max: 99 }),
 });
 
+/** Put a signed quote on a booked job (link_job_quote). */
+export const linkQuoteForm = z.object({
+  job_id: uuidField('Job'),
+  quote_id: uuidField('Quote'),
+});
+
+/** Make one booking of a booked job a job of its own (split_job_booking), for a second signed quote. */
+export const splitBookingForm = z.object({
+  job_id: uuidField('Job'),
+  appointment_id: uuidField('Booking'),
+});
+
+/** Take the quote off a booked job (unlink_job_quote): it waits for a booking again. */
+export const unlinkQuoteForm = z.object({
+  job_id: uuidField('Job'),
+});
+
 export const statusForm = z.object({
   id: uuidField('Job'),
   status: z.enum(JOB_STATUSES, { error: 'Pick a status' }),
@@ -61,7 +78,8 @@ export function actualValues(f: ActualFormData) {
   return {
     actual_material_qty: jobRow ? null : f.material_qty,
     actual_material_unit: jobRow || f.material_qty === null ? null : f.material_unit,
-    actual_hours: jobRow ? null : f.hours,
+    // The whole-job row holds person-hours only on a job with no areas (booked in ServiceMinder).
+    actual_hours: f.hours,
     actual_crew_size: jobRow ? f.crew_size : null,
     actual_drive_minutes: jobRow ? f.drive_minutes : null,
     actual_days: jobRow ? f.days : null,

@@ -12,10 +12,12 @@ import {
   initialActuals,
   isDirty,
   isUnsynced,
+  jobHoursShown,
   mergeRow,
   mergeServerJob,
   mergeServerJobs,
   missingFor,
+  notInJob,
   payloadRows,
   reconcileRows,
   rowComplete,
@@ -269,6 +271,127 @@ describe('applyEdits', () => {
   });
 });
 
+describe('a job booked in ServiceMinder with no Koala quote yet (no areas)', () => {
+  const booked = () => job({ areas: [], signedTier: null });
+  it('asks for the person-hours on the whole-job row, as there is no scope row to put them on', () => {
+    const rows = expectedRows(booked());
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ key: 'job', hoursOnJob: true });
+    expect(completionBlockers(booked(), [])).toEqual(['Whole job: enter drive minutes, days on site, crew size and person-hours']);
+    expect(expectedRows(job()).find((r) => r.key === 'job')).toMatchObject({ hoursOnJob: false });
+  });
+  it('the server lets a phone that never asked for them (the app from before) complete without the person-hours', () => {
+    // What that app sends for its "Whole job" row: drive minutes, days and crew size, no hours.
+    const older = [{ areaId: null, product: null, materialQty: null, materialUnit: null, hours: null, crewSize: 2, driveMinutes: 20, days: 1, notes: null }];
+    expect(completionBlockers(booked(), older, { hoursOnJobRow: false })).toEqual([]);
+    expect(completionBlockers(booked(), older)).toEqual(['Whole job: enter person-hours']);
+  });
+  it('sends the whole-job row with its person-hours, and is complete once they are in', () => {
+    const d = applyEdits(initialActuals(booked(), 'u1', newId, NOW), { job: { materialQty: null, hours: 22.5, crewSize: 3, driveMinutes: 20, days: 2, notes: null } }, 'm2', NOW);
+    expect(payloadRows(d)).toEqual([expect.objectContaining({ areaId: null, product: null, hours: 22.5, crewSize: 3, driveMinutes: 20, days: 2 })]);
+    expect(completionBlockers(booked(), d.rows)).toEqual([]);
+    expect(buildActualsBody({ ...d, mutationId: '55555555-5555-4555-8555-5555555555b1' }).ok).toBe(true);
+  });
+});
+
+describe('the office links a quote to a booked job, or unlinks it, while a crew phone has the job', () => {
+  // A booked job with no quote (no areas); the same job with the quote linked (the scope's areas);
+  // and with the quote taken off again.
+  const booked = (over: Partial<CrewJob> = {}) => job({ areas: [], signedTier: null, ...over });
+  const linked = (over: Partial<CrewJob> = {}) => job(over);
+  const sentRows = (d: LocalActuals, j: CrewJob) => payloadRows(d, j).map((r) => [r.areaId === null ? 'job' : r.product, r.hours, r.driveMinutes]);
+  const appliedFor = (rows: ReturnType<typeof payloadRows>, skipped: Array<{ areaId: string; product: 'cellulose' }> = []) => ({
+    status: 'applied' as const,
+    rows: rows.length,
+    saved: rows.filter((r) => !skipped.some((k) => k.areaId === r.areaId)).map((r) => ({ id: r.id, areaId: r.areaId, product: r.product, rowVersion: 1 })),
+    conflicts: [],
+    skipped,
+  });
+
+  it('link, sync, unlink, then complete: the whole-job person-hours are sent and the empty area rows are gone', () => {
+    let d = initialActuals(booked(), 'u1', newId, NOW);
+    d = mergeServerJob(d, linked(), 'u1', newId, NOW) ?? d; // the phone syncs while the quote is on the job
+    expect(d.rows.some((r) => r.areaId !== null)).toBe(true);
+    d = mergeServerJob(d, booked(), 'u1', newId, NOW) ?? d; // the office unlinks
+    expect(d.rows.map((r) => naturalKey(r.areaId, r.product))).toEqual(['job']);
+    d = applyEdits(d, { job: { materialQty: null, hours: 14, crewSize: 2, driveMinutes: 20, days: 1, notes: null } }, 'm2', NOW);
+    expect(sentRows(d, booked())).toEqual([['job', 14, 20]]);
+    expect(completionBlockers(booked(), d.rows)).toEqual([]);
+    const r = applyActualsResult(d, { mutationId: 'm2', rows: payloadRows(d, booked()) }, appliedFor(payloadRows(d, booked())), NOW, newId, booked());
+    expect(r.syncState).toBe('synced');
+    expect(payloadRows(r, booked())).toEqual([]);
+  });
+
+  it('area actuals typed offline before an unlink: the area row is not part of the job any more, the rest syncs and stays synced', () => {
+    let d = initialActuals(linked(), 'u1', newId, NOW);
+    d = applyEdits(d, { [KEY_CELL]: { materialQty: 64, hours: 11, crewSize: null, driveMinutes: null, days: null, notes: null }, job: { materialQty: null, hours: null, crewSize: 2, driveMinutes: 20, days: 1, notes: null } }, 'm2', NOW);
+    // Back online with the old copy of the job: both rows go; the server skips the area row.
+    const sent = payloadRows(d, linked());
+    expect(sent.map((r) => (r.areaId === null ? 'job' : r.product))).toEqual(['cellulose', 'job']);
+    d = applyActualsResult(d, { mutationId: 'm2', rows: sent }, appliedFor(sent, [{ areaId: ATTIC, product: 'cellulose' }]), NOW, newId, linked());
+    expect(d.syncState).toBe('synced');
+    // The pull: the job has no areas now. The crew's area numbers stay on the phone, never sent.
+    const pulled = mergeServerJob(d, booked({ actuals: [server({ id: sent[1]!.id, areaId: null, product: null, crewSize: 2, driveMinutes: 20, days: 1 })] }), 'u1', newId, NOW) ?? d;
+    expect(pulled.syncState).toBe('synced');
+    expect(rowOf(pulled, KEY_CELL)).toMatchObject({ hours: 11, materialQty: 64 });
+    expect(notInJob(booked(), rowOf(pulled, KEY_CELL))).toBe(true);
+    expect(payloadRows(pulled, booked())).toEqual([]);
+    // The crew puts the person-hours on the whole job: that row goes, and the job can be completed.
+    const e = applyEdits(pulled, { job: { ...valuesOf(pulled).job!, hours: 11 } }, 'm3', NOW);
+    expect(sentRows(e, booked())).toEqual([['job', 11, 20]]);
+    expect(completionBlockers(booked(), e.rows)).toEqual([]);
+  });
+
+  it('person-hours typed while the job had no quote are never wiped once a quote is linked', () => {
+    let d = initialActuals(booked(), 'u1', newId, NOW);
+    d = applyEdits(d, { job: { materialQty: null, hours: 30, crewSize: 2, driveMinutes: 15, days: 1, notes: null } }, 'm2', NOW);
+    const first = payloadRows(d, booked());
+    expect(first.map((r) => r.hours)).toEqual([30]);
+    d = applyActualsResult(d, { mutationId: 'm2', rows: first }, appliedFor(first), NOW, newId, booked());
+    // The office links the quote; the phone pulls the job with its areas and the server's row.
+    const onServer = server({ id: first[0]!.id, areaId: null, product: null, hours: 30, crewSize: 2, driveMinutes: 15, days: 1, rowVersion: 1 });
+    d = mergeServerJob(d, linked({ actuals: [onServer] }), 'u1', newId, NOW) ?? d;
+    // The crew corrects the drive time: the person-hours go back as they are, not blank.
+    d = applyEdits(d, { ...valuesOf(d), job: { ...valuesOf(d).job!, driveMinutes: 16 } }, 'm3', NOW);
+    const second = payloadRows(d, linked());
+    expect(second.map((r) => [r.hours, r.driveMinutes, r.baseVersion])).toEqual([[30, 16, 1]]);
+    d = applyActualsResult(d, { mutationId: 'm3', rows: second }, appliedFor(second), NOW, newId, linked());
+    expect(d.syncState).toBe('synced');
+    expect(payloadRows(d, linked())).toEqual([]);
+  });
+
+  it('person-hours typed before the link stay in view on the whole job, so the crew can move them to the areas and clear them', () => {
+    let d = initialActuals(booked(), 'u1', newId, NOW);
+    d = applyEdits(d, { job: { materialQty: null, hours: 14, crewSize: 2, driveMinutes: 20, days: 1, notes: null } }, 'm2', NOW);
+    const first = payloadRows(d, booked());
+    d = applyActualsResult(d, { mutationId: 'm2', rows: first }, appliedFor(first), NOW, newId, booked());
+    const onServer = server({ id: first[0]!.id, areaId: null, product: null, hours: 14, crewSize: 2, driveMinutes: 20, days: 1, rowVersion: 1 });
+    d = mergeServerJob(d, linked({ actuals: [onServer] }), 'u1', newId, NOW) ?? d;
+    const jobRow = expectedRows(linked()).find((e) => e.key === 'job')!;
+    expect(jobRow.hoursOnJob).toBe(false);
+    // The quote's areas ask for the hours now; the whole job still shows the 14 it holds.
+    expect(jobHoursShown(jobRow, valuesOf(d).job, rowOf(d, 'job'))).toBe(true);
+    // Moved to the attic and cleared on the whole job: the field stays until the server has it
+    // blank, the blank is sent, and the job completes with the area's hours only.
+    d = applyEdits(
+      d,
+      { ...valuesOf(d), [KEY_CELL]: { ...valuesOf(d)[KEY_CELL]!, materialQty: 55, hours: 12 }, job: { ...valuesOf(d).job!, hours: null } },
+      'm3',
+      NOW,
+    );
+    expect(jobHoursShown(jobRow, valuesOf(d).job, rowOf(d, 'job'))).toBe(true);
+    expect(sentRows(d, linked())).toEqual(expect.arrayContaining([['cellulose', 12, null], ['job', null, 20]]));
+    const cleared = server({ ...onServer, hours: null, rowVersion: 2 });
+    d = mergeServerJob(d, linked({ actuals: [cleared] }), 'u1', newId, NOW) ?? d;
+    expect(jobHoursShown(jobRow, valuesOf(d).job, rowOf(d, 'job'))).toBe(false);
+    // Never asked for on a quoted job, and always on a job with no quote.
+    expect(missingFor(jobRow, { driveMinutes: 20, days: 1, crewSize: 2, hours: null })).toEqual([]);
+    const bookedRow = expectedRows(booked()).find((e) => e.key === 'job')!;
+    expect(jobHoursShown(bookedRow, undefined, undefined)).toBe(true);
+    expect(jobHoursShown(jobRow, undefined, undefined)).toBe(false);
+  });
+});
+
 describe('payload', () => {
   it('sends only rows the crew changed, each with the server version it is based on', () => {
     const d = initialActuals(job(), 'u1', newId, NOW);
@@ -284,7 +407,7 @@ describe('payload', () => {
   });
   it('sends only the fields that belong to each kind of row, with trimmed notes', () => {
     const d = applyEdits(initialActuals(job(), 'u1', newId, NOW), filled(), 'm2', NOW);
-    const withStray = { ...d, rows: d.rows.map((r) => (r.areaId === null ? { ...r, hours: 3, notes: '  ' } : { ...r, days: 9, notes: r.notes ? ` ${r.notes} ` : r.notes })) };
+    const withStray = { ...d, rows: d.rows.map((r) => (r.areaId === null ? { ...r, notes: '  ' } : { ...r, days: 9, notes: r.notes ? ` ${r.notes} ` : r.notes })) };
     const rows = payloadRows(withStray);
     const jobRow = rows.find((r) => r.areaId === null)!;
     expect(jobRow).toMatchObject({ product: null, hours: null, materialQty: null, crewSize: 2, driveMinutes: 25, days: 2, notes: null });

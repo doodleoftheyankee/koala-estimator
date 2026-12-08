@@ -9,6 +9,7 @@ import { APPOINTMENT_KINDS, type AppointmentKind } from '@/lib/appointments/plan
 import { businessDate } from '@/lib/format';
 import { fetchRows } from '@/lib/jobs/officeList';
 import type { AppointmentListItem, LastImport } from '@/lib/office/appointments';
+import type { LinkableEstimate } from '@/lib/office/visitLinks';
 import type { createClient } from '@/lib/supabase/server';
 
 type Db = Awaited<ReturnType<typeof createClient>>;
@@ -49,7 +50,8 @@ const LIST_SELECT = `id, status, service, kind, starts_at, duration_minutes, dur
    agent_name, additional_agents, notes, flash_message, constraints_text, custom_fields, estimate_id, crew_id,
    assigned:profiles!appointments_assigned_profile_id_fkey(full_name),
    crew:crews!appointments_crew_id_fkey(name),
-   estimate:estimates!appointments_estimate_id_fkey(id)`;
+   estimate:estimates!appointments_estimate_id_fkey(id),
+   booking:job_bookings(job_id)`;
 
 const listRow = z.object({
   id: z.guid(),
@@ -82,6 +84,8 @@ const listRow = z.object({
   crew: one(z.object({ name: z.string() })),
   // Through the database's rules: an estimator reads only their own estimates.
   estimate: one(z.object({ id: z.guid() })),
+  // The job an install booking is part of (job_bookings: owner and office read it; others none).
+  booking: one(z.object({ job_id: z.guid() })),
 });
 
 
@@ -147,6 +151,7 @@ function toItem(r: z.infer<typeof listRow>): AppointmentListItem {
     // open is linked.
     estimateId: r.estimate?.id ?? null,
     estimateElsewhere: r.estimate_id !== null && !r.estimate,
+    jobId: r.booking?.job_id ?? null,
   };
 }
 
@@ -213,5 +218,60 @@ export async function loadLastImport(db: Db): Promise<{ last: LastImport | null;
     };
   } catch (e) {
     return { last: null, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Estimates to link to a visit (owner and office)
+// ---------------------------------------------------------------------------
+
+/** The most estimates the page reads to offer on its visits. */
+export const LINKABLE_LIMIT = 300;
+
+const linkableRow = z.object({
+  id: z.guid(),
+  created_at: z.string(),
+  customer: one(z.object({ first_name: z.string(), last_name: z.string(), phone: text, email: text })),
+  property: one(z.object({ street: text, city: text, zip: text })),
+  // The visits already linked to it (through the appointments' estimate link).
+  visits: z.array(z.object({ id: z.guid() })).nullable().optional(),
+});
+
+/**
+ * The estimates started since `since` that no visit is linked to yet, newest first, for the owner's
+ * and the office's Link estimate (lib/office/visitLinks.ts orders them per visit). A failed read
+ * offers none (the visit still has Start estimate), never an error page.
+ */
+export async function loadLinkableEstimates(db: Db, since: string): Promise<LinkableEstimate[]> {
+  try {
+    const res = await db
+      .from('estimates')
+      .select(
+        `id, created_at,
+         customer:customers(first_name, last_name, phone, email),
+         property:properties(street, city, zip),
+         visits:appointments!appointments_estimate_id_fkey(id)`,
+      )
+      .gte('created_at', since)
+      .order('created_at', { ascending: false })
+      .order('id')
+      .limit(LINKABLE_LIMIT);
+    if (res.error) return [];
+    const parsed = z.array(linkableRow).safeParse(res.data);
+    if (!parsed.success) return [];
+    return parsed.data
+      .filter((e) => !e.visits?.length)
+      .map((e) => ({
+        id: e.id,
+        createdAt: e.created_at,
+        customerName: e.customer ? `${e.customer.first_name} ${e.customer.last_name}`.replace(/\s+/g, ' ').trim() : '',
+        phone: e.customer?.phone ?? null,
+        email: e.customer?.email ?? null,
+        street: e.property?.street ?? null,
+        city: e.property?.city ?? null,
+        zip: e.property?.zip ?? null,
+      }));
+  } catch {
+    return [];
   }
 }

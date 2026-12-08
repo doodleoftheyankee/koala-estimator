@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { priceEstimate, type EstimateInput, type Tier } from '@/lib/pricing';
 import { area, coefficients, estimate, snapshot } from '@/lib/pricing/__fixtures__/seed';
 import { computeDeviationFlags } from './deviation';
-import { updateDeviationOutcomes } from './io';
+import { loadJobsForLearning, updateDeviationOutcomes } from './io';
 
 vi.mock('server-only', () => ({}));
 
@@ -220,5 +220,29 @@ describe('updateDeviationOutcomes', () => {
     const { admin, calls } = fakeAdmin(tables);
     expect(await updateDeviationOutcomes(admin)).toBe(0);
     expect(calls.map((c) => c.table)).not.toContain('quotes');
+  });
+});
+
+describe('jobs booked in ServiceMinder with no Koala quote', () => {
+  // A booked job has no quote and no estimate: there is no prediction to learn from.
+  const booked: Row = { id: 'jb', quote_id: null, estimate_id: null, status: 'completed', completed_at: '2026-12-02T16:00:00Z' };
+
+  it('loadJobsForLearning leaves them out instead of failing the nightly run', async () => {
+    const { admin, calls } = fakeAdmin({ jobs: [booked], job_actuals: [actualRow('jb', 'cellulose', { area_id: null, product: null })] });
+    await expect(loadJobsForLearning(admin)).resolves.toEqual([]);
+    expect(calls.find((c) => c.table === 'jobs')?.filters).toContain('quote_id is not null');
+  });
+
+  it('the deviation flags step never reads them', async () => {
+    const input = { ...attic, lineOverrides: { 'a1|cellulose|material': { qty: 90, reason: 'Deep joist bays', tier: 'better' as const } } };
+    const tables: Record<string, Row[]> = {
+      deviation_flags: flagRows('e1', input),
+      jobs: [booked, job('j1', 'e1', 'q1', 'in_progress')],
+      job_actuals: [],
+      quotes: [],
+    };
+    const { admin, calls } = fakeAdmin(tables);
+    await expect(updateDeviationOutcomes(admin)).resolves.toBe(0);
+    expect(calls.find((c) => c.table === 'jobs')?.filters).toContain('quote_id is not null');
   });
 });

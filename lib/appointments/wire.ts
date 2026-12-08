@@ -12,15 +12,22 @@
 import { z } from 'zod';
 import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
 import { isYmd } from '@/lib/jobs/dates';
-import { notesWithoutPrices, withoutPrices } from '@/lib/jobs/crew';
+import {
+  crewCustomFields,
+  customFieldSchema,
+  MARKETING_QUESTION,
+  MONEY_QUESTION,
+  notesWithoutPrices,
+  withoutPrices,
+  type CustomField,
+} from '@/lib/jobs/crew';
 import { parseCrewPart } from './plan';
 
 const ymdSchema = z.string().refine(isYmd, 'Not a date (YYYY-MM-DD)');
 const instantSchema = z.iso.datetime({ offset: true });
 const minutesSchema = z.number().int().min(0).nullable();
 
-export const customFieldSchema = z.object({ label: z.string(), value: z.string() });
-export type CustomField = z.infer<typeof customFieldSchema>;
+export { customFieldSchema, type CustomField };
 
 // ---------------------------------------------------------------------------
 // Estimator phone
@@ -56,6 +63,12 @@ export const fieldAppointmentSchema = z.object({
    * another estimator's: a visit moved to someone else keeps the first one's estimate).
    */
   estimateId: z.guid().nullable(),
+  /**
+   * The visit has an estimate the caller cannot open: the owner or the office linked one of theirs,
+   * or the visit moved from another estimator. The phone offers no second estimate for it. Absent
+   * from a phone's copy made before it was sent: none.
+   */
+  estimateElsewhere: z.boolean().optional(),
 });
 export type FieldAppointment = z.infer<typeof fieldAppointmentSchema>;
 
@@ -79,35 +92,13 @@ const crewNote = z
   .nullable()
   .transform((v) => (v === null ? null : notesWithoutPrices(v)));
 
-/**
- * A question about money, which crews do not see at all (crew_appointment_view leaves these out
- * too; this is the app's copy of its rule).
- */
-export const MONEY_QUESTION = /price|cost|revenue|margin|financ/i;
-
-/**
- * Questions about the customer's marketing permissions ("SMS Marketing Consent", opt-in/opt-out,
- * newsletters). The office keeps them on /appointments; they mean nothing at the door or on the job,
- * so neither phone shows them.
- */
-export const MARKETING_QUESTION = /consent|marketing|opt[\s-]?(in|out)\b|unsubscribe|newsletter/i;
+// The money and marketing questions and the crew's custom answers live with the other crew-text
+// rules (lib/jobs/crew.ts); they are re-exported here, where they were first written.
+export { MARKETING_QUESTION, MONEY_QUESTION };
 
 /** Custom answers as the estimator's phone shows them: the marketing permissions left out. */
 export function fieldCustomFields(fields: readonly CustomField[]): CustomField[] {
   return fields.filter((f) => !MARKETING_QUESTION.test(f.label));
-}
-
-/**
- * Custom answers as crews read them: no question about money or marketing permissions, no $ amounts
- * in the question or the answer; empty ones dropped.
- */
-function crewCustomFields(fields: readonly CustomField[]): CustomField[] {
-  return fields.flatMap((f) => {
-    if (MONEY_QUESTION.test(f.label) || MARKETING_QUESTION.test(f.label)) return [];
-    const label = withoutPrices(f.label);
-    const value = notesWithoutPrices(f.value);
-    return label && value ? [{ label, value }] : [];
-  });
 }
 
 export const crewPartSchema = z.object({ name: crewText, count: z.number().int().min(1) });
@@ -154,7 +145,7 @@ const textOrNull = z
   .nullable()
   .optional()
   .transform((v) => (v === undefined || v === null || v.trim() === '' ? null : v));
-const minutesOrNull = z
+export const minutesOrNull = z
   .union([z.number(), z.string(), z.null()])
   .optional()
   .transform((v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') ? null : Number(v)))
@@ -164,7 +155,7 @@ const minutesOrNull = z
  * custom_fields (jsonb {label: value}, or a list of {label, value}) -> [{label, value}] by label.
  * Values that are not text are written as text; empty ones are left out.
  */
-const customFieldsInput = z
+export const customFieldsInput = z
   .unknown()
   .optional()
   .transform((v): CustomField[] => {
@@ -201,7 +192,7 @@ export function splitName(name: string | null | undefined): { firstName: string;
  * cannot open.
  */
 export const FIELD_APPOINTMENT_COLUMNS =
-  'id, starts_at, duration_minutes, duration_text, timeframe, service, customer_name, email, phone, street, street2, city, state, zip, notes, flash_message, custom_fields, estimate:estimates(id)';
+  'id, starts_at, duration_minutes, duration_text, timeframe, service, customer_name, email, phone, street, street2, city, state, zip, notes, flash_message, custom_fields, estimate_id, estimate:estimates(id)';
 
 export const fieldAppointmentDbRowSchema = z.object({
   id: z.guid(),
@@ -221,6 +212,8 @@ export const fieldAppointmentDbRowSchema = z.object({
   notes: textOrNull,
   flash_message: textOrNull,
   custom_fields: customFieldsInput,
+  /** The visit's estimate link, whoever's estimate it is (the column: the caller reads the visit). */
+  estimate_id: z.guid().nullable().optional(),
   /** The visit's estimate when the caller may read it (an embedded to-one row: an object, a one-item list or null). */
   estimate: z.preprocess(
     (v) => (Array.isArray(v) ? (v[0] ?? null) : v),
@@ -252,6 +245,7 @@ export function toFieldAppointment(r: FieldAppointmentDbRow, timeZone: string = 
     flashMessage: r.flash_message,
     customFields: fieldCustomFields(r.custom_fields),
     estimateId: r.estimate?.id ?? null,
+    estimateElsewhere: (r.estimate_id ?? null) !== null && !r.estimate,
   };
 }
 

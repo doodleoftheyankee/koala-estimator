@@ -5,20 +5,26 @@ import {
   alwaysBringFromText,
   alwaysBringLines,
   blowerDoorKitLine,
+  bookedOnLine,
   changedText,
   dayLoadList,
   dayOfJob,
   dayText,
   isTicked,
+  jobCardWhen,
   jobDays,
   jobLoadList,
   loadDates,
   loadProgress,
   needsBlowerDoorKit,
   notesOf,
+  otherAddress,
+  siteDays,
+  splitDaysText,
   parseAlwaysBring,
   qtyText,
   staleTickKeys,
+  streetOn,
   tickedBefore,
   tickOf,
   ticksKey,
@@ -350,5 +356,139 @@ describe('ticks on the phone: per person and day, a new day starts empty', () =>
     expect(ticksKey('u1', TODAY)).toBe('load:u1:2026-11-20');
     const keys = [ticksKey('u1', '2026-11-18'), ticksKey('u1', '2026-11-19'), ticksKey('u1', TODAY), ticksKey('u1', TOMORROW), ticksKey('u2', '2026-11-01'), 'profile'];
     expect(staleTickKeys(keys, 'u1', TODAY)).toEqual(['load:u1:2026-11-18', 'load:u1:2026-11-19']);
+  });
+});
+
+describe('a job booked in ServiceMinder with no Koala quote yet', () => {
+  const booking = {
+    appointmentIds: ['33333333-3333-4333-8333-3333333333c1'],
+    days: [TODAY],
+    startsAt: '2026-11-20T13:00:00.000Z',
+    durationMinutes: 240,
+    durationText: null,
+    timeframe: null,
+    service: 'Attic Insulation',
+    parts: [
+      { name: 'Blown cellulose R-49', count: 3 },
+      { name: 'Baffles', count: 1 },
+    ],
+    notes: null,
+    flashMessage: null,
+    customFields: [],
+    flag: null,
+  };
+
+  it('is a job on its day with its booking’s parts by name, never added to the materials', () => {
+    const booked = job({ customer: { name: 'Alex Sample', phone: null }, address: { street: '12 Example Rd', city: 'Newark', zip: '19711', lat: null, lng: null }, areas: [], booking });
+    const signed = job();
+    const day = dayLoadList([booked, signed], TODAY);
+    expect(day.jobs.map((j) => j.jobId).sort()).toEqual([booked.jobId, signed.jobId].sort());
+    expect(day.jobs.find((j) => j.jobId === booked.jobId)).toMatchObject({ bookedOnly: true, parts: booking.parts });
+    expect(day.jobs.find((j) => j.jobId === signed.jobId)).toMatchObject({ bookedOnly: false, parts: [] });
+    // Only the signed job's material is on the list.
+    expect(day.lines.map((l) => [l.name, l.qty, l.jobIds])).toEqual([['Blown cellulose', 32, [signed.jobId]]]);
+  });
+
+  it('a signed job with a booking loads from its signed scope, not the booking', () => {
+    const d = dayLoadList([job({ booking })], TODAY);
+    expect(d.jobs[0]).toMatchObject({ bookedOnly: false, parts: [] });
+    expect(d.lines).toHaveLength(1);
+  });
+
+  // TODAY (Nov 20, 2026) is a Friday: booked Friday and Monday, the crew is not there on Saturday.
+  const MONDAY = '2026-11-23';
+  const friMon = { ...booking, appointmentIds: [...booking.appointmentIds, '33333333-3333-4333-8333-3333333333c2'], days: [TODAY, MONDAY] };
+
+  it('booked on a Friday and a Monday: day 2 is the Monday, nothing on the Saturday', () => {
+    const j = job({ areas: [], booking: friMon, scheduledDays: 2 });
+    expect(siteDays(j)).toEqual([TODAY, MONDAY]);
+    expect(dayOfJob(j, TOMORROW)).toBeNull();
+    expect(dayOfJob(j, MONDAY)).toBe(2);
+    expect(dayLoadList([j], TODAY).jobs).toEqual([expect.objectContaining({ jobId: j.jobId, day: 1, days: 2 })]);
+    expect(dayLoadList([j], TOMORROW)).toEqual({ date: TOMORROW, jobs: [], lines: [], continuing: [] });
+    expect(dayLoadList([j], MONDAY).continuing).toEqual([expect.objectContaining({ jobId: j.jobId, day: 2, days: 2 })]);
+    expect(dayText(dayLoadList([j], MONDAY).continuing[0]!)).toBe('Day 2 of 2');
+    // A signed job with that booking too.
+    const signed = job({ booking: friMon, scheduledDays: 2 });
+    expect(dayOfJob(signed, MONDAY)).toBe(2);
+    expect(dayLoadList([signed], TOMORROW).continuing).toEqual([]);
+  });
+
+  it('a day of its own booking lists that day\'s parts: day 2 never shows day 1\'s', () => {
+    const day1 = { days: [TODAY], startsAt: '2026-11-20T13:00:00.000Z', durationMinutes: 480, durationText: null, timeframe: null, service: 'Attic Insulation',
+                   parts: [{ name: 'Home Air Sealing', count: 1 }, { name: 'Fiberglass', count: 1 }], notes: 'Day 1: attic air sealing and blow', flashMessage: null, customFields: [] };
+    const day2 = { ...day1, days: [MONDAY], startsAt: '2026-11-23T13:00:00.000Z', parts: [{ name: 'Closed Cell 2" LP', count: 2 }], notes: 'Day 2: spray the crawlspace walls, bring the rig' };
+    const j = job({ areas: [], booking: { ...friMon, parts: day1.parts, perBooking: [day1, day2] }, scheduledDays: 2 });
+    expect(dayLoadList([j], TODAY).jobs[0]).toMatchObject({ day: 1, parts: day1.parts });
+    expect(dayLoadList([j], MONDAY).continuing[0]).toMatchObject({ day: 2, parts: day2.parts });
+    // A job cached before the phone had each booking: the booking's parts, as before.
+    expect(dayLoadList([job({ areas: [], booking: friMon, scheduledDays: 2 })], MONDAY).continuing[0]).toMatchObject({ day: 2, parts: booking.parts });
+  });
+
+  it('a day booked at another house is on the load list at that house; the same house spelled alike is not another', () => {
+    const day1 = { days: [TODAY], startsAt: '2026-11-20T13:00:00.000Z', durationMinutes: 480, durationText: null, timeframe: null, service: 'Attic Insulation',
+                   parts: [{ name: 'Fiberglass', count: 1 }], notes: null, flashMessage: null, customFields: [], address: '12 shop ln.' };
+    const day2 = { ...day1, days: [MONDAY], startsAt: '2026-11-23T13:00:00.000Z', address: '48 Birch Ln' };
+    const j = job({ areas: [], booking: { ...friMon, perBooking: [day1, day2] }, scheduledDays: 2 });
+    expect(otherAddress(j.address.street, day1)).toBeNull();
+    expect(otherAddress(j.address.street, day2)).toBe('48 Birch Ln');
+    expect(otherAddress(j.address.street, { address: undefined })).toBeNull();
+    expect(streetOn(j, TODAY)).toBe('12 Shop Ln');
+    expect(streetOn(j, MONDAY)).toBe('48 Birch Ln');
+    expect(dayLoadList([j], TODAY).jobs[0]).toMatchObject({ street: '12 Shop Ln' });
+    expect(dayLoadList([j], MONDAY).continuing[0]).toMatchObject({ street: '48 Birch Ln' });
+  });
+
+  it('says the days when they are not in a row, and nothing more when they are', () => {
+    expect(splitDaysText(job({ areas: [], booking: friMon, scheduledDays: 2 }), TODAY)).toBe('Today + Mon, Nov 23');
+    expect(splitDaysText(job({ areas: [], booking: { ...booking, days: [TODAY, TOMORROW] }, scheduledDays: 2 }), TODAY)).toBeNull();
+    expect(splitDaysText(job({ scheduledDays: 3 }), TODAY)).toBeNull();
+    expect(splitDaysText(job({ scheduledStart: null }), TODAY)).toBeNull();
+  });
+
+  it('a started job the booking moved away from keeps its own days in a row', () => {
+    // The crew started on the Thursday the office typed; ServiceMinder now says Friday and Monday.
+    const j = job({ status: 'in_progress', scheduledStart: '2026-11-19', scheduledDays: 2, booking: { ...friMon, flag: 'changed_after_start' } });
+    expect(siteDays(j)).toEqual(['2026-11-19', TODAY]);
+    expect(dayOfJob(j, TODAY)).toBe(2);
+    expect(dayOfJob(j, MONDAY)).toBeNull();
+  });
+
+  it('a two-day booked job loads on day 1 and is still on site on day 2', () => {
+    const j = job({ areas: [], booking, scheduledDays: 2 });
+    expect(dayLoadList([j], TODAY).jobs).toHaveLength(1);
+    expect(dayLoadList([j], TOMORROW).continuing.map((x) => x.jobId)).toEqual([j.jobId]);
+  });
+});
+
+describe('when a crew job card and its booking say it is', () => {
+  const card = (over: Partial<Parameters<typeof jobCardWhen>[0]> = {}) => ({
+    status: 'scheduled' as const,
+    scheduledStart: '2027-01-08',
+    scheduledDays: 1,
+    startedAt: null,
+    completedAt: null,
+    booking: null,
+    ...over,
+  });
+  it('a job on its days: the first day and how many, or the days when they are not in a row', () => {
+    expect(jobCardWhen(card(), '2027-01-07')).toBe('Tomorrow · 1 day');
+    expect(jobCardWhen(card({ scheduledDays: 2, booking: { days: ['2027-01-08', '2027-01-11'] } as never }), '2027-01-05')).toBe('Fri, Jan 8 + Mon, Jan 11');
+    expect(jobCardWhen(card({ status: 'completed', completedAt: '2027-01-07T20:00:00Z' }), '2027-01-07')).toBe('Completed today');
+    expect(jobCardWhen(card({ scheduledStart: null, scheduledDays: null }), '2027-01-07')).toBe('Not scheduled yet');
+  });
+  it('a started job on no day of this crew (ServiceMinder gave its days to another crew): when it started', () => {
+    expect(jobCardWhen(card({ status: 'in_progress', scheduledStart: null, scheduledDays: null, startedAt: '2027-01-04T14:00:00Z' }), '2027-01-07')).toBe(
+      'Started Mon, Jan 4',
+    );
+  });
+  it('the booking card names its days when the job’s own line does not: several days, or a job started or completed', () => {
+    const one = { days: ['2027-01-08'] };
+    expect(bookedOnLine({ status: 'scheduled', booking: one }, '2027-01-07')).toBeNull();
+    expect(bookedOnLine({ status: 'in_progress', booking: one }, '2027-01-07')).toBe('Booked on Tomorrow');
+    expect(bookedOnLine({ status: 'completed', booking: one }, '2027-01-07')).toBe('Booked on Tomorrow');
+    expect(bookedOnLine({ status: 'scheduled', booking: { days: ['2027-01-08', '2027-01-11'] } }, '2027-01-07')).toBe('Booked on Tomorrow, Mon, Jan 11');
+    expect(bookedOnLine({ status: 'in_progress', booking: { days: [] } }, '2027-01-07')).toBeNull();
+    expect(bookedOnLine({ status: 'in_progress', booking: null }, '2027-01-07')).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Banner, ButtonLink, EmptyState, Hammer, SectionHead, Smartphone, StatusBadge } from '@/components/daymark';
+import { Banner, ButtonLink, CalendarCheck, EmptyState, Hammer, SectionHead, Smartphone, StatusBadge, Tag, TriangleAlert } from '@/components/daymark';
 import { PageHeader } from '@/components/shell';
 import { FilterChips, KpiStrip, ROW_LINK, TABLE, type KpiItem } from '@/components/office';
 import { requireRole } from '@/lib/server/auth';
@@ -8,6 +8,8 @@ import { createClient } from '@/lib/supabase/server';
 import { formatDateTime, formatMoney, formatShortDateTime, num, plural } from '@/lib/format';
 import { dayLabel, nyDate } from '@/lib/jobs/dates';
 import { signedOption } from '@/lib/jobs/office';
+import { BOOKED_TAG } from '@/lib/jobs/booked';
+import type { BookingFlag } from '@/lib/jobs/crew';
 import { parseShowAll, type HistoryGroup } from '@/lib/jobs/officeList';
 import {
   actualsLine,
@@ -27,7 +29,8 @@ import {
   type OpenStage,
 } from '@/lib/office/jobs';
 import type { MoneyGroup } from '@/lib/office/figures';
-import { loadJobList, type JobListItem } from './data';
+import { loadJobList, loadWaiting, type JobListItem } from './data';
+import { WaitingSection } from './Waiting';
 
 export const metadata: Metadata = { title: 'Jobs' };
 
@@ -36,9 +39,14 @@ interface Row {
   stage: JobStage;
   customer: string;
   address: string;
-  /** The signed option's name. */
+  /** The signed option's name, or a booked job's service. */
   work: string;
   price: number | null;
+  /** Booked in ServiceMinder. */
+  booked: boolean;
+  /** No quote signed in Koala yet. */
+  noQuote: boolean;
+  bookingFlag: BookingFlag | null;
   /** "Tomorrow · 2.5 days", or null with no start date. */
   when: string | null;
   crew: string | null;
@@ -56,8 +64,11 @@ function toRow(j: JobListItem, today: string): Row {
     stage,
     customer: j.customer,
     address: j.address,
-    work: option ? option.label : 'Signed option unknown',
+    work: option ? option.label : j.noQuote ? (j.service ?? 'Install') : 'Signed option unknown',
     price: option?.price ?? null,
+    booked: j.booked,
+    noQuote: j.noQuote,
+    bookingFlag: j.bookingFlag,
     when: j.scheduledStart
       ? `${dayLabel(j.scheduledStart, today)}${j.scheduledDays ? ` · ${num(j.scheduledDays, 1)} ${j.scheduledDays === 1 ? 'day' : 'days'}` : ''}`
       : null,
@@ -73,7 +84,8 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   const sp = await searchParams;
   const showAll = parseShowAll(sp.all);
   const stage = parseStage(sp.stage);
-  const { jobs, partial, error } = await loadJobList(db, showAll);
+  const [{ jobs, partial, error }, waiting] = await Promise.all([loadJobList(db, showAll), loadWaiting(db)]);
+  const sm = waiting.followsServiceMinder;
   const today = nyDate(new Date());
   const rows = jobs.map((j) => toRow(j, today));
   const groups = byStage(rows);
@@ -87,7 +99,11 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
     <main className="@container mx-auto max-w-6xl space-y-6 px-4 py-6 md:px-6">
       <PageHeader
         title="Jobs"
-        description="A job starts when a customer signs. Give it a start date and a crew, then check the crew’s numbers when they finish."
+        description={
+          sm
+            ? 'Each install booked in ServiceMinder is a job: its date and crew come from ServiceMinder. A quote signed in Koala waits below until it is on its booked job. Check the crew’s numbers when they finish.'
+            : 'A job starts when a customer signs. Give it a start date and a crew, then check the crew’s numbers when they finish.'
+        }
         actions={
           <ButtonLink href="/crew" variant="ghost" size="sm" icon={Smartphone} prefetch={false}>
             Open the crew app
@@ -99,7 +115,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         <KpiStrip
           title="Figures for open jobs"
           items={OPEN_STAGES.map((s) => kpiItem(s, kpis[s]))}
-          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their signed prices.`}
+          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? '; a job booked in ServiceMinder has none until its signed quote is on it' : ''}.`}
         />
       ) : null}
 
@@ -125,8 +141,24 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         </Banner>
       ) : null}
 
+      {waiting.error ? (
+        <Banner tone="bad" title="Could not load the signed quotes waiting for a booking">
+          {waiting.error}
+        </Banner>
+      ) : sm ? (
+        <WaitingSection quotes={waiting.quotes} jobs={waiting.jobs} today={today} />
+      ) : null}
+
       {!error && jobs.length === 0 ? (
-        <EmptyState icon={Hammer} title="No jobs yet" hint="A job appears here as soon as a customer signs a quote." />
+        <EmptyState
+          icon={Hammer}
+          title="No jobs yet"
+          hint={
+            sm
+              ? 'A job appears here as soon as an install booked in ServiceMinder is imported on Schedule.'
+              : 'A job appears here as soon as a customer signs a quote.'
+          }
+        />
       ) : null}
       {!error && jobs.length > 0 && shown.length === 0 && stage ? (
         <EmptyState
@@ -217,11 +249,12 @@ function StageSection({
             </div>
             <div className="flex items-end justify-between gap-3">
               <div className="min-w-0 space-y-0.5 text-[15px] font-medium text-ink-2">
-                <p className="font-bold text-ink">{r.work}</p>
+                <p className="font-bold text-ink [overflow-wrap:anywhere]">{r.work}</p>
+                <BookingTags row={r} />
                 <Schedule row={r} inline />
                 {r.actuals ? <Finished row={r} /> : null}
               </div>
-              <Price price={r.price} />
+              <Price price={r.price} noQuote={r.noQuote} />
             </div>
           </li>
         ))}
@@ -267,7 +300,10 @@ function StageSection({
                   </Link>
                   <p className="mt-0.5 text-[15px] font-medium text-ink-2">{r.address}</p>
                 </td>
-                <td className={`${TABLE.td} font-semibold text-ink`}>{r.work}</td>
+                <td className={`${TABLE.td} font-semibold text-ink`}>
+                  <span className="[overflow-wrap:anywhere]">{r.work}</span>
+                  <BookingTags row={r} />
+                </td>
                 <td className={`${TABLE.td} text-[15px] font-medium text-ink-2`}>
                   <Schedule row={r} />
                 </td>
@@ -280,7 +316,7 @@ function StageSection({
                   ) : null}
                 </td>
                 <td className={`${TABLE.td} ${TABLE.tdNum}`}>
-                  <Price price={r.price} />
+                  <Price price={r.price} noQuote={r.noQuote} />
                 </td>
               </tr>
             ))}
@@ -311,6 +347,27 @@ function Schedule({ row: r, inline = false }: { row: Row; inline?: boolean }) {
   );
 }
 
+const FLAG_TAG: Record<BookingFlag, string> = { changed_after_start: 'Booking moved after start', booking_removed: 'Booking removed' };
+
+/** "Booked in ServiceMinder", and what needs the office about the booking (icon + word + colour). */
+function BookingTags({ row: r }: { row: Row }) {
+  if (!r.booked && !r.bookingFlag) return null;
+  return (
+    <span className="mt-1 flex flex-wrap gap-1.5">
+      {r.booked ? (
+        <Tag tone="info" icon={CalendarCheck} wrap>
+          {BOOKED_TAG}
+        </Tag>
+      ) : null}
+      {r.bookingFlag ? (
+        <Tag tone="warn" icon={TriangleAlert} wrap>
+          {FLAG_TAG[r.bookingFlag]}
+        </Tag>
+      ) : null}
+    </span>
+  );
+}
+
 function Finished({ row: r }: { row: Row }) {
   return (
     <p>
@@ -327,8 +384,8 @@ function Finished({ row: r }: { row: Row }) {
   );
 }
 
-function Price({ price }: { price: number | null }) {
-  if (price === null) return <span className="text-[15px] font-semibold text-ink-3">No price</span>;
+function Price({ price, noQuote = false }: { price: number | null; noQuote?: boolean }) {
+  if (price === null) return <span className="text-[15px] font-semibold text-ink-3">{noQuote ? 'No quote yet' : 'No price'}</span>;
   return (
     <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
       <span className="sr-only">Signed price </span>

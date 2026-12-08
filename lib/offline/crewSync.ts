@@ -3,7 +3,8 @@
 // and changes job status (online only). Safe to call often; one full sync runs at a time.
 import { z } from 'zod';
 import { crewAppointmentsResponseSchema } from '@/lib/appointments/wire';
-import { crewJobsResponseSchema, savedActualSchema, serverActualSchema, type ActualsSyncResponse } from '@/lib/jobs/crew';
+import { crewJobsResponseSchema, savedActualSchema, serverActualSchema, skippedActualSchema, type ActualsSyncResponse } from '@/lib/jobs/crew';
+import { CREW_APP_HEADER, CREW_APP_READS_BOOKINGS } from '@/lib/jobs/crewBooked';
 import { crewAppointmentsCopy, crewAppointmentsKey } from '@/lib/jobs/crewAppointments';
 import type { JobStatus } from '@/lib/jobs/status';
 import { ALWAYS_BRING_KEY, crewDb, type LocalActuals } from './crewDb';
@@ -25,7 +26,13 @@ export const isCrewSyncing = () => running !== null;
 export class CrewAuthRequiredError extends Error {}
 
 const responseSchema = z.union([
-  z.object({ status: z.literal('applied'), rows: z.number(), saved: z.array(savedActualSchema), conflicts: z.array(serverActualSchema) }),
+  z.object({
+    status: z.literal('applied'),
+    rows: z.number(),
+    saved: z.array(savedActualSchema),
+    conflicts: z.array(serverActualSchema),
+    skipped: z.array(skippedActualSchema).optional(),
+  }),
   z.object({ status: z.enum(['locked', 'conflict', 'invalid', 'error', 'rejected']), error: z.string() }),
 ]);
 
@@ -34,7 +41,12 @@ const offlineMessage = () => (navigator.onLine ? 'Could not reach the server.' :
 async function postActuals(body: unknown): Promise<ActualsSyncResponse> {
   let res: Response;
   try {
-    res = await fetch('/api/crew/actuals', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    // The header says this app shows the whole job's person-hours (and sends them as it holds them).
+    res = await fetch('/api/crew/actuals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS },
+      body: JSON.stringify(body),
+    });
   } catch {
     return { status: 'error', error: offlineMessage() };
   }
@@ -54,7 +66,9 @@ export async function syncActuals(
 ): Promise<{ record: LocalActuals | undefined; status: ActualsSyncResponse['status'] | null }> {
   const record = await crewDb().actuals.get(jobId);
   if (!record || record.ownerId !== ownerId || (record.syncState !== 'pending' && record.syncState !== 'error')) return { record, status: null };
-  const built = buildActualsBody(record);
+  // The phone's copy of the job: a row of an area it no longer has is never sent.
+  const job = (await crewDb().jobs.get(jobId))?.job;
+  const built = buildActualsBody(record, job);
   if (built.ok && built.body.rows.length === 0) {
     // Nothing differs from the server (e.g. a value typed and then put back).
     const synced: LocalActuals = { ...record, syncState: 'synced', lastError: null };
@@ -71,7 +85,7 @@ export async function syncActuals(
   await crewDb().transaction('rw', crewDb().actuals, async () => {
     const current = await crewDb().actuals.get(jobId);
     if (!current) return;
-    result = applyActualsResult(current, { mutationId: record.mutationId, rows: built.body.rows }, res, new Date().toISOString(), uuid);
+    result = applyActualsResult(current, { mutationId: record.mutationId, rows: built.body.rows }, res, new Date().toISOString(), uuid, job);
     await crewDb().actuals.put(result);
   });
   return { record: result, status: res.status };
@@ -96,7 +110,7 @@ async function pushAll(ownerId: string): Promise<boolean> {
 export async function pullJobs(ownerId: string): Promise<boolean> {
   let res: Response;
   try {
-    res = await fetch('/api/crew/jobs', { cache: 'no-store' });
+    res = await fetch('/api/crew/jobs', { cache: 'no-store', headers: { [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS } });
   } catch {
     return false; // offline or flaky signal; the next cycle retries
   }
@@ -184,7 +198,7 @@ export async function setJobStatus(jobId: string, status: JobStatus): Promise<{ 
   try {
     res = await fetch(`/api/crew/jobs/${encodeURIComponent(jobId)}/status`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS },
       body: JSON.stringify({ status }),
     });
   } catch {

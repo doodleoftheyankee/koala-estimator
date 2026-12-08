@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SEEDED } from './__fixtures__/settings';
 import { capNote, headlineWords, jobBlowerDoor, latestReadings, newTestSchema, parseBlowerDoorSettings, programSnapshot, savedProgramKey, savedTestSchema, toCfm50, toRpcTest, ventilationWords, type SavedTest } from './index';
+import { contextResponseSchema } from './record';
 
 const SETTINGS = parseBlowerDoorSettings(SEEDED).settings;
 const PROGRAM = SETTINGS.programs[0]!;
@@ -196,5 +197,13 @@ describe('release review C FLOW-1: the office card never gives the bare tier amo
     expect(headlineWords(e).badge).toBe('20% TIER — $516 AIR SEAL REBATE');
     expect(officeTierFact(e)).toBe('20% tier · $516 (limited by 75% of $688)');
     expect(capNote(e)).toBe(' (limited by 75% of $688)');
+  });
+});
+
+describe('a job booked in ServiceMinder with no Koala estimate yet', () => {
+  it('has a blower door context of its own: the job, no estimate, and its readings', () => {
+    const ctx = { jobId: '11111111-1111-4111-8111-1111111111d1', estimateId: null, label: 'Alex Sample, 12 Example Rd, Newark', tests: [] };
+    expect(contextResponseSchema.safeParse(ctx).success).toBe(true);
+    expect(contextResponseSchema.safeParse({ ...ctx, estimateId: 'not-an-id' }).success).toBe(false);
   });
 });

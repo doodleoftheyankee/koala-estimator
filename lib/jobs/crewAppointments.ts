@@ -11,6 +11,8 @@
 //  - Days are business days (BUSINESS_TIME_ZONE): the install's day as the server worked it out
 //    (localDay) against today in that zone, never the phone's own clock zone. A day already past is
 //    not shown (a copy downloaded days ago, read with no signal).
+//  - A booking that is part of a job shows as that job only (one card per house): the server
+//    leaves it out, and the phone leaves out any its copy still has (unlinkedCrewAppointments).
 //  - Never a price: the copy is read through crewAppointmentSchema, which runs the app's price
 //    stripper again on every text (lib/appointments/wire.ts), as the route did before sending it.
 import { z } from 'zod';
@@ -83,6 +85,19 @@ export function crewAppointmentKeysToPurge(keys: readonly string[], userId: stri
 // ---------------------------------------------------------------------------
 
 const byTime = (a: CrewAppointment, b: CrewAppointment) => a.startsAt.localeCompare(b.startsAt) || a.id.localeCompare(b.id);
+
+/**
+ * The booked installs that are not part of a job on the phone. The server already leaves those out
+ * (GET /api/crew/appointments); the phone checks again against its own jobs, so a copy downloaded
+ * before the booking became a job never shows the same house twice.
+ */
+export function unlinkedCrewAppointments(
+  items: readonly CrewAppointment[],
+  jobs: ReadonlyArray<{ booking?: { appointmentIds: readonly string[] } | null }>,
+): CrewAppointment[] {
+  const onJobs = new Set(jobs.flatMap((j) => j.booking?.appointmentIds ?? []));
+  return onJobs.size ? items.filter((a) => !onJobs.has(a.id)) : [...items];
+}
 
 /** Installs on business day `today` or later, in time order. */
 export function upcomingCrewAppointments(items: readonly CrewAppointment[], today: string): CrewAppointment[] {

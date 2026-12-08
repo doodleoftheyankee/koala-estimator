@@ -3,10 +3,17 @@
 // (quantities and hours, never money), its notes for the crew and the actuals entered so far (no
 // cost columns); and the owner's always-bring list for the load list (app_settings.load_list, the
 // one setting besides blower_door a crew may read).
+//
+// A job booked in ServiceMinder (crew_booked_job_view) is one card: a signed job carries its
+// booking, and a job with no Koala quote yet is built from its booking (its parts are its scope).
+// Crews see a job once it has a date or has started (owner decision 6). A phone still running the
+// app from before bookings were jobs (no x-koala-crew-app header) gets a booked job's booking in
+// its notes (lib/jobs/crewBooked.ts forOlderCrewApp).
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { recentCutoffIso } from '@/lib/jobs/dates';
 import { parseAlwaysBring } from '@/lib/jobs/loadList';
+import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, crewJobsFor, readsBookings, withBookedJobs } from '@/lib/jobs/crewBooked';
 import {
   actualDbRowSchema,
   CREW_ACTUAL_COLUMNS,
@@ -24,25 +31,39 @@ export const dynamic = 'force-dynamic';
 
 const RECENT_DAYS = 14;
 
-export async function GET() {
+export async function GET(request: Request) {
   const { error } = await authorize('crew', 'owner', 'office');
   if (error) return error;
   const supabase = await createClient();
 
   // crew_job_view only returns jobs of crews the user belongs to (owner/office see all).
   const cutoff = recentCutoffIso(new Date(), RECENT_DAYS);
-  const view = await supabase
-    .from('crew_job_view')
-    .select(CREW_VIEW_COLUMNS)
-    .or(`status.in.(scheduled,in_progress),and(status.eq.completed,completed_at.gte."${cutoff}")`)
-    .order('scheduled_start', { ascending: true, nullsFirst: false })
-    .order('job_id')
-    .order('area_sort')
-    .limit(1000);
+  const current = `status.in.(scheduled,in_progress),and(status.eq.completed,completed_at.gte."${cutoff}")`;
+  const [view, bookedView] = await Promise.all([
+    supabase
+      .from('crew_job_view')
+      .select(CREW_VIEW_COLUMNS)
+      .or(current)
+      .order('scheduled_start', { ascending: true, nullsFirst: false })
+      .order('job_id')
+      .order('area_sort')
+      .limit(1000),
+    // Same visibility as crew_job_view: the crew's own jobs, once they have a date or have started.
+    supabase
+      .from('crew_booked_job_view')
+      .select(CREW_BOOKED_VIEW_COLUMNS)
+      .or(current)
+      .order('scheduled_start', { ascending: true, nullsFirst: false })
+      .order('job_id')
+      .limit(1000),
+  ]);
   if (view.error) return NextResponse.json({ error: `Could not load jobs: ${view.error.message}` }, { status: 500 });
+  if (bookedView.error) return NextResponse.json({ error: `Could not load the booked jobs: ${bookedView.error.message}` }, { status: 500 });
   const rows = z.array(crewViewRowSchema).safeParse(view.data);
-  if (!rows.success) return NextResponse.json({ error: 'Unexpected job data from the server.' }, { status: 500 });
-  const jobs = groupViewRows(rows.data);
+  const bookedRows = z.array(crewBookedViewRowSchema).safeParse(bookedView.data);
+  if (!rows.success || !bookedRows.success) return NextResponse.json({ error: 'Unexpected job data from the server.' }, { status: 500 });
+  // A phone still running the app from before bookings were jobs gets a booking's words in the notes.
+  const jobs = crewJobsFor(withBookedJobs(groupViewRows(rows.data), bookedRows.data), { readsBookings: readsBookings(request.headers) });
   const ids = jobs.map((j) => j.jobId);
 
   // crew_actuals_view: the crew's own jobs' rows (verified ones too), never costs.

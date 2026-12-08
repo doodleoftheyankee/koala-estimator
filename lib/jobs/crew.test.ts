@@ -239,7 +239,12 @@ describe('actuals rows', () => {
       rows: 1,
       saved: [{ id: '44444444-4444-4444-8444-444444444442', areaId: null, product: null, rowVersion: 1 }],
       conflicts: [expect.objectContaining({ id: '44444444-4444-4444-8444-444444444441', materialQty: 82, rowVersion: 4 })],
+      skipped: [],
     });
+    // A row of an area the job no longer has (the office took the quote off): named, not saved.
+    expect(
+      fromSyncResult(syncActualsResultSchema.parse({ status: 'applied', rows: 0, saved: [], conflicts: [], skipped: [{ area_id: A1, product: 'cellulose' }] })),
+    ).toEqual({ status: 'applied', rows: 0, saved: [], conflicts: [], skipped: [{ areaId: A1, product: 'cellulose' }] });
     expect(fromSyncResult(syncActualsResultSchema.parse({ status: 'locked' }))).toEqual({ status: 'locked', error: LOCKED_MESSAGE });
     expect(fromSyncResult(syncActualsResultSchema.parse({ status: 'rejected', error: 'x' }))).toEqual({ status: 'rejected', error: 'x' });
   });
