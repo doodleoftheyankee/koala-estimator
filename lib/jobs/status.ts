@@ -16,21 +16,35 @@ export function isJobStatus(s: unknown): s is JobStatus {
   return typeof s === 'string' && (JOB_STATUSES as readonly string[]).includes(s);
 }
 
+/** The office's button that takes a cancelled job back (scheduled again). */
+export const REOPEN_LABEL = 'Reopen job';
+
 /**
  * The status buttons to show: the moves the database accepts from `from` for this role (mirrors
  * crew_set_job_status; the database is the authority). A job with verified actuals offers none
  * (L37): verified rows are locked and feed learning, so the job stays completed until the owner
- * unverifies them.
+ * unverifies them. The owner and the office may reopen a cancelled job ServiceMinder still has
+ * booked (stillBooked): its booking's date and crew come back with it.
  */
-export function allowedTransitions(from: JobStatus, role: Role, verifiedCount = 0): JobStatus[] {
+export function allowedTransitions(from: JobStatus, role: Role, verifiedCount = 0, opts: { stillBooked?: boolean } = {}): JobStatus[] {
   if (verifiedCount > 0) return [];
   const staff = role === 'owner' || role === 'office';
   const out: JobStatus[] = [];
   if (from === 'scheduled') out.push('in_progress');
   if (from === 'in_progress') out.push('completed', 'scheduled');
   if (from === 'completed' && staff) out.push('in_progress');
+  if (from === 'cancelled' && staff && opts.stillBooked) out.push('scheduled');
   if (staff && from !== 'cancelled') out.push('cancelled');
   return role === 'estimator' ? [] : out;
+}
+
+/**
+ * The crew app's Undo start, on a started job: not once its booking left ServiceMinder
+ * (crew_set_job_status refuses it for a crew; the office decides what becomes of the job, which
+ * is never cancelled for it).
+ */
+export function crewCanUndoStart(job: { status: JobStatus; booking?: { flag: string | null } | null }): boolean {
+  return job.status === 'in_progress' && job.booking?.flag !== 'booking_removed';
 }
 
 /** What the Status card says on a job with verified actuals, by who is looking (only the owner can Unverify). */

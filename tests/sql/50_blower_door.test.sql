@@ -94,6 +94,8 @@ end $$;
 -- Put the seed back for the rest of the file.
 delete from app_settings where key = 'blower_door';
 \ir ../../supabase/migrations/20261120000001_blower_door.sql
+-- (Running it again wrote its own blower_door_context back: the booked jobs migration's goes back.)
+\ir reapply_booked.psql
 
 -- ---------------------------------------------------------------------------
 -- The estimator's test-in on their estimate, through the outbox

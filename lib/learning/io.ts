@@ -224,7 +224,14 @@ export async function loadJobsForLearning(admin: SupabaseClient): Promise<JobFor
   const jobs = parseRows(
     jobRowSchema,
     await fetchAll('completed jobs', (from, to) =>
-      admin.from('jobs').select('id, quote_id, estimate_id, completed_at').eq('status', 'completed').order('id').range(from, to),
+      admin
+        .from('jobs')
+        .select('id, quote_id, estimate_id, completed_at')
+        .eq('status', 'completed')
+        // A job booked in ServiceMinder with no Koala quote has no prediction to learn from.
+        .not('quote_id', 'is', null)
+        .order('id')
+        .range(from, to),
     ),
     'job',
   );
@@ -388,6 +395,7 @@ export async function updateDeviationOutcomes(admin: SupabaseClient): Promise<nu
         .from('jobs')
         .select('id, quote_id, estimate_id, completed_at')
         .eq('status', 'completed')
+        .not('quote_id', 'is', null)
         .in('estimate_id', ids)
         .order('id')
         .range(from, to),

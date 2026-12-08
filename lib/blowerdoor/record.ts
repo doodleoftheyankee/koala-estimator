@@ -237,10 +237,14 @@ export const testSyncResponseSchema = z.discriminatedUnion('status', [
 ]);
 export type TestSyncResponse = z.output<typeof testSyncResponseSchema>;
 
-/** GET /api/blower-door/tests?job= | ?estimate=: who the readings are for and the saved readings. */
+/**
+ * GET /api/blower-door/tests?job= | ?estimate=: who the readings are for and the saved readings. A
+ * job booked in ServiceMinder with no Koala estimate yet has no estimate id: its readings are kept
+ * on the job alone.
+ */
 export const contextResponseSchema = z.object({
   jobId: z.guid().nullable(),
-  estimateId: z.guid(),
+  estimateId: z.guid().nullable(),
   label: z.string().nullable(),
   tests: z.array(savedTestSchema),
 });

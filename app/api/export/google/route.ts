@@ -25,7 +25,8 @@ export async function GET(request: NextRequest) {
       .select(
         'id, status, scheduled_start, scheduled_days, started_at, completed_at, revenue, crew:crews(name), quote:quotes(signed_tier, options:snapshot->options), ' +
           'estimate:estimates(customer:customers(first_name, last_name, phone), property:properties(street, city, zip)), ' +
-          'actuals:job_actuals(area_id, product, actual_material_qty, actual_hours, verified_at)',
+          'actuals:job_actuals(area_id, product, actual_material_qty, actual_hours, verified_at), ' +
+          'bookings:job_bookings(appointment:appointments(kind, status, starts_at, service, customer_name, phone, street, street2, city, zip))',
       )
       .order('scheduled_start', { ascending: false, nullsFirst: true })
       .limit(1000),

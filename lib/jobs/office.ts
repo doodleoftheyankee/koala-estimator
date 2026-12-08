@@ -103,6 +103,18 @@ export interface JobCompare {
   actualDays: number | null;
   daysVariance: number | null;
   actualCrewSize: number | null;
+  /**
+   * The whole job's person-hours: a job with no areas (booked in ServiceMinder, no Koala quote)
+   * has them on its whole-job row, the only place the crew can put them.
+   */
+  actualHours: number | null;
+  /** Show the whole job's person-hours: the job has no areas, or its whole-job row has some. */
+  showHours: boolean;
+  /**
+   * The whole job has person-hours and the areas have some too: entered on the whole job before the
+   * office linked the quote, then on its areas. The same work, never added together (HOURS_OVERLAP_TEXT).
+   */
+  hoursOverlap: boolean;
   actual: OfficeActual | null;
 }
 
@@ -198,9 +210,28 @@ export function compareActuals(args: {
       actualDays: jobActual?.days ?? null,
       daysVariance: variancePct(estDays, jobActual?.days),
       actualCrewSize: jobActual?.crewSize ?? null,
+      actualHours: jobActual?.hours ?? null,
+      showHours: args.areas.length === 0 || (jobActual?.hours ?? null) !== null,
+      hoursOverlap: (jobActual?.hours ?? null) !== null && ordered.some((r) => r.actualHours !== null),
       actual: jobActual,
     },
   };
+}
+
+/** What the office is told when the whole job and its areas both have person-hours. */
+export const HOURS_OVERLAP_TEXT =
+  'Entered on the whole job before the quote went on it; the areas have their own since. They are not added to the areas’ hours (the export counts the areas’): clear whichever is wrong.';
+
+/**
+ * Why the office should not verify yet, or null: a job with no area rows (booked in ServiceMinder,
+ * no Koala quote) has its person-hours on the whole-job row, and verifying without them would put a
+ * job with no hours into the numbers.
+ */
+export function verifyBlocker(rows: readonly CompareRow[], job: Pick<JobCompare, 'showHours' | 'actualHours'>): string | null {
+  if (rows.length === 0 && job.showHours && job.actualHours === null) {
+    return 'The crew has not entered the whole job’s person-hours yet. Add them under Enter or correct actuals before you verify.';
+  }
+  return null;
 }
 
 /** Totals of the office-entered costs (null when none entered). */

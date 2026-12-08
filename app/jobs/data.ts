@@ -1,10 +1,16 @@
 import 'server-only';
 // Reads for the office jobs pages, through the signed-in user's client (staff RLS), parsed at
 // the boundary: numeric columns may arrive as strings, embedded to-one relations as an object or
-// a one-item array.
+// a one-item array. A job booked in ServiceMinder may have no quote and no estimate yet: its
+// customer and address then come from its booking (lib/jobs/booked.ts). When installs are scheduled
+// in ServiceMinder, a signed quote waits for its booked job (lib/jobs/waiting.ts).
 import { z } from 'zod';
 import { PRODUCTS } from '@/lib/pricing';
-import { CREW_VIEW_COLUMNS, crewViewRowSchema, groupViewRows, PRODUCT_UNITS, type CrewJob } from '@/lib/jobs/crew';
+import { BOOKING_FLAGS, CREW_VIEW_COLUMNS, crewViewRowSchema, groupViewRows, PRODUCT_UNITS, type BookingFlag, type CrewJob } from '@/lib/jobs/crew';
+import { CREW_BOOKED_VIEW_COLUMNS, crewBookedViewRowSchema, withBookedJobs } from '@/lib/jobs/crewBooked';
+import { BOOKINGS_EMBED, bookingAddress, bookingCustomerName, followsBooking, jobBookingsSchema, shownBooking, sortBookings, type JobBooking } from '@/lib/jobs/booked';
+import { contactKey, possibleQuotes, type OpenBookedJob, type PossibleMatch, type WaitingQuote } from '@/lib/jobs/waiting';
+import { recentCutoffIso } from '@/lib/jobs/dates';
 import { parseAlwaysBring } from '@/lib/jobs/loadList';
 import type { OfficeActual } from '@/lib/jobs/office';
 import { fetchRows, isHistoryGroup, officeListQueries, uniqueById, type HistoryGroup, type ListQuery } from '@/lib/jobs/officeList';
@@ -26,6 +32,18 @@ const property = one(z.object({ street: z.string(), city: z.string(), zip: z.str
 
 const customerName = (c: z.infer<typeof customer>) => (c ? `${c.first_name} ${c.last_name}`.trim() : '—');
 const addressOf = (p: z.infer<typeof property>) => (p ? `${p.street}, ${p.city} ${p.zip}` : '—');
+const bookingFlag = z
+  .enum(BOOKING_FLAGS)
+  .nullable()
+  .optional()
+  .transform((v) => v ?? null);
+
+/** Who and where: the Koala estimate's customer and property, else the booking's. */
+function whoAndWhere(est: { customer?: z.infer<typeof customer>; property?: z.infer<typeof property> } | null | undefined, bookings: readonly JobBooking[]) {
+  if (est) return { customer: customerName(est.customer), address: addressOf(est.property) };
+  const b = shownBooking(bookings);
+  return { customer: bookingCustomerName(b), address: (b && bookingAddress(b)) ?? 'No address on the booking' };
+}
 
 // ---------------------------------------------------------------------------
 // List
@@ -42,6 +60,8 @@ const listRow = z.object({
   quote: one(z.object({ signed_tier: z.string().nullable(), signed_price: numOrNull, doc_options: z.unknown().optional() })),
   estimate: one(z.object({ customer, property })),
   actuals: z.array(z.object({ verified_at: z.string().nullable() })).nullable().optional(),
+  booking_flag: bookingFlag,
+  bookings: jobBookingsSchema,
 });
 
 export interface JobListItem {
@@ -58,14 +78,22 @@ export interface JobListItem {
   docOptions: unknown;
   actualsCount: number;
   verifiedCount: number;
+  /** Booked in ServiceMinder: has at least one booking. */
+  booked: boolean;
+  /** No quote signed in Koala yet (a booked install): no signed option, no price. */
+  noQuote: boolean;
+  /** The service of the booking the job shows, when it has one. */
+  service: string | null;
+  bookingFlag: BookingFlag | null;
 }
 
 /** The list's select; officeListQueries adds embeds to filter on. */
-const LIST_SELECT = `id, status, scheduled_start, scheduled_days, completed_at, revenue,
+const LIST_SELECT = `id, status, scheduled_start, scheduled_days, completed_at, revenue, booking_flag,
    crew:crews(name),
    quote:quotes(signed_tier, signed_price, doc_options:snapshot->document->options),
    estimate:estimates(customer:customers(first_name, last_name), property:properties(street, city, zip)),
-   actuals:job_actuals(verified_at)`;
+   actuals:job_actuals(verified_at),
+   ${BOOKINGS_EMBED}`;
 
 export interface JobList {
   jobs: JobListItem[];
@@ -124,12 +152,13 @@ function buildListQuery(db: Db, q: ListQuery) {
   return query;
 }
 
-function toListItem(r: z.infer<typeof listRow>): JobListItem {
+export function toListItem(r: z.infer<typeof listRow>): JobListItem {
+  const who = whoAndWhere(r.estimate, r.bookings);
   return {
     id: r.id,
     status: r.status,
-    customer: customerName(r.estimate?.customer),
-    address: addressOf(r.estimate?.property),
+    customer: who.customer,
+    address: who.address,
     crew: r.crew?.name ?? null,
     scheduledStart: r.scheduled_start,
     scheduledDays: r.scheduled_days,
@@ -139,8 +168,15 @@ function toListItem(r: z.infer<typeof listRow>): JobListItem {
     docOptions: r.quote?.doc_options ?? null,
     actualsCount: r.actuals?.length ?? 0,
     verifiedCount: (r.actuals ?? []).filter((a) => a.verified_at !== null).length,
+    booked: r.bookings.length > 0,
+    noQuote: !r.quote,
+    service: shownBooking(r.bookings)?.service || null,
+    bookingFlag: r.booking_flag,
   };
 }
+
+/** A jobs row as the list's select returns it -> the list's item (exported for its tests). */
+export const listRowSchema = listRow;
 
 // ---------------------------------------------------------------------------
 // Detail
@@ -156,6 +192,9 @@ const detailRow = z.object({
   revenue: numOrNull,
   crew_id: z.guid().nullable(),
   crew_notes: z.string().nullable().optional(),
+  booking_flag: bookingFlag,
+  cancelled_by_booking: z.boolean().nullable().optional(),
+  bookings: jobBookingsSchema,
   quote: one(
     z.object({
       id: z.guid(),
@@ -227,6 +266,13 @@ export interface JobDetail {
   /** `source`: where a satellite number came from (client_doc roofSources, lib/roof/sources), or null. */
   areas: Array<{ id: string; name: string; jobType: string; sqft: number | null; source: RoofSource | null }>;
   actuals: OfficeActual[];
+  /** The ServiceMinder bookings the job is made of, earliest first. */
+  bookings: JobBooking[];
+  bookingFlag: BookingFlag | null;
+  /** Cancelled because its booking left ServiceMinder (it reopens if the booking comes back). */
+  cancelledByBooking: boolean;
+  /** The booking's phone, email, address and ServiceMinder customer: the quotes it may be for. */
+  bookedAs: Pick<OpenBookedJob, 'match' | 'contacts'>;
 }
 
 export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | null; error: string | null }> {
@@ -234,7 +280,8 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
     db
       .from('jobs')
       .select(
-        `id, status, scheduled_start, scheduled_days, started_at, completed_at, revenue, crew_id, crew_notes,
+        `id, status, scheduled_start, scheduled_days, started_at, completed_at, revenue, crew_id, crew_notes, booking_flag, cancelled_by_booking,
+         ${BOOKINGS_EMBED},
          quote:quotes(id, version, signed_tier, signed_price, signed_at, snapshot),
          estimate:estimates(id, drive_minutes_est, crew_notes:client_doc->>crewNotes, roof_sources:client_doc->roofSources,
            estimator:profiles!estimates_estimator_id_fkey(full_name),
@@ -268,6 +315,8 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
   const r = j.data;
   const est = r.estimate;
   const sources = readSources(est?.roof_sources);
+  const who = whoAndWhere(est, r.bookings);
+  const shown = est ? null : shownBooking(r.bookings);
   return {
     error: null,
     job: {
@@ -287,8 +336,10 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
       estimateId: est?.id ?? null,
       driveMinutesEst: est?.drive_minutes_est ?? null,
       estimator: est?.estimator?.full_name ?? null,
-      customer: { name: customerName(est?.customer), phone: est?.customer?.phone ?? null, email: est?.customer?.email ?? null },
-      address: addressOf(est?.property),
+      customer: est
+        ? { name: who.customer, phone: est.customer?.phone ?? null, email: est.customer?.email ?? null }
+        : { name: who.customer, phone: shown?.customer.phone ?? null, email: shown?.customer.email ?? null },
+      address: who.address,
       areas: [...(est?.areas ?? [])]
         .sort((x, y) => (x.sort_order ?? 0) - (y.sort_order ?? 0))
         .map((x) => ({ id: x.id, name: x.name, jobType: x.job_type, sqft: x.sqft, source: sources[x.id] ?? null })),
@@ -313,6 +364,10 @@ export async function loadJob(db: Db, id: string): Promise<{ job: JobDetail | nu
         excluded: x.exclude_from_learning,
         excludeReason: x.exclude_reason,
       })),
+      bookings: sortBookings(r.bookings),
+      bookingFlag: r.booking_flag,
+      cancelledByBooking: r.cancelled_by_booking === true,
+      bookedAs: bookedAs(r.bookings),
     },
   };
 }
@@ -324,18 +379,235 @@ export async function loadCrews(db: Db): Promise<Array<{ id: string; name: strin
 }
 
 /**
- * What the crew's phone has for this job (crew_job_view, the same rows the crew app reads: the
- * signed scope's quantities and words, and the notes, without prices), and the owner's always-bring
- * list, for "What the crew loads" on the office job page.
+ * What the crew's phone has for this job (crew_job_view and crew_booked_job_view, the same rows the
+ * crew app reads: the signed scope's quantities and words, a booking's parts, and the notes,
+ * without prices), and the owner's always-bring list, for "What the crew loads" on the office job
+ * page.
  */
 export async function loadCrewCopy(db: Db, id: string): Promise<{ job: Omit<CrewJob, 'actuals' | 'verified'> | null; alwaysBring: string[]; error: string | null }> {
-  const [view, setting] = await Promise.all([
+  const [view, bookedView, setting] = await Promise.all([
     db.from('crew_job_view').select(CREW_VIEW_COLUMNS).eq('job_id', id).order('area_sort'),
+    db.from('crew_booked_job_view').select(CREW_BOOKED_VIEW_COLUMNS).eq('job_id', id),
     db.from('app_settings').select('value').eq('key', 'load_list').maybeSingle(),
   ]);
   const alwaysBring = setting.error ? [] : parseAlwaysBring(setting.data?.value ?? null);
   if (view.error) return { job: null, alwaysBring, error: view.error.message };
+  if (bookedView.error) return { job: null, alwaysBring, error: bookedView.error.message };
   const rows = z.array(crewViewRowSchema).safeParse(view.data);
-  if (!rows.success) return { job: null, alwaysBring, error: 'Unexpected scope data from the server.' };
-  return { job: groupViewRows(rows.data)[0] ?? null, alwaysBring, error: null };
+  const booked = z.array(crewBookedViewRowSchema).safeParse(bookedView.data);
+  if (!rows.success || !booked.success) return { job: null, alwaysBring, error: 'Unexpected scope data from the server.' };
+  return { job: withBookedJobs(groupViewRows(rows.data), booked.data)[0] ?? null, alwaysBring, error: null };
 }
+
+/** A booked job's booking as the suggestions read it: the shown booking's phone, email and house, and every booking's ServiceMinder customer. */
+function bookedAs(bookings: readonly JobBooking[]): Pick<OpenBookedJob, 'match' | 'contacts'> {
+  const b = shownBooking(bookings);
+  return {
+    match: { phone: b?.customer.phone ?? null, email: b?.customer.email ?? null, street: b?.address.street ?? null, street2: b?.address.street2 ?? null, zip: b?.address.zip ?? null },
+    contacts: [...new Set(bookings.flatMap((x) => (x.contact ? [x.contact] : [])))],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Signed, waiting for a booking (installs scheduled in ServiceMinder)
+// ---------------------------------------------------------------------------
+
+/** True when installs are scheduled in ServiceMinder (app_settings schedule.source): signing makes no job. */
+export async function loadFollowsServiceMinder(db: Db): Promise<boolean> {
+  const res = await db.from('app_settings').select('value').eq('key', 'schedule.source').maybeSingle();
+  return !res.error && (res.data as { value?: unknown } | null)?.value === 'serviceminder';
+}
+
+const waitingRow = z.object({
+  id: z.guid(),
+  version: z.coerce.number(),
+  estimate_id: z.guid(),
+  signed_at: z.string().nullable(),
+  signed_price: numOrNull,
+  signed_tier: z.string().nullable(),
+  estimate: one(
+    z.object({
+      customer,
+      property,
+      visits: z
+        .array(z.object({ source: z.string(), external_contact_id: z.string().nullable().optional(), kind: z.string() }))
+        .nullable()
+        .optional(),
+    }),
+  ),
+  job: one(
+    z.object({
+      id: z.guid(),
+      status: z.enum(JOB_STATUSES),
+      cancelled_by_booking: z.boolean().nullable().optional(),
+      started_at: z.string().nullable().optional(),
+      bookings: z
+        .array(z.object({ appointment_id: z.guid(), appointment: one(z.object({ kind: z.string(), status: z.string() })) }))
+        .nullable()
+        .optional(),
+      actuals: z.array(z.object({ id: z.guid(), area_id: z.guid().nullable().optional() })).nullable().optional(),
+    }),
+  ),
+});
+
+/**
+ * A job Koala made when the quote was signed before installs followed ServiceMinder: no booking, no
+ * crew started it, no actuals (the database's job_signed_before_bookings). Its quote still waits for
+ * the booked install, and Link puts it there in that job's place. Unknown (not read): no.
+ */
+function signedBeforeBookings(j: NonNullable<z.infer<typeof waitingRow>['job']>): boolean {
+  return (
+    (j.status === 'scheduled' || j.status === 'cancelled') &&
+    !j.started_at &&
+    Array.isArray(j.bookings) &&
+    j.bookings.length === 0 &&
+    Array.isArray(j.actuals) &&
+    j.actuals.length === 0
+  );
+}
+
+/**
+ * A cancelled job closed for good, which lets its quote wait (the database's job_lets_quote_wait):
+ * cancelled by its booking's removal, or by the office once ServiceMinder no longer has any of its
+ * bookings either, with no actuals on the quote's areas. Unknown (not read): no.
+ */
+function closedForGood(j: NonNullable<z.infer<typeof waitingRow>['job']>): boolean {
+  if (j.status !== 'cancelled') return false;
+  if (j.cancelled_by_booking === true) return true;
+  const bookings = j.bookings ?? [];
+  return (
+    bookings.length > 0 &&
+    bookings.every((b) => b.appointment != null && !(b.appointment.kind === 'install' && b.appointment.status === 'scheduled')) &&
+    Array.isArray(j.actuals) &&
+    j.actuals.every((a) => a.area_id == null)
+  );
+}
+
+/**
+ * A signed quote's row -> a waiting quote, or null when it is on a job (not one closed for good, nor
+ * one signed before installs followed ServiceMinder).
+ */
+export function toWaitingQuote(r: z.infer<typeof waitingRow>): WaitingQuote | null {
+  const closed = r.job ? closedForGood(r.job) : false;
+  const before = r.job ? signedBeforeBookings(r.job) : false;
+  if (r.job && !closed && !before) return null;
+  const est = r.estimate;
+  return {
+    quoteId: r.id,
+    estimateId: r.estimate_id,
+    version: r.version,
+    customer: customerName(est?.customer),
+    address: addressOf(est?.property),
+    signedAt: r.signed_at,
+    signedPrice: r.signed_price,
+    signedTier: r.signed_tier,
+    match: { phone: est?.customer?.phone ?? null, email: est?.customer?.email ?? null, street: est?.property?.street ?? null, zip: est?.property?.zip ?? null },
+    visitContacts: [...new Set((est?.visits ?? []).filter((v) => v.kind === 'estimate').flatMap((v) => contactKey(v.source, v.external_contact_id) ?? []))],
+    cancelledJobId: closed ? r.job!.id : null,
+    signedJobId: before ? r.job!.id : null,
+  };
+}
+export const waitingRowSchema = waitingRow;
+
+const openJobRow = z.object({
+  id: z.guid(),
+  status: z.enum(JOB_STATUSES),
+  scheduled_start: z.string().nullable(),
+  quote_id: z.guid().nullable().optional(),
+  crew: one(z.object({ name: z.string() })),
+  bookings: jobBookingsSchema,
+});
+
+/**
+ * A booked job a waiting quote may be for: one with no quote (a completed one too: the install done
+ * before its visit was linked), or one under way with a quote and more than one booking still
+ * booked (the office may make one of them a job of its own, for a second quote).
+ */
+export function offeredForWaiting(r: z.infer<typeof openJobRow>): boolean {
+  if (r.bookings.length === 0) return false;
+  if (!r.quote_id) return r.status !== 'cancelled';
+  return (r.status === 'scheduled' || r.status === 'in_progress') && r.bookings.filter((b) => b.active).length > 1;
+}
+
+/** A booked job -> what the suggestions read. */
+export function toOpenBookedJob(r: z.infer<typeof openJobRow>): OpenBookedJob {
+  const b = shownBooking(r.bookings);
+  return {
+    jobId: r.id,
+    status: r.status,
+    scheduledStart: r.scheduled_start,
+    customer: bookingCustomerName(b),
+    address: (b && bookingAddress(b)) ?? 'No address on the booking',
+    crew: r.crew?.name ?? null,
+    service: b?.service || null,
+    ...bookedAs(r.bookings),
+    hasQuote: !!r.quote_id,
+  };
+}
+export const openJobRowSchema = openJobRow;
+
+export interface Waiting {
+  /** Installs are scheduled in ServiceMinder: signed quotes wait for their booked job. */
+  followsServiceMinder: boolean;
+  quotes: WaitingQuote[];
+  /**
+   * The booked jobs a waiting quote may be for: scheduled, in progress or completed lately with no
+   * quote (Link), or under way with a quote and more than one booking (one may be made a job of its
+   * own, then linked).
+   */
+  jobs: OpenBookedJob[];
+  error: string | null;
+}
+
+/** More signed quotes than wait at once; a cap on the read. */
+const WAITING_LIMIT = 300;
+
+/** A job completed within this many days may still be a waiting quote's install. */
+const COMPLETED_DAYS = 60;
+
+/** The signed quotes waiting for their booking and the booked jobs they may be for (owner and office), when installs are scheduled in ServiceMinder. */
+export async function loadWaiting(db: Db): Promise<Waiting> {
+  const followsServiceMinder = await loadFollowsServiceMinder(db);
+  // Not scheduled in ServiceMinder: signing makes the job, so no quote waits.
+  if (!followsServiceMinder) return { followsServiceMinder, quotes: [], jobs: [], error: null };
+  const [quotes, jobs] = await Promise.all([
+    db
+      .from('quotes')
+      .select(
+        `id, version, estimate_id, signed_at, signed_price, signed_tier,
+         estimate:estimates(customer:customers(first_name, last_name, phone, email), property:properties(street, city, zip),
+           visits:appointments(source, external_contact_id, kind)),
+         job:jobs(id, status, cancelled_by_booking, started_at, bookings:job_bookings(appointment_id, appointment:appointments(kind, status)), actuals:job_actuals(id, area_id))`,
+      )
+      .eq('status', 'signed')
+      .order('signed_at', { ascending: false })
+      .limit(WAITING_LIMIT),
+    db
+      .from('jobs')
+      .select(`id, status, scheduled_start, quote_id, crew:crews(name), ${BOOKINGS_EMBED}`)
+      .or(`status.in.(scheduled,in_progress),and(status.eq.completed,completed_at.gte."${recentCutoffIso(new Date(), COMPLETED_DAYS)}")`)
+      .order('scheduled_start', { ascending: true })
+      .limit(500),
+  ]);
+  if (quotes.error) return { followsServiceMinder, quotes: [], jobs: [], error: quotes.error.message };
+  if (jobs.error) return { followsServiceMinder, quotes: [], jobs: [], error: jobs.error.message };
+  const q = z.array(waitingRow).safeParse(quotes.data);
+  const j = z.array(openJobRow).safeParse(jobs.data);
+  if (!q.success || !j.success) return { followsServiceMinder, quotes: [], jobs: [], error: 'Unexpected data from the server.' };
+  return {
+    followsServiceMinder,
+    quotes: q.data.flatMap((r) => toWaitingQuote(r) ?? []),
+    jobs: j.data.filter(offeredForWaiting).map(toOpenBookedJob),
+    error: null,
+  };
+}
+
+/** The waiting quotes a booked job with no quote may be for (its page's Possible match). */
+export async function loadPossibleQuotes(db: Db, job: Pick<JobDetail, 'quote' | 'bookings' | 'bookedAs'>): Promise<Array<PossibleMatch<WaitingQuote>>> {
+  if (job.quote || job.bookings.length === 0) return [];
+  const w = await loadWaiting(db);
+  return possibleQuotes(job.bookedAs, w.quotes);
+}
+
+/** True when the job is booked in ServiceMinder and still booked there. */
+export const stillBooked = (job: Pick<JobDetail, 'bookings'>) => followsBooking(job.bookings);

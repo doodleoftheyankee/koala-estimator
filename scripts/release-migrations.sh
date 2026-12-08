@@ -5,8 +5,12 @@
 # production's default privileges since review B database-B5, plus every migration on origin/main),
 # in order, twice; the second run must change nothing. Then origin/main's code against the migrated
 # database: crew_job_view keeps every column main reads, in the same order (columns are only
-# appended), and main's crew app query runs on it as a crew member and as the office. Then every
-# SQL test on that database. Every database made here is dropped.
+# appended), and main's crew app queries run on it as a crew member and as the office. Bookings
+# shaped like production's (8 installs on one crew, 2 estimate visits; made-up people) are in the
+# database before the first run: the checks the release runs on production after the migration are
+# run here too (one job per booked install, every appointment and quote row the same, md5 for md5).
+# Then every SQL test on that database (the made-up bookings taken out first). Every database made
+# here is dropped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${OUT:-$(mktemp -d)}"
@@ -42,12 +46,57 @@ echo "== A: stub + origin/main's migrations ($(echo $MAIN_MIGS | wc -w) files) +
 psql "$PG" -qtc "create database $A" >/dev/null
 apply_file $A tests/sql/00_supabase_stub.sql
 apply_main $A
+# Production's bookings, made up: 8 installs on one crew in December, 2 estimate visits (one with no
+# contact id), a removed install (never a job). Not imported: written as origin/main's import left them.
+q $A "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-0000-0000-0000-00000000fca1', 'Release Crew A', 2, 35);
+      insert into appointments (source, external_id, external_contact_id, service, kind, status, starts_at, customer_name, phone, street, city, state, zip, crew_id, content_hash)
+      select 'serviceminder', (90000000 + n)::text, (80000000 + n)::text, 'Attic Insulation', 'install', 'scheduled',
+             timestamptz '2026-12-01 14:00:00+00' + (n - 1) * interval '3 days' + interval '6 days' * (n / 8),
+             'Release Customer ' || n, '555-010-01' || lpad(n::text, 2, '0'), n || ' Example Rd', 'Newark', 'DE', '19801',
+             '00000000-0000-0000-0000-00000000fca1', 'release-' || n
+        from generate_series(1, 8) n;
+      insert into appointments (source, external_id, external_contact_id, service, kind, status, starts_at, customer_name, phone, street, city, state, zip, crew_id, content_hash)
+      values ('serviceminder', '90000101', '80000101', 'Home Evaluation', 'estimate', 'scheduled', '2026-12-01 15:00:00+00', 'Release Visit 1', '555-010-0151', '51 Example Rd', 'Newark', 'DE', '19801', null, 'release-v1'),
+             ('serviceminder', '90000102', null, 'Home Evaluation', 'estimate', 'scheduled', '2026-12-23 15:00:00+00', 'Release Visit 2', '555-010-0152', '52 Example Rd', 'Newark', 'DE', '19801', null, 'release-v2'),
+             ('serviceminder', '90000103', '80000103', 'Attic Insulation', 'install', 'removed', '2026-12-05 14:00:00+00', 'Release Removed', '555-010-0153', '53 Example Rd', 'Newark', 'DE', '19801', '00000000-0000-0000-0000-00000000fca1', 'release-r1')" >/dev/null
+md5s() { q "$1" "select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a" && q "$1" "select md5(coalesce(string_agg(row_to_json(x)::text, ',' order by x.id), '')) from quotes x"; }
+MD5_MAIN=$(md5s $A)
 snapshot $A 0-main
 MAIN_VIEW=$(view_cols $A crew_job_view)
 for f in $NEW; do echo "  first run: $f"; apply_file $A "$f"; done
 snapshot $A 1-first
+if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE FIRST RUN WROTE AN APPOINTMENT OR A QUOTE"; exit 1; fi
+echo "  the first run wrote no appointment and no quote (md5 of every row of each, before and after)"
+if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
+  echo "  the checks the release runs on production after the migration (expected: 8, 8, 0, 0):"
+  q $A "select 'job_bookings: ' || count(*) from job_bookings"
+  q $A "select 'jobs where quote_id is null: ' || count(*) from jobs where quote_id is null"
+  q $A "select 'scheduled install appointments without a job_bookings row: ' || count(*) from appointments a
+         where a.kind = 'install' and a.status = 'scheduled' and not exists (select 1 from job_bookings b where b.appointment_id = a.id)"
+  q $A "select 'booked jobs whose scheduled_start is not their first booked New York day: ' || count(*) from jobs j
+         where exists (select 1 from job_bookings b where b.job_id = j.id)
+           and j.scheduled_start is distinct from (select min((a.starts_at at time zone 'America/New_York')::date)
+                                                     from job_bookings b join appointments a on a.id = b.appointment_id
+                                                    where b.job_id = j.id and a.kind = 'install' and a.status = 'scheduled')"
+  # A quote signed in Koala before the release made a job with no booking (production had 0 jobs at
+  # the cleanup). Such a job, never started, waits on Jobs for its booked install and Link replaces
+  # it; one the crew started keeps its quote, and the office sorts it out by hand (expected: 0, 0).
+  q $A "select 'jobs signed in Koala with no booking: ' || count(*) from jobs j
+         where j.quote_id is not null and not exists (select 1 from job_bookings b where b.job_id = j.id)"
+  q $A "select 'of them started, or with actuals (Link refused): ' || count(*) from jobs j
+         where j.quote_id is not null and not exists (select 1 from job_bookings b where b.job_id = j.id)
+           and (j.started_at is not null or exists (select 1 from job_actuals x where x.job_id = j.id))"
+  CHECKS=$(q $A "select (select count(*) from job_bookings) || ',' || (select count(*) from jobs where quote_id is null) || ',' ||
+                        (select count(*) from appointments a where a.kind = 'install' and a.status = 'scheduled'
+                            and not exists (select 1 from job_bookings b where b.appointment_id = a.id))")
+  if [ "$CHECKS" != "8,8,0" ]; then echo "  THE BACKFILL DID NOT MAKE ONE JOB PER BOOKED INSTALL: $CHECKS"; exit 1; fi
+  SOURCE=$(q $A "select value #>> '{}' from app_settings where key = 'schedule.source'")
+  echo "  schedule.source (a ServiceMinder download is in: installs are scheduled there): $SOURCE"
+  if [ "$SOURCE" != serviceminder ]; then echo "  THE MIGRATION DID NOT TURN ON SCHEDULING IN SERVICEMINDER"; exit 1; fi
+fi
 for f in $NEW; do echo "  second run: $f"; apply_file $A "$f"; done
 snapshot $A 2-second
+if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE SECOND RUN WROTE AN APPOINTMENT OR A QUOTE"; exit 1; fi
 for k in schema.sql data.txt grants.txt; do
   if cmp -s "$OUT/1-first.$k" "$OUT/2-second.$k"; then echo "  second run changes nothing: $k identical ($(wc -l < "$OUT/2-second.$k") lines)"; else echo "  SECOND RUN CHANGED $k"; diff "$OUT/1-first.$k" "$OUT/2-second.$k" | head -40 || true; exit 1; fi
 done
@@ -76,6 +125,29 @@ AP_FN=$(q $A "select has_function_privilege('authenticated', 'appointments_apply
                   or not has_function_privilege('service_role', 'appointments_apply_import(jsonb, jsonb)', 'execute')")
 if [ "$AP_FN" != f ]; then echo "  APPOINTMENT FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
 echo "  appointments_apply_import: the service role only; import_appointments and link_appointment_estimate: signed-in users only"
+# Booked jobs (20261205000001_booked_jobs.sql): the public has nothing on job_bookings or the booked
+# job view; signed-in users only read them (RLS and the view decide what); only the import's trigger
+# and the server run the booking sync.
+BJ_TABLES='(job_bookings|crew_booked_job_view)'
+echo "  job_bookings and crew_booked_job_view grants (anon must not be listed; authenticated only reads):"
+grep -E " $BJ_TABLES " "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
+if grep -qE "^anon $BJ_TABLES " "$OUT/2-second.grants.txt"; then echo "  BOOKED JOBS GRANTED TO THE PUBLIC"; exit 1; fi
+if grep -qE "^authenticated $BJ_TABLES .*(INSERT|UPDATE|DELETE|TRUNCATE)" "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS CAN WRITE JOB BOOKINGS"; exit 1; fi
+if [ -n "$(q $A "select 1 from pg_proc where proname = 'sync_booked_jobs'")" ]; then
+  BJ_FN=$(q $A "select has_function_privilege('authenticated', 'sync_booked_jobs()', 'execute')
+                    or has_function_privilege('anon', 'sync_booked_jobs()', 'execute')
+                    or has_function_privilege('authenticated', 'refresh_booked_job(uuid, boolean)', 'execute')
+                    or has_function_privilege('authenticated', 'attach_booked_quotes(uuid[], uuid[])', 'execute')
+                    or has_function_privilege('anon', 'link_job_quote(uuid, uuid)', 'execute')
+                    or has_function_privilege('anon', 'unlink_job_quote(uuid)', 'execute')
+                    or has_function_privilege('anon', 'split_job_booking(uuid, uuid)', 'execute')
+                    or not has_function_privilege('authenticated', 'split_job_booking(uuid, uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'booked_job_forward(uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'job_lets_quote_wait(jobs)', 'execute')
+                    or not has_function_privilege('authenticated', 'link_job_quote(uuid, uuid)', 'execute')")
+  if [ "$BJ_FN" != f ]; then echo "  BOOKED JOB FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
+  echo "  sync_booked_jobs, refresh_booked_job, attach_booked_quotes, booked_job_forward and job_lets_quote_wait: never a signed-in user or the public; link_job_quote, unlink_job_quote and split_job_booking: signed-in users only"
+fi
 # ServiceMinder automatic updates (20261206000001_serviceminder_sync.sql): the sealed key is the
 # server's alone (no grant to the public or to signed-in users, not even a column); signed-in users
 # only read the sync status (RLS: owner and office); only the server claims, finishes and applies.
@@ -117,6 +189,11 @@ MAIN_COLS=$(git show origin/main:lib/jobs/crew.ts | node -e "
   const s = require('fs').readFileSync(0, 'utf8');
   const m = s.match(/CREW_VIEW_COLUMNS =([\s\S]*?);/);
   console.log(eval(m[1]));")
+# And the columns of crew_appointment_view origin/main's crew app reads (lib/appointments/wire.ts).
+MAIN_AP_COLS=$(git show origin/main:lib/appointments/wire.ts | node -e "
+  const s = require('fs').readFileSync(0, 'utf8');
+  const m = s.match(/CREW_APPOINTMENT_COLUMNS =([\s\S]*?);/);
+  console.log(m ? eval(m[1]) : 'appointment_id');")
 q $A "insert into auth.users (id) values ('00000000-0000-0000-0000-00000000f0c1'), ('00000000-0000-0000-0000-00000000f0c2');
       insert into profiles (id, role, full_name) values ('00000000-0000-0000-0000-00000000f0c1', 'crew', 'Release crew'), ('00000000-0000-0000-0000-00000000f0c2', 'office', 'Release office')" >/dev/null
 for who in 00000000-0000-0000-0000-00000000f0c1 00000000-0000-0000-0000-00000000f0c2; do
@@ -128,11 +205,21 @@ select $MAIN_COLS from crew_job_view
  order by scheduled_start asc nulls last, job_id, area_sort limit 1000;
 select key, value from app_settings;
 select id, status, scheduled_start, scheduled_days, started_at, completed_at, revenue, crew_id from jobs limit 1;
+select $MAIN_AP_COLS from crew_appointment_view order by starts_at, appointment_id limit 200;
 SQL
-  echo "  main's crew jobs query, settings read and job read run as $(q $A "select role from profiles where id = '$who'")"
+  echo "  main's crew jobs query, settings read, job read and crew bookings query run as $(q $A "select role from profiles where id = '$who'")"
 done
 q $A "delete from profiles where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2'); delete from auth.users where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2')" >/dev/null
 
+# The made-up bookings out again (the SQL tests import December bookings of their own), and the
+# setting the migration turned on for them: the SQL tests start where a fresh database starts.
+q $A "begin;
+      delete from job_bookings where appointment_id in (select id from appointments where content_hash like 'release-%');
+      delete from jobs j where j.quote_id is null and not exists (select 1 from job_bookings b where b.job_id = j.id);
+      delete from appointments where content_hash like 'release-%';
+      delete from crews where id = '00000000-0000-0000-0000-00000000fca1';
+      delete from app_settings where key = 'schedule.source';
+      commit;" >/dev/null
 echo "  SQL tests on this database (after tests/sql/01_grants.sql, as npm run test:db does):"
 apply_file $A tests/sql/01_grants.sql
 for t in tests/sql/*.test.sql; do psql "$(url $A)" -q -v ON_ERROR_STOP=1 -o /dev/null -f "$t" && echo "    ok $t"; done

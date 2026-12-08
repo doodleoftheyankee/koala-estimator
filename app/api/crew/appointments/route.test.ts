@@ -32,7 +32,7 @@ const db = vi.hoisted(() => ({
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => {
     const q: Record<string, unknown> = {};
-    for (const m of ['select', 'eq', 'in', 'gte', 'lt', 'order', 'limit']) {
+    for (const m of ['select', 'eq', 'in', 'is', 'gte', 'lt', 'order', 'limit']) {
       q[m] = (...args: unknown[]) => {
         db.calls.push([m, ...args]);
         return q;
@@ -139,6 +139,8 @@ describe('GET /api/crew/appointments', () => {
       ['select', CREW_APPOINTMENT_COLUMNS],
       ['gte', 'starts_at', '2026-12-01T05:00:00.000Z'],
       ['lt', 'starts_at', '2026-12-09T05:00:00.000Z'],
+      // A booking that is part of a job comes as that job (GET /api/crew/jobs): one card per house.
+      ['is', 'job_id', null],
       ['order', 'starts_at', { ascending: true }],
       ['order', 'appointment_id'],
       ['limit', 500],

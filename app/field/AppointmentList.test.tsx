@@ -1,5 +1,5 @@
 // The booked visits on the field app's home, rendered from the phone's copy as it first paints:
-// Today / Tomorrow / Later this week, each card with its time, customer, address, service, flash
+// This week / Later / Visited, no estimate yet, each card with its time, customer, address, service, flash
 // message, notes and answers, Call and Directions, and Start estimate or Open estimate. Made-up
 // people, 555 numbers and streets only.
 import { createElement } from 'react';
@@ -45,7 +45,10 @@ const cache: CachedAppointments = {
     }),
     visit(2, '2026-12-02T19:30:00.000Z', '2026-12-02', { customer: { name: '', firstName: '', lastName: '', phone: null, email: null } }),
     visit(3, '2026-12-04T15:00:00.000Z', '2026-12-04', { address: { street: '', street2: '', city: '', state: '', zip: '' } }),
-    visit(4, '2026-11-30T15:00:00.000Z', '2026-11-30'), // yesterday: an old copy
+    visit(4, '2026-11-30T15:00:00.000Z', '2026-11-30'), // yesterday, no estimate yet
+    visit(5, '2026-12-23T15:00:00.000Z', '2026-12-23'), // in three weeks
+    visit(6, '2026-11-20T15:00:00.000Z', '2026-11-20'), // more than 7 days ago: an old copy
+    visit(7, '2026-11-29T15:00:00.000Z', '2026-11-29', { estimateId: 'b7000000-0000-0000-0000-000000000007' }), // visited, has its estimate
   ],
 };
 
@@ -57,13 +60,18 @@ function render(props: Partial<Parameters<typeof AppointmentSection>[0]> = {}): 
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
 describe('booked visits on the field app home', () => {
-  it('groups by business day, in time order; a past day is not shown', () => {
+  it('This week, Later (to 30 days ahead), then the past week\'s visits with no estimate yet, in time order', () => {
     const t = text(render());
-    expect(t).toContain('Booked visits 3 Today');
-    const order = ['Today', 'Pat Example1', 'Tomorrow', 'No name on the booking', 'Later this week', 'Pat Example3'].map((s) => t.indexOf(s));
+    expect(t).toContain('Booked visits 5 This week');
+    const order = ['This week', 'Pat Example1', 'No name on the booking', 'Pat Example3', 'Later', 'Pat Example5', 'Visited, no estimate yet', 'Pat Example4'].map((s) =>
+      t.indexOf(s),
+    );
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(t).not.toContain('Pat Example4');
+    expect(t).toContain('Wed, Dec 23 · 10:00 AM');
+    expect(t).toContain('Yesterday · 10:00 AM');
+    expect(t).not.toContain('Pat Example6');
+    expect(t).not.toContain('Pat Example7');
   });
 
   it('each card: time and length, arrival window, customer, street and town, service', () => {
@@ -96,15 +104,19 @@ describe('booked visits on the field app home', () => {
 
   it('Start estimate, or Open estimate once one was started from the visit on this phone (or linked)', () => {
     let t = text(render());
-    expect(t.match(/Start estimate/g)).toHaveLength(3);
+    expect(t.match(/Start estimate/g)).toHaveLength(5);
     expect(t).not.toContain('Open estimate');
     const estimates = [{ id: 'e1', updatedAt: '2026-12-01T14:10:00.000Z', draft: { appointmentId: id(1) } as never }];
     t = text(render({ estimates }));
-    expect(t.match(/Start estimate/g)).toHaveLength(2);
+    expect(t.match(/Start estimate/g)).toHaveLength(4);
     expect(t.match(/Open estimate/g)).toHaveLength(1);
     const linked = { ...cache, items: cache.items.map((a) => (a.id === id(2) ? { ...a, estimateId: 'b7000000-0000-0000-0000-000000000001' } : a)) };
     t = text(render({ cache: linked, estimates }));
     expect(t.match(/Open estimate/g)).toHaveLength(2);
+    // A visited visit started on this phone leaves the list.
+    t = text(render({ estimates: [...estimates, { id: 'e4', updatedAt: '2026-12-01T14:20:00.000Z', draft: { appointmentId: id(4) } as never }] }));
+    expect(t).not.toContain('Visited, no estimate yet');
+    expect(t).not.toContain('Pat Example4');
   });
 
   it('a long link or code on the card wraps inside it (never cut off at the card edge on a phone)', () => {
@@ -144,9 +156,9 @@ describe('booked visits on the field app home', () => {
     expect(text(render({ online: false }))).toContain('Booked visits as of Dec 1 · 9:58 AM');
   });
 
-  it('nothing at all with no copy, or no visit from today on', () => {
+  it('nothing at all with no copy, or no visit to show', () => {
     expect(render({ cache: null })).toBe('');
-    expect(render({ cache: { ...cache, items: [cache.items[3]!] } })).toBe('');
+    expect(render({ cache: { ...cache, items: [cache.items[5]!, cache.items[6]!] } })).toBe('');
     expect(render({ cache: { ...cache, items: [] } })).toBe('');
     // Before the phone's copy is read: nothing (no flash of an empty section).
     expect(renderToStaticMarkup(createElement(AppointmentList, { userId: 'u1', online: true, now: NOW, estimates: null, onAppointment: () => undefined }))).toBe('');
@@ -154,7 +166,27 @@ describe('booked visits on the field app home', () => {
 
   it('no heading that a test or a screen reader could take for the Estimates title', () => {
     const headings = [...render().matchAll(/<h[1-6][^>]*>(.*?)<\/h[1-6]>/g)].map((m) => m[1]!.replace(/<[^>]+>/g, ''));
-    expect(headings).toEqual(['Booked visits', 'Today', 'Tomorrow', 'Later this week']);
+    expect(headings).toEqual(['Booked visits', 'This week', 'Later', 'Visited, no estimate yet']);
     expect(headings.some((h) => /estimates/i.test(h))).toBe(false);
+  });
+});
+
+describe('a visit whose estimate the owner or the office made', () => {
+  it('says so with no Start estimate, and is not under Visited, no estimate yet', () => {
+    const html = render({
+      cache: {
+        fetchedAt: cache.fetchedAt,
+        items: [
+          visit(8, '2026-11-30T15:00:00.000Z', '2026-11-30', { estimateElsewhere: true }), // visited, the owner's estimate
+          visit(9, '2026-12-02T15:00:00.000Z', '2026-12-02', { estimateElsewhere: true }), // tomorrow, the office's estimate
+        ],
+      },
+    });
+    const t = text(html);
+    expect(t).not.toContain('Visited, no estimate yet');
+    expect(t).not.toContain('Pat Example8');
+    expect(t).toContain('Pat Example9');
+    expect(t).toContain('Someone else started the estimate for this visit.');
+    expect(t).not.toContain('Start estimate');
   });
 });

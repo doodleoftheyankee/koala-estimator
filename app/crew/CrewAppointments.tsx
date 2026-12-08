@@ -97,12 +97,31 @@ function InstallCard({ appt }: { appt: CrewAppointment }) {
           <span className="inline-flex min-h-12 items-center justify-center rounded-control px-3 text-center text-[15px] font-semibold text-ink-2">No phone on file</span>
         )}
       </div>
-      {appt.service ? <p className="text-[16.5px] font-bold text-ink [overflow-wrap:anywhere]">{appt.service}</p> : null}
-      {appt.parts.length ? (
+      <BookingWords booking={appt} />
+    </div>
+  );
+}
+
+/**
+ * What a booking says for the crew: the service, the parts the office shows crews (each with how
+ * many times the booking lists it), the flash message, the booking's notes and its answers. Also
+ * the scope of a job booked in ServiceMinder with no Koala quote yet (app/crew/JobDetail.tsx).
+ */
+export function BookingWords({
+  booking,
+  showService = true,
+}: {
+  booking: Pick<CrewAppointment, 'service' | 'parts' | 'notes' | 'flashMessage' | 'customFields'>;
+  showService?: boolean;
+}) {
+  return (
+    <>
+      {showService && booking.service ? <p className="text-[16.5px] font-bold text-ink [overflow-wrap:anywhere]">{booking.service}</p> : null}
+      {booking.parts.length ? (
         <div>
           <SignLabel as="h4">Parts</SignLabel>
           <ul className="mt-1.5 divide-y divide-line overflow-hidden rounded-control border-[length:var(--bw)] border-solid border-line" aria-label="Parts">
-            {appt.parts.map((p, i) => (
+            {booking.parts.map((p, i) => (
               <li key={`${i}:${p.name}`} className="flex min-h-11 items-center gap-3 px-3 py-2">
                 <span className="min-w-0 flex-1 text-[16.5px] leading-snug font-bold text-ink [overflow-wrap:anywhere]">{p.name}</span>
                 <PartCount count={p.count} />
@@ -111,16 +130,16 @@ function InstallCard({ appt }: { appt: CrewAppointment }) {
           </ul>
         </div>
       ) : null}
-      {appt.flashMessage || appt.notes || appt.customFields.length ? (
+      {booking.flashMessage || booking.notes || booking.customFields.length ? (
         <div className="space-y-2">
-          {appt.flashMessage ? <Note who="Heads up" text={appt.flashMessage} /> : null}
-          {appt.notes ? <Note who="Booking notes" text={appt.notes} /> : null}
-          {appt.customFields.map((f, i) => (
+          {booking.flashMessage ? <Note who="Heads up" text={booking.flashMessage} /> : null}
+          {booking.notes ? <Note who="Booking notes" text={booking.notes} /> : null}
+          {booking.customFields.map((f, i) => (
             <Note key={`${i}:${f.label}`} who={f.label} text={f.value} />
           ))}
         </div>
       ) : null}
-    </div>
+    </>
   );
 }
 

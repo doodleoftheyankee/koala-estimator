@@ -9,17 +9,22 @@
 // not things to load, and are left out, and so is a material line whose quantity the estimator set
 // to 0 (nothing of it is installed; the engine keeps the line so the quantity can be changed back).
 // A day is the job's scheduled start date in the business time zone (lib/jobs/dates.ts); a job
-// planned over several days loads on its first day only.
+// planned over several days loads on its first day only. Its days on site are the days booked in
+// ServiceMinder when they are its schedule (a Friday and a Monday: nobody on site on the Saturday),
+// else its planned days in a row from its start.
 //
 // A tick on the phone holds the amount it was ticked at, so a material ticked at 20 bags is not
 // "loaded" once the day says 50 (a job moved onto the day after the crew ticked it).
 //
-// Built from the crew app's own copy of its jobs (crew_job_view: quantities and words only, never a
-// price), so it works with no signal. Pure.
+// A job booked in ServiceMinder with no Koala quote yet has no signed scope: its booking's parts
+// (names only, the booking gives no amounts) are listed under the job instead, never added up.
+//
+// Built from the crew app's own copy of its jobs (crew_job_view and crew_booked_job_view:
+// quantities and words only, never a price), so it works with no signal. Pure.
 import { PRODUCTS, type ProductCode, type ProductUnit } from '@/lib/pricing';
 import { num } from '@/lib/format';
 import { withoutPrices, type CrewJob } from './crew';
-import { addDays, daysBetween, isYmd } from './dates';
+import { addDays, dayLabel, daysBetween, isYmd, nyDate } from './dates';
 import type { JobStatus } from './status';
 
 // ---------------------------------------------------------------------------
@@ -29,6 +34,7 @@ import type { JobStatus } from './status';
 /** What the load list reads of a crew job (CrewJob, or a job cached before notes existed). */
 export type LoadSourceJob = Pick<CrewJob, 'jobId' | 'status' | 'scheduledStart' | 'scheduledDays' | 'address' | 'customer' | 'areas'> & {
   notes?: CrewJob['notes'];
+  booking?: CrewJob['booking'];
 };
 
 /** One material to load: the sum over areas and jobs, rounded up to a whole unit. */
@@ -68,6 +74,12 @@ export interface LoadJob {
   day: number;
   days: number;
   notes: CrewNotes;
+  /**
+   * Booked in ServiceMinder with no signed scope (no Koala quote yet): its booking's parts, by name
+   * (no amounts), are what it needs. Empty for a signed job.
+   */
+  parts: Array<{ name: string; count: number }>;
+  bookedOnly: boolean;
 }
 
 export interface DayLoad {
@@ -92,11 +104,70 @@ export function jobDays(job: Pick<LoadSourceJob, 'scheduledDays'>): number {
   return d !== null && Number.isFinite(d) && d > 1 ? Math.ceil(d - 1e-9) : 1;
 }
 
+type DaysOf = Pick<LoadSourceJob, 'scheduledStart' | 'scheduledDays' | 'booking'>;
+
+/**
+ * The days the job is on site (YYYY-MM-DD, in order): the days booked in ServiceMinder when they
+ * are the job's schedule (as many as its days, the first its start), so a Friday and a Monday are
+ * those two days; else (no booking, or one no longer in ServiceMinder) its days in a row from its
+ * start. None without a start. (crew_booked_job_view gives a job not completed the days its
+ * bookings still book, a started one too, as its start and days.)
+ */
+export function siteDays(job: DaysOf): string[] {
+  const start = job.scheduledStart;
+  if (!start || !isYmd(start)) return [];
+  const n = jobDays(job);
+  const booked = [...new Set(job.booking?.days ?? [])].filter(isYmd).sort();
+  if (booked.length === n && booked[0] === start) return booked;
+  return Array.from({ length: n }, (_, i) => addDays(start, i));
+}
+
 /** Which day of the job `date` is (1 = its scheduled start), or null when the job is not on site that day. */
-export function dayOfJob(job: Pick<LoadSourceJob, 'scheduledStart' | 'scheduledDays'>, date: string): number | null {
-  if (!job.scheduledStart || !isYmd(job.scheduledStart) || !isYmd(date)) return null;
-  const day = daysBetween(job.scheduledStart, date) + 1;
-  return day >= 1 && day <= jobDays(job) ? day : null;
+export function dayOfJob(job: DaysOf, date: string): number | null {
+  if (!isYmd(date)) return null;
+  const i = siteDays(job).indexOf(date);
+  return i >= 0 ? i + 1 : null;
+}
+
+/** The job's days when they are not in a row ("Fri, Dec 11 + Mon, Dec 14"); null when they are (say "N days" from the start). */
+export function splitDaysText(job: DaysOf, today: string): string | null {
+  const days = siteDays(job);
+  const inRow = days.every((d, i) => i === 0 || daysBetween(days[i - 1]!, d) === 1);
+  return inRow ? null : days.map((d) => dayLabel(d, today)).join(' + ');
+}
+
+/** "today" / "yesterday" read better mid-sentence; dates stay as they are. */
+const relative = (label: string) => (/^(Today|Tomorrow|Yesterday)$/.test(label) ? label.toLowerCase() : label);
+
+/**
+ * When a crew job card says the job is: "Completed today"; its days ("Tomorrow · 2 days", or "Fri,
+ * Dec 11 + Mon, Dec 14" when they are not in a row); for a started job on no day of the reading
+ * crew's (ServiceMinder gave its days to another crew), when it started; else "Not scheduled yet".
+ */
+export function jobCardWhen(
+  job: DaysOf & Pick<LoadSourceJob, 'status'> & { startedAt: string | null; completedAt: string | null },
+  today: string,
+): string {
+  if (job.status === 'completed' && job.completedAt) return `Completed ${relative(dayLabel(nyDate(job.completedAt), today))}`;
+  if (job.scheduledStart) {
+    return (
+      splitDaysText(job, today) ??
+      `${dayLabel(job.scheduledStart, today)}${job.scheduledDays ? ` · ${job.scheduledDays} day${job.scheduledDays === 1 ? '' : 's'}` : ''}`
+    );
+  }
+  if (job.status === 'in_progress' && job.startedAt) return `Started ${relative(dayLabel(nyDate(job.startedAt), today))}`;
+  return 'Not scheduled yet';
+}
+
+/**
+ * "Booked on Wed, Dec 9" on a job's booking card: the days its bookings book, where the job's own
+ * line does not say them: more than one day, or a job started or completed (its line says when the
+ * crew started or finished, so the day ServiceMinder has it on now shows here). Null otherwise.
+ */
+export function bookedOnLine(job: { status: JobStatus; booking?: { days: readonly string[] } | null }, today: string): string | null {
+  const days = job.booking?.days ?? [];
+  if (days.length === 0 || (days.length === 1 && job.status === 'scheduled')) return null;
+  return `Booked on ${days.map((d) => dayLabel(d, today)).join(', ')}`;
 }
 
 /** The YYYY-MM-DD dates a load list is shown for: today and tomorrow (business time zone). */
@@ -164,14 +235,49 @@ export function notesOf(job: Pick<LoadSourceJob, 'notes'>): CrewNotes {
   return { estimator: job.notes?.estimator ?? null, office: job.notes?.office ?? null };
 }
 
-const asLoadJob = (job: LoadSourceJob, day: number): LoadJob => ({
+/** A job booked in ServiceMinder with no signed scope to load from (no Koala quote yet). */
+export function isBookedOnly(job: Pick<LoadSourceJob, 'areas' | 'booking'>): boolean {
+  return job.areas.length === 0 && Boolean(job.booking);
+}
+
+/**
+ * The parts a booked-only job needs on `date`: those of its booking for that day (a day 2 booked as
+ * its own appointment lists its own parts), else the booking's (a job cached before the phone had
+ * each booking, or a day with none of its own).
+ */
+export function bookedPartsOn(job: Pick<LoadSourceJob, 'booking'>, date: string): Array<{ name: string; count: number }> {
+  const ofDay = job.booking?.perBooking?.find((b) => b.days.includes(date));
+  return (ofDay?.parts ?? job.booking?.parts ?? []).map((p) => ({ name: withoutPrices(p.name), count: p.count })).filter((p) => p.name !== '');
+}
+
+/**
+ * A booking's house when it is not the job's street (a day booked at another house or unit, which
+ * a started job keeps, flagged for the office): null for the job's own house, spelled alike or not
+ * (case, spaces and punctuation aside), and for a booking a phone cached before it had its house.
+ */
+export function otherAddress(jobStreet: string, booking: { address?: string | null }): string | null {
+  const at = booking.address?.trim();
+  if (!at) return null;
+  const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return key(at) === key(jobStreet) ? null : at;
+}
+
+/** The street a job is at on `date`: that day's booking's when it names another house, else the job's. */
+export function streetOn(job: Pick<LoadSourceJob, 'address' | 'booking'>, date: string): string {
+  const ofDay = job.booking?.perBooking?.find((b) => b.days.includes(date));
+  return (ofDay ? otherAddress(job.address.street, ofDay) : null) ?? job.address.street;
+}
+
+const asLoadJob = (job: LoadSourceJob, day: number, date: string): LoadJob => ({
   jobId: job.jobId,
   status: job.status,
   customer: job.customer.name,
-  street: job.address.street,
+  street: streetOn(job, date),
   day,
   days: jobDays(job),
   notes: notesOf(job),
+  parts: isBookedOnly(job) ? bookedPartsOn(job, date) : [],
+  bookedOnly: isBookedOnly(job),
 });
 
 /** One job's load list ("What to bring" on its page): all of its materials, whatever the day. */
@@ -196,9 +302,9 @@ export function dayLoadList(jobs: readonly LoadSourceJob[], date: string): DayLo
   const continuing = onSite.filter((x) => x.day !== null && x.day > 1).sort((a, b) => order(a.job, b.job));
   return {
     date,
-    jobs: starting.map((j) => asLoadJob(j, 1)),
+    jobs: starting.map((j) => asLoadJob(j, 1, date)),
     lines: sumMaterials(starting),
-    continuing: continuing.map((x) => asLoadJob(x.job, x.day!)),
+    continuing: continuing.map((x) => asLoadJob(x.job, x.day!, date)),
   };
 }
 

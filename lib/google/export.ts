@@ -40,6 +40,38 @@ export interface JobRow {
     property: { street: string; city: string; zip: string } | null;
   } | null;
   actuals: Array<{ area_id: string | null; product: string | null; actual_material_qty: Num; actual_hours: Num; verified_at: string | null }>;
+  /** Its ServiceMinder bookings (a job booked there with no Koala estimate is known by them). */
+  bookings?: Array<{ appointment: JobBookingRow | JobBookingRow[] | null }> | null;
+}
+
+export interface JobBookingRow {
+  kind: string;
+  status: string;
+  starts_at: string;
+  service: string;
+  customer_name: string | null;
+  phone: string | null;
+  street: string | null;
+  street2: string | null;
+  city: string | null;
+  zip: string | null;
+}
+
+/** The booking a job shows: the earliest still booked, else the latest (as the office pages pick it). */
+function shownBooking(j: JobRow): JobBookingRow | null {
+  const all = (j.bookings ?? []).flatMap((b) => {
+    const a = one(b.appointment);
+    return a ? [a] : [];
+  });
+  const sorted = all.sort((a, b) => (Date.parse(a.starts_at) || 0) - (Date.parse(b.starts_at) || 0));
+  return sorted.find((a) => a.kind === 'install' && a.status === 'scheduled') ?? sorted[sorted.length - 1] ?? null;
+}
+
+const clean = (v: string | null | undefined) => (v ?? '').replace(/\s+/g, ' ').trim();
+function bookingAddress(a: JobBookingRow): string {
+  const street = [clean(a.street), clean(a.street2)].filter(Boolean).join(', ');
+  const town = [clean(a.city), clean(a.zip)].filter(Boolean).join(' ');
+  return [street, town].filter(Boolean).join(', ');
 }
 
 export interface PricingRefs {
@@ -104,19 +136,25 @@ export function buildGoogleExport(args: { estimates: EstimateRow[]; jobs: JobRow
       .map((l) => `${label(PRODUCT_LABELS, l.product)} ${Math.round((l.qty ?? 0) * 10) / 10} ${l.unit === 'bag' ? 'bags' : (l.unit ?? '').replace('_', ' ')}`)
       .join('; ');
     const estHours = lines.filter((l) => l.kind === 'labor' || l.kind === 'removal').reduce((s, l) => s + (l.hours ?? 0), 0);
-    const actualHours = j.actuals.reduce((s, a) => s + (n(a.actual_hours) ?? 0), 0);
+    // The areas' person-hours; the whole job's only when no area has any (a job booked with no
+    // Koala quote). Hours entered on the whole job before the office linked a quote, and on its
+    // areas since, are the same work: never added together.
+    const areaHours = j.actuals.filter((a) => a.area_id !== null && n(a.actual_hours) !== null);
+    const actualHours = (areaHours.length ? areaHours : j.actuals).reduce((s, a) => s + (n(a.actual_hours) ?? 0), 0);
+    // A job booked in ServiceMinder with no Koala estimate: who and where come from its booking.
+    const booking = est ? null : shownBooking(j);
     return {
       id: j.id,
-      customer: name(c),
-      phone: c?.phone ?? '',
-      address: p ? `${p.street}, ${p.city} ${p.zip}` : '',
+      customer: booking ? clean(booking.customer_name) : name(c),
+      phone: booking ? clean(booking.phone) : (c?.phone ?? ''),
+      address: booking ? bookingAddress(booking) : p ? `${p.street}, ${p.city} ${p.zip}` : '',
       crew: one(j.crew)?.name ?? '',
       status: j.status,
       start: j.scheduled_start ?? '',
       days: n(j.scheduled_days),
       signedTier: label(TIER_LABELS, q?.signed_tier),
       revenue: n(j.revenue),
-      scope,
+      scope: scope || (booking ? clean(booking.service) : ''),
       estHours: Math.round(estHours * 10) / 10,
       actualHours: j.actuals.length ? Math.round(actualHours * 10) / 10 : null,
       hoursVariance: j.actuals.length && estHours > 0 ? Math.round(((actualHours - estHours) / estHours) * 1000) / 1000 : null,

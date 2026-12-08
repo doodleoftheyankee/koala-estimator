@@ -181,6 +181,8 @@ export interface AppointmentListItem {
   estimateId: string | null;
   /** An estimate was started from the visit, but not one the viewer may open (another estimator's). */
   estimateElsewhere: boolean;
+  /** The job an install booking is part of (owner and office; null for everyone else). */
+  jobId: string | null;
 }
 
 export interface ImportCounts {

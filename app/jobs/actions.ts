@@ -2,11 +2,26 @@
 // Office/owner actions on jobs. Every action re-checks the caller's role, validates with zod,
 // and writes with the signed-in user's client so staff RLS and the audit triggers apply.
 import { revalidatePath } from 'next/cache';
+import { redirect, RedirectType } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import { getSessionProfile, type SessionProfile } from '@/lib/server/auth';
 import { actionRefusal } from '@/lib/server/actionAuth';
 import { failure, formToObject, parseWith, success, UNIQUE_VIOLATION, type ActionResult } from '@/lib/admin/forms';
-import { actualCosts, actualForm, actualValues, crewNotesForm, excludeForm, jobIdForm, scheduleForm, statusForm, valuesChanged } from '@/lib/jobs/forms';
+import {
+  actualCosts,
+  actualForm,
+  actualValues,
+  crewNotesForm,
+  excludeForm,
+  jobIdForm,
+  linkQuoteForm,
+  scheduleForm,
+  splitBookingForm,
+  statusForm,
+  unlinkQuoteForm,
+  valuesChanged,
+} from '@/lib/jobs/forms';
+import { FOLLOWS_BOOKING_TEXT } from '@/lib/jobs/booked';
 import { JOB_STATUS_LABELS } from '@/lib/jobs/status';
 
 type Db = Awaited<ReturnType<typeof createClient>>;
@@ -31,6 +46,8 @@ export async function saveSchedule(_prev: ActionResult | null, fd: FormData): Pr
   if (!parsed.ok) return failure(parsed.error);
   const { id, crew_id, scheduled_start, scheduled_days } = parsed.data;
   const res = await s.db.from('jobs').update({ crew_id, scheduled_start, scheduled_days }).eq('id', id).select('id');
+  // A job booked in ServiceMinder keeps the booking's date and crew (the database refuses the change).
+  if (res.error?.code === '22023') return failure(FOLLOWS_BOOKING_TEXT);
   if (res.error) return failure(`Saving the schedule failed: ${res.error.message}`);
   if (!res.data?.length) return failure('That job was not found.');
   refresh(id);
@@ -69,7 +86,99 @@ export async function changeStatus(_prev: ActionResult | null, fd: FormData): Pr
     return failure(`Changing the status failed: ${res.error.message}`);
   }
   refresh(id);
+  // Reopened beside a job of the same install booked meanwhile: the two are one job now, and it may
+  // be the other one (the one with the signed quote). Open the job that stays.
+  const stays = (res.data as { id?: string | null } | null)?.id ?? id;
+  if (stays !== id) {
+    refresh(stays);
+    redirect(`/jobs/${stays}`, RedirectType.replace);
+  }
   return success(`Marked ${JOB_STATUS_LABELS[status].toLowerCase()}.`);
+}
+
+/**
+ * Puts a signed quote on a booked job (link_job_quote: owner and office, audited): the job's quote,
+ * estimate and price only. Its date, days and crew keep following the booking, and no job is made,
+ * merged or deleted, so the crew's phone keeps the same job.
+ */
+export async function linkQuote(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  const s = await staff();
+  if (!s) return failure(await actionRefusal(NOT_STAFF));
+  const parsed = parseWith(linkQuoteForm, formToObject(fd));
+  if (!parsed.ok) return failure(parsed.error);
+  const { job_id, quote_id } = parsed.data;
+  const res = await s.db.rpc('link_job_quote', { p_job: job_id, p_quote: quote_id });
+  if (res.error) {
+    if (res.error.code === 'P0002') return failure('That job or quote was not found. Reload the page.');
+    if (res.error.code === '42501') return failure(NOT_STAFF);
+    if (res.error.code === '22023') {
+      if (/already has a quote/.test(res.error.message)) return failure('This job already has a quote. Unlink it on the job’s page first.');
+      if (/on another job/.test(res.error.message)) return failure('That quote is on another job already. Unlink it there first.');
+      if (/cancelled/.test(res.error.message)) return failure('This job is cancelled. Reopen it first, or link the quote to the job booked now.');
+      return failure('Only a signed quote can go on a job.');
+    }
+    return failure(`Linking the quote failed: ${res.error.message}`);
+  }
+  const from = (res.data as { from_job?: string | null } | null)?.from_job ?? null;
+  refresh(job_id);
+  if (from) revalidatePath(`/jobs/${from}`);
+  return success('Quote linked. The crew sees the signed scope on this job after their next sync.');
+}
+
+/**
+ * Makes one booking of a booked job a job of its own (split_job_booking: owner and office, audited),
+ * so a second signed quote for the same house, booked the same week, can be linked to it. The two
+ * jobs are never merged again; neither is deleted, so a crew phone keeps the job it has. Opens the
+ * new job, where its Possible match lists the quote.
+ */
+export async function splitBooking(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  const s = await staff();
+  if (!s) return failure(await actionRefusal(NOT_STAFF));
+  const parsed = parseWith(splitBookingForm, formToObject(fd));
+  if (!parsed.ok) return failure(parsed.error);
+  const { job_id, appointment_id } = parsed.data;
+  const res = await s.db.rpc('split_job_booking', { p_job: job_id, p_appointment: appointment_id });
+  if (res.error) {
+    if (res.error.code === 'P0002') return failure('That job or booking was not found. Reload the page.');
+    if (res.error.code === '42501') return failure(NOT_STAFF);
+    if (res.error.code === '22023') {
+      if (/at least one/.test(res.error.message)) return failure('A job keeps at least one booking.');
+      if (/began on/.test(res.error.message)) return failure('The crew started this job: it keeps the day it began on.');
+      if (/no longer in ServiceMinder/.test(res.error.message)) return failure('That booking is no longer in ServiceMinder. Import again, then reload the page.');
+      return failure('Only a job not completed or cancelled can be split. Reload the page.');
+    }
+    return failure(`Making the booking a job of its own failed: ${res.error.message}`);
+  }
+  const created = typeof res.data === 'string' ? res.data : null;
+  refresh(job_id);
+  if (!created) return success('Done. Reload the page.');
+  refresh(created);
+  redirect(`/jobs/${created}`, RedirectType.push);
+}
+
+/**
+ * Takes the quote off a booked job (unlink_job_quote: owner and office, audited). The job keeps its
+ * booking, date and crew; the signed quote waits on Jobs for its booking again, and Koala never
+ * puts it back on this job by itself.
+ */
+export async function unlinkQuote(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  const s = await staff();
+  if (!s) return failure(await actionRefusal(NOT_STAFF));
+  const parsed = parseWith(unlinkQuoteForm, formToObject(fd));
+  if (!parsed.ok) return failure(parsed.error);
+  const { job_id } = parsed.data;
+  const res = await s.db.rpc('unlink_job_quote', { p_job: job_id });
+  if (res.error) {
+    if (res.error.code === 'P0002') return failure('That job was not found. Reload the page.');
+    if (res.error.code === '42501') return failure(NOT_STAFF);
+    if (res.error.code === '22023') {
+      if (/areas/.test(res.error.message)) return failure('The crew already entered actuals on this quote’s areas, so it stays on this job.');
+      return failure('A job signed in Koala with no booking keeps its quote.');
+    }
+    return failure(`Unlinking the quote failed: ${res.error.message}`);
+  }
+  refresh(job_id);
+  return success('Quote unlinked. It waits on Jobs for its booking again; this job keeps its booking, date and crew.');
 }
 
 /**
@@ -106,7 +215,8 @@ export async function saveActual(_prev: ActionResult | null, fd: FormData): Prom
     if (job.error || !job.data) return failure('That job was not found.');
     if (f.area_id) {
       // The table only checks that the area exists; make sure it is this job's.
-      const estimateId = (job.data as { estimate_id: string }).estimate_id;
+      const estimateId = (job.data as { estimate_id: string | null }).estimate_id;
+      if (!estimateId) return failure('This job has no Koala estimate, so it has no areas. Enter the whole job’s numbers instead.');
       const area = await s.db.from('estimate_areas').select('id').eq('id', f.area_id).eq('estimate_id', estimateId).maybeSingle();
       if (area.error || !area.data) return failure('That area is not part of this job.');
     }

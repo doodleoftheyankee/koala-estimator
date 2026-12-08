@@ -15,7 +15,7 @@ import {
   type RemovedNotice,
 } from '@/lib/offline/db';
 import { setLookupViewer } from '@/lib/offline/roofLookup';
-import { AuthRequiredError, fetchEstimate, isReachable, onReachChange, refreshAppointments, refreshBundle, syncAll } from '@/lib/offline/sync';
+import { AuthRequiredError, fetchAppointment, fetchEstimate, isReachable, onReachChange, refreshAppointments, refreshBundle, syncAll } from '@/lib/offline/sync';
 import { draftFromAppointment } from '@/lib/field/appointmentDraft';
 import { appointmentAction, localEstimatesByAppointment, missingEstimateNotice } from '@/lib/field/appointments';
 import { bundleForNewEstimate, newEstimatePlace } from '@/lib/field/newPlace';
@@ -115,6 +115,7 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
       try {
         const mine = await db().estimates.where('ownerId').equals(profile.userId).toArray();
         const action = appointmentAction(appt, localEstimatesByAppointment(mine));
+        if (action.kind === 'elsewhere') return; // its card offers no button
         if (action.kind === 'start') {
           await createEstimate(appt);
           return;
@@ -147,14 +148,17 @@ export function FieldApp({ profile }: { profile: CachedProfile }) {
       const apptId = params.get('appt');
       if (params.get('new') === '1') await createEstimate();
       else if (apptId) {
-        // A booked visit's link: from the phone's copy, downloaded first when it is not there yet.
+        // A booked visit's link: from the phone's copy, downloaded first when it is not there yet,
+        // else that one visit (the owner or the office starting from someone else's on the Schedule).
         const find = async () => (await getCachedAppointments(profile.userId))?.items.find((a) => a.id === apptId) ?? null;
+        const signedOutOn = (e: unknown) => {
+          if (e instanceof AuthRequiredError) setSignedOut(true);
+          return null;
+        };
         let appt = await find();
         if (!appt && navigator.onLine) {
-          await refreshAppointments(profile.userId).catch((e) => {
-            if (e instanceof AuthRequiredError) setSignedOut(true);
-          });
-          appt = await find();
+          await refreshAppointments(profile.userId).catch(signedOutOn);
+          appt = (await find()) ?? (await fetchAppointment(apptId).catch(signedOutOn));
         }
         if (cancelled) return;
         if (appt) await fromAppointment(appt);

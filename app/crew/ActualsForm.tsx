@@ -3,9 +3,9 @@
 // job-level row. Estimates appear as placeholders. Never shows prices or costs.
 import { naturalKey, PRODUCT_LABELS, UNIT_LABELS, type CrewJob } from '@/lib/jobs/crew';
 import type { LocalActuals } from '@/lib/offline/crewDb';
-import { expectedRows, missingFor, type ExpectedRow, type RowValues } from '@/lib/offline/crewSyncCore';
+import { expectedRows, jobHoursShown, missingFor, notInJob, rowHasValue, type ExpectedRow, type RowValues } from '@/lib/offline/crewSyncCore';
 import { num } from '@/lib/format';
-import { Card, Field, Input, Textarea } from '@/components/ui';
+import { Button, Card, Field, Input, Textarea } from '@/components/ui';
 import { NumberInput } from '@/components/NumberInput';
 
 const EMPTY: RowValues = { materialQty: null, hours: null, crewSize: null, driveMinutes: null, days: null, notes: null };
@@ -24,9 +24,11 @@ export function ActualsForm({
   const locked = draft.syncState === 'locked';
   const expected = expectedRows(job);
   const known = new Set(expected.map((e) => e.key));
-  // Rows beyond the signed scope (entered by the office, or an older scope): still editable.
+  // Rows of an area the job no longer has (the office took its quote off): kept here, never sent.
+  const gone = draft.rows.filter((r) => notInJob(job, r) && rowHasValue(values[naturalKey(r.areaId, r.product)] ?? r));
+  // Rows beyond the signed scope (entered by the office, or another product of an area): still editable.
   const extras: ExpectedRow[] = draft.rows
-    .filter((r) => !known.has(naturalKey(r.areaId, r.product)) && r.areaId !== null && r.product !== null)
+    .filter((r) => !known.has(naturalKey(r.areaId, r.product)) && r.areaId !== null && r.product !== null && !notInJob(job, r))
     .map((r) => ({
       key: naturalKey(r.areaId, r.product),
       areaId: r.areaId,
@@ -37,10 +39,14 @@ export function ActualsForm({
       estQty: null,
       estHours: null,
       needsQty: r.materialUnit !== null,
+      hoursOnJob: false,
     }));
   const areaRows = [...expected, ...extras].filter((e) => e.areaId !== null);
   const jobRow = expected.find((e) => e.areaId === null)!;
   const areaIds = [...new Set(areaRows.map((e) => e.areaId!))];
+  // The whole job's person-hours: asked for with no quote; with one, shown while some are held
+  // (entered before the office linked it), for the crew to move to the areas and clear.
+  const jobHours = jobHoursShown(jobRow, values[jobRow.key], draft.rows.find((r) => naturalKey(r.areaId, r.product) === jobRow.key));
 
   return (
     <fieldset disabled={locked} className="m-0 min-w-0 space-y-3 border-0 p-0">
@@ -58,10 +64,46 @@ export function ActualsForm({
         </Card>
       ))}
 
+      {gone.length ? (
+        <Card aria-labelledby="actuals-gone-title" data-testid="actuals-not-in-job">
+          <h3 id="actuals-gone-title" className="mb-1 font-semibold text-slate-900">
+            Not part of this job any more
+          </h3>
+          <p className="mb-3 text-sm text-slate-600">
+            The office took the quote these areas came from off this job, so these numbers are not sent. Put the person-hours where they belong below, then clear these.
+          </p>
+          <ul className="mb-3 space-y-1 text-sm text-slate-800">
+            {gone.map((r) => {
+              const v = values[naturalKey(r.areaId, r.product)] ?? r;
+              const said = [
+                v.hours !== null ? `${num(v.hours, 1)} person-hours` : null,
+                v.materialQty !== null ? `${num(v.materialQty, 1)} ${r.materialUnit ? UNIT_LABELS[r.materialUnit] : 'used'}` : null,
+                v.notes?.trim() || null,
+              ].filter(Boolean);
+              return (
+                <li key={r.id} className="[overflow-wrap:anywhere]">
+                  <span className="font-medium">{r.product ? PRODUCT_LABELS[r.product] : 'Other'}:</span> {said.join(' · ')}
+                </li>
+              );
+            })}
+          </ul>
+          <Button variant="secondary" size="sm" onClick={() => gone.forEach((r) => setRow(naturalKey(r.areaId, r.product), EMPTY))}>
+            Clear these
+          </Button>
+        </Card>
+      ) : null}
+
       <Card>
         <h3 className="mb-1 font-semibold text-slate-900">Whole job</h3>
-        <p className="mb-3 text-sm text-slate-600">Averages for the whole job, all days.</p>
-        <JobRow value={values[jobRow.key] ?? EMPTY} missing={missingFor(jobRow, values[jobRow.key])} onChange={(patch) => setRow(jobRow.key, patch)} />
+        <p className="mb-3 text-sm text-slate-600">
+          {jobRow.hoursOnJob ? 'The whole job, all days: no Koala quote on it yet, so the hours go here.' : 'Averages for the whole job, all days.'}
+        </p>
+        <JobRow
+          value={values[jobRow.key] ?? EMPTY}
+          hours={jobHours ? (jobRow.hoursOnJob ? 'job' : 'held') : null}
+          missing={missingFor(jobRow, values[jobRow.key])}
+          onChange={(patch) => setRow(jobRow.key, patch)}
+        />
       </Card>
     </fieldset>
   );
@@ -97,9 +139,35 @@ function ScopeRow({ row, value, onChange }: { row: ExpectedRow; value: RowValues
   );
 }
 
-function JobRow({ value, missing, onChange }: { value: RowValues; missing: string[]; onChange: (patch: Partial<RowValues>) => void }) {
+function JobRow({
+  value,
+  hours,
+  missing,
+  onChange,
+}: {
+  value: RowValues;
+  /**
+   * The job's person-hours here: 'job', asked for (a job with no areas); 'held', entered before the
+   * office linked a quote, shown so the crew can move them to the areas and clear them; null, none.
+   */
+  hours: 'job' | 'held' | null;
+  missing: string[];
+  onChange: (patch: Partial<RowValues>) => void;
+}) {
   return (
     <div className="space-y-3">
+      {hours === 'job' ? (
+        <Field label="Person-hours" hint="All people combined, all days">
+          <NumberInput value={value.hours} onValue={(n) => onChange({ hours: n })} />
+        </Field>
+      ) : hours === 'held' ? (
+        <Field
+          label="Whole-job person-hours"
+          hint="Entered before the quote went on this job. The areas above take the person-hours now: put them there and clear this, or the office sees both."
+        >
+          <NumberInput value={value.hours} onValue={(n) => onChange({ hours: n })} />
+        </Field>
+      ) : null}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         <Field label="Drive, one way (min)" hint="Average per day" className="col-span-2 sm:col-span-1">
           <NumberInput value={value.driveMinutes} onValue={(n) => onChange({ driveMinutes: n })} />

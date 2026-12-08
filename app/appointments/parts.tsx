@@ -13,6 +13,14 @@ import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
 import { telUrl } from '@/lib/jobs/crew';
 import { formatDateTime, formatPhone, formatShortDateTime, formatTime } from '@/lib/format';
 import { addressLine, durationWords, importCountsLine, mapsHref, whoGoes, type AppointmentListItem, type LastImport } from '@/lib/office/appointments';
+import type { EstimateChoice } from '@/lib/office/visitLinks';
+import { VisitEstimate } from './VisitEstimate';
+
+/**
+ * The owner's and the office's estimates to offer for each estimate visit with none yet (visit id
+ * -> choices); absent for everyone else, who get no Start or Link estimate here.
+ */
+export type LinkChoices = ReadonlyMap<string, readonly EstimateChoice[]>;
 
 const KIND_LOOK: Record<AppointmentKind, { tone: TagTone; icon: LucideIcon }> = {
   estimate: { tone: 'info', icon: FileText },
@@ -94,7 +102,7 @@ function Fact({ label, children, wide = false }: { label: string; children: Reac
 }
 
 /** Everything about one appointment, shown when its row is opened. */
-export function AppointmentDetail({ r }: { r: AppointmentListItem }) {
+export function AppointmentDetail({ r, linkChoices }: { r: AppointmentListItem; linkChoices?: LinkChoices }) {
   const tel = telUrl(r.phone);
   const address = addressLine(r);
   const maps = mapsHref(r);
@@ -159,6 +167,14 @@ export function AppointmentDetail({ r }: { r: AppointmentListItem }) {
           <span className="whitespace-pre-line">{f.value}</span>
         </Fact>
       ))}
+      {r.jobId ? (
+        // Every install booked in ServiceMinder is a job (the database makes it on import).
+        <Fact label="Job" wide>
+          <Link href={`/jobs/${encodeURIComponent(r.jobId)}`} prefetch={false} className={LINK}>
+            Open the job on Jobs
+          </Link>
+        </Fact>
+      ) : null}
       {r.kind === 'estimate' ? (
         <Fact label="Estimate" wide>
           {r.estimateId ? (
@@ -167,6 +183,8 @@ export function AppointmentDetail({ r }: { r: AppointmentListItem }) {
             </Link>
           ) : r.estimateElsewhere ? (
             'Someone else started the estimate for this visit.'
+          ) : linkChoices && !r.removed ? (
+            <VisitEstimate visitId={r.id} choices={linkChoices.get(r.id) ?? []} />
           ) : (
             'No estimate started from this visit yet.'
           )}
@@ -179,7 +197,7 @@ export function AppointmentDetail({ r }: { r: AppointmentListItem }) {
 const SUMMARY = 'flex min-h-12 cursor-pointer list-none items-start gap-3 rounded-control focus-visible:outline-offset-2 [&::-webkit-details-marker]:hidden';
 
 /** One business day's appointments: a plate of rows on phones, a hairline table on wide screens. Each opens to its detail. */
-export function AppointmentRows({ rows, label }: { rows: readonly AppointmentListItem[]; label: string }) {
+export function AppointmentRows({ rows, label, linkChoices }: { rows: readonly AppointmentListItem[]; label: string; linkChoices?: LinkChoices }) {
   return (
     <>
       <ul aria-label={label} className="plate divide-y divide-solid divide-line @4xl:hidden">
@@ -203,7 +221,7 @@ export function AppointmentRows({ rows, label }: { rows: readonly AppointmentLis
                 </span>
                 <Icon icon={ChevronDown} className="mt-1 text-ink-2 transition-transform group-open:rotate-180" />
               </summary>
-              <AppointmentDetail r={r} />
+              <AppointmentDetail r={r} linkChoices={linkChoices} />
             </details>
           </li>
         ))}
@@ -254,7 +272,7 @@ export function AppointmentRows({ rows, label }: { rows: readonly AppointmentLis
                       </span>
                       <Icon icon={ChevronDown} className="mt-0.5 text-ink-2 transition-transform group-open:rotate-180" />
                     </summary>
-                    <AppointmentDetail r={r} />
+                    <AppointmentDetail r={r} linkChoices={linkChoices} />
                   </details>
                 </td>
                 <td className={TABLE.td}>

@@ -53,6 +53,7 @@ const fieldRow = {
   notes: 'Side door',
   flash_message: null,
   custom_fields: { 'Attic access': 'Pull-down stairs', 'How did you hear about us?': 'Neighbor', Empty: '', Count: 3 },
+  estimate_id: null,
   estimate: null,
 };
 
@@ -89,6 +90,7 @@ describe('the estimator phone format', () => {
         { label: 'How did you hear about us?', value: 'Neighbor' },
       ],
       estimateId: null,
+      estimateElsewhere: false,
     });
     expect(fieldAppointmentSchema.parse(a)).toEqual(a);
     expect(fieldAppointmentsResponseSchema.parse({ appointments: [a], fetchedAt: '2026-12-01T12:00:00.000Z' }).appointments).toEqual([a]);
@@ -134,15 +136,18 @@ describe('the estimator phone format', () => {
   it('reads only columns the table has (the estimate through the database\'s rules, as an embedded row)', () => {
     expect(FIELD_APPOINTMENT_COLUMNS.split(', ').map((c) => c.split(':')[0]).sort()).toEqual(Object.keys(fieldRow).sort());
     expect(FIELD_APPOINTMENT_COLUMNS).toContain('estimate:estimates(id)');
-    expect(FIELD_APPOINTMENT_COLUMNS).not.toMatch(/(^|, )estimate_id(,|$)/);
+    // The link itself is read only to say someone else made the estimate: its id never goes out.
+    expect(JSON.stringify(fieldAppointmentRowSchema.parse({ ...fieldRow, estimate_id: ESTIMATE, estimate: null }))).not.toContain(ESTIMATE);
   });
 
   it('sends the estimate only when the caller can read it: one linked to someone else\'s estimate has none', () => {
     // The visit is linked (estimate_id is set) but the database's rules hide the estimate from this
-    // estimator (it is another estimator's): the phone offers Start estimate, not a dead Open estimate.
-    expect(fieldAppointmentRowSchema.parse({ ...fieldRow, estimate_id: ESTIMATE, estimate: null }).estimateId).toBeNull();
-    expect(fieldAppointmentRowSchema.parse({ ...fieldRow, estimate_id: ESTIMATE }).estimateId).toBeNull();
-    expect(fieldAppointmentRowSchema.parse({ ...fieldRow, estimate: { id: ESTIMATE } }).estimateId).toBe(ESTIMATE);
+    // estimator (the owner's, the office's, another estimator's): no dead Open estimate, and the
+    // phone knows someone else made one (no second estimate for the house).
+    expect(fieldAppointmentRowSchema.parse({ ...fieldRow, estimate_id: ESTIMATE, estimate: null })).toMatchObject({ estimateId: null, estimateElsewhere: true });
+    expect(fieldAppointmentRowSchema.parse({ ...fieldRow, estimate_id: ESTIMATE })).toMatchObject({ estimateId: null, estimateElsewhere: true });
+    expect(fieldAppointmentRowSchema.parse({ ...fieldRow, estimate_id: ESTIMATE, estimate: { id: ESTIMATE } })).toMatchObject({ estimateId: ESTIMATE, estimateElsewhere: false });
+    expect(fieldAppointmentRowSchema.parse(fieldRow)).toMatchObject({ estimateId: null, estimateElsewhere: false });
     // PostgREST may send a to-one embed as a one-item list.
     expect(fieldAppointmentRowSchema.parse({ ...fieldRow, estimate: [{ id: ESTIMATE }] }).estimateId).toBe(ESTIMATE);
   });

@@ -5,7 +5,7 @@ import { FilterChips } from '@/components/office';
 import { APPOINTMENT_KINDS } from '@/lib/appointments/plan';
 import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
 import { timeZoneWord } from '@/lib/format';
-import { dayLabel, formatYmd, nyDate } from '@/lib/jobs/dates';
+import { addDays, dayLabel, formatYmd, nyDate, nyStartOfDay } from '@/lib/jobs/dates';
 import {
   APPOINTMENT_RANGES,
   appointmentCount,
@@ -22,13 +22,14 @@ import {
 import { loadSyncStatus } from '@/lib/appointments/sync/server';
 import { describeSync } from '@/lib/appointments/sync/status';
 import { serverEnv } from '@/lib/env';
+import { estimateChoices, LINK_ESTIMATES_DAYS_BEFORE, type EstimateChoice } from '@/lib/office/visitLinks';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
-import { loadAppointments, loadLastImport } from './data';
+import { loadAppointments, loadLastImport, loadLinkableEstimates } from './data';
 import { AppointmentRows, LastImportLine } from './parts';
 import { SyncBar } from './SyncBar';
 
-export const metadata: Metadata = { title: 'Appointments' };
+export const metadata: Metadata = { title: 'Schedule' };
 // Sync now waits for ServiceMinder to prepare its download (up to 45 s).
 export const maxDuration = 120;
 
@@ -55,10 +56,20 @@ export default async function AppointmentsPage({ searchParams }: { searchParams:
   const days = groupByDay(list.items, range);
   const filtered = kind !== null;
 
+  // Owner and office: Start or Link an estimate on each estimate visit that has none yet, the
+  // estimates for its customer offered first (lib/office/visitLinks.ts).
+  const open = staff ? list.items.filter((r) => r.kind === 'estimate' && !r.removed && !r.estimateId && !r.estimateElsewhere) : [];
+  let linkChoices: Map<string, EstimateChoice[]> | undefined;
+  if (staff) {
+    const since = nyStartOfDay(addDays(bounds.firstDay, -LINK_ESTIMATES_DAYS_BEFORE)).toISOString();
+    const estimates = open.length ? await loadLinkableEstimates(db, since) : [];
+    linkChoices = new Map(open.map((r) => [r.id, estimateChoices(r, estimates, today)]));
+  }
+
   return (
     <main className="@container mx-auto max-w-6xl space-y-6 px-4 py-6 md:px-6">
       <PageHeader
-        title="Appointments"
+        title="Schedule"
         description={
           staff
             ? `Estimate visits and installs booked in ${SOURCE_LABEL}, from its appointment download. Open a row for the phone, address, parts and notes.`
@@ -150,7 +161,7 @@ export default async function AppointmentsPage({ searchParams }: { searchParams:
             <SectionHead id={id} count={rows.length}>
               {label === formatYmd(day, today) ? label : `${label} · ${formatYmd(day, today)}`}
             </SectionHead>
-            <AppointmentRows rows={rows} label={`${label}: ${appointmentCount(rows.length)}`} />
+            <AppointmentRows rows={rows} label={`${label}: ${appointmentCount(rows.length)}`} linkChoices={linkChoices} />
           </section>
         );
       })}

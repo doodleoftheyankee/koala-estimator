@@ -37,7 +37,7 @@ describe('the app menu', () => {
     }
   });
 
-  it('uses the names people know, with Learning now called Insights', () => {
+  it('uses the names people know: Learning is now Insights, Appointments is now Schedule', () => {
     const owner = allItems(menuFor('owner')).map((i) => `${i.label} ${i.href}`);
     expect(owner).toEqual([
       'Estimates /estimates',
@@ -45,7 +45,7 @@ describe('the app menu', () => {
       'Roof lookup /field/roof',
       'Blower door /field/blower-door',
       'Jobs /jobs',
-      'Appointments /appointments',
+      'Schedule /appointments',
       'Pricing /admin/pricing',
       'Rebate programs /admin/rebates',
       'Business profile /admin/business',
@@ -60,10 +60,13 @@ describe('the app menu', () => {
       'Roof lookup /field/roof',
       'Blower door /field/blower-door',
       'All my estimates /estimates',
-      'Appointments /appointments',
+      'Schedule /appointments',
     ]);
     expect(allItems(menuFor('crew')).map((i) => `${i.label} ${i.href}`)).toEqual(['Jobs /crew', 'Blower door /field/blower-door']);
-    for (const role of ROLES) expect(allItems(menuFor(role)).map((i) => i.label)).not.toContain('Learning');
+    for (const role of ROLES) {
+      expect(allItems(menuFor(role)).map((i) => i.label)).not.toContain('Learning');
+      expect(allItems(menuFor(role)).map((i) => i.label)).not.toContain('Appointments');
+    }
   });
 
   it('fits a phone: at most four tabs including More / Me, and nothing lost', () => {
@@ -74,6 +77,11 @@ describe('the app menu', () => {
       expect([...phoneTabs(menu), ...moreItems(menu)].map((i) => i.href).sort(), role).toEqual(allItems(menu).map((i) => i.href).sort());
     }
     expect(phoneTabs(menuFor('estimator')).map((i) => i.label)).toEqual(['Estimates', 'Roof lookup']);
+    // Owner and office open the schedule every day: a tab, with the field app under More.
+    for (const role of ['owner', 'office'] as const) {
+      expect(phoneTabs(menuFor(role)).map((i) => `${i.label} ${i.href}`), role).toEqual(['Estimates /estimates', 'Jobs /jobs', 'Schedule /appointments']);
+      expect(moreItems(menuFor(role)).map((i) => i.label), role).toContain('Field app');
+    }
     expect(menuFor('crew').moreLabel).toBe('Me');
     expect(phoneTabs(menuFor('crew')).map((i) => i.label)).toEqual(['Jobs', 'Blower door']);
   });

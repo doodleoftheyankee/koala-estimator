@@ -1,0 +1,7 @@
+-- Puts back what the booked jobs migration (and the visit links migration after it) changes, after
+-- a test ran an older migration again: crew_job_view, crew_appointment_view, is_crew_job,
+-- crew_set_job_status, tg_quote_signed_job, blower_door_context and link_appointment_estimate are
+-- theirs now, and an older migration run again writes its own back. Both are idempotent.
+-- (Not a *.test.sql file: scripts/test-db.sh does not run it on its own.)
+\ir ../../supabase/migrations/20261205000001_booked_jobs.sql
+\ir ../../supabase/migrations/20261205000002_visit_links.sql

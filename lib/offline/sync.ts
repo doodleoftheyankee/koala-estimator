@@ -1,7 +1,7 @@
 'use client';
 // Network side of offline sync: pushes pending estimates, pulls the pricing bundle and
 // remote estimates. Safe to call often; only one run is in flight at a time.
-import { fieldAppointmentsResponseSchema } from '@/lib/appointments/wire';
+import { fieldAppointmentsResponseSchema, type FieldAppointment } from '@/lib/appointments/wire';
 import type { PricingBundle } from '@/lib/pricing';
 import type { RemoteEstimate, SyncResponse } from '@/lib/sync/protocol';
 import { appointmentsKey, db, dropEstimateCopies, getCachedBundle, META, setMeta, type CachedAppointments, type LocalEstimate } from './db';
@@ -169,6 +169,26 @@ export async function refreshAppointments(ownerId: string): Promise<void> {
   const copy: CachedAppointments = { items: parsed.data.appointments, fetchedAt: parsed.data.fetchedAt };
   await setMeta(appointmentsKey(ownerId), copy);
   emit();
+}
+
+/**
+ * One booked estimate visit from the server, for a /field?appt= link the phone's list does not have
+ * (the owner or the office starting an estimate from someone else's visit on the Schedule). Null
+ * when there is none the person may start from, or no answer. Never kept as the phone's list.
+ */
+export async function fetchAppointment(id: string): Promise<FieldAppointment | null> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/field/appointments?id=${encodeURIComponent(id)}`, { cache: 'no-store' });
+  } catch {
+    noteFailure();
+    return null;
+  }
+  noteResponse(res);
+  if (res.status === 401) throw new AuthRequiredError('Signed out');
+  if (!res.ok) return null;
+  const parsed = fieldAppointmentsResponseSchema.safeParse(await res.json().catch(() => null));
+  return parsed.success ? (parsed.data.appointments.find((a) => a.id === id) ?? null) : null;
 }
 
 /** Loads one estimate from the server (office opening someone's estimate from the list). */
