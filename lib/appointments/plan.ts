@@ -358,7 +358,8 @@ function distinct(values: Iterable<string>): string[] {
 
 /**
  * The rows for the database, with the office's choices applied:
- *  - kind: the saved kind for the service, else guessKind;
+ *  - kind: the saved kind for the service, else guessKind; an install service that only
+ *    estimators are on is an estimate visit (the estimator goes to give the estimate);
  *  - assigned_profile_id: the team member the agent is (matchPerson), for every kind (estimators
  *    see only their own estimate visits; crews never read the table);
  *  - installs: crew_id from the agent and additional agents (resolveCrew; none gives a problem),
@@ -386,12 +387,21 @@ export function applyMappings(
   const serviceOf = new Map(services.map((s) => [nameKey(s.name), s]));
   const personOf = new Map(people.map((p) => [nameKey(p.name), p]));
   const crewName = new Map((crews ?? []).map((c) => [c.id, c.name]));
+  const roleOf = new Map(profiles.map((p) => [p.id.toLowerCase(), p.role]));
   const problems: ImportProblem[] = [];
 
   const planned = rows.map((r): PlannedAppointment => {
     const service = serviceOf.get(nameKey(r.service)) ?? resolveService(r.service, settings);
     const agent = r.agentName ? (personOf.get(nameKey(r.agentName)) ?? null) : null;
-    const install = service.kind === 'install';
+    // A booking of an install service that only estimators are on (no crew member) is the
+    // estimator's visit to give an estimate, not an install.
+    const onIt = [agent, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)];
+    const estimatorsOnly =
+      service.kind === 'install' &&
+      onIt.length > 0 &&
+      onIt.every((p) => p?.profileId != null && roleOf.get(p.profileId.toLowerCase()) === 'estimator');
+    const kind: AppointmentKind = estimatorsOnly ? 'estimate' : service.kind;
+    const install = kind === 'install';
     let crew: CrewResolution | null = null;
     if (install) {
       const ids = [agent, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)].map((p) => p?.profileId ?? null);
@@ -421,7 +431,7 @@ export function applyMappings(
         external_id: r.externalId,
         external_contact_id: r.externalContactId,
         service: r.service,
-        kind: service.kind,
+        kind,
         starts_at: r.startsAt,
         duration_minutes: r.durationMinutes,
         duration_text: r.durationText,

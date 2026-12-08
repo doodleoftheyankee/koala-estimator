@@ -26,7 +26,9 @@ own never takes a quote by itself (see the chain below).
 
 ## What a job is
 
-A job is an install booked in ServiceMinder. Nothing else makes one.
+A job is an install booked in ServiceMinder. Nothing else makes one. A booking of an install service
+that only estimators are on (no crew member) is the estimator's visit to give an estimate, not an
+install: it shows on Schedule and on the estimator's phone, and never becomes a job.
 
 - One job per install. Bookings of the same ServiceMinder customer (contact id) and service, at the
   same house and unit, within 7 days of one another, are one job: a multi-day install, a weekend or
