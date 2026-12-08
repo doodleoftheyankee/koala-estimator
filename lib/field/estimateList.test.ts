@@ -11,6 +11,7 @@ import {
   matchesSearch,
   onlyInAll,
   phoneSyncState,
+  removedNoticeText,
   rowStatus,
   toRow,
   toRows,
@@ -271,5 +272,22 @@ describe('phoneSyncState: one state for the header', () => {
   it('a phone that has never read the office list is not called synced', () => {
     expect(s([], true, false, null)).toEqual({ state: 'pending', waiting: 0, problems: 0 });
     expect(s(['synced'], false, false, null).state).toBe('offline');
+  });
+});
+
+describe('removedNoticeText: the one-time notice for old demo estimates taken off the phone', () => {
+  it('names the estimate, says where it came from and why it cannot be saved', () => {
+    expect(removedNoticeText({ count: 1, names: ['Dana J Demo'] })).toBe('Dana J Demo was an estimate from the old demo. The demo was removed, so it can’t be saved.');
+  });
+  it('several: how many, the first names, and the rest as a count', () => {
+    expect(removedNoticeText({ count: 2, names: ['Dana Demo', 'Sam Demo'] })).toBe(
+      '2 estimates from the old demo: Dana Demo and Sam Demo. The demo was removed, so they can’t be saved.',
+    );
+    expect(removedNoticeText({ count: 3, names: ['A Demo', 'B Demo', 'C Demo'] })).toBe(
+      '3 estimates from the old demo: A Demo, B Demo and C Demo. The demo was removed, so they can’t be saved.',
+    );
+    expect(removedNoticeText({ count: 25, names: ['A Demo', 'B Demo', 'C Demo', 'D Demo'] })).toBe(
+      '25 estimates from the old demo: A Demo, B Demo, C Demo and 22 more. The demo was removed, so they can’t be saved.',
+    );
   });
 });

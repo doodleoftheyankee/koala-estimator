@@ -11,6 +11,7 @@ vi.mock('dexie', () => {
     delete: async () => {
       for (const [k, r] of [...rows]) if (pred(r)) rows.delete(k);
     },
+    primaryKeys: async () => [...rows].filter(([, r]) => pred(r)).map(([k]) => k),
   });
   class Table {
     rows = new Map<unknown, Row>();
@@ -24,6 +25,12 @@ vi.mock('dexie', () => {
     async delete(key: unknown) {
       this.rows.delete(key);
     }
+    async bulkGet(keys: unknown[]) {
+      return keys.map((k) => this.rows.get(k));
+    }
+    async bulkDelete(keys: unknown[]) {
+      for (const k of keys) this.rows.delete(k);
+    }
     filter(pred: (r: Row) => boolean) {
       return collection(this.rows, pred);
     }
@@ -31,11 +38,16 @@ vi.mock('dexie', () => {
       return {
         equals: (v: unknown) => collection(this.rows, (r) => r[field] === v),
         startsWith: (p: string) => collection(this.rows, (r) => String(r[field]).startsWith(p)),
+        startsWithIgnoreCase: (p: string) => collection(this.rows, (r) => String(r[field]).toLowerCase().startsWith(p.toLowerCase())),
+        anyOf: (vs: unknown[]) => collection(this.rows, (r) => vs.includes(r[field])),
       };
     }
   }
   class Dexie {
     constructor(public name: string) {}
+    transaction(_mode: string, _tables: unknown, fn: () => Promise<unknown>) {
+      return fn();
+    }
     version() {
       return {
         stores: (spec: Record<string, string>) => {

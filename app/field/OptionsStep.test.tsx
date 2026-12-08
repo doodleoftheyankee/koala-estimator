@@ -2,8 +2,8 @@
 // database starts with, so the prices here are the prices a quote gets today.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { priceEstimate, type AreaInput, type PricedEstimate } from '@/lib/pricing';
-import { seededArea, seededBundle } from '@/lib/pricing/__fixtures__/seeded';
+import { priceEstimate, type AreaInput, type PricedEstimate, type PricingBundle } from '@/lib/pricing';
+import { bundleFromRows, seededArea, seededBundle, seededRows } from '@/lib/pricing/__fixtures__/seeded';
 import { newDraft, toEstimateInput, type EstimateDraft } from '@/lib/sync/draft';
 import { fixElementId } from '@/lib/field/fix';
 import { OptionsStep } from './OptionsStep';
@@ -17,13 +17,13 @@ function draftWith(area: AreaInput, patch: Partial<EstimateDraft> = {}): Estimat
 
 const priceOf = (draft: EstimateDraft): PricedEstimate => priceEstimate(toEstimateInput(draft), seededBundle.snapshot, seededBundle.coefficientSet);
 
-function render(draft: EstimateDraft, editPrice: 'good' | 'better' | 'best' | null = null): string {
+function render(draft: EstimateDraft, editPrice: 'good' | 'better' | 'best' | null = null, bundle: PricingBundle = seededBundle): string {
   return renderToStaticMarkup(
     <OptionsStep
       editPrice={editPrice}
       draft={draft}
       update={() => {}}
-      bundle={seededBundle}
+      bundle={bundle}
       priced={{ ok: priceOf(draft), error: null }}
       flags={[]}
       profile={{ userId: 'u', fullName: 'E', role: 'estimator' }}
@@ -134,5 +134,32 @@ describe('release review C FLOW-12: in a package, each line on an option card na
     const good = lines(card(render(draftWith(seededArea({ id: AREA_ID, name: 'Attic' }))), 'Good'));
     expect(good).not.toBe('');
     expect(good).not.toContain('>Attic<');
+  });
+});
+
+describe('price advice with no win model (none trained yet, or deleted with the demo history)', () => {
+  // A win model as the nightly run stores one (win_models: params and metrics), with a made-up market.
+  const winModelRow = {
+    id: '0f000000-0000-4000-8000-000000000001',
+    trained_at: '2026-12-01T07:15:00.000Z',
+    n_quotes: 52,
+    params: { weights: { intercept: 4, markup: -2.4, log_sqft: 0.05 }, jobTypes: ['attic'], sources: [] },
+    metrics: { logLoss: 0.6, auc: 0.71, baseRate: 0.45 },
+  };
+
+  it('with no active win model the bundle has none, and the step says suggestions start once enough quotes are decided', () => {
+    const none = bundleFromRows({ ...seededRows, winModel: null });
+    expect(none.winModel).toBeNull();
+    const html = render(draftWith(seededArea({ id: AREA_ID })), null, none);
+    expect(html).toContain('Price suggestions start once enough quotes have been won or lost.');
+    expect(html).not.toContain('Win chance at this price');
+  });
+
+  it('with one, each option shows its suggestion and the "not enough quotes" line is gone', () => {
+    const trained = bundleFromRows({ ...seededRows, winModel: winModelRow });
+    expect(trained.winModel).toMatchObject({ id: winModelRow.id, nQuotes: 52 });
+    const html = render(draftWith(seededArea({ id: AREA_ID })), null, trained);
+    expect(html).toContain('Win chance at this price');
+    expect(html).not.toContain('Price suggestions start once enough quotes');
   });
 });
