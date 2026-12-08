@@ -4,7 +4,21 @@
 // write another way are read; head_hash changes with the proposal, never with its lines.
 import { describe, expect, it } from 'vitest';
 import { SAMPLE_PROPOSAL, smLine, smProposal } from './__fixtures__/proposals';
-import { dayOf, normalizeLines, normalizeProposal, totalCents, withoutCost } from './normalize';
+import { dayOf, normalizeLines, normalizeProposal, totalCents, withLines, withoutCost } from './normalize';
+
+describe('withLines', () => {
+  it("puts the lines ServiceMinder sent on the proposal Koala has, its head kept: the sample's 4,510.00", () => {
+    const listed = normalizeProposal({ ...SAMPLE_PROPOSAL, ProposalLines: undefined, Tax: 12.5 })!;
+    const head = { ...listed, lines: null, total: null, lines_stale: true };
+    const n = withLines(head, SAMPLE_PROPOSAL.ProposalLines);
+    expect(n.total).toBe(4522.5);
+    expect(withLines({ ...head, tax: 0 }, SAMPLE_PROPOSAL.ProposalLines).total!.toFixed(2)).toBe('4510.00');
+    expect(n.lines).toHaveLength(11);
+    expect(n).toMatchObject({ head_hash: listed.head_hash, customer_name: 'Drew Sample', street: '11 Madeup Blvd', client_url: 'https://example.com/p/70001' });
+    expect(n.lines_stale).toBeUndefined();
+    expect(JSON.stringify(n)).not.toMatch(/cost/i);
+  });
+});
 
 describe('normalizeProposal', () => {
   it("adds the owner's sample up to exactly 4,510.00", () => {

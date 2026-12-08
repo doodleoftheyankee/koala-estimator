@@ -52,6 +52,8 @@ const FIVE = [
 interface Fake extends Store {
   state: State | null;
   stored: Map<number, { head_hash: string; lines_read: boolean; is_open: boolean; total: number | null }>;
+  /** Each proposal as Koala keeps it (its head, no lines): what loadUnread gives back. */
+  heads: Map<number, NormalizedProposal>;
   applied: Array<{ run: string; proposals: readonly NormalizedProposal[]; meta: { open_ids?: number[]; relink: boolean } }>;
   finished: Array<{ run: string; result: Result }>;
   applyFails: boolean;
@@ -64,6 +66,7 @@ function fakeStore(log: string[] = []): Fake {
   const f: Fake = {
     state: null,
     stored: new Map(),
+    heads: new Map(),
     applied: [],
     finished: [],
     applyFails: false,
@@ -80,6 +83,13 @@ function fakeStore(log: string[] = []): Fake {
     loadState: async () => f.state,
     loadStored: async (ids) => new Map(ids.flatMap((id) => (f.stored.has(id) ? [[id, { id, ...f.stored.get(id)! }] as const] : []))),
     loadJobContacts: async () => new Set(['506']),
+    // As the server's store: the proposals Koala has without their lines, newest accepted first.
+    loadUnread: async (limit) => {
+      const all = [...f.heads.values()]
+        .filter((h) => !f.stored.get(h.id)?.lines_read)
+        .sort((a, b) => (b.accepted_on ?? '').localeCompare(a.accepted_on ?? '') || b.id - a.id);
+      return { items: all.slice(0, limit), count: all.length };
+    },
     // As serviceminder_proposals_apply: added, changed, unchanged; lines kept when not sent.
     apply: async (run, proposals, meta) => {
       if (f.applyFails) throw new Error('the database said no');
@@ -93,6 +103,7 @@ function fakeStore(log: string[] = []): Fake {
         else if (s.head_hash !== p.head_hash || p.lines !== null) changed += 1;
         const linesRead = p.lines !== null || (!!s?.lines_read && s.head_hash === p.head_hash && !p.lines_stale);
         f.stored.set(p.id, { head_hash: p.head_hash, lines_read: linesRead, is_open: p.is_open, total: p.lines !== null ? p.total : linesRead ? (s?.total ?? null) : null });
+        f.heads.set(p.id, { ...p, lines: null, total: null, lines_stale: undefined });
       }
       return { listed: proposals.length, added, changed, unchanged: proposals.length - added - changed, linked: 1, possible: 0 };
     },
@@ -140,6 +151,7 @@ const proposalCalls = () => mock.state.calls.filter((c) => c.path.startsWith('/a
 const queries = () => proposalCalls().filter((c) => c.path === '/api/proposal/query').map((c) => c.body);
 const details = () => proposalCalls().filter((c) => c.path === '/api/proposal/details').map((c) => c.body.Id);
 const sent = (id: number) => store.applied.flatMap((a) => a.proposals).find((p) => p.id === id)!;
+const lastSent = (id: number) => store.applied.flatMap((a) => a.proposals).findLast((p) => p.id === id)!;
 
 describe('runProposalsStep', () => {
   it('reads everything the first time: the open ones, and those changed or accepted in the last 180 days', async () => {
@@ -203,12 +215,70 @@ describe('runProposalsStep', () => {
       counts: { details: 2, details_left: 3 },
     });
     expect(store.stored.get(70002)).toMatchObject({ lines_read: false, total: null });
-    // The next update reads those (a read of changes, but their lines are not read yet).
+    const head70002 = store.heads.get(70002)!;
+    // The next update reads those: a read of changes (ServiceMinder lists none of them, as none
+    // changed), and the proposals Koala has without their lines, in the same order.
     mock.state.calls = [];
     clock.t += 60 * 60_000;
-    await step();
-    expect(details()).toEqual([]);
+    const next = await step();
     expect(queries()).toHaveLength(1);
+    expect(details()).toEqual([70002, 70005, 70003]);
+    expect(next.ran && next.result).toMatchObject({ mode: 'changes', status: 'ok', error: null, counts: { details: 3, details_left: 0 } });
+    expect(store.stored.get(70002)).toMatchObject({ lines_read: true, total: 1900 });
+    expect(store.stored.get(70005)).toMatchObject({ lines_read: true, total: 2200 });
+    // The details carry no Contact: the customer and the house are what Koala had, and so is the head
+    // (the next list of it tells no change).
+    expect(lastSent(70002)).toMatchObject({ customer_name: head70002.customer_name, street: head70002.street, client_url: head70002.client_url, head_hash: head70002.head_hash, total: 1900 });
+    expect(lastSent(70002).lines).toHaveLength(1);
+  });
+
+  it('stays partial while any proposal Koala has lacks its lines, and says how many are left', async () => {
+    await step({ deps: { store, maxDetails: 2, spacingMs: 100 } });
+    clock.t += 60 * 60_000;
+    mock.state.calls = [];
+    const second = await step({ deps: { store, maxDetails: 2, spacingMs: 100 } });
+    expect(details()).toEqual([70002, 70005]);
+    expect(second.ran && second.result).toMatchObject({
+      mode: 'changes',
+      status: 'partial',
+      error_kind: 'lines_left',
+      error: "1 proposal's lines come with the next update (ServiceMinder is read a little at a time).",
+      counts: { details: 2, details_left: 1 },
+    });
+    clock.t += 60 * 60_000;
+    mock.state.calls = [];
+    const third = await step({ deps: { store, maxDetails: 2, spacingMs: 100 } });
+    expect(details()).toEqual([70003]);
+    expect(third.ran && third.result).toMatchObject({ status: 'ok', error: null, counts: { details: 1, details_left: 0 } });
+    expect([...store.stored.values()].every((x) => x.lines_read)).toBe(true);
+  });
+
+  it('a sold proposal whose details were refused once has its lines read again by the next update', async () => {
+    await step();
+    // ServiceMinder changes it (a status), and refuses its details this time.
+    clock.t += 60 * 60_000;
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, Status: 'Won', Updated: wallTime(new Date(clock.t - 30 * 60_000), NY) }, ...FIVE.slice(1)] });
+    let refuse = true;
+    const refusing: typeof fetch = async (url, init) => {
+      if (refuse && String(url).endsWith('/api/proposal/details')) {
+        refuse = false;
+        return new Response(JSON.stringify({ ResultCode: 1, Message: 'Proposal is being edited.' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return fetch(url, init);
+    };
+    const second = await step({ api: { baseUrl, fetch: refusing, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
+    expect(second.ran && second.result).toMatchObject({ status: 'partial', counts: { details: 0, details_left: 1 } });
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: false, total: null });
+    // Later, a read of changes that no longer lists it: its lines are read all the same.
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, Status: 'Won' }, ...FIVE.slice(1)] });
+    clock.t += 60 * 60_000;
+    mock.state.calls = [];
+    const third = await step();
+    expect(queries()).toHaveLength(1);
+    expect(details()).toEqual([70001]);
+    expect(third.ran && third.result).toMatchObject({ status: 'ok', counts: { details: 1, details_left: 0 } });
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4510 });
+    expect(lastSent(70001)).toMatchObject({ status: 'Won', customer_name: 'Drew Sample', street: '11 Madeup Blvd', total: 4510 });
   });
 
   it('asks for no details when the list carries the lines', async () => {

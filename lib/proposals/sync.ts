@@ -15,11 +15,14 @@ import 'server-only';
 //     never missed. Pages of 500, one after another (ServiceMinder's API guidelines).
 //  2. The lines: when the list does not carry them, each proposal's details, for a proposal new to
 //     Koala, changed (in the list of what changed, or its head is not what Koala has), or whose lines
-//     Koala does not have, at most MAX_DETAILS a run, one after another, a little apart, within the
-//     run's budget: the accepted proposals of the customers with a booked job first, then the open
-//     ones, newest first. The rest come with the next update. The details add the lines: a field
-//     they leave out or send empty (the Contact) keeps what the list said, and the proposal's head
-//     (what tells a change) is the list's.
+//     Koala does not have, listed this time or not (every proposal Koala has without its lines:
+//     one left by an earlier update, or whose details were refused once, is asked for again by every
+//     update until its lines are read, a read of changes too), at most MAX_DETAILS a run, one after
+//     another, a little apart, within the run's budget: the accepted proposals of the customers with a
+//     booked job first, then the open ones, newest first. The rest come with the next update, and
+//     until then the read says so (partial). The details add the lines: a field they leave out or
+//     send empty (the Contact) keeps what the list said (or, for one not listed this time, what Koala
+//     has), and the proposal's head (what tells a change) is the list's (or Koala's).
 //  3. Saved through serviceminder_proposals_apply (the server, for the update holding the lock),
 //     which links them to booked jobs; then serviceminder_proposals_finish records what happened in
 //     plain words (counts only in the audit log).
@@ -30,7 +33,7 @@ import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
 import type { SyncTrigger } from '@/lib/appointments/sync/claim';
 import { isObj, pick, proposalDetails, queryProposals, type Obj, type ProposalApiDeps, type ProposalQuery } from './api';
-import { linesOf, normalizeProposal, type NormalizedProposal } from './normalize';
+import { linesOf, normalizeProposal, withLines, type NormalizedProposal } from './normalize';
 
 /** Proposals changed or accepted within this many days are read, and every open one. */
 export const PROPOSALS_WINDOW_DAYS = 180;
@@ -46,6 +49,8 @@ export const MAX_DETAILS = 100;
 export const DETAILS_SPACING_MS = 100;
 /** Proposals sent to the database in one call at most. */
 const APPLY_CHUNK = 200;
+/** The proposals Koala has without their lines, read a run at most (more than MAX_DETAILS: the queue's order picks). */
+export const UNREAD_LOAD = 500;
 
 export interface ProposalSyncState {
   changes_from: string | null;
@@ -108,6 +113,12 @@ export interface ProposalStore {
   loadStored(ids: readonly number[]): Promise<Map<number, StoredProposal>>;
   /** The ServiceMinder contacts with a booked job: their proposals' lines are read first. */
   loadJobContacts(): Promise<Set<string>>;
+  /**
+   * The proposals Koala has without their lines (new, changed, or their details refused once), at
+   * most `limit`, newest accepted first, each as Koala keeps it (its head; no lines), and how many
+   * there are in all.
+   */
+  loadUnread(limit: number): Promise<{ items: NormalizedProposal[]; count: number }>;
   apply(run: string, proposals: readonly NormalizedProposal[], meta: { open_ids?: number[]; relink: boolean }): Promise<ApplyCounts>;
   finish(run: string, result: ProposalRunResult): Promise<boolean>;
 }
@@ -323,8 +334,9 @@ async function read(
 
   let stored: Map<number, StoredProposal>;
   let jobContacts: Set<string>;
+  let unread: { items: NormalizedProposal[]; count: number };
   try {
-    [stored, jobContacts] = await Promise.all([store.loadStored([...g.found.keys()]), store.loadJobContacts()]);
+    [stored, jobContacts, unread] = await Promise.all([store.loadStored([...g.found.keys()]), store.loadJobContacts(), store.loadUnread(UNREAD_LOAD)]);
   } catch (e) {
     return failed('context_failed', `The proposals already in Koala could not be read: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -336,12 +348,16 @@ async function read(
     return n ? [{ n, o: f.o, open: f.open, changed: f.changed }] : [];
   });
 
-  // The lines the list did not carry: the details, of those that need them, in order, within the budget.
-  const needs = items.filter(({ n, changed }) => {
-    if (n.lines !== null) return false;
-    const s = stored.get(n.id);
-    return !s || s.head_hash !== n.head_hash || !s.lines_read || mode === 'changes' || changed;
-  });
+  // The lines the list did not carry: the details, of those that need them, in order, within the
+  // budget. Those Koala has without their lines and no list carried this time too (o: null).
+  const needs: Array<{ n: NormalizedProposal; o: Obj | null; open: boolean }> = [
+    ...items.filter(({ n, changed }) => {
+      if (n.lines !== null) return false;
+      const s = stored.get(n.id);
+      return !s || s.head_hash !== n.head_hash || !s.lines_read || mode === 'changes' || changed;
+    }),
+    ...unread.items.filter((u) => !g.found.has(u.id)).map((n) => ({ n, o: null, open: false })),
+  ];
   needs.sort((a, b) => {
     const [ra, da, ia] = detailsOrder(a.n, jobContacts);
     const [rb, db, ib] = detailsOrder(b.n, jobContacts);
@@ -366,20 +382,31 @@ async function read(
       continue;
     }
     details += 1;
+    if (it.o === null) {
+      // Not listed this time: its lines over what Koala has of it (its head, so nothing else changes).
+      const sentLines = linesOf(d.proposal);
+      if (sentLines !== null) got.set(it.n.id, withLines(it.n, sentLines));
+      continue;
+    }
     // The details over the list (a field they leave out or send empty keeps the list's); the head the
     // list's, so the next list of the same proposal tells no change.
     const n = normalizeProposal(overList(it.o, d.proposal), { open: it.open ? true : fullOpen ? false : undefined, wasOpen: stored.get(it.n.id)?.is_open, timeZone: tz });
     if (n && n.lines !== null) got.set(n.id, { ...n, head_hash: it.n.head_hash });
   }
-  const out = items.map(({ n }) => {
-    const r = got.get(n.id);
-    if (r) return r;
-    if (n.lines !== null) return n;
-    const s = stored.get(n.id);
-    // Not read this time: Koala keeps the lines it has, and reads them again next time if they may have changed.
-    return needs.some((x) => x.n.id === n.id) && s?.lines_read ? { ...n, lines_stale: true } : n;
-  });
-  const left = needs.filter((x) => !got.has(x.n.id)).length;
+  const out = [
+    ...items.map(({ n }) => {
+      const r = got.get(n.id);
+      if (r) return r;
+      if (n.lines !== null) return n;
+      const s = stored.get(n.id);
+      // Not read this time: Koala keeps the lines it has, and reads them again next time if they may have changed.
+      return needs.some((x) => x.n.id === n.id) && s?.lines_read ? { ...n, lines_stale: true } : n;
+    }),
+    // Koala's own that no list carried, now with their lines.
+    ...needs.flatMap(({ n, o }) => (o === null && got.has(n.id) ? [got.get(n.id)!] : [])),
+  ];
+  // Left for the next update: those asked for and not read, and those Koala has without their lines that were not even loaded.
+  const left = needs.filter((x) => !got.has(x.n.id)).length + Math.max(0, unread.count - unread.items.length);
 
   // Saved in parts; the last part links them to the booked jobs (also when nothing came: a job may have moved).
   const counts: ProposalCounts = { listed: 0, added: 0, changed: 0, unchanged: 0, linked: 0, possible: 0, details, details_left: left };
@@ -502,6 +529,56 @@ export function supabaseProposalStore(db: SupabaseClient): ProposalStore {
         for (const r of rows ?? []) out.set(Number(r.id), { id: Number(r.id), head_hash: r.head_hash, lines_read: r.lines_read, is_open: r.is_open });
       }
       return out;
+    },
+    loadUnread: async (limit) => {
+      const r = await db
+        .from('serviceminder_proposals')
+        .select(
+          'id, contact_id, customer_name, street, street2, city, state, zip, proposal_date, status, accepted_on, is_open, title, service_name, description, service_price, tax, change_order_for, bundle_with, head_hash',
+          { count: 'exact' },
+        )
+        .eq('lines_read', false)
+        .order('accepted_on', { ascending: false, nullsFirst: false })
+        .order('id', { ascending: false })
+        .limit(limit);
+      const rows = (must(r) ?? []) as Array<Record<string, unknown>>;
+      const ids = rows.map((x) => Number(x.id));
+      const urls = new Map<number, string>();
+      for (let i = 0; i < ids.length; i += 300) {
+        const u = must(await db.from('serviceminder_proposal_urls').select('proposal_id, client_url').in('proposal_id', ids.slice(i, i + 300))) as Array<{
+          proposal_id: number | string;
+          client_url: string;
+        }>;
+        for (const x of u ?? []) urls.set(Number(x.proposal_id), x.client_url);
+      }
+      const str = (v: unknown) => (typeof v === 'string' ? v : null);
+      const num = (v: unknown) => (v === null || v === undefined || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null);
+      const items: NormalizedProposal[] = rows.map((x) => ({
+        id: Number(x.id),
+        contact_id: str(x.contact_id),
+        customer_name: str(x.customer_name),
+        street: str(x.street),
+        street2: str(x.street2),
+        city: str(x.city),
+        state: str(x.state),
+        zip: str(x.zip),
+        proposal_date: str(x.proposal_date),
+        status: str(x.status),
+        accepted_on: str(x.accepted_on),
+        is_open: x.is_open === true,
+        title: str(x.title),
+        service_name: str(x.service_name),
+        description: str(x.description),
+        service_price: num(x.service_price),
+        tax: num(x.tax),
+        total: null,
+        change_order_for: num(x.change_order_for),
+        bundle_with: num(x.bundle_with),
+        client_url: urls.get(Number(x.id)) ?? null,
+        head_hash: String(x.head_hash),
+        lines: null,
+      }));
+      return { items, count: r.count ?? items.length };
     },
     loadJobContacts: async () => {
       const rows = must(await db.from('job_bookings').select('appointment:appointments(source, external_contact_id)').limit(10_000)) as Array<{

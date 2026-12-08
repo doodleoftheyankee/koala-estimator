@@ -217,6 +217,17 @@ export function totalCents(service: number | null, tax: number | null, lines: re
 
 const md5 = (s: string) => createHash('md5').update(s).digest('hex');
 
+/**
+ * A proposal Koala has (its head as stored: the customer, the dates, the service line, the tax and
+ * the head_hash) with the lines ServiceMinder just sent for it, and their total. For a proposal whose
+ * lines are read when no list carried it this time (its details: they carry no Contact).
+ */
+export function withLines(head: NormalizedProposal, sent: readonly unknown[]): NormalizedProposal {
+  const lines = normalizeLines(sent);
+  const c = (v: number | null) => (v === null ? null : Math.round(v * 100));
+  return { ...head, lines, total: dollars(totalCents(c(head.service_price), c(head.tax), lines)), lines_stale: undefined };
+}
+
 export interface NormalizeOptions {
   /**
    * What ServiceMinder's list of open proposals says: true (listed), false (a complete list did not
