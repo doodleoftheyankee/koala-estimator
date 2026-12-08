@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { headerKey, nameKey, parseServiceMinderExport, SOURCE, SOURCE_LABEL, STANDARD_COLUMNS, type ParsedAppointment } from './serviceminder';
+import { headerKey, nameKey, narrowParse, parseServiceMinderExport, SOURCE, SOURCE_LABEL, STANDARD_COLUMNS, type ParsedAppointment } from './serviceminder';
 
 const NY = 'America/New_York';
 const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
@@ -221,6 +221,13 @@ describe('parseServiceMinderExport: rows', () => {
       { line: 6, message: 'Appointment 5 has no ScheduledStart. Left out.' },
       { line: 7, message: 'Alex Sample: appointment 1 is also on row 2; only that row is used.' },
     ]);
+    // The rows left out that have an Id: an automatic update keeps what Koala has for them (never
+    // marks it removed for a row it could not read). Row 7's Id is used by row 2.
+    expect(r.leftOut).toEqual([
+      { line: 4, externalId: '3' },
+      { line: 5, externalId: '4' },
+      { line: 6, externalId: '5' },
+    ]);
   });
 
   it('keeps a row whose length is not a real one, with no length, and says so (one bad cell never stops the import)', () => {
@@ -242,6 +249,10 @@ describe('parseServiceMinderExport: rows', () => {
     expect(r.problems[0]!.message).toContain('4 values but the header has 3 columns');
     // Too few values: the missing cells are empty, so this one has no start.
     expect(r.problems[1]).toEqual({ line: 4, message: 'Appointment 3 has no ScheduledStart. Left out.' });
+    expect(r.leftOut).toEqual([
+      { line: 3, externalId: '2' },
+      { line: 4, externalId: '3' },
+    ]);
   });
 
   it('skips blank rows silently and counts rows as a spreadsheet does', () => {
@@ -326,5 +337,107 @@ describe('parseServiceMinderExport: rows', () => {
       }),
       { numRuns: 200 },
     );
+  });
+});
+
+// The automatic update reads the same download through ServiceMinder's API: whether that file has
+// every column the office's CSV has is not documented, so the parse says which standard columns it
+// found; and a cancelled appointment the file still lists (a status column, if the file has one) is
+// left out, as if the file did not list it, never imported as booked.
+describe('parseServiceMinderExport: the columns found and cancelled appointments', () => {
+  it('says which standard columns the file has, in the standard order', () => {
+    expect(parse(SAMPLE).columns).toEqual(STANDARD_COLUMNS);
+    const r = parse(['Service,Id,ScheduledStart,Name,Parts', 'Evaluation,7,12/1/2026 8:15:00 AM,Alex Sample,Sales'].join('\n'));
+    expect(r.columns).toEqual(['Id', 'Service', 'Parts', 'ScheduledStart', 'Name']);
+    expect(r.rows).toHaveLength(1);
+  });
+
+  it('has no columns for an empty file, and the required ones still decide whether it can be read', () => {
+    expect(parse('').columns).toEqual([]);
+    const r = parse('Id,Service\n1,Evaluation');
+    expect(r.columns).toEqual(['Id', 'Service']);
+    expect(r.rows).toEqual([]);
+    expect(r.problems).toHaveLength(1);
+  });
+
+  const withStatus = (header: string, a: string, b: string) =>
+    [`Id,Service,ScheduledStart,Name,${header}`, `1,Evaluation,12/1/2026 8:15:00 AM,Alex Sample,${a}`, `2,Evaluation,12/2/2026 9:00:00 AM,Sam Placeholder,${b}`].join('\r\n');
+
+  it('leaves out a row whose status says cancelled, deleted or void, and lists it', () => {
+    for (const word of ['Cancelled', 'canceled', 'CANCELED BY CUSTOMER', 'Deleted', 'Void']) {
+      const r = parse(withStatus('Status', 'Scheduled', word));
+      expect(r.rows.map((x) => x.externalId)).toEqual(['1']);
+      expect(r.cancelled).toEqual([{ line: 3, externalId: '2', localDay: '2026-12-02' }]);
+      expect(r.problems).toEqual([]);
+      // The status is the file's own column, not one of the business's custom questions.
+      expect(r.rows[0]!.customFields).toEqual({});
+    }
+  });
+
+  it('keeps a row whose status is anything else (scheduled, completed, no show, blank)', () => {
+    for (const word of ['Scheduled', 'Completed', 'No Show', '']) {
+      const r = parse(withStatus('Appointment Status', word, 'Confirmed'));
+      expect(r.rows.map((x) => x.externalId)).toEqual(['1', '2']);
+      expect(r.cancelled).toEqual([]);
+    }
+  });
+
+  it('reads a yes/no cancelled column too', () => {
+    for (const header of ['Cancelled', 'IsCanceled', 'Deleted']) {
+      for (const yes of ['true', 'Yes', '1', 'Y', 'x']) {
+        const r = parse(withStatus(header, 'false', yes));
+        expect(r.rows.map((x) => x.externalId)).toEqual(['1']);
+        expect(r.cancelled).toEqual([{ line: 3, externalId: '2', localDay: '2026-12-02' }]);
+      }
+      expect(parse(withStatus(header, 'No', '0')).cancelled).toEqual([]);
+    }
+  });
+
+  it('names the status column and the business\'s own question columns it found, as the file writes them', () => {
+    expect(parse(withStatus('Appointment Status', 'Scheduled', 'Cancelled')).statusColumns).toEqual(['Appointment Status']);
+    expect(parse(withStatus('IsCanceled', 'false', 'true')).statusColumns).toEqual(['IsCanceled']);
+    expect(parse(withStatus('Status', 'Scheduled', 'Cancelled')).customColumns).toEqual([]);
+    expect(parse(SAMPLE).statusColumns).toEqual([]);
+    expect(parse(SAMPLE).customColumns).toEqual(['How did you hear about us?', 'Attic access']);
+  });
+
+  it('leaves the cancelled row out of the names and days, and the manual CSV (no status column) has none', () => {
+    const r = parse(withStatus('Status', 'Scheduled', 'Cancelled').replace('Evaluation,12/2', 'Other Service,12/2'));
+    expect(r.serviceNames).toEqual(['Evaluation']);
+    expect(r.lastDay).toBe('2026-12-01');
+    expect(parse(SAMPLE).cancelled).toEqual([]);
+  });
+});
+
+// The automatic update downloads every appointment in the account and keeps the days it speaks for.
+describe('narrowParse', () => {
+  const text = [
+    'Id,Service,ScheduledStart,Name,Duration,Status,ServiceAgentName',
+    '1,Evaluation,11/1/2026 8:15:00 AM,Lee Sample,1 hour,,Riley Tester',
+    '2,Install,12/2/2026 9:00:00 AM,Alex Sample,99999 days,,Kendall Crewman',
+    '3,Evaluation,12/3/2026 9:00:00 AM,Sam Placeholder,1 hour,Cancelled,Morgan Sample',
+    '4,Evaluation,not a date,Pat Example,1 hour,,',
+    '5,Evaluation,12/5/2026 9:00:00 AM,Drew Sample,1 hour,,Riley Tester',
+    '6,Old Service,1/9/2027 9:00:00 AM,Casey Example,1 hour,Cancelled,Jamie Office',
+  ].join('\n');
+  const all = parse(text);
+  const december = narrowParse(all, (day) => day >= '2026-12-01' && day <= '2026-12-31');
+
+  it('keeps the rows on the days given, and the names and days of those rows only', () => {
+    expect(december.rows.map((r) => r.externalId)).toEqual(['2', '5']);
+    expect(december.serviceNames).toEqual(['Install', 'Evaluation']);
+    expect(december.peopleNames).toEqual(['Kendall Crewman', 'Riley Tester']);
+    expect([december.firstDay, december.lastDay]).toEqual(['2026-12-02', '2026-12-05']);
+    expect(december.columns).toEqual(all.columns);
+    expect([december.statusColumns, december.customColumns]).toEqual([['Status'], []]);
+  });
+
+  it('keeps the problems of kept rows and of rows with no day, never those of rows on other days', () => {
+    expect(december.problems.map((p) => p.line)).toEqual([3, 5]);
+  });
+
+  it('keeps the cancelled rows on those days only', () => {
+    expect(all.cancelled.map((c) => c.externalId)).toEqual(['3', '6']);
+    expect(december.cancelled).toEqual([{ line: 4, externalId: '3', localDay: '2026-12-03' }]);
   });
 });

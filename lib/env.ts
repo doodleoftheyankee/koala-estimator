@@ -30,6 +30,32 @@ export const serverEnv = {
    * resets each one.
    */
   pinSecret: () => process.env.PIN_SECRET?.trim() || null,
+  /**
+   * The server-only secret the ServiceMinder API key is sealed with at rest
+   * (lib/appointments/sync/sealKey.ts). At least 32 characters; unset (or shorter) = ServiceMinder
+   * cannot be connected. Changing it makes the saved key unreadable: the owner pastes it again.
+   */
+  serviceMinderKeySecret: () => {
+    const s = process.env.SERVICEMINDER_KEY_SECRET?.trim() ?? '';
+    return s.length >= 32 ? s : null;
+  },
+  /**
+   * Whether automatic updates from ServiceMinder may run here (connect, test, switch, update). On
+   * Vercel only the production deployment: a preview shares production's database, so it would
+   * record its own failures there, or write the live appointments with unreleased code. Off Vercel
+   * (no VERCEL_ENV: the tests, a copy with its own database) only when SERVICEMINDER_SYNC_ENABLED is
+   * true.
+   */
+  serviceMinderSyncHere: () => {
+    const env = process.env.VERCEL_ENV?.trim();
+    if (env) return env === 'production';
+    return process.env.SERVICEMINDER_SYNC_ENABLED?.trim() === 'true';
+  },
+  /** ServiceMinder's API host (no trailing slash). Only the tests point it elsewhere (their stand-in). */
+  serviceMinderApiUrl: () => {
+    const raw = process.env.SERVICEMINDER_API_URL?.trim().replace(/\/+$/, '') ?? '';
+    return /^https?:\/\/[^\s/]+(\/\S*)?$/.test(raw) ? raw : 'https://serviceminder.com';
+  },
   /** Where the nightly job reports failures (and, in Phase 4, the weekly owner report). */
   ownerReportEmail: () => process.env.OWNER_REPORT_EMAIL || null,
 };

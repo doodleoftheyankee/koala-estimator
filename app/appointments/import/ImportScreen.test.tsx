@@ -53,6 +53,11 @@ describe('the import screen', () => {
     expect(html.replace(/<[^>]+>/g, '')).toContain('Appointments 2026-December.csv: 8 appointments read, 3 problems.');
   });
 
+  it('says how many the download lists as cancelled', () => {
+    const html = renderToStaticMarkup(<PreviewSummary preview={{ ...preview, cancelled: 2 }} updating={false} />);
+    expect(html.replace(/<[^>]+>/g, '')).toContain('Appointments 2026-December.csv: 8 appointments read, 3 problems, 2 cancelled in ServiceMinder (left out).');
+  });
+
   it('lists each problem with its spreadsheet row', () => {
     const bad = parseServiceMinderExport('Name,Phone\nPat Example,555-010-0101\n', { timeZone: NY });
     const p = buildPreview({ filename: 'x.csv', parse: bad, plan: applyMappings(bad, NO_SETTINGS, TEAM, [], []), diff: null, window: null, windowFrom: null, profiles: TEAM, choices: {}, dayOf: (s) => s });

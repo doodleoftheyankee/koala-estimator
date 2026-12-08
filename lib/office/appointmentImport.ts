@@ -278,6 +278,8 @@ export interface ImportPreview {
   filename: string | null;
   /** Appointments read from the file (problems not counted). */
   rowCount: number;
+  /** Rows the file lists as cancelled (its status column): left out, as if not listed. */
+  cancelled: number;
   counts: ImportCounts;
   /** The days the import speaks for (null when neither the file name nor the rows give one). */
   window: ImportWindow | null;
@@ -383,6 +385,7 @@ export function buildPreview<E extends { id: string; external_id: string; starts
   return {
     filename: args.filename,
     rowCount: parse.rows.length,
+    cancelled: parse.cancelled.length,
     counts: diff ? { added: diff.added, updated: diff.updated, unchanged: diff.unchanged, removed: diff.removed } : { added: parse.rows.length, updated: 0, unchanged: 0, removed: 0 },
     window,
     windowFrom: window ? args.windowFrom : null,

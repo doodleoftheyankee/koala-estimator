@@ -218,7 +218,12 @@ export function matchPerson(
 // Crews
 // ---------------------------------------------------------------------------
 
-export type CrewHow = 'majority' | 'tie' | 'none';
+/**
+ * 'kept': an automatic update kept the crew Koala had (KeptMapping), a name on it waiting for a
+ * choice; 'waits': it gave no crew, because a name on it waits for a choice and the team members on
+ * it no longer make it the crew Koala had.
+ */
+export type CrewHow = 'majority' | 'tie' | 'none' | 'kept' | 'waits';
 
 export interface CrewResolution {
   crewId: string | null;
@@ -357,9 +362,30 @@ function distinct(values: Iterable<string>): string[] {
 }
 
 /**
+ * What an automatic update keeps of an appointment Koala already has while a name on it waits for
+ * the office's choice (lib/appointments/sync/plan.ts), instead of what the update would otherwise
+ * give it (Other, nobody, no crew): its kind (its service has no kind chosen; an install only
+ * estimators are on is still their estimate visit), and who does it (someone on it is not
+ * matched): the team member and the crew it gets, which the update decides from Koala's own
+ * stored values and the team members on it, never a guess. The names on it are always the file's.
+ * The manual import keeps nothing (it shows the office every name first).
+ *
+ * peopleUnknown: the data does not say everyone on it (an update from data without the lead's or
+ * the helpers' column, which keeps who is on each appointment Koala has). Its kind is then never
+ * decided from the people on it: it is `kind` (the kind Koala has), else its service's.
+ */
+export interface KeptMapping {
+  kind?: AppointmentKind;
+  people?: { profileId: string | null; crewId: string | null };
+  peopleUnknown?: boolean;
+}
+
+/**
  * The rows for the database, with the office's choices applied:
- *  - kind: the saved kind for the service, else guessKind; an install service that only
- *    estimators are on is an estimate visit (the estimator goes to give the estimate);
+ *  - kind: the saved kind for the service, else guessKind (an automatic update's kept kind, if
+ *    any: KeptMapping); an install service that only estimators are on is an estimate visit (the
+ *    estimator goes to give the estimate), unless the data does not say everyone on it
+ *    (KeptMapping.peopleUnknown);
  *  - assigned_profile_id: the team member the agent is (matchPerson), for every kind (estimators
  *    see only their own estimate visits; crews never read the table);
  *  - installs: crew_id from the agent and additional agents (resolveCrew; none gives a problem),
@@ -371,6 +397,7 @@ export function applyMappings(
   profiles: readonly ProfileLite[],
   crewMembers: readonly CrewMemberLite[],
   crews?: readonly CrewLite[],
+  kept?: (row: ParsedAppointment) => KeptMapping | null,
 ): MappingPlan {
   const rows = parsed.rows;
   const serviceNames = distinct(rows.map((r) => r.service));
@@ -391,27 +418,44 @@ export function applyMappings(
   const problems: ImportProblem[] = [];
 
   const planned = rows.map((r): PlannedAppointment => {
+    const keep = kept?.(r) ?? null;
     const service = serviceOf.get(nameKey(r.service)) ?? resolveService(r.service, settings);
-    const agent = r.agentName ? (personOf.get(nameKey(r.agentName)) ?? null) : null;
+    const lead = r.agentName ? (personOf.get(nameKey(r.agentName)) ?? null) : null;
     // A booking of an install service that only estimators are on (no crew member) is the
-    // estimator's visit to give an estimate, not an install.
-    const onIt = [agent, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)];
+    // estimator's visit to give an estimate, not an install. The names on it decide, as the file
+    // has them, also when an automatic update keeps the kind Koala has (its service waits for a
+    // choice) or who does it (a name on it waits: that name is nobody yet, so it stays an install).
+    // Never from data that does not say everyone on it: the people it lacks would decide.
+    const onIt = [lead, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)];
+    const serviceKind = keep?.kind ?? service.kind;
     const estimatorsOnly =
-      service.kind === 'install' &&
+      !keep?.peopleUnknown &&
+      serviceKind === 'install' &&
       onIt.length > 0 &&
       onIt.every((p) => p?.profileId != null && roleOf.get(p.profileId.toLowerCase()) === 'estimator');
-    const kind: AppointmentKind = estimatorsOnly ? 'estimate' : service.kind;
+    const kind: AppointmentKind = estimatorsOnly ? 'estimate' : serviceKind;
+    // Who does it, while a name on it waits: the team member and the crew the update decided.
+    const held = keep?.people ?? null;
+    const agentName = r.agentName;
+    const additionalAgents = [...r.additionalAgents];
+    const agent = held ? null : lead;
     const install = kind === 'install';
     let crew: CrewResolution | null = null;
     if (install) {
-      const ids = [agent, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)].map((p) => p?.profileId ?? null);
-      crew = resolveCrew(ids, crewMembers, profiles, crews);
+      if (held) crew = held.crewId ? { crewId: held.crewId, how: 'kept' } : { crewId: null, how: 'waits' };
+      else {
+        const ids = [agent, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)].map((p) => p?.profileId ?? null);
+        crew = resolveCrew(ids, crewMembers, profiles, crews);
+      }
       if (crew.crewId === null) {
-        const team = [r.agentName, ...r.additionalAgents].filter(Boolean).join(', ');
+        const team = [agentName, ...additionalAgents].filter(Boolean).join(', ');
+        const waiting = [agentName, ...additionalAgents].filter((n): n is string => !!n && personOf.get(nameKey(n))?.profileId == null);
         const why =
           crew.how === 'tie'
             ? `the people on it (${team}) are on different crews in equal numbers`
-            : team
+            : crew.how === 'waits'
+              ? `someone on it (${waiting.join(', ')}) waits for a choice`
+              : team
               ? `nobody on it (${team}) is matched to a crew member`
               : 'nobody is on it';
         problems.push({
@@ -420,11 +464,12 @@ export function applyMappings(
         });
       }
     }
+    const assignedId = held ? held.profileId : (agent?.profileId ?? null);
     return {
       line: r.line,
       localDay: r.localDay,
       kindSaved: service.saved,
-      assignedName: agent?.fullName ?? null,
+      assignedName: held ? (profiles.find((p) => p.id === held.profileId)?.fullName ?? null) : (agent?.fullName ?? null),
       crewName: crew?.crewId ? (crewName.get(crew.crewId) ?? null) : null,
       crewHow: crew?.how ?? null,
       row: {
@@ -446,9 +491,9 @@ export function applyMappings(
         zip: r.zip,
         parts: [...r.parts],
         crew_parts: install ? crewPartsWithCounts(r.parts, hidden).map(formatCrewPart) : [],
-        agent_name: r.agentName,
-        additional_agents: [...r.additionalAgents],
-        assigned_profile_id: agent?.profileId ?? null,
+        agent_name: agentName,
+        additional_agents: additionalAgents,
+        assigned_profile_id: assignedId,
         crew_id: crew?.crewId ?? null,
         notes: r.notes,
         flash_message: r.flashMessage,

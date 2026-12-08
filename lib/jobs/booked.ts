@@ -173,4 +173,4 @@ export function isBookingFlag(v: unknown): v is BookingFlag {
 }
 
 /** Why the date and crew cannot be changed in Koala. */
-export const FOLLOWS_BOOKING_TEXT = 'The date, days and crew follow the ServiceMinder booking. Change them in ServiceMinder, then import.';
+export const FOLLOWS_BOOKING_TEXT = 'The date, days and crew follow the ServiceMinder booking. Change them in ServiceMinder: they come in with the next update or import.';

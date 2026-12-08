@@ -20,6 +20,11 @@ vi.mock('@/lib/server/auth', async () => {
   };
 });
 
+// Opening the phone app starts an automatic update from ServiceMinder when one is due (after the
+// answer is sent; the database decides whether it is due).
+const sync = vi.hoisted(() => ({ started: 0 }));
+vi.mock('@/lib/appointments/sync/server', () => ({ startAutoSync: () => void (sync.started += 1) }));
+
 const db = vi.hoisted(() => ({
   calls: [] as unknown[][],
   result: { data: [] as unknown, error: null as null | { message: string } },
@@ -112,6 +117,18 @@ describe('GET /api/crew/appointments', () => {
     auth.value = { state: 'unreachable' };
     expect((await GET()).status).toBe(503);
     expect(db.calls).toEqual([]); // nothing read for a refused caller
+  });
+
+  // The app asks for this every minute in the background while it is open, whether or not anyone
+  // looks (ServiceMinder's API guidelines: never call it on every refresh). Opening a page starts an
+  // update when one is due (StaffShell), never this download.
+  it('never starts an automatic update from ServiceMinder: it is the app\'s background download, not someone opening it', async () => {
+    sync.started = 0;
+    expect((await GET()).status).toBe(200);
+    expect((await GET()).status).toBe(200);
+    auth.value = { state: 'ok', profile: { ...crew, role: 'estimator' } };
+    expect((await GET()).status).toBe(403);
+    expect(sync.started).toBe(0);
   });
 
   it('reads crew_appointment_view only, from the start of today to the end of the 7th day after, in time order', async () => {

@@ -35,7 +35,7 @@ import type { ImportCounts } from '@/lib/office/appointments';
 import { actionRefusal } from '@/lib/server/actionAuth';
 import { getSessionProfile, type SessionProfile } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
-import { loadExisting, loadImportContext } from './data';
+import { loadExisting, loadImportContext } from '@/lib/appointments/importData';
 
 type Db = Awaited<ReturnType<typeof createClient>>;
 

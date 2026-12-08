@@ -5300,7 +5300,7 @@ step('booked jobs: on Jobs each install is one job, its date and crew from Servi
   await op.goto(BASE + '/jobs/' + jordanJob);
   await op.getByTestId('schedule-from-booking').waitFor();
   check(
-    (await op.getByTestId('schedule-from-booking').innerText()).includes('The date, days and crew follow the ServiceMinder booking. Change them in ServiceMinder, then import.') &&
+    (await op.getByTestId('schedule-from-booking').innerText()).includes('The date, days and crew follow the ServiceMinder booking. Change them in ServiceMinder: they come in with the next update or import.') &&
       (await op.locator('select[name="crew_id"]').count()) === 0 &&
       (await op.locator('input[name="scheduled_start"]').count()) === 0,
     'the job page shows its date and crew from the booking, read-only (no crew or date to change)',
@@ -5603,6 +5603,416 @@ step('visits: the owner starts an estimate from a visit on the Schedule, on a ph
   check((await again.getByRole('link', { name: 'Open the estimate started from this visit' }).getAttribute('href')) === `/field?e=${ownerDraft}`, 'the Schedule now links the visit to its estimate');
   noConsoleErrors('the owner starting an estimate from the Schedule');
   await ox.close();
+}
+
+// ---------------------------------------------------------------- Automatic updates from ServiceMinder
+// The owner connects ServiceMinder (its stand-in, tests/mocks/serviceminder.mjs, serving the same
+// bookings the office imported by hand): the key is sealed and only its last 4 characters ever show;
+// Test connection shows the import's preview and writes nothing; turned on, the first update finds
+// every appointment exactly as the manual import left it. Then: moves, new bookings and a
+// cancellation come in with Sync now, and the jobs follow as after a manual import (an install
+// moved a day moves its job, a new install is a job, a cancelled one with the crew's hours on it is
+// flagged, the crews' phones get them); two Sync nows at once run one update and change no job;
+// ServiceMinder down and a wrong key are said in plain words and change nothing; opening the app runs
+// an update once the last is over an hour old (its background download never does); the office chooses for the names new in
+// ServiceMinder; the office sees the status only and an estimator nothing; the owner disconnects.
+const SM_KEY = 'sm-test-key-0000-1111-2222-3333'; // tests/mocks/serviceminder.mjs MOCK_API_KEY
+const SM_USER = '4242'; // its MOCK_USER_ID
+const smControl = async (o) => (await fetch(`http://localhost:${process.env.MOCK_PORT}/serviceminder/__e2e/serviceminder`, { method: 'POST', body: JSON.stringify(o) })).json();
+/** The bookings as ServiceMinder's download has them: the fixture's rows on this run's days, a day or a start moved, an Id copied, a status column. */
+const smCsv = (list, { status = false } = {}) => {
+  const recs = list.map(({ id, as, day, time, cancelled }) => {
+    let r = csvRecords
+      .find((x) => x.slice(0, 5) === id)
+      .trimEnd()
+      .replace(/\d{1,2}\/\d{1,2}\/\d{4}(?= \d{1,2}:\d{2}:\d{2} [AP]M)/, mdy(plusDays(today, day ?? BOOKING_DAY[id])))
+      .replaceAll('Kendall Crewman', 'Carl Crew');
+    if (time) r = r.replace(/(\d{1,2}\/\d{1,2}\/\d{4} )\d{1,2}:\d{2}:\d{2} [AP]M/, `$1${time}`);
+    if (as) r = `${as},C${as.slice(-3)}${r.slice(10)}`;
+    return status ? `${r},${cancelled ? 'Cancelled' : 'Scheduled'}` : r;
+  });
+  return [status ? `${csvHeader},Status` : csvHeader, ...recs].join('\r\n') + '\r\n';
+};
+// Every booking of the fixture: Sam Placeholder's visit is booked again by the full file above.
+const SM_ROWS = ['90001', '90002', '90003', '90004', '90005', '90006'].map((id) => ({ id }));
+const apptState = () => psql("select string_agg(external_id || ':' || status || ':' || content_hash, ',' order by external_id) from appointments where source = 'serviceminder'");
+const smState = () => JSON.parse(psql('select row_to_json(s) from appointment_sync_state s'));
+/** The names waiting for a choice, as "services | people", each list sorted (jsonb orders the keys its own way). */
+const waiting = () => {
+  const n = smState().needs_choice;
+  return `${[...n.services].sort().join(',')} | ${[...n.people].sort().join(',')}`;
+};
+// The people ServiceMinder names that Koala has no saved choice for and no team member of that full
+// name: the helpers on the installs, and Sam Placeholder's lead (the full file booked that visit
+// again, and the manual import saves no choice it was not given).
+const SM_WAITING = ['Blake Installer', 'Jamie Office', 'Morgan Sample', 'Taylor Fieldhand'];
+const syncAudits = () => Number(psql("select count(*) from audit_log where action = 'appointments.sync'"));
+/** Sync now waits a minute after the last run (someone tapping again and again); these steps come quicker. */
+const letSyncNowRun = () => psql("update appointment_sync_state set last_success_at = last_success_at - interval '2 minutes', last_finished_at = last_finished_at - interval '2 minutes'");
+// Everything the app sends the owner's browser while the key is pasted, tested and turned on.
+const sentToOwner = [];
+const keepSent = async (r) => {
+  if (!r.url().startsWith(BASE)) return;
+  try {
+    sentToOwner.push(await r.text());
+  } catch {
+    // a redirect or an aborted request has no body
+  }
+};
+
+// A Save tapped before the page's JavaScript has loaded (a slow phone) must never be the browser's own
+// GET of the form, which would put the key in the address bar, the history and the request log: the
+// form posts to its server action, and the page comes back with the answer (here a refused user id,
+// so nothing is saved and the owner's connection below starts from nothing).
+step("automatic updates: a Save before the page's JavaScript has loaded posts the form: the key is never in the address");
+{
+  await smControl({ reset: true, csv: smCsv(SM_ROWS) });
+  const noJs = await browser.newContext({ ...phone, javaScriptEnabled: false });
+  await noJs.addCookies([sessionCookie(OWNER)]);
+  const np = await noJs.newPage();
+  const asked = [];
+  np.on('request', (r) => asked.push(`${r.method()} ${r.url()}`));
+  await np.goto(BASE + '/appointments/import');
+  const conn = np.getByTestId('serviceminder-connect');
+  await conn.getByLabel('ServiceMinder API key').fill(SM_KEY);
+  await conn.getByLabel('ServiceMinder user id').fill('not a user id!');
+  await conn.getByRole('button', { name: 'Save', exact: true }).click();
+  await np.getByText('A user id is letters, digits and . _ @ + - only.', { exact: false }).waitFor({ timeout: 20000 });
+  check(
+    new URL(np.url()).pathname === '/appointments/import' && new URL(np.url()).search === '' && !asked.some((u) => u.includes(SM_KEY) || /[?&](apiKey|userId)=/.test(u)),
+    `the address never has the key or the user id (${np.url()}), nor does any request's`,
+  );
+  check(asked.some((u) => u === `POST ${BASE}/appointments/import`), 'Save posted the form to the page (its server action), not a GET');
+  check(psql('select count(*) from serviceminder_connection') === '0' && psql("select count(*) from audit_log where action = 'serviceminder.connect'") === '0', 'the refused user id saved nothing');
+  await np.screenshot({ path: SHOTS + '53b-serviceminder-save-without-javascript.png', fullPage: true });
+  await noJs.close();
+}
+
+step('automatic updates: the owner connects ServiceMinder: the key is sealed, only its last 4 characters ever show');
+{
+  await smControl({ reset: true, csv: smCsv(SM_ROWS) });
+  ap.on('response', keepSent);
+  await ap.goto(BASE + '/appointments/import');
+  const conn = ap.getByTestId('serviceminder-connect');
+  await conn.getByRole('heading', { name: 'Connect ServiceMinder' }).waitFor();
+  check(has(await conn.getByTestId('serviceminder-status').innerText(), ['Not connected']), 'the owner sees Connect ServiceMinder, not connected yet');
+  await conn.getByLabel('ServiceMinder API key').fill(SM_KEY);
+  await conn.getByLabel('ServiceMinder user id').fill(SM_USER);
+  await conn.getByRole('button', { name: 'Save', exact: true }).click();
+  await conn.getByText('Saved the key ending in 3333. Now test the connection.').waitFor({ timeout: 20000 });
+  await conn.getByText(`The key ending in 3333, as ServiceMinder user ${SM_USER}`, { exact: false }).waitFor({ timeout: 20000 });
+  check(true, 'Save: "Saved the key ending in 3333", and the section shows only the key\'s last 4 characters and the user');
+  check(
+    psql(`select api_key_sealed like 'v1.%' and position('${SM_KEY}' in api_key_sealed) = 0 and key_last4 = '3333' and sm_user_id = '${SM_USER}' and saved_by = '${OWNER.id}' from serviceminder_connection`) === 't',
+    'the database holds the key sealed (never in the clear), its last 4 characters, the user id and who saved it',
+  );
+  check(
+    psql(`select count(*) from audit_log where action = 'serviceminder.connect' and actor_id = '${OWNER.id}'`) === '1' &&
+      psql(`select count(*) from audit_log where (coalesce(context::text, '') || coalesce(after::text, '') || coalesce(before::text, '')) like '%${SM_KEY.slice(-8)}%'`) === '0',
+    'saving is audited with who did it, and the key is nowhere in the audit log',
+  );
+  check(await conn.getByRole('button', { name: 'Turn on automatic updates' }).isDisabled(), 'automatic updates cannot be turned on before a test');
+  await ap.screenshot({ path: SHOTS + '54-serviceminder-connected.png', fullPage: true });
+  noConsoleErrors('Connect ServiceMinder');
+}
+
+step('automatic updates: Test connection shows the import preview of the days an update covers, and writes nothing');
+{
+  const before = apptState();
+  const imports = psql('select count(*) from appointment_imports');
+  const conn = ap.getByTestId('serviceminder-connect');
+  await conn.getByRole('button', { name: 'Test connection' }).click();
+  const test = ap.getByTestId('serviceminder-test');
+  await test.waitFor({ timeout: 90000 });
+  const tt = await test.innerText();
+  check(
+    has(tt, ['ServiceMinder answered', '6 appointments', '(the days an update covers)', 'download', 'Nothing was saved: this is what the first update would do']),
+    'ServiceMinder answered: 6 appointments from 14 days back to 180 ahead (the days an update covers), from its download, nothing saved',
+  );
+  const kpis = await test.locator('dl > div').evaluateAll((els) => els.map((e) => `${e.querySelector('dt').textContent}=${e.querySelector('dd').textContent}`));
+  check(kpis.join(' ') === 'Added=0 Changed=0 Unchanged=6 Removed=0', `the same counts a manual import of this download would show: ${kpis.join(' ')}`);
+  check(has(tt, ['waiting for a choice', ...SM_WAITING]), 'and the people new to Koala, waiting for a choice (never guessed)');
+  check(apptState() === before && psql('select count(*) from appointment_imports') === imports, 'no appointment and no import was written');
+  check(smState().test_ok_at !== null && !smState().auto_sync, 'the test is recorded; automatic updates still off');
+  await ap.screenshot({ path: SHOTS + '55-serviceminder-test.png', fullPage: true });
+  noConsoleErrors('Test connection');
+}
+
+step('automatic updates: turned on, the first update finds every appointment exactly as the manual import left it');
+{
+  const before = apptState();
+  const conn = ap.getByTestId('serviceminder-connect');
+  await conn.getByRole('button', { name: 'Turn on automatic updates' }).click();
+  await conn.getByText('Automatic updates are on. Updated from ServiceMinder: 0 added · 0 updated · 6 unchanged · 0 removed.', { exact: false }).waitFor({ timeout: 90000 });
+  check(true, 'Turn on: "Updated from ServiceMinder: 0 added · 0 updated · 6 unchanged · 0 removed"');
+  check(apptState() === before, 'every appointment is exactly as the manual import left it: same status, same content hash');
+  check(
+    psql("select count(*) || ':' || coalesce(min(imported_by::text), 'nobody') || ':' || min(window_start::text) || ':' || min(window_end::text) || ':' || min(unchanged) from appointment_imports where filename = 'ServiceMinder automatic update'") ===
+      `1:nobody:${plusDays(today, -14)}:${plusDays(today, 180)}:6`,
+    'recorded as an import by the automatic update, over 14 days back to 180 days ahead',
+  );
+  const s = smState();
+  check(s.auto_sync && s.last_status === 'ok' && s.last_via === 'download' && s.last_complete === true && s.last_trigger === 'now', 'on; the update was complete, from the download');
+  check(waiting() === ` | ${SM_WAITING.join(',')}`, `the names that need a choice are kept: ${waiting()}`);
+  const ctx = psql("select context::text from audit_log where action = 'appointments.sync' order by id desc limit 1");
+  check(/"unchanged": 6/.test(ctx) && !/Sample|Example|Placeholder|Installer|Fieldhand|Office|Rd|Ave|@|555/.test(ctx), `the update is audited with counts only: ${ctx}`);
+  ap.off('response', keepSent);
+  check(sentToOwner.length > 0 && sentToOwner.every((t) => !t.includes(SM_KEY)), `nothing the app sent the owner's browser has the key (${sentToOwner.length} answers)`);
+  noConsoleErrors('turning automatic updates on');
+}
+
+step('automatic updates: the Schedule page says when it was last updated, with Sync now and the names that need a choice');
+{
+  await ap.goto(BASE + '/appointments');
+  const bar = ap.getByTestId('sync-bar');
+  await bar.waitFor();
+  check(/^Last updated \d{1,2}:\d{2}\s?[AP]M/.test(await bar.getByTestId('sync-updated').innerText()), `"${await bar.getByTestId('sync-updated').innerText()}"`);
+  check(has(await bar.innerText(), ['Needs a choice', ...SM_WAITING]) && (await bar.getByRole('link', { name: 'Choose' }).getAttribute('href')) === '/appointments/import#choices', 'the names that need a choice, with Choose');
+  check((await bar.getByRole('button', { name: 'Sync now' }).count()) === 1, 'and Sync now');
+  await ap.screenshot({ path: SHOTS + '56-schedule-last-updated.png', fullPage: true });
+  noConsoleErrors('the Schedule page with automatic updates');
+}
+
+step('automatic updates: moves, new bookings and a cancellation in ServiceMinder come in with Sync now, and the jobs follow');
+{
+  // Casey Example's visit moved to 4:30 PM and a second visit booked (90011); Drew Sample's install
+  // moved a day later, and another customer's install booked at that house (90012); Jordan
+  // Placeholder's install cancelled.
+  await smControl({
+    csv: smCsv(
+      [
+        { id: '90001' },
+        { id: '90002' },
+        { id: '90003' },
+        { id: '90004', cancelled: true },
+        { id: '90005', time: '4:30:00 PM' },
+        { id: '90006', day: 7 },
+        { id: '90005', as: '90011', time: '9:00:00 AM' },
+        { id: '90006', as: '90012', day: 9 },
+      ],
+      { status: true },
+    ),
+  });
+  const drewJob = psql(`select job_id from job_bookings where appointment_id = '${apptId('90006')}'`);
+  const jobsBefore = Number(psql('select count(*) from jobs'));
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments');
+  const bar = of.getByTestId('sync-bar');
+  await bar.getByRole('button', { name: 'Sync now' }).click();
+  await bar.getByText('Updated from ServiceMinder: 2 added · 2 updated · 3 unchanged · 1 removed.', { exact: false }).waitFor({ timeout: 90000 });
+  check(true, 'the office\'s Sync now: "2 added · 2 updated · 3 unchanged · 1 removed"');
+  check(psql("select status from appointments where external_id = '90004'") === 'removed', 'the cancelled install is marked removed');
+  check(psql("select to_char(starts_at at time zone 'America/New_York', 'HH24:MI') from appointments where external_id = '90005'") === '16:30', 'the moved visit has its new time');
+  check(psql(`select status || ':' || kind || ':' || assigned_profile_id from appointments where external_id = '90011'`) === `scheduled:estimate:${EST.id}`, "the new visit is booked, the estimator's (the saved choice)");
+  // The jobs follow, as after a manual import: the booked jobs trigger runs when the update is saved.
+  check(
+    psql(`select j.id || ':' || j.status || ':' || j.scheduled_start from jobs j join job_bookings b on b.job_id = j.id where b.appointment_id = '${apptId('90006')}'`) ===
+      `${drewJob}:scheduled:${plusDays(today, 7)}`,
+    "Drew Sample's job moved to the install's new day (the same job)",
+  );
+  const newJob = psql(`select job_id from job_bookings where appointment_id = '${apptId('90012')}'`);
+  check(
+    newJob !== '' && newJob !== drewJob &&
+      psql(`select j.status || ':' || j.scheduled_start || ':' || c.name || ':' || (j.quote_id is null) from jobs j join crews c on c.id = j.crew_id where j.id = '${newJob}'`) ===
+        `scheduled:${plusDays(today, 9)}:Crew A:true`,
+    "the new install is a job of its own (another customer), on its day, Crew A's, with no quote yet",
+  );
+  check(Number(psql('select count(*) from jobs')) === jobsBefore + 1, 'one job more, no other made or removed');
+  check(
+    psql(`select status || ':' || coalesce(booking_flag, '-') || ':' || (quote_id is not null) from jobs where id = '${jordanJob}'`) === 'scheduled:booking_removed:true',
+    "Jordan Placeholder's job, with the crew's person-hours on it, is kept and flagged: its booking is gone (never cancelled with work recorded)",
+  );
+  check(
+    psql("select count(*) from audit_log where action like 'job.%' and actor_id is null and at > now() - interval '5 minutes'") !== '0',
+    'the job changes are audited, by the server',
+  );
+  const crewJobs = JSON.parse(await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings' } })).text())).jobs;
+  const crewJob = (id) => crewJobs.find((j) => j.jobId === id);
+  check(
+    crewJob(newJob)?.scheduledStart === plusDays(today, 9) && crewJob(drewJob)?.scheduledStart === plusDays(today, 7),
+    "Crew A's phone has the new install's job and Drew Sample's on its new day",
+  );
+  const crewApi = JSON.parse(await cpg.evaluate(async () => (await fetch('/api/crew/appointments')).text()));
+  check(!crewApi.appointments.some((a) => [apptId('90004'), apptId('90006'), apptId('90012')].includes(a.id)), "the crew's booked installs list has neither the cancelled install nor the jobs (a job is one card)");
+  await of.goto(BASE + '/jobs');
+  await of.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  check(has(await of.getByRole('row', { name: /Jordan Placeholder/ }).first().innerText(), ['Booking removed']), "Jobs tags Jordan Placeholder's job: Booking removed");
+  check((await of.getByRole('link', { name: 'Drew Sample', exact: true }).count()) === 2, 'and lists the new install at that house as a job of its own');
+  await of.screenshot({ path: SHOTS + '56c-jobs-after-sync-now.png', fullPage: true });
+  await of.goto(BASE + '/appointments');
+  check(has(await of.locator('main').innerText(), ['Casey Example', '4:30 PM']), 'the list shows the visit at its new time');
+  noConsoleErrors('Sync now');
+}
+
+step('automatic updates: two Sync nows at once run one update');
+{
+  await smControl({ scenario: { readyAfterPolls: 3 } });
+  letSyncNowRun();
+  const jobsState = () => psql("select count(*) || ':' || md5(coalesce(string_agg(row_to_json(j)::text, ',' order by j.id), '')) from jobs j");
+  const jobsBefore = jobsState();
+  await ap.goto(BASE + '/appointments');
+  await of.goto(BASE + '/appointments');
+  const before = syncAudits();
+  await Promise.all([ap.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click(), of.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click()]);
+  const said = async (p) => {
+    const b = p.getByTestId('sync-bar');
+    await b.getByText(/Updated from ServiceMinder|already running/).first().waitFor({ timeout: 90000 });
+    return b.innerText();
+  };
+  const [a, b] = await Promise.all([said(ap), said(of)]);
+  check([a, b].filter((t) => /already running/.test(t)).length === 1 && [a, b].filter((t) => /Updated from ServiceMinder/.test(t)).length === 1, 'one runs the update, the other is told one is already running');
+  check(syncAudits() === before + 1, 'and one update is recorded');
+  check(jobsState() === jobsBefore, 'the same bookings again: no job changes');
+  await smControl({ scenario: { readyAfterPolls: 1 } });
+}
+
+step('automatic updates: ServiceMinder down, or a wrong key, is said in plain words and changes nothing');
+{
+  const before = apptState();
+  await smControl({ scenario: { down: true } });
+  letSyncNowRun();
+  const audits = syncAudits();
+  await of.goto(BASE + '/appointments');
+  await of.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click();
+  await of.getByText('ServiceMinder is having trouble right now (HTTP 503). Koala tries again later.').first().waitFor({ timeout: 90000 });
+  await of.reload();
+  check(/The \d{1,2}:\d{2}\s?[AP]M update did not work: ServiceMinder did not answer/.test(await of.getByTestId('sync-bar').innerText()), 'the Schedule page says the update did not work: ServiceMinder did not answer');
+  check(/^Last updated/.test(await of.getByTestId('sync-updated').innerText()), 'and still says when it last worked');
+  await smControl({ scenario: { down: false }, apiKey: 'sm-rotated-key-9999-8888' });
+  // Sync now a moment after the failure: not yet (a minute after the last run), said in words.
+  await of.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click();
+  await of.getByText('one ran less than a minute ago', { exact: false }).first().waitFor({ timeout: 30000 });
+  check(syncAudits() === audits + 1, 'Sync now a moment after the last run runs nothing, and says why');
+  letSyncNowRun();
+  await of.reload();
+  await of.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click();
+  await of.getByText('ServiceMinder did not accept the API key.', { exact: false }).first().waitFor({ timeout: 90000 });
+  await of.reload();
+  check(/update did not work: ServiceMinder did not accept the API key/.test(await of.getByTestId('sync-bar').innerText()), 'a wrong key: "ServiceMinder did not accept the API key", with what to do');
+  check((await of.getByTestId('sync-bar').innerText()).includes('Koala does not try this key again on its own'), 'and that Koala does not try that key again on its own');
+  psql("update appointment_sync_state set last_success_at = now() - interval '2 hours', last_finished_at = now() - interval '2 hours'");
+  check(psql("select appointment_sync_claim('open', 3600, 300, 300) is null and appointment_sync_claim('cron', 900, 0, 300) is null") === 't', 'a refused key: no app opening and no nightly run tries it again, hours later');
+  await of.screenshot({ path: SHOTS + '57-schedule-sync-error.png', fullPage: true });
+  check(apptState() === before, 'no appointment changed');
+  check(psql("select count(*) from audit_log where action = 'appointments.sync' and context->>'error_kind' in ('unavailable', 'bad_key')") === '2', 'both failures are audited, by kind');
+  await smControl({ apiKey: SM_KEY });
+  noConsoleErrors('ServiceMinder down and a wrong key');
+}
+
+// Updates check the download against the columns of the test they were turned on with: when it loses
+// one, every update stops, and a good test alone changes nothing while they are on. Turn on again with
+// this test (under the test) keeps them on and makes its columns the ones updates expect.
+step("automatic updates: ServiceMinder's download changed: a test, then Turn on again with this test, lets updates run again");
+{
+  const before = apptState();
+  await smControl({ scenario: { dropColumns: ['Notes'] } });
+  letSyncNowRun();
+  await ap.goto(BASE + '/appointments/import');
+  const conn = ap.getByTestId('serviceminder-connect');
+  await conn.getByRole('button', { name: 'Sync now' }).click();
+  await conn.getByText("ServiceMinder's download has no Notes column any more, so nothing was updated", { exact: false }).first().waitFor({ timeout: 90000 });
+  check(smState().last_error_kind === 'columns_changed' && apptState() === before, 'the update stops on the lost column: nothing changed');
+  await conn.getByRole('button', { name: 'Test connection' }).click();
+  const test = ap.getByTestId('serviceminder-test');
+  await test.waitFor({ timeout: 90000 });
+  check(has(await test.innerText(), ['Missing: Notes.', 'Turn on again with this test']), 'the test says the download has no Notes column, and offers Turn on again with this test');
+  check(smState().auto_sync && smState().expected_columns.includes('Notes'), 'the test alone changes nothing: still on, still expecting Notes');
+  await test.getByRole('button', { name: 'Turn on again with this test' }).click();
+  await conn.getByText('Automatic updates are on. Updated from ServiceMinder:', { exact: false }).waitFor({ timeout: 90000 });
+  const s = smState();
+  check(s.auto_sync && s.last_status === 'ok' && !s.expected_columns.includes('Notes'), 'still on, and the update ran with the columns the test read');
+  await smControl({ scenario: { dropColumns: [] } });
+  noConsoleErrors('turning on again with a test');
+}
+
+step('automatic updates: opening the app runs an update once the last one is over an hour old; its background download never does');
+{
+  psql("update appointment_sync_state set last_success_at = now() - interval '50 minutes', last_finished_at = now() - interval '50 minutes', last_status = 'ok', last_error_kind = null, last_error = null");
+  const before = syncAudits();
+  // Under an hour: neither opening the field app nor its background download runs one.
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/field/appointments')), page.goto(BASE + '/field')]);
+  await page.waitForTimeout(3000);
+  check(syncAudits() === before, 'updated 50 minutes ago: opening the field app runs nothing');
+  psql("update appointment_sync_state set last_success_at = now() - interval '70 minutes', last_finished_at = now() - interval '70 minutes'");
+  // The background download (asked for straight away, as the phone does every minute) never starts one.
+  for (let i = 0; i < 3; i++) await page.evaluate(async () => (await fetch('/api/field/appointments')).status);
+  await page.waitForTimeout(3000);
+  check(syncAudits() === before, "the field app's background download runs nothing, even with the last update over an hour old");
+  // The server asks the database at most once a minute, so open the field app until it has.
+  let ran = false;
+  for (let i = 0; i < 16 && !ran; i++) {
+    await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/field/appointments')), page.goto(BASE + '/field')]);
+    await page.waitForTimeout(6000);
+    ran = psql("select last_trigger = 'open' and last_success_at > now() - interval '2 minutes' from appointment_sync_state") === 't';
+  }
+  check(ran, 'the estimator opening the field app ran it (as "open")');
+  check(syncAudits() === before + 1, 'once');
+  await page.goto(BASE + '/field');
+  await page.waitForTimeout(3000);
+  check(syncAudits() === before + 1, 'and not again while it is fresh');
+}
+
+step('automatic updates: the office chooses for the names new in ServiceMinder; the update applies them');
+{
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments/import');
+  const choices = of.getByTestId('serviceminder-choices');
+  await choices.waitFor();
+  for (const name of SM_WAITING) await choices.getByLabel(`Team member for ${name}`).selectOption('none');
+  await choices.getByRole('button', { name: 'Save choices' }).click();
+  await choices.getByText(`Saved your choice for ${SM_WAITING.length} names. Updated from ServiceMinder:`, { exact: false }).waitFor({ timeout: 90000 });
+  check(true, 'Save choices: saved, and an update ran');
+  check(
+    psql(`select string_agg(name || ':' || coalesce(profile_id::text, 'nobody'), ',' order by name) from appointment_people where name in (${SM_WAITING.map((n) => `'${n}'`).join(', ')})`) ===
+      SM_WAITING.map((n) => `${n}:nobody`).join(','),
+    'each saved as not on the team',
+  );
+  check(psql(`select count(*) from audit_log where table_name = 'appointment_people' and actor_id = '${OFFICE.id}'`) !== '0', 'audited with who chose');
+  check(waiting() === ' | ', `nothing waits for a choice any more (${waiting()})`);
+  await of.goto(BASE + '/appointments');
+  check(!(await of.getByTestId('sync-bar').innerText()).includes('Needs a choice'), 'the Schedule page no longer asks');
+  noConsoleErrors('the choices for new names');
+}
+
+step('automatic updates: the office sees the status only; an estimator and a crew see none of it');
+{
+  await of.goto(BASE + '/appointments/import');
+  const conn = of.getByTestId('serviceminder-connect');
+  const t = await conn.innerText();
+  check(has(t, ['Automatic updates from ServiceMinder', 'Connected', 'Automatic updates on']) && /Last updated/.test(t), 'the office sees connected, on, last updated');
+  check(
+    (await conn.locator('input[name="apiKey"], input[name="userId"]').count()) === 0 && !/ending in|user 4242/i.test(t) && (await conn.getByRole('button', { name: /Test connection|Disconnect|Replace key|Turn (on|off)/ }).count()) === 0,
+    'never the key\'s end or the ServiceMinder user, and no Test, Replace, Disconnect or switch',
+  );
+  await page.goto(BASE + '/appointments');
+  await page.getByRole('heading', { name: 'Schedule', level: 1 }).waitFor();
+  check((await page.getByTestId('sync-bar').count()) === 0 && !/Last updated/.test(await page.locator('main').innerText()), "an estimator's Schedule page has no sync status");
+  const rest = (path, sub) =>
+    fetch(`http://localhost:${process.env.MOCK_PORT}/rest/v1/${path}`, { headers: { apikey: 'anon', Authorization: `Bearer ${sign({ sub, role: 'authenticated', aud: 'authenticated' })}` } });
+  for (const [who, id] of [['an estimator', EST.id], ['a crew member', CREW.id]]) {
+    const r = await rest('appointment_sync_state?select=*', id);
+    check(r.ok && JSON.stringify(await r.json()) === '[]', `${who} reads no sync status through the API`);
+  }
+  for (const [who, id] of [['the owner', OWNER.id], ['the office', OFFICE.id]]) {
+    const r = await rest('serviceminder_connection?select=*', id);
+    check(r.status === 401 || r.status === 403, `${who} cannot read the stored key through the API (${r.status})`);
+  }
+  noConsoleErrors('the status for the office');
+}
+
+step('automatic updates: the owner disconnects: the key is gone and nothing runs');
+{
+  await ap.goto(BASE + '/appointments/import');
+  const conn = ap.getByTestId('serviceminder-connect');
+  ap.once('dialog', (d) => d.accept());
+  await conn.getByRole('button', { name: 'Disconnect' }).click();
+  await conn.getByText('Disconnected. The key is deleted', { exact: false }).waitFor({ timeout: 20000 });
+  const s = smState();
+  check(psql('select count(*) from serviceminder_connection') === '0' && !s.connected && !s.auto_sync, 'the key is deleted, not connected, automatic updates off');
+  check(psql(`select count(*) from audit_log where action = 'serviceminder.disconnect' and actor_id = '${OWNER.id}'`) === '1', 'audited');
+  await ap.goto(BASE + '/appointments');
+  check((await ap.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).count()) === 0, 'Sync now is no longer offered');
+  noConsoleErrors('disconnecting ServiceMinder');
 }
 
 step('appointments: an estimator sees only their own visits on /appointments and cannot import; a crew cannot open it');

@@ -20,6 +20,11 @@ vi.mock('@/lib/server/auth', async () => {
   };
 });
 
+// Opening the phone app starts an automatic update from ServiceMinder when one is due (after the
+// answer is sent; the database decides whether it is due).
+const sync = vi.hoisted(() => ({ started: 0 }));
+vi.mock('@/lib/appointments/sync/server', () => ({ startAutoSync: () => void (sync.started += 1) }));
+
 const db = vi.hoisted(() => ({
   calls: [] as unknown[][],
   result: { data: [] as unknown, error: null as null | { message: string } },
@@ -93,6 +98,19 @@ describe('GET /api/field/appointments', () => {
     expect((await GET(req())).status).toBe(401);
     auth.value = { state: 'unreachable' };
     expect((await GET(req())).status).toBe(503);
+  });
+
+  // The app asks for this every minute in the background while it is open, whether or not anyone
+  // looks (ServiceMinder's API guidelines: never call it on every refresh). Opening a page starts an
+  // update when one is due (StaffShell), never this download, nor the one visit a link asks for.
+  it('never starts an automatic update from ServiceMinder: it is the app\'s background download, not someone opening it', async () => {
+    sync.started = 0;
+    expect((await GET(req())).status).toBe(200);
+    expect((await GET(req())).status).toBe(200);
+    expect((await GET(req('?id=a7000000-0000-0000-0000-000000000001'))).status).toBe(200);
+    auth.value = { state: 'ok', profile: { ...estimator, role: 'crew' } };
+    expect((await GET(req())).status).toBe(403);
+    expect(sync.started).toBe(0);
   });
 
   it("reads the caller's own scheduled estimate visits from the start of the day 7 days ago to the end of the 30th day after today", async () => {

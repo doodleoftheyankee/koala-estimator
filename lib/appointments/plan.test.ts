@@ -27,6 +27,7 @@ import {
   type CrewLite,
   type CrewMemberLite,
   type ImportSettings,
+  type KeptMapping,
   type ProfileLite,
 } from './plan';
 import { parseServiceMinderExport, SOURCE } from './serviceminder';
@@ -424,6 +425,22 @@ describe('applyMappings: saved choices win', () => {
     // A crew member on it: still an install, on that crew.
     expect(rowOf(plan, '9').row).toMatchObject({ kind: 'install', crew_id: CREW_A.id });
     expect(plan.problems).toEqual([]);
+  });
+
+  it('never decides the kind from data that does not say everyone on it (an automatic update keeps it)', () => {
+    // The data has no helpers column: 7 is the estimator's visit, 8 an install the estimator leads.
+    const text =
+      'Id,Service,ScheduledStart,Name,ServiceAgentName\n' +
+      '7,Attic Install,12/9/2026 10:00:00 AM,Pat Example,Riley Sample\n' +
+      '8,Attic Install,12/9/2026 11:00:00 AM,Sam Example,Riley Sample\n' +
+      '9,Attic Install,12/9/2026 1:00:00 PM,Lee Example,Riley Sample\n';
+    const kept = (r: { externalId: string }): KeptMapping | null =>
+      r.externalId === '7' ? { kind: 'estimate', peopleUnknown: true } : r.externalId === '8' ? { kind: 'install', peopleUnknown: true } : { peopleUnknown: true };
+    const plan = applyMappings(parseServiceMinderExport(text, { timeZone: NY }), NO_SETTINGS, TEAM, MEMBERS, CREWS, kept);
+    expect(rowOf(plan, '7').row).toMatchObject({ kind: 'estimate', crew_parts: [] });
+    expect(rowOf(plan, '8').row).toMatchObject({ kind: 'install' });
+    // New to Koala: the service's kind.
+    expect(rowOf(plan, '9').row).toMatchObject({ kind: 'install' });
   });
 
   it('works without a crew list (crew names unknown)', () => {

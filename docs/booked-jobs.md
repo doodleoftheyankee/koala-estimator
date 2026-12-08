@@ -18,6 +18,10 @@ ServiceMinder, for the owner and the office. The code is
 Turning it on later: set the value, and the next import (or `select sync_booked_jobs()` as the
 server) puts every install still booked on a job.
 
+An import here is the office's CSV import or an automatic update from ServiceMinder
+(`docs/serviceminder-sync.md`): an update goes through the same database import, so its installs
+become jobs, and its changes move and cancel them, exactly as a manual import's do.
+
 `app_settings` key `schedule.quote_services` (optional): the ServiceMinder services a signed quote
 goes on by itself, as a JSON array of names (`["Residential Retrofit"]`; spaces and capitals do not
 matter). Not set: a service named as an install, a retrofit, insulation or a project, and not as a
@@ -87,7 +91,7 @@ install: it shows on Schedule and on the estimator's phone, and never becomes a 
   second quote's booking gives it a job; link the second quote there. Koala never puts the two back
   together. A job keeps at least one booking, and a started job keeps the day it began on.
 - The date, the days and the crew follow the bookings and are read-only in Koala ("change them in
-  ServiceMinder, then import"). A booking that lasts "2 days" covers two days; a Friday and a Monday
+  ServiceMinder: they come in with the next update or import"). A booking that lasts "2 days" covers two days; a Friday and a Monday
   are a Friday and a Monday on the crew's card and load list.
 
 ## When ServiceMinder changes

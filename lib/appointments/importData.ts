@@ -1,8 +1,9 @@
 import 'server-only';
-// Reads for the appointment import (owner and office), through the signed-in user's client: the
-// saved choices (appointment_service_kinds, appointment_people, appointment_hidden_parts), the team
-// and its crews (never a crew's cost columns), and the stored appointments the preview compares the
-// file with. Parsed at the boundary.
+// Reads for the appointment import (owner and office, through the signed-in user's client) and the
+// automatic update (the server's client): the saved choices (appointment_service_kinds,
+// appointment_people, appointment_hidden_parts), the team and its crews (never a crew's cost
+// columns), and the stored appointments a preview compares the file with. Parsed at the boundary.
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import {
   APPOINTMENT_KINDS,
@@ -13,14 +14,14 @@ import {
   type ExistingAppointment,
   type ImportWindow,
   type ProfileLite,
-} from '@/lib/appointments/plan';
-import { SOURCE } from '@/lib/appointments/serviceminder';
+} from './plan';
+import { SOURCE } from './serviceminder';
 import { addDays, nyStartOfDay } from '@/lib/jobs/dates';
 import { fetchRows } from '@/lib/jobs/officeList';
 import type { SavedMappings } from '@/lib/office/appointmentImport';
-import type { createClient } from '@/lib/supabase/server';
 
-type Db = Awaited<ReturnType<typeof createClient>>;
+/** The signed-in user's client (RLS) or the server's (service role, for the automatic update). */
+type Db = SupabaseClient;
 
 const ROLES = ['owner', 'office', 'estimator', 'crew'] as const;
 
@@ -83,6 +84,35 @@ export async function loadImportContext(db: Db): Promise<{ ok: true; context: Im
     };
   } catch (e) {
     return { ok: false, error: `Loading the team and the saved choices failed: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/**
+ * The stored appointments of this download's source on the window's days that an import named
+ * `filename` (the automatic update's) marked removed: the last import that wrote them is that one.
+ */
+export async function loadRemovedByImport(db: Db, window: ImportWindow, filename: string): Promise<{ ok: true; rows: ExistingAppointment[] } | { ok: false; error: string }> {
+  try {
+    const { rows } = await fetchRows(
+      (a, b) =>
+        db
+          .from('appointments')
+          .select(`${EXISTING_APPOINTMENT_COLUMNS}, appointment_imports!inner(filename)`, { count: 'exact' })
+          .eq('source', SOURCE)
+          .eq('status', 'removed')
+          .eq('appointment_imports.filename', filename)
+          .gte('starts_at', nyStartOfDay(window.start).toISOString())
+          .lt('starts_at', nyStartOfDay(addDays(window.end, 1)).toISOString())
+          .order('starts_at')
+          .order('id')
+          .range(a, b),
+      null,
+    );
+    const parsed = z.array(existingAppointmentSchema).safeParse(rows);
+    if (!parsed.success) return { ok: false, error: 'Unexpected data from the server for the removed appointments.' };
+    return { ok: true, rows: parsed.data };
+  } catch (e) {
+    return { ok: false, error: `Loading the removed appointments failed: ${e instanceof Error ? e.message : String(e)}` };
   }
 }
 

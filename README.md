@@ -71,12 +71,13 @@ whole picture, and each case the reviews raised with the test that shows it.)
 - **Jobs come from ServiceMinder.** Each install booked in ServiceMinder is a job on Jobs and on
   the crew app ("Booked in ServiceMinder"). Bookings of the same ServiceMinder customer and
   service at the same house (unit included) within 7 days of one another are one job: a
-  multi-day install, a weekend or holiday between its days, a second crew. An import puts its
-  bookings on jobs when it is saved, oldest first, so the file's row order never matters. A
+  multi-day install, a weekend or holiday between its days, a second crew. An import (by hand, or
+  an automatic update) puts its bookings on jobs when it is saved, oldest first, so the file's row
+  order never matters. A
   completed job, or one the office cancelled, never takes a new booking: a return visit is a job
   of its own. The date, days and crew follow the bookings and are read-only in Koala (change
-  them in ServiceMinder, then import). A booking that lasts "2 days" is two days; a Friday and a
-  Monday are a Friday and a Monday.
+  them in ServiceMinder: they come in with the next update or import). A booking that lasts "2
+  days" is two days; a Friday and a Monday are a Friday and a Monday.
 - **When ServiceMinder changes.** Before the crew starts, the job follows the booking. After the
   crew started, the job keeps its dates and the office sees "Booking moved". A booking removed in
   ServiceMinder cancels a job not started (it comes back if the booking does, or if the install is
@@ -115,6 +116,28 @@ whole picture, and each case the reviews raised with the test that shows it.)
   `lib/appointments/matchKeys.ts`, `lib/server/appointmentLink.ts`, `lib/field/appointments.ts`,
   `lib/office/visitLinks.ts`, `app/jobs/` (`Waiting.tsx`), `app/crew/`, `app/appointments/`,
   `app/estimates/BookedVisits.tsx`.
+
+### Booked appointments from ServiceMinder, automatically
+The owner connects ServiceMinder once and the booked estimate visits and installs come in on their
+own; nobody downloads and imports the CSV by hand (that still works, any time). Full owner steps,
+what each message means and the settings: [docs/serviceminder-sync.md](docs/serviceminder-sync.md).
+1. In ServiceMinder: Control Panel → **API Keys** → Add (scope **Org**), and the id of a user who can
+   see **Reports** (Control Panel → Users → open the user).
+2. In Koala: **Schedule → Import from ServiceMinder → Connect ServiceMinder**: paste the key and
+   the user id, **Save** (only the key's last 4 characters are shown from then on), **Test
+   connection** (the import's preview of the days an update covers, 14 back to 180 ahead; nothing
+   is saved), then **Turn on
+   automatic updates**.
+3. From then on an update runs when anyone opens the app and the last one is over an hour old
+   (one at a time), every night as a backstop, and on **Sync now**. The Schedule page says
+   "Last updated 10:32 AM", anything that went wrong in plain words, and names new in ServiceMinder
+   that need a choice (never guessed). Updates read 14 days back to 180 days ahead through the same
+   import as the CSV, and mark an appointment removed only when they know they read everything.
+4. Synced installs become jobs, as after a manual import: a new install is a job on Jobs and the
+   crew's phone, a moved booking moves its job, and a booking ServiceMinder no longer has cancels a
+   job no crew started (a started one is flagged).
+- Where: `lib/appointments/sync/`, `app/appointments/import/ServiceMinderConnect.tsx`,
+  `app/appointments/SyncBar.tsx`, `supabase/migrations/20261206000001_serviceminder_sync.sql`.
 
 ### How learning works
 1. A signed quote becomes a job. The office assigns a crew and a start date on **Jobs**. (When
@@ -201,6 +224,9 @@ under Project → Settings → Environment Variables.
 | `ROOF_TAKEOFF_KEY`, `ROOF_TAKEOFF_URL` | the satellite roof takeoff (optional), on each area ("Look up from the address": attic floor or roof deck, crawlspace floor, garage ceiling, wall run with the wall height and stories, or a rim joist's band length), from the top of the Areas step ("House from above": one lookup fills the attic, garage, walls, rim joist and crawlspace in one pass) and on the Roof lookup page (`/field/roof`: any address, with roofing squares, waste, bundles, roof edges, materials, a one-page print and recent lookups). Only Roof Takeoff's `/api` is used, server to server (contract 1.3: Google's own photo of the house as the map's base photo, other buildings on the lot, eave and ridge heights, warning codes; v1.2 and older answers still work, on the map photo); its own page is retired. A finished lookup of the same house is used again for a day instead of paying Google again. The key is Roof Takeoff's `PARTNER_KEY`; the URL defaults to `https://roof-takeoff-ten.vercel.app`. Without the key the button and the page say the lookup isn't set up. |
 | `CRON_SECRET` | the nightly learning run. Vercel Cron sends it automatically; without it the run is disabled. Any long random string. |
 | `OWNER_REPORT_EMAIL` | where the nightly run sends "a new pricing candidate is waiting" (optional) |
+| `SERVICEMINDER_KEY_SECRET` | automatic appointment updates from ServiceMinder (Production only, never Preview: previews share the production database; server only; a long random string of at least 32 characters, e.g. `openssl rand -base64 32`). The owner's ServiceMinder API key is stored locked with it and only its last 4 characters are ever shown. Without it the owner is told the updates are not set up. Changing it makes the saved key unreadable: the owner pastes it again. See [docs/serviceminder-sync.md](docs/serviceminder-sync.md). |
+| `SERVICEMINDER_API_URL` | leave unset in production (ServiceMinder itself, `https://serviceminder.com`); only the tests point it at their stand-in |
+| `SERVICEMINDER_SYNC_ENABLED` | leave unset on Vercel: automatic updates run only on the production deployment, never on a preview (previews share the production database). Off Vercel, `true` lets a copy with its own database (the tests) run them. |
 | `PIN_SECRET` | signing in with a name and a 4-digit PIN, for staff with no work email (server only; a long random string, e.g. `openssl rand -base64 32`). Each PIN person's Supabase password is derived from their PIN with it, so nobody can try PINs against Supabase directly. Without it the sign-in page says PIN sign-in is off and only the email code works. Changing it stops every PIN until the owner resets each one on Team. Keep Supabase's **Password requirements** (Authentication → Providers → Email) at the default or "letters and digits": the derived passwords are 43 letters, digits, `-` and `_`. |
 
 ### 3. First owner account
@@ -240,6 +266,8 @@ its recent lookups read the numbers `20261201000042_roof_lookups_summary.sql` ke
 already use.
 keeping Google's own photo with a saved lookup needs `20261201000005_roof_lookup_photo.sql` (without it the
 lookup is still saved, and opens again on the map photo).
+Automatic appointment updates from ServiceMinder need `20261206000001_serviceminder_sync.sql` (new tables
+and functions only) and `SERVICEMINDER_KEY_SECRET`; the nightly cron also runs one as a backstop.
 Then on your phone, open `/field` (estimators) or `/crew` (crews) once with signal and use
 **Add to Home Screen**.
 

@@ -11,6 +11,8 @@
 // the caller belongs to (owner and office see every crew's), with $ amounts taken out of every text
 // in SQL. Every text goes through the app's stripper again here (crewAppointmentRowSchema), the view
 // never gives the crew its crew id, and no key of the answer names a price, cost, revenue or margin.
+// The crew app asks for this every minute in the background, so it never starts an automatic update
+// from ServiceMinder (opening a page does, when one is due: components/shell/StaffShell.tsx).
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { CREW_APPOINTMENT_COLUMNS, crewAppointmentRowSchema, type CrewAppointmentsResponse } from '@/lib/appointments/wire';

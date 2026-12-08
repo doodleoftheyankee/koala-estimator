@@ -392,7 +392,8 @@ export function PreviewSummary({ preview, updating }: { preview: ImportPreview; 
       </h2>
       <p className="text-[16px] font-medium text-ink-2">
         <span className="font-bold text-ink">{preview.filename ?? 'The file'}</span>: {plural(preview.rowCount, 'appointment')} read
-        {preview.problems.length ? `, ${plural(preview.problems.length, 'problem')}` : ''}.
+        {preview.problems.length ? `, ${plural(preview.problems.length, 'problem')}` : ''}
+        {preview.cancelled ? `, ${preview.cancelled} cancelled in ${SOURCE_LABEL} (left out)` : ''}.
       </p>
       <div className={updating ? 'opacity-60 transition-opacity' : undefined}>
         <KpiStrip title="What saving would do" items={items} note={updating ? 'Working out the counts with your choices…' : undefined} />

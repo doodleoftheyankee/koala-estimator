@@ -19,13 +19,19 @@ import {
   UPCOMING_DAYS,
   PAST_DAYS,
 } from '@/lib/office/appointments';
+import { loadSyncStatus } from '@/lib/appointments/sync/server';
+import { describeSync } from '@/lib/appointments/sync/status';
+import { serverEnv } from '@/lib/env';
 import { estimateChoices, LINK_ESTIMATES_DAYS_BEFORE, type EstimateChoice } from '@/lib/office/visitLinks';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { loadAppointments, loadLastImport, loadLinkableEstimates } from './data';
 import { AppointmentRows, LastImportLine } from './parts';
+import { SyncBar } from './SyncBar';
 
 export const metadata: Metadata = { title: 'Schedule' };
+// Sync now waits for ServiceMinder to prepare its download (up to 45 s).
+export const maxDuration = 120;
 
 // Booked appointments from the scheduling system's download, by business day: owner and office see
 // every one and import new downloads; an estimator sees the estimate visits assigned to them (the
@@ -40,7 +46,13 @@ export default async function AppointmentsPage({ searchParams }: { searchParams:
   const bounds = rangeBounds(today, range);
 
   const db = await createClient();
-  const [list, last] = await Promise.all([loadAppointments(db, bounds, kind), staff ? loadLastImport(db) : Promise.resolve(null)]);
+  const [list, last, sync] = await Promise.all([
+    loadAppointments(db, bounds, kind),
+    staff ? loadLastImport(db) : Promise.resolve(null),
+    staff ? loadSyncStatus(db) : Promise.resolve(null),
+  ]);
+  // Automatic updates from ServiceMinder (owner and office: estimators read no status).
+  const syncWords = sync?.status && (sync.status.connected || sync.status.lastFinishedAt) ? describeSync(sync.status, new Date()) : null;
   const days = groupByDay(list.items, range);
   const filtered = kind !== null;
 
@@ -71,6 +83,9 @@ export default async function AppointmentsPage({ searchParams }: { searchParams:
           ) : null
         }
       />
+
+      {/* Sync now only on the live app: a preview shares its database (serverEnv.serviceMinderSyncHere). */}
+      {syncWords ? <SyncBar words={syncWords} canSync={staff && serverEnv.serviceMinderSyncHere()} /> : null}
 
       <div className="space-y-1 text-[15px] font-medium text-ink-2">
         {staff ? <LastImportLine last={last?.last ?? null} error={last?.error ?? null} /> : null}

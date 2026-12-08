@@ -10,7 +10,9 @@
 // still only want their own work (as GET /api/estimates). Removed visits (no longer in the booking
 // system's download) are left out. A visit's estimate is sent only when the caller may open it (read
 // through the database's rules: a visit moved to another estimator keeps the first one's estimate,
-// so the new one gets Start estimate, not an Open estimate that cannot open).
+// so the new one gets Start estimate, not an Open estimate that cannot open). The field app asks for
+// this every minute in the background, so it never starts an automatic update from ServiceMinder
+// (opening a page does, when one is due: components/shell/StaffShell.tsx).
 //
 // ?id=<visit>: that one scheduled estimate visit, on any day (an empty list when there is none the
 // caller may start from), for a /field?appt= link the phone's own list does not have: the owner and

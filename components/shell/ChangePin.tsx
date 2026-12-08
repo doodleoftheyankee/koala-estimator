@@ -26,6 +26,8 @@ export function ChangePin({ online }: { online: boolean }) {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; message: string } | null>(null);
 
+  // The form shows only once the page's JavaScript runs (a tap opens it) and is sent from here; it is
+  // a POST even so, so no PIN could ever go in the page's address.
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
@@ -53,7 +55,7 @@ export function ChangePin({ online }: { online: boolean }) {
   return (
     <section aria-label="Your PIN" className="space-y-3">
       {open ? (
-        <form onSubmit={onSubmit} className="plate space-y-4 p-4" aria-labelledby="change-pin">
+        <form method="post" onSubmit={onSubmit} className="plate space-y-4 p-4" aria-labelledby="change-pin">
           <h3 id="change-pin" className="text-[18px] font-extrabold">
             Change my PIN
           </h3>

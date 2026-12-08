@@ -4,7 +4,10 @@
 // whatever their case and spacing, columns may come in any order or be missing (only Id, Service and
 // ScheduledStart are required), and columns this file does not know are the franchise's custom
 // questions: kept as custom fields. A row that cannot be read becomes a problem and is left out;
-// nothing here throws. Pure.
+// nothing here throws. A status column, when a download has one (the office's CSV does not; the
+// API's download may), is read: a row it calls cancelled is left out, as if the file did not list
+// it. The same reader serves the office's import and the automatic update (lib/appointments/sync),
+// so both give the same appointments from the same download. Pure.
 
 import { validTimeZone } from '@/lib/format';
 import { STATE_NAMES } from '@/lib/quotes/consent';
@@ -61,9 +64,37 @@ export interface ParsedAppointment {
   customFields: Record<string, string>;
 }
 
+/** A row the file lists as cancelled (its status column): left out, never imported as booked. */
+export interface CancelledRow {
+  line: number;
+  externalId: string;
+  /** The business day it was booked for (YYYY-MM-DD). */
+  localDay: string;
+}
+
+/**
+ * A row left out as a problem that has an Id (no Service, a start that is not a date and time, a
+ * comma out of place): the appointment is in the file, only not readable. An automatic update keeps
+ * what Koala has for it, never marking it removed for want of a row it could not read.
+ */
+export interface LeftOutRow {
+  line: number;
+  externalId: string;
+}
+
 export interface ServiceMinderParse {
   rows: ParsedAppointment[];
   problems: ImportProblem[];
+  /** Rows left out (each is also a problem) that have an Id. */
+  leftOut: LeftOutRow[];
+  /** Rows left out because the file's status column calls them cancelled, deleted or void. */
+  cancelled: CancelledRow[];
+  /** The standard columns the file has, in STANDARD_COLUMNS order (none when it could not be read). */
+  columns: StandardColumn[];
+  /** The file's status or cancelled columns, as its header writes them (the office's CSV has none). */
+  statusColumns: string[];
+  /** The business's own question columns (the custom fields' labels), in file order. */
+  customColumns: string[];
   /** Distinct services, people (agents and additional agents) and parts, in first-seen order. */
   serviceNames: string[];
   peopleNames: string[];
@@ -103,6 +134,22 @@ export const STANDARD_COLUMNS = [
 export type StandardColumn = (typeof STANDARD_COLUMNS)[number];
 
 export const REQUIRED_COLUMNS = ['Id', 'Service', 'ScheduledStart'] as const satisfies readonly StandardColumn[];
+
+/**
+ * A status column, by its header (as headerKey writes it): its value says cancelled, deleted or void
+ * ("Cancelled", "Canceled by customer"). The office's CSV has none; whether the API's download does
+ * is not documented, so both spellings are read.
+ */
+const STATUS_HEADERS = new Set(['status', 'appointmentstatus']);
+/** A yes/no column saying the appointment is cancelled or deleted ("Cancelled: true"). */
+const CANCELLED_FLAG_HEADERS = new Set(['cancelled', 'canceled', 'iscancelled', 'iscanceled', 'deleted', 'isdeleted']);
+const CANCELLED_STATUS = /cancel|delet|\bvoid/i;
+const YES = /^(true|yes|y|1|x)$/i;
+
+/** A status or cancelled column's header (as headerKey writes it): what tells a cancelled appointment. */
+export function isStatusHeader(key: string): boolean {
+  return STATUS_HEADERS.has(key) || CANCELLED_FLAG_HEADERS.has(key);
+}
 
 /** A header as it is matched: case, spaces and punctuation do not count ("Scheduled Start" = "ScheduledStart"). */
 export function headerKey(header: string): string {
@@ -159,11 +206,24 @@ function distinct(values: Iterable<string>): string[] {
   return [...seen.values()];
 }
 
-function result(rows: ParsedAppointment[], problems: ImportProblem[]): ServiceMinderParse {
+function result(
+  rows: ParsedAppointment[],
+  problems: ImportProblem[],
+  cancelled: CancelledRow[] = [],
+  columns: StandardColumn[] = [],
+  leftOut: LeftOutRow[] = [],
+  statusColumns: string[] = [],
+  customColumns: string[] = [],
+): ServiceMinderParse {
   const days = rows.map((r) => r.localDay).sort();
   return {
     rows,
     problems,
+    leftOut,
+    cancelled,
+    columns,
+    statusColumns,
+    customColumns,
     serviceNames: distinct(rows.map((r) => r.service)),
     peopleNames: distinct(rows.flatMap((r) => [...(r.agentName ? [r.agentName] : []), ...r.additionalAgents])),
     partNames: distinct(rows.flatMap((r) => r.parts)),
@@ -177,7 +237,7 @@ function result(rows: ParsedAppointment[], problems: ImportProblem[]): ServiceMi
  * each row left out. A file without the required columns gives no rows and one problem.
  */
 export function parseServiceMinderExport(text: string, opts: { timeZone: string }): ServiceMinderParse {
-  const fatal = (message: string, line = 1) => result([], [{ line, message }]);
+  const fatal = (message: string, line = 1, columns: StandardColumn[] = []) => result([], [{ line, message }], [], columns);
   const timeZone = validTimeZone(opts.timeZone);
   if (!timeZone) return fatal(`The business time zone "${opts.timeZone}" is not a time zone, so no time in the file can be read.`);
 
@@ -189,30 +249,43 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
   const at = new Map<StandardColumn, number>();
   const custom: Array<{ index: number; label: string }> = [];
   const labels = new Set<string>();
+  const statusAt: number[] = [];
+  const flagAt: number[] = [];
+  const statusColumns: string[] = [];
   header.fields.forEach((raw, index) => {
     const name = raw.replace(/\s+/g, ' ').trim();
-    const std = STANDARD_BY_KEY.get(headerKey(name));
+    const key = headerKey(name);
+    const std = STANDARD_BY_KEY.get(key);
     if (std && !at.has(std)) {
       at.set(std, index);
       return;
     }
+    if (STATUS_HEADERS.has(key) || CANCELLED_FLAG_HEADERS.has(key)) statusColumns.push(name);
+    if (STATUS_HEADERS.has(key)) return void statusAt.push(index);
+    if (CANCELLED_FLAG_HEADERS.has(key)) return void flagAt.push(index);
     let label = name || `Column ${index + 1}`;
     for (let n = 2; labels.has(nameKey(label)); n++) label = `${name || `Column ${index + 1}`} (${n})`;
     labels.add(nameKey(label));
     custom.push({ index, label });
   });
+  const columns = STANDARD_COLUMNS.filter((c) => at.has(c));
   const missing = REQUIRED_COLUMNS.filter((c) => !at.has(c));
   if (missing.length > 0) {
     const names = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}`;
     return fatal(
       `This is not a ${SOURCE_LABEL} appointment download: it has no ${names} column${missing.length === 1 ? '' : 's'}. Download the appointments from ${SOURCE_LABEL} again as a CSV file.`,
       header.row,
+      columns,
     );
   }
 
   const rows: ParsedAppointment[] = [];
   const problems: ImportProblem[] = [];
+  const leftOut: LeftOutRow[] = [];
+  const cancelled: CancelledRow[] = [];
   const seenIds = new Map<string, number>();
+  const isCancelled = (fields: string[]) =>
+    statusAt.some((i) => CANCELLED_STATUS.test(fields[i] ?? '')) || flagAt.some((i) => YES.test((fields[i] ?? '').trim()));
 
   for (const record of records.slice(1)) {
     const { fields, row: line } = record;
@@ -224,9 +297,15 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
     const who = oneLine(cell('Name'));
     const problem = (message: string) =>
       problems.push({ line, message: who ? `${who}: ${message}` : `${message[0]!.toUpperCase()}${message.slice(1)}` });
+    // Left out, though the file lists it: the update keeps what Koala has for this Id.
+    const leaveOut = (externalId: string | null, message: string) => {
+      problem(message);
+      if (externalId) leftOut.push({ line, externalId });
+    };
 
     if (fields.slice(header.fields.length).some((f) => f.trim() !== '')) {
-      problem(
+      leaveOut(
+        oneLine(cell('Id')),
         `this row has ${fields.length} values but the header has ${header.fields.length} columns (a comma or quote out of place?). Left out.`,
       );
       continue;
@@ -238,13 +317,14 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
     }
     const service = oneLine(cell('Service'));
     if (!service) {
-      problem(`appointment ${externalId} has no Service. Left out.`);
+      leaveOut(externalId, `appointment ${externalId} has no Service. Left out.`);
       continue;
     }
     const startText = oneLine(cell('ScheduledStart'));
     const start = parseServiceMinderDateTime(startText, timeZone);
     if (!start) {
-      problem(
+      leaveOut(
+        externalId,
         startText
           ? `appointment ${externalId} starts at "${startText}", which is not a date and time. Left out.`
           : `appointment ${externalId} has no ScheduledStart. Left out.`,
@@ -257,6 +337,12 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
       continue;
     }
     seenIds.set(nameKey(externalId), line);
+    // Cancelled in the scheduling system: as if the file did not list it (an import whose days
+    // cover it marks a stored copy removed).
+    if (isCancelled(fields)) {
+      cancelled.push({ line, externalId, localDay: start.localDay });
+      continue;
+    }
 
     const customFields: Record<string, string> = {};
     for (const c of custom) {
@@ -296,5 +382,36 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
       customFields,
     });
   }
-  return result(rows, problems);
+  return result(
+    rows,
+    problems,
+    cancelled,
+    columns,
+    leftOut,
+    statusColumns,
+    custom.map((c) => c.label),
+  );
+}
+
+/**
+ * The same parse kept to the business days `keepDay` accepts (and to the rows whose Id `keepId`
+ * accepts, whatever their day): their rows and cancelled rows, the names and days of those rows, the
+ * problems of kept rows and of rows that have no day (a row that could not be read is never known to
+ * be on another day, so every row left out stays). The automatic update downloads the whole account
+ * and keeps the days it speaks for, as a download of only those days would read, and the bookings it
+ * has on those days that ServiceMinder moved elsewhere.
+ */
+export function narrowParse(parse: ServiceMinderParse, keepDay: (localDay: string) => boolean, keepId: (externalId: string) => boolean = () => false): ServiceMinderParse {
+  const keep = (r: { localDay: string; externalId: string }) => keepDay(r.localDay) || keepId(r.externalId);
+  const rows = parse.rows.filter(keep);
+  const otherDays = new Set([...parse.rows.filter((r) => !keep(r)), ...parse.cancelled.filter((c) => !keep(c))].map((r) => r.line));
+  return result(
+    rows,
+    parse.problems.filter((p) => !otherDays.has(p.line)),
+    parse.cancelled.filter(keep),
+    parse.columns,
+    parse.leftOut,
+    parse.statusColumns,
+    parse.customColumns,
+  );
 }
