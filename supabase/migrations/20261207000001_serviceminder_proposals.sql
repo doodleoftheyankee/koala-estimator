@@ -5,6 +5,9 @@
 -- them with the same org API key, after the appointments, while it still holds the update's lock
 -- (appointment_sync_state.run_id).
 --
+-- Which job a proposal is on: ServiceMinder's own record, else the office's one tap. Koala never
+-- guesses.
+--
 --   * serviceminder_proposals: one row per ServiceMinder proposal (its Id is the key): the
 --     customer (ServiceMinder contact id, name, service address), the proposal and accepted dates,
 --     the status exactly as ServiceMinder shows it (its values are not documented: the accepted
@@ -19,121 +22,108 @@
 --     reads them: as for their proposal.
 --   * serviceminder_proposal_urls: the customer-facing link to view and accept a proposal
 --     (ClientUrl). Owner and office only: never an estimator, a crew or a log.
---   * serviceminder_proposal_links: which proposal was sold on which install, and who said so. A link
---     is kept on a booking (an appointment id: the install's first booking still booked when the link
---     was made, a booking of a service quotes go on first), never on a job id: a booking stays the
---     same through moves, merges and splits, so a link needs nothing to follow it. It is on the job
---     that holds its booking now (job_bookings), while that booking is still booked or the job is
---     started, still of the proposal's customer, and at the house the link was put on (the booking's
---     then) or the proposal's (serviceminder_job_links): the customer's address changed in
---     ServiceMinder moves no link. A link whose booking ServiceMinder cancelled, or moved to another
---     customer or house, goes to its own install's booking still there, else waits on its booking (on
---     no job) for the install booked again (see below). The office's "not this job" is kept on each
---     booking of the job. A proposal is sold at most once (a unique index): its price is never
---     counted twice.
---   * serviceminder_booking_installs: which install each booking is of: the booked job it was on while
---     that job was one install. Booked jobs make two installs one job when ServiceMinder books them
---     close together (two jobs made one: jobs.merged_job_ids); Koala keeps them two installs, each its
---     own bookings, its own sale and its own questions. A day the office split off (Split) is an install
---     of its own. Koala works install by install: a job of one install is one install.
---   * serviceminder_job_proposals: those links by job, one row per job and proposal (sold over
---     possible over not this job: a "not this job" said about one install of a job made of two does
---     not hide the other install's sale). Owner and office only.
---     Koala links a proposal by itself (set_by koala) only through this rule, never a guess
---     (serviceminder_relink), for each customer's installs in date order:
---       - the install is on a booked job (scheduled, in progress or completed) and holds a booking of
---         the proposal's ServiceMinder contact of a service quotes go on (booking_takes_quote: an
---         install, a retrofit, insulation; not a return trip or an air sealing day on its own);
---       - a candidate is accepted (AcceptedDate) on or before the install's first booked day, or up
---         to late_days (3) after it (signed on the install day, entered later); is not a change order
---         or a proposal bundled into another; is not sold anywhere; is not refused by the office on
---         the job; is not at another house than the booking's (booking_same_house; unknown is no
---         objection); ServiceMinder still has it (not gone); and, on a day split off an install the
---         office chose for, is not one the office passed over there;
---       - it is sold on the install only when every candidate left is fresh (accepted within
---         stale_days (90) of the first day; at the job's house when one is) and exactly one of them is
---         left (on or before the day when one is), and no newer proposal of the customer may be the
---         install's own (one written since, still open, or one accepted since), unless the customer
---         has as many other installs still waiting for theirs. Else each candidate is possible, fresh
---         or older (two accepted, not bundled, one of them older: the older one may be this job's
---         main proposal and the newer an add-on, or the older one a repeat customer's earlier work;
---         Koala never guesses), and the owner or the office chooses (one tap). So is one written
---         before an earlier install of the customer that has no sale and accepted only after it (a
---         paper signature entered later): possible on both;
---       - Koala's possible links are worked out afresh at every update, and what it asked about for an
---         install still to choose stays asked while each still could be its own, whatever its dates say
---         now (ServiceMinder moved the install). Its sold link is kept, as a memory of where it sold the
---         proposal, while the same rule still sells it on the install that holds its booking, its own
---         dates set aside (serviceminder_link_pick p_kept): still accepted, at its house, not refused
---         by the office on that install, not gone, no other accepted proposal that could be the
---         install's, and nothing newer accepted that may be its own. A quote only written since (still
---         open: the customer's next project, or one written on site) never takes a sale away; it only
---         stops a new one. stale_days and late_days are for the other proposals, not for the one Koala
---         sold, so ServiceMinder moving an install keeps its sale and nothing moves a sale to the
---         customer's other install by itself; and the order in which updates saw the proposals never
---         matters (a newer one accepted in time, or an older one reaching the customer later: both
---         possible, as one read of the same data says; the same data again changes nothing). One that
---         no longer fits is let go: the rules above decide again. One whose booking no job holds waits
---         for the install booked again (below).
---     The owner's and the office's own choices (set_by office: this one, or not this job) are kept:
---     an update recomputes only Koala's own links. On a job made of two the office says which install
---     a proposal is for. When that install's only sale is Koala's pick and the office's choice could
---     have been Koala's pick there (not accepted after the install's day and late_days), it takes its
---     place: Koala picked the wrong one; else (an add-on, a change accepted later) it is added beside.
---     Moving a proposal sold on another job is their choice only, asked first
---     (serviceminder_job_choice p_move).
---     A job's sold proposals are the linked ones, their bundled proposals and their change orders
---     (serviceminder_job_sold_base); only those accepted count: a change order or a bundled proposal
---     not accepted yet, declined, or an alternative the customer did not choose is listed, not
---     counted, and not on the crew's scope; so is a sold one the customer declined or ServiceMinder
---     no longer has (the office's choice: Koala then asks about the install's other proposals beside
---     it). Never counted on two jobs: one sold on a job of its own stays counted there when
---     ServiceMinder later bundles it with another job's; one that goes with sales of two jobs is
---     listed on both, counted on neither, until the office chooses.
---   * serviceminder_job_sold: those, with each one's total, for the owner and the office (the Jobs
---     list's sold price, the job page's "Sold in ServiceMinder").
---   * crew_serviceminder_scope_view: what a crew reads of it: each sold line's part, quantity and
---     description, words through the price strippers (appointment_crew_text, and any amount with
---     cents), never a price, a total, a link or a customer detail; the lines hidden from crews left
---     out (appointment_hidden_parts, the office's choice for each part; a part never chosen about:
---     rebates, Sales and other money lines hidden); never a line that takes money off, whatever the
---     office shows of its part; an option the customer did not choose left out. Only the jobs the
---     crew reads on its phone.
+--   * serviceminder_appointment_roots: ServiceMinder's own record of where each booking came from.
+--     Its appointment list names, for each appointment, the customer proposal it was booked from
+--     (AppointmentSlot.RootProposalId). Each update reads it for the update's days and keeps it
+--     here, one row per booking Koala has (0, null or missing: none named). A booking the list did
+--     not send keeps what was kept. Only the server writes it (serviceminder_roots_apply). This is
+--     a table of its own: no appointment, booking, job or quote row changes.
+--   * serviceminder_job_choices: the office's one tap ("Use for this job", or "No proposal for this
+--     job": a choice with no proposal). Kept on the bookings the job held when the office tapped
+--     (their ids) and the customer's ServiceMinder contact id. It is on whichever live job holds any
+--     of those bookings while they are still that customer's. When all of them are cancelled, or
+--     moved to another customer, it is on no job (kept, shown nowhere): the install booked again
+--     asks again. Only the owner and the office make or remove one (serviceminder_office_choose,
+--     serviceminder_office_remove). Audited.
+--   * serviceminder_root_refusals: a root proposal Koala does not have yet whose details
+--     ServiceMinder refused: asked for again at most once a day.
+--
+-- The job's proposals are a view over what is there now. Nothing is stored per job, and no trigger
+-- runs on jobs or bookings. So merges, splits, a crew's Complete, a second crew, cancels and
+-- rebooks, and moves of day or house need no code of their own:
+--   * serviceminder_held_bookings: the bookings each live job holds (not cancelled; still booked,
+--     or any once the job is started: booked_job_first_day's rule), each with its customer and day.
+--   * A job's proposals (serviceminder_job_mains): the distinct root proposals of the bookings it
+--     holds (a proposal of another customer than the booking's is not one), and the office's
+--     choices on it.
+--   * Their change orders and bundled proposals go with them (serviceminder_job_tree). Each one
+--     counts only once the customer accepted it (its accepted date) and what it hangs on counts:
+--     one declined, not accepted yet, or an alternative the customer did not choose is listed, not
+--     counted, and not on the crew's scope. A proposal ServiceMinder no longer has (gone) is listed
+--     on its job and never counted; nothing goes with it.
+--   * Counted once: a proposal on two or more live jobs (two bookings made from one proposal, a
+--     split, an office choice) is listed on each, and its scope is on each crew's card, but its
+--     price counts only on the job with the earliest first day (a tie: the lowest job id). The
+--     others say where it is counted.
+--   * Possible (serviceminder_job_offers): a live job with no root proposal (one being read
+--     counts) and no office choice is offered every accepted proposal of its customer that
+--     ServiceMinder still has, is not a change order or bundled into another, and is on no live
+--     job; the Jobs list asks for that job ("Choose the proposal"). A job that has a proposal is
+--     offered the same as "Also accepted", without asking. These are never counted and never on a
+--     crew's scope. Open proposals are not offered (they are on Estimates).
+--   * serviceminder_job_listed, serviceminder_job_offers, serviceminder_job_summary: what the owner
+--     and the office read (the job page, the Jobs list). crew_serviceminder_scope_view: what a crew
+--     reads (its own jobs' scope: part, quantity, description, never a price; the hidden lines left
+--     out: appointment_hidden_parts, rebates, Sales and other money lines; never a line that takes
+--     money off).
+--
 --   * serviceminder_proposal_sync: the proposals' own status (the last read, how it went in plain
 --     words, counts, where the next read of changes starts) and their own lock (an update takes it
 --     while it holds the appointments' lock, records its appointments, then reads the proposals:
 --     serviceminder_proposals_claim / _release). Owner and office read it.
 --   * serviceminder_proposals_apply(run, proposals, meta): the only way proposals are written:
 --     the server (service role), for the update that holds the lock. Audited with counts only.
+--   * serviceminder_roots_apply(run, roots): the only way the roots are written, the same way.
 --   * serviceminder_proposals_finish(run, result): records the read, for that update only, and
 --     frees the proposals' lock.
---   * serviceminder_job_choice: the owner's and the office's choice on a job (audited).
---   * Two jobs made one (merge_booked_job), one job made two (the office's Split, a second crew's day on
---     Complete): nothing to do here. Each link stays on its booking, so it is on whichever job holds
---     that booking. A booking ServiceMinder cancels (or moves to another customer or house) takes its
---     links off the job; the next update puts them on the first booking still there of the same
---     install (serviceminder_relink step 2): the rest of a multi-day install, the install's day booked
---     again in the same week, or its booking left on another job when booked jobs split one off; never
---     another install's day (on a job made of two, or split off by the office), never an air sealing
---     day. With none, they wait on the booking (on no job) for the install booked again (step 3): the
---     customer's one booked job at that house all booked after the sale or the choice was made,
---     whatever its service is called and whichever ServiceMinder showed first. A "not this job" goes
---     there as it is; a sale only while nothing there is new to it (every other proposal that could be
---     that job's, and Koala's pick there, one the sale was made over), checked again at every update;
---     else Koala asks there (possible), and never sells a waiting sale's proposal by itself. The
---     customer's other install, booked before the sale or the choice, keeps its own sale.
---   * Details ServiceMinder refuses are remembered on the proposal (details_refusals,
---     details_refused_at: the app asks again at most once a day). One that a complete full read no
---     longer lists, and would have (open, or accepted in its window, or its details refused), is gone
---     (gone_at: deleted in ServiceMinder): not asked for again, no candidate, no newer proposal, no
---     kept link, not counted with another, not on the Estimates list, unless ServiceMinder lists it
+--   * Details ServiceMinder refuses are remembered (details_refusals, details_refused_at; for a
+--     root Koala does not have yet, serviceminder_root_refusals): the app asks again at most once a
+--     day. One that a complete full read no longer lists, and would have (open, or accepted in its
+--     window, or its details refused), is gone (gone_at: deleted in ServiceMinder): not asked for
+--     again, never counted, not offered, not on the Estimates list, unless ServiceMinder lists it
 --     again.
 --
--- Additive and idempotent: new tables, views and functions only (one trigger, on its own links
--- table). No existing table, view or function changes, and nothing here writes quotes, appointments,
--- jobs or job_bookings, so main's code and the automatic updates' code work the same with this
--- applied. Running it twice changes nothing.
+-- Earlier drafts of this file (never in production) worked links out by rules of their own. Every
+-- object they made is dropped below, if a database has one.
+--
+-- Additive and idempotent: new tables, views and functions only. No existing table, view or
+-- function changes, nothing here writes quotes, appointments, jobs or job_bookings, and no trigger
+-- is put on them, so main's code and the automatic updates' code work the same with this applied.
+-- Running it twice changes nothing.
 -- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- What earlier drafts made, out (never in production: a no-op on a database that never had them).
+-- Their views go first: the crew's scope view is made again below.
+-- -----------------------------------------------------------------------------
+do $$
+declare r record;
+begin
+  -- (Looked up first: a trigger dropped by name would lock the jobs table even when it is not there.)
+  if exists (select 1 from pg_trigger t where t.tgname = 'jobs_serviceminder_proposals_follow' and t.tgrelid = 'jobs'::regclass) then
+    drop trigger jobs_serviceminder_proposals_follow on jobs;
+  end if;
+  for r in select c.relname, c.relkind from pg_class c
+            where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'r')
+              and c.relname in ('serviceminder_job_sold', 'serviceminder_job_proposals', 'serviceminder_job_sold_base', 'serviceminder_job_links',
+                                'serviceminder_proposal_links', 'serviceminder_booking_installs')
+            order by c.relkind = 'r', c.relname
+  loop
+    execute format(case r.relkind when 'v' then 'drop view if exists %I cascade' else 'drop table if exists %I cascade' end, r.relname);
+  end loop;
+  for r in select p.oid::regprocedure::text as sig from pg_proc p
+            where p.pronamespace = 'public'::regnamespace
+              and p.proname in ('serviceminder_relink', 'serviceminder_job_choice', 'serviceminder_link_days', 'serviceminder_job_house',
+                                'serviceminder_job_bookings', 'serviceminder_job_booking', 'serviceminder_job_booking_ids', 'serviceminder_job_holds',
+                                'serviceminder_customer_jobs', 'serviceminder_customer_installs', 'serviceminder_job_installs',
+                                'serviceminder_install', 'serviceminder_install_of', 'serviceminder_install_sold', 'serviceminder_installs_note',
+                                'serviceminder_link_may_take', 'serviceminder_link_candidates', 'serviceminder_link_earlier', 'serviceminder_link_pick',
+                                'serviceminder_link_sold_fits', 'serviceminder_link_at_house', 'serviceminder_sale_counts',
+                                'serviceminder_proposal_links_house', 'serviceminder_job_proposals_follow_job')
+  loop
+    execute format('drop function if exists %s cascade', r.sig);
+  end loop;
+end $$;
 
 -- -----------------------------------------------------------------------------
 -- A line without any cost: every key that names a cost (UnitCost, Cost, ...) taken out, at any depth.
@@ -245,92 +235,6 @@ create table if not exists serviceminder_proposal_urls (
 );
 comment on table serviceminder_proposal_urls is 'The customer-facing link to view and accept a proposal (ClientUrl). Owner and office only.';
 
-create table if not exists serviceminder_proposal_links (
-  booking_id     uuid not null references appointments(id) on delete cascade,
-  proposal_id    bigint not null references serviceminder_proposals(id) on delete cascade,
-  state          text not null check (state in ('sold', 'possible', 'not_this_job')),
-  set_by         text not null check (set_by in ('koala', 'office')),
-  set_by_profile uuid references profiles(id) on delete set null,
-  set_at         timestamptz not null default now(),
-  street         text,
-  street2        text,
-  zip            text,
-  carried_from   uuid references appointments(id) on delete set null,
-  primary key (booking_id, proposal_id),
-  constraint serviceminder_proposal_links_possible_by_koala check (state <> 'possible' or set_by = 'koala'),
-  constraint serviceminder_proposal_links_not_by_office check (state <> 'not_this_job' or set_by = 'office')
-);
-alter table serviceminder_proposal_links add column if not exists street text;
-alter table serviceminder_proposal_links add column if not exists street2 text;
-alter table serviceminder_proposal_links add column if not exists zip text;
-alter table serviceminder_proposal_links add column if not exists carried_from uuid references appointments(id) on delete set null;
-comment on table serviceminder_proposal_links is
-  'Which ServiceMinder proposal was sold on which install: sold, possible (Koala could not tell: the office chooses) or not this job (the office''s). Kept on a booking (the install''s first booking still booked when the link was made), so moves, merges and splits need nothing: a link is on the job that holds its booking while that booking is still the proposal''s customer''s at its house (serviceminder_job_links); else it waits for the install booked again (serviceminder_relink). set_by koala: worked out again by every update; office: kept. Only the server''s functions read or write it.';
-comment on column serviceminder_proposal_links.booking_id is
-  'The appointment the link is about: the install''s first booking still booked (a booking of a service quotes go on first) when the link was made, or the booking it went to when that one was cancelled.';
-comment on column serviceminder_proposal_links.carried_from is
-  'For an office''s sale Koala put on the install booked again: the cancelled booking it was made on. Checked at every update (serviceminder_relink): a proposal new to the choice there makes Koala ask instead. Cleared when the office chooses it on that job.';
-comment on column serviceminder_proposal_links.street is
-  'The house the link is about (street, street2, zip): its booking''s when the link was put on it (serviceminder_proposal_links_house). The booking moved to another house takes the link off the job; the customer''s address changed on the proposal does not.';
-create index if not exists serviceminder_proposal_links_proposal_idx on serviceminder_proposal_links (proposal_id);
--- A proposal is sold at most once: its price is never counted twice (serviceminder_job_choice moves it
--- from another job only when the owner or the office asks).
-create unique index if not exists serviceminder_proposal_links_one_sold on serviceminder_proposal_links (proposal_id) where state = 'sold';
--- The house a link is about: its booking's when the link is put on it (made, or moved to another
--- booking). The office's new word on a link takes the booking's house again (serviceminder_job_choice).
-create or replace function serviceminder_proposal_links_house() returns trigger
-language plpgsql set search_path = public as $$
-begin
-  if tg_op = 'INSERT' or new.booking_id is distinct from old.booking_id then
-    select a.street, a.street2, a.zip into new.street, new.street2, new.zip from appointments a where a.id = new.booking_id;
-  end if;
-  return new;
-end $$;
-comment on function serviceminder_proposal_links_house() is 'Keeps on a proposal link the house of its booking when the link is put on it.';
-revoke all on function serviceminder_proposal_links_house() from public, anon, authenticated;
-drop trigger if exists serviceminder_proposal_links_house on serviceminder_proposal_links;
-create trigger serviceminder_proposal_links_house before insert or update of booking_id on serviceminder_proposal_links
-  for each row execute function serviceminder_proposal_links_house();
-
--- Which install each booking is of, for the proposals: the booked job it was on while that job was one
--- install (never two jobs made one). Booked jobs make two installs one job when ServiceMinder books them
--- close together; this keeps them apart, so each install keeps its own sale. A booking that joins such
--- a job later is of the install of the job's nearest booking in days. Written by serviceminder_relink
--- only (serviceminder_installs_note), never read by a signed-in user.
-create table if not exists serviceminder_booking_installs (
-  booking_id uuid primary key references appointments(id) on delete cascade,
-  install_id uuid not null
-);
-comment on table serviceminder_booking_installs is
-  'Which install each booking is of, for the proposals: the booked job it was on while that job was one install. Two jobs made one keep each booking''s install. Written by serviceminder_relink only.';
-create index if not exists serviceminder_booking_installs_install_idx on serviceminder_booking_installs (install_id);
-alter table serviceminder_booking_installs enable row level security;
-revoke all on table serviceminder_booking_installs from anon, authenticated;
-
--- The install of a booking on job p_job (two jobs made one when p_merged is not empty): the job on a job
--- of one install, else the install noted for the booking (p_noted), else the job.
-create or replace function serviceminder_install(p_job uuid, p_merged uuid[], p_noted uuid) returns uuid
-language sql immutable set search_path = public as $$
-  select case when cardinality(coalesce(p_merged, '{}')) = 0 then p_job else coalesce(p_noted, p_job) end
-$$;
-comment on function serviceminder_install(uuid, uuid[], uuid) is
-  'The install of a booking on a job: the job on a job of one install, else the install noted for the booking.';
--- (The views the owner, the office and the crews read call it, so signed-in users may; it says nothing.)
-revoke all on function serviceminder_install(uuid, uuid[], uuid) from public, anon;
-grant execute on function serviceminder_install(uuid, uuid[], uuid) to authenticated, service_role;
-
--- Does a sold proposal count (its price, the crew's scope)? While ServiceMinder still has it (not gone)
--- and it is accepted, or still open (the office's word before the customer's): one the customer
--- declined, or one deleted in ServiceMinder, is listed on its job, never counted.
-create or replace function serviceminder_sale_counts(p_gone_at timestamptz, p_accepted_on date, p_is_open boolean) returns boolean
-language sql immutable set search_path = public as $$
-  select p_gone_at is null and (p_accepted_on is not null or coalesce(p_is_open, false))
-$$;
-comment on function serviceminder_sale_counts(timestamptz, date, boolean) is
-  'Whether a sold proposal counts: ServiceMinder still has it, and it is accepted or still open (declined or deleted: listed, not counted).';
-revoke all on function serviceminder_sale_counts(timestamptz, date, boolean) from public, anon;
-grant execute on function serviceminder_sale_counts(timestamptz, date, boolean) to authenticated, service_role;
-
 create table if not exists serviceminder_proposal_sync (
   source           text primary key check (source = 'serviceminder'),
   last_attempt_at  timestamptz,
@@ -363,6 +267,45 @@ comment on column serviceminder_proposal_sync.run_id is 'The update reading the 
 comment on column serviceminder_proposal_sync.run_started_at is 'When that update took the appointments'' lock (the database''s clock): its read is recorded as of then.';
 insert into serviceminder_proposal_sync (source) values ('serviceminder') on conflict (source) do nothing;
 
+
+-- -----------------------------------------------------------------------------
+-- ServiceMinder's own record: the proposal each booking was booked from
+-- -----------------------------------------------------------------------------
+create table if not exists serviceminder_appointment_roots (
+  booking_id       uuid primary key references appointments(id) on delete cascade,
+  root_proposal_id bigint check (root_proposal_id is null or root_proposal_id > 0),
+  changed_at       timestamptz not null default now()
+);
+comment on table serviceminder_appointment_roots is
+  'ServiceMinder''s own record of the customer proposal each booking was booked from (AppointmentSlot.RootProposalId), as the last update that read it found it. One row per booking Koala has; null: ServiceMinder names none. A booking ServiceMinder''s list did not send keeps what is here. Written only by serviceminder_roots_apply; no signed-in user reads it.';
+comment on column serviceminder_appointment_roots.root_proposal_id is 'The proposal ServiceMinder says the appointment came from; null when it names none (0, null or missing).';
+comment on column serviceminder_appointment_roots.changed_at is 'When an update last found it different.';
+create index if not exists serviceminder_appointment_roots_root_idx on serviceminder_appointment_roots (root_proposal_id) where root_proposal_id is not null;
+
+create table if not exists serviceminder_root_refusals (
+  proposal_id bigint primary key check (proposal_id > 0),
+  refusals    int not null default 0 check (refusals >= 0),
+  refused_at  timestamptz
+);
+comment on table serviceminder_root_refusals is
+  'A root proposal Koala does not have yet whose details ServiceMinder refused: how many times in a row, and when last (asked for again at most once a day). Gone once Koala has the proposal. Server only.';
+
+-- The office's one tap.
+create table if not exists serviceminder_job_choices (
+  id          uuid primary key default gen_random_uuid(),
+  proposal_id bigint references serviceminder_proposals(id) on delete cascade,
+  contact_id  text not null check (btrim(contact_id) <> '' and char_length(contact_id) <= 40),
+  booking_ids uuid[] not null check (cardinality(booking_ids) > 0),
+  made_by     uuid references profiles(id) on delete set null,
+  made_at     timestamptz not null default now()
+);
+comment on table serviceminder_job_choices is
+  'The owner''s or the office''s choice for a booked job: this proposal is the job''s (Use for this job), or none is (proposal_id null: No proposal for this job). Kept on the bookings the job held then and the customer''s ServiceMinder contact id: it is on whichever live job holds any of those bookings while they are that customer''s, else on none. Written only by serviceminder_office_choose and serviceminder_office_remove; no signed-in user reads it directly.';
+comment on column serviceminder_job_choices.booking_ids is 'The bookings the job held when the office chose (still booked, or any once the job was started).';
+comment on column serviceminder_job_choices.contact_id is 'The customer''s ServiceMinder contact id: the choice holds while those bookings are this customer''s.';
+create index if not exists serviceminder_job_choices_bookings_idx on serviceminder_job_choices using gin (booking_ids);
+create index if not exists serviceminder_job_choices_proposal_idx on serviceminder_job_choices (proposal_id) where proposal_id is not null;
+
 -- -----------------------------------------------------------------------------
 -- Who reads what. Production grants every new table to the API roles when it is created (default
 -- privileges): the public gets nothing, signed-in users only read (through the policies). Revoking
@@ -371,16 +314,18 @@ insert into serviceminder_proposal_sync (source) values ('serviceminder') on con
 alter table serviceminder_proposals enable row level security;
 alter table serviceminder_proposal_lines enable row level security;
 alter table serviceminder_proposal_urls enable row level security;
-alter table serviceminder_proposal_links enable row level security;
 alter table serviceminder_proposal_sync enable row level security;
+alter table serviceminder_appointment_roots enable row level security;
+alter table serviceminder_root_refusals enable row level security;
+alter table serviceminder_job_choices enable row level security;
 revoke all on table serviceminder_proposals, serviceminder_proposal_lines, serviceminder_proposal_urls,
-                    serviceminder_proposal_links, serviceminder_proposal_sync from anon;
+                    serviceminder_proposal_sync from anon;
 revoke insert, update, delete, truncate, references, trigger
     on table serviceminder_proposals, serviceminder_proposal_lines, serviceminder_proposal_urls,
              serviceminder_proposal_sync from authenticated;
--- The links themselves: no signed-in user (the owner and the office read them by job, through
--- serviceminder_job_proposals below; no policy, so not even a grant would show a row).
-revoke all on table serviceminder_proposal_links from authenticated;
+-- The roots, the refusals and the office's choices themselves: no signed-in user (the owner and the
+-- office read them by job, through the views below; no policy, so not even a grant would show a row).
+revoke all on table serviceminder_appointment_roots, serviceminder_root_refusals, serviceminder_job_choices from anon, authenticated;
 
 -- An estimator's customers: the ServiceMinder contacts of the estimate visits assigned to them.
 create or replace function serviceminder_estimator_contact(p_contact text) returns boolean
@@ -426,132 +371,176 @@ revoke all on function serviceminder_crew_text(text) from public, anon;
 grant execute on function serviceminder_crew_text(text) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
--- The job each link is on: the job that holds its booking now (job_bookings), while that booking is
--- still booked or the job is started (as booked_job_first_day counts a job's days), still of the
--- proposal's customer, and still at the link's house (the booking's when the link was put on it) or
--- at the proposal's. Two jobs made one hold both jobs' bookings, so both jobs' links; one made two,
--- each its own. A booking ServiceMinder cancelled (its job not started), or moved to another customer
--- or another house, holds none: its link waits for the install booked again (serviceminder_relink).
--- The customer's address changed in ServiceMinder (the proposal's side) moves no link. For the
--- server's functions and the views below only (no signed-in user reads it).
+-- The job's proposals: views over what is there now (see the header). The first three are for the
+-- views below and the server's functions only: no signed-in user reads them. (A signed-in user who
+-- reads a view below runs the functions it calls, so those are ones signed-in users may run.)
 -- -----------------------------------------------------------------------------
--- Is a booking (a_*) at a link's house: the house the link was put on (l_*), or its proposal's (p_*)?
--- Unknown is no objection. (The crew's scope view reads the links through it.)
-create or replace function serviceminder_link_at_house(l_street text, l_street2 text, l_zip text,
-                                                       p_street text, p_street2 text, p_zip text,
-                                                       a_street text, a_street2 text, a_zip text) returns boolean
-language sql immutable security definer set search_path = public as $$
-  select case when l_street is not distinct from a_street and l_street2 is not distinct from a_street2 and l_zip is not distinct from a_zip then true
-              else booking_same_house(l_street, l_street2, l_zip, a_street, a_street2, a_zip) is distinct from false
-                   or booking_same_house(p_street, p_street2, p_zip, a_street, a_street2, a_zip) is distinct from false end
-$$;
-comment on function serviceminder_link_at_house(text, text, text, text, text, text, text, text, text) is
-  'True when a booking is at a proposal link''s house: the house it was put on, or the proposal''s (unknown is no objection).';
-revoke all on function serviceminder_link_at_house(text, text, text, text, text, text, text, text, text) from public, anon;
-grant execute on function serviceminder_link_at_house(text, text, text, text, text, text, text, text, text) to authenticated, service_role;
-
-create or replace view serviceminder_job_links as
-select b.job_id, l.booking_id, l.proposal_id, l.state, l.set_by, l.set_by_profile, l.set_at,
-       serviceminder_install(j.id, j.merged_job_ids, m.install_id) as install_id
-  from serviceminder_proposal_links l
-  join serviceminder_proposals p on p.id = l.proposal_id
-  join job_bookings b on b.appointment_id = l.booking_id
+-- The bookings each live job holds: still booked, or any once the job is started (as
+-- booked_job_first_day counts a job's days). A cancelled job holds none.
+create or replace view serviceminder_held_bookings as
+select b.job_id, b.appointment_id as booking_id,
+       case when split_part(a.source, '.', 1) = 'serviceminder' then nullif(btrim(a.external_contact_id), '') end as contact_id,
+       (a.starts_at at time zone business_time_zone())::date as day
+  from job_bookings b
   join jobs j on j.id = b.job_id
-  join appointments a on a.id = l.booking_id
-  left join serviceminder_booking_installs m on m.booking_id = l.booking_id
- where (j.started_at is not null or booking_is_active(a))
-   and btrim(a.external_contact_id) = btrim(p.contact_id)
-   and serviceminder_link_at_house(l.street, l.street2, l.zip, p.street, p.street2, p.zip, a.street, a.street2, a.zip);
-comment on view serviceminder_job_links is
-  'Each proposal link with the job that holds its booking now (still booked, or any once the job is started), while the booking is still the proposal''s customer''s, at the link''s house or the proposal''s; and the install of the job it is about. For the server''s functions and the views over it only.';
-revoke all on table serviceminder_job_links from public, anon, authenticated;
+  join appointments a on a.id = b.appointment_id
+ where j.status <> 'cancelled' and (j.started_at is not null or booking_is_active(a));
+comment on view serviceminder_held_bookings is
+  'The bookings each live booked job holds (not cancelled; still booked, or any once the job is started), with the booking''s ServiceMinder customer and day. For the views below and the server only.';
+revoke all on table serviceminder_held_bookings from public, anon, authenticated;
 
--- Each booked job's links, one row per job and proposal: sold over possible over not this job (a "not
--- this job" the office said about one install of a job made of two does not hide what the other
--- install sold), the office's over Koala's. What the app reads of a job's links. Owner and office
--- only through the API (the database's own roles, which run the migrations, the tests and the
--- release checks, read every row, as row level security lets them). Read only.
-create or replace view serviceminder_job_proposals with (security_barrier = true) as
-select distinct on (x.job_id, x.proposal_id) x.job_id, x.proposal_id, x.state, x.set_by, x.set_by_profile, x.set_at
-  from serviceminder_job_links x
- where current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'))
- order by x.job_id, x.proposal_id, case x.state when 'sold' then 0 when 'possible' then 1 else 2 end, x.set_by = 'office' desc, x.set_at desc;
-comment on view serviceminder_job_proposals is
-  'Which ServiceMinder proposal was sold on which booked job: sold, possible (the office chooses) or not this job, and who said so (koala: worked out by every update; office: kept). Owner and office only. Read only.';
-revoke all on table serviceminder_job_proposals from public, anon, authenticated;
-grant select on table serviceminder_job_proposals to authenticated;
+-- Each live job's proposals: the root proposal of each booking it holds (ServiceMinder's record; one
+-- Koala does not have yet too; never one of another customer than the booking's), and each office
+-- choice on it (proposal_id null: No proposal for this job).
+create or replace view serviceminder_job_mains as
+select distinct h.job_id, r.root_proposal_id as proposal_id, 'root'::text as via, null::uuid as choice_id
+  from serviceminder_held_bookings h
+  join serviceminder_appointment_roots r on r.booking_id = h.booking_id
+  left join serviceminder_proposals p on p.id = r.root_proposal_id
+ where r.root_proposal_id is not null
+   and (p.id is null or nullif(btrim(p.contact_id), '') is null or h.contact_id is null or btrim(p.contact_id) = h.contact_id)
+union all
+select distinct h.job_id, c.proposal_id, 'office'::text, c.id
+  from serviceminder_job_choices c
+  join serviceminder_held_bookings h on h.booking_id = any (c.booking_ids) and h.contact_id = btrim(c.contact_id);
+comment on view serviceminder_job_mains is
+  'Each live job''s proposals: the root proposal of each booking it holds (via root) and the office''s choices on it (via office; proposal_id null: no proposal for this job). For the views below and the server only.';
+revoke all on table serviceminder_job_mains from public, anon, authenticated;
 
--- -----------------------------------------------------------------------------
--- A job's sold proposals: those linked as sold, their bundled proposals and their change orders
--- (bundled with those, and so on), never a pair the office said is not this job. in_total: only what
--- the customer accepted is sold. A change order or a bundled proposal counts once it has its own
--- accepted date (and what it hangs on counts): one not accepted yet, declined, or an alternative the
--- customer did not choose (ServiceMinder bundles proposals so the customer can choose) is listed, not
--- counted, and is not on the crew's scope. A proposal's price is never counted on two jobs, also when
--- ServiceMinder bundles it (or makes it a change order) after it was sold: one sold on a job of its
--- own is counted there only (never followed from another job's sold proposal); one that goes with
--- sold proposals of two jobs (bundled with one, a change order of the other) is listed on both,
--- counted on neither (shared), until the office chooses (serviceminder_job_choice moves it). A bundled
--- proposal or a change order ServiceMinder no longer has (gone) is not followed. For the two views
--- below only (no signed-in user reads it).
--- -----------------------------------------------------------------------------
-create or replace view serviceminder_job_sold_base as
-with recursive s(job_id, proposal_id, root_id, role, depth, in_total) as (
-  -- A sold one counts while ServiceMinder has it, accepted or still open (an office's choice the
-  -- customer declined, or one deleted in ServiceMinder, is listed, not counted).
-  select l.job_id, l.proposal_id, l.proposal_id, 'sold'::text, 0, serviceminder_sale_counts(p.gone_at, p.accepted_on, p.is_open)
-    from serviceminder_job_links l
-    join serviceminder_proposals p on p.id = l.proposal_id
-   where l.state = 'sold'
+-- Each live job's proposals with their change orders and bundled proposals, whether each is in its
+-- scope (accepted, ServiceMinder still has it, and what it hangs on is in scope), and where it is
+-- counted (the job with the earliest first day among those it is in scope on; a tie: the lowest id).
+create or replace view serviceminder_job_tree as
+with recursive m as (
+  select distinct on (x.job_id, x.proposal_id) x.job_id, x.proposal_id, x.via, x.choice_id
+    from serviceminder_job_mains x
+   where x.proposal_id is not null
+   order by x.job_id, x.proposal_id, (x.via = 'root') desc, x.choice_id
+), t(job_id, proposal_id, parent_id, via, choice_id, depth, in_scope, path) as (
+  select m.job_id, m.proposal_id, m.proposal_id, m.via, m.choice_id, 0,
+         p.id is not null and p.accepted_on is not null and p.gone_at is null, array[m.proposal_id]
+    from m left join serviceminder_proposals p on p.id = m.proposal_id
   union all
-  select s.job_id, p.id, s.root_id,
-         case when p.change_order_for = s.proposal_id then 'change_order' else 'bundled' end, s.depth + 1,
-         s.in_total and p.accepted_on is not null
-    from s
-    join serviceminder_proposals p on p.change_order_for = s.proposal_id or p.bundle_with = s.proposal_id
-   where s.depth < 4 and p.id <> s.proposal_id
-     -- One ServiceMinder no longer has (deleted there) goes with nothing.
-     and p.gone_at is null
-     and not exists (select 1 from serviceminder_job_links x where x.job_id = s.job_id and x.proposal_id = p.id and x.state = 'not_this_job')
-     -- Sold on a job of its own (another one): counted there, not followed from here.
-     and not exists (select 1 from serviceminder_job_links x where x.proposal_id = p.id and x.state = 'sold' and x.job_id <> s.job_id)
+  select t.job_id, p.id, t.proposal_id,
+         case when p.change_order_for = t.proposal_id then 'change_order' else 'bundled' end, null::uuid, t.depth + 1,
+         t.in_scope and p.accepted_on is not null, t.path || p.id
+    from t
+    join serviceminder_proposals q on q.id = t.proposal_id and q.gone_at is null
+    join serviceminder_proposals p on p.change_order_for = t.proposal_id or p.bundle_with = t.proposal_id
+   where t.depth < 4 and p.gone_at is null and not (p.id = any (t.path))
 ), d as (
-  select distinct on (s.job_id, s.proposal_id)
-         s.job_id, s.proposal_id, s.root_id, s.role, s.in_total
-    from s
-   order by s.job_id, s.proposal_id, s.depth, s.in_total desc
+  select distinct on (t.job_id, t.proposal_id) t.job_id, t.proposal_id, t.parent_id, t.via, t.choice_id, t.depth, t.in_scope
+    from t
+   order by t.job_id, t.proposal_id, t.depth, t.in_scope desc, t.parent_id
+), f as (
+  select h.job_id, min(h.day) as first_day from serviceminder_held_bookings h group by h.job_id
 ), c as (
-  -- On more than one job: only ever as a bundled proposal or a change order (a sold one is not followed).
-  select d.*, count(*) over (partition by d.proposal_id) > 1 as shared from d
+  select d.proposal_id, (array_agg(d.job_id order by f.first_day, d.job_id))[1] as job_id
+    from d join f on f.job_id = d.job_id
+   where d.in_scope
+   group by d.proposal_id
 )
-select c.job_id, c.proposal_id, c.root_id, c.role, c.in_total and not c.shared as in_total, c.shared
-  from c;
-comment on view serviceminder_job_sold_base is
-  'Each job''s sold proposals: linked as sold, their bundled proposals and change orders (in_total: counted only once accepted; one not accepted yet, declined or not chosen is listed, not counted). Never counted on two jobs: one sold on a job of its own is counted there only; one that goes with sold proposals of two jobs is listed on both, counted on neither (shared) until the office chooses. For serviceminder_job_sold and crew_serviceminder_scope_view only.';
-revoke all on table serviceminder_job_sold_base from public, anon, authenticated;
+select d.job_id, d.proposal_id, d.parent_id, d.via, d.choice_id, d.depth,
+       p.id is not null as is_read,
+       coalesce(p.gone_at is not null, false) as gone,
+       p.id is null and exists (select 1 from serviceminder_root_refusals r where r.proposal_id = d.proposal_id and r.refused_at is not null) as refused,
+       d.in_scope,
+       d.in_scope and c.job_id = d.job_id as in_total,
+       case when d.in_scope and c.job_id <> d.job_id then c.job_id end as counted_on,
+       case when d.in_scope and c.job_id <> d.job_id then (select g.first_day from f g where g.job_id = c.job_id) end as counted_on_day,
+       p.total
+  from d
+  left join serviceminder_proposals p on p.id = d.proposal_id
+  left join c on c.proposal_id = d.proposal_id;
+comment on view serviceminder_job_tree is
+  'Each live job''s proposals (root, office) with their change orders and bundled proposals: read yet, gone, in scope (accepted and still in ServiceMinder, as what it hangs on), counted here (in_total) or on the job with the earliest first day (counted_on). For the views below and the server only.';
+revoke all on table serviceminder_job_tree from public, anon, authenticated;
 
-create or replace view serviceminder_job_sold with (security_barrier = true) as
-select b.job_id, b.proposal_id, b.root_id, b.role, b.in_total,
-       p.total, p.lines_read, p.title, p.service_name, p.status, p.accepted_on, b.shared
-  from serviceminder_job_sold_base b
-  join serviceminder_proposals p on p.id = b.proposal_id
- where has_role('owner', 'office');
-comment on view serviceminder_job_sold is
-  'Each booked job''s sold ServiceMinder proposals with their totals (in_total: counted in the sold price; shared: it goes with sold proposals of two jobs, counted on neither until the office chooses). Owner and office only. Read only.';
-revoke all on table serviceminder_job_sold from anon, authenticated;
-grant select on table serviceminder_job_sold to authenticated;
+-- What the owner and the office read. (The database's own roles, which run the migrations, the
+-- tests and the release checks, and the server read every row.)
+create or replace view serviceminder_job_listed with (security_barrier = true) as
+select t.job_id, t.proposal_id, t.parent_id, t.via, t.choice_id, t.depth, t.is_read, t.gone, t.refused,
+       t.in_scope, t.in_total, t.counted_on, t.counted_on_day
+  from serviceminder_job_tree t
+ where current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'));
+comment on view serviceminder_job_listed is
+  'Each booked job''s ServiceMinder proposals: how each is on the job (root: booked from it in ServiceMinder; office: added by the office; change_order, bundled: with the one it hangs on), read yet, gone, in scope, and counted here or on another job (counted_on, counted_on_day). Owner and office only. Read only.';
+revoke all on table serviceminder_job_listed from public, anon, authenticated;
+grant select on table serviceminder_job_listed to authenticated;
 
+-- The proposals offered on a live job: possible (it has no proposal and no office choice: the office
+-- chooses), or also accepted (it has one). Each accepted proposal of the job's customer that
+-- ServiceMinder still has, not a change order or bundled into another, and on no live job.
+create or replace view serviceminder_job_offers with (security_barrier = true) as
+with jobs as (
+  select distinct h.job_id, h.contact_id from serviceminder_held_bookings h where h.contact_id is not null
+), has as (
+  -- A root (read or being read) or an office choice (none too) that is not of a proposal ServiceMinder no longer has.
+  select distinct x.job_id
+    from serviceminder_job_mains x left join serviceminder_proposals p on p.id = x.proposal_id
+   where p.gone_at is null
+), taken as (
+  select distinct x.proposal_id from serviceminder_job_mains x where x.proposal_id is not null
+)
+select distinct j.job_id, p.id as proposal_id, case when h.job_id is null then 'possible' else 'also' end as kind
+  from jobs j
+  join serviceminder_proposals p on btrim(p.contact_id) = j.contact_id
+  left join has h on h.job_id = j.job_id
+ where p.accepted_on is not null and p.gone_at is null and p.change_order_for is null and p.bundle_with is null
+   and not exists (select 1 from taken k where k.proposal_id = p.id)
+   and (current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew')));
+comment on view serviceminder_job_offers is
+  'The accepted proposals offered on each live booked job (never counted, never on a crew''s scope): possible (the job has no proposal and no office choice: the office chooses) or also (it has one). Only those of the job''s customer, still in ServiceMinder, not a change order or bundled, and on no live job. Owner and office only. Read only.';
+revoke all on table serviceminder_job_offers from public, anon, authenticated;
+grant select on table serviceminder_job_offers to authenticated;
+
+-- Each live job in one row, for the Jobs list: the sold price (what counts on it: null while a
+-- proposal on it is being read, or when nothing counts), being read, whether it asks the office
+-- (possible proposals and no choice), the office's "No proposal for this job", and a title.
+create or replace view serviceminder_job_summary with (security_barrier = true) as
+with j as (
+  select distinct h.job_id from serviceminder_held_bookings h
+), t as (
+  select x.job_id,
+         bool_or(not x.is_read or (x.in_total and x.total is null)) as reading,
+         sum(x.total) filter (where x.in_total) as total,
+         count(*) filter (where x.in_total) as counted
+    from serviceminder_job_tree x group by x.job_id
+)
+select j.job_id,
+       case when coalesce(t.reading, false) or coalesce(t.counted, 0) = 0 then null else t.total end as sold_total,
+       coalesce(t.reading, false) as reading,
+       exists (select 1 from serviceminder_job_offers o where o.job_id = j.job_id and o.kind = 'possible') as asks,
+       (select min(x.choice_id::text)::uuid from serviceminder_job_mains x where x.job_id = j.job_id and x.via = 'office' and x.proposal_id is null) as no_proposal,
+       (select coalesce(p.title, p.service_name)
+          from serviceminder_job_tree x join serviceminder_proposals p on p.id = x.proposal_id
+         where x.job_id = j.job_id and x.depth = 0 and not x.gone
+         order by x.in_total desc, (x.via = 'root') desc, p.accepted_on desc nulls last, p.id
+         limit 1) as title
+  from j left join t on t.job_id = j.job_id
+ where current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'));
+comment on view serviceminder_job_summary is
+  'Each live booked job''s ServiceMinder sale in one row: the sold price (null while a proposal on it is being read, or none counts), being read, asks (possible proposals and no choice: Choose the proposal), the office''s no proposal for this job, and a title. Owner and office only. Read only.';
+revoke all on table serviceminder_job_summary from public, anon, authenticated;
+grant select on table serviceminder_job_summary to authenticated;
+
+-- What a crew reads: each in-scope line's part, quantity and description, words through the price
+-- strippers, never a price, a total, a link or a customer detail; the lines hidden from crews left
+-- out (appointment_hidden_parts, the office's choice for each part; a part never chosen about:
+-- rebates, Sales and other money lines hidden); never a line that takes money off, whatever the
+-- office shows of its part; an option the customer did not choose left out. Only the jobs the crew
+-- reads on its phone. A proposal counted on another job is on this crew's scope too.
 create or replace view crew_serviceminder_scope_view with (security_barrier = true) as
-select b.job_id, b.proposal_id,
-       case b.role when 'sold' then 0 when 'bundled' then 1 else 2 end as sort,
+select t.job_id, t.proposal_id,
+       case t.via when 'root' then 0 when 'office' then 0 when 'bundled' then 1 else 2 end as sort,
        l.line_no,
        serviceminder_crew_text(l.part_name) as part,
        l.quantity,
        serviceminder_crew_text(l.description) as description
-  from serviceminder_job_sold_base b
-  join jobs j on j.id = b.job_id
-  join serviceminder_proposal_lines l on l.proposal_id = b.proposal_id
- where b.in_total and l.counted
+  from serviceminder_job_tree t
+  join jobs j on j.id = t.job_id
+  join serviceminder_proposal_lines l on l.proposal_id = t.proposal_id
+ where t.in_scope and l.counted
    -- A line that takes money off (a rebate, a discount) is never scope, whatever the office chose for
    -- its part: "shown" brings back only that part's lines of work.
    and coalesce(l.line_total, 0) >= 0 and coalesce(l.unit_price, 0) >= 0
@@ -563,631 +552,23 @@ select b.job_id, b.proposal_id,
    and (has_role('owner', 'office')
         or (is_crew_job(j.id) and (j.scheduled_start is not null or j.status <> 'scheduled')));
 comment on view crew_serviceminder_scope_view is
-  'The scope sold in ServiceMinder as a crew reads it: each line''s part, quantity and description, no price, no total, no link; hidden lines (rebates, Sales, money lines, the office''s choices) and options not chosen left out, and never a line that takes money off. A crew reads its own jobs (as on crew_booked_job_view); owner and office every job. Read only.';
+  'The scope sold in ServiceMinder as a crew reads it: each in-scope line''s part, quantity and description, no price, no total, no link; hidden lines (rebates, Sales, money lines, the office''s choices) and options not chosen left out, and never a line that takes money off. A crew reads its own jobs (as on crew_booked_job_view); owner and office every job. Read only.';
 revoke all on table crew_serviceminder_scope_view from anon, authenticated;
 grant select on table crew_serviceminder_scope_view to authenticated;
 
--- -----------------------------------------------------------------------------
--- How Koala links a proposal to a booked job by itself (see the header), in days:
---   stale_days: a proposal accepted more than this long before the job's first booked day is only
---               ever a possible one (a repeat customer's earlier work), never sold by itself (90);
---   late_days:  a proposal accepted up to this long after the job's first booked day is still the
---               job's (signed on the install day and entered in ServiceMinder later) (3).
--- The owner can change them in app_settings serviceminder.proposal_links ({"stale_days": 90,
--- "late_days": 3}); anything else there is ignored.
--- -----------------------------------------------------------------------------
-create or replace function serviceminder_link_days(p_key text) returns int
-language sql stable set search_path = public as $$
-  select coalesce(
-    (select case when jsonb_typeof(s.value -> p_key) = 'number' and (s.value ->> p_key)::numeric between 0 and 3650
-                 then floor((s.value ->> p_key)::numeric)::int end
-       from app_settings s where s.key = 'serviceminder.proposal_links'),
-    case p_key when 'stale_days' then 90 when 'late_days' then 3 end)
-$$;
-comment on function serviceminder_link_days(text) is
-  'How Koala links proposals by itself, in days (app_settings serviceminder.proposal_links): stale_days (90) and late_days (3).';
-revoke all on function serviceminder_link_days(text) from public, anon, authenticated;
-grant execute on function serviceminder_link_days(text) to service_role;
-
--- Whether a proposal's house is one of the job's bookings of that customer: true (at least one is
--- that house), null (cannot tell: an address missing), false (none is).
-create or replace function serviceminder_job_house(p_job uuid, p_contact text, p_street text, p_street2 text, p_zip text) returns boolean
-language sql stable set search_path = public as $$
-  select case when bool_or(booking_same_house(p_street, p_street2, p_zip, a.street, a.street2, a.zip)) then true
-              when bool_or(booking_same_house(p_street, p_street2, p_zip, a.street, a.street2, a.zip) is null) then null
-              else false end
-    from job_bookings b join appointments a on a.id = b.appointment_id
-   where b.job_id = p_job and btrim(a.external_contact_id) = p_contact
-$$;
-comment on function serviceminder_job_house(uuid, text, text, text, text) is
-  'True when the address is the house of one of the job''s bookings of that ServiceMinder customer, null when it cannot be told, false when it is none of them.';
-revoke all on function serviceminder_job_house(uuid, text, text, text, text) from public, anon, authenticated;
-grant execute on function serviceminder_job_house(uuid, text, text, text, text) to service_role;
-
--- The bookings a job holds (still booked, or any once the crew started the job), its install's first
--- booking first: one of a service quotes go on, then by day. A link made on the job is kept on the
--- first (serviceminder_job_booking; null for a job that holds none, one ServiceMinder cancelled); the
--- office's "not this job" on each of them.
-create or replace function serviceminder_job_bookings(p_job uuid) returns table (booking_id uuid, n bigint)
-language sql stable set search_path = public as $$
-  select a.id, row_number() over (order by booking_takes_quote(a.service) desc, a.starts_at, a.created_at, a.id)
-    from job_bookings b join appointments a on a.id = b.appointment_id join jobs j on j.id = b.job_id
-   where b.job_id = p_job and (j.started_at is not null or booking_is_active(a))
-$$;
-comment on function serviceminder_job_bookings(uuid) is
-  'The bookings a job holds (still booked, or any once started), numbered from its install''s first booking (a service quotes go on, then by day).';
-revoke all on function serviceminder_job_bookings(uuid) from public, anon, authenticated;
-grant execute on function serviceminder_job_bookings(uuid) to service_role;
-
-create or replace function serviceminder_job_booking(p_job uuid) returns uuid
-language sql stable set search_path = public as $$
-  select b.booking_id from serviceminder_job_bookings(p_job) b order by b.n limit 1
-$$;
-comment on function serviceminder_job_booking(uuid) is
-  'The booking a link made on the job is kept on: its install''s first booking still booked (or any once started). Null when it holds none.';
-revoke all on function serviceminder_job_booking(uuid) from public, anon, authenticated;
-grant execute on function serviceminder_job_booking(uuid) to service_role;
-
--- The ServiceMinder customer's booked jobs a proposal goes on by itself (see the header), with each
--- one's first booked day: scheduled, in progress or completed, holding a booking of the customer of a
--- service quotes go on (still booked, or any once the job is started: an air sealing day whose
--- retrofit ServiceMinder cancelled takes none).
-create or replace function serviceminder_customer_jobs(p_contact text)
-returns table (job_id uuid, first_day date)
-language sql stable set search_path = public as $$
-  select j.id, coalesce(booked_job_first_day(j.id), min((a.starts_at at time zone business_time_zone())::date))
-    from jobs j
-    join job_bookings b on b.job_id = j.id
-    join appointments a on a.id = b.appointment_id
-   where j.status in ('scheduled', 'in_progress', 'completed')
-     and split_part(a.source, '.', 1) = 'serviceminder'
-     and btrim(a.external_contact_id) = p_contact
-   group by j.id
-  having bool_or(booking_takes_quote(a.service) and (j.started_at is not null or booking_is_active(a)))
-$$;
-comment on function serviceminder_customer_jobs(text) is
-  'The ServiceMinder customer''s booked jobs a proposal goes on by itself (holding a booking of an install, a retrofit, insulation), each with its first booked day.';
-revoke all on function serviceminder_customer_jobs(text) from public, anon, authenticated;
-grant execute on function serviceminder_customer_jobs(text) to service_role;
-
--- The installs of the customer's booked jobs a proposal goes on by itself, the Koala's unit of a sale:
--- a job of one install is one; a job made of two installs (booked jobs made them one) is two, each its
--- own bookings (serviceminder_booking_installs). Each with its first booked day, and its first booking
--- (a service quotes go on first, then by day: a link made for the install is kept on it). Only installs
--- holding a booking of a service quotes go on (still booked, or any once the job is started).
-create or replace function serviceminder_customer_installs(p_contact text)
-returns table (job_id uuid, install_id uuid, first_day date, booking_id uuid)
-language sql stable set search_path = public as $$
-  select x.job_id, x.install_id, min(x.day) filter (where x.held),
-         (array_agg(x.id order by booking_takes_quote(x.service) desc, x.starts_at, x.created_at, x.id) filter (where x.held))[1]
-    from (select j.id as job_id, a.id, a.service, a.starts_at, a.created_at,
-                 (a.starts_at at time zone business_time_zone())::date as day,
-                 j.started_at is not null or booking_is_active(a) as held,
-                 serviceminder_install(j.id, j.merged_job_ids, m.install_id) as install_id
-            from jobs j
-            join job_bookings b on b.job_id = j.id
-            join appointments a on a.id = b.appointment_id
-            left join serviceminder_booking_installs m on m.booking_id = a.id
-           where j.status in ('scheduled', 'in_progress', 'completed')
-             and split_part(a.source, '.', 1) = 'serviceminder'
-             and btrim(a.external_contact_id) = p_contact) x
-   group by x.job_id, x.install_id
-  having bool_or(booking_takes_quote(x.service) and x.held)
-$$;
-comment on function serviceminder_customer_installs(text) is
-  'The installs of the ServiceMinder customer''s booked jobs a proposal goes on by itself (a job made of two: each install), each with its first booked day and its first booking.';
-revoke all on function serviceminder_customer_installs(text) from public, anon, authenticated;
-grant execute on function serviceminder_customer_installs(text) to service_role;
-
--- The bookings a job holds (still booked, or any once started), each with its install, numbered from
--- its install's first booking (a service quotes go on first, then by day): what the office's choice on
--- a job made of two is kept on.
-create or replace function serviceminder_job_installs(p_job uuid) returns table (booking_id uuid, install_id uuid, n bigint)
-language sql stable set search_path = public as $$
-  select x.id, x.install_id,
-         row_number() over (partition by x.install_id order by booking_takes_quote(x.service) desc, x.starts_at, x.created_at, x.id)
-    from (select a.id, a.service, a.starts_at, a.created_at, serviceminder_install(j.id, j.merged_job_ids, m.install_id) as install_id
-            from job_bookings b join appointments a on a.id = b.appointment_id join jobs j on j.id = b.job_id
-            left join serviceminder_booking_installs m on m.booking_id = a.id
-           where b.job_id = p_job and (j.started_at is not null or booking_is_active(a))) x
-$$;
-comment on function serviceminder_job_installs(uuid) is
-  'The bookings a job holds, each with its install, numbered from the install''s first booking.';
-revoke all on function serviceminder_job_installs(uuid) from public, anon, authenticated;
-grant execute on function serviceminder_job_installs(uuid) to service_role;
-
--- Has the install p_install of job p_job a sale that counts (serviceminder_sale_counts)?
-create or replace function serviceminder_install_sold(p_job uuid, p_install uuid) returns boolean
-language sql stable set search_path = public as $$
-  select exists (select 1 from serviceminder_job_links x join serviceminder_proposals p on p.id = x.proposal_id
-                  where x.job_id = p_job and x.install_id = p_install and x.state = 'sold'
-                    and serviceminder_sale_counts(p.gone_at, p.accepted_on, p.is_open))
-$$;
-comment on function serviceminder_install_sold(uuid, uuid) is 'Whether an install of a job has a sale that counts.';
-revoke all on function serviceminder_install_sold(uuid, uuid) from public, anon, authenticated;
-grant execute on function serviceminder_install_sold(uuid, uuid) to service_role;
-
--- Notes the install of each booking on a job that has none yet (serviceminder_booking_installs), for
--- the given ServiceMinder contacts (null: all): the job's, for a job of one install; on a job made of
--- two, the install of its nearest booking in days. Writes serviceminder_booking_installs only.
-create or replace function serviceminder_installs_note(p_contacts text[]) returns void
-language sql set search_path = public as $$
-  insert into serviceminder_booking_installs (booking_id, install_id)
-  select a.id,
-         case when cardinality(j.merged_job_ids) = 0 then j.id
-              else coalesce((select m.install_id
-                               from job_bookings ob join appointments oa on oa.id = ob.appointment_id
-                               join serviceminder_booking_installs m on m.booking_id = oa.id
-                              where ob.job_id = j.id
-                              order by abs((oa.starts_at at time zone business_time_zone())::date - (a.starts_at at time zone business_time_zone())::date),
-                                       oa.starts_at, oa.id
-                              limit 1), j.id) end
-    from job_bookings b join jobs j on j.id = b.job_id join appointments a on a.id = b.appointment_id
-   where not exists (select 1 from serviceminder_booking_installs m where m.booking_id = a.id)
-     and (p_contacts is null or btrim(a.external_contact_id) = any (p_contacts))
-  on conflict (booking_id) do nothing
-$$;
-comment on function serviceminder_installs_note(text[]) is
-  'Notes which install each booking on a job is of, for those that have none yet (a job made of two: the install of its nearest booking).';
-revoke all on function serviceminder_installs_note(text[]) from public, anon, authenticated;
-grant execute on function serviceminder_installs_note(text[]) to service_role;
-
--- May the customer's booked job p_job (one of serviceminder_customer_jobs) be the install booked again
--- for a link that waits (its booking cancelled, or moved to another house or customer, with no booking
--- of its install left where it was) and was set at p_since? At the link's house (p_street, p_street2,
--- p_zip), and every booking it holds booked in ServiceMinder after the link was set (the sale made, or
--- the office's choice). An install booked before that is another install, with its own proposal.
-drop function if exists serviceminder_link_may_take(uuid, text, uuid, text, text, text);
-create or replace function serviceminder_link_may_take(p_job uuid, p_contact text, p_since timestamptz,
-                                                       p_street text, p_street2 text, p_zip text) returns boolean
-language sql stable set search_path = public as $$
-  select not exists (select 1 from serviceminder_job_bookings(p_job) x join appointments a on a.id = x.booking_id
-                      where a.created_at <= p_since)
-     and serviceminder_job_house(p_job, p_contact, p_street, p_street2, p_zip) is distinct from false
-$$;
-comment on function serviceminder_link_may_take(uuid, text, timestamptz, text, text, text) is
-  'True when the customer''s booked job may be the install booked again for a link that waits: at the link''s house, every booking of it booked after the link was set.';
-revoke all on function serviceminder_link_may_take(uuid, text, timestamptz, text, text, text) from public, anon, authenticated;
-grant execute on function serviceminder_link_may_take(uuid, text, timestamptz, text, text, text) to service_role;
-
--- The customer's proposals that could be a job's (its first booked day p_day): accepted, not a change
--- order or bundled into another, accepted on or before the day (or up to late_days after), not sold
--- on a job, not one the office said is not this job (on any of its installs), not at another house,
--- and one ServiceMinder still has (not gone). Each with whether it is fresh (accepted within
--- stale_days of the day), on or before the day, and at the job's house. A sale waiting on a cancelled
--- install's booking (no job holds it) leaves its proposal a candidate (Koala never sells it by itself:
--- serviceminder_link_pick), but never against Koala's own sale of an install booked before that one,
--- nor against one accepted after that install's day (and late_days): that one is newer, the job's own.
--- On a day split off an install the office chose for, never a proposal the office passed over there.
--- p_asked: proposals Koala asked about for the install (its possible links), candidates whatever their
--- dates say now (ServiceMinder moved the install), as long as each still could be its own.
--- p_kept: Koala's own sale on the job's booking p_kept_booking, a candidate whatever its dates and its
--- house say now (so they were when Koala sold it; the house is the booking's: serviceminder_job_links),
--- unless the office refused it on that install.
-drop function if exists serviceminder_link_candidates(uuid, text, date);
-drop function if exists serviceminder_link_candidates(uuid, text, date, bigint, uuid);
-create or replace function serviceminder_link_candidates(p_job uuid, p_contact text, p_day date, p_kept bigint default null, p_kept_booking uuid default null,
-                                                         p_asked bigint[] default '{}')
-returns table (proposal_id bigint, accepted_on date, fresh boolean, by_day boolean, same_house boolean)
-language sql stable set search_path = public as $$
-  select p.id, p.accepted_on,
-         p.id is not distinct from p_kept or p.accepted_on > p_day - serviceminder_link_days('stale_days'),
-         p.id is not distinct from p_kept or p.accepted_on <= p_day,
-         p.id is not distinct from p_kept or serviceminder_job_house(p_job, p_contact, p.street, p.street2, p.zip) is true
-    from serviceminder_proposals p
-   where btrim(p.contact_id) = p_contact
-     and p.change_order_for is null and p.bundle_with is null
-     and p.accepted_on is not null and p.gone_at is null
-     and case when p.id is not distinct from p_kept
-              then not exists (select 1 from serviceminder_proposal_links x
-                                where x.booking_id = p_kept_booking and x.proposal_id = p.id and x.state = 'not_this_job')
-              else serviceminder_job_house(p_job, p_contact, p.street, p.street2, p.zip) is distinct from false
-                   and (p.accepted_on <= p_day + serviceminder_link_days('late_days') or p.id = any (coalesce(p_asked, '{}')))
-                   and not exists (
-                     select 1 from serviceminder_proposal_links x
-                      where x.proposal_id = p.id and x.state = 'sold'
-                        and (exists (select 1 from serviceminder_job_links y where y.booking_id = x.booking_id and y.proposal_id = p.id)
-                             or (p_kept is not null
-                                 and (not serviceminder_link_may_take(p_job, p_contact, x.set_at, x.street, x.street2, x.zip)
-                                      or (select k.accepted_on from serviceminder_proposals k where k.id = p_kept)
-                                         > (select (xa.starts_at at time zone business_time_zone())::date from appointments xa where xa.id = x.booking_id)
-                                           + serviceminder_link_days('late_days')))))
-                   and not exists (select 1 from serviceminder_job_links x where x.proposal_id = p.id and x.job_id = p_job and x.state = 'not_this_job')
-                   -- On a day split off an install the office chose for (another job of the same install,
-                   -- booking_same_install), never a proposal the office passed over there: one Koala had as
-                   -- it is when the office chose, that could have been that install's.
-                   and not exists (
-                     select 1
-                       from serviceminder_job_links o
-                       join job_bookings ob on ob.job_id = o.job_id join appointments oa on oa.id = ob.appointment_id join jobs oj on oj.id = o.job_id,
-                            job_bookings tb join appointments ta on ta.id = tb.appointment_id join jobs tj on tj.id = tb.job_id
-                      where o.state = 'sold' and o.set_by = 'office' and o.job_id <> p_job and tb.job_id = p_job
-                        and (oj.started_at is not null or booking_is_active(oa)) and (tj.started_at is not null or booking_is_active(ta))
-                        and booking_same_install(oa, ta)
-                        and p.updated_at <= o.set_at
-                        and p.accepted_on <= coalesce(booked_job_first_day(o.job_id), p_day) + serviceminder_link_days('late_days'))
-         end
-$$;
-comment on function serviceminder_link_candidates(uuid, text, date, bigint, uuid, bigint[]) is
-  'The ServiceMinder customer''s accepted proposals that could be the booked job''s (first booked day p_day): not sold on a job, not at another house, not refused by the office for this job, not gone from ServiceMinder; those Koala asked about (p_asked) and Koala''s own sale p_kept on its booking, whatever their dates.';
-revoke all on function serviceminder_link_candidates(uuid, text, date, bigint, uuid, bigint[]) from public, anon, authenticated;
-grant execute on function serviceminder_link_candidates(uuid, text, date, bigint, uuid, bigint[]) to service_role;
-
--- Of an install's candidates (p_proposals; the install is p_installs[p_i] of job p_jobs[p_i], and
--- p_days the first booked day of each of the customer's installs, in that order), each one written on
--- or before the first day of an earlier install of the customer (the k-th) that has no sale, and
--- accepted after that day, too late to be its candidate (late_days) but within stale_days of it: it
--- may be that install's, signed there on paper and entered in ServiceMinder later. With that earlier
--- install (at the proposal's house, not refused by the office on its job). Koala sells none of them by
--- itself on the later install: possible on both, the office chooses.
-drop function if exists serviceminder_link_earlier(uuid[], date[], int, text, bigint[]);
-create or replace function serviceminder_link_earlier(p_jobs uuid[], p_installs uuid[], p_days date[], p_i int, p_contact text, p_proposals bigint[])
-returns table (k int, proposal_id bigint)
-language sql stable set search_path = public as $$
-  select e, p.id
-    from unnest(p_proposals) c(x)
-    join serviceminder_proposals p on p.id = c.x
-    cross join generate_subscripts(p_jobs, 1) e
-   where e < p_i
-     and p.proposal_date <= p_days[e]
-     and p.accepted_on > p_days[e] + serviceminder_link_days('late_days')
-     and p.accepted_on <= p_days[e] + serviceminder_link_days('stale_days')
-     and not serviceminder_install_sold(p_jobs[e], p_installs[e])
-     and not exists (select 1 from serviceminder_job_links l where l.job_id = p_jobs[e] and l.proposal_id = p.id and l.state = 'not_this_job')
-     and serviceminder_job_house(p_jobs[e], p_contact, p.street, p.street2, p.zip) is distinct from false
-$$;
-comment on function serviceminder_link_earlier(uuid[], uuid[], date[], int, text, bigint[]) is
-  'Of an install''s candidates, those written before an earlier install of the customer with no sale and accepted after it (a paper signature entered later): possible on both, never sold by Koala by itself. With that earlier install (its number).';
-revoke all on function serviceminder_link_earlier(uuid[], uuid[], date[], int, text, bigint[]) from public, anon, authenticated;
-grant execute on function serviceminder_link_earlier(uuid[], uuid[], date[], int, text, bigint[]) to service_role;
-
--- What Koala says by itself of the customer's install p_installs[p_i] (of job p_jobs[p_i], first
--- booked day p_days[p_i]; the customer's installs a proposal goes on, by first day): the one proposal
--- sold on it (sold, or null), and its candidates (at the job's house when one is), each possible when
--- none is sold. A proposal is sold only when every candidate is fresh and exactly one is left (on or
--- before the day when one is), it is not one written before an earlier install of the customer that
--- has no sale and accepted only after it (serviceminder_link_earlier), no sale of it waits on a
--- cancelled install's booking (that is the office's word, or Koala's, for the install booked again),
--- and no more of the customer's newer proposals (not gone, not sold anywhere, not refused on the job,
--- not at another house: accepted since, by the day + late_days, or written since and still open) than
--- the customer has other installs still without a sale. The one rule makes and keeps a sale: Koala's
--- own sale p_kept (on its booking p_kept_booking) stays while this still says it, its own dates set
--- aside; a proposal only written since (still open: a quote for the customer's next project, written
--- on site or after) never takes it away, it only stops a new sale. So a newer proposal accepted in
--- time, or an older one that reaches the customer later, makes both possible, in whatever order the
--- updates saw them; a moved install, a later accepted date or a new open quote changes nothing.
-drop function if exists serviceminder_link_pick(uuid[], date[], int, text, bigint, uuid);
-drop function if exists serviceminder_link_pick(uuid[], uuid[], date[], int, text, bigint, uuid);
-create or replace function serviceminder_link_pick(p_jobs uuid[], p_installs uuid[], p_days date[], p_i int, p_contact text,
-                                                   p_kept bigint default null, p_kept_booking uuid default null, p_asked bigint[] default '{}',
-                                                   out sold bigint, out candidates bigint[])
-language plpgsql stable set search_path = public as $$
-declare
-  v_job uuid := p_jobs[p_i];
-  v_day date := p_days[p_i];
-  v_fresh bigint[];
-  v_pool bigint[];
-begin
-  with c as (select * from serviceminder_link_candidates(v_job, p_contact, v_day, p_kept, p_kept_booking, p_asked)),
-       h as (select * from c where c.same_house or not exists (select 1 from c x where x.same_house))
-  select coalesce(array_agg(h.proposal_id order by h.accepted_on desc, h.proposal_id desc), '{}'),
-         coalesce(array_agg(h.proposal_id order by h.accepted_on desc, h.proposal_id desc) filter (where h.fresh), '{}'),
-         coalesce(array_agg(h.proposal_id order by h.accepted_on desc, h.proposal_id desc) filter (where h.fresh and h.by_day), '{}')
-    into candidates, v_fresh, v_pool
-    from h;
-  -- An older one among them (a repeat customer's earlier work, this job's main proposal beside a
-  -- newer add-on, a long wait), or none: never sold by itself.
-  if cardinality(v_fresh) = 0 or cardinality(v_fresh) <> cardinality(candidates) then return; end if;
-  if cardinality(v_pool) = 0 then v_pool := v_fresh; end if;
-  if cardinality(v_pool) <> 1 then return; end if;
-  if p_kept is null and exists (select 1 from serviceminder_link_earlier(p_jobs, p_installs, p_days, p_i, p_contact, v_pool)) then return; end if;
-  -- A sale of it waits on a cancelled install's booking: the install booked again takes it
-  -- (serviceminder_relink), else the office says; never Koala's pick by itself.
-  if p_kept is null and exists (select 1 from serviceminder_proposal_links x where x.proposal_id = v_pool[1] and x.state = 'sold') then return; end if;
-  if (select count(*) from serviceminder_proposals o, serviceminder_proposals p
-       where p.id = v_pool[1] and btrim(o.contact_id) = p_contact and o.id <> p.id
-         and o.change_order_for is null and o.bundle_with is null and o.gone_at is null
-         and not exists (select 1 from serviceminder_proposal_links x where x.proposal_id = o.id and x.state = 'sold')
-         and not exists (select 1 from serviceminder_job_links x where x.proposal_id = o.id and x.job_id = v_job and x.state = 'not_this_job')
-         and serviceminder_job_house(v_job, p_contact, o.street, o.street2, o.zip) is distinct from false
-         and ((p_kept is null and o.accepted_on is null and o.is_open and o.proposal_date > p.accepted_on and o.proposal_date <= v_day + serviceminder_link_days('late_days'))
-              or (o.accepted_on > p.accepted_on and o.accepted_on <= v_day + serviceminder_link_days('late_days'))))
-     > (select count(*) from generate_subscripts(p_jobs, 1) k
-         where k <> p_i and not serviceminder_install_sold(p_jobs[k], p_installs[k])) then
-    return;
-  end if;
-  sold := v_pool[1];
-end $$;
-comment on function serviceminder_link_pick(uuid[], uuid[], date[], int, text, bigint, uuid, bigint[]) is
-  'What Koala says by itself of a customer''s install: the one proposal sold on it, or none (each candidate possible, those it asked about before among them, whatever their dates); the same rule keeps Koala''s own sale (p_kept), its dates set aside, and a quote only written since never takes it away.';
-revoke all on function serviceminder_link_pick(uuid[], uuid[], date[], int, text, bigint, uuid, bigint[]) from public, anon, authenticated;
-grant execute on function serviceminder_link_pick(uuid[], uuid[], date[], int, text, bigint, uuid, bigint[]) to service_role;
-
--- -----------------------------------------------------------------------------
--- Koala's own links, worked out again (see the header): for the given ServiceMinder contacts, or all
--- (null). The office's choices stay as they are and count first. Koala works install by install: a job
--- of one install is one; a job made of two installs is two, each with its own bookings
--- (serviceminder_booking_installs), each worked out as a job of its own would be.
---   0. A booking Koala has not seen yet is noted with its install (serviceminder_installs_note).
---   1. Koala's possible links go: they are worked out afresh below.
---   2. A link whose booking no job holds where it was (ServiceMinder cancelled it, or moved it to
---      another customer or another house: serviceminder_job_links) goes to the first booking still
---      there of its own install (a service quotes go on first, then by day), at the link's house, of the
---      proposal's customer: the rest of a multi-day install, the install's booking booked again in the
---      same week (on the same job), or its booking left on another job when booked jobs split one off.
---      Never another install's day: on a job made of two, each install is its own bookings, and a day
---      the office split off (Split) is an install of its own. Then each booking on a job of one install
---      is noted as of that job's install.
---   3. One still with no place waits on its booking (on no job) for the install booked again: the one
---      booked job of the customer at its house all of whose bookings were booked after the link was set
---      (the sale made, or the office's choice), with no sale of the office's
---      (serviceminder_link_may_take), whatever its service is called and whichever ServiceMinder
---      showed first. The customer's other install, booked before that, keeps its own. A "not this job"
---      goes there as it is. A sale goes there only when nothing there is new to it: every other
---      proposal that could be that job's, and Koala's pick there, is one the link was made over (Koala
---      had it as it is when the link was made, and it could have been the cancelled install's: accepted
---      by its day, or up to late_days after); Koala's pick there gives way to it. Else, or with two such
---      jobs, or two cancelled installs' sales for one job, it waits, and its proposal is possible on the
---      customer's installs still to choose (never sold by Koala by itself: serviceminder_link_pick). An
---      office's sale that went there (carried_from) is checked so at every update: once something
---      there is new to it, it is let go and Koala asks there (Koala's own is checked in step 4).
---   4. Each of Koala's sales on an install, the newest accepted first (an older one then sees a newer
---      one kept as sold), stays while serviceminder_link_pick would still sell it there, its own dates
---      and house set aside. One that no longer fits is let go: the proposal is free for step 5.
---   5. Then each of the customer's installs without a sale that counts, by its first booked day, takes
---      what serviceminder_link_pick says: the one sold, else each candidate possible (and possible on
---      the earlier install it may be, serviceminder_link_earlier), kept on the install's first booking.
---      An install whose only sales no longer count (the office's choice declined, or deleted in
---      ServiceMinder) has its candidates possible beside them: the office chooses again.
--- Takes the proposals lock, then the booked jobs lock (as the booking functions take it: none of them
--- takes the proposals lock), so a job is not merged or split while it is read. Writes
--- serviceminder_proposal_links and serviceminder_booking_installs only.
--- -----------------------------------------------------------------------------
-drop function if exists serviceminder_install_of(uuid, appointments);
-create or replace function serviceminder_relink(p_contacts text[] default null) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-  v_contacts text[];
-  v_c text;
-  v_jobs uuid[];
-  v_installs uuid[];
-  v_days date[];
-  v_bookings uuid[];
-  v_asked jsonb;
-  v_pick record;
-  k record;
-  i int;
-  v_sold int := 0;
-  v_possible int := 0;
-begin
-  perform pg_advisory_xact_lock(hashtext('koala.serviceminder_proposals'));
-  if schedule_follows_serviceminder() then
-    perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
-  end if;
-  -- All: the customers with both a proposal and a booking on a job (no other has a link to make).
-  v_contacts := coalesce(
-    (select array_agg(distinct btrim(c)) from unnest(p_contacts) c where nullif(btrim(c), '') is not null),
-    case when p_contacts is null then
-      (select array_agg(distinct x.c)
-         from (select btrim(a.external_contact_id) as c
-                 from job_bookings b join appointments a on a.id = b.appointment_id
-                where split_part(a.source, '.', 1) = 'serviceminder' and nullif(btrim(a.external_contact_id), '') is not null) x
-        where exists (select 1 from serviceminder_proposals p where btrim(p.contact_id) = x.c)) end,
-    '{}');
-
-  -- 0. Each booking's install, for a booking Koala has not seen yet.
-  perform serviceminder_installs_note(case when p_contacts is null then null else v_contacts end);
-
-  -- 1. Koala's possible links are worked out afresh (what each install was asked about is kept in mind:
-  --    step 5 asks about it again while it still could be the install's, whatever its dates say now).
-  select coalesce(jsonb_agg(jsonb_build_object('job', x.job_id, 'install', x.install_id, 'proposal', x.proposal_id)), '[]')
-    into v_asked
-    from serviceminder_job_links x join serviceminder_proposals p on p.id = x.proposal_id
-   where x.state = 'possible' and x.set_by = 'koala'
-     and (p_contacts is null or btrim(p.contact_id) = any (v_contacts));
-  delete from serviceminder_proposal_links l
-   using serviceminder_proposals p
-   where p.id = l.proposal_id and l.set_by = 'koala' and l.state = 'possible'
-     and (p_contacts is null or btrim(p.contact_id) = any (v_contacts));
-
-  -- 2. A link with no place goes to its own install's first booking still there.
-  for k in
-    with l as materialized (
-      select l.booking_id, l.proposal_id, l.state, l.street, l.street2, l.zip, btrim(p.contact_id) as contact
-        from serviceminder_proposal_links l
-        join serviceminder_proposals p on p.id = l.proposal_id
-       where l.state <> 'possible'
-         and (p_contacts is null or btrim(p.contact_id) = any (v_contacts))
-         and not exists (select 1 from serviceminder_job_links x where x.booking_id = l.booking_id and x.proposal_id = l.proposal_id))
-    select distinct on (l.booking_id, l.proposal_id) l.booking_id, l.proposal_id, l.state, s.id as to_booking
-      from l
-      join appointments a on a.id = l.booking_id
-      join serviceminder_booking_installs am on am.booking_id = a.id
-      left join job_bookings ab on ab.appointment_id = a.id
-      left join jobs aj on aj.id = ab.job_id
-      join serviceminder_booking_installs sm on sm.install_id = am.install_id and sm.booking_id <> a.id
-      join appointments s on s.id = sm.booking_id
-      join job_bookings sb on sb.appointment_id = s.id
-      join jobs sj on sj.id = sb.job_id
-     where (sj.started_at is not null or booking_is_active(s))
-       and btrim(s.external_contact_id) = l.contact
-       and split_part(s.source, '.', 1) = split_part(a.source, '.', 1)
-       and booking_takes_quote(s.service)
-       and booking_same_house(l.street, l.street2, l.zip, s.street, s.street2, s.zip) is distinct from false
-       -- (Never across the office's Split, before an update noted the day split off as its own install.)
-       and not (sb.job_id = any (coalesce(aj.kept_apart_from, '{}')))
-     order by l.booking_id, l.proposal_id, s.starts_at, s.created_at, s.id
-  loop
-    continue when not exists (select 1 from serviceminder_proposal_links o where o.booking_id = k.booking_id and o.proposal_id = k.proposal_id);
-    if exists (select 1 from serviceminder_proposal_links o where o.booking_id = k.to_booking and o.proposal_id = k.proposal_id) then
-      -- The office's "not this job" is on each booking of the install: the one left behind says no more.
-      delete from serviceminder_proposal_links
-       where booking_id = k.booking_id and proposal_id = k.proposal_id and k.state = 'not_this_job'
-         and exists (select 1 from serviceminder_proposal_links o where o.booking_id = k.to_booking and o.proposal_id = k.proposal_id and o.state = 'not_this_job');
-      continue;
-    end if;
-    update serviceminder_proposal_links set booking_id = k.to_booking where booking_id = k.booking_id and proposal_id = k.proposal_id;
-  end loop;
-  --    Each booking on a job of one install is of that job's install (a day the office split off is an
-  --    install of its own from now on; two jobs made one keep what each booking was).
-  update serviceminder_booking_installs m set install_id = b.job_id
-    from job_bookings b join jobs j on j.id = b.job_id join appointments a on a.id = b.appointment_id
-   where m.booking_id = b.appointment_id and cardinality(j.merged_job_ids) = 0 and m.install_id <> b.job_id
-     and (p_contacts is null or btrim(a.external_contact_id) = any (v_contacts));
-
-  -- 3. The install booked again. An office's sale Koala put there stays while nothing there is new to
-  --    it, as when it went there; else Koala asks there (it goes, and step 5 lists it as possible).
-  delete from serviceminder_proposal_links l
-   using serviceminder_job_links x, serviceminder_proposals p, appointments cf
-   where x.booking_id = l.booking_id and x.proposal_id = l.proposal_id
-     and p.id = l.proposal_id and cf.id = l.carried_from
-     and l.state = 'sold' and l.set_by = 'office'
-     and (p_contacts is null or btrim(p.contact_id) = any (v_contacts))
-     and exists (select 1 from serviceminder_link_candidates(x.job_id, btrim(p.contact_id), coalesce(booked_job_first_day(x.job_id), booking_today())) c
-                   join serviceminder_proposals q on q.id = c.proposal_id
-                  where c.proposal_id <> l.proposal_id
-                    and not (q.updated_at <= l.set_at
-                             and q.accepted_on <= (cf.starts_at at time zone business_time_zone())::date + serviceminder_link_days('late_days')));
-  --    One still with no place goes there, when Koala can tell (as things are before any of them moves).
-  for k in
-    with l as materialized (
-      -- (Only one with a booking of its customer booked after it was set can go anywhere.)
-      select l.*, btrim(p.contact_id) as contact, a.starts_at
-        from serviceminder_proposal_links l
-        join serviceminder_proposals p on p.id = l.proposal_id
-        join appointments a on a.id = l.booking_id
-       where l.state <> 'possible'
-         and (p_contacts is null or btrim(p.contact_id) = any (v_contacts))
-         and not exists (select 1 from serviceminder_job_links x where x.booking_id = l.booking_id and x.proposal_id = l.proposal_id)
-         and exists (select 1 from appointments s join job_bookings sb on sb.appointment_id = s.id
-                      where btrim(s.external_contact_id) = btrim(p.contact_id) and s.created_at > l.set_at
-                        and split_part(s.source, '.', 1) = split_part(a.source, '.', 1))
-    ), r as (
-      select l.booking_id, l.proposal_id, l.state, l.set_at, l.contact,
-             (l.starts_at at time zone business_time_zone())::date + serviceminder_link_days('late_days') as by_day,
-             (select array_agg(c.job_id) from serviceminder_customer_jobs(l.contact) c
-               where serviceminder_link_may_take(c.job_id, l.contact, l.set_at, l.street, l.street2, l.zip)
-                 and not exists (select 1 from serviceminder_job_links o where o.job_id = c.job_id and o.state = 'sold' and o.set_by = 'office')) as jobs
-        from l
-    ), t as (
-      select r.*, r.jobs[1] as job_id from r where cardinality(r.jobs) = 1
-    )
-    select t.booking_id, t.proposal_id, t.state, t.job_id, serviceminder_job_booking(t.job_id) as to_booking
-      from t
-     where t.state = 'not_this_job'
-        or (-- One cancelled install's sales for the job (two installs' would be a guess).
-            (select count(distinct u.booking_id) from t u where u.job_id = t.job_id and u.state = 'sold') = 1
-            -- Still a sale: accepted, still in ServiceMinder, not refused on that job.
-            and exists (select 1 from serviceminder_proposals q where q.id = t.proposal_id and q.accepted_on is not null and q.gone_at is null)
-            and not exists (select 1 from serviceminder_job_links x where x.job_id = t.job_id and x.proposal_id = t.proposal_id and x.state = 'not_this_job')
-            -- Nothing there new to it: Koala's pick ...
-            and not exists (select 1 from serviceminder_job_links x join serviceminder_proposals q on q.id = x.proposal_id
-                             where x.job_id = t.job_id and x.state = 'sold'
-                               and not (q.updated_at <= t.set_at and q.accepted_on <= t.by_day))
-            -- ... or another proposal that could be that job's.
-            and not exists (select 1 from serviceminder_link_candidates(t.job_id, t.contact, coalesce(booked_job_first_day(t.job_id), booking_today())) c
-                              join serviceminder_proposals q on q.id = c.proposal_id
-                             where c.proposal_id <> t.proposal_id
-                               and not (q.updated_at <= t.set_at and q.accepted_on <= t.by_day)))
-  loop
-    continue when k.to_booking is null
-               or not exists (select 1 from serviceminder_proposal_links o where o.booking_id = k.booking_id and o.proposal_id = k.proposal_id);
-    -- Koala's pick there gives way to a sale; Koala's own link of the proposal there (a sale of the one
-    -- the office said is not this install's) to the office's word.
-    if k.state = 'sold' then
-      delete from serviceminder_proposal_links l
-       using serviceminder_job_links x
-       where x.job_id = k.job_id and x.state = 'sold' and x.set_by = 'koala'
-         and l.booking_id = x.booking_id and l.proposal_id = x.proposal_id;
-    end if;
-    delete from serviceminder_proposal_links where booking_id = k.to_booking and proposal_id = k.proposal_id and set_by = 'koala';
-    if exists (select 1 from serviceminder_proposal_links o where o.booking_id = k.to_booking and o.proposal_id = k.proposal_id) then
-      -- The same word is there already (a "not this job" said on each booking of the cancelled install).
-      delete from serviceminder_proposal_links
-       where booking_id = k.booking_id and proposal_id = k.proposal_id and k.state = 'not_this_job'
-         and exists (select 1 from serviceminder_proposal_links o where o.booking_id = k.to_booking and o.proposal_id = k.proposal_id and o.state = 'not_this_job');
-      continue;
-    end if;
-    update serviceminder_proposal_links
-       set booking_id = k.to_booking,
-           carried_from = case when state = 'sold' and set_by = 'office' then k.booking_id else carried_from end
-     where booking_id = k.booking_id and proposal_id = k.proposal_id;
-  end loop;
-
-  -- 4. Koala's sales on an install, the newest accepted first: each stays while serviceminder_link_pick
-  --    would still sell it there. (For given contacts: their proposals', and those on their jobs.)
-  for k in
-    select l.booking_id, l.proposal_id, btrim(p.contact_id) as contact, x.job_id, x.install_id
-      from serviceminder_proposal_links l
-      join serviceminder_proposals p on p.id = l.proposal_id
-      join serviceminder_job_links x on x.booking_id = l.booking_id and x.proposal_id = l.proposal_id
-     where l.set_by = 'koala' and l.state = 'sold'
-       and (p_contacts is null
-            or btrim(p.contact_id) = any (v_contacts)
-            or exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
-                        where b.job_id = x.job_id and btrim(a.external_contact_id) = any (v_contacts)))
-     order by p.accepted_on desc nulls last, p.id desc
-  loop
-    select coalesce(array_agg(c.job_id order by c.first_day, c.job_id, c.install_id), '{}'),
-           coalesce(array_agg(c.install_id order by c.first_day, c.job_id, c.install_id), '{}'),
-           coalesce(array_agg(c.first_day order by c.first_day, c.job_id, c.install_id), '{}')
-      into v_jobs, v_installs, v_days
-      from serviceminder_customer_installs(k.contact) c;
-    i := (select u.n::int from unnest(v_jobs, v_installs) with ordinality u(j, s, n) where u.j = k.job_id and u.s = k.install_id);
-    if i is not null
-       and (select x.sold from serviceminder_link_pick(v_jobs, v_installs, v_days, i, k.contact, k.proposal_id, k.booking_id) x)
-           is not distinct from k.proposal_id then
-      v_sold := v_sold + 1;
-    else
-      delete from serviceminder_proposal_links where booking_id = k.booking_id and proposal_id = k.proposal_id;
-    end if;
-  end loop;
-
-  -- 5. Each of the customer's installs still without a sale that counts, by its first booked day, takes
-  --    what the rule says, on the install's first booking.
-  foreach v_c in array v_contacts loop
-    select coalesce(array_agg(c.job_id order by c.first_day, c.job_id, c.install_id), '{}'),
-           coalesce(array_agg(c.install_id order by c.first_day, c.job_id, c.install_id), '{}'),
-           coalesce(array_agg(c.first_day order by c.first_day, c.job_id, c.install_id), '{}'),
-           coalesce(array_agg(c.booking_id order by c.first_day, c.job_id, c.install_id), '{}')
-      into v_jobs, v_installs, v_days, v_bookings
-      from serviceminder_customer_installs(v_c) c;
-    continue when cardinality(v_jobs) = 0;
-    for i in 1 .. cardinality(v_jobs) loop
-      continue when v_bookings[i] is null or serviceminder_install_sold(v_jobs[i], v_installs[i]);
-      select * into v_pick
-        from serviceminder_link_pick(v_jobs, v_installs, v_days, i, v_c, null, null,
-                                     array(select (e->>'proposal')::bigint from jsonb_array_elements(v_asked) e
-                                            where (e->>'job')::uuid = v_jobs[i] and (e->>'install')::uuid = v_installs[i]));
-      -- Those that may be an earlier install's instead (written before it, accepted after it):
-      -- possible on that install too.
-      insert into serviceminder_proposal_links (booking_id, proposal_id, state, set_by)
-      select v_bookings[x.k], x.proposal_id, 'possible', 'koala'
-        from serviceminder_link_earlier(v_jobs, v_installs, v_days, i, v_c, v_pick.candidates) x
-       where v_bookings[x.k] is not null
-      on conflict (booking_id, proposal_id) do nothing;
-      -- (An install whose sale no longer counts, the office's choice declined or deleted in
-      -- ServiceMinder, is the office's to choose again: each candidate possible beside it.)
-      if v_pick.sold is not null
-         and not exists (select 1 from serviceminder_job_links x where x.job_id = v_jobs[i] and x.install_id = v_installs[i] and x.state = 'sold') then
-        insert into serviceminder_proposal_links (booking_id, proposal_id, state, set_by)
-        values (v_bookings[i], v_pick.sold, 'sold', 'koala')
-        on conflict (booking_id, proposal_id) do nothing;
-        v_sold := v_sold + 1;
-      else
-        insert into serviceminder_proposal_links (booking_id, proposal_id, state, set_by)
-        select v_bookings[i], x, 'possible', 'koala' from unnest(v_pick.candidates) x
-        on conflict (booking_id, proposal_id) do nothing;
-        v_possible := v_possible + cardinality(v_pick.candidates);
-      end if;
-    end loop;
-  end loop;
-  return jsonb_build_object('linked', v_sold, 'possible', v_possible);
-end $$;
-comment on function serviceminder_relink(text[]) is
-  'Works out Koala''s own links of sold proposals to booked installs again for the given ServiceMinder contacts (null: all), keeping the office''s choices, moving a link whose booking was cancelled or moved to its own install''s booking still there, or to the install booked again when Koala can tell, and keeping each of Koala''s sales the rule still makes. Writes serviceminder_proposal_links and serviceminder_booking_installs only.';
-revoke all on function serviceminder_relink(text[]) from public, anon, authenticated;
-grant execute on function serviceminder_relink(text[]) to service_role;
+-- The root proposals Koala does not have yet, of the bookings live jobs hold: the update reads them
+-- with their details (the refused ones at most once a day). Server only.
+create or replace view serviceminder_roots_to_read as
+select r.root_proposal_id as proposal_id, coalesce(f.refusals, 0) as refusals, f.refused_at, min(h.day) as first_day
+  from serviceminder_appointment_roots r
+  join serviceminder_held_bookings h on h.booking_id = r.booking_id
+  left join serviceminder_root_refusals f on f.proposal_id = r.root_proposal_id
+ where r.root_proposal_id is not null
+   and not exists (select 1 from serviceminder_proposals p where p.id = r.root_proposal_id)
+ group by r.root_proposal_id, f.refusals, f.refused_at;
+comment on view serviceminder_roots_to_read is
+  'The root proposals of live jobs'' bookings Koala does not have yet: read with their details by the next update (one refused, at most once a day). Server only.';
+revoke all on table serviceminder_roots_to_read from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
 -- The proposals' own lock. An update reads the proposals after its appointments, and records the
@@ -1241,6 +622,7 @@ comment on function serviceminder_proposals_run_holds(uuid) is
 revoke all on function serviceminder_proposals_run_holds(uuid) from public, anon, authenticated;
 grant execute on function serviceminder_proposals_run_holds(uuid) to service_role;
 
+
 -- -----------------------------------------------------------------------------
 -- The server saves what an update read (only the update that holds the lock: the proposals' own,
 -- or the appointments' one while no other update holds the proposals').
@@ -1252,9 +634,10 @@ grant execute on function serviceminder_proposals_run_holds(uuid) to service_rol
 --                         unit_price, discount, line_total, line_tax, taxable, internal, option_id,
 --                         option_name, option_selected, counted, raw}]}]
 --   p_meta: {open_ids: [ids] (a complete read of every open proposal: any other stored as open is
---            not open any more), relink: false (another part follows; the last one relinks),
+--            not open any more), last: false (another part follows; the last one counts the jobs),
 --            details_refused: [ids] (the update asked for their details and ServiceMinder refused:
---            remembered, so the app asks again at most once a day, after every other proposal),
+--            remembered, so the app asks again at most once a day, after every other proposal; a
+--            root proposal Koala does not have yet is remembered in serviceminder_root_refusals),
 --            full_read_since: time (this update read every list whole, a full read, and started
 --            then: a proposal it did not list that it would have, is gone: ServiceMinder no longer
 --            has it), window_from: date (the first day that full read asked for: changed or accepted
@@ -1263,12 +646,11 @@ grant execute on function serviceminder_proposals_run_holds(uuid) to service_rol
 -- replaced); the rest are unchanged (seen again). One listed is not gone; one whose lines are read
 -- has nothing refused. A complete full read lists every open proposal and every one changed or
 -- accepted in its window: one Koala has that it did not list, open or accepted after window_from
--- (or without its lines, its details refused), ServiceMinder deleted: gone. A gone proposal is no
--- candidate, never a newer proposal that holds a job back, no kept link, not counted with another,
--- and not on the Estimates list; listed again, it is back. The total must be the service line, the lines in it and the tax: anything
--- else is refused. A line keeps no cost. Then Koala's links are recomputed. Audited with counts only
--- (the result also names the proposals found gone, for the update's own words). Never writes
--- quotes, appointments, jobs or bookings.
+-- (or without its lines, its details refused), ServiceMinder deleted: gone. A gone proposal is never
+-- counted, never offered and not on the Estimates list; listed again, it is back. The total must be
+-- the service line, the lines in it and the tax: anything else is refused. A line keeps no cost.
+-- Audited with counts only (the result also names the proposals found gone, for the update's own
+-- words). Never writes quotes, appointments, jobs or bookings.
 -- -----------------------------------------------------------------------------
 create or replace function serviceminder_proposals_apply(p_run uuid, p_proposals jsonb, p_meta jsonb default '{}')
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
@@ -1293,6 +675,7 @@ declare
   v_since timestamptz;
   v_window date;
   v_links jsonb := '{}';
+  v_root_refused int := 0;
   v_counts jsonb;
 begin
   if not serviceminder_proposals_run_holds(p_run) then
@@ -1414,6 +797,8 @@ begin
       v.first_seen_at := now();
       v.updated_at := now();
       insert into serviceminder_proposals select v.*;
+      -- A root proposal Koala did not have: what was refused of it before is moot now.
+      delete from serviceminder_root_refusals where proposal_id = r.id;
       v_added := v_added + 1;
     elsif (to_jsonb(v) - 'seen_at' - 'details_at' - 'updated_at') is distinct from (to_jsonb(o) - 'seen_at' - 'details_at' - 'updated_at') then
       -- (details_refusals, details_refused_at and gone_at are v's as o's: set below, never a change.)
@@ -1471,12 +856,20 @@ begin
        and p.id in (select (x #>> '{}')::bigint from jsonb_array_elements(v_meta->'details_refused') x
                      where jsonb_typeof(x) in ('number', 'string') and (x #>> '{}') ~ '^[0-9]{1,18}$');
     get diagnostics v_refused = row_count;
+    -- A root proposal Koala does not have yet (serviceminder_roots_to_read): remembered on its own.
+    insert into serviceminder_root_refusals (proposal_id, refusals, refused_at)
+    select distinct (x #>> '{}')::bigint, 1, now() from jsonb_array_elements(v_meta->'details_refused') x
+     where jsonb_typeof(x) in ('number', 'string') and (x #>> '{}') ~ '^[0-9]{1,18}$' and (x #>> '{}')::bigint > 0
+       and not exists (select 1 from serviceminder_proposals p where p.id = (x #>> '{}')::bigint)
+    on conflict (proposal_id) do update set refusals = serviceminder_root_refusals.refusals + 1, refused_at = excluded.refused_at;
+    get diagnostics v_root_refused = row_count;
+    v_refused := v_refused + v_root_refused;
   end if;
   -- A complete full read (it started at v_since) lists every open proposal and every one changed or
   -- accepted since window_from. One Koala has that it did not list, and that it would have (open as
   -- Koala has it, or accepted after window_from, a day's margin for ServiceMinder's clock), or one
   -- Koala lacks the lines of whose details ServiceMinder refused: ServiceMinder no longer has it
-  -- (deleted there). Gone: not asked for again, and out of the links and lists (unless listed again).
+  -- (deleted there). Gone: not asked for again, never counted, not offered (unless listed again).
   if v_since is not null then
     with g as (
       update serviceminder_proposals p set gone_at = now()
@@ -1494,8 +887,11 @@ begin
     get diagnostics v_closed = row_count;
   end if;
 
-  if coalesce((v_meta->>'relink')::boolean, true) then
-    v_links := serviceminder_relink(null);
+  -- The last part of a read: how many live jobs have a proposal counted, and how many ask the office.
+  if coalesce((v_meta->>'last')::boolean, true) then
+    v_links := jsonb_build_object(
+      'linked', (select count(distinct t.job_id) from serviceminder_job_tree t where t.in_total),
+      'possible', (select count(*) from serviceminder_job_summary s where s.asks));
   end if;
   v_counts := jsonb_build_object('listed', jsonb_array_length(p_proposals), 'added', v_added, 'changed', v_changed,
                                  'unchanged', v_unchanged, 'lines_read', v_lines_read, 'no_longer_open', v_closed,
@@ -1505,7 +901,7 @@ begin
   return v_counts || jsonb_build_object('gone_ids', v_gone_ids);
 end $$;
 comment on function serviceminder_proposals_apply(uuid, jsonb, jsonb) is
-  'Saves the proposals an automatic update read (only the update holding the lock): adds, changes, keeps; lines without any cost; then recomputes Koala''s links to booked jobs. Audited with counts only. Server only.';
+  'Saves the proposals an automatic update read (only the update holding the lock): adds, changes, keeps; lines without any cost; refusals and proposals ServiceMinder no longer has remembered. Audited with counts only. Server only.';
 revoke all on function serviceminder_proposals_apply(uuid, jsonb, jsonb) from public, anon, authenticated;
 grant execute on function serviceminder_proposals_apply(uuid, jsonb, jsonb) to service_role;
 
@@ -1567,7 +963,9 @@ begin
     'status', v_status, 'mode', p_result->>'mode', 'complete', v_complete,
     'listed', (v_counts->>'listed')::int, 'added', (v_counts->>'added')::int, 'changed', (v_counts->>'changed')::int,
     'unchanged', (v_counts->>'unchanged')::int, 'details', (v_counts->>'details')::int, 'details_left', (v_counts->>'details_left')::int,
-    'linked', (v_counts->>'linked')::int, 'possible', (v_counts->>'possible')::int, 'error_kind', p_result->>'error_kind'));
+    'linked', (v_counts->>'linked')::int, 'possible', (v_counts->>'possible')::int,
+    'roots_listed', (v_counts->>'roots_listed')::int, 'roots_named', (v_counts->>'roots_named')::int, 'roots_read', (v_counts->>'roots_read')::boolean,
+    'error_kind', p_result->>'error_kind'));
   return true;
 end $$;
 comment on function serviceminder_proposals_finish(uuid, jsonb) is
@@ -1576,158 +974,187 @@ revoke all on function serviceminder_proposals_finish(uuid, jsonb) from public, 
 grant execute on function serviceminder_proposals_finish(uuid, jsonb) to service_role;
 
 -- -----------------------------------------------------------------------------
--- The owner's and the office's choice on a booked job: this proposal was sold on it (one of the
--- possible ones, or another of the customer's), or not this job. Kept by every update. Only a
--- proposal of a ServiceMinder customer the job has a booking of, on a job that holds a booking still
--- booked (or that the crew started; else errcode 55000: nothing is booked to choose for).
---   * Sold: kept on the install it is about: the proposal's own sale on the job (the office confirms
---     it, where it is); else the install of the booking the office names (p_booking, any day of it
---     the job holds); else the install Koala asked about (its possible link); else the job's one
---     install. On a job made of two installs, the office says which (refused when nothing says it:
---     Koala never guesses it). Kept on that install's first booking, as every link of an install is.
---     When that install's only sale is Koala's pick, the office's choice takes its place, and the pick
---     is free for the customer's other installs; beside any other sale it is added. A proposal is sold on one job only: one already sold on another job (as its sold
---     proposal, or bundled with it or a change order of it) is refused with that job's day (errcode
---     23505), unless p_move: then it is taken off that job (its sold link deleted; a bundled one or a
---     change order marked not that job's) and the move is audited on both jobs. A sale of it that
---     rests on a booking ServiceMinder cancelled gives way.
---   * Not this job: on every booking the job holds (so it holds for each part of the job, also when
---     the office later splits it); a link of the proposal there (Koala's sale, a possible one) becomes
---     the office's "not this job".
--- Koala's own links are worked out again. Audited.
+-- The server keeps ServiceMinder's record of where each booking came from (only the update that
+-- holds the lock, as for apply): p_roots is what ServiceMinder's appointment list sent for the
+-- update's days, [{appointment_id: its ServiceMinder Id, root_proposal_id: RootProposalId (0, null or
+-- missing: none named)}]. Each appointment Koala has (a ServiceMinder booking of that Id) gets it;
+-- one Koala does not have is left out; a booking the list did not send keeps what was kept. Only a
+-- change is written. Audited with counts only. Never writes quotes, appointments, jobs or bookings.
 -- -----------------------------------------------------------------------------
-drop function if exists serviceminder_job_choice(uuid, bigint, text, boolean);
-create or replace function serviceminder_job_choice(p_job uuid, p_proposal bigint, p_state text, p_move boolean default false,
-                                                    p_booking uuid default null) returns jsonb
+create or replace function serviceminder_roots_apply(p_run uuid, p_roots jsonb)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_listed int;
+  v_known int;
+  v_named int;
+  v_changed int;
+  v_counts jsonb;
+begin
+  if not serviceminder_proposals_run_holds(p_run) then
+    raise exception 'only the automatic update that holds the lock saves where bookings came from' using errcode = '55000';
+  end if;
+  if p_roots is null or jsonb_typeof(p_roots) <> 'array'
+     or exists (select 1 from jsonb_array_elements(p_roots) x
+                 where jsonb_typeof(x) <> 'object' or coalesce(jsonb_typeof(x->'appointment_id'), 'none') not in ('string', 'number')
+                    or coalesce(btrim(x->>'appointment_id'), '') = '' or char_length(x->>'appointment_id') > 100
+                    or (x ? 'root_proposal_id' and jsonb_typeof(x->'root_proposal_id') not in ('number', 'string', 'null'))) then
+    raise exception 'the roots must be a list of {appointment_id, root_proposal_id}' using errcode = '22023';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('koala.serviceminder_proposals'));
+  with x as (
+    -- One per appointment (the last one sent wins); a root that is not a positive whole number names none.
+    select distinct on (btrim(e->>'appointment_id')) btrim(e->>'appointment_id') as ext,
+           case when (e->>'root_proposal_id') ~ '^\s*[0-9]{1,18}\s*$' and btrim(e->>'root_proposal_id')::bigint > 0
+                then btrim(e->>'root_proposal_id')::bigint end as root
+      from jsonb_array_elements(p_roots) with ordinality as y(e, i)
+     order by btrim(e->>'appointment_id'), i desc
+  ), a as (
+    select a.id as booking_id, x.root
+      from x join appointments a on a.external_id = x.ext and split_part(a.source, '.', 1) = 'serviceminder'
+  ), w as (
+    insert into serviceminder_appointment_roots as r (booking_id, root_proposal_id, changed_at)
+    select a.booking_id, a.root, now() from a
+    on conflict (booking_id) do update set root_proposal_id = excluded.root_proposal_id, changed_at = excluded.changed_at
+     where r.root_proposal_id is distinct from excluded.root_proposal_id
+    returning 1
+  )
+  select (select count(*) from x), (select count(*) from a), (select count(*) from a where a.root is not null), (select count(*) from w)
+    into v_listed, v_known, v_named, v_changed;
+  v_counts := jsonb_build_object('listed', v_listed, 'known', v_known, 'named', v_named, 'changed', v_changed);
+  -- Counts only: never a customer, an appointment or a proposal number.
+  perform log_event('serviceminder.proposal_roots', 'serviceminder_appointment_roots', 'serviceminder', v_counts);
+  return v_counts;
+end $$;
+comment on function serviceminder_roots_apply(uuid, jsonb) is
+  'Keeps ServiceMinder''s record of the proposal each booking came from (RootProposalId), as an automatic update read it (only the update holding the lock). Audited with counts only. Server only.';
+revoke all on function serviceminder_roots_apply(uuid, jsonb) from public, anon, authenticated;
+grant execute on function serviceminder_roots_apply(uuid, jsonb) to service_role;
+
+-- -----------------------------------------------------------------------------
+-- The owner's and the office's one tap on a booked job (see the header):
+--   * p_proposal: Use for this job. An accepted proposal ServiceMinder still has, of the customer of
+--     a booking the job holds, not a change order or bundled into another (those go with their
+--     proposal). One already on another live job (ServiceMinder's record there, or the office's
+--     choice) is refused with that job's day (errcode 23505): never on two jobs by a tap. One
+--     already on this job changes nothing.
+--   * p_proposal null: No proposal for this job (the Jobs list stops asking).
+-- Kept on the bookings the job holds now and the customer's ServiceMinder contact id. Only a job
+-- that holds a booking (55000: none still booked, nothing to choose for). Audited.
+-- -----------------------------------------------------------------------------
+create or replace function serviceminder_office_choose(p_job uuid, p_proposal bigint) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
+  v_bookings uuid[];
+  v_contacts text[];
   v_contact text;
-  v_from uuid[] := '{}';
-  v_booking uuid;
-  v_install uuid;
-  v_only record;
-  o record;
+  p serviceminder_proposals;
+  v_other uuid;
+  v_id uuid;
 begin
-  if not has_role('owner', 'office') then
+  if not (has_role('owner', 'office') and not has_role('crew')) then
     raise exception 'only the owner or the office chooses a job''s proposal' using errcode = '42501';
   end if;
-  if p_state is null or p_state not in ('sold', 'not_this_job') then
-    raise exception 'sold or not this job?' using errcode = '22023';
+  if p_job is null or not exists (select 1 from jobs j where j.id = p_job) then
+    raise exception 'no such job' using errcode = 'P0002';
   end if;
-  select btrim(p.contact_id) into v_contact from serviceminder_proposals p where p.id = p_proposal;
-  if v_contact is null or not exists (select 1 from jobs j where j.id = p_job) then
-    raise exception 'no such job or proposal' using errcode = 'P0002';
+  -- The bookings do not change between this look and the choice (the booked jobs' lock, as an
+  -- import takes it); nor do the proposals (theirs).
+  perform pg_advisory_xact_lock(hashtext('koala.serviceminder_proposals'));
+  if schedule_follows_serviceminder() then
+    perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
   end if;
-  if not exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
-                  where b.job_id = p_job and split_part(a.source, '.', 1) = 'serviceminder' and btrim(a.external_contact_id) = v_contact) then
-    raise exception 'that proposal is for another ServiceMinder customer than this job''s booking' using errcode = '22023';
+  select array_agg(distinct h.booking_id order by h.booking_id), array_agg(distinct h.contact_id order by h.contact_id) filter (where h.contact_id is not null)
+    into v_bookings, v_contacts
+    from serviceminder_held_bookings h where h.job_id = p_job;
+  if v_bookings is null then
+    raise exception 'this job has no booking still booked in ServiceMinder' using errcode = '55000';
+  end if;
+  if coalesce(cardinality(v_contacts), 0) = 0 then
+    raise exception 'this job has no ServiceMinder customer' using errcode = '22023';
+  end if;
+  if p_proposal is null then
+    if exists (select 1 from serviceminder_job_mains m where m.job_id = p_job and m.via = 'office' and m.proposal_id is null) then
+      return jsonb_build_object('job_id', p_job, 'proposal_id', null, 'already', true);
+    end if;
+    v_contact := v_contacts[1];
+  else
+    select * into p from serviceminder_proposals x where x.id = p_proposal;
+    if not found then
+      raise exception 'no such proposal' using errcode = 'P0002';
+    end if;
+    v_contact := nullif(btrim(p.contact_id), '');
+    if v_contact is null or not (v_contact = any (v_contacts)) then
+      raise exception 'that proposal is for another ServiceMinder customer than this job''s booking' using errcode = '22023';
+    end if;
+    if p.gone_at is not null then
+      raise exception 'ServiceMinder no longer has that proposal' using errcode = '22023';
+    end if;
+    if p.accepted_on is null then
+      raise exception 'that proposal is not accepted' using errcode = '22023';
+    end if;
+    if p.change_order_for is not null or p.bundle_with is not null then
+      raise exception 'that proposal goes with the proposal it is a change order of, or bundled into' using errcode = '22023';
+    end if;
+    if exists (select 1 from serviceminder_job_mains m where m.job_id = p_job and m.proposal_id = p_proposal) then
+      return jsonb_build_object('job_id', p_job, 'proposal_id', p_proposal, 'already', true);
+    end if;
+    select m.job_id into v_other
+      from serviceminder_job_mains m join serviceminder_held_bookings h on h.job_id = m.job_id
+     where m.proposal_id = p_proposal and m.job_id <> p_job
+     group by m.job_id
+     order by min(h.day), m.job_id
+     limit 1;
+    if v_other is not null then
+      raise exception 'that proposal is already on another job (the job of %)',
+        coalesce(to_char((select min(h.day) from serviceminder_held_bookings h where h.job_id = v_other), 'Dy, FMMon FMDD'), 'another day')
+        using errcode = '23505', detail = v_other::text;
+    end if;
+  end if;
+  insert into serviceminder_job_choices (proposal_id, contact_id, booking_ids, made_by)
+  values (p_proposal, v_contact, v_bookings, auth.uid())
+  returning id into v_id;
+  perform log_event(case when p_proposal is null then 'serviceminder.proposal_none' else 'serviceminder.proposal_used' end,
+                    'jobs', p_job::text, jsonb_build_object('proposal_id', p_proposal, 'choice_id', v_id, 'bookings', cardinality(v_bookings)));
+  return jsonb_build_object('job_id', p_job, 'proposal_id', p_proposal, 'choice_id', v_id, 'already', false);
+end $$;
+comment on function serviceminder_office_choose(uuid, bigint) is
+  'The owner''s or the office''s one tap: this accepted proposal of the job''s customer is the job''s (Use for this job), or none is (null: No proposal for this job). Kept on the bookings the job holds now and the customer. One already on another live job is refused (23505). Audited.';
+revoke all on function serviceminder_office_choose(uuid, bigint) from public, anon;
+grant execute on function serviceminder_office_choose(uuid, bigint) to authenticated;
+
+-- The office takes its own choice off a job (Remove): the choice leaves the bookings this job holds;
+-- with none of its bookings left, it is gone. A choice on another job (the same install split in
+-- two) stays there. Audited.
+create or replace function serviceminder_office_remove(p_job uuid, p_choice uuid) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  c serviceminder_job_choices;
+  v_left uuid[];
+begin
+  if not (has_role('owner', 'office') and not has_role('crew')) then
+    raise exception 'only the owner or the office removes a choice' using errcode = '42501';
   end if;
   perform pg_advisory_xact_lock(hashtext('koala.serviceminder_proposals'));
   if schedule_follows_serviceminder() then
     perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
   end if;
-  if serviceminder_job_booking(p_job) is null then
-    raise exception 'this job has no booking still booked in ServiceMinder' using errcode = '55000';
+  if not exists (select 1 from serviceminder_job_mains m where m.job_id = p_job and m.choice_id = p_choice) then
+    raise exception 'that choice is not on this job' using errcode = 'P0002';
   end if;
-  if p_booking is not null and not exists (select 1 from serviceminder_job_bookings(p_job) b where b.booking_id = p_booking) then
-    raise exception 'that install is not one this job holds' using errcode = '22023';
-  end if;
-  perform serviceminder_installs_note(array[v_contact]);
-  -- The install the choice is about: the proposal's own sale on this job (the office confirms it,
-  -- where it is); else the install of the day the office named; else the install Koala asked about
-  -- (its possible link); else the job's one install.
-  select l.booking_id, l.install_id into v_booking, v_install
-    from serviceminder_job_links l
-   where l.job_id = p_job and l.proposal_id = p_proposal and l.state = 'sold'
-   order by l.set_at desc
-   limit 1;
-  v_install := coalesce(v_install,
-                        (select b.install_id from serviceminder_job_installs(p_job) b where b.booking_id = p_booking),
-                        (select l.install_id from serviceminder_job_links l
-                          where l.job_id = p_job and l.proposal_id = p_proposal and l.state = 'possible'
-                          order by l.set_at desc limit 1),
-                        (select min(b.install_id::text)::uuid from serviceminder_job_installs(p_job) b
-                          having count(distinct b.install_id) = 1));
-  if p_state = 'sold' and v_install is null then
-    raise exception 'this job is two installs made one: say which install the proposal is for' using errcode = '22023';
-  end if;
-  if p_state = 'sold' then
-    -- Sold (or counted with a sold one) on another job: moved only when asked.
-    for o in
-      select distinct on (b.job_id) b.job_id, b.role
-        from serviceminder_job_sold_base b
-       where b.proposal_id = p_proposal and b.job_id <> p_job
-       order by b.job_id, (b.role = 'sold') desc
-    loop
-      if not coalesce(p_move, false) then
-        raise exception 'that proposal is already sold on another job (the job of %): move it to this job?',
-          coalesce(to_char(coalesce(booked_job_first_day(o.job_id), (select j.scheduled_start from jobs j where j.id = o.job_id)), 'Dy, FMMon FMDD'), 'no booked day')
-          using errcode = '23505', detail = o.job_id::text;
-      end if;
-      if o.role = 'sold' then
-        delete from serviceminder_proposal_links l
-         using serviceminder_job_links x
-         where x.job_id = o.job_id and x.proposal_id = p_proposal and x.state = 'sold'
-           and l.booking_id = x.booking_id and l.proposal_id = p_proposal;
-      else
-        insert into serviceminder_proposal_links (booking_id, proposal_id, state, set_by, set_by_profile, set_at)
-        select b.booking_id, p_proposal, 'not_this_job', 'office', auth.uid(), now() from serviceminder_job_bookings(o.job_id) b
-        on conflict (booking_id, proposal_id) do update
-           set state = 'not_this_job', set_by = 'office', set_by_profile = excluded.set_by_profile, set_at = excluded.set_at,
-               street = excluded.street, street2 = excluded.street2, zip = excluded.zip;
-      end if;
-      perform log_event('serviceminder.proposal_moved', 'jobs', o.job_id::text, jsonb_build_object('proposal_id', p_proposal, 'to_job', p_job));
-      v_from := v_from || o.job_id;
-    end loop;
-    -- A sale of it resting on a booking no job holds (ServiceMinder cancelled it): this choice is the
-    -- office's word on it now.
-    delete from serviceminder_proposal_links l
-     where l.proposal_id = p_proposal and l.state = 'sold'
-       and not exists (select 1 from serviceminder_job_links x where x.booking_id = l.booking_id and x.proposal_id = p_proposal);
-    -- Koala's pick as the install's only sale: this choice takes its place when it could have been
-    -- Koala's pick there (not accepted after the install's first day and late_days: the office says
-    -- Koala picked the wrong one). One accepted later (an add-on, a change) is added beside it.
-    if not exists (select 1 from serviceminder_job_links x where x.job_id = p_job and x.proposal_id = p_proposal and x.state = 'sold')
-       and (select count(*) from serviceminder_job_links x where x.job_id = p_job and x.state = 'sold' and x.install_id = v_install) = 1
-       and not coalesce((select q.accepted_on from serviceminder_proposals q where q.id = p_proposal)
-                          > (select min((a.starts_at at time zone business_time_zone())::date)
-                               from serviceminder_job_installs(p_job) b join appointments a on a.id = b.booking_id
-                              where b.install_id = v_install) + serviceminder_link_days('late_days'), false) then
-      select x.booking_id, x.proposal_id, x.set_by into v_only
-        from serviceminder_job_links x where x.job_id = p_job and x.state = 'sold' and x.install_id = v_install;
-      -- (Or the office's choice for a cancelled install that Koala put on this one: Koala's word, too.)
-      if v_only.set_by = 'koala'
-         or exists (select 1 from serviceminder_proposal_links c
-                     where c.booking_id = v_only.booking_id and c.proposal_id = v_only.proposal_id and c.carried_from is not null) then
-        delete from serviceminder_proposal_links where booking_id = v_only.booking_id and proposal_id = v_only.proposal_id;
-      end if;
-    end if;
-    -- Kept on the install's first booking (every link of an install sits on it).
-    v_booking := coalesce(v_booking, (select b.booking_id from serviceminder_job_installs(p_job) b where b.install_id = v_install and b.n = 1));
-    -- The office's word now: no "not this job" of it stays on the job.
-    delete from serviceminder_proposal_links l
-     using serviceminder_job_links x
-     where x.job_id = p_job and x.proposal_id = p_proposal and x.state = 'not_this_job' and x.booking_id <> v_booking
-       and l.booking_id = x.booking_id and l.proposal_id = p_proposal;
-    insert into serviceminder_proposal_links (booking_id, proposal_id, state, set_by, set_by_profile, set_at)
-    values (v_booking, p_proposal, 'sold', 'office', auth.uid(), now())
-    on conflict (booking_id, proposal_id) do update
-       set state = 'sold', set_by = 'office', set_by_profile = excluded.set_by_profile, set_at = excluded.set_at,
-           street = excluded.street, street2 = excluded.street2, zip = excluded.zip, carried_from = null;
+  select * into c from serviceminder_job_choices x where x.id = p_choice for update;
+  v_left := array(select b from unnest(c.booking_ids) b
+                   where b not in (select h.booking_id from serviceminder_held_bookings h where h.job_id = p_job)
+                   order by b);
+  if cardinality(v_left) = 0 then
+    delete from serviceminder_job_choices where id = p_choice;
   else
-    insert into serviceminder_proposal_links (booking_id, proposal_id, state, set_by, set_by_profile, set_at)
-    select b.booking_id, p_proposal, 'not_this_job', 'office', auth.uid(), now() from serviceminder_job_bookings(p_job) b
-    on conflict (booking_id, proposal_id) do update
-       set state = 'not_this_job', set_by = 'office', set_by_profile = excluded.set_by_profile, set_at = excluded.set_at,
-           street = excluded.street, street2 = excluded.street2, zip = excluded.zip;
+    update serviceminder_job_choices set booking_ids = v_left where id = p_choice;
   end if;
-  perform serviceminder_relink(array[v_contact]);
-  perform log_event(case when p_state = 'sold' then 'serviceminder.proposal_chosen' else 'serviceminder.proposal_not_this_job' end,
-                    'jobs', p_job::text,
-                    jsonb_build_object('proposal_id', p_proposal) || case when cardinality(v_from) > 0 then jsonb_build_object('moved_from', to_jsonb(v_from)) else '{}' end);
-  return jsonb_build_object('job_id', p_job, 'proposal_id', p_proposal, 'state', p_state, 'moved_from', to_jsonb(v_from));
+  perform log_event('serviceminder.proposal_removed', 'jobs', p_job::text,
+                    jsonb_build_object('proposal_id', c.proposal_id, 'choice_id', p_choice, 'kept_elsewhere', cardinality(v_left) > 0));
+  return jsonb_build_object('job_id', p_job, 'proposal_id', c.proposal_id, 'removed', true);
 end $$;
-comment on function serviceminder_job_choice(uuid, bigint, text, boolean, uuid) is
-  'The owner''s or the office''s choice: this ServiceMinder proposal was sold on this booked job (sold), or not (not_this_job), kept on the install it is about (p_booking: which install, on a job made of two). On an install whose only sale is Koala''s pick, a sale takes its place. A proposal sold on another job is refused (23505) unless p_move moves it (audited on both jobs). Kept by every update; Koala''s own links are worked out again. Audited.';
-revoke all on function serviceminder_job_choice(uuid, bigint, text, boolean, uuid) from public, anon;
-grant execute on function serviceminder_job_choice(uuid, bigint, text, boolean, uuid) to authenticated;
+comment on function serviceminder_office_remove(uuid, uuid) is
+  'The owner''s or the office''s Remove: takes its choice off this job (off the bookings the job holds; gone when none is left). Audited.';
+revoke all on function serviceminder_office_remove(uuid, uuid) from public, anon;
+grant execute on function serviceminder_office_remove(uuid, uuid) to authenticated;

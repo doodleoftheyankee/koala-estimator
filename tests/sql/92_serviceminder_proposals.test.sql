@@ -1,8 +1,8 @@
 -- ServiceMinder proposals (20261207000001_serviceminder_proposals.sql): what each booked job was
 -- sold for, saved only by the automatic update that holds the lock (serviceminder_proposals_apply,
--- the server), never with a cost; linked to booked jobs by Koala only when one accepted proposal
--- fits (two: possible, the office chooses; another house: not linked), the office's choices kept by
--- every update; who reads what (owner and office everything; an estimator the proposals of the
+-- the server), never with a cost; on booked jobs by ServiceMinder's own record (the proposal each
+-- booking was booked from, serviceminder_roots_apply) or the office's one tap (two accepted and none
+-- named: possible, the office chooses), the office's choices kept by every update; who reads what (owner and office everything; an estimator the proposals of the
 -- customers of their own estimate visits, never the customer's link; a crew only the scope of its
 -- own jobs, through crew_serviceminder_scope_view: part, quantity and description, no price, the
 -- hidden lines left out). The owner's sample numbers (a 4,510.00 proposal: fiberglass, removal,
@@ -187,8 +187,8 @@ do $$ begin
   exception when insufficient_privilege then null;
   end;
   begin
-    perform serviceminder_relink(null);
-    assert false, 'a signed-in user relinked';
+    perform serviceminder_roots_apply(gen_random_uuid(), '[]');
+    assert false, 'a signed-in user wrote where bookings came from';
   exception when insufficient_privilege then null;
   end;
 end $$;
@@ -216,9 +216,14 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- 2. The update saves them: lines without any cost, the sample's total, the links
+-- 2. The update saves them: lines without any cost, the sample's total; and ServiceMinder's record of
+--    where each booking came from (the first install of PR-501, its second install, PR-503's; none
+--    named for PR-502's and the air sealing day: those ask the office)
 -- ---------------------------------------------------------------------------
 set role service_role;
+select set_config('pr.roots', serviceminder_roots_apply(:'run', '[{"appointment_id": "9201", "root_proposal_id": 70001}, {"appointment_id": "9206", "root_proposal_id": 70050},
+         {"appointment_id": "9202", "root_proposal_id": 0}, {"appointment_id": "9203", "root_proposal_id": 70021}, {"appointment_id": 9205, "root_proposal_id": null},
+         {"appointment_id": "9204"}, {"appointment_id": "88889999", "root_proposal_id": 70001}]')::text, false);
 select set_config('pr.first', serviceminder_proposals_apply(:'run', :'props', '{"open_ids": [70030, 70004]}')::text, false);
 reset role;
 do $$
@@ -240,23 +245,32 @@ begin
      and (select raw->'Part'->>'Name' from serviceminder_proposal_lines where proposal_id = 70001 and line_no = 0) = 'Fiberglass',
     'the rest of the raw line is kept';
   assert (select client_url from serviceminder_proposal_urls where proposal_id = 70001) = 'https://example.com/proposal/70001', 'the customer''s link, apart';
-  -- The links.
-  assert (select string_agg(proposal_id || ':' || state || ':' || set_by, ',' order by proposal_id) from serviceminder_job_proposals where job_id = j1) = '70001:sold:koala',
-    'the first install of PR-501: the proposal accepted before its first day';
-  assert (select string_agg(proposal_id || ':' || state, ',' order by proposal_id) from serviceminder_job_proposals where job_id = j1b) = '70050:sold',
-    'the second install of PR-501: only what was accepted after the first began';
-  assert (select string_agg(proposal_id || ':' || state, ',' order by proposal_id) from serviceminder_job_proposals where job_id = j2) = '70010:possible,70011:possible',
-    'two accepted, not bundled: both possible, never a guess';
-  assert (select string_agg(proposal_id || ':' || state, ',' order by proposal_id) from serviceminder_job_proposals where job_id = j3) = '70021:sold',
-    'the proposal at another house is not linked';
-  assert not exists (select 1 from serviceminder_job_proposals where job_id = j5), 'an air sealing day on its own takes no proposal by itself';
-  assert c->>'linked' = '3' and c->>'possible' = '2', 'counted: 3 linked, 2 possible: ' || c;
-  -- What was sold on the first install: the proposal, its accepted bundled one, its accepted change order; the change order not accepted is listed, not counted.
-  assert (select string_agg(proposal_id || ':' || role || ':' || in_total, ',' order by proposal_id) from serviceminder_job_sold_base where job_id = j1)
-       = '70001:sold:true,70002:change_order:true,70003:bundled:true,70004:change_order:false',
-    'sold: the proposal, its accepted change order and its bundled one; the open change order not counted';
-  assert (select sum(p.total) from serviceminder_job_sold_base b join serviceminder_proposals p on p.id = b.proposal_id where b.job_id = j1 and b.in_total) = 4930.00,
-    'the sold price: 4,510.00 + 300.00 + 120.00';
+  -- ServiceMinder's record: each booking Koala has (the one it does not have is left out), none named kept as none.
+  assert current_setting('pr.roots')::jsonb = '{"listed": 7, "known": 6, "named": 3, "changed": 6}', 'the roots kept: ' || current_setting('pr.roots');
+  assert (select count(*) from serviceminder_appointment_roots r join appointments a on a.id = r.booking_id where a.source = 'serviceminder.prtest') = 6
+     and (select string_agg(a.external_id || ':' || coalesce(r.root_proposal_id::text, '-'), ',' order by a.external_id)
+            from serviceminder_appointment_roots r join appointments a on a.id = r.booking_id where a.source = 'serviceminder.prtest')
+       = '9201:70001,9202:-,9203:70021,9204:-,9205:-,9206:70050',
+    'one row per booking, 0, null and missing all none named';
+  -- The jobs.
+  assert (select string_agg(proposal_id || ':' || via || ':' || in_total, ',' order by proposal_id) from serviceminder_job_listed where job_id = j1)
+       = '70001:root:true,70002:change_order:true,70003:bundled:true,70004:change_order:false',
+    'the first install of PR-501: the proposal it was booked from, its accepted change order and its bundled one; the open change order listed, not counted';
+  assert (select sold_total from serviceminder_job_summary where job_id = j1) = 4930.00, 'the sold price: 4,510.00 + 300.00 + 120.00';
+  assert (select string_agg(proposal_id || ':' || via, ',' order by proposal_id) from serviceminder_job_listed where job_id = j1b) = '70050:root',
+    'the second install of PR-501: the proposal ServiceMinder says it came from';
+  assert not exists (select 1 from serviceminder_job_listed where job_id = j2)
+     and (select string_agg(kind || ':' || proposal_id, ',' order by proposal_id) from serviceminder_job_offers where job_id = j2) = 'possible:70010,possible:70011'
+     and (select asks from serviceminder_job_summary where job_id = j2),
+    'none named and two accepted: both possible, the Jobs list asks; never a guess';
+  assert (select string_agg(proposal_id || ':' || via, ',' order by proposal_id) from serviceminder_job_listed where job_id = j3) = '70021:root'
+     and (select string_agg(kind || ':' || proposal_id, ',') from serviceminder_job_offers where job_id = j3) = 'also:70020'
+     and not (select asks from serviceminder_job_summary where job_id = j3),
+    'PR-503: the one it was booked from; the other accepted one offered beside it, not asked';
+  assert not exists (select 1 from serviceminder_job_listed where job_id = j5)
+     and (select string_agg(kind || ':' || proposal_id, ',') from serviceminder_job_offers where job_id = j5) = 'possible:70040',
+    'an air sealing day booked by hand takes no proposal by itself: the office is asked';
+  assert c->>'linked' = '3' and c->>'possible' = '2', 'counted: 3 jobs with a sold price, 2 asking: ' || c;
   assert pg_temp.rows_md5() = current_setting('pr.rows'), 'no quote, appointment, job or booking changed';
   assert (select count(*) from audit_log where action = 'serviceminder.proposals') = 1
      and not exists (select 1 from audit_log where action like 'serviceminder.proposal%' and context::text ~* '(example|https|customer|street|sample|[0-9]{3,}\.[0-9]{2})'),
@@ -267,7 +281,7 @@ end $$;
 set role service_role;
 select set_config('pr.again', serviceminder_proposals_apply(:'run', :'props', '{}')::text, false);
 select set_config('pr.headonly', serviceminder_proposals_apply(:'run', jsonb_build_array(pg_temp.pr(70001, 'PR-501', current_date - 10, pg_temp.sample(),
-         jsonb_build_object('status', 'Won', 'head_hash', md5('head 70001 won'), 'lines', null))), '{"relink": false}')::text, false);
+         jsonb_build_object('status', 'Won', 'head_hash', md5('head 70001 won'), 'lines', null))), '{"last": false}')::text, false);
 reset role;
 do $$ begin
   assert current_setting('pr.again')::jsonb @> '{"added": 0, "changed": 0, "unchanged": 11}', 'the same data again: all unchanged: ' || current_setting('pr.again');
@@ -275,6 +289,8 @@ do $$ begin
   assert (select status = 'Won' and total is null and not lines_read from serviceminder_proposals where id = 70001)
      and (select count(*) from serviceminder_proposal_lines where proposal_id = 70001) = 11,
     'its lines are kept, flagged to read again; no total until they are';
+  assert (select sold_total is null and reading from serviceminder_job_summary where job_id = pg_temp.job_of('9201')),
+    'the Jobs list says the sold price is being read meanwhile (never a smaller price)';
 end $$;
 set role service_role;
 select serviceminder_proposals_apply(:'run', jsonb_build_array(pg_temp.pr(70001, 'PR-501', current_date - 10, pg_temp.sample(),
@@ -302,8 +318,9 @@ do $$ begin
   assert (select count(*) from serviceminder_proposals where id between 70000 and 79999) = 11, 'the office reads every proposal';
   assert (select count(*) from serviceminder_proposal_lines where proposal_id between 70000 and 79999) = 21, 'and every line';
   assert (select count(*) from serviceminder_proposal_urls where proposal_id between 70000 and 79999) = 10, 'and the customers'' links';
-  assert (select count(*) from serviceminder_job_proposals where proposal_id between 70000 and 79999) = 5, 'and the links to jobs';
-  assert (select sum(total) from serviceminder_job_sold where job_id = pg_temp.job_of('9201') and in_total) = 4930.00, 'and the sold price of a job';
+  assert (select count(*) from serviceminder_job_listed where proposal_id between 70000 and 79999) = 6, 'and the proposals on jobs';
+  assert (select count(*) from serviceminder_job_offers where proposal_id between 70000 and 79999) = 4, 'and the ones offered';
+  assert (select sold_total from serviceminder_job_summary where job_id = pg_temp.job_of('9201')) = 4930.00, 'and the sold price of a job';
   assert (select count(*) from serviceminder_proposal_sync) = 1, 'and the proposals'' status';
   begin
     update serviceminder_proposals set total = 1 where id = 70001;
@@ -316,7 +333,12 @@ do $$ begin
   assert (select string_agg(id::text, ',' order by id) from serviceminder_proposals) = '70030', 'an estimator reads the proposals of their own visits'' customers only';
   assert (select count(*) from serviceminder_proposal_lines) = 1 and (select total from serviceminder_proposals where id = 70030) = 1900.00, 'with its lines and total';
   assert (select count(*) from serviceminder_proposal_urls) = 0, 'never the customer''s link';
-  assert (select count(*) from serviceminder_job_proposals) = 0 and (select count(*) from serviceminder_job_sold) = 0, 'nor the jobs';
+  assert (select count(*) from serviceminder_job_listed) = 0 and (select count(*) from serviceminder_job_offers) = 0
+     and (select count(*) from serviceminder_job_summary) = 0, 'nor the jobs';
+  begin perform 1 from serviceminder_appointment_roots; assert false, 'an estimator read the roots';
+  exception when insufficient_privilege then null; end;
+  begin perform 1 from serviceminder_job_choices; assert false, 'an estimator read the office''s choices';
+  exception when insufficient_privilege then null; end;
   assert (select count(*) from crew_serviceminder_scope_view) = 0, 'nor a crew''s scope';
   assert (select count(*) from serviceminder_proposal_sync) = 0, 'nor the status';
 end $$;
@@ -329,9 +351,12 @@ do $$
 declare t text;
 begin
   assert (select count(*) from serviceminder_proposals) = 0 and (select count(*) from serviceminder_proposal_lines) = 0
-     and (select count(*) from serviceminder_proposal_urls) = 0 and (select count(*) from serviceminder_job_proposals) = 0
-     and (select count(*) from serviceminder_job_sold) = 0 and (select count(*) from serviceminder_proposal_sync) = 0,
-    'a crew reads no proposal, line, link, job link, sold price or status';
+     and (select count(*) from serviceminder_proposal_urls) = 0 and (select count(*) from serviceminder_job_listed) = 0
+     and (select count(*) from serviceminder_job_offers) = 0 and (select count(*) from serviceminder_job_summary) = 0
+     and (select count(*) from serviceminder_proposal_sync) = 0,
+    'a crew reads no proposal, line, link, job''s proposals, offer, sold price or status';
+  begin perform 1 from serviceminder_job_tree; assert false, 'a crew read the private view';
+  exception when insufficient_privilege then null; end;
   -- Its own job's scope: part, quantity, description; the rebates and Sales lines, the open change order and other jobs left out.
   assert (select string_agg(part || ' | ' || coalesce(description, '-'), '; ' order by sort, proposal_id, line_no) from crew_serviceminder_scope_view
            where job_id = pg_temp.job_of('9201'))
@@ -364,32 +389,33 @@ end $$;
 delete from appointment_hidden_parts where name = 'Home Air Sealing';
 
 -- ---------------------------------------------------------------------------
--- 4. The office chooses; every update keeps its choices
+-- 4. The office's one tap; every update keeps it
 -- ---------------------------------------------------------------------------
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'crewa', false);
 do $$ begin
-  begin perform serviceminder_job_choice(pg_temp.job_of('9202'), 70011, 'sold'); assert false, 'a crew chose a proposal';
+  begin perform serviceminder_office_choose(pg_temp.job_of('9202'), 70011); assert false, 'a crew chose a proposal';
   exception when sqlstate '42501' then null; end;
 end $$;
 select set_config('request.jwt.claim.sub', :'est', false);
 do $$ begin
-  begin perform serviceminder_job_choice(pg_temp.job_of('9202'), 70011, 'sold'); assert false, 'an estimator chose a proposal';
+  begin perform serviceminder_office_choose(pg_temp.job_of('9202'), 70011); assert false, 'an estimator chose a proposal';
   exception when sqlstate '42501' then null; end;
 end $$;
 select set_config('request.jwt.claim.sub', :'office', false);
 do $$ begin
-  begin perform serviceminder_job_choice(pg_temp.job_of('9202'), 70021, 'sold'); assert false, 'another customer''s proposal went on the job';
+  begin perform serviceminder_office_choose(pg_temp.job_of('9202'), 70021); assert false, 'another customer''s proposal went on the job';
   exception when sqlstate '22023' then null; end;
-  perform serviceminder_job_choice(pg_temp.job_of('9202'), 70011, 'sold');
-  assert (select string_agg(proposal_id || ':' || state || ':' || set_by, ',' order by proposal_id) from serviceminder_job_proposals where job_id = pg_temp.job_of('9202'))
-       = '70011:sold:office', 'one tap: the office''s choice is the sold proposal, the other is no longer possible';
-  perform serviceminder_job_choice(pg_temp.job_of('9201'), 70001, 'not_this_job');
-  assert (select string_agg(proposal_id || ':' || state || ':' || set_by, ',' order by proposal_id) from serviceminder_job_proposals where job_id = pg_temp.job_of('9201'))
-       = '70001:not_this_job:office', 'not this job: Koala takes it off and does not put it back';
-  assert not exists (select 1 from serviceminder_job_proposals where proposal_id = 70001 and state = 'sold'), 'and puts it on no other job by itself';
-  perform serviceminder_job_choice(pg_temp.job_of('9205'), 70040, 'sold');
-  assert (select state || ':' || set_by from serviceminder_job_proposals where job_id = pg_temp.job_of('9205') and proposal_id = 70040) = 'sold:office',
+  begin perform serviceminder_office_choose(pg_temp.job_of('9202'), 70004); assert false, 'an open change order went on the job by itself';
+  exception when sqlstate '22023' then null; end;
+  perform serviceminder_office_choose(pg_temp.job_of('9202'), 70011);
+  assert (select string_agg(proposal_id || ':' || via || ':' || in_total, ',' order by proposal_id) from serviceminder_job_listed where job_id = pg_temp.job_of('9202'))
+       = '70011:office:true'
+     and (select string_agg(kind || ':' || proposal_id, ',') from serviceminder_job_offers where job_id = pg_temp.job_of('9202')) = 'also:70010'
+     and not (select asks from serviceminder_job_summary where job_id = pg_temp.job_of('9202')),
+    'one tap: the office''s choice is the job''s, the other is offered beside it, the Jobs list no longer asks';
+  perform serviceminder_office_choose(pg_temp.job_of('9205'), 70040);
+  assert (select via || ':' || in_total from serviceminder_job_listed where job_id = pg_temp.job_of('9205') and proposal_id = 70040) = 'office:true',
     'the office puts a proposal on the air sealing day';
 end $$;
 reset role;
@@ -398,22 +424,9 @@ set role service_role;
 select serviceminder_proposals_apply(:'run', :'props', '{}') as kept \gset
 reset role;
 do $$ begin
-  assert (select state || ':' || set_by from serviceminder_job_proposals where job_id = pg_temp.job_of('9202') and proposal_id = 70011) = 'sold:office'
-     and not exists (select 1 from serviceminder_job_proposals where job_id = pg_temp.job_of('9202') and proposal_id = 70010),
+  assert (select string_agg(proposal_id || ':' || via, ',' order by proposal_id) from serviceminder_job_listed where job_id = pg_temp.job_of('9202')) = '70011:office',
     'an update keeps the office''s choice';
-  assert (select state from serviceminder_job_proposals where job_id = pg_temp.job_of('9201') and proposal_id = 70001) = 'not_this_job'
-     and not exists (select 1 from serviceminder_job_proposals where job_id = pg_temp.job_of('9201') and state = 'sold'),
-    'and its not this job';
-  assert (select count(*) from audit_log where action in ('serviceminder.proposal_chosen', 'serviceminder.proposal_not_this_job')) = 3, 'each choice audited';
-end $$;
-set role authenticated;
-select set_config('request.jwt.claim.sub', :'owner', false);
-select serviceminder_job_choice(pg_temp.job_of('9201'), 70001, 'sold') as back \gset
-reset role;
-select set_config('request.jwt.claim.sub', '', false);
-do $$ begin
-  assert (select state || ':' || set_by from serviceminder_job_proposals where job_id = pg_temp.job_of('9201') and proposal_id = 70001) = 'sold:office',
-    'the owner puts it back on the job';
+  assert (select count(*) from audit_log where action = 'serviceminder.proposal_used') = 2, 'each choice audited';
   assert pg_temp.rows_md5() = current_setting('pr.rows'), 'still no quote, appointment, job or booking changed';
 end $$;
 
@@ -425,7 +438,8 @@ select set_config('pr.closed', serviceminder_proposals_apply(:'run', '[]', '{"op
 select set_config('pr.notmine', serviceminder_proposals_finish(gen_random_uuid(), '{"status": "ok", "mode": "full", "complete": true}')::text, false);
 select set_config('pr.finished', serviceminder_proposals_finish(:'run', jsonb_build_object('status', 'ok', 'mode', 'full', 'complete', true, 'full', true,
          'changes_from', now() - interval '1 minute', 'key_saved_at', now() - interval '1 day',
-         'counts', jsonb_build_object('listed', 11, 'added', 0, 'changed', 0, 'unchanged', 11, 'details', 3, 'details_left', 0, 'linked', 3, 'possible', 0)))::text, false);
+         'counts', jsonb_build_object('listed', 11, 'added', 0, 'changed', 0, 'unchanged', 11, 'details', 3, 'details_left', 0, 'linked', 3, 'possible', 0,
+                                      'roots_listed', 7, 'roots_named', 3, 'roots_read', true)))::text, false);
 select set_config('pr.failed', serviceminder_proposals_finish(:'run', '{"status": "failed", "mode": "changes", "error_kind": "unavailable", "error": "ServiceMinder did not answer."}')::text, false);
 reset role;
 do $$
@@ -458,7 +472,9 @@ create function pg_temp.pr_state() returns text language sql as $$
        from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'serviceminder%'),
     (select md5(string_agg(row_to_json(x)::text, ',' order by x.id)) from serviceminder_proposals x),
     (select md5(string_agg(row_to_json(x)::text, ',' order by x.proposal_id, x.line_no)) from serviceminder_proposal_lines x),
-    (select md5(string_agg(row_to_json(x)::text, ',' order by x.job_id, x.proposal_id)) from serviceminder_job_proposals x),
+    (select md5(string_agg(row_to_json(x)::text, ',' order by x.job_id, x.proposal_id)) from serviceminder_job_listed x),
+    (select md5(string_agg(row_to_json(x)::text, ',' order by x.booking_id)) from serviceminder_appointment_roots x),
+    (select md5(string_agg(row_to_json(x)::text, ',' order by x.id)) from serviceminder_job_choices x),
     (select row_to_json(x)::text from serviceminder_proposal_sync x),
     (select count(*)::text from audit_log))
 $$;
