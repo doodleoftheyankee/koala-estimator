@@ -24,9 +24,11 @@ manual import of a download for the same days gives. The manual import on
      was read instead, the user id probably cannot see Reports (fix it in ServiceMinder, or use
      another user, and test again), or the download was not ready in time (testing again later may
      get it). A test the list answered does not know the download's columns: the first update that
-     reads the download keeps its columns as the ones later updates expect, and if it lacks one of
-     the business's own questions that appointments here have answers to, each appointment keeps its
-     answers and the status says to test the connection again.
+     reads the download keeps its columns as the ones later updates expect. If that download lacks a
+     column Koala uses (for example Parts, Notes or ServiceAgentName) or one of the business's own
+     questions, and the appointments it updates have something for it, nothing is cleared: each
+     appointment keeps what it has (its people, team member and crew together), no columns are kept
+     as the ones to expect, and the status says to test the connection again.
    - "ServiceMinder did not send … columns the office's CSV has": if they are missing from the
      **download**, with automatic updates on Koala would clear those columns (for example Notes or
      Parts) on every appointment it updates. Turn automatic updates on only if that is fine;
@@ -118,7 +120,7 @@ sees these buttons.
 | Part of ServiceMinder's download came in | A big download, read a part (a page) at a time: the appointments in the pages that came were all checked; the next update reads on from the page ServiceMinder was still preparing. Nothing to do. |
 | ServiceMinder was still preparing the download | Big accounts take time. Koala waits on the same download next time instead of asking for another. That download is as old as when it was asked for, so whatever changed in Koala since (an import by hand, or an update that read the appointment list meanwhile) is newer and is left as it is: a booking is never moved back to an older time or marked removed by it. |
 | ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on: a standard column or one of the business's own questions (an update would clear it on every appointment), or its status column (a cancelled appointment it still lists would be booked again). Nothing was updated. Test the connection again; turn on again if the preview is right. (Only the download is checked this way: when the appointment list is read instead, a column it lacks is kept as it was on each appointment, and the status says which.) |
-| ServiceMinder's download lacks some of the business's questions | Automatic updates were turned on after a test the appointment list answered, so the download's columns were not known, and the download has no column for a question appointments here have answers to (for example "Attic access"). Each appointment kept its answers. Test the connection again: a test that reads the download says what an update would clear, and turning on again after it makes its columns the ones updates expect. |
+| ServiceMinder's download lacks columns the appointments here have | Automatic updates were turned on after a test the appointment list answered, so the download's columns were not known, and the download has no column for something the appointments it updated have: a standard column (for example Parts, Notes or ServiceAgentName) or one of the business's own questions (for example "Attic access"). Nothing was cleared: each appointment kept what it has (and its people, team member and crew together), and the update counts as only partly done until the columns are known. Test the connection again: a test that reads the download says what an update would clear, and turning on again after it makes its columns the ones updates expect. |
 | ServiceMinder sent no appointments | An empty download while appointments are booked: nothing was changed (it would have marked them all removed). Test connection says the same instead of previewing them as removed. |
 | Some appointments from ServiceMinder could not be read | ServiceMinder sent a row Koala cannot read (a start that is not a date and time, no service, a comma out of place). That appointment was left out and kept as it was in Koala (never marked removed for it); the message gives its ServiceMinder Id. Fix it in ServiceMinder; the next update reads it. |
 | "… rows ServiceMinder sent had a problem in the last update" | The count of rows that were left out or used without something (for example an install with no crew, which crews do not see). Importing a download of the same days by hand lists each one in its preview. |
@@ -175,8 +177,9 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   calls cancelled, deleted or void is left out and, on a complete update, marked removed. If not, a
   cancelled appointment simply drops out of the download, which a complete update also marks removed.
   The test records the status column and the business's own question columns with the standard ones
-  (when the download answered it; else the first update that reads the download records them); a
-  download that later lacks one of them (renamed or dropped in ServiceMinder) updates nothing.
+  (when the download answered it; else the first update that reads the download records them, if it
+  lacks nothing the appointments it updates have); a download that later lacks one of them (renamed
+  or dropped in ServiceMinder) updates nothing.
 - That the download's status counts the appointments the file holds (Records, as the documentation
   says). Koala uses a download only when the file holds exactly that many; if the test says the
   download "held 8 appointments, but ServiceMinder said 9" every time, tell us (the count may include
@@ -195,7 +198,9 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `appointment_sync_finish`, the test's result `appointment_sync_record_test`, recorded only for the
   key it tested (the connection's `saved_at`), with no columns when the appointment list answered it
   (then the first update that reads the download sends `download_columns`, which
-  `appointment_sync_finish` keeps as `expected_columns`), and `appointments_apply_sync`, which is `appointments_apply_import`
+  `appointment_sync_finish` keeps as `expected_columns`, unless the download lacks a column or a
+  question the appointments it updates have values for: those fields are held as `p_hold.fields`,
+  nothing is sent and the run ends `partial` with `columns_kept`), and `appointments_apply_sync`, which is `appointments_apply_import`
   for complete data and adds and changes only otherwise; its `p_hold` says what it leaves as it is:
   `as_of`, when the data was asked for by the database's clock (the run's lock time, carried by a
   kept download), so an appointment changed after it is neither changed nor marked removed;

@@ -121,8 +121,24 @@ export interface NotCarried {
 export function notCarried(columns: readonly StandardColumn[], via: 'download' | 'query'): NotCarried {
   if (via === 'download') return { columns: [], fields: [] };
   const missing = COLUMNS_USED.filter((c) => !columns.includes(c));
-  const fields = [...new Set<HeldField>([...missing.flatMap((c) => FIELDS_OF[c] ?? []), 'custom_fields'])];
-  return { columns: missing, fields };
+  return { columns: missing, fields: [...new Set<HeldField>([...fieldsOf(missing), 'custom_fields'])] };
+}
+
+/** The import's fields these columns fill (a person's column: everyone on it, PEOPLE), each once. */
+export function fieldsOf(columns: readonly StandardColumn[]): HeldField[] {
+  return [...new Set<HeldField>(columns.flatMap((c) => FIELDS_OF[c] ?? []))];
+}
+
+const hasValue = (v: unknown) =>
+  v !== null && v !== undefined && (typeof v === 'string' ? v.trim() !== '' : Array.isArray(v) ? v.length > 0 : typeof v === 'object' ? Object.keys(v).length > 0 : true);
+
+/**
+ * The columns Koala uses that the data has not (`columns`: those it has) and that the stored
+ * appointments have values for: what data without them would clear on those appointments.
+ */
+export function columnsNotSent(columns: readonly StandardColumn[], existing: readonly ExistingAppointment[]): StandardColumn[] {
+  const stored = existing.filter((e) => e.source === SOURCE);
+  return COLUMNS_USED.filter((c) => !columns.includes(c) && stored.some((e) => fieldsOf([c]).some((f) => hasValue(e[f]))));
 }
 
 /**

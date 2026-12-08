@@ -459,10 +459,34 @@ describe('runServiceMinderSync', () => {
     mock.set({ scenario: { dropColumns: ['Attic access'] } });
     await runServiceMinderSync('now', deps());
     expect(store.applied[0]!.hold.fields).toEqual(['custom_fields']);
-    expect(last()).toMatchObject({ status: 'ok', via: 'download', error_kind: 'questions_kept', download_columns: null });
+    expect(last()).toMatchObject({ status: 'partial', via: 'download', complete: true, error_kind: 'columns_kept', download_columns: null });
     expect(last().error).toMatch(/ServiceMinder's download has no Attic access column, which appointments in Koala have answers to/);
-    expect(last().error).toMatch(/each appointment keeps its answers/);
+    expect(last().error).toMatch(/each appointment keeps what it has for it/);
     expect(last().error).toMatch(/Test the connection again/);
+  });
+
+  it("turned on after such a test, a download without Parts, Notes or ServiceAgentName keeps what each appointment has for them, learns no columns, and says to test again", async () => {
+    store.state.expected_columns = null;
+    // A column the appointments here have nothing for (Constraints) is nothing to lose.
+    store.existing = (await storedAsSample()).map((e) => ({ ...e, constraints_text: null }));
+    mock.set({ scenario: { dropColumns: ['Parts', 'Notes', 'ServiceAgentName', 'Constraints'] } });
+    await runServiceMinderSync('now', deps());
+    // As the appointment list does: the parts, the notes, and who is on it (people, team member and crew together).
+    expect(store.applied[0]!.hold.fields).toEqual(['parts', 'crew_parts', 'agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id', 'notes']);
+    expect(store.applied[0]!.complete).toBe(true);
+    expect(last()).toMatchObject({ status: 'partial', via: 'download', complete: true, error_kind: 'columns_kept', download_columns: null });
+    expect(last().error).toMatch(/ServiceMinder's download has no Parts, ServiceAgentName and Notes columns, which appointments in Koala have values for/);
+    expect(last().error).toMatch(/each appointment keeps what it has for them/);
+    expect(last().error).toMatch(/keeps its people, team member and crew together/);
+    expect(last().error).toMatch(/Test the connection again/);
+    // Without anything to lose, the download's columns are the ones later updates expect.
+    store.applied = [];
+    store.existing = store.existing.map((e) => ({ ...e, parts: [], crew_parts: [], notes: null, agent_name: null, assigned_profile_id: null, additional_agents: [], crew_id: null }));
+    t += 16 * 60_000;
+    await runServiceMinderSync('now', deps());
+    expect(store.applied[0]!.hold.fields).toEqual([]);
+    expect(last()).toMatchObject({ status: 'ok', error_kind: null });
+    expect(last().download_columns).not.toContain('Notes');
   });
 
   it("turned on after such a test, a download with every question: its columns are the ones later updates expect, the status column too", async () => {

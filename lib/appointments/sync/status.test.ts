@@ -95,10 +95,10 @@ describe('describeSync', () => {
     expect(s.problem).toEqual({ tone: 'warn', title: 'Some appointments from ServiceMinder could not be read', text: '1 appointment ServiceMinder sent could not be read (90003), so it was left out and kept as it was.' });
   });
 
-  it("says when the download lacks one of the business's questions the appointments here answer (their answers kept)", () => {
-    const text = "ServiceMinder's download has no Attic access column, which appointments in Koala have answers to. Each appointment keeps its answers.";
-    const s = say({ last_via: 'download', last_error_kind: 'questions_kept', last_error: text });
-    expect(s.problem).toEqual({ tone: 'warn', title: "ServiceMinder's download lacks some of the business's questions", text });
+  it("says when the download lacks a column or one of the business's questions the appointments here have (what they have kept), never as only new and changed ones", () => {
+    const text = "ServiceMinder's download has no Parts and Attic access columns, which appointments in Koala have values for. Each appointment keeps what it has for them.";
+    const s = say({ last_status: 'partial', last_via: 'download', last_complete: true, last_error_kind: 'columns_kept', last_error: text });
+    expect(s.problem).toEqual({ tone: 'warn', title: "ServiceMinder's download lacks columns the appointments here have: test the connection again", text });
   });
 
   it('says how many rows had a problem whenever there were any', () => {

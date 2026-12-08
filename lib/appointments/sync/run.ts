@@ -30,7 +30,7 @@ import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImpo
 import { headerKey, parseServiceMinderExport, SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
 import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceMinderList, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
-import { COLUMNS_USED, columnsReliedOn, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
+import { COLUMNS_USED, columnsNotSent, columnsReliedOn, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
 import { openApiKey } from './sealKey';
 import { WAITING_KEEPS } from './status';
 
@@ -50,7 +50,7 @@ export type SyncErrorKind =
   | 'context_failed'
   | 'download_fallback'
   | 'left_out'
-  | 'questions_kept'
+  | 'columns_kept'
   | 'needs_choice'
   | 'part_checked'
   | 'incomplete'
@@ -70,8 +70,9 @@ export interface SyncResult {
   pending_download: PendingDownload | null;
   /**
    * The download's columns (columnsReliedOn), sent when no columns were expected yet (the appointment
-   * list answered the test that turned updates on): appointment_sync_finish keeps them as the ones
-   * later updates expect. Null otherwise.
+   * list answered the test that turned updates on) and the download lacked nothing the appointments
+   * it updated have: appointment_sync_finish keeps them as the ones later updates expect. Null
+   * otherwise.
    */
   download_columns: string[] | null;
 }
@@ -404,11 +405,25 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   if (!planned.ok) return failed(planned.kind, planned.message, base);
   const plan = planned.plan;
 
+  // No columns expected yet (the appointment list answered the test that turned updates on): this
+  // download is checked as a test would be. Without a column Koala uses, or one of the business's own
+  // questions, that the appointments it updates have values for, it would clear them: each keeps what
+  // it has (held, as the list's are), the run says so and learns nothing until a test reads the
+  // download. Else its columns become the ones later updates expect (download_columns).
+  const unchecked = got.via === 'download' && (state?.expected_columns ?? null) === null;
+  const updates = new Set(plan.rows.map((r) => r.external_id));
+  const updated = planned.existing.filter((e) => updates.has(e.external_id));
+  const columnsKept = unchecked ? columnsNotSent(plan.parse.columns, updated) : [];
+  const questionsKept = unchecked ? questionsNotSent(plan.parse.customColumns, updated) : [];
+  const kept = [...columnsKept, ...questionsKept];
+  const held: HeldField[] = [...new Set<HeldField>([...plan.notCarried.fields, ...fieldsOf(columnsKept), ...(questionsKept.length ? (['custom_fields'] as const) : [])])];
+  const learned = unchecked && !kept.length ? { download_columns: columnsReliedOn(plan.parse) } : {};
+
   // The list carries none of the business's own questions, and maybe not every column: what it does
   // not carry, each appointment already in Koala keeps.
   const lacks = [...plan.notCarried.columns, ...(got.via === 'query' ? ["the business's own questions"] : [])];
   // Without everyone on an appointment, who is on it is kept whole (plan.ts PEOPLE).
-  const peopleKept = plan.notCarried.fields.includes('agent_name')
+  const peopleKept = held.includes('agent_name')
     ? ' Without everyone on an appointment, each keeps its people, team member and crew together, as Koala has them.'
     : '';
   // Without the status column the update was turned on with, a cancelled appointment cannot be told.
@@ -431,25 +446,19 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const unlookedWords = unlooked
     ? `${plural(unlooked.ids.length, 'booked appointment')} the appointment list no longer has on these days (${idList(unlooked.ids)}) could not be looked for on later days, so ${lone ? 'it was' : 'they were'} kept as ${lone ? 'it was' : 'they were'} in Koala, not marked removed. ${unlooked.why}`
     : null;
-  // No columns expected yet (the appointment list answered the test that turned updates on): this
-  // download is checked as a test would be. Without a question the appointments it updates have
-  // answers to, it would clear them, so each keeps its answers (custom_fields held) until a test
-  // reads the download; else its columns become the ones later updates expect (download_columns).
-  const unchecked = got.via === 'download' && (state?.expected_columns ?? null) === null;
-  const updates = new Set(plan.rows.map((r) => r.external_id));
-  const questionsKept = unchecked ? questionsNotSent(plan.parse.customColumns, planned.existing.filter((e) => updates.has(e.external_id))) : [];
-  const questionsWords = questionsKept.length
-    ? `${SOURCE_LABEL}'s download has no ${andList(questionsKept)} column${questionsKept.length === 1 ? '' : 's'}, which appointments in Koala have answers to. The connection was tested with the appointment list, so the download's columns were not known: each appointment keeps its answers. Test the connection again: a test that reads the download says what an update would clear.`
+  const them = kept.length === 1 ? 'it' : 'them';
+  const keptWords = kept.length
+    ? `${SOURCE_LABEL}'s download has no ${andList(kept)} column${kept.length === 1 ? '' : 's'}, which appointments in Koala have ${columnsKept.length ? 'values for' : 'answers to'}. The connection was tested with the appointment list, so the download's columns were not known: nothing was cleared, and each appointment keeps what it has for ${them}.${peopleKept} Test the connection again: a test that reads the download says what an update would clear.`
     : null;
-  const held: HeldField[] = questionsKept.length ? [...new Set<HeldField>([...plan.notCarried.fields, 'custom_fields'])] : plan.notCarried.fields;
-  const learned = unchecked && !questionsKept.length ? { download_columns: columnsReliedOn(plan.parse) } : {};
   // Names that wait for a choice are a warning, not ok: said in words (the names are in needs_choice).
   const waiting = plan.needsChoice.services.length + plan.needsChoice.people.length;
   const waitingWords = waiting
     ? `${plural(waiting, 'name')} in ${SOURCE_LABEL} ${waiting === 1 ? 'waits' : 'wait'} for a choice: appointments new to Koala with ${waiting === 1 ? 'it' : 'them'} are listed as Other or with nobody assigned, and ${WAITING_KEEPS}, until someone chooses.`
     : null;
-  const notes = (extra: string | null) => [extra, leftOutWords, fallback, unlookedWords, questionsWords].filter(Boolean).join(' ') || null;
-  const okKind: SyncErrorKind | null = leftOut.length ? 'left_out' : fallback ? 'download_fallback' : questionsKept.length ? 'questions_kept' : waiting ? 'needs_choice' : null;
+  const notes = (extra: string | null) => [extra, leftOutWords, fallback, unlookedWords, keptWords].filter(Boolean).join(' ') || null;
+  // Complete data that kept columns the download lacks: not ok, until a test reads the download.
+  const okStatus: SyncResult['status'] = kept.length ? 'partial' : 'ok';
+  const okKind: SyncErrorKind | null = kept.length ? 'columns_kept' : leftOut.length ? 'left_out' : fallback ? 'download_fallback' : waiting ? 'needs_choice' : null;
   const okWords = () => notes(null) ?? waitingWords;
   const counts = (a: Omit<ApplyAnswer, 'import_id'>) => ({
     row_count: plan.rows.length,
@@ -473,7 +482,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
     const zero = counts({ added: 0, updated: 0, unchanged: 0, removed: 0, held: 0 });
     const booked = await deps.store.countScheduled(window);
     if (booked > 0) return failed('empty', emptyWords(booked, 'nothing was changed'), base);
-    return { ...NOTHING, ...base, ...learned, status: 'ok', error_kind: okKind, error: okWords(), counts: zero, needs_choice: plan.needsChoice };
+    return { ...NOTHING, ...base, ...learned, status: okStatus, error_kind: okKind, error: okWords(), counts: zero, needs_choice: plan.needsChoice };
   }
 
   let applied: ApplyAnswer;
@@ -491,7 +500,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   }
   const { import_id, ...n } = applied;
   if (whole) {
-    return { ...NOTHING, ...base, ...learned, status: 'ok', error_kind: okKind, error: okWords(), counts: counts(n), needs_choice: plan.needsChoice, import_id };
+    return { ...NOTHING, ...base, ...learned, status: okStatus, error_kind: okKind, error: okWords(), counts: counts(n), needs_choice: plan.needsChoice, import_id };
   }
   if (got.complete && got.ids) {
     return { ...NOTHING, ...base, ...learned, status: 'partial', error_kind: 'part_checked', error: partWords(got.ids), counts: counts(n), needs_choice: plan.needsChoice, import_id };

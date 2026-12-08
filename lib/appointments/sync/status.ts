@@ -147,6 +147,9 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
   if (s.lastStatus === 'failed') {
     const title = TITLES[s.lastErrorKind ?? 'error'] ?? TITLES.error!;
     problem = { tone: 'bad', title: s.lastFinishedAt ? `The ${at(s.lastFinishedAt, now, tz)} update did not work: ${title}` : title, text };
+  } else if (s.lastErrorKind === 'columns_kept') {
+    // The download's columns were not known (the list answered the test): what it lacks was kept.
+    problem = { tone: 'warn', title: `${SOURCE_LABEL}'s download lacks columns the appointments here have: test the connection again`, text };
   } else if (s.lastStatus === 'partial' && s.lastErrorKind === 'part_checked') {
     // A big download read a part at a time: the appointments of that part were all checked.
     problem = { tone: 'info', title: `Part of ${SOURCE_LABEL}'s download came in`, text };
@@ -156,9 +159,6 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
     problem = { tone: 'warn', title: `Some appointments from ${SOURCE_LABEL} could not be read`, text };
   } else if (s.lastErrorKind === 'download_fallback') {
     problem = { tone: 'info', title: `Read ${SOURCE_LABEL}'s appointment list instead of the download`, text };
-  } else if (s.lastErrorKind === 'questions_kept') {
-    // The download's columns were not known (the list answered the test): the answers were kept.
-    problem = { tone: 'warn', title: `${SOURCE_LABEL}'s download lacks some of the business's questions`, text };
   }
   const n = Number(s.lastCounts.problems);
   const problems =

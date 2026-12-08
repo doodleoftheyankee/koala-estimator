@@ -135,7 +135,8 @@ describe('Test connection: what came, and what an update would check', () => {
     const html = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query' }} />));
     expect(html).toContain('The download’s columns are checked later');
     expect(html).toContain('the first update that reads the download keeps its columns as the ones later updates expect');
-    expect(html).toContain('keeps its answers');
+    expect(html).toContain('If it lacks a column, or one of the business’s own questions, that the appointments here have values for, nothing is cleared');
+    expect(html).toContain('the update says to test the connection again');
     expect(text(renderToStaticMarkup(<TestPreview test={TESTED} />))).not.toContain('checked later');
   });
 

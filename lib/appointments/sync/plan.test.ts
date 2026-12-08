@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { applyMappings, importHeader, type CrewLite, type CrewMemberLite, type ProfileLite } from '../plan';
 import { narrowParse, parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
 import { settingsFromSaved, settingsWithChoices, type SavedMappings } from '@/lib/office/appointmentImport';
-import { planSync, SYNC_FILENAME, syncWindow } from './plan';
+import { columnsNotSent, planSync, SYNC_FILENAME, syncWindow } from './plan';
 
 const NY = 'America/New_York';
 const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
@@ -368,5 +368,26 @@ describe('planSync: the appointment list', () => {
     const s = plan({ csv: noHelpers, via: 'query' });
     if (!s.ok) throw new Error(s.message);
     expect(s.notCarried).toEqual({ columns: ['AdditionalAgents'], fields: ['agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id', 'custom_fields'] });
+  });
+});
+
+describe('columnsNotSent', () => {
+  it('the columns Koala uses that the data lacks and the stored appointments have values for: what it would clear', () => {
+    const s = plan({});
+    if (!s.ok) throw new Error(s.message);
+    const stored = s.rows.map((r, i) => ({ ...r, id: id(800 + i), source: 'serviceminder', status: 'scheduled' as const }));
+    const all = [...STANDARD_COLUMNS];
+    expect(columnsNotSent(all, stored)).toEqual([]);
+    // Not sent: Parts and Notes have values here; Constraints only on 90003; FlashMessage on nothing stored once cleared.
+    const sent = all.filter((c) => !['Parts', 'Notes', 'Constraints', 'FlashMessage', 'ActualStart'].includes(c));
+    expect(columnsNotSent(sent, stored)).toEqual(['Parts', 'Notes', 'Constraints', 'FlashMessage']);
+    const plain = stored.map((e) => ({ ...e, constraints_text: null, flash_message: '  ', notes: null }));
+    expect(columnsNotSent(sent, plain)).toEqual(['Parts']);
+    // A person's column: anyone on it counts (who is on it is kept whole).
+    const noAgent = all.filter((c) => c !== 'ServiceAgentName');
+    expect(columnsNotSent(noAgent, stored.map((e) => ({ ...e, agent_name: null, assigned_profile_id: null, crew_id: null, additional_agents: ['Kendall Crewman'] })))).toEqual(['ServiceAgentName']);
+    expect(columnsNotSent(noAgent, stored.map((e) => ({ ...e, agent_name: null, assigned_profile_id: null, crew_id: null, additional_agents: [] })))).toEqual([]);
+    // Only this source's appointments count.
+    expect(columnsNotSent(sent, stored.map((e) => ({ ...e, source: 'other' })))).toEqual([]);
   });
 });
