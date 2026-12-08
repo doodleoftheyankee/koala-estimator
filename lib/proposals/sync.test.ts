@@ -60,6 +60,8 @@ interface Stored {
   gone?: boolean;
   seen?: number;
   accepted_on?: string | null;
+  /** When the lines were last read (serviceminder_proposals.details_at). */
+  details_at?: string | null;
 }
 
 interface Fake extends Store {
@@ -98,7 +100,7 @@ function fakeStore(log: string[] = []): Fake {
       new Map(
         ids.flatMap((id) => {
           const x = f.stored.get(id);
-          return x ? [[id, { id, head_hash: x.head_hash, lines_read: x.lines_read, is_open: x.is_open, details_refused_at: x.refused_at ?? null }] as const] : [];
+          return x ? [[id, { id, head_hash: x.head_hash, lines_read: x.lines_read, is_open: x.is_open, details_refused_at: x.refused_at ?? null, details_at: x.details_at ?? null }] as const] : [];
         }),
       ),
     loadJobContacts: async () => new Set(['506']),
@@ -127,7 +129,7 @@ function fakeStore(log: string[] = []): Fake {
         const s = f.stored.get(p.id);
         if (!s) added += 1;
         else if (s.head_hash !== p.head_hash || p.lines !== null) changed += 1;
-        const linesRead = p.lines !== null || (!!s?.lines_read && s.head_hash === p.head_hash && !p.lines_stale);
+        const linesRead = p.lines !== null || (!!s?.lines_read && s.head_hash === p.head_hash);
         f.stored.set(p.id, {
           head_hash: p.head_hash,
           lines_read: linesRead,
@@ -138,8 +140,9 @@ function fakeStore(log: string[] = []): Fake {
           gone: false,
           seen: clock.t,
           accepted_on: p.accepted_on,
+          details_at: p.lines !== null ? new Date(clock.t).toISOString() : (s?.details_at ?? null),
         });
-        f.heads.set(p.id, { ...p, lines: null, total: null, lines_stale: undefined });
+        f.heads.set(p.id, { ...p, lines: null, total: null });
       }
       for (const id of meta.details_refused ?? []) {
         const s = f.stored.get(id);
@@ -163,7 +166,7 @@ function fakeStore(log: string[] = []): Fake {
       f.finished.push({ run, result: r });
       const s = f.state;
       f.state = {
-        changes_from: r.complete && r.status !== 'failed' ? r.changes_from : (s?.changes_from ?? null),
+        changes_from: r.complete && r.status !== 'failed' && r.changes_from ? r.changes_from : (s?.changes_from ?? null),
         full_at: r.full && r.status !== 'failed' ? new Date(clock.t).toISOString() : (s?.full_at ?? null),
         key_saved_at: r.complete && r.status !== 'failed' ? r.key_saved_at : (s?.key_saved_at ?? null),
         last_status: r.status,
@@ -458,6 +461,74 @@ describe('runProposalsStep', () => {
     await step({ deps: { store, maxDetails: 0, spacingMs: 100 } });
     expect(store.applied.at(-1)!.proposals.find((x) => x.id === 70001)).toMatchObject({ customer_name: 'Drew Sample', street: '11 Madeup Blvd', lines: null });
     expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4510 });
+  });
+
+  it('a read of changes never asks again for the lines of a proposal read in the last six hours with the same head, and keeps its total', async () => {
+    // Updated this morning: every read of changes for about seven hours lists it again, its head unchanged.
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, Updated: '2026-12-08T09:30:00' }, ...FIVE.slice(1)] });
+    await step();
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4510 });
+    mock.state.calls = [];
+    clock.t += 60 * 60_000;
+    // ServiceMinder would say "slow down" to any details asked for now.
+    const asked: number[] = [];
+    const busyDetails: typeof fetch = async (url, init) => {
+      if (!String(url).endsWith('/api/proposal/details')) return fetch(url, init);
+      asked.push(Number(JSON.parse(String(init?.body ?? '{}')).Id));
+      return new Response('Too Many Requests', { status: 429 });
+    };
+    const out = await step({ api: { baseUrl, fetch: busyDetails, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
+    expect(queries()).toEqual([{ Scope: 'all', UpdatedFrom: '2026-12-08T04:00:00', IncludeContact: true, Skip: 0, Take: 500 }]);
+    expect(asked).toEqual([]);
+    expect(lastSent(70001)).toMatchObject({ head_hash: sent(70001).head_hash, lines: null });
+    expect(lastSent(70001)).not.toHaveProperty('lines_stale');
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4510 });
+    expect(out.ran && out.result).toMatchObject({ mode: 'changes', status: 'ok', error_kind: null, counts: { details: 0, details_left: 0 } });
+  });
+
+  it('six hours after its lines were read, a proposal still listed as changed is read once more (a line changed meanwhile is never missed)', async () => {
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, Updated: '2026-12-08T09:30:00' }, ...FIVE.slice(1)] });
+    await step();
+    // An hour later the office raises a line (no field of the head changes): the list still carries it.
+    const raised = SAMPLE_LINES.map(([part, total, description], i) => smLine(i, part, i === 0 ? 3000 : total, description));
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, ProposalLines: raised, Updated: '2026-12-08T11:00:00' }, ...FIVE.slice(1)] });
+    const reads: number[][] = [];
+    for (let h = 0; h < 8; h += 1) {
+      clock.t += 60 * 60_000;
+      mock.state.calls = [];
+      await step();
+      reads.push(details());
+    }
+    // Read once, six hours after the last time, while the list still carries the change.
+    expect(reads.flat()).toEqual([70001]);
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4810 });
+  });
+
+  it('when ServiceMinder asks Koala to slow down for that read, the lines and the total stay, and the next read of changes still lists it', async () => {
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, Updated: '2026-12-08T09:30:00' }, ...FIVE.slice(1)] });
+    await step();
+    const from = store.state!.changes_from;
+    const raised = SAMPLE_LINES.map(([part, total, description], i) => smLine(i, part, i === 0 ? 3000 : total, description));
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, ProposalLines: raised, Updated: '2026-12-08T11:00:00' }, ...FIVE.slice(1)] });
+    clock.t += 7 * 60 * 60_000;
+    mock.state.calls = [];
+    const asked: number[] = [];
+    const busyDetails: typeof fetch = async (url, init) => {
+      if (!String(url).endsWith('/api/proposal/details')) return fetch(url, init);
+      asked.push(Number(JSON.parse(String(init?.body ?? '{}')).Id));
+      return new Response('Too Many Requests', { status: 429 });
+    };
+    await step({ api: { baseUrl, fetch: busyDetails, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
+    expect(asked).toEqual([70001]);
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4510 });
+    // Where the next read of changes starts stays: the proposal is listed again, and read.
+    expect(store.state!.changes_from).toBe(from);
+    clock.t += 60 * 60_000;
+    mock.state.calls = [];
+    await step();
+    expect(queries()).toEqual([{ Scope: 'all', UpdatedFrom: wallTime(new Date(Date.parse(from!) - 6 * 60 * 60_000), NY), IncludeContact: true, Skip: 0, Take: 500 }]);
+    expect(details()).toEqual([70001]);
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: true, total: 4810 });
   });
 
   it('links the jobs even when nothing came (a job may have moved)', async () => {

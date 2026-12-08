@@ -14,9 +14,14 @@ import 'server-only';
 //     changed since then too, so a change only to a proposal's lines (a price, a description) is
 //     never missed. Pages of 500, one after another (ServiceMinder's API guidelines).
 //  2. The lines: when the list does not carry them, each proposal's details, for a proposal new to
-//     Koala, changed (in the list of what changed, or its head is not what Koala has), or whose lines
-//     Koala does not have, listed this time or not (one left by an earlier update is asked for by the
-//     next ones until its lines are read, a read of changes too). At most MAX_DETAILS requests a run,
+//     Koala, changed (its head is not what Koala has, or it is in the list of what changed and Koala
+//     read its lines more than CHANGES_OVERLAP_MS ago: the overlap lists the same change again for
+//     hours, and a change to its lines alone is read once that time is past, while the list still
+//     carries it), or whose lines Koala does not have, listed this time or not (one left by an earlier
+//     update is asked for by the next ones until its lines are read, a read of changes too). A
+//     proposal whose lines are not read this time keeps the lines and the total Koala has while its
+//     head is the same; if that was a read of its lines due because of a change, the next read of
+//     changes starts where this one did, so it lists it again. At most MAX_DETAILS requests a run,
 //     refused or not, one after another, DETAILS_SPACING_MS apart, within the run's budget: those
 //     ServiceMinder lists this time first, then the accepted proposals of the customers with a booked
 //     job, then the open ones, newest first; one whose details ServiceMinder refused before goes last.
@@ -82,6 +87,8 @@ export interface StoredProposal {
   is_open: boolean;
   /** When ServiceMinder last refused its details (null: never, or its lines were read since). */
   details_refused_at: string | null;
+  /** When its lines were last read (null: never). */
+  details_at: string | null;
 }
 
 /** The proposals Koala has without their lines and not gone (serviceminder_proposals: lines_read false, gone_at null). */
@@ -423,11 +430,17 @@ async function read(
 
   // The lines the list did not carry: the details, of those that need them, in order, within the
   // budget. Those Koala has without their lines and no list carried this time too (o: null). One
-  // whose details ServiceMinder refused less than a day ago waits.
+  // whose details ServiceMinder refused less than a day ago waits. One Koala has with its lines and
+  // the same head is read again only when a list of changes carries it and its lines were read more
+  // than the overlap ago (a read of it again: rereads).
+  const reread = (n: NormalizedProposal) => {
+    const s = stored.get(n.id);
+    return !!s && s.lines_read && s.head_hash === n.head_hash;
+  };
+  const due = (s: StoredProposal | undefined) => !s?.details_at || at(s.details_at) <= input.now.getTime() - CHANGES_OVERLAP_MS;
   const listedNeeds = items.filter(({ n, changed }) => {
     if (n.lines !== null) return false;
-    const s = stored.get(n.id);
-    return !s || s.head_hash !== n.head_hash || !s.lines_read || mode === 'changes' || changed;
+    return !reread(n) || (changed && due(stored.get(n.id)));
   });
   const waiting = new Set([...unread.waiting.filter((id) => !g.found.has(id)), ...listedNeeds.filter(({ n }) => waits(stored.get(n.id))).map(({ n }) => n.id)]);
   const refusedBeforeIds = new Set([...unread.refused, ...listedNeeds.filter(({ n }) => !!stored.get(n.id)?.details_refused_at).map(({ n }) => n.id)]);
@@ -435,7 +448,8 @@ async function read(
     ...listedNeeds.filter(({ n }) => !waiting.has(n.id)),
     ...unread.items.filter((u) => !g.found.has(u.id)).map((n) => ({ n, o: null, open: false })),
   ];
-  const order = new Map(needs.map((x) => [x.n.id, detailsOrder(x.n, x.o !== null, refusedBeforeIds.has(x.n.id), jobContacts)]));
+  // (A read again comes after the new and the changed ones.)
+  const order = new Map(needs.map((x) => [x.n.id, detailsOrder(x.n, x.o !== null && !reread(x.n), refusedBeforeIds.has(x.n.id), jobContacts)]));
   needs.sort((a, b) => {
     const [ra, da, ia] = order.get(a.n.id)!;
     const [rb, db, ib] = order.get(b.n.id)!;
@@ -490,20 +504,17 @@ async function read(
   }
   const refusedSet = new Set(refused);
   const out = [
-    ...items.map(({ n }) => {
-      const r = got.get(n.id);
-      if (r) return r;
-      if (n.lines !== null) return n;
-      const s = stored.get(n.id);
-      // Not read this time: Koala keeps the lines it has, and reads them again next time if they may have changed.
-      return listedNeeds.some((x) => x.n.id === n.id) && s?.lines_read ? { ...n, lines_stale: true } : n;
-    }),
+    // Not read this time: Koala keeps the lines it has while the head is the same (else they come with the next update).
+    ...items.map(({ n }) => got.get(n.id) ?? n),
     // Koala's own that no list carried, now with their lines.
     ...needs.flatMap(({ n, o }) => (o === null && got.has(n.id) ? [got.get(n.id)!] : [])),
   ];
   // Left for the next update: those asked for and not read (not refused: those wait a day; not found
-  // gone below), and those Koala has without their lines that were not even loaded.
-  const leftIds = needs.filter((x) => !got.has(x.n.id) && !refusedSet.has(x.n.id)).map((x) => x.n.id);
+  // gone below), and those Koala has without their lines that were not even loaded. A read again not
+  // done keeps the lines Koala has: not left, but the next read of changes starts where this one did.
+  const notRead = needs.filter((x) => !got.has(x.n.id) && !refusedSet.has(x.n.id));
+  const leftIds = notRead.filter((x) => !reread(x.n)).map((x) => x.n.id);
+  const rereadLater = notRead.some((x) => reread(x.n));
   const notLoaded = Math.max(0, unread.count - unread.items.length);
   let left = leftIds.length + notLoaded;
   // A complete full read: one it did not list and would have (open, accepted in its window, or its details refused) is gone.
@@ -564,7 +575,7 @@ async function read(
     status: why.length ? 'partial' : 'ok',
     complete,
     full: complete && mode === 'full',
-    changes_from: complete ? input.asOf : null,
+    changes_from: complete && !rereadLater ? input.asOf : null,
     key_saved_at: input.keySavedAt,
     counts,
     error_kind: why.length ? kind : null,
@@ -645,11 +656,18 @@ export function supabaseProposalStore(db: SupabaseClient): ProposalStore {
         const rows = must(
           await db
             .from('serviceminder_proposals')
-            .select('id, head_hash, lines_read, is_open, details_refused_at')
+            .select('id, head_hash, lines_read, is_open, details_refused_at, details_at')
             .in('id', ids.slice(i, i + 300)),
-        ) as Array<{ id: number | string; head_hash: string; lines_read: boolean; is_open: boolean; details_refused_at: string | null }>;
+        ) as Array<{ id: number | string; head_hash: string; lines_read: boolean; is_open: boolean; details_refused_at: string | null; details_at: string | null }>;
         for (const r of rows ?? []) {
-          out.set(Number(r.id), { id: Number(r.id), head_hash: r.head_hash, lines_read: r.lines_read, is_open: r.is_open, details_refused_at: r.details_refused_at ?? null });
+          out.set(Number(r.id), {
+            id: Number(r.id),
+            head_hash: r.head_hash,
+            lines_read: r.lines_read,
+            is_open: r.is_open,
+            details_refused_at: r.details_refused_at ?? null,
+            details_at: r.details_at ?? null,
+          });
         }
       }
       return out;

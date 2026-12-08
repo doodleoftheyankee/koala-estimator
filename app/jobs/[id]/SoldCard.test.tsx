@@ -190,16 +190,23 @@ describe('SoldCard', () => {
     expect(gone).not.toContain('being read');
   });
 
-  it('says so when ServiceMinder no longer has a proposal whose lines were read, and asks about one possible proposal in the singular', () => {
+  it('says so when ServiceMinder no longer has a proposal whose lines were read (listed, not counted), and asks about one possible proposal in the singular', () => {
     const html = render(
       sold({
-        sold: [entry({ gone: true, setBy: 'office' })],
+        sold: [entry({ gone: true, setBy: 'office', inTotal: false })],
         others: [entry({ id: 70013, title: 'Deleted one', gone: true, role: 'sold' })],
+        soldTotal: null,
       }),
     );
     expect(html.slice(html.indexOf('data-proposal="70001"'))).toContain('No longer in ServiceMinder');
+    expect(html.slice(html.indexOf('data-proposal="70001"'))).toContain('Not in the sold price');
     expect(html.slice(html.indexOf('data-other="70013"'))).toContain('No longer in ServiceMinder');
+    // (The proposal's own lines and total are still shown, as ServiceMinder last sent them.)
     expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    // One the customer declined: listed, not counted.
+    const declined = render(sold({ sold: [entry({ status: 'Declined', acceptedOn: null, setBy: 'office', inTotal: false })], soldTotal: null }));
+    expect(declined).toContain('Not accepted: not in the sold price');
+    expect(declined).not.toContain('Not accepted yet');
     const one = render(sold({ sold: [], possible: [entry({ id: 70021, title: 'Attic, signed on paper' })], soldTotal: null }));
     expect(one).toContain('1 accepted proposal could be this job');
     expect(render(sold())).not.toContain('No longer in ServiceMinder');

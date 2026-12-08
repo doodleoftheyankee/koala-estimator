@@ -57,10 +57,8 @@ export interface NormalizedProposal {
   bundle_with: number | null;
   client_url: string | null;
   head_hash: string;
-  /** Null: not read this time (the stored ones are kept). */
+  /** Null: not read this time (the stored ones are kept while the head is the same). */
   lines: ProposalLine[] | null;
-  /** The lines may have changed but were not read: read them next time. */
-  lines_stale?: boolean;
 }
 
 /** A status that says the proposal is no longer open (ServiceMinder's values are not documented). */
@@ -225,7 +223,7 @@ const md5 = (s: string) => createHash('md5').update(s).digest('hex');
 export function withLines(head: NormalizedProposal, sent: readonly unknown[]): NormalizedProposal {
   const lines = normalizeLines(sent);
   const c = (v: number | null) => (v === null ? null : Math.round(v * 100));
-  return { ...head, lines, total: dollars(totalCents(c(head.service_price), c(head.tax), lines)), lines_stale: undefined };
+  return { ...head, lines, total: dollars(totalCents(c(head.service_price), c(head.tax), lines)) };
 }
 
 export interface NormalizeOptions {

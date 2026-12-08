@@ -183,6 +183,8 @@ function Lines({ p }: { p: ProposalView }) {
 /** Why a listed proposal is not in the sold price. */
 function notCounted(e: SoldEntry): string {
   if (e.shared) return 'Goes with a sale on another job too: not in the sold price until you choose';
+  // A sold one: deleted in ServiceMinder (tagged so beside), or declined by the customer.
+  if (e.role === 'sold') return e.gone ? 'Not in the sold price' : 'Not accepted: not in the sold price';
   if (e.acceptedOn) return 'What it goes with is not accepted: not in the sold price';
   return 'Not accepted yet: not in the sold price';
 }

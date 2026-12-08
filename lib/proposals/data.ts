@@ -291,6 +291,8 @@ export interface JobSoldSummary {
    * job made of two whose other install has a sale.
    */
   toChoose: boolean;
+  /** Sold, and its total is being read (a proposal's lines not read yet): never "no quote yet". */
+  reading: boolean;
 }
 
 const listSoldRow = z.object({ job_id: z.guid(), in_total: z.boolean(), role: z.enum(['sold', 'change_order', 'bundled']), total: money, title: text, service_name: text });
@@ -314,9 +316,9 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
         const counted = rows.filter((r) => r.in_total);
         const total = counted.length && counted.every((r) => r.total !== null) ? Math.round(counted.reduce((sum, r) => sum + r.total! * 100, 0)) / 100 : null;
         const root = rows.find((r) => r.role === 'sold');
-        out.set(job, { total, title: root?.title ?? root?.service_name ?? null, toChoose: false });
+        out.set(job, { total, title: root?.title ?? root?.service_name ?? null, toChoose: false, reading: counted.length > 0 && total === null });
       }
-      if (!possible.error && p.success) for (const r of p.data) out.set(r.job_id, { ...(out.get(r.job_id) ?? { total: null, title: null }), toChoose: true });
+      if (!possible.error && p.success) for (const r of p.data) out.set(r.job_id, { ...(out.get(r.job_id) ?? { total: null, title: null, reading: false }), toChoose: true });
     }
   } catch {
     // The list shows the jobs without their ServiceMinder sale.

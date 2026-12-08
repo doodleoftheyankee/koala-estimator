@@ -49,6 +49,8 @@ interface Row {
   noQuote: boolean;
   /** Its price is what the customer accepted in ServiceMinder (no quote in Koala). */
   soldInServiceMinder: boolean;
+  /** Sold in ServiceMinder, its total still being read (no quote in Koala). */
+  totalBeingRead: boolean;
   /** Koala could not tell which accepted ServiceMinder proposal was sold: the office chooses on the job. */
   proposalToChoose: boolean;
   bookingFlag: BookingFlag | null;
@@ -76,6 +78,7 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
     booked: j.booked,
     noQuote: j.noQuote,
     soldInServiceMinder: smPrice !== null,
+    totalBeingRead: !option && j.noQuote && !!sold?.reading,
     proposalToChoose: j.noQuote && !!sold?.toChoose,
     bookingFlag: j.bookingFlag,
     when: j.scheduledStart
@@ -405,7 +408,7 @@ function Finished({ row: r }: { row: Row }) {
 
 function Price({ row: r }: { row: Row }) {
   const price = r.price;
-  if (price === null) return <span className="text-[15px] font-semibold text-ink-3">{r.noQuote ? 'No quote yet' : 'No price'}</span>;
+  if (price === null) return <span className="text-[15px] font-semibold text-ink-3">{r.totalBeingRead ? 'Total being read' : r.noQuote ? 'No quote yet' : 'No price'}</span>;
   return (
     <span className="inline-flex flex-col items-end gap-1" data-testid={r.soldInServiceMinder ? 'sold-in-serviceminder-price' : undefined}>
       <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
