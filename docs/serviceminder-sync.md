@@ -18,8 +18,9 @@ could not read everything never cancels a job.
 
 ## For the owner: turning it on (about 5 minutes)
 
-1. **Create an API key in ServiceMinder.** Control Panel → **API Keys** → Add. Scope: **Org**.
-   Copy the key. (The key is free.)
+1. **Create an API key in ServiceMinder.** Control Panel → **API Keys** → Add. Name it (for example
+   *Koala Estimator*) and leave **Branding-scoped?** unchecked, so the key covers your own
+   organization. Copy the key. (The key is free.)
 2. **Find a ServiceMinder user id.** The downloads run as a ServiceMinder user who is allowed to see
    **Reports** (the owner's own user is fine). Control Panel → **Users** → open that user: the id is
    in the page's address (…/User/1234) or on the user's details.
