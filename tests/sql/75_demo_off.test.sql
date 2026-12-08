@@ -4,17 +4,17 @@
 -- signed never changes), and a second run changes nothing either.
 -- Runs after the earlier test files, so every id here is new; made-up people only.
 
-\set est '00000000-0000-0000-0000-0000000008a1'
+\set est '00000000-0000-0000-0000-0000000007d1'
 insert into auth.users (id) values (:'est');
 insert into profiles (id, role, full_name) values (:'est', 'estimator', 'Sam Example');
-insert into customers (id, first_name, last_name, email) values ('c8100000-0000-0000-0000-000000000001', 'Alex', 'Sample', 'alex.sample@example.com');
+insert into customers (id, first_name, last_name, email) values ('7d100000-0000-0000-0000-000000000001', 'Alex', 'Sample', 'alex.sample@example.com');
 insert into properties (id, customer_id, street, city, zip) values
-  ('c8200000-0000-0000-0000-000000000001', 'c8100000-0000-0000-0000-000000000001', '12 Example Rd', 'Springfield', '62701');
+  ('7d200000-0000-0000-0000-000000000001', '7d100000-0000-0000-0000-000000000001', '12 Example Rd', 'Springfield', '62701');
 insert into estimates (id, customer_id, property_id, estimator_id, status, coefficient_set_id, pricing_snapshot, pricing_snapshot_hash)
-values ('e8000000-0000-0000-0000-000000000001', 'c8100000-0000-0000-0000-000000000001', 'c8200000-0000-0000-0000-000000000001', :'est', 'sent',
+values ('7d300000-0000-0000-0000-000000000001', '7d100000-0000-0000-0000-000000000001', '7d200000-0000-0000-0000-000000000001', :'est', 'sent',
         (select id from coefficient_sets where status = 'active'), '{}', 'demo-off-1');
 insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by)
-values ('f8000000-0000-0000-0000-000000000001', 'e8000000-0000-0000-0000-000000000001', 1, 'sent', 'x/v1.pdf', 'sha-demo-off',
+values ('7d400000-0000-0000-0000-000000000001', '7d300000-0000-0000-0000-000000000001', 1, 'sent', 'x/v1.pdf', 'sha-demo-off',
         '{"options": []}', 'demo-off-token-1', now() + interval '10 days', :'est');
 
 -- As production had it: made by hand for the seeding, callable by the service role only.
