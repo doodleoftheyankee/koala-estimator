@@ -92,6 +92,17 @@ describe('buildGoogleExport', () => {
     expect(j).toMatchObject({ customer: 'Alex Sample', phone: '(555) 010-0142', address: '12 Example Rd, Unit 2, Newark 19711', scope: 'Attic Insulation', revenue: null, signedTier: '' });
   });
 
+  it('counts the whole job’s person-hours only when the areas have none (entered before a quote was linked, then on the areas)', () => {
+    const both: JobRow = {
+      ...job,
+      actuals: [...job.actuals, { area_id: null, product: null, actual_material_qty: null, actual_hours: '14', verified_at: null }],
+    };
+    const wholeOnly: JobRow = { ...job, quote: null, actuals: [{ area_id: null, product: null, actual_material_qty: null, actual_hours: '14', verified_at: null }] };
+    const [a, b] = buildGoogleExport({ estimates: [], jobs: [both, wholeOnly], refs, now: new Date('2026-10-01T00:00:00Z') }).jobs;
+    expect(a).toMatchObject({ actualHours: 12, hoursVariance: 0.2 });
+    expect(b).toMatchObject({ actualHours: 14 });
+  });
+
   it('marks jobs without actuals as unverified with no variance', () => {
     const [j] = buildGoogleExport({ estimates: [], jobs: [{ ...job, actuals: [] }], refs, now: new Date() }).jobs;
     expect(j).toMatchObject({ actualHours: null, hoursVariance: null, verified: false });

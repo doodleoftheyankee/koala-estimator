@@ -117,6 +117,20 @@ export function missingFor(expected: ExpectedRow, row: Partial<RowValues> | unde
   return missing;
 }
 
+/**
+ * Does the whole job's form show its person-hours? On a job with no areas, always: they go there.
+ * On a job with a quote, while the phone's whole-job row holds some, typed or as the server has
+ * them: hours the crew entered before the office linked the quote stay in view, so the crew can
+ * move them to the areas and clear them (the office would see both). They are never asked for there.
+ */
+export function jobHoursShown(
+  expected: Pick<ExpectedRow, 'hoursOnJob'>,
+  value: Partial<RowValues> | undefined,
+  stored: Pick<DraftActualRow, 'base'> | undefined,
+): boolean {
+  return expected.hoursOnJob || value?.hours != null || stored?.base?.hours != null;
+}
+
 export function rowComplete(expected: ExpectedRow, row: Partial<RowValues> | undefined): boolean {
   return missingFor(expected, row).length === 0;
 }
@@ -375,7 +389,8 @@ export function applyEdits(current: LocalActuals, values: Record<string, RowValu
  * the job, only rows of the job (never a row of an area the job no longer has). The whole-job row
  * carries its person-hours as the phone holds them: the job's own (a job booked in ServiceMinder with
  * no Koala quote, whose form asks for them), or the server's, sent back as they are, so a job a quote
- * was linked to never loses them (its form no longer shows the field). Never sent as blank.
+ * was linked to never loses them; blank only when the crew cleared them (its form shows them while
+ * they are held, jobHoursShown).
  */
 export function payloadRows(draft: Pick<LocalActuals, 'rows'>, job?: Pick<CrewJob, 'areas'>): ActualsRow[] {
   return unsentRows(draft.rows, job).map((r) => {

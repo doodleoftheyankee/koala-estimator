@@ -110,6 +110,11 @@ export interface JobCompare {
   actualHours: number | null;
   /** Show the whole job's person-hours: the job has no areas, or its whole-job row has some. */
   showHours: boolean;
+  /**
+   * The whole job has person-hours and the areas have some too: entered on the whole job before the
+   * office linked the quote, then on its areas. The same work, never added together (HOURS_OVERLAP_TEXT).
+   */
+  hoursOverlap: boolean;
   actual: OfficeActual | null;
 }
 
@@ -207,10 +212,15 @@ export function compareActuals(args: {
       actualCrewSize: jobActual?.crewSize ?? null,
       actualHours: jobActual?.hours ?? null,
       showHours: args.areas.length === 0 || (jobActual?.hours ?? null) !== null,
+      hoursOverlap: (jobActual?.hours ?? null) !== null && ordered.some((r) => r.actualHours !== null),
       actual: jobActual,
     },
   };
 }
+
+/** What the office is told when the whole job and its areas both have person-hours. */
+export const HOURS_OVERLAP_TEXT =
+  'Entered on the whole job before the quote went on it; the areas have their own since. They are not added to the areas’ hours (the export counts the areas’): clear whichever is wrong.';
 
 /**
  * Why the office should not verify yet, or null: a job with no area rows (booked in ServiceMinder,

@@ -11,7 +11,7 @@ import { PageHeader } from '@/components/shell';
 import { FactStrip } from '@/components/office';
 import { UNIT_LABELS } from '@/lib/jobs/crew';
 import { formatNyDateTime, formatYmd, nyDate } from '@/lib/jobs/dates';
-import { compareActuals, costTotals, signedOption, verifyBlocker, type CompareRow, type OfficeActual } from '@/lib/jobs/office';
+import { compareActuals, costTotals, HOURS_OVERLAP_TEXT, signedOption, verifyBlocker, type CompareRow, type OfficeActual } from '@/lib/jobs/office';
 import { allowedTransitions, JOB_STATUS_LABELS, REOPEN_LABEL, VERIFIED_STATUS_TEXT, type JobStatus } from '@/lib/jobs/status';
 import { formatVariance, varianceTone } from '@/lib/jobs/variance';
 import type { ProductCode, ProductUnit } from '@/lib/pricing';
@@ -372,7 +372,14 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               ))}
               {jobCmp.showHours ? (
                 <tr className="bg-slate-50/60 align-middle" data-testid="whole-job-hours">
-                  <td className="px-4 py-2 font-medium text-slate-900">Whole job: person-hours</td>
+                  <td className="px-4 py-2 font-medium text-slate-900">
+                    Whole job: person-hours
+                    {jobCmp.hoursOverlap ? (
+                      <span className="mt-0.5 block text-xs font-normal text-amber-800" data-testid="whole-job-hours-overlap">
+                        {HOURS_OVERLAP_TEXT}
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="px-3 py-2 text-right tabular-nums" />
                   <td className="px-3 py-2 text-right tabular-nums" />
                   <td className="px-3 py-2" />

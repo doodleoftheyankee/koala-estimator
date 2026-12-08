@@ -136,7 +136,11 @@ export function buildGoogleExport(args: { estimates: EstimateRow[]; jobs: JobRow
       .map((l) => `${label(PRODUCT_LABELS, l.product)} ${Math.round((l.qty ?? 0) * 10) / 10} ${l.unit === 'bag' ? 'bags' : (l.unit ?? '').replace('_', ' ')}`)
       .join('; ');
     const estHours = lines.filter((l) => l.kind === 'labor' || l.kind === 'removal').reduce((s, l) => s + (l.hours ?? 0), 0);
-    const actualHours = j.actuals.reduce((s, a) => s + (n(a.actual_hours) ?? 0), 0);
+    // The areas' person-hours; the whole job's only when no area has any (a job booked with no
+    // Koala quote). Hours entered on the whole job before the office linked a quote, and on its
+    // areas since, are the same work: never added together.
+    const areaHours = j.actuals.filter((a) => a.area_id !== null && n(a.actual_hours) !== null);
+    const actualHours = (areaHours.length ? areaHours : j.actuals).reduce((s, a) => s + (n(a.actual_hours) ?? 0), 0);
     // A job booked in ServiceMinder with no Koala estimate: who and where come from its booking.
     const booking = est ? null : shownBooking(j);
     return {

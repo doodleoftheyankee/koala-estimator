@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareActuals, verifyBlocker, costTotals, signedOption, type OfficeActual } from './office';
+import { compareActuals, verifyBlocker, costTotals, HOURS_OVERLAP_TEXT, signedOption, type OfficeActual } from './office';
 
 const ATTIC = '22222222-2222-4222-8222-222222222221';
 const GARAGE = '22222222-2222-4222-8222-222222222222';
@@ -148,7 +148,20 @@ describe('the whole job’s person-hours (a booked job with no Koala quote has n
     ];
     const { rows, job } = compareActuals({ snapshot, signedTier: 'better', areas, actuals: quoted, driveMinutesEstFallback: null });
     expect(job.showHours).toBe(false);
+    expect(job.hoursOverlap).toBe(false);
     expect(verifyBlocker(rows, job)).toBeNull();
+  });
+
+  it('whole-job hours entered before the quote was linked, and area hours since: shown, and flagged as not added to them', () => {
+    const both = [
+      actual({ id: 'q1', materialQty: 55, materialUnit: 'bag', hours: 12 }),
+      actual({ id: 'q2', areaId: null, product: null, hours: 14, driveMinutes: 20, days: 1, crewSize: 2 }),
+    ];
+    const { job } = compareActuals({ snapshot, signedTier: 'better', areas, actuals: both, driveMinutesEstFallback: null });
+    expect(job).toMatchObject({ showHours: true, actualHours: 14, hoursOverlap: true });
+    const noAreaHours = compareActuals({ snapshot, signedTier: 'better', areas, actuals: [{ ...both[0]!, hours: null }, both[1]!], driveMinutesEstFallback: null });
+    expect(noAreaHours.job.hoursOverlap).toBe(false);
+    expect(HOURS_OVERLAP_TEXT).toMatch(/not added/);
   });
 });
 

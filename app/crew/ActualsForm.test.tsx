@@ -62,3 +62,43 @@ describe('ActualsForm after the office unlinked the quote', () => {
     expect(html).not.toContain('Other area');
   });
 });
+
+describe('ActualsForm after the office linked a quote to a job the crew had entered the whole job’s person-hours on', () => {
+  const linked: CrewJob = {
+    ...job,
+    signedTier: 'better',
+    areas: [
+      {
+        areaId: AREA,
+        name: 'Main attic',
+        jobType: 'attic',
+        sqft: 900,
+        accessLevel: 'easy',
+        removalNeeded: false,
+        prepNotes: null,
+        hazards: [],
+        hazardDisposition: null,
+        scope: [{ product: 'cellulose', kind: 'material', description: 'Blown cellulose', qty: 60, unit: 'bag', hours: null }],
+      },
+    ],
+  };
+  const held = (hours: number | null): LocalActuals => {
+    const d = draft(null);
+    const jobRow = { ...d.rows[1]!, hours, onServer: true, base: { materialQty: null, hours, crewSize: 2, driveMinutes: 20, days: 1, notes: null }, baseVersion: 1 };
+    return { ...d, rows: [d.rows[0]!, jobRow] };
+  };
+  const renderLinked = (d: LocalActuals) => renderToStaticMarkup(<ActualsForm job={linked} draft={d} values={valuesOf(d)} setRow={() => {}} />);
+
+  it('keeps the whole job’s person-hours in view, says where they go now, and never asks for them', () => {
+    const html = renderLinked(held(14));
+    expect(html).toContain('Whole-job person-hours');
+    expect(html).toContain('Entered before the quote went on this job');
+    expect(html).not.toContain('Needed to complete the job: person-hours');
+  });
+
+  it('with none held, the whole job shows drive, days and crew size only', () => {
+    const html = renderLinked(held(null));
+    expect(html).not.toContain('Whole-job person-hours');
+    expect(html).toContain('Averages for the whole job, all days.');
+  });
+});

@@ -12,6 +12,7 @@ import {
   initialActuals,
   isDirty,
   isUnsynced,
+  jobHoursShown,
   mergeRow,
   mergeServerJob,
   mergeServerJobs,
@@ -357,6 +358,37 @@ describe('the office links a quote to a booked job, or unlinks it, while a crew 
     d = applyActualsResult(d, { mutationId: 'm3', rows: second }, appliedFor(second), NOW, newId, linked());
     expect(d.syncState).toBe('synced');
     expect(payloadRows(d, linked())).toEqual([]);
+  });
+
+  it('person-hours typed before the link stay in view on the whole job, so the crew can move them to the areas and clear them', () => {
+    let d = initialActuals(booked(), 'u1', newId, NOW);
+    d = applyEdits(d, { job: { materialQty: null, hours: 14, crewSize: 2, driveMinutes: 20, days: 1, notes: null } }, 'm2', NOW);
+    const first = payloadRows(d, booked());
+    d = applyActualsResult(d, { mutationId: 'm2', rows: first }, appliedFor(first), NOW, newId, booked());
+    const onServer = server({ id: first[0]!.id, areaId: null, product: null, hours: 14, crewSize: 2, driveMinutes: 20, days: 1, rowVersion: 1 });
+    d = mergeServerJob(d, linked({ actuals: [onServer] }), 'u1', newId, NOW) ?? d;
+    const jobRow = expectedRows(linked()).find((e) => e.key === 'job')!;
+    expect(jobRow.hoursOnJob).toBe(false);
+    // The quote's areas ask for the hours now; the whole job still shows the 14 it holds.
+    expect(jobHoursShown(jobRow, valuesOf(d).job, rowOf(d, 'job'))).toBe(true);
+    // Moved to the attic and cleared on the whole job: the field stays until the server has it
+    // blank, the blank is sent, and the job completes with the area's hours only.
+    d = applyEdits(
+      d,
+      { ...valuesOf(d), [KEY_CELL]: { ...valuesOf(d)[KEY_CELL]!, materialQty: 55, hours: 12 }, job: { ...valuesOf(d).job!, hours: null } },
+      'm3',
+      NOW,
+    );
+    expect(jobHoursShown(jobRow, valuesOf(d).job, rowOf(d, 'job'))).toBe(true);
+    expect(sentRows(d, linked())).toEqual(expect.arrayContaining([['cellulose', 12, null], ['job', null, 20]]));
+    const cleared = server({ ...onServer, hours: null, rowVersion: 2 });
+    d = mergeServerJob(d, linked({ actuals: [cleared] }), 'u1', newId, NOW) ?? d;
+    expect(jobHoursShown(jobRow, valuesOf(d).job, rowOf(d, 'job'))).toBe(false);
+    // Never asked for on a quoted job, and always on a job with no quote.
+    expect(missingFor(jobRow, { driveMinutes: 20, days: 1, crewSize: 2, hours: null })).toEqual([]);
+    const bookedRow = expectedRows(booked()).find((e) => e.key === 'job')!;
+    expect(jobHoursShown(bookedRow, undefined, undefined)).toBe(true);
+    expect(jobHoursShown(jobRow, undefined, undefined)).toBe(false);
   });
 });
 

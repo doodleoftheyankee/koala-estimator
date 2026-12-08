@@ -3,7 +3,7 @@
 // job-level row. Estimates appear as placeholders. Never shows prices or costs.
 import { naturalKey, PRODUCT_LABELS, UNIT_LABELS, type CrewJob } from '@/lib/jobs/crew';
 import type { LocalActuals } from '@/lib/offline/crewDb';
-import { expectedRows, missingFor, notInJob, rowHasValue, type ExpectedRow, type RowValues } from '@/lib/offline/crewSyncCore';
+import { expectedRows, jobHoursShown, missingFor, notInJob, rowHasValue, type ExpectedRow, type RowValues } from '@/lib/offline/crewSyncCore';
 import { num } from '@/lib/format';
 import { Button, Card, Field, Input, Textarea } from '@/components/ui';
 import { NumberInput } from '@/components/NumberInput';
@@ -44,6 +44,9 @@ export function ActualsForm({
   const areaRows = [...expected, ...extras].filter((e) => e.areaId !== null);
   const jobRow = expected.find((e) => e.areaId === null)!;
   const areaIds = [...new Set(areaRows.map((e) => e.areaId!))];
+  // The whole job's person-hours: asked for with no quote; with one, shown while some are held
+  // (entered before the office linked it), for the crew to move to the areas and clear.
+  const jobHours = jobHoursShown(jobRow, values[jobRow.key], draft.rows.find((r) => naturalKey(r.areaId, r.product) === jobRow.key));
 
   return (
     <fieldset disabled={locked} className="m-0 min-w-0 space-y-3 border-0 p-0">
@@ -97,7 +100,7 @@ export function ActualsForm({
         </p>
         <JobRow
           value={values[jobRow.key] ?? EMPTY}
-          hours={jobRow.hoursOnJob}
+          hours={jobHours ? (jobRow.hoursOnJob ? 'job' : 'held') : null}
           missing={missingFor(jobRow, values[jobRow.key])}
           onChange={(patch) => setRow(jobRow.key, patch)}
         />
@@ -143,15 +146,25 @@ function JobRow({
   onChange,
 }: {
   value: RowValues;
-  /** Ask for the job's person-hours here (a job with no areas). */
-  hours: boolean;
+  /**
+   * The job's person-hours here: 'job', asked for (a job with no areas); 'held', entered before the
+   * office linked a quote, shown so the crew can move them to the areas and clear them; null, none.
+   */
+  hours: 'job' | 'held' | null;
   missing: string[];
   onChange: (patch: Partial<RowValues>) => void;
 }) {
   return (
     <div className="space-y-3">
-      {hours ? (
+      {hours === 'job' ? (
         <Field label="Person-hours" hint="All people combined, all days">
+          <NumberInput value={value.hours} onValue={(n) => onChange({ hours: n })} />
+        </Field>
+      ) : hours === 'held' ? (
+        <Field
+          label="Whole-job person-hours"
+          hint="Entered before the quote went on this job. The areas above take the person-hours now: put them there and clear this, or the office sees both."
+        >
           <NumberInput value={value.hours} onValue={(n) => onChange({ hours: n })} />
         </Field>
       ) : null}
