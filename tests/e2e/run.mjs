@@ -5637,11 +5637,15 @@ const smCsv = (list, { status = false } = {}) => {
 const SM_ROWS = ['90001', '90002', '90003', '90004', '90005', '90006'].map((id) => ({ id }));
 const apptState = () => psql("select string_agg(external_id || ':' || status || ':' || content_hash, ',' order by external_id) from appointments where source = 'serviceminder'");
 const smState = () => JSON.parse(psql('select row_to_json(s) from appointment_sync_state s'));
-/** The names waiting for a choice, as "services | people" (jsonb orders the keys its own way). */
+/** The names waiting for a choice, as "services | people", each list sorted (jsonb orders the keys its own way). */
 const waiting = () => {
   const n = smState().needs_choice;
-  return `${n.services.join(',')} | ${n.people.join(',')}`;
+  return `${[...n.services].sort().join(',')} | ${[...n.people].sort().join(',')}`;
 };
+// The people ServiceMinder names that Koala has no saved choice for and no team member of that full
+// name: the helpers on the installs, and Sam Placeholder's lead (the full file booked that visit
+// again, and the manual import saves no choice it was not given).
+const SM_WAITING = ['Blake Installer', 'Jamie Office', 'Morgan Sample', 'Taylor Fieldhand'];
 const syncAudits = () => Number(psql("select count(*) from audit_log where action = 'appointments.sync'"));
 /** Sync now waits a minute after the last run (someone tapping again and again); these steps come quicker. */
 const letSyncNowRun = () => psql("update appointment_sync_state set last_success_at = last_success_at - interval '2 minutes', last_finished_at = last_finished_at - interval '2 minutes'");
@@ -5727,7 +5731,7 @@ step('automatic updates: Test connection shows the import preview of the days an
   );
   const kpis = await test.locator('dl > div').evaluateAll((els) => els.map((e) => `${e.querySelector('dt').textContent}=${e.querySelector('dd').textContent}`));
   check(kpis.join(' ') === 'Added=0 Changed=0 Unchanged=6 Removed=0', `the same counts a manual import of this download would show: ${kpis.join(' ')}`);
-  check(has(tt, ['waiting for a choice', 'Blake Installer', 'Taylor Fieldhand', 'Jamie Office']), 'and the people new to Koala, waiting for a choice (never guessed)');
+  check(has(tt, ['waiting for a choice', ...SM_WAITING]), 'and the people new to Koala, waiting for a choice (never guessed)');
   check(apptState() === before && psql('select count(*) from appointment_imports') === imports, 'no appointment and no import was written');
   check(smState().test_ok_at !== null && !smState().auto_sync, 'the test is recorded; automatic updates still off');
   await ap.screenshot({ path: SHOTS + '55-serviceminder-test.png', fullPage: true });
@@ -5749,7 +5753,7 @@ step('automatic updates: turned on, the first update finds every appointment exa
   );
   const s = smState();
   check(s.auto_sync && s.last_status === 'ok' && s.last_via === 'download' && s.last_complete === true && s.last_trigger === 'now', 'on; the update was complete, from the download');
-  check(waiting() === ' | Blake Installer,Taylor Fieldhand,Jamie Office', `the names that need a choice are kept: ${waiting()}`);
+  check(waiting() === ` | ${SM_WAITING.join(',')}`, `the names that need a choice are kept: ${waiting()}`);
   const ctx = psql("select context::text from audit_log where action = 'appointments.sync' order by id desc limit 1");
   check(/"unchanged": 6/.test(ctx) && !/Sample|Example|Placeholder|Installer|Fieldhand|Office|Rd|Ave|@|555/.test(ctx), `the update is audited with counts only: ${ctx}`);
   ap.off('response', keepSent);
@@ -5763,7 +5767,7 @@ step('automatic updates: the Schedule page says when it was last updated, with S
   const bar = ap.getByTestId('sync-bar');
   await bar.waitFor();
   check(/^Last updated \d{1,2}:\d{2}\s?[AP]M/.test(await bar.getByTestId('sync-updated').innerText()), `"${await bar.getByTestId('sync-updated').innerText()}"`);
-  check(has(await bar.innerText(), ['Needs a choice', 'Blake Installer', 'Taylor Fieldhand', 'Jamie Office']) && (await bar.getByRole('link', { name: 'Choose' }).getAttribute('href')) === '/appointments/import#choices', 'the names that need a choice, with Choose');
+  check(has(await bar.innerText(), ['Needs a choice', ...SM_WAITING]) && (await bar.getByRole('link', { name: 'Choose' }).getAttribute('href')) === '/appointments/import#choices', 'the names that need a choice, with Choose');
   check((await bar.getByRole('button', { name: 'Sync now' }).count()) === 1, 'and Sync now');
   await ap.screenshot({ path: SHOTS + '56-schedule-last-updated.png', fullPage: true });
   noConsoleErrors('the Schedule page with automatic updates');
@@ -5954,13 +5958,13 @@ step('automatic updates: the office chooses for the names new in ServiceMinder; 
   await of.goto(BASE + '/appointments/import');
   const choices = of.getByTestId('serviceminder-choices');
   await choices.waitFor();
-  for (const name of ['Blake Installer', 'Taylor Fieldhand', 'Jamie Office']) await choices.getByLabel(`Team member for ${name}`).selectOption('none');
+  for (const name of SM_WAITING) await choices.getByLabel(`Team member for ${name}`).selectOption('none');
   await choices.getByRole('button', { name: 'Save choices' }).click();
-  await choices.getByText('Saved your choice for 3 names. Updated from ServiceMinder:', { exact: false }).waitFor({ timeout: 90000 });
+  await choices.getByText(`Saved your choice for ${SM_WAITING.length} names. Updated from ServiceMinder:`, { exact: false }).waitFor({ timeout: 90000 });
   check(true, 'Save choices: saved, and an update ran');
   check(
-    psql("select string_agg(name || ':' || coalesce(profile_id::text, 'nobody'), ',' order by name) from appointment_people where name in ('Blake Installer', 'Taylor Fieldhand', 'Jamie Office')") ===
-      'Blake Installer:nobody,Jamie Office:nobody,Taylor Fieldhand:nobody',
+    psql(`select string_agg(name || ':' || coalesce(profile_id::text, 'nobody'), ',' order by name) from appointment_people where name in (${SM_WAITING.map((n) => `'${n}'`).join(', ')})`) ===
+      SM_WAITING.map((n) => `${n}:nobody`).join(','),
     'each saved as not on the team',
   );
   check(psql(`select count(*) from audit_log where table_name = 'appointment_people' and actor_id = '${OFFICE.id}'`) !== '0', 'audited with who chose');
