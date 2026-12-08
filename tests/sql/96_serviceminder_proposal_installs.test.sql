@@ -7,8 +7,8 @@
 --   * the office's "not this job" holds for every part of a job, also once the office splits a
 --     booking off it;
 --   * on a job made of two installs where only one had a sale, the office's choice for the other
---     install is added beside it (never in its place), and each goes with its own install when the
---     job is split again;
+--     install (the office says which) is added beside it (never in its place), and each goes with
+--     its own install when the job is split again;
 --   * a job ServiceMinder cancelled shows no sale, and nothing can be chosen on it;
 --   * signed-in users never read the links themselves, only the owner's and office's view by job.
 -- Made-up customers, streets and 555 numbers; the owner's sample numbers (4,510.00). No quote,
@@ -132,12 +132,13 @@ begin
   return v;
 end $$;
 -- The office's choice, signed in as the office.
-create function pg_temp.choose(p_ext text, p_proposal bigint, p_state text default 'sold', p_move boolean default false) returns jsonb language plpgsql as $$
+-- (p_install: the booking of the install it is for, on a job made of two.)
+create function pg_temp.choose(p_ext text, p_proposal bigint, p_state text default 'sold', p_move boolean default false, p_install text default null) returns jsonb language plpgsql as $$
 declare v jsonb;
 begin
   perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000dc2', true);
   set local role authenticated;
-  select serviceminder_job_choice(pg_temp.job_of(p_ext), p_proposal, p_state, p_move) into v;
+  select serviceminder_job_choice(pg_temp.job_of(p_ext), p_proposal, p_state, p_move, pg_temp.booking(p_install)) into v;
   reset role;
   return v;
 end $$;
@@ -273,13 +274,21 @@ do $$ begin
   assert pg_temp.job_of('9631') = pg_temp.job_of('9632'), 'one job';
   assert pg_temp.links('9631') = '96031:sold:koala' and pg_temp.sold_total('9631') = 1200.00, 'the crawl space sale only: ' || pg_temp.links('9631');
 end $$;
-select pg_temp.choose('9631', 96032) as d2 \gset
+-- On a job made of two the office says which install the proposal is for (never a guess).
+do $$ begin
+  begin
+    perform pg_temp.choose('9631', 96032);
+    assert false, 'a proposal was put on a job made of two without saying which install';
+  exception when invalid_parameter_value then null;
+  end;
+end $$;
+select pg_temp.choose('9631', 96032, 'sold', false, '9632') as d2 \gset
 select pg_temp.apply('[]') as d3 \gset
 do $$ begin
   assert pg_temp.links('9631') = '96031:sold:koala,96032:sold:office' and pg_temp.sold_total('9631') = 3900.00,
     'the attic added beside the crawl space, after the next update too: ' || pg_temp.links('9631');
   assert (select booking_id from serviceminder_proposal_links where proposal_id = 96032 and state = 'sold') = pg_temp.booking('9632'),
-    'kept on the attic install''s booking (the one with no sale)';
+    'kept on the attic install''s booking (the install the office named)';
 end $$;
 select pg_temp.split('9632') is not null as split_d \gset
 select set_config('pi.rows', pg_temp.rows_md5(), false);

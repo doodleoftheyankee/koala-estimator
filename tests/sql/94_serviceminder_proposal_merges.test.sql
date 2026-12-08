@@ -252,7 +252,7 @@ select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(94011, 'PM-702', current_date - 10, '16 Invented Way', pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'),
   pg_temp.pr(94012, 'PM-702', null, '16 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as b1 \gset
 select pg_temp.apply(jsonb_build_array(
-  pg_temp.pr(94012, 'PM-702', current_date - 2, '16 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as b2 \gset
+  pg_temp.pr(94012, 'PM-702', current_date + 20, '16 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as b2 \gset
 select set_config('pm.jb1', pg_temp.job_of('9403')::text, false), set_config('pm.jb2', pg_temp.job_of('9404')::text, false);
 do $$ begin
   assert pg_temp.links('9403') = '94011:sold:koala' and pg_temp.sold_total('9403') = 2700.00
@@ -404,7 +404,7 @@ select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(94111, 'PM-711', current_date - 10, '30 Invented Way', pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'),
   pg_temp.pr(94112, 'PM-711', null, '30 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as g1 \gset
 select pg_temp.apply(jsonb_build_array(
-  pg_temp.pr(94112, 'PM-711', current_date - 2, '30 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as g2 \gset
+  pg_temp.pr(94112, 'PM-711', current_date + 20, '30 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as g2 \gset
 do $$ begin
   assert pg_temp.links('9411') = '94111:sold:koala' and pg_temp.links('9412') = '94112:sold:koala',
     'one sale on each install: ' || pg_temp.links('9411') || ' / ' || pg_temp.links('9412');
@@ -458,7 +458,7 @@ select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(94121, 'PM-712', current_date - 10, '32 Invented Way', pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'),
   pg_temp.pr(94122, 'PM-712', null, '32 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as h1 \gset
 select pg_temp.apply(jsonb_build_array(
-  pg_temp.pr(94122, 'PM-712', current_date - 2, '32 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as h2 \gset
+  pg_temp.pr(94122, 'PM-712', current_date + 20, '32 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as h2 \gset
 do $$ begin
   assert pg_temp.links('9413') = '94121:sold:koala' and pg_temp.links('9414') = '94122:sold:koala',
     'one sale on each install: ' || pg_temp.links('9413') || ' / ' || pg_temp.links('9414');
@@ -531,10 +531,11 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- J. The same with the attic accepted first: once the crawl space booking is cancelled, the attic job
---    has two accepted proposals and no other install. As when the crawl space was a job of its own
---    and ServiceMinder cancelled it: Koala cannot tell, so it guesses nothing (possible), never counts
---    the crawl space on the attic job, and never sends the attic crew to it.
+-- J. The same with the attic accepted first: once the crawl space booking is cancelled (not booked
+--    again), the crawl space sale is on no job. As when the crawl space was a job of its own and
+--    ServiceMinder cancelled it: the attic job keeps the attic sale (the crawl space proposal was
+--    accepted after the attic day, never the attic job's by itself), never counts the crawl space,
+--    and never sends the attic crew to it.
 -- ---------------------------------------------------------------------------
 select pg_temp.pm_book('9415', 'PM-713', 10, '34 Invented Way');    -- the attic
 select pg_temp.pm_book('9416', 'PM-713', 25, '34 Invented Way');    -- the crawl space
@@ -543,7 +544,7 @@ select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(94131, 'PM-713', current_date - 10, '34 Invented Way', pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'),
   pg_temp.pr(94132, 'PM-713', null, '34 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as j1 \gset
 select pg_temp.apply(jsonb_build_array(
-  pg_temp.pr(94132, 'PM-713', current_date - 2, '34 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as j2 \gset
+  pg_temp.pr(94132, 'PM-713', current_date + 20, '34 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as j2 \gset
 select pg_temp.pm_book('9416', 'PM-713', 11, '34 Invented Way');
 select pg_temp.pm_import() is not null as merged_j \gset
 select pg_temp.apply('[]') as j3 \gset
@@ -557,7 +558,8 @@ do $$ begin
   assert coalesce(pg_temp.sold_total('9415'), 0) <> 3900.00 and pg_temp.office_sold('9415') !~ '94132:sold',
     'the cancelled crawl space is not counted on the attic job: ' || pg_temp.links('9415');
   assert pg_temp.crew_scope('9415') !~ 'Crawl', 'and its crew is not sent to the crawl space: ' || pg_temp.crew_scope('9415');
-  assert pg_temp.links('9415') = '94131:possible:koala,94132:possible:koala', 'the office is asked which one: ' || pg_temp.links('9415');
+  assert pg_temp.links('9415') = '94131:sold:koala' and pg_temp.sold_total('9415') = 2700.00, 'the attic job keeps the attic sale: ' || pg_temp.links('9415');
+  assert not exists (select 1 from serviceminder_job_proposals where proposal_id = 94132), 'the crawl space proposal is on no job while its install is cancelled';
 end $$;
 
 -- ---------------------------------------------------------------------------

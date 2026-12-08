@@ -1,7 +1,8 @@
 -- Which ServiceMinder proposal Koala links to which booked job (serviceminder_relink, in
 -- 20261207000001_serviceminder_proposals.sql), the cases a first version got wrong:
 --   * an install moved past a later install of the same customer keeps its sold proposal (Koala's
---     own link stays while it still fits its job), and the later install does not take it;
+--     own link stays while it still fits its job), and the later install does not take it (once the
+--     later install's own proposal is accepted before both days, both are possible: never a guess);
 --   * a repeat customer's old accepted proposal (more than 90 days before the install, or older than
 --     an open proposal written since) is never "sold" on a new install: possible, the office chooses;
 --     once the new proposal is accepted too, the two are possible (never a guess), and a proposal
@@ -191,11 +192,19 @@ do $$ begin
   assert pg_temp.links('9302') = '(none)' and pg_temp.sold_total('9302') is null,
     'and the next install does not take it: ' || pg_temp.links('9302');
 end $$;
--- Its own proposal accepted: the next install is sold on it.
+-- Its own proposal accepted, before either install's day: two accepted proposals, not bundled, for
+-- two installs at one house. Koala keeps a sale only while a fresh read would still make it (tests/sql
+-- 97 E): it cannot tell which is which, so both are possible on both installs (never one install's
+-- proposal sold on the other). The office chooses once; the other install takes the one left.
 select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(93002, 'PL-601', current_date, '66 Sample Row', pg_temp.one(93002, 'Spray Foam Walls', 2200.00, 'Garage walls 300SQFT'), '{"title": "Garage walls"}'))) as a3 \gset
 do $$ begin
-  assert pg_temp.links('9301') = '93001:sold:koala' and pg_temp.links('9302') = '93002:sold:koala',
+  assert pg_temp.links('9301') = '93001:possible:koala,93002:possible:koala' and pg_temp.links('9302') = '93001:possible:koala,93002:possible:koala',
+    'both possible on both installs, nothing sold by a guess: ' || pg_temp.links('9301') || ' / ' || pg_temp.links('9302');
+end $$;
+select pg_temp.choose('9301', 93001) as a4 \gset
+do $$ begin
+  assert pg_temp.links('9301') = '93001:sold:office' and pg_temp.links('9302') = '93002:sold:koala',
     'each install its own proposal: ' || pg_temp.links('9301') || ' / ' || pg_temp.links('9302');
 end $$;
 

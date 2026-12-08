@@ -1,6 +1,7 @@
 // The scope sold in ServiceMinder on the crew's phone: each job's lines from
-// crew_serviceminder_scope_view (part, quantity, description; no price, no total, the hidden lines
-// already left out), in order, put on the crew app's jobs (soldScope). Every text goes through the
+// crew_serviceminder_scope_view (part, quantity, description; no price, no total; the hidden lines
+// and every line that takes money off, a rebate or a discount, already left out, whatever the office
+// shows of its part), in order, put on the crew app's jobs (soldScope). Every text goes through the
 // price rule again (scopeWords). A phone still on an app that does not show the sold scope (it does
 // not send CREW_APP_SCOPE_HEADER) gets it in the notes it shows, so its crew still reads it. Pure.
 import { z } from 'zod';
