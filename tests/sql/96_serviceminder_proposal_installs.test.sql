@@ -313,7 +313,10 @@ select pg_temp.apply('[]') as e1 \gset
 do $$ begin
   assert (select status from jobs where id = current_setting('pi.je')::uuid) = 'cancelled', 'the job is cancelled';
   assert pg_temp.links('9641') = '(none)' and pg_temp.sold_total('9641') is null, 'no sale on it: ' || pg_temp.links('9641');
-  assert not exists (select 1 from serviceminder_proposal_links where proposal_id = 96041), 'and Koala''s sale is let go';
+  -- (Koala's sale waits on the cancelled booking, on no job, for the install booked again.)
+  assert not exists (select 1 from serviceminder_job_proposals where proposal_id = 96041), 'and Koala''s sale is on no job';
+  assert (select booking_id from serviceminder_proposal_links where proposal_id = 96041 and state = 'sold') = pg_temp.booking('9641'),
+    'it waits on the cancelled booking';
   begin
     perform pg_temp.choose('9641', 96041);
     assert false, 'a proposal was chosen on a job ServiceMinder cancelled';

@@ -221,8 +221,8 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
   echo "  serviceminder_proposals_apply, _finish, _claim, _release and serviceminder_relink: the service role only; serviceminder_job_choice: signed-in users only (owner and office, checked inside)"
   if [ "$(q $A "select count(*) from pg_indexes where indexname = 'serviceminder_proposal_links_one_sold'")" != 1 ]; then echo "  A PROPOSAL CAN BE SOLD ON TWO JOBS"; exit 1; fi
   echo "  a proposal is sold on one job at most (serviceminder_proposal_links_one_sold)"
-  if [ "$(q $A "select count(*) from pg_trigger t join pg_proc p on p.oid = t.tgfoid where not t.tgisinternal and p.proname like 'serviceminder%'")" != 0 ]; then echo "  A PROPOSAL TRIGGER IS ON AN EXISTING TABLE"; exit 1; fi
-  echo "  links are kept on bookings: no trigger on jobs or bookings"
+  if [ "$(q $A "select count(*) from pg_trigger t join pg_proc p on p.oid = t.tgfoid where not t.tgisinternal and p.proname like 'serviceminder%' and t.tgrelid <> 'serviceminder_proposal_links'::regclass")" != 0 ]; then echo "  A PROPOSAL TRIGGER IS ON AN EXISTING TABLE"; exit 1; fi
+  echo "  links are kept on bookings: no trigger on jobs or bookings (only the links' own, which keeps each link's house)"
   echo "  the checks the release runs on production after the migration (expected: 0, 0, 0, 1 never read):"
   q $A "select 'serviceminder_proposals: ' || count(*) from serviceminder_proposals"
   q $A "select 'serviceminder_proposal_lines: ' || count(*) from serviceminder_proposal_lines"
