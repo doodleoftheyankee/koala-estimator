@@ -128,12 +128,13 @@ create function pg_temp.sample() returns jsonb language sql as $$
 $$;
 create function pg_temp.all_proposals() returns jsonb language sql as $$
   select jsonb_build_array(
-    -- PR-501: the sold proposal, accepted 10 days ago; an accepted change order; a bundled one; a
-    -- change order not accepted yet; and a later proposal accepted after the first install began.
+    -- PR-501: the sold proposal, accepted 10 days ago; an accepted change order; a bundled one the
+    -- customer accepted with it; a change order not accepted yet; and a later proposal accepted after
+    -- the first install began. (A bundled one not accepted is not counted: 93_..._links, J.)
     pg_temp.pr(70001, 'PR-501', current_date - 10, pg_temp.sample()),
     pg_temp.pr(70002, 'PR-501', current_date - 8, jsonb_build_array(pg_temp.ln(0, 'Closed Cell 2" LP', 300.00, 'Extra rim joists 20LNFT')),
                jsonb_build_object('change_order_for', 70001, 'title', 'Change order: more rim joists')),
-    pg_temp.pr(70003, 'PR-501', null, jsonb_build_array(pg_temp.ln(0, 'Baffles', 120.00, 'Baffles at every rafter bay')),
+    pg_temp.pr(70003, 'PR-501', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Baffles', 120.00, 'Baffles at every rafter bay')),
                jsonb_build_object('bundle_with', 70001, 'is_open', false, 'status', 'Bundled')),
     pg_temp.pr(70004, 'PR-501', null, jsonb_build_array(pg_temp.ln(0, 'Garage Ceiling Batts', 500.00, 'Batts over the garage 300SQFT')),
                jsonb_build_object('change_order_for', 70001)),
@@ -250,7 +251,7 @@ begin
     'the proposal at another house is not linked';
   assert not exists (select 1 from serviceminder_job_proposals where job_id = j5), 'an air sealing day on its own takes no proposal by itself';
   assert c->>'linked' = '3' and c->>'possible' = '2', 'counted: 3 linked, 2 possible: ' || c;
-  -- What was sold on the first install: the proposal, its bundled one, its accepted change order; the change order not accepted is listed, not counted.
+  -- What was sold on the first install: the proposal, its accepted bundled one, its accepted change order; the change order not accepted is listed, not counted.
   assert (select string_agg(proposal_id || ':' || role || ':' || in_total, ',' order by proposal_id) from serviceminder_job_sold_base where job_id = j1)
        = '70001:sold:true,70002:change_order:true,70003:bundled:true,70004:change_order:false',
     'sold: the proposal, its accepted change order and its bundled one; the open change order not counted';

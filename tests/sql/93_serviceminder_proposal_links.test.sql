@@ -4,7 +4,16 @@
 --     own link stays while it still fits its job), and the later install does not take it;
 --   * a repeat customer's old accepted proposal (more than 90 days before the install, or older than
 --     an open proposal written since) is never "sold" on a new install: possible, the office chooses;
---     the new proposal, once accepted (also a few days after the install day), is the sold one;
+--     once the new proposal is accepted too, the two are possible (never a guess), and a proposal
+--     accepted a few days after the install day, with no other, is the sold one;
+--   * two accepted proposals of one customer, not bundled, one of them over 90 days old: both
+--     possible on each install, never the newer one sold by itself (two installs; or one install with
+--     an old main proposal and a new add-on, which the office then puts on the job too);
+--   * Koala's own sold link stays when ServiceMinder moves the install more than 90 days after the
+--     proposal was accepted (90 days is for making a link, not for keeping one);
+--   * a bundled proposal counts in the sold price, and goes on the crew's scope, only once it is
+--     accepted (a declined one, or an alternative the customer did not choose, never);
+--   * two booked jobs that become one keep the office's choices of both (moved, audited);
 --   * a customer's second install (another house, or the same house once the office chose for the
 --     first) gets its own accepted proposal: no "after the previous job's first day" bound;
 --   * a proposal is sold on one job only: the office's choice on a second job is refused, or moves it
@@ -211,12 +220,19 @@ do $$ begin
 end $$;
 reset role;
 select set_config('request.jwt.claim.sub', '', false);
--- The new proposal accepted before the install: it is the sold one; last summer's is not.
+-- The new proposal accepted before the install: two accepted proposals, not bundled, one over 90
+-- days old. Koala does not guess (it may be last summer's work, or this install's main proposal with
+-- an add-on): both possible, the office chooses with one tap.
 select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(93011, 'PL-602', current_date - 1, '33 Sample Row', pg_temp.sample(), '{"title": "This month: attic"}', current_date - 20))) as b2 \gset
 do $$ begin
-  assert pg_temp.links('9303') = '93011:sold:koala' and pg_temp.sold_total('9303') = 4510.00,
-    'the new proposal accepted: sold, 4,510.00, and last summer''s is not linked: ' || pg_temp.links('9303');
+  assert pg_temp.links('9303') = '93010:possible:koala,93011:possible:koala' and pg_temp.sold_total('9303') is null,
+    'the new proposal accepted beside last summer''s: both possible, none sold by itself: ' || pg_temp.links('9303');
+end $$;
+select pg_temp.choose('9303', 93011) as b3 \gset
+do $$ begin
+  assert pg_temp.links('9303') = '93011:sold:office' and pg_temp.sold_total('9303') = 4510.00,
+    'the office chose the new proposal: sold, 4,510.00; last summer''s is no longer possible: ' || pg_temp.links('9303');
 end $$;
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'crewa', false);
@@ -232,11 +248,10 @@ select set_config('request.jwt.claim.sub', '', false);
 -- C. Installed 3 days ago, accepted in ServiceMinder yesterday (entered late)
 -- ---------------------------------------------------------------------------
 select pg_temp.apply(jsonb_build_array(
-  pg_temp.pr(93030, 'PL-604', current_date - 100, '77 Sample Row', pg_temp.one(93030, 'Closed Cell 2" LP', 2300.00, 'Crawl space walls 210SQFT'), '{"title": "Last summer: crawl space walls"}'),
   pg_temp.pr(93031, 'PL-604', current_date - 1, '77 Sample Row', pg_temp.sample(), '{"title": "Attic"}', current_date - 20))) as c1 \gset
 do $$ begin
   assert pg_temp.links('9305') = '93031:sold:koala' and pg_temp.sold_total('9305') = 4510.00,
-    'accepted a day after the install began (within a few days): sold; last summer''s is not: ' || pg_temp.links('9305');
+    'accepted a day after the install began (within a few days): sold: ' || pg_temp.links('9305');
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -324,6 +339,194 @@ do $$ begin
 end $$;
 do $$ begin
   assert pg_temp.rows_md5() = current_setting('pl.rows'), 'no quote, appointment, job or booking changed by links or choices';
+end $$;
+
+-- More installs, booked now (the import changes bookings and jobs; the proposals change none).
+select pg_temp.pl_book('9310', 'PL-607', 10, '55 Sample Row');   -- H: two installs at one house
+select pg_temp.pl_book('9311', 'PL-607', 40, '55 Sample Row');
+select pg_temp.pl_book('9312', 'PL-608', 10, '57 Sample Row');   -- H: one install, an old main proposal and a new add-on
+select pg_temp.pl_book('9313', 'PL-609', 10, '59 Sample Row');   -- I: sold, then moved 80 days out
+select pg_temp.pl_book('9314', 'PL-610', 12, '61 Sample Row');   -- J: bundled proposals
+select pg_temp.pl_book('9315', 'PL-611', 10, '63 Sample Row');   -- K: two jobs that become one
+select pg_temp.pl_book('9316', 'PL-611', 25, '63 Sample Row');
+select pg_temp.pl_import() is not null as booked_more \gset
+do $$ begin
+  assert (select count(distinct pg_temp.job_of(ext)) from pl_file where ext between '9310' and '9316') = 7, 'each new install a booked job of its own';
+end $$;
+select set_config('pl.rows', pg_temp.rows_md5(), false);
+
+-- ---------------------------------------------------------------------------
+-- H. Two accepted proposals, not bundled, one of them over 90 days old: never a guess
+-- ---------------------------------------------------------------------------
+select pg_temp.apply(jsonb_build_array(
+  -- PL-607: the attic sold 95 days ago, the basement 2 days ago; two installs (day +10, day +40).
+  pg_temp.pr(93060, 'PL-607', current_date - 95, '55 Sample Row', pg_temp.one(93060, 'Fiberglass', 2700.00, 'Attic R-49 1050SQFT'), '{"title": "Attic"}'),
+  pg_temp.pr(93061, 'PL-607', current_date - 2, '55 Sample Row', pg_temp.one(93061, 'Closed Cell 2" LP', 1200.00, 'Basement walls 210SQFT'), '{"title": "Basement"}'),
+  -- PL-608: the owner's sample sold 95 days ago, and a 300.00 add-on accepted yesterday as a proposal of its own.
+  pg_temp.pr(93070, 'PL-608', current_date - 95, '57 Sample Row', pg_temp.sample(), '{"title": "Attic, basement and crawl space"}'),
+  pg_temp.pr(93071, 'PL-608', current_date - 1, '57 Sample Row', pg_temp.one(93071, 'Bath Fan Vent', 300.00, 'Vent the bath fan to the roof'), '{"title": "Add-on: bath fan"}'))) as h1 \gset
+do $$ begin
+  assert pg_temp.links('9310') = '93060:possible:koala,93061:possible:koala' and pg_temp.sold_total('9310') is null,
+    'the first install: both possible, the basement is not sold on the attic job: ' || pg_temp.links('9310');
+  assert pg_temp.links('9311') = '93060:possible:koala,93061:possible:koala' and pg_temp.sold_total('9311') is null,
+    'the second install: both possible too: ' || pg_temp.links('9311');
+  assert pg_temp.links('9312') = '93070:possible:koala,93071:possible:koala' and pg_temp.sold_total('9312') is null,
+    'the old main proposal and the new add-on: both possible, not the add-on sold alone at 300.00: ' || pg_temp.links('9312');
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'crewa', false);
+do $$ begin
+  assert (select count(*) from crew_serviceminder_scope_view where job_id in (pg_temp.job_of('9310'), pg_temp.job_of('9311'), pg_temp.job_of('9312'))) = 0,
+    'the crew is told no scope until the office chooses (never the basement on the attic job)';
+end $$;
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+-- The office chooses: each install its own; the main proposal and the add-on both on the one install.
+select pg_temp.choose('9310', 93060) as h2 \gset
+do $$ begin
+  assert pg_temp.links('9310') = '93060:sold:office' and pg_temp.sold_total('9310') = 2700.00, 'the attic on the first install: ' || pg_temp.links('9310');
+  assert pg_temp.links('9311') = '93061:sold:koala' and pg_temp.sold_total('9311') = 1200.00,
+    'and the second install takes the one left (no older one beside it now): ' || pg_temp.links('9311');
+end $$;
+select pg_temp.choose('9312', 93070) as h3 \gset
+select pg_temp.choose('9312', 93071) as h4 \gset
+select pg_temp.apply('[]') as h5 \gset
+do $$ begin
+  assert pg_temp.links('9312') = '93070:sold:office,93071:sold:office' and pg_temp.sold_total('9312') = 4810.00,
+    'the main proposal and the add-on: 4,510.00 + 300.00, kept by the next update: ' || pg_temp.links('9312');
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- I. Koala's sold link stays when ServiceMinder moves the install more than 90 days after the sale
+-- ---------------------------------------------------------------------------
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(93080, 'PL-609', current_date - 20, '59 Sample Row', pg_temp.one(93080, 'Fiberglass', 2000.00, 'Attic 800SQFT'), '{"title": "Attic"}'))) as i1 \gset
+do $$ begin
+  assert pg_temp.links('9313') = '93080:sold:koala' and pg_temp.sold_total('9313') = 2000.00, 'sold on the install: ' || pg_temp.links('9313');
+end $$;
+select set_config('pl.ji', pg_temp.job_of('9313')::text, false);
+select pg_temp.pl_book('9313', 'PL-609', 80, '59 Sample Row');
+select pg_temp.pl_import() is not null as moved_far \gset
+select set_config('pl.rows', pg_temp.rows_md5(), false);
+select pg_temp.apply('[]') as i2 \gset
+do $$ begin
+  assert pg_temp.job_of('9313') = current_setting('pl.ji')::uuid, 'the same job, 80 days out (100 days after the sale)';
+  assert pg_temp.links('9313') = '93080:sold:koala' and pg_temp.sold_total('9313') = 2000.00,
+    'nothing about the sale changed: still sold, 2,000.00, the crew''s scope kept: ' || pg_temp.links('9313');
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- J. A bundled proposal counts only once it is accepted (as a change order)
+-- ---------------------------------------------------------------------------
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(93090, 'PL-610', current_date - 15, '61 Sample Row', pg_temp.one(93090, 'Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'),
+  -- Bundled with it and declined by the customer.
+  pg_temp.pr(93091, 'PL-610', null, '61 Sample Row', pg_temp.one(93091, 'Spray Foam Walls', 3500.00, 'Basement walls 400SQFT'),
+             '{"title": "Basement walls", "bundle_with": 93090, "status": "Declined", "is_open": false}', current_date - 20),
+  -- A change order the customer declined.
+  pg_temp.pr(93092, 'PL-610', null, '61 Sample Row', pg_temp.one(93092, 'Garage Ceiling Batts', 500.00, 'Garage 300SQFT'),
+             '{"title": "Change order: garage", "change_order_for": 93090, "status": "Declined", "is_open": false}', current_date - 10),
+  -- Bundled with it as an alternative the customer has not chosen (still open, no accepted date).
+  pg_temp.pr(93093, 'PL-610', null, '61 Sample Row', pg_temp.one(93093, 'Cellulose', 3100.00, 'Attic cellulose R-49 1050SQFT'),
+             '{"title": "Attic: cellulose instead", "bundle_with": 93090}', current_date - 20))) as j1 \gset
+do $$ begin
+  assert pg_temp.links('9314') = '93090:sold:koala', 'the accepted proposal is sold: ' || pg_temp.links('9314');
+  assert (select string_agg(proposal_id || ':' || role || ':' || in_total, ',' order by proposal_id) from serviceminder_job_sold_base where job_id = pg_temp.job_of('9314'))
+       = '93090:sold:true,93091:bundled:false,93092:change_order:false,93093:bundled:false',
+    'listed with it, not counted: the declined bundle, the declined change order, the alternative not chosen';
+  assert pg_temp.sold_total('9314') = 2700.00, 'the sold price is the accepted one only: ' || pg_temp.sold_total('9314');
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'crewa', false);
+do $$ begin
+  assert (select string_agg(part, ',' order by sort, proposal_id, line_no) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9314')) = 'Fiberglass',
+    'the crew is not told to spray the basement walls, nor to blow cellulose';
+end $$;
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+-- The customer accepts the bundled one too: now it counts, and the crew sees it.
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(93091, 'PL-610', current_date, '61 Sample Row', pg_temp.one(93091, 'Spray Foam Walls', 3500.00, 'Basement walls 400SQFT'),
+             '{"title": "Basement walls", "bundle_with": 93090}', current_date - 20))) as j2 \gset
+do $$ begin
+  assert pg_temp.sold_total('9314') = 6200.00, 'accepted: 2,700.00 + 3,500.00: ' || pg_temp.sold_total('9314');
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'crewa', false);
+do $$ begin
+  assert (select string_agg(part, ',' order by sort, proposal_id, line_no) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9314')) = 'Fiberglass,Spray Foam Walls',
+    'and on the crew''s scope';
+end $$;
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+
+-- ---------------------------------------------------------------------------
+-- K. Two booked jobs that become one keep the office's choices of both
+-- ---------------------------------------------------------------------------
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(93100, 'PL-611', current_date - 20, '63 Sample Row', pg_temp.one(93100, 'Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'),
+  pg_temp.pr(93101, 'PL-611', current_date - 10, '63 Sample Row', pg_temp.one(93101, 'Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}'))) as k1 \gset
+select pg_temp.choose('9315', 93100) as k2 \gset
+select pg_temp.choose('9316', 93101) as k3 \gset
+select set_config('pl.jk1', pg_temp.job_of('9315')::text, false), set_config('pl.jk2', pg_temp.job_of('9316')::text, false);
+do $$ begin
+  assert pg_temp.links('9315') = '93100:sold:office' and pg_temp.links('9316') = '93101:sold:office', 'the office chose one for each job';
+end $$;
+-- ServiceMinder moves the second booking to the day after the first: Koala makes the two jobs one.
+select pg_temp.pl_book('9316', 'PL-611', 11, '63 Sample Row');
+select pg_temp.pl_import() is not null as merged \gset
+select set_config('pl.rows', pg_temp.rows_md5(), false);
+do $$ begin
+  assert pg_temp.job_of('9315') = pg_temp.job_of('9316') and pg_temp.job_of('9315') = current_setting('pl.jk1')::uuid
+     and not exists (select 1 from jobs where id = current_setting('pl.jk2')::uuid), 'one job now: the first one stays';
+  assert pg_temp.links('9315') = '93100:sold:office,93101:sold:office' and pg_temp.sold_total('9315') = 3900.00,
+    'both of the office''s choices on it: 2,700.00 + 1,200.00: ' || pg_temp.links('9315');
+  assert (select count(*) from audit_log where action = 'serviceminder.proposal_choices_moved' and row_id = current_setting('pl.jk1')
+            and context->>'from_job' = current_setting('pl.jk2') and context->'moved' @> '[{"proposal_id": 93101, "state": "sold", "set_by": "office"}]') = 1,
+    'the move is audited on the job that stays';
+end $$;
+select pg_temp.apply('[]') as k4 \gset
+do $$ begin
+  assert pg_temp.links('9315') = '93100:sold:office,93101:sold:office' and pg_temp.sold_total('9315') = 3900.00,
+    'and the next update keeps them: ' || pg_temp.links('9315');
+  assert pg_temp.rows_md5() = current_setting('pl.rows'), 'no quote, appointment, job or booking changed by the proposals';
+end $$;
+-- Koala's own sale on the job that stays, the office's choice on the one that goes: both stay sold.
+select pg_temp.pl_book('9317', 'PL-612', 10, '65 Sample Row');
+select pg_temp.pl_book('9318', 'PL-612', 25, '65 Sample Row');
+select pg_temp.pl_import() is not null as booked_k2 \gset
+select set_config('pl.rows', pg_temp.rows_md5(), false);
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(93110, 'PL-612', current_date - 20, '65 Sample Row', pg_temp.one(93110, 'Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'))) as k5 \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(93111, 'PL-612', current_date - 1, '65 Sample Row', pg_temp.one(93111, 'Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}'))) as k6 \gset
+select pg_temp.choose('9318', 93111) as k7 \gset
+select set_config('pl.jk3', pg_temp.job_of('9317')::text, false), set_config('pl.jk4', pg_temp.job_of('9318')::text, false);
+do $$ begin
+  assert pg_temp.links('9317') = '93110:sold:koala' and pg_temp.links('9318') = '93111:sold:office',
+    'Koala sold the attic on the first job, the office chose the crawl space for the second: ' || pg_temp.links('9317') || ' / ' || pg_temp.links('9318');
+end $$;
+select pg_temp.pl_book('9318', 'PL-612', 11, '65 Sample Row');
+select pg_temp.pl_import() is not null as merged_k2 \gset
+select set_config('pl.rows', pg_temp.rows_md5(), false);
+select pg_temp.apply('[]') as k8 \gset
+do $$ begin
+  assert pg_temp.job_of('9317') = pg_temp.job_of('9318') and pg_temp.job_of('9317') = current_setting('pl.jk3')::uuid, 'one job now';
+  assert pg_temp.links('9317') = '93110:sold:office,93111:sold:office' and pg_temp.sold_total('9317') = 3900.00,
+    'both sales stay on it, after the next update too: ' || pg_temp.links('9317');
+  assert (select count(*) from audit_log where action = 'serviceminder.proposal_choices_moved' and row_id = current_setting('pl.jk3')
+            and context->>'from_job' = current_setting('pl.jk4') and context->'moved' = '[{"proposal_id": 93111, "state": "sold", "set_by": "office"}]'
+            and context->'kept_as_office' = '[93110]') = 1,
+    'audited: the office''s choice moved, Koala''s sale kept beside it as the office''s';
+end $$;
+-- A job deleted outright (no job takes its bookings): the office's choices go with it, audited.
+delete from jobs where id = current_setting('pl.jk3')::uuid;
+select set_config('pl.rows', pg_temp.rows_md5(), false);
+do $$ begin
+  assert not exists (select 1 from serviceminder_job_proposals where job_id = current_setting('pl.jk3')::uuid), 'nothing left of the job';
+  assert (select context->'choices' from audit_log where action = 'serviceminder.proposal_choices_dropped' and row_id = current_setting('pl.jk3'))
+       = '[{"proposal_id": 93110, "state": "sold"}, {"proposal_id": 93111, "state": "sold"}]',
+    'the office''s choices that went with it are audited';
 end $$;
 
 -- ---------------------------------------------------------------------------
