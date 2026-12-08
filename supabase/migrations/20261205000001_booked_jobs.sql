@@ -15,25 +15,25 @@
 --     a booking with no unit joins one unit's job, never two units'), and a booking ServiceMinder
 --     moves to another house, unit or customer leaves its job for the job of its own install, or a
 --     job of its own (split_booking_elsewhere; the day a started job began on stays, flagged). The
---     bookings of an import are put on jobs at commit, oldest first, then merged as below, so a file
---     gives the same jobs whatever order its rows are in, and the migration's backfill gives the
---     jobs a first import gives. A completed job or one the office cancelled never takes a new booking,
---     and a job under way (started, or its booked days over when the booking came in) takes only a
---     day that carries the install on (booked_job_takes: within 2 working days of its last day, so
---     a Monday carries a Friday on): a return visit is a job of its own. Completing or cancelling a
---     job lets a booking after the work go to a job of its own (split_booked_job), and so does
---     ServiceMinder moving a completed job's booking past its work, or changing it after Complete
---     (to the next day, longer, another crew) so that its days run past the day of the work
---     (booking_after_work, job_bookings.changed_at; one the job keeps, its only booking, reaches the
---     crew's phone as a booked install, and the job is flagged for the office). On Complete, a
---     booking of another crew on a later day (a second crew's day still to come) goes to a job of
---     its own too, which that crew starts. Two jobs of one install that come within 7 days of one
---     another (a moved day, a job reopened beside one booked meanwhile) become one while neither is
---     started, as a first import makes them, and a started job takes a later job of its install
---     once a day booked between carries it on, or a job not started that falls on its days,
---     whichever begins first (merge_booked_job). The job that stays remembers the other's id
---     (merged_job_ids): a crew phone that still holds it sends its actuals and blower door tests
---     there (booked_job_forward).
+--     bookings of an import are put on jobs at commit, oldest first, then merged as below, so a
+--     file gives the same jobs whatever order its rows are in, and the migration's backfill gives
+--     the jobs a first import gives. A completed job or one the office cancelled never takes a new
+--     booking, and a job under way (started, or its booked days over when the booking came in)
+--     takes only a day that carries the install on (booked_job_takes: within 2 working days of its
+--     last day, so a Monday carries a Friday on): a return visit is a job of its own. Completing or
+--     cancelling a job lets a booking after the work go to a job of its own (split_booked_job), and
+--     so does ServiceMinder moving a completed job's booking past its work, or changing it after
+--     Complete (to the next day, longer, another crew) so that its days run past the day of the
+--     work (booking_after_work, job_bookings.changed_at; one the job keeps, its only booking,
+--     reaches the crew's phone as a booked install, and the job is flagged for the office). On
+--     Complete, a booking of another crew on a later day (a second crew's day still to come) goes
+--     to a job of its own too, which that crew starts. Two jobs of one install that come within 7
+--     days of one another (a moved day, a job reopened beside one booked meanwhile) become one
+--     while neither is started, as a first import makes them, and a started job takes a later job
+--     of its install once a day booked between carries it on, or a job not started that falls on
+--     its days, whichever begins first (merge_booked_job). The job that stays remembers the
+--     other's id (merged_job_ids): a crew phone that still holds it sends its actuals and blower
+--     door tests there (booked_job_forward).
 --   * The job's date, days and crew follow its bookings still booked (read-only in Koala): the
 --     first New York day, every day they cover (a booking lasting "2 days" covers two), the crew of
 --     the earliest one that names a crew. A started job keeps its first day and crew for the
@@ -612,8 +612,9 @@ revoke all on function booked_job_forward(uuid) from public, anon, authenticated
 -- brought back beside the job the crew started meanwhile), the two become one, while at most one is
 -- started and at most one has a quote and their bookings still booked are at one place
 -- (booking_same_place: never two units of a house), unless the office made them two jobs
--- (split_job_booking: one per signed quote). The bookings of the later job go on the earlier one (on the started one; else
--- on the one with the quote, if either has it; on p_job when p_keep, as the office's Reopen does);
+-- (split_job_booking: one per signed quote). The bookings of the later job go on the earlier one
+-- (on the started one; else on the one with the quote, if either has it; on p_job when p_keep, as
+-- the office's Reopen does);
 -- the emptied job, which has no actuals and no blower door test on the server, is removed, its
 -- notes for the crew kept on the job that stays, and its id too (merged_job_ids): a crew phone
 -- that still holds it, with actuals or a test typed offline, sends them to the job that stays
