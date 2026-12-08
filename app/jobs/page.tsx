@@ -404,12 +404,13 @@ function Finished({ row: r }: { row: Row }) {
 }
 
 function Price({ row: r }: { row: Row }) {
-  if (r.price === null) return <span className="text-[15px] font-semibold text-ink-3">{r.noQuote ? 'No quote yet' : 'No price'}</span>;
+  const price = r.price;
+  if (price === null) return <span className="text-[15px] font-semibold text-ink-3">{r.noQuote ? 'No quote yet' : 'No price'}</span>;
   return (
     <span className="inline-flex flex-col items-end gap-1" data-testid={r.soldInServiceMinder ? 'sold-in-serviceminder-price' : undefined}>
       <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
         <span className="sr-only">{r.soldInServiceMinder ? 'Sold in ServiceMinder for ' : 'Signed price '}</span>
-        {formatMoney(r.price)}
+        {formatMoney(price)}
       </span>
       {r.soldInServiceMinder ? (
         <span aria-hidden="true" className="sign-label text-ink-2 [--sign-size:11px]">

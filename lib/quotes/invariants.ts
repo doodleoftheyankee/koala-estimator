@@ -128,7 +128,7 @@ export const PRICE_SURFACES = {
     audience: 'office',
     reads: 'signed',
     file: 'app/jobs/page.tsx',
-    line: 335,
+    line: 413,
     snippet: '{formatMoney(price)}',
     how: 'formatter',
   },
