@@ -10,7 +10,7 @@
 // Every choice is kept by the updates.
 // The crew reads the scope from the same lines, without a price (crew_serviceminder_scope_view).
 import { Card, FileText, Icon, Tag, buttonClass } from '@/components/daymark';
-import { formatMoney } from '@/lib/format';
+import { formatMoney, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
 import type { JobSold, ProposalView, SoldEntry } from '@/lib/proposals/data';
 import { ActionForm } from '../../admin/pricing/ActionForm';
@@ -176,6 +176,11 @@ function ProposalBlock({ jobId, e, today, elsewhere }: { jobId: string; e: SoldE
               Chosen by the office
             </Tag>
           ) : null}
+          {e.gone ? (
+            <Tag tone="warn" wrap>
+              No longer in ServiceMinder
+            </Tag>
+          ) : null}
           {!e.inTotal ? (
             <Tag tone="warn" wrap>
               {notCounted(e)}
@@ -229,7 +234,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       {sold.possible.length ? (
         <div className="space-y-3 rounded-control border border-line bg-sunken p-3" data-testid="sold-possible">
           <p className="text-[16px] font-bold text-ink">
-            {sold.possible.length} accepted proposals could be this job&apos;s. Koala does not guess: choose the one that was sold.
+            {plural(sold.possible.length, 'accepted proposal')} could be this job&apos;s. Koala does not guess: choose the one that was sold.
           </p>
           <ul className="divide-y divide-line">
             {sold.possible.map((p) => (
@@ -276,11 +281,18 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
                   <p className="text-[15px] font-medium text-ink-2">
                     {[p.status, when(p, today), p.total === null ? null : price(p.total), `proposal ${p.id}`].filter(Boolean).join(' · ')}
                   </p>
-                  {sold.notThisJob.includes(p.id) ? (
-                    <p className="mt-1">
-                      <Tag tone="draft" wrap>
-                        Not this job (your choice)
-                      </Tag>
+                  {sold.notThisJob.includes(p.id) || p.gone ? (
+                    <p className="mt-1 flex min-w-0 flex-wrap gap-1.5">
+                      {sold.notThisJob.includes(p.id) ? (
+                        <Tag tone="draft" wrap>
+                          Not this job (your choice)
+                        </Tag>
+                      ) : null}
+                      {p.gone ? (
+                        <Tag tone="warn" wrap>
+                          No longer in ServiceMinder
+                        </Tag>
+                      ) : null}
                     </p>
                   ) : null}
                   {sold.elsewhere[p.id] ? (

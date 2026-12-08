@@ -43,6 +43,7 @@ const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
   bundleWith: null,
   linesRead: true,
   linesNote: null,
+  gone: false,
   lines: SAMPLE.map(([part, total, description], i) => ({ lineNo: i, part, description, notes: null, quantity: 1, unitPrice: total, total, internal: false, option: null, counted: true })),
   clientUrl: 'https://example.com/p/70001',
   role: 'sold',
@@ -154,6 +155,21 @@ describe('SoldCard', () => {
     expect(gone).toContain('total not known');
     expect(gone).not.toContain('Being read');
     expect(gone).not.toContain('being read');
+  });
+
+  it('says so when ServiceMinder no longer has a proposal whose lines were read, and asks about one possible proposal in the singular', () => {
+    const html = render(
+      sold({
+        sold: [entry({ gone: true, setBy: 'office' })],
+        others: [entry({ id: 70013, title: 'Deleted one', gone: true, role: 'sold' })],
+      }),
+    );
+    expect(html.slice(html.indexOf('data-proposal="70001"'))).toContain('No longer in ServiceMinder');
+    expect(html.slice(html.indexOf('data-other="70013"'))).toContain('No longer in ServiceMinder');
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    const one = render(sold({ sold: [], possible: [entry({ id: 70021, title: 'Attic, signed on paper' })], soldTotal: null }));
+    expect(one).toContain('1 accepted proposal could be this job');
+    expect(render(sold())).not.toContain('No longer in ServiceMinder');
   });
 
   it('a proposal that goes with sales on two jobs: listed, not counted, and the office puts it on one (asked first)', () => {

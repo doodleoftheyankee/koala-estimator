@@ -6293,7 +6293,37 @@ step("proposals: ServiceMinder refuses one proposal's lines: said once, not aske
   const row = ap.getByTestId('serviceminder-proposals').locator('xpath=..').locator('li[data-sm-proposal="70031"]');
   check(has(await row.innerText(), ['Robin Example', 'Total being read']), 'Estimates lists it, its total being read');
   await smControl({ scenario: { detailsRefused: [] } });
+  smProposalsNow = [...smProposalsNow, refusedOne];
   noConsoleErrors('a proposal whose lines ServiceMinder refuses');
+}
+
+step('proposals: ServiceMinder deletes a proposal Koala has read: the next full read leaves it off Estimates, and says so once');
+{
+  // The office deletes Casey Example's open proposal in ServiceMinder. The next update is a full one (the last was a day ago).
+  await smControl({ proposals: smProposalsNow.filter((p) => p.Id !== 70020), reset: false });
+  psql("update serviceminder_proposal_sync set full_at = full_at - interval '2 days'");
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments');
+  const bar = of.getByTestId('sync-bar');
+  await bar.getByRole('button', { name: 'Sync now' }).click();
+  await bar.getByText('ServiceMinder no longer has proposal 70020', { exact: false }).first().waitFor({ timeout: 90000 });
+  check(psql('select last_mode || \':\' || (gone_at is not null) from serviceminder_proposal_sync, serviceminder_proposals where id = 70020') === 'full:true', 'a full read found it gone');
+  check(psql("select count(*) from serviceminder_proposals where gone_at is not null") === '1', 'only that one');
+  await ap.goto(BASE + '/estimates');
+  const sec = ap.getByTestId('serviceminder-proposals').locator('xpath=..');
+  await sec.waitFor();
+  check((await sec.locator('li[data-sm-proposal="70020"]').count()) === 0 && (await sec.locator('li[data-sm-proposal="70001"]').count()) === 1, 'Estimates no longer lists it; the others stay');
+  await page.goto(BASE + '/estimates');
+  await page.getByRole('heading', { level: 1 }).first().waitFor();
+  check((await page.getByTestId('serviceminder-proposals').count()) === 0, "the estimator's list (their visit's customer had only that one) is gone with it");
+  // Said once: the next update has nothing to say.
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments');
+  await of.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click();
+  await of.getByTestId('sync-bar').getByText('Proposals: 0 new', { exact: false }).first().waitFor({ timeout: 90000 });
+  await of.reload();
+  check((await of.getByTestId('sync-proposals-problem').count()) === 0, 'and the status bar has nothing more to say');
+  noConsoleErrors('a proposal deleted in ServiceMinder');
 }
 
 step('automatic updates: the office sees the status only; an estimator and a crew see none of it');

@@ -59,6 +59,7 @@ interface Stored {
   refused_at?: string | null;
   gone?: boolean;
   seen?: number;
+  accepted_on?: string | null;
 }
 
 interface Fake extends Store {
@@ -114,7 +115,8 @@ function fakeStore(log: string[] = []): Fake {
       return { items, count: askable.length, refused: items.filter((h) => refusedAt(h.id) !== null).map((h) => h.id), waiting: waiting.slice(0, limit), waitingCount: waiting.length };
     },
     // As serviceminder_proposals_apply: added, changed, unchanged; lines kept when not sent; details
-    // refused remembered; gone when a complete full read did not list one whose details were refused.
+    // refused remembered; gone when a complete full read did not list one it would have (open, or
+    // accepted after its window's first day, or one without its lines whose details were refused).
     apply: async (run, proposals, meta) => {
       if (f.applyFails) throw new Error('the database said no');
       f.log.push('proposals.apply');
@@ -135,6 +137,7 @@ function fakeStore(log: string[] = []): Fake {
           refused_at: p.lines !== null ? null : (s?.refused_at ?? null),
           gone: false,
           seen: clock.t,
+          accepted_on: p.accepted_on,
         });
         f.heads.set(p.id, { ...p, lines: null, total: null, lines_stale: undefined });
       }
@@ -145,7 +148,8 @@ function fakeStore(log: string[] = []): Fake {
       const goneIds: number[] = [];
       if (meta.full_read_since) {
         for (const [id, s] of f.stored) {
-          if (!s.gone && !s.lines_read && s.refused_at && (s.seen ?? 0) < Date.parse(meta.full_read_since)) {
+          const wouldList = s.is_open || (!!s.accepted_on && !!meta.window_from && s.accepted_on > meta.window_from) || (!s.lines_read && !!s.refused_at);
+          if (!s.gone && wouldList && (s.seen ?? 0) < Date.parse(meta.full_read_since)) {
             f.stored.set(id, { ...s, gone: true });
             goneIds.push(id);
           }
@@ -214,8 +218,8 @@ describe('runProposalsStep', () => {
     expect(sent(70001).total).toBe(4510);
     expect(sent(70001).lines).toHaveLength(11);
     expect(JSON.stringify(store.applied)).not.toMatch(/cost/i);
-    // A complete full read: it also says when it started (one whose details were refused and that it did not list is gone).
-    expect(store.applied.at(-1)!.meta).toEqual({ relink: true, open_ids: [70002, 70004], full_read_since: AS_OF });
+    // A complete full read: it also says when it started and the first day it asked for (one it did not list and would have is gone).
+    expect(store.applied.at(-1)!.meta).toEqual({ relink: true, open_ids: [70002, 70004], full_read_since: AS_OF, window_from: '2026-06-11' });
     expect(store.finished).toHaveLength(1);
     expect(store.finished[0]!.result).toEqual({
       mode: 'full',
@@ -459,7 +463,7 @@ describe('runProposalsStep', () => {
   it('links the jobs even when nothing came (a job may have moved)', async () => {
     mock.set({ proposals: [] });
     await step();
-    expect(store.applied).toEqual([{ run: 'r1', proposals: [], meta: { relink: true, open_ids: [], full_read_since: AS_OF } }]);
+    expect(store.applied).toEqual([{ run: 'r1', proposals: [], meta: { relink: true, open_ids: [], full_read_since: AS_OF, window_from: '2026-06-11' } }]);
   });
 });
 
@@ -469,7 +473,7 @@ function goneHead(id: number, contactId: string, accepted: string) {
   const n = normalizeProposal(smProposal({ id, contactId, accepted, lines: [smLine(0, 'Fiberglass', 1000, 'Attic 500SQFT')] }), { timeZone: NY })!;
   const head: NormalizedProposal = { ...n, lines: null, total: null };
   store.heads.set(id, head);
-  store.stored.set(id, { head_hash: head.head_hash, lines_read: false, is_open: false, total: null });
+  store.stored.set(id, { head_hash: head.head_hash, lines_read: false, is_open: false, total: null, accepted_on: head.accepted_on });
 }
 
 describe('details ServiceMinder refuses', () => {
@@ -504,7 +508,7 @@ describe('details ServiceMinder refuses', () => {
       mode: 'full',
       status: 'partial',
       error_kind: 'proposals_gone',
-      error: 'ServiceMinder no longer has proposal 70003: its lines cannot be read.',
+      error: 'ServiceMinder no longer has proposal 70003: Koala stops reading it and links it to no job by itself.',
       counts: { details_left: 0, details_waiting: 0, gone: 1 },
     });
     expect(store.stored.get(70003)).toMatchObject({ gone: true, lines_read: false });
@@ -520,8 +524,9 @@ describe('details ServiceMinder refuses', () => {
 
   it('every details request counts toward the limit and is spaced, refused or not; those a complete full read no longer lists are gone at once', async () => {
     await step();
-    // 150 proposals Koala has without their lines, gone from ServiceMinder (a booked job's customer, accepted: first in line)...
-    for (let i = 0; i < 150; i += 1) goneHead(78000 + i, '506', '2026-12-07');
+    // 150 proposals Koala has without their lines, gone from ServiceMinder (a booked job's customer, accepted: first in
+    // line). Accepted before the full read's window, so only their refused details tell Koala they are gone...
+    for (let i = 0; i < 150; i += 1) goneHead(78000 + i, '506', '2026-01-15');
     // ...and 100 that ServiceMinder still has.
     const extra = Array.from({ length: 100 }, (_, i) => smProposal({ id: 79000 + i, contactId: 700 + i, accepted: '2026-11-20', lines: [smLine(0, 'Batts', 500, 'Garage 200SQFT')] }));
     mock.set({ proposals: [...FIVE, ...extra] });
@@ -550,10 +555,29 @@ describe('details ServiceMinder refuses', () => {
     const full = await step();
     expect(details()).toEqual([]);
     expect(full.ran && full.result).toMatchObject({ mode: 'full', status: 'partial', error_kind: 'proposals_gone', counts: { gone: 150, details_left: 0 } });
-    expect(full.ran && full.result.error).toBe('ServiceMinder no longer has 150 proposals (78000, 78001, 78002, 78003, 78004 and 145 more): their lines cannot be read.');
+    expect(full.ran && full.result.error).toBe(
+      'ServiceMinder no longer has 150 proposals (78000, 78001, 78002, 78003, 78004 and 145 more): Koala stops reading them and links them to no job by itself.',
+    );
     clock.t += 60 * 60_000;
     mock.state.calls = [];
     expect(await step()).toMatchObject({ ran: true, result: { status: 'ok', error: null } });
+    expect(details()).toEqual([]);
+  });
+
+  it('one accepted in the full read\'s window, or open, that a complete full read does not list is gone at once, never left over', async () => {
+    await step({ deps: { store, maxDetails: 2, spacingMs: 100 } });
+    // ServiceMinder deletes 70005 (accepted, its lines not read yet) and 70004 (open, its lines not read yet).
+    mock.set({ proposals: FIVE.filter((p) => p.Id !== 70005 && p.Id !== 70004) });
+    clock.t += 25 * 60 * 60_000;
+    mock.state.calls = [];
+    const full = await step({ deps: { store, maxDetails: 2, spacingMs: 100 } });
+    // Asked for the lines Koala still lacks (two a run, those listed first), then found gone: never "left".
+    expect(full.ran && full.result).toMatchObject({ mode: 'full', status: 'partial', error_kind: 'proposals_gone', counts: { gone: 2, details_left: 0 } });
+    expect(full.ran && full.result.error).toBe('ServiceMinder no longer has 2 proposals (70004, 70005): Koala stops reading them and links them to no job by itself.');
+    expect([70004, 70005].map((id) => store.stored.get(id)?.gone)).toEqual([true, true]);
+    clock.t += 60 * 60_000;
+    mock.state.calls = [];
+    expect(await step()).toMatchObject({ ran: true, result: { status: 'ok', error: null, counts: { gone: 0, details_left: 0 } } });
     expect(details()).toEqual([]);
   });
 
@@ -574,6 +598,87 @@ describe('details ServiceMinder refuses', () => {
     expect(out.ran && out.result.counts!.details).toBe(1);
     // Within the proposals' time: about 40 s of requests at most (each 250 ms, 100 ms apart).
     expect(details().length).toBeLessThanOrEqual(100);
+  });
+});
+
+describe('one proposal whose details always fail', () => {
+  /** ServiceMinder answers proposal 70001's details with this, every time; every other request as usual. */
+  const failing =
+    (answer: () => Response): typeof fetch =>
+    async (url, init) => {
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      if (String(url).endsWith('/api/proposal/details') && Number(body.Id) === 70001) {
+        mock.state.calls.push({ path: '/api/proposal/details', body } as never);
+        return answer();
+      }
+      return fetch(url, init);
+    };
+  const json = (status: number, body: unknown) => () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const answers: Array<[string, () => Response, string]> = [
+    ['an HTTP 500 for that one proposal', () => new Response('Internal Server Error', { status: 500 }), 'ServiceMinder had trouble sending its proposal 70001 (HTTP 500).'],
+    ['an answer without the proposal', json(200, { ResultCode: 0, Message: null }), "ServiceMinder's answer for proposal 70001 could not be read (not what its API sends)."],
+    [
+      'a refusal whose words have "rate" inside a word',
+      json(200, { ResultCode: 1, Message: 'Unable to generate the proposal.' }),
+      'ServiceMinder refused its proposal 70001. ServiceMinder said: "Unable to generate the proposal."',
+    ],
+  ];
+  for (const [name, answer, said] of answers) {
+    it(`${name}: the others' lines are read; that one waits a day, goes last, and is said once`, async () => {
+      const api = { baseUrl, fetch: failing(answer), now: () => clock.t, sleep: async (ms: number) => void (clock.t += ms) };
+      const first = await step({ trigger: 'cron', api });
+      expect(details()).toEqual([70001, 70004, 70002, 70005, 70003]);
+      expect(first.ran && first.result).toMatchObject({
+        status: 'partial',
+        error_kind: 'details_refused',
+        error: `${said} Koala asks for its lines again tomorrow.`,
+        counts: { details: 4, details_left: 0, details_refused: 1 },
+      });
+      expect([70002, 70003, 70004, 70005].every((id) => store.stored.get(id)?.lines_read)).toBe(true);
+      expect(store.stored.get(70001)).toMatchObject({ lines_read: false, refusals: 1 });
+      // The updates that day ask for nothing; the next day's asks for it once more, after the others.
+      for (const hours of [1, 2, 3]) {
+        clock.t = NOW.getTime() + hours * 60 * 60_000;
+        mock.state.calls = [];
+        const later = await step({ trigger: 'cron', api });
+        expect(details()).toEqual([]);
+        expect(later.ran && later.result).toMatchObject({ status: 'ok', error: null, counts: { details_waiting: 1, details_left: 0 } });
+      }
+      clock.t = NOW.getTime() + 26 * 60 * 60_000;
+      mock.state.calls = [];
+      const nextDay = await step({ trigger: 'cron', api });
+      expect(details()).toEqual([70001]);
+      expect(nextDay.ran && nextDay.result).toMatchObject({ mode: 'full', status: 'partial', counts: { details_refused: 1, details_left: 0 } });
+      expect(store.stored.get(70001)).toMatchObject({ lines_read: false, refusals: 2 });
+    });
+  }
+
+  it('two of them failing in a row: ServiceMinder may be down, so the update stops there (both wait a day)', async () => {
+    const down: typeof fetch = async (url, init) => {
+      if (String(url).endsWith('/api/proposal/details')) {
+        mock.state.calls.push({ path: '/api/proposal/details', body: JSON.parse(String(init?.body)) } as never);
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      return fetch(url, init);
+    };
+    const out = await step({ trigger: 'cron', api: { baseUrl, fetch: down, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
+    expect(details()).toEqual([70001, 70004]);
+    expect(out.ran && out.result).toMatchObject({ status: 'partial', error_kind: 'lines_left', counts: { details: 0, details_refused: 2, details_left: 3 } });
+    expect(out.ran && out.result.error).toContain('The last one asked: ServiceMinder had trouble sending its proposal 70004 (HTTP 503).');
+  });
+
+  it('ServiceMinder asking Koala to slow down stops the update at once, and that proposal is not held back', async () => {
+    const busy: typeof fetch = async (url, init) => {
+      if (String(url).endsWith('/api/proposal/details')) {
+        mock.state.calls.push({ path: '/api/proposal/details', body: JSON.parse(String(init?.body)) } as never);
+        return new Response('Too Many Requests', { status: 429 });
+      }
+      return fetch(url, init);
+    };
+    const out = await step({ trigger: 'cron', api: { baseUrl, fetch: busy, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
+    expect(details()).toEqual([70001]);
+    expect(out.ran && out.result).toMatchObject({ status: 'partial', error_kind: 'lines_left', counts: { details: 0, details_refused: 0, details_left: 5 } });
+    expect(store.stored.get(70001)).toMatchObject({ lines_read: false, refusals: 0 });
   });
 });
 

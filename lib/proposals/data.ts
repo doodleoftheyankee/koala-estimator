@@ -99,6 +99,8 @@ export interface ProposalView {
    * or ServiceMinder no longer has it (they cannot be read). Null: they come with the next update.
    */
   linesNote: 'refused' | 'gone' | null;
+  /** ServiceMinder no longer has it (deleted there): a complete full read did not list it. */
+  gone: boolean;
   lines: SoldLine[];
   /** The customer's link to view and accept it (owner and office only). */
   clientUrl: string | null;
@@ -131,6 +133,7 @@ function toView(r: z.infer<typeof proposalRow>): ProposalView {
     bundleWith: r.bundle_with ?? null,
     linesRead: r.lines_read === true,
     linesNote: r.lines_read === true ? null : r.gone_at ? 'gone' : r.details_refused_at ? 'refused' : null,
+    gone: !!r.gone_at,
     lines: [...(r.lines ?? [])]
       .sort((a, b) => a.line_no - b.line_no)
       .map((l) => ({
@@ -325,13 +328,17 @@ export interface EstimateProposals {
   error: string | null;
 }
 
-/** The open and accepted proposals, newest first (owner and office: every one; an estimator: their visits' customers'). */
+/**
+ * The open and accepted proposals ServiceMinder still has (not gone), newest first (owner and office:
+ * every one; an estimator: their visits' customers').
+ */
 export async function loadEstimateProposals(db: Db, limit = 50): Promise<EstimateProposals> {
   try {
     const res = await db
       .from('serviceminder_proposals')
       .select(PROPOSAL_SELECT.replace(/, lines:[^)]*\)/, ''), { count: 'exact' })
       .or('is_open.is.true,accepted_on.not.is.null')
+      .is('gone_at', null)
       .order('proposal_date', { ascending: false, nullsFirst: false })
       .order('id', { ascending: false })
       .limit(limit);

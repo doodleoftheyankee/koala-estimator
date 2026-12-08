@@ -8,7 +8,9 @@
 // Errors come back as HTTP 200 with ResultCode 1 and a Message. ServiceMinder's API guidelines: page
 // one after another (never in parallel), Take at most 500, back off on errors, never fetch the same
 // record again and again. Nothing here writes anything, and nothing throws: every failure is an
-// answer. The key is sent only in request bodies and never put in a message. With a deadline (the
+// answer, and a proposal's details say whether the failure is that proposal's own (its answer was an
+// error, unreadable, or too slow) or ServiceMinder's as a whole (busy, unreachable, the key refused,
+// out of time): the one is set aside, the other stops the asking. The key is sent only in request bodies and never put in a message. With a deadline (the
 // proposals' share of an update), no request starts after it and none may run past it.
 import { cleanMessage, type ServiceMinderError, type ServiceMinderErrorKind } from '@/lib/appointments/sync/api';
 
@@ -71,10 +73,15 @@ function failedCode(code: unknown): boolean {
   return true;
 }
 
-function classify(message: string | null): ServiceMinderErrorKind {
+/**
+ * What a ResultCode 1 message means. Busy only for whole words that ask to slow down ("Too many
+ * requests", "Rate limit exceeded", "throttled"): "generate", "separate" or "unlimited" is no such
+ * request, and reading one as busy would stop every update at that one proposal.
+ */
+export function classify(message: string | null): ServiceMinderErrorKind {
   const m = message ?? '';
   if (/api ?key|apikey|unauthori[sz]ed|authenticat|invalid key|key (is )?(invalid|expired|revoked|disabled)/i.test(m)) return 'bad_key';
-  if (/too many|rate|limit|throttl/i.test(m)) return 'busy';
+  if (/\btoo many\b|\brate[ -]?limit|\b(request|call|usage|api) limit\b|\blimit (was |has been )?(exceeded|reached)\b|\bthrottl|\bslow down\b/i.test(m)) return 'busy';
   return 'refused';
 }
 
@@ -89,13 +96,24 @@ function words(kind: ServiceMinderErrorKind, message: string | null, what: strin
   }
 }
 
-type Answer = { ok: true; json: unknown } | { ok: false; error: ServiceMinderError };
+/**
+ * A failed answer: record says it is this request's own (its answer was an error, unreadable, cut off
+ * or too slow), not ServiceMinder's as a whole (busy, unreachable, the key refused, out of time).
+ */
+type Failed = { ok: false; error: ServiceMinderError; record: boolean };
+type Answer = { ok: true; json: unknown } | Failed;
 
-/** One POST, its JSON answer, or an error in plain words. Never throws. */
-async function post(deps: ProposalApiDeps, path: string, body: Obj, apiKey: string, what: string): Promise<Answer> {
+/**
+ * One POST, its JSON answer, or an error in plain words. Never throws. one: the request is about one
+ * record (a proposal's details): a failure of its own answer is said as that record's, without
+ * "Koala tries again later" (the caller says when).
+ */
+async function post(deps: ProposalApiDeps, path: string, body: Obj, apiKey: string, what: string, one = false): Promise<Answer> {
   const doFetch = deps.fetch ?? fetch;
   const left = timeLeft(deps);
-  if (left === null) return { ok: false, error: { kind: 'unavailable', message: tooLong(what) } };
+  const later = one ? '' : ' Koala tries again later.';
+  const fail = (kind: ServiceMinderErrorKind, message: string, record: boolean): Failed => ({ ok: false, error: { kind, message }, record });
+  if (left === null) return fail('unavailable', tooLong(what), false);
   let res: Response;
   try {
     res = await doFetch(`${deps.baseUrl.replace(/\/+$/, '')}${path}`, {
@@ -106,38 +124,38 @@ async function post(deps: ProposalApiDeps, path: string, body: Obj, apiKey: stri
       cache: 'no-store',
     });
   } catch (e) {
-    if (e instanceof Error && e.name === 'TimeoutError') {
-      return { ok: false, error: { kind: 'unavailable', message: `${SM} took too long to answer (its ${what}). Koala tries again later.` } };
-    }
-    return { ok: false, error: { kind: 'unavailable', message: `${SM} could not be reached for its ${what}. Koala tries again later.` } };
+    // Too slow: this answer's (a proposal too big to send in time is set aside, not asked for first
+    // at every update). Not reached at all: ServiceMinder's.
+    if (e instanceof Error && e.name === 'TimeoutError') return fail('unavailable', `${SM} took too long to answer (its ${what}).${later}`, true);
+    return fail('unavailable', `${SM} could not be reached for its ${what}. Koala tries again later.`, false);
   }
   let text: string;
   try {
     text = await res.text();
   } catch {
-    return { ok: false, error: { kind: 'unavailable', message: `${SM}'s answer (its ${what}) was cut off. Koala tries again later.` } };
+    return fail('unavailable', `${SM}'s answer (its ${what}) was cut off.${later}`, true);
   }
   const creds = { apiKey, userId: '' };
-  if (res.status === 401 || res.status === 403) return { ok: false, error: { kind: 'bad_key', message: words('bad_key', null, what) } };
-  if (res.status === 429) return { ok: false, error: { kind: 'busy', message: words('busy', null, what) } };
-  if (res.status === 404 || res.status === 405 || res.status === 501) {
-    return { ok: false, error: { kind: 'refused', message: `${SM} does not offer its ${what} here (HTTP ${res.status}).` } };
-  }
+  if (res.status === 401 || res.status === 403) return fail('bad_key', words('bad_key', null, what), false);
+  if (res.status === 429) return fail('busy', words('busy', null, what), false);
+  if (res.status === 404 || res.status === 405 || res.status === 501) return fail('refused', `${SM} does not offer its ${what} here (HTTP ${res.status}).`, true);
   if (res.status >= 500) {
-    return { ok: false, error: { kind: 'unavailable', message: `${SM} is having trouble right now (HTTP ${res.status}). Koala tries again later.` } };
+    return one
+      ? fail('unavailable', `${SM} had trouble sending its ${what} (HTTP ${res.status}).`, true)
+      : fail('unavailable', `${SM} is having trouble right now (HTTP ${res.status}). Koala tries again later.`, true);
   }
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
-    return { ok: false, error: { kind: 'unavailable', message: `${SM}'s answer (its ${what}) could not be read (not what its API sends). Koala tries again later.` } };
+    return fail('unavailable', `${SM}'s answer (its ${what}) could not be read (not what its API sends).${later}`, true);
   }
   if (isObj(json) && (res.status >= 400 || failedCode(pick(json, 'ResultCode')))) {
     const m = cleanMessage(pick(json, 'Message'), creds);
     const kind = classify(m);
-    return { ok: false, error: { kind, message: words(kind, m, what) } };
+    return fail(kind, words(kind, m, what), kind === 'refused');
   }
-  if (res.status >= 400) return { ok: false, error: { kind: 'refused', message: words('refused', null, what) } };
+  if (res.status >= 400) return fail('refused', words('refused', null, what), true);
   return { ok: true, json };
 }
 
@@ -199,18 +217,23 @@ export async function queryProposals(apiKey: string, q: ProposalQuery, deps: Pro
   return { ok: true, proposals: [...seen.values()], count, complete: true, incomplete: null, pages };
 }
 
-export type DetailsOutcome = { ok: true; proposal: Obj } | { ok: false; error: ServiceMinderError };
+/**
+ * A proposal with its lines, or why not: record says the failure is that proposal's own (its answer
+ * was refused, an error, unreadable or too slow: set it aside and ask for the next one), not
+ * ServiceMinder's as a whole (busy, unreachable, the key refused, out of time: ask for no more now).
+ */
+export type DetailsOutcome = { ok: true; proposal: Obj } | { ok: false; error: ServiceMinderError; record: boolean };
 
 /** One proposal with its lines. */
 export async function proposalDetails(apiKey: string, id: number, deps: ProposalApiDeps): Promise<DetailsOutcome> {
-  const a = await post(deps, '/api/proposal/details', { Id: id }, apiKey, `proposal ${id}`);
+  const a = await post(deps, '/api/proposal/details', { Id: id }, apiKey, `proposal ${id}`, true);
   if (!a.ok) return a;
   const o = isObj(a.json) ? a.json : null;
   // The answer is the proposal itself (documented), or the proposal inside it.
   const inner = o ? pick(o, 'Proposal') : undefined;
   const p = isObj(inner) ? inner : o;
   if (!p || idOf(p) === null) {
-    return { ok: false, error: { kind: 'unavailable', message: `${SM}'s answer for proposal ${id} could not be read (not what its API sends).` } };
+    return { ok: false, record: true, error: { kind: 'unavailable', message: `${SM}'s answer for proposal ${id} could not be read (not what its API sends).` } };
   }
   return { ok: true, proposal: p };
 }

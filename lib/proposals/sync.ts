@@ -24,11 +24,15 @@ import 'server-only';
 //     the lines: a field they leave out or send empty (the Contact) keeps what the list said (or, for
 //     one not listed this time, what Koala has), and the proposal's head (what tells a change) is the
 //     list's (or Koala's).
-//     Details ServiceMinder refuses are remembered (serviceminder_proposals_apply, details_refused):
-//     that one is asked for again at most once a day (REFUSED_WAIT_MS), said once when refused, and
-//     not counted as left meanwhile. A complete full read that no longer lists one whose details
-//     were refused: ServiceMinder no longer has it (gone, said once); its lines are not asked for
-//     again unless ServiceMinder lists it again.
+//     Details ServiceMinder will not send for one proposal (refused, an error or an unreadable
+//     answer for that proposal alone, or too slow) are remembered (serviceminder_proposals_apply,
+//     details_refused): that one is asked for again at most once a day (REFUSED_WAIT_MS), after every
+//     other proposal, said once, and not counted as left meanwhile; the next one is asked for. Only
+//     ServiceMinder as a whole stops the asking: busy (HTTP 429, or words that ask Koala to slow
+//     down), the key refused, not reached, out of time, or two proposals failing in a row (it may be
+//     down: both wait a day). A complete full read that no longer lists a proposal it would have
+//     (open, accepted in its window, or one whose details were refused): ServiceMinder no longer has
+//     it (gone, said once); it is not asked for again unless ServiceMinder lists it again.
 //  3. Saved through serviceminder_proposals_apply (the server, for the update holding the lock),
 //     which links them to booked jobs; then serviceminder_proposals_finish records what happened in
 //     plain words (counts only in the audit log).
@@ -59,6 +63,8 @@ const APPLY_CHUNK = 200;
 export const UNREAD_LOAD = 500;
 /** A proposal whose details ServiceMinder refused is asked for again after this long (at most once a day). */
 export const REFUSED_WAIT_MS = 24 * 60 * 60_000;
+/** Proposals in a row whose details failed (not refused) before the update stops asking: ServiceMinder may be down. */
+export const FAILED_IN_A_ROW = 2;
 
 export interface ProposalSyncState {
   changes_from: string | null;
@@ -99,8 +105,10 @@ export interface ApplyMeta {
   relink: boolean;
   /** The proposals whose details ServiceMinder refused this time. */
   details_refused?: number[];
-  /** This update read every list whole (a full read) and started then: one whose details were refused and that it did not list is gone. */
+  /** This update read every list whole (a full read) and started then: one it did not list and would have is gone. */
   full_read_since?: string;
+  /** With full_read_since: the first day that full read asked for (changed or accepted on or after it). */
+  window_from?: string;
 }
 
 export interface ApplyCounts {
@@ -235,13 +243,18 @@ interface Listed {
 }
 
 /** The lists a read asks for. */
+/** The first day a full read asks for: proposals changed or accepted on or after it (and every open one). */
+export function windowFrom(now: Date, timeZone: string): string {
+  return addDays(businessDate(now, timeZone) ?? now.toISOString().slice(0, 10), -PROPOSALS_WINDOW_DAYS);
+}
+
 export function readQueries(mode: 'full' | 'changes', state: ProposalSyncState | null, now: Date, timeZone: string): Listed[] {
   // What changed since the last complete read started, less an overlap.
   const changes: Listed[] = state?.changes_from
     ? [{ query: { Scope: 'all', UpdatedFrom: wallTime(new Date(at(state.changes_from) - CHANGES_OVERLAP_MS), timeZone), IncludeContact: true }, open: false, changed: true }]
     : [];
   if (mode === 'changes' && changes.length) return changes;
-  const since = addDays(businessDate(now, timeZone) ?? now.toISOString().slice(0, 10), -PROPOSALS_WINDOW_DAYS);
+  const since = windowFrom(now, timeZone);
   return [
     { query: { Scope: 'open', IncludeContact: true }, open: true, changed: false },
     { query: { Scope: 'all', UpdatedFrom: since, IncludeContact: true }, open: false, changed: false },
@@ -435,6 +448,7 @@ async function read(
   let details = 0;
   let stopped: string | null = null;
   let lastRefusal: string | null = null;
+  let failedInARow = 0;
   const refused: number[] = [];
   const got = new Map<number, NormalizedProposal>();
   for (const it of needs) {
@@ -444,16 +458,24 @@ async function read(
     asked += 1;
     const d = await proposalDetails(input.apiKey, it.n.id, api);
     if (!d.ok) {
-      // Busy, down, a key problem or out of time: stop asking this time. One proposal refused:
-      // remembered (asked for again in a day), go on.
-      if (d.error.kind !== 'refused') {
+      // ServiceMinder as a whole (busy, the key, not reached, out of time): stop asking this time;
+      // that proposal is not held back. That proposal's own answer (refused, an error, unreadable,
+      // too slow): remembered (asked for again in a day, after the others), and the next one is
+      // asked for. Two of them failing in a row (not refused): ServiceMinder may be down, stop.
+      if (!d.record) {
         stopped = d.error.message;
         break;
       }
       refused.push(it.n.id);
       lastRefusal = d.error.message;
+      failedInARow = d.error.kind === 'refused' ? 0 : failedInARow + 1;
+      if (failedInARow >= FAILED_IN_A_ROW) {
+        stopped = d.error.message;
+        break;
+      }
       continue;
     }
+    failedInARow = 0;
     details += 1;
     if (it.o === null) {
       // Not listed this time: its lines over what Koala has of it (its head, so nothing else changes).
@@ -479,10 +501,12 @@ async function read(
     // Koala's own that no list carried, now with their lines.
     ...needs.flatMap(({ n, o }) => (o === null && got.has(n.id) ? [got.get(n.id)!] : [])),
   ];
-  // Left for the next update: those asked for and not read (not refused: those wait a day), and
-  // those Koala has without their lines that were not even loaded.
-  const left = needs.filter((x) => !got.has(x.n.id) && !refusedSet.has(x.n.id)).length + Math.max(0, unread.count - unread.items.length);
-  // A complete full read: one whose details were refused, and that it did not list, is gone.
+  // Left for the next update: those asked for and not read (not refused: those wait a day; not found
+  // gone below), and those Koala has without their lines that were not even loaded.
+  const leftIds = needs.filter((x) => !got.has(x.n.id) && !refusedSet.has(x.n.id)).map((x) => x.n.id);
+  const notLoaded = Math.max(0, unread.count - unread.items.length);
+  let left = leftIds.length + notLoaded;
+  // A complete full read: one it did not list and would have (open, accepted in its window, or its details refused) is gone.
   const complete = g.complete && !g.error;
 
   // Saved in parts; the last part links them to the booked jobs (also when nothing came: a job may have moved).
@@ -498,7 +522,7 @@ async function read(
         relink: last,
         ...(last && fullOpen ? { open_ids: items.filter((x) => x.open).map((x) => x.n.id) } : {}),
         ...(last && refused.length ? { details_refused: refused } : {}),
-        ...(last && complete && mode === 'full' ? { full_read_since: input.asOf } : {}),
+        ...(last && complete && mode === 'full' ? { full_read_since: input.asOf, window_from: windowFrom(input.now, tz) } : {}),
       };
       const c = await store.apply(input.run, part, meta);
       counts.listed += c.listed;
@@ -515,6 +539,9 @@ async function read(
     return { ...failed('apply_failed', `Koala could not save the proposals: ${e instanceof Error ? e.message : String(e)}. The appointments are not affected.`), counts };
   }
   const gone = new Set(goneIds);
+  // Found gone: not left for the next update.
+  left = leftIds.filter((id) => !gone.has(id)).length + notLoaded;
+  counts.details_left = left;
   // Refused this time and not found gone: said once, asked for again tomorrow.
   const refusedNow = refused.filter((id) => !gone.has(id));
   counts.details_refused = refusedNow.length;
@@ -527,9 +554,9 @@ async function read(
     left ? `${plural(left, "proposal's lines", "proposals' lines")} come with the next update (${SM} is read a little at a time).` : null,
     stopped && left ? `The last one asked: ${stopped}` : null,
     refusedNow.length === 1 ? `${lastRefusal} Koala asks for its lines again tomorrow.` : null,
-    refusedNow.length > 1 ? `${SM} refused the details of ${refusedNow.length} proposals (${someIds(refusedNow)}): Koala asks for their lines again tomorrow. The last one: ${lastRefusal}` : null,
-    goneIds.length === 1 ? `${SM} no longer has proposal ${goneIds[0]}: its lines cannot be read.` : null,
-    goneIds.length > 1 ? `${SM} no longer has ${goneIds.length} proposals (${someIds(goneIds)}): their lines cannot be read.` : null,
+    refusedNow.length > 1 ? `${SM} did not send the details of ${refusedNow.length} proposals (${someIds(refusedNow)}): Koala asks for their lines again tomorrow. The last one: ${lastRefusal}` : null,
+    goneIds.length === 1 ? `${SM} no longer has proposal ${goneIds[0]}: Koala stops reading it and links it to no job by itself.` : null,
+    goneIds.length > 1 ? `${SM} no longer has ${goneIds.length} proposals (${someIds(goneIds)}): Koala stops reading them and links them to no job by itself.` : null,
   ].filter(Boolean);
   const kind = g.error ? 'incomplete' : left ? 'lines_left' : refusedNow.length ? 'details_refused' : goneIds.length ? 'proposals_gone' : 'incomplete';
   return {

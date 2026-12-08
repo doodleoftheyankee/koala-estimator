@@ -1,5 +1,6 @@
 // The Estimates page's "From ServiceMinder" section: the proposals the franchise writes in
-// ServiceMinder, open and accepted, newest first, read by the automatic updates (lib/proposals).
+// ServiceMinder, open and accepted, newest first, read by the automatic updates (lib/proposals). One
+// ServiceMinder no longer has (deleted there) is left out.
 // Each with its customer, what it is for, its status (as ServiceMinder writes it; accepted says
 // when) and its total. The owner and the office see every one, with a link to the booked job it was
 // sold on and to the customer's own copy; an estimator sees those of their own visits' customers,
@@ -55,7 +56,7 @@ export function ServiceMinderProposals({ list, staff, today }: { list: EstimateP
             <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
               <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
                 <span className="sr-only">Total </span>
-                {p.total === null ? <span className="text-[15px] font-semibold text-ink-3">{p.linesNote === 'gone' ? 'No longer in ServiceMinder' : 'Total being read'}</span> : formatMoney(p.total, { cents: 'always' })}
+                {p.total === null ? <span className="text-[15px] font-semibold text-ink-3">Total being read</span> : formatMoney(p.total, { cents: 'always' })}
               </span>
               {staff && p.jobId ? (
                 <Link href={`/jobs/${p.jobId}`} prefetch={false} className="inline-flex min-h-12 items-center font-bold text-ink underline underline-offset-4">

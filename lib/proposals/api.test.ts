@@ -106,6 +106,7 @@ describe('queryProposals', () => {
       expect(timeouts).toHaveBeenLastCalledWith(30_000);
       expect(await proposalDetails(MOCK_API_KEY, 70001, { baseUrl, now: () => 9000, deadline: 8000 })).toEqual({
         ok: false,
+        record: false,
         error: { kind: 'unavailable', message: "ServiceMinder's proposal 70001 took too long; the rest comes with the next update." },
       });
       expect(calls()).toHaveLength(2);
@@ -135,7 +136,48 @@ describe('proposalDetails', () => {
   it('says a proposal ServiceMinder does not have', async () => {
     expect(await proposalDetails(MOCK_API_KEY, 79999, { baseUrl })).toEqual({
       ok: false,
+      record: true,
       error: { kind: 'refused', message: 'ServiceMinder refused its proposal 79999. ServiceMinder said: "Proposal not found."' },
     });
+  });
+
+  it('tells a failure of one proposal (its own answer) from ServiceMinder being busy, down or refusing the key', async () => {
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const answering =
+      (make: () => Response): typeof fetch =>
+      async () =>
+        make();
+    const ask = (make: () => Response) => proposalDetails(MOCK_API_KEY, 70001, { baseUrl, fetch: answering(make) });
+    // That proposal's own answer failed: the next ones may well be read.
+    expect(await ask(() => new Response('bad gateway', { status: 502 }))).toEqual({
+      ok: false,
+      record: true,
+      error: { kind: 'unavailable', message: 'ServiceMinder had trouble sending its proposal 70001 (HTTP 502).' },
+    });
+    expect(await ask(() => json(200, { ResultCode: 0, Message: null }))).toEqual({
+      ok: false,
+      record: true,
+      error: { kind: 'unavailable', message: "ServiceMinder's answer for proposal 70001 could not be read (not what its API sends)." },
+    });
+    expect(await ask(() => new Response('<html>oops</html>', { status: 200 }))).toEqual({
+      ok: false,
+      record: true,
+      error: { kind: 'unavailable', message: "ServiceMinder's answer (its proposal 70001) could not be read (not what its API sends)." },
+    });
+    // A message that only has "rate" or "limit" inside a word is no request to slow down.
+    for (const m of ['Unable to generate the proposal.', 'Could not generate this proposal', 'Lines on separate pages are unlimited.', 'Proposal is being edited.']) {
+      expect(await ask(() => json(200, { ResultCode: 1, Message: m }))).toMatchObject({ ok: false, record: true, error: { kind: 'refused' } });
+    }
+    // ServiceMinder as a whole: stop asking this time.
+    expect(await ask(() => new Response('slow down', { status: 429 }))).toMatchObject({ ok: false, record: false, error: { kind: 'busy' } });
+    for (const m of ['Too many requests. Try again in a minute.', 'Rate limit exceeded.', 'API rate-limit reached', 'Request throttled.']) {
+      expect(await ask(() => json(200, { ResultCode: 1, Message: m }))).toMatchObject({ ok: false, record: false, error: { kind: 'busy' } });
+    }
+    expect(await ask(() => new Response('', { status: 401 }))).toMatchObject({ ok: false, record: false, error: { kind: 'bad_key' } });
+    expect(await ask(() => json(200, { ResultCode: 1, Message: 'Invalid API key.' }))).toMatchObject({ ok: false, record: false, error: { kind: 'bad_key' } });
+    const unreachable: typeof fetch = async () => {
+      throw new TypeError('fetch failed');
+    };
+    expect(await proposalDetails(MOCK_API_KEY, 70001, { baseUrl, fetch: unreachable })).toMatchObject({ ok: false, record: false, error: { kind: 'unavailable' } });
   });
 });
