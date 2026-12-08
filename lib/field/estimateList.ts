@@ -13,7 +13,7 @@ import type { LocalEstimate, SyncState } from '@/lib/offline/db';
 import type { Tier } from '@/lib/pricing';
 import { legacyQuoteNumber } from '@/lib/quotes/model';
 import { priceableAreas } from '@/lib/sync/draft';
-import { businessDate, formatShortDateTime, relativeTime, TIER_LABELS } from '@/lib/format';
+import { businessDate, formatShortDateTime, plural, relativeTime, TIER_LABELS } from '@/lib/format';
 
 /** The badge a row shows: the one quote vocabulary, plus Void for an estimate the office voided. */
 export type RowStatus = 'draft' | 'sent' | 'viewed' | 'signed' | 'expired' | 'lost' | 'void';
@@ -253,4 +253,18 @@ export function phoneSyncState(
           ? 'pending'
           : 'synced';
   return { state, waiting, problems };
+}
+
+/**
+ * The Field app's one-time notice for estimates taken off the phone because they were removed from
+ * Koala for good (the old demo's: lib/offline/db.ts dropEstimateCopies): which ones, and why. Names
+ * the first three; the rest are a count.
+ */
+export function removedNoticeText(n: { count: number; names: readonly string[] }): string {
+  const shown = n.names.slice(0, 3);
+  const rest = n.count - shown.length;
+  const list =
+    rest > 0 ? `${shown.join(', ')} and ${rest} more` : shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : (shown[0] ?? '');
+  if (n.count === 1) return `${list || 'One'} was an estimate from the old demo. The demo was removed, so it can’t be saved.`;
+  return `${plural(n.count, 'estimate')} from the old demo${list ? `: ${list}` : ''}. The demo was removed, so they can’t be saved.`;
 }

@@ -4,7 +4,7 @@
 import { fieldAppointmentsResponseSchema, type FieldAppointment } from '@/lib/appointments/wire';
 import type { PricingBundle } from '@/lib/pricing';
 import type { RemoteEstimate, SyncResponse } from '@/lib/sync/protocol';
-import { appointmentsKey, db, getCachedBundle, META, setMeta, type CachedAppointments, type LocalEstimate } from './db';
+import { appointmentsKey, db, dropEstimateCopies, getCachedBundle, META, setMeta, type CachedAppointments, type LocalEstimate } from './db';
 import { applySyncResult, mergeRemote } from './syncCore';
 import { syncPhotos } from './photos';
 import { refreshBlowerDoorSettings, syncBlowerDoor } from './blowerDoor';
@@ -74,6 +74,13 @@ export async function syncEstimate(id: string): Promise<LocalEstimate | undefine
   if (!record || !['pending', 'error'].includes(record.syncState)) return record;
   const sentMutationId = record.mutationId;
   const res = await postSync(record);
+  // Removed from Koala for good (the old demo's): nothing can save it, so the copy, its photos and
+  // its saved lookups go, and the Field app tells the owner once. Never left "Needs fixing".
+  if (res.status === 'invalid' && res.removed) {
+    await dropEstimateCopies([id]);
+    emit();
+    return undefined;
+  }
   let result: LocalEstimate | undefined;
   await db().transaction('rw', db().estimates, async () => {
     const current = await db().estimates.get(id);

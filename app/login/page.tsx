@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import { DEMO_ACCOUNTS, demoEnabled, type DemoRole } from '@/lib/demo/accounts';
 import { loginErrorMessage } from '@/lib/auth/loginMessages';
 import { loadPinNames, PIN_OFF_MESSAGE } from '@/lib/auth/pin';
 import { serverEnv } from '@/lib/env';
@@ -7,7 +6,7 @@ import { safeNext } from '@/lib/safeNext';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { Banner } from '@/components/daymark/Banner';
 import { Monogram } from '@/components/daymark/Brand';
-import { ChevronRight, CloudOff, Icon, LifeBuoy, Satellite, Signature, type LucideIcon } from '@/components/daymark/icons';
+import { CloudOff, Icon, LifeBuoy, Satellite, Signature, type LucideIcon } from '@/components/daymark/icons';
 import { LoginForm } from './LoginForm';
 import { PinSignIn, type PinPerson } from './PinSignIn';
 
@@ -67,36 +66,6 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
             <p className="text-[16px] font-medium text-ink-2">Insulation estimates and quotes</p>
           </div>
         </header>
-
-        {demoEnabled() ? (
-          <section className="mb-8 space-y-3" aria-labelledby="demo">
-            <h2 id="demo" className="sign-label text-ink-2">
-              Demo: tap to sign in as
-            </h2>
-            <ul className="overflow-hidden rounded-plate border-[length:var(--bw)] border-solid border-edge bg-surface">
-              {(Object.keys(DEMO_ACCOUNTS) as DemoRole[]).map((role, i) => {
-                const a = DEMO_ACCOUNTS[role];
-                return (
-                  <li key={role} className={i > 0 ? 'border-t border-solid border-line' : undefined}>
-                    <form action="/auth/demo" method="post">
-                      <input type="hidden" name="as" value={role} />
-                      <button className="flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left hover:bg-sunken">
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-[17px] font-extrabold text-ink">
-                            {a.label} · {a.who}
-                          </span>
-                          <span className="block text-[15px] font-medium text-ink-2">{a.blurb}</span>
-                        </span>
-                        <Icon icon={ChevronRight} size="s" />
-                      </button>
-                    </form>
-                  </li>
-                );
-              })}
-            </ul>
-            <p className="text-[15px] font-medium text-ink-2">Team members sign in below.</p>
-          </section>
-        ) : null}
 
         {pin.state === 'on' && pin.people.length ? (
           <div className="mb-8">

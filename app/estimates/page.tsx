@@ -160,8 +160,10 @@ export default async function EstimatesPage({ searchParams }: { searchParams: Pr
   const today = nyDate(new Date());
   const [res, estimatorsRes, queue, booked] = await Promise.all([
     query,
+    // The people who can make estimates today: a deactivated person (the old demo logins among
+    // them) is not offered, though their estimates stay listed under Everyone.
     canFilterEstimator
-      ? db.from('profiles').select('id, full_name').in('role', ['owner', 'office', 'estimator']).order('full_name')
+      ? db.from('profiles').select('id, full_name').in('role', ['owner', 'office', 'estimator']).eq('active', true).order('full_name')
       : Promise.resolve(null),
     // The prices waiting for a decision (L34): the owner and the office decide them here.
     canFilterEstimator ? loadQueue(db) : Promise.resolve(null),

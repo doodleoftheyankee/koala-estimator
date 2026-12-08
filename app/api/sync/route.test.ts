@@ -1,7 +1,8 @@
 // /api/sync and booked visits: after an estimate started from a visit is applied, the visit is
 // linked to it (link_appointment_estimate, with the signed-in user's client). The link never
-// changes the sync's answer and is never tried for an edit that was not applied. Pricing and the
-// database are stand-ins; made-up people only.
+// changes the sync's answer and is never tried for an edit that was not applied. And the demo
+// estimates (ids de000000-…), deleted from production, are refused before anything is read or
+// written. Pricing and the database are stand-ins; made-up people only.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/server/auth', () => ({
@@ -153,5 +154,42 @@ describe('/api/sync links the booked visit an estimate was started from', () => 
       await post(draft(VISIT));
       expect(db.rpcs.map(([fn]) => fn)).toEqual(['sync_upsert_estimate']);
     }
+  });
+});
+
+describe('/api/sync refuses the demo estimates (deleted from production)', () => {
+  beforeEach(() => {
+    db.rpcs = [];
+    db.upsert = { data: { status: 'applied', row_version: 1 }, error: null };
+  });
+
+  it('an id starting de000000- gets a 409, is logged, and never reaches the database', async () => {
+    // The demo history was deleted from production; a phone holding a cached copy must not bring it
+    // back (sync_upsert_estimate creates an estimate that is missing).
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    for (const id of ['de000000-0000-4000-8000-000000000126', 'DE000000-0000-4000-8000-000000000136']) {
+      db.rpcs = [];
+      const d = { ...draft(VISIT), id };
+      const res = await post(d);
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      // removed: the phone drops its copy (lib/offline/sync.ts); an older phone reads status 'invalid'.
+      expect(body).toEqual({ status: 'invalid', error: expect.stringMatching(/demo/i), removed: true });
+      expect(db.rpcs).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('demo estimate'), expect.objectContaining({ estimateId: id, userId: '11111111-1111-4111-8111-111111111111' }));
+    }
+    // Refused before the draft is read: an old demo copy the schema would reject is refused the same way.
+    db.rpcs = [];
+    const bare = await POST(
+      new Request('http://localhost/api/sync', {
+        method: 'POST',
+        body: JSON.stringify({ mutationId: crypto.randomUUID(), baseRowVersion: 3, draft: { id: 'de000000-0000-4000-8000-000000000001' } }),
+      }) as never,
+    );
+    expect(bare.status).toBe(409);
+    expect(db.rpcs).toEqual([]);
+    // Any other id is synced as before.
+    expect((await post({ ...draft(null), id: 'a0000000-0000-4000-8000-de0000000000' })).status).toBe(200);
+    warn.mockRestore();
   });
 });
