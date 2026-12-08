@@ -2,7 +2,7 @@
 // customer accepted in ServiceMinder (read by the automatic updates, lib/proposals), its title,
 // status and accepted day, every line (Item | Description | Price, rebates as negatives), the tax
 // and the total, and the customer's own copy to open. Its bundled proposals and change orders follow
-// it; a change order not accepted yet is listed, not counted. When Koala could not tell which
+// it; one not accepted yet (or declined, or not chosen) is listed, not counted. When Koala could not tell which
 // accepted proposal was sold, each possible one has "This is the one"; any linked one has "Not this
 // job"; the customer's other proposals can be put on the job. A proposal is sold on one job only: one
 // already sold on another job says which (with a link), and moving it here asks first (a box to tick).
@@ -77,9 +77,17 @@ function Lines({ p }: { p: ProposalView }) {
               <span className="block font-bold text-ink [overflow-wrap:anywhere]">{r.item}</span>
               {r.description ? <span className="mt-0.5 block font-medium text-ink-2 [overflow-wrap:anywhere] @2xl:hidden">{r.description}</span> : null}
               {r.internal || !r.counted || r.option ? (
-                <span className="mt-1 flex flex-wrap gap-1">
-                  {r.option ? <Tag tone="line">{`Option: ${r.option}`}</Tag> : null}
-                  {!r.counted ? <Tag tone="draft">Not chosen: not in the total</Tag> : null}
+                <span className="mt-1 flex min-w-0 flex-wrap gap-1">
+                  {r.option ? (
+                    <Tag tone="line" wrap>
+                      {`Option: ${r.option}`}
+                    </Tag>
+                  ) : null}
+                  {!r.counted ? (
+                    <Tag tone="draft" wrap>
+                      Not chosen: not in the total
+                    </Tag>
+                  ) : null}
                   {r.internal ? <Tag tone="line">Internal</Tag> : null}
                 </span>
               ) : null}
@@ -131,11 +139,28 @@ function ProposalBlock({ jobId, e, today }: { jobId: string; e: SoldEntry; today
             {when(e, today)} · ServiceMinder proposal {e.id}
           </p>
         </div>
-        <span className="flex flex-wrap gap-1.5">
-          {role ? <Tag tone="info">{role}</Tag> : null}
-          {e.status ? <Tag tone={e.acceptedOn ? 'signed' : 'line'}>{e.status}</Tag> : null}
-          {e.setBy === 'office' && e.role === 'sold' ? <Tag tone="line">Chosen by the office</Tag> : null}
-          {!e.inTotal ? <Tag tone="warn">Not accepted yet: not in the sold price</Tag> : null}
+        {/* Each tag says why: on a phone it wraps onto more lines, never widens the page nor loses its words. */}
+        <span className="flex min-w-0 flex-wrap gap-1.5">
+          {role ? (
+            <Tag tone="info" wrap>
+              {role}
+            </Tag>
+          ) : null}
+          {e.status ? (
+            <Tag tone={e.acceptedOn ? 'signed' : 'line'} wrap>
+              {e.status}
+            </Tag>
+          ) : null}
+          {e.setBy === 'office' && e.role === 'sold' ? (
+            <Tag tone="line" wrap>
+              Chosen by the office
+            </Tag>
+          ) : null}
+          {!e.inTotal ? (
+            <Tag tone="warn" wrap>
+              Not accepted yet: not in the sold price
+            </Tag>
+          ) : null}
         </span>
       </div>
       <Lines p={e} />
@@ -224,12 +249,14 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
                   </p>
                   {sold.notThisJob.includes(p.id) ? (
                     <p className="mt-1">
-                      <Tag tone="draft">Not this job (your choice)</Tag>
+                      <Tag tone="draft" wrap>
+                        Not this job (your choice)
+                      </Tag>
                     </p>
                   ) : null}
                   {sold.elsewhere[p.id] ? (
                     <p className="mt-1 text-[15px] font-medium text-ink-2" data-sold-elsewhere={sold.elsewhere[p.id]!.jobId}>
-                      <Tag tone="info">{`Sold on another job${sold.elsewhere[p.id]!.day ? `: ${formatYmd(sold.elsewhere[p.id]!.day!, today)}` : ''}`}</Tag>{' '}
+                      <Tag tone="info" wrap>{`Sold on another job${sold.elsewhere[p.id]!.day ? `: ${formatYmd(sold.elsewhere[p.id]!.day!, today)}` : ''}`}</Tag>{' '}
                       <a href={`/jobs/${sold.elsewhere[p.id]!.jobId}`} className="font-bold text-ink underline underline-offset-4">
                         Open that job
                       </a>

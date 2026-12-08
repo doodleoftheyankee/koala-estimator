@@ -6020,6 +6020,11 @@ const jobOf = (externalId) => psql(`select job_id from job_bookings where appoin
 const proposalCalls = async () => (await smControl({})).calls.filter((c) => c.path.startsWith('/api/proposal/'));
 /** Amounts of the sample that must never reach a crew: its prices, with or without a $ and cents. */
 const PRICE_WORDS = /\$|2,?700|1,?600|1,?850|4,?510|-?9\d\d\.\d\d|1,?100|-200|-600|-700|1,?500|1,?700|\.00\b/;
+/**
+ * The page fits a 390 px phone: no sideways scroll. On a phone (isMobile) the layout viewport grows to
+ * what the page needs, so scrollWidth - innerWidth is always 0 there: the width itself must stay 390.
+ */
+const fitsPhone = (pg) => pg.evaluate(() => window.innerWidth === 390 && document.documentElement.scrollWidth <= 390);
 
 step('proposals: Test connection counts the proposals the first update would bring, and saves none');
 {
@@ -6084,11 +6089,11 @@ step("proposals: the owner sees what was sold on the job: every line, rebates as
   watchErrors(dk, 'OWNER-PHONE');
   await dk.goto(BASE + `/jobs/${jobOf('90006')}`);
   await dk.getByTestId('sold-in-serviceminder').waitFor();
-  check((await dk.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'on a 390 px phone in dark mode nothing runs off the side');
+  check(await fitsPhone(dk), 'on a 390 px phone in dark mode nothing runs off the side');
   await dk.screenshot({ path: SHOTS + '60a-job-sold-phone-dark.png', fullPage: true });
   await dk.goto(BASE + '/estimates');
   await dk.getByTestId('serviceminder-proposals').waitFor();
-  check((await dk.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'and the Estimates list too');
+  check(await fitsPhone(dk), 'and the Estimates list too');
   await dk.screenshot({ path: SHOTS + '60b-estimates-from-serviceminder-phone-dark.png', fullPage: true });
   await darkx.close();
   await ap.goto(BASE + '/jobs');
@@ -6150,7 +6155,7 @@ step('proposals: the crew sees the scope on its phone, never a price; an older c
   const st = await scope.innerText();
   check(has(st, ['Fiberglass', '1,050 sq ft', 'Insulation Removal and Disposal', 'Closed Cell 2" LP', '130 linear ft', '210 sq ft']) && !PRICE_WORDS.test(st), 'the crew phone shows the scope: item, how much, what to do');
   check(!/\$/.test(await cpg.locator('body').innerText()), 'no $ anywhere on the job');
-  check((await cpg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'and nothing runs off the side of a 390 px phone');
+  check(await fitsPhone(cpg), 'and nothing runs off the side of a 390 px phone');
   await cpg.screenshot({ path: SHOTS + '61-crew-sold-scope.png', fullPage: true });
   await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   const rest = (path, sub) => fetch(`http://localhost:${process.env.MOCK_PORT}/rest/v1/${path}`, { headers: { apikey: 'anon', Authorization: `Bearer ${sign({ sub, role: 'authenticated', aud: 'authenticated' })}` } });
@@ -6203,6 +6208,57 @@ step("proposals: ServiceMinder's proposals down: the appointments still update, 
   await of.screenshot({ path: SHOTS + '63-schedule-proposals-failed.png', fullPage: true });
   await smControl({ scenario: { proposalsDown: false } });
   noConsoleErrors('the proposals down');
+}
+
+step('proposals: a change order not accepted yet and an option not chosen: the job still fits a 390 px phone, every tag in full');
+{
+  // The customer has not signed a change order yet, and the sample offers cellulose as an option they did not choose.
+  const optionLine = { ...smLine(11, 'Cellulose', 3100, 'Blown cellulose to R-49 instead of fiberglass 1050SQFT'), ProposalOption: { Id: 1, Name: 'Better: cellulose instead of fiberglass', Selected: false } };
+  const changeOrder = {
+    ...smProposal({ id: 70004, contact: 'C506', ...drew, date: plusDays(today, -1), title: 'Change order: garage ceiling', lines: [smLine(0, 'Garage Ceiling Batts', 500, 'Batts over the garage 300SQFT')] }),
+    ChangeOrderForProposalId: 70001,
+  };
+  const updated = new Date().toISOString().slice(0, 19);
+  await smControl({
+    proposals: [{ ...SM_PROPOSALS[0], ProposalLines: [...SM_PROPOSALS[0].ProposalLines, optionLine], Updated: updated }, ...SM_PROPOSALS.slice(1), { ...changeOrder, Updated: updated }],
+    reset: false,
+  });
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments');
+  const bar = of.getByTestId('sync-bar');
+  await bar.getByRole('button', { name: 'Sync now' }).click();
+  await bar.getByText('Proposals: 1 new', { exact: false }).waitFor({ timeout: 90000 });
+  const job = jobOf('90006');
+  check(
+    psql(`select string_agg(proposal_id || ':' || role || ':' || in_total, ',' order by proposal_id) from serviceminder_job_sold_base where job_id = '${job}'`) === '70001:sold:true,70004:change_order:false',
+    'the change order is listed with the sold proposal, not counted',
+  );
+  check(psql('select total from serviceminder_proposals where id = 70001') === '4510.00', 'the option not chosen is not in the 4,510.00');
+  for (const scheme of ['dark', 'light']) {
+    const ctx = await browser.newContext({ ...phone, colorScheme: scheme });
+    await ctx.addCookies([sessionCookie(OWNER)]);
+    const pg = await ctx.newPage();
+    watchErrors(pg, `OWNER-PHONE-${scheme}`);
+    await pg.goto(BASE + `/jobs/${job}`);
+    const card = pg.locator('section[aria-labelledby="sold-title"]');
+    await card.locator('article[data-proposal="70004"]').waitFor();
+    check(await fitsPhone(pg), `${scheme}: the job page stays 390 px wide (no sideways scroll)`);
+    const tags = await card.evaluate((el) =>
+      ['Not accepted yet: not in the sold price', 'Not chosen: not in the total', 'Option: Better: cellulose instead of fiberglass'].map((words) => {
+        const inner = [...el.querySelectorAll('span')].find((x) => x.textContent === words && x.children.length === 0);
+        if (!inner) return { words, found: false };
+        const tag = inner.parentElement;
+        const box = tag.getBoundingClientRect();
+        const holder = tag.closest('article, td').getBoundingClientRect();
+        return { words, found: true, whole: inner.scrollWidth <= inner.clientWidth + 1 && tag.scrollWidth <= tag.clientWidth + 1, inside: box.left >= holder.left - 0.5 && box.right <= holder.right + 0.5 };
+      }),
+    );
+    for (const t of tags) check(t.found && t.whole && t.inside, `${scheme}: "${t.words}" shows in full, inside its card (${JSON.stringify(t)})`);
+    check((await card.getByTestId('proposal-total').first().innerText()) === '$4,510.00', `${scheme}: the total stays $4,510.00`);
+    await pg.screenshot({ path: SHOTS + `64-job-sold-change-order-phone-${scheme}.png`, fullPage: true });
+    await ctx.close();
+  }
+  noConsoleErrors('a change order not accepted yet on a phone');
 }
 
 step('automatic updates: the office sees the status only; an estimator and a crew see none of it');

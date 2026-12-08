@@ -156,7 +156,7 @@ export type SoldRole = 'sold' | 'change_order' | 'bundled';
 
 export interface SoldEntry extends ProposalView {
   role: SoldRole;
-  /** Counted in the sold price (a change order not accepted yet is not). */
+  /** Counted in the sold price (a change order or a bundled proposal not accepted yet is not). */
   inTotal: boolean;
   /** Who said it was sold on this job: Koala's own rule, or the owner or the office. */
   setBy: 'koala' | 'office' | null;

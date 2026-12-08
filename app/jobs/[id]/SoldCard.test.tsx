@@ -84,6 +84,22 @@ describe('SoldCard', () => {
     expect(html).toContain('Change order');
   });
 
+  it('wraps every tag that says why, so it never runs off a 390 px phone nor loses its words', () => {
+    const e = entry({ lines: [{ lineNo: 0, part: 'Fiberglass', description: 'Good', notes: null, quantity: 1, unitPrice: 2000, total: 2000, internal: false, option: 'Good: fiberglass blown in to R-49', counted: false }], total: 0 });
+    const co = entry({ id: 70004, role: 'change_order', inTotal: false, acceptedOn: null, status: 'Waiting for the customer to sign', title: 'More batts' });
+    const html = render(sold({ sold: [e, co], soldTotal: 0, others: [entry({ id: 70020, title: 'Basement' })], notThisJob: [70020], elsewhere: { 70020: { jobId: '00000000-0000-4000-8000-0000000000b2', day: '2026-12-14' } } }));
+    // A tag is a span holding a span with its words: one that wraps has no "truncate" inside and "whitespace-normal" on itself.
+    const tag = (words: string) => new RegExp(`<span[^>]*class="([^"]*)"[^>]*><span class="([^"]*)">${words}</span></span>`).exec(html);
+    for (const words of ['Not accepted yet: not in the sold price', 'Not chosen: not in the total', 'Option: Good: fiberglass blown in to R-49', 'Change order', 'Waiting for the customer to sign', 'Not this job \\(your choice\\)', 'Sold on another job: Mon, Dec 14']) {
+      const m = tag(words);
+      expect(m, words).not.toBeNull();
+      expect(m![1], words).toContain('whitespace-normal');
+      expect(m![2], words).not.toContain('truncate');
+    }
+    // The row of tags may shrink below its widest tag.
+    expect(html).toMatch(/<span class="(?=[^"]*\bmin-w-0\b)(?=[^"]*\bflex-wrap\b)[^"]*"><span[^>]*><span class="[^"]*">Change order<\/span>/);
+  });
+
   it('says what to do when nothing is on the job yet', () => {
     expect(render(sold({ sold: [], soldTotal: null }))).toContain('Koala has no ServiceMinder proposal for this customer yet');
     const html = render(sold({ sold: [], soldTotal: null, others: [entry({ id: 70020, title: 'Basement', acceptedOn: null, status: 'Open' })], notThisJob: [70020] }));
