@@ -197,22 +197,24 @@ echo "  the ServiceMinder key: the service role only; the sync's claim, finish a
 # but for the owner and the office); only the server saves and records a read; the office's choice
 # goes through its own function.
 if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'serviceminder_proposals'")" ]; then
-  PR_TABLES='(serviceminder_proposals|serviceminder_proposal_lines|serviceminder_proposal_urls|serviceminder_proposal_links|serviceminder_job_links|serviceminder_job_proposals|serviceminder_proposal_sync|serviceminder_job_sold|serviceminder_job_sold_base|crew_serviceminder_scope_view)'
+  PR_TABLES='(serviceminder_proposals|serviceminder_proposal_lines|serviceminder_proposal_urls|serviceminder_proposal_links|serviceminder_booking_installs|serviceminder_job_links|serviceminder_job_proposals|serviceminder_proposal_sync|serviceminder_job_sold|serviceminder_job_sold_base|crew_serviceminder_scope_view)'
   echo "  proposal tables and views grants (anon must not be listed; authenticated only reads, and never the links themselves or the private views):"
   grep -E " $PR_TABLES " "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
   if grep -qE "^anon $PR_TABLES " "$OUT/2-second.grants.txt"; then echo "  PROPOSALS GRANTED TO THE PUBLIC"; exit 1; fi
   if grep -qE "^authenticated $PR_TABLES .*(INSERT|UPDATE|DELETE|TRUNCATE)" "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS CAN WRITE PROPOSALS"; exit 1; fi
-  if grep -qE "^authenticated (serviceminder_job_sold_base|serviceminder_proposal_links|serviceminder_job_links) " "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS READ THE LINKS OR A PRIVATE VIEW"; exit 1; fi
+  if grep -qE "^authenticated (serviceminder_job_sold_base|serviceminder_proposal_links|serviceminder_booking_installs|serviceminder_job_links) " "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS READ THE LINKS OR A PRIVATE VIEW"; exit 1; fi
   PR_FN=$(q $A "select has_function_privilege('authenticated', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_proposals_finish(uuid, jsonb)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_proposals_claim(uuid, integer)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_proposals_release(uuid)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_proposals_run_holds(uuid)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_relink(text[])', 'execute')
-                    or has_function_privilege('authenticated', 'serviceminder_link_candidates(uuid, text, date, bigint, uuid)', 'execute')
-                    or has_function_privilege('authenticated', 'serviceminder_link_pick(uuid[], date[], integer, text, bigint, uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_link_candidates(uuid, text, date, bigint, uuid, bigint[])', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_link_pick(uuid[], uuid[], date[], integer, text, bigint, uuid, bigint[])', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_job_bookings(uuid)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_customer_jobs(text)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_customer_installs(text)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_installs_note(text[])', 'execute')
                     or has_function_privilege('anon', 'serviceminder_job_choice(uuid, bigint, text, boolean, uuid)', 'execute')
                     or not has_function_privilege('authenticated', 'serviceminder_job_choice(uuid, bigint, text, boolean, uuid)', 'execute')
                     or not has_function_privilege('service_role', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')

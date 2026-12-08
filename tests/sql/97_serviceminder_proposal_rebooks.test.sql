@@ -397,8 +397,10 @@ do $$ begin
 end $$;
 select pg_temp.choose('9718', 97083, 'sold', '9719') as f2 \gset
 do $$ begin
-  assert pg_temp.links('9718') = '97081:sold:koala,97083:sold:office' and pg_temp.sold_total('9718') = 4300.00,
-    'the office''s choice takes the place of Koala''s pick on install B: ' || pg_temp.links('9718');
+  -- (Accepted after install B's day: not one Koala could have picked there, so it goes beside Koala's
+  -- pick, as an add-on would; the office then says the pick is not this job's.)
+  assert pg_temp.links('9718') = '97081:sold:koala,97082:sold:koala,97083:sold:office' and pg_temp.sold_total('9718') = 7000.00,
+    'the office''s choice for install B goes beside Koala''s pick there: ' || pg_temp.links('9718');
   assert (select booking_id from serviceminder_proposal_links where proposal_id = 97083) = pg_temp.booking('9719'), 'kept on install B''s booking';
 end $$;
 select pg_temp.choose('9718', 97082, 'not_this_job') as f3 \gset

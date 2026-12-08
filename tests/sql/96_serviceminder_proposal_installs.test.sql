@@ -267,9 +267,10 @@ end $$;
 -- ---------------------------------------------------------------------------
 select pg_temp.pi_book('9632', 'PI-904', 11, '46 Made Up Lane');
 select pg_temp.pi_import() is not null as merged_d \gset
--- The attic is accepted after the one job's first day (too late for Koala to sell it there by itself).
+-- The attic is accepted more than 3 days after the attic install's day (too late for Koala to sell it
+-- there by itself: each install of the one job is worked out by its own day).
 select pg_temp.apply(jsonb_build_array(
-  pg_temp.pr(96032, 'PI-904', current_date + 14, '46 Made Up Lane', pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}', current_date - 6))) as d1 \gset
+  pg_temp.pr(96032, 'PI-904', current_date + 20, '46 Made Up Lane', pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}', current_date - 6))) as d1 \gset
 do $$ begin
   assert pg_temp.job_of('9631') = pg_temp.job_of('9632'), 'one job';
   assert pg_temp.links('9631') = '96031:sold:koala' and pg_temp.sold_total('9631') = 1200.00, 'the crawl space sale only: ' || pg_temp.links('9631');
