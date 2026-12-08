@@ -54,11 +54,16 @@
 --   * Counted once: a proposal on two or more live jobs (two bookings made from one proposal, a
 --     split, an office choice) is listed on each, and its scope is on each crew's card, but its
 --     price counts only on the job with the earliest first day (a tie: the lowest job id). The
---     others say where it is counted.
+--     others say where it is counted (on the job page and on the Jobs list).
+--   * A root Koala does not have yet is being read (the job's total waits for it, nothing is
+--     offered meanwhile) until ServiceMinder refuses to send it. Refused, it holds nothing back, as a
+--     proposal ServiceMinder no longer has: listed and said, never counted, and the job asks if it
+--     has nothing else. Koala asks for it again once a day; sent, it is the job's as any root.
 --   * Possible (serviceminder_job_offers): a live job with no root proposal (one being read
---     counts) and no office choice is offered every accepted proposal of its customer that
---     ServiceMinder still has, is not a change order or bundled into another, and is on no live
---     job; the Jobs list asks for that job ("Choose the proposal"). A job that has a proposal is
+--     counts; one gone or refused does not) and no office choice is offered every accepted
+--     proposal of its customer that ServiceMinder still has, is not a change order or bundled
+--     into another, and is on no live job; the Jobs list asks for that job ("Choose the
+--     proposal"). A job that has a proposal is
 --     offered the same as "Also accepted", without asking. These are never counted and never on a
 --     crew's scope. Open proposals are not offered (they are on Estimates).
 --   * serviceminder_job_listed, serviceminder_job_offers, serviceminder_job_summary: what the owner
@@ -470,15 +475,19 @@ grant select on table serviceminder_job_listed to authenticated;
 
 -- The proposals offered on a live job: possible (it has no proposal and no office choice: the office
 -- chooses), or also accepted (it has one). Each accepted proposal of the job's customer that
--- ServiceMinder still has, not a change order or bundled into another, and on no live job.
+-- ServiceMinder still has, not a change order or bundled into another, and on no live job. A proposal
+-- that cannot count on the job does not hold the office back: one ServiceMinder no longer has (gone),
+-- and a root Koala does not have whose details ServiceMinder refused (asked for again once a day).
 create or replace view serviceminder_job_offers with (security_barrier = true) as
 with jobs as (
   select distinct h.job_id, h.contact_id from serviceminder_held_bookings h where h.contact_id is not null
 ), has as (
-  -- A root (read or being read) or an office choice (none too) that is not of a proposal ServiceMinder no longer has.
+  -- A root (read, or being read and not refused) or an office choice (none too), of a proposal ServiceMinder still has.
   select distinct x.job_id
     from serviceminder_job_mains x left join serviceminder_proposals p on p.id = x.proposal_id
    where p.gone_at is null
+     and not (p.id is null and x.proposal_id is not null
+              and exists (select 1 from serviceminder_root_refusals f where f.proposal_id = x.proposal_id and f.refused_at is not null))
 ), taken as (
   select distinct x.proposal_id from serviceminder_job_mains x where x.proposal_id is not null
 )
@@ -496,15 +505,22 @@ grant select on table serviceminder_job_offers to authenticated;
 
 -- Each live job in one row, for the Jobs list: the sold price (what counts on it: null while a
 -- proposal on it is being read, or when nothing counts), being read, whether it asks the office
--- (possible proposals and no choice), the office's "No proposal for this job", and a title.
+-- (possible proposals and no choice), the office's "No proposal for this job", a title; when nothing
+-- counts on it because its proposals count on another job, that job and its first day (counted_on,
+-- counted_on_day: sold, never "no quote yet"); and a root ServiceMinder refused to send (Koala does not
+-- have it). Being read is a proposal on it Koala does not have yet and ServiceMinder has not refused, or
+-- one counted here whose lines are not read: a refused one holds nothing back, as a gone one does.
 create or replace view serviceminder_job_summary with (security_barrier = true) as
 with j as (
   select distinct h.job_id from serviceminder_held_bookings h
 ), t as (
   select x.job_id,
-         bool_or(not x.is_read or (x.in_total and x.total is null)) as reading,
+         bool_or((not x.is_read and not x.refused) or (x.in_total and x.total is null)) as reading,
          sum(x.total) filter (where x.in_total) as total,
-         count(*) filter (where x.in_total) as counted
+         count(*) filter (where x.in_total) as counted,
+         (array_agg(x.counted_on order by x.counted_on_day, x.counted_on) filter (where x.counted_on is not null))[1] as counted_on,
+         min(x.counted_on_day) as counted_on_day,
+         min(x.proposal_id) filter (where x.refused) as refused_proposal
     from serviceminder_job_tree x group by x.job_id
 )
 select j.job_id,
@@ -516,11 +532,14 @@ select j.job_id,
           from serviceminder_job_tree x join serviceminder_proposals p on p.id = x.proposal_id
          where x.job_id = j.job_id and x.depth = 0 and not x.gone
          order by x.in_total desc, (x.via = 'root') desc, p.accepted_on desc nulls last, p.id
-         limit 1) as title
+         limit 1) as title,
+       case when coalesce(t.counted, 0) = 0 then t.counted_on end as counted_on,
+       case when coalesce(t.counted, 0) = 0 then t.counted_on_day end as counted_on_day,
+       t.refused_proposal
   from j left join t on t.job_id = j.job_id
  where current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'));
 comment on view serviceminder_job_summary is
-  'Each live booked job''s ServiceMinder sale in one row: the sold price (null while a proposal on it is being read, or none counts), being read, asks (possible proposals and no choice: Choose the proposal), the office''s no proposal for this job, and a title. Owner and office only. Read only.';
+  'Each live booked job''s ServiceMinder sale in one row: the sold price (null while a proposal on it is being read, or none counts), being read, asks (possible proposals and no choice: Choose the proposal), the office''s no proposal for this job, a title, where its proposals count when none counts on it (counted_on, counted_on_day), and a root ServiceMinder refused to send. Owner and office only. Read only.';
 revoke all on table serviceminder_job_summary from public, anon, authenticated;
 grant select on table serviceminder_job_summary to authenticated;
 

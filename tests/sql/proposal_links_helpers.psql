@@ -155,14 +155,15 @@ begin
 end $$;
 
 -- What the office reads of a job, signed in: each listed proposal and how ("70001:root:counted",
--- counted elsewhere: ":elsewhere", listed not counted: ":listed", being read: ":reading", gone: ":gone").
+-- counted elsewhere: ":elsewhere", listed not counted: ":listed", being read: ":reading", one Koala does
+-- not have that ServiceMinder refused to send: ":refused", gone: ":gone").
 create function pg_temp.listed(p_ext text) returns text language plpgsql as $$
 declare v text;
 begin
   perform pg_temp.as_user(current_setting('px.office'));
   set local role authenticated;
   select coalesce(string_agg(proposal_id || ':' || via || ':' ||
-                    case when not is_read then 'reading' when gone then 'gone' when in_total then 'counted'
+                    case when not is_read and refused then 'refused' when not is_read then 'reading' when gone then 'gone' when in_total then 'counted'
                          when in_scope then 'elsewhere' else 'listed' end, ',' order by proposal_id), '(none)') into v
     from serviceminder_job_listed where job_id = pg_temp.job_of(p_ext);
   reset role;

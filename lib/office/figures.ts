@@ -16,8 +16,13 @@ export function sumMoney(values: readonly number[]): number {
   return values.reduce((cents, v) => cents + Math.round(v * 100), 0) / 100;
 }
 
-/** How many rows, the sum of their prices, and how many have no price (left out of the sum). */
-export function moneyGroup(rows: ReadonlyArray<{ price: number | null }>): MoneyGroup {
+/**
+ * How many rows, the sum of their prices, and how many have no price (left out of the sum). A row
+ * whose price is counted on another row (a ServiceMinder proposal counted once, on the customer's
+ * other job) is not missing one.
+ */
+export function moneyGroup(rows: ReadonlyArray<{ price: number | null; pricedElsewhere?: boolean }>): MoneyGroup {
   const priced = rows.map((r) => r.price).filter(isPrice);
-  return { count: rows.length, total: priced.length ? sumMoney(priced) : null, unpriced: rows.length - priced.length };
+  const elsewhere = rows.filter((r) => !isPrice(r.price) && r.pricedElsewhere).length;
+  return { count: rows.length, total: priced.length ? sumMoney(priced) : null, unpriced: rows.length - priced.length - elsewhere };
 }

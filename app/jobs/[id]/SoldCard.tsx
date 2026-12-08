@@ -8,7 +8,9 @@
 // job with the earliest first day: the other says where ("Counted on the job of <day>"). A proposal
 // ServiceMinder named that Koala does not have yet says "Proposal #N is being read". A job with no
 // proposal offers the customer's accepted ones ("Use for this job") and "No proposal for this job";
-// a job with one offers the customer's other accepted ones the same way, without asking. The office
+// a job with one offers the customer's other accepted ones the same way, without asking. A proposal
+// that cannot count (one ServiceMinder no longer has, or a root it refuses to send) is said and holds
+// nothing back: the job asks exactly when the Jobs list does (serviceminder_job_offers). The office
 // can remove its own choice. The crew reads the scope from the same lines, without a price
 // (crew_serviceminder_scope_view).
 import { Card, FileText, Icon, Tag, buttonClass } from '@/components/daymark';
@@ -214,7 +216,8 @@ function ProposalBlock({ jobId, e, today }: { jobId: string; e: SoldEntry; today
       ) : null}
       <Lines p={e} />
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        {e.clientUrl ? (
+        {/* A proposal ServiceMinder no longer has: its link would open nothing. */}
+        {e.clientUrl && !e.gone ? (
           <a href={e.clientUrl} target="_blank" rel="noopener noreferrer" className={buttonClass({ variant: 'secondary', size: 'sm' }, 'no-underline')} data-testid="proposal-customer-link">
             <Icon icon={FileText} size="s" />
             Open the customer&apos;s copy
@@ -251,10 +254,58 @@ function Unread({ u }: { u: UnreadEntry }) {
   );
 }
 
+/**
+ * Why the job asks the office, in one sentence: ServiceMinder names no proposal for it, or the one on
+ * it cannot count (ServiceMinder no longer has it, or will not send it).
+ */
+function whyAsk(sold: JobSold): string {
+  const dead = sold.entries.find((e) => (e.via === 'root' || e.via === 'office') && e.gone);
+  if (dead) return `ServiceMinder no longer has the proposal ${dead.via === 'root' ? 'this install was booked from' : 'the office chose for this job'}.`;
+  if (sold.unread.some((u) => u.refused)) return 'ServiceMinder will not send the proposal this install was booked from.';
+  return 'ServiceMinder does not say which proposal this install was booked from.';
+}
+
+/**
+ * What "About this job" says was sold, for a booked job with no quote in Koala: the price sold in
+ * ServiceMinder, that its total is being read, or where it is counted (its proposals count on the
+ * customer's other job, counted once). Never "no quote" for a job sold in ServiceMinder.
+ */
+export function SoldFact({ sold, today }: { sold: JobSold | null; today: string }) {
+  if (sold?.soldTotal != null) {
+    return (
+      <span className="flex flex-col gap-1">
+        <span>Sold in ServiceMinder</span>
+        <span className="gauge-m text-[22px]">{formatMoney(sold.soldTotal, { cents: 'always' })}</span>
+      </span>
+    );
+  }
+  if (sold?.reading || sold?.countedOn) {
+    return (
+      <span className="flex flex-col gap-1">
+        <span>Sold in ServiceMinder</span>
+        {sold.reading ? (
+          <span>Total being read</span>
+        ) : sold.countedOn ? (
+          <a
+            href={`/jobs/${sold.countedOn.jobId}`}
+            className="-my-2 inline-flex min-h-12 items-center self-start rounded-control font-bold text-ink underline underline-offset-4 [overflow-wrap:anywhere] hover:bg-sunken"
+            data-testid="sold-counted-on"
+          >
+            {`Counted on the job of ${sold.countedOn.day ? formatYmd(sold.countedOn.day, today) : 'another day'}`}
+          </a>
+        ) : null}
+      </span>
+    );
+  }
+  return 'No quote on this job yet';
+}
+
 export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold; today: string }) {
-  const mains = sold.entries.filter((e) => e.via === 'root' || e.via === 'office');
+  // The job's own proposals that hold: not one ServiceMinder no longer has, nor a root it refuses to
+  // send (as serviceminder_job_offers counts them). With none, and no choice of the office, it asks.
+  const holding = sold.entries.some((e) => (e.via === 'root' || e.via === 'office') && !e.gone) || sold.unread.some((u) => !u.refused);
   const counted = sold.entries.filter((e) => e.inTotal);
-  const asking = sold.live && mains.length === 0 && sold.unread.length === 0 && !sold.noProposal;
+  const asking = sold.live && !holding && !sold.noProposal;
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -290,10 +341,11 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
         </div>
       ) : null}
 
-      {asking && sold.possible.length ? (
+      {/* The possible ones come only for a job that asks (serviceminder_job_offers): the Jobs list asks then too. */}
+      {sold.possible.length ? (
         <div className="space-y-3 rounded-control border border-line bg-sunken p-3" data-testid="sold-possible">
           <p className="text-[16px] font-bold text-ink">
-            ServiceMinder does not say which proposal this install was booked from. {plural(sold.possible.length, 'accepted proposal')} of this customer could be it: use the one sold here. Koala never guesses.
+            {whyAsk(sold)} {plural(sold.possible.length, 'accepted proposal')} of this customer could be it: use the one sold here. Koala never guesses.
           </p>
           <ul className="divide-y divide-line">
             {sold.possible.map((p) => (
@@ -314,11 +366,11 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
 
       {asking && !sold.possible.length && !sold.error ? (
         <p className="text-[15px] font-medium text-ink-2">
-          ServiceMinder does not say which proposal this install was booked from, and Koala has no accepted ServiceMinder proposal of this customer to offer. Proposals come in with the automatic updates.
+          {whyAsk(sold)} Koala has no accepted ServiceMinder proposal of this customer to offer. Proposals come in with the automatic updates.
         </p>
       ) : null}
 
-      {!asking && sold.also.length ? (
+      {sold.also.length ? (
         <details className="group" data-testid="sold-also">
           <summary className="inline-flex min-h-12 cursor-pointer items-center font-bold text-ink underline underline-offset-4">
             Also accepted by this customer ({sold.also.length})

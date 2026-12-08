@@ -6,7 +6,7 @@ import { FilterChips, KpiStrip, ROW_LINK, TABLE, type KpiItem } from '@/componen
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { formatDateTime, formatMoney, formatShortDateTime, num, plural } from '@/lib/format';
-import { dayLabel, nyDate } from '@/lib/jobs/dates';
+import { dayLabel, formatYmd, nyDate } from '@/lib/jobs/dates';
 import { signedOption } from '@/lib/jobs/office';
 import { BOOKED_TAG } from '@/lib/jobs/booked';
 import type { BookingFlag } from '@/lib/jobs/crew';
@@ -53,6 +53,15 @@ interface Row {
   totalBeingRead: boolean;
   /** ServiceMinder names no proposal for this job and the customer has accepted ones: the office chooses on the job. */
   proposalToChoose: boolean;
+  /**
+   * Sold in ServiceMinder, its proposals counted on the customer's other job (counted once): that
+   * job's first day ("Sun, Dec 13"). Never "No quote yet", and not a job without a price.
+   */
+  countedOn: string | null;
+  /** Its price is counted on another row (countedOn): not missing from the figures. */
+  pricedElsewhere: boolean;
+  /** A proposal ServiceMinder says the job was booked from, that it refused to send. */
+  refusedProposal: number | null;
   bookingFlag: BookingFlag | null;
   /** "Tomorrow · 2.5 days", or null with no start date. */
   when: string | null;
@@ -68,6 +77,7 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
   const finished = stage === 'needs_check' || stage === 'verified';
   // A booked job with no quote in Koala: what its ServiceMinder proposals were sold for (each counted once).
   const smPrice = !option && j.noQuote && sold?.total != null ? sold.total : null;
+  const countedOn = !option && j.noQuote && smPrice === null && !sold?.reading && sold?.countedOn ? sold.countedOn : null;
   return {
     id: j.id,
     stage,
@@ -80,6 +90,9 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
     soldInServiceMinder: smPrice !== null,
     totalBeingRead: !option && j.noQuote && !!sold?.reading,
     proposalToChoose: j.noQuote && !!sold?.toChoose,
+    countedOn: countedOn ? (countedOn.day ? formatYmd(countedOn.day, today) : 'another day') : null,
+    pricedElsewhere: countedOn !== null,
+    refusedProposal: j.noQuote ? (sold?.refused ?? null) : null,
     bookingFlag: j.bookingFlag,
     when: j.scheduledStart
       ? `${dayLabel(j.scheduledStart, today)}${j.scheduledDays ? ` · ${num(j.scheduledDays, 1)} ${j.scheduledDays === 1 ? 'day' : 'days'}` : ''}`
@@ -368,7 +381,7 @@ const FLAG_TAG: Record<BookingFlag, string> = { changed_after_start: 'Booking mo
 
 /** "Booked in ServiceMinder", and what needs the office about the booking (icon + word + colour). */
 function BookingTags({ row: r }: { row: Row }) {
-  if (!r.booked && !r.bookingFlag && !r.proposalToChoose) return null;
+  if (!r.booked && !r.bookingFlag && !r.proposalToChoose && r.refusedProposal === null) return null;
   return (
     <span className="mt-1 flex flex-wrap gap-1.5">
       {r.booked ? (
@@ -384,6 +397,11 @@ function BookingTags({ row: r }: { row: Row }) {
       {r.proposalToChoose ? (
         <Tag tone="warn" icon={TriangleAlert} wrap>
           Choose the proposal
+        </Tag>
+      ) : null}
+      {r.refusedProposal !== null ? (
+        <Tag tone="warn" icon={TriangleAlert} wrap>
+          {`ServiceMinder refused to send proposal #${r.refusedProposal}`}
         </Tag>
       ) : null}
     </span>
@@ -408,6 +426,21 @@ function Finished({ row: r }: { row: Row }) {
 
 function Price({ row: r }: { row: Row }) {
   const price = r.price;
+  if (price === null && r.countedOn) {
+    // Sold, its price counted once on the customer's other job: said, never "No quote yet". Narrow (it
+    // wraps onto three short lines), so the row's own words and tags keep their width on a phone.
+    return (
+      <span className="inline-flex max-w-32 flex-col items-end gap-1 text-right" data-testid="sold-counted-elsewhere">
+        <span className="text-[15px] leading-snug font-semibold text-ink-2">
+          <span className="sr-only">Sold in ServiceMinder. </span>
+          Counted on the job of <span className="whitespace-nowrap">{r.countedOn}</span>
+        </span>
+        <span aria-hidden="true" className="sign-label text-ink-2 [--sign-size:11px]">
+          ServiceMinder
+        </span>
+      </span>
+    );
+  }
   if (price === null) return <span className="text-[15px] font-semibold text-ink-3">{r.totalBeingRead ? 'Total being read' : r.noQuote ? 'No quote yet' : 'No price'}</span>;
   return (
     <span className="inline-flex flex-col items-end gap-1" data-testid={r.soldInServiceMinder ? 'sold-in-serviceminder-price' : undefined}>

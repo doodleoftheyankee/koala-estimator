@@ -1,0 +1,90 @@
+// The Jobs list for booked jobs with no quote in Koala: what each was sold for in ServiceMinder
+// (serviceminder_job_summary through loadJobsSold). A job whose proposal counts on the customer's
+// other job is sold: it says where it is counted, never "No quote yet", and the figures do not count
+// it among the jobs without a price. A root ServiceMinder refuses to send is named on the row. The
+// page is rendered with stand-in loaders; made-up customers only.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { JobSoldSummary } from '@/lib/proposals/data';
+import type { JobListItem } from './data';
+
+vi.mock('server-only', () => ({}));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => {}, push: () => {}, replace: () => {} }), usePathname: () => '/jobs' }));
+vi.mock('@/lib/server/auth', () => ({
+  requireRole: async () => ({ userId: '0b000000-0000-4000-8000-000000000001', role: 'owner', fullName: 'Alex Sample', email: null, pinLogin: false }),
+}));
+vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({}) }));
+
+const state = vi.hoisted(() => ({ jobs: [] as unknown[], sold: new Map<string, unknown>() }));
+vi.mock('./data', () => ({
+  loadJobList: async () => ({ jobs: state.jobs, partial: {}, error: null }),
+  loadWaiting: async () => ({ followsServiceMinder: true, quotes: [], jobs: [], error: null }),
+}));
+vi.mock('./Waiting', () => ({ WaitingSection: () => null }));
+vi.mock('@/lib/proposals/data', () => ({ loadJobsSold: async () => state.sold }));
+
+const { default: JobsPage } = await import('./page');
+
+const FIRST = '00000000-0000-4000-8000-0000000000a1';
+const SECOND = '00000000-0000-4000-8000-0000000000a2';
+const ASKS = '00000000-0000-4000-8000-0000000000a3';
+
+const job = (id: string, customer: string, start: string): JobListItem => ({
+  id,
+  status: 'scheduled',
+  customer,
+  address: '29 Invented Way, Testville',
+  crew: 'Crew A',
+  scheduledStart: start,
+  scheduledDays: 1,
+  completedAt: null,
+  signedTier: null,
+  signedPrice: null,
+  docOptions: null,
+  actualsCount: 0,
+  verifiedCount: 0,
+  booked: true,
+  noQuote: true,
+  service: 'Attic Insulation',
+  bookingFlag: null,
+});
+const summary = (over: Partial<JobSoldSummary>): JobSoldSummary => ({ total: null, title: null, toChoose: false, reading: false, none: false, countedOn: null, refused: null, ...over });
+
+/** The row of one job (each row's block starts at its customer's link). */
+function rowOf(html: string, id: string): string {
+  const at = html.indexOf(`href="/jobs/${id}"`);
+  const next = html.indexOf('href="/jobs/', at + 10);
+  return html.slice(at, next === -1 ? undefined : next);
+}
+
+describe('/jobs: booked jobs sold in ServiceMinder', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-08T15:00:00Z'));
+    state.jobs = [job(FIRST, 'Riley Madeup', '2026-12-13'), job(SECOND, 'Riley Madeup', '2026-12-27'), job(ASKS, 'Sam Imaginary', '2026-12-20')];
+    state.sold = new Map([
+      [FIRST, summary({ total: 4510, title: 'Attic and crawl space' })],
+      [SECOND, summary({ title: 'Attic and crawl space', countedOn: { jobId: FIRST, day: '2026-12-13' } })],
+      [ASKS, summary({ toChoose: true, refused: 81009 })],
+    ]);
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("a job whose proposal counts on the customer's other job says where, never 'No quote yet'", async () => {
+    const html = renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) }));
+    expect(rowOf(html, FIRST)).toContain('Sold in ServiceMinder for ');
+    const second = rowOf(html, SECOND);
+    expect(second).toMatch(/Counted on the job of (<span[^>]*>)?Sun, Dec 13/);
+    expect(second).not.toContain('No quote yet');
+    // The figures: both jobs counted, the price once, and the second job is not "without a price".
+    expect(html).toContain('$4,510 signed work');
+    expect(html).toContain('1 without a price not in the total');
+  });
+
+  it('names a root ServiceMinder refuses to send, beside Choose the proposal', async () => {
+    const row = rowOf(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })), ASKS);
+    expect(row).toContain('Choose the proposal');
+    expect(row).toContain('ServiceMinder refused to send proposal #81009');
+    expect(row).not.toContain('Total being read');
+  });
+});

@@ -37,10 +37,11 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [A, B, C, D]);
-    expect(out.get(A)).toEqual({ total: 1200, title: 'Crawl space', toChoose: false, reading: false, none: false });
-    expect(out.get(B)).toEqual({ total: null, title: null, toChoose: true, reading: false, none: false });
-    expect(out.get(C)).toEqual({ total: 4510, title: 'Attic, basement and crawl space', toChoose: false, reading: false, none: false });
-    expect(out.get(D)).toEqual({ total: null, title: null, toChoose: false, reading: false, none: true });
+    const plain = { countedOn: null, refused: null };
+    expect(out.get(A)).toEqual({ total: 1200, title: 'Crawl space', toChoose: false, reading: false, none: false, ...plain });
+    expect(out.get(B)).toEqual({ total: null, title: null, toChoose: true, reading: false, none: false, ...plain });
+    expect(out.get(C)).toEqual({ total: 4510, title: 'Attic, basement and crawl space', toChoose: false, reading: false, none: false, ...plain });
+    expect(out.get(D)).toEqual({ total: null, title: null, toChoose: false, reading: false, none: true, ...plain });
   });
 
   it("says a job's total is being read while a proposal on it is (never 'no quote yet' for a sold job)", async () => {
@@ -48,7 +49,19 @@ describe('loadJobsSold', () => {
       serviceminder_job_summary: [{ job_id: D, sold_total: null, reading: true, asks: false, no_proposal: null, title: 'Attic, basement and crawl space' }],
     });
     const out = await loadJobsSold(db as never, [D]);
-    expect(out.get(D)).toEqual({ total: null, title: 'Attic, basement and crawl space', toChoose: false, reading: true, none: false });
+    expect(out.get(D)).toEqual({ total: null, title: 'Attic, basement and crawl space', toChoose: false, reading: true, none: false, countedOn: null, refused: null });
+  });
+
+  it("says where a job's proposal is counted when it counts on the customer's other job (sold, never 'no quote yet'), and names a root ServiceMinder refused", async () => {
+    const db = fakeDb({
+      serviceminder_job_summary: [
+        { job_id: B, sold_total: null, reading: false, asks: false, no_proposal: null, title: 'Attic and crawl space', counted_on: A, counted_on_day: '2026-12-13', refused_proposal: null },
+        { job_id: C, sold_total: '4510.00', reading: false, asks: false, no_proposal: null, title: 'Attic', counted_on: null, counted_on_day: null, refused_proposal: '81009' },
+      ],
+    });
+    const out = await loadJobsSold(db as never, [B, C]);
+    expect(out.get(B)).toEqual({ total: null, title: 'Attic and crawl space', toChoose: false, reading: false, none: false, countedOn: { jobId: A, day: '2026-12-13' }, refused: null });
+    expect(out.get(C)).toEqual({ total: 4510, title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: 81009 });
   });
 
   it('a summary that cannot be read leaves the list as it is', async () => {

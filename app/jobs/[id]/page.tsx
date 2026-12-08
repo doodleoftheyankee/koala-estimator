@@ -25,7 +25,7 @@ import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
 import type { CrewJob } from '@/lib/jobs/crew';
 import { BlowerDoorCard } from './BlowerDoorCard';
-import { SoldCard } from './SoldCard';
+import { SoldCard, SoldFact } from './SoldCard';
 import { loadJobSold } from '@/lib/proposals/data';
 import { SourceTag } from '../../field/measure/roof/SourceTag';
 
@@ -178,13 +178,8 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
                 </span>
               ) : job.quote ? (
                 '—'
-              ) : soldInServiceMinder !== null ? (
-                <span className="flex flex-col gap-1">
-                  <span>Sold in ServiceMinder</span>
-                  <span className="gauge-m text-[22px]">{formatMoney(soldInServiceMinder, { cents: 'always' })}</span>
-                </span>
               ) : (
-                'No quote on this job yet'
+                <SoldFact sold={sold} today={today} />
               ),
             },
             {

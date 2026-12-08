@@ -10,7 +10,7 @@ import type { JobSold, SoldEntry } from '@/lib/proposals/data';
 
 vi.mock('server-only', () => ({}));
 vi.mock('../actions', () => ({ useProposal: async () => null, removeProposalChoice: async () => null }));
-const { SoldCard } = await import('./SoldCard');
+const { SoldCard, SoldFact } = await import('./SoldCard');
 
 const SAMPLE: Array<[string, number, string | null]> = [
   ['Fiberglass', 2700, 'Install fiberglass blown-in to R-49 1050SQFT'],
@@ -57,7 +57,7 @@ const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
   ...over,
 });
 
-const sold = (over: Partial<JobSold> = {}): JobSold => ({ entries: [entry()], unread: [], possible: [], also: [], noProposal: null, soldTotal: 4510, reading: false, live: true, error: null, ...over });
+const sold = (over: Partial<JobSold> = {}): JobSold => ({ entries: [entry()], unread: [], possible: [], also: [], noProposal: null, soldTotal: 4510, reading: false, countedOn: null, live: true, error: null, ...over });
 const render = (s: JobSold) => renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today="2026-12-08" />);
 const CHOICE = '11111111-1111-4111-8111-1111111111c1';
 
@@ -208,6 +208,56 @@ describe('SoldCard', () => {
     const co = render(sold({ entries: [entry({ id: 70041, via: 'change_order', parentId: 70001, inScope: false, inTotal: false, title: 'More batts' })], soldTotal: null }));
     expect(co).toContain('What it goes with is not accepted: not in the sold price');
     expect(render(sold())).not.toContain('No longer in ServiceMinder');
+  });
+
+  it('a root ServiceMinder deleted: the job asks again, as the Jobs list does, offering the corrected one; never its customer link', () => {
+    // The view rows after a complete full read without the root: listed gone, the corrected one possible (asks).
+    const html = render(
+      sold({
+        entries: [entry({ id: 81501, gone: true, inScope: false, inTotal: false, clientUrl: 'https://example.com/p/81501', total: 2700 })],
+        possible: [entry({ id: 81502, title: 'Attic, corrected', total: 2900, clientUrl: 'https://example.com/p/81502' })],
+        soldTotal: null,
+      }),
+    );
+    expect(html).toContain('data-testid="sold-possible"');
+    expect(html).toContain('ServiceMinder no longer has the proposal this install was booked from. 1 accepted proposal of this customer could be it');
+    expect(html.slice(html.indexOf('data-proposal-offered="81502"'))).toContain('Use for this job');
+    expect(html).toContain('No proposal for this job');
+    expect(html.slice(html.indexOf('data-proposal="81501"'))).toContain('No longer in ServiceMinder');
+    // The deleted proposal's link would open nothing: not offered.
+    expect(html).not.toContain('https://example.com/p/81501');
+    expect(html).not.toContain('data-testid="proposal-customer-link"');
+  });
+
+  it('a root ServiceMinder refuses to send: said, and the job asks the office (never "being read" for good)', () => {
+    const html = render(sold({ entries: [], unread: [{ id: 81009, via: 'root', refused: true }], possible: [entry({ id: 81002, title: 'Attic and basement' })], soldTotal: null }));
+    expect(html).toContain('ServiceMinder says this job was booked from proposal #81009, but refused to send it. Koala asks again once a day.');
+    expect(html).toContain('data-testid="sold-possible"');
+    expect(html).toContain('ServiceMinder will not send the proposal this install was booked from. 1 accepted proposal of this customer could be it');
+    expect(html).toContain('No proposal for this job');
+    // Nothing to offer: said so, not left blank.
+    const bare = render(sold({ entries: [], unread: [{ id: 81009, via: 'root', refused: true }], soldTotal: null }));
+    expect(bare).toContain('Koala has no accepted ServiceMinder proposal of this customer to offer');
+    // The office used the customer's proposal: the job's sold price, nothing asked.
+    const used = render(sold({ entries: [entry({ id: 81002, via: 'office', choiceId: CHOICE })], unread: [{ id: 81009, via: 'root', refused: true }] }));
+    expect(used).toContain('refused to send it');
+    expect(used).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    expect(used).not.toContain('data-testid="sold-possible"');
+    expect(used).not.toContain('Koala has no accepted');
+  });
+
+  it("About this job says what was sold in ServiceMinder: its price, its total being read, or the job it is counted on; never 'no quote' for a sold job", () => {
+    const fact = (s: JobSold | null) => renderToStaticMarkup(<>{SoldFact({ sold: s, today: '2026-12-08' })}</>);
+    expect(fact(sold())).toContain('$4,510.00');
+    const other = '00000000-0000-4000-8000-0000000000b2';
+    const elsewhere = fact(sold({ entries: [entry({ inTotal: false, countedOn: { jobId: other, day: '2026-12-13' } })], soldTotal: null, countedOn: { jobId: other, day: '2026-12-13' } }));
+    expect(elsewhere).toContain('Sold in ServiceMinder');
+    expect(elsewhere).toContain(`href="/jobs/${other}"`);
+    expect(elsewhere).toContain('Counted on the job of Sun, Dec 13');
+    expect(elsewhere).not.toContain('No quote');
+    expect(fact(sold({ entries: [], unread: [{ id: 70009, via: 'root', refused: false }], soldTotal: null, reading: true }))).toContain('Total being read');
+    expect(fact(sold({ entries: [], soldTotal: null }))).toBe('No quote on this job yet');
+    expect(fact(null)).toBe('No quote on this job yet');
   });
 
   it('shows the sold price, all told, when more than one proposal counts', () => {
