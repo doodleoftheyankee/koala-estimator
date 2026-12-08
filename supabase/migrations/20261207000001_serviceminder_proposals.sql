@@ -625,11 +625,11 @@ grant execute on function serviceminder_link_earlier(uuid[], date[], int, text, 
 -- -----------------------------------------------------------------------------
 -- Koala's own links, worked out again (see the header): for the given ServiceMinder contacts, or all
 -- (null). The office's choices stay as they are and count first.
---   0. A link whose booking ServiceMinder cancelled while the rest of its install goes on (its job was
---      never two jobs made one, and still holds a booking: one install, one job; a day cancelled, or
---      cancelled and booked again within the week) goes on that job's first booking still held. On a
---      job made of two, a cancelled install's links rest with its booking (back if it is booked again).
---   1. Koala's possible links go: they are worked out afresh below.
+--   1. Koala's possible links go: they are worked out afresh below. Then a link whose booking
+--      ServiceMinder cancelled while the rest of its install goes on (its job was never two jobs made
+--      one, and still holds a booking: one install, one job; a day cancelled, or cancelled and booked
+--      again within the week) goes on that job's first booking still held. On a job made of two, a
+--      cancelled install's links rest with their booking (back if it is booked again).
 --   2. Each of Koala's sales, the newest accepted first (an older one then sees a newer one kept as
 --      sold, not as a newer proposal that may be its job's own), stays while it still fits the job
 --      that holds its booking (serviceminder_job_links; the job one of the customer's booked jobs;
@@ -667,21 +667,6 @@ begin
   if schedule_follows_serviceminder() then
     perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
   end if;
-  -- 0. Links on a cancelled booking of an install that goes on: on its first booking still held (the
-  --    office's first, the latest first; never over a link the proposal has there already).
-  for k in
-    select l.booking_id, l.proposal_id, serviceminder_job_booking(b.job_id) as to_booking
-      from serviceminder_proposal_links l
-      join job_bookings b on b.appointment_id = l.booking_id
-      join jobs j on j.id = b.job_id
-     where cardinality(j.merged_job_ids) = 0
-       and not exists (select 1 from serviceminder_job_links x where x.booking_id = l.booking_id and x.proposal_id = l.proposal_id)
-     order by l.set_by = 'office' desc, l.set_at desc
-  loop
-    continue when k.to_booking is null
-               or exists (select 1 from serviceminder_proposal_links o where o.booking_id = k.to_booking and o.proposal_id = k.proposal_id);
-    update serviceminder_proposal_links set booking_id = k.to_booking where booking_id = k.booking_id and proposal_id = k.proposal_id;
-  end loop;
   -- All: the customers with both a proposal and a booking on a job (no other has a link to make).
   v_contacts := coalesce(
     (select array_agg(distinct btrim(c)) from unnest(p_contacts) c where nullif(btrim(c), '') is not null),
@@ -698,6 +683,22 @@ begin
    where l.set_by = 'koala' and l.state = 'possible'
      and (p_contacts is null
           or exists (select 1 from serviceminder_proposals p where p.id = l.proposal_id and btrim(p.contact_id) = any (v_contacts)));
+
+  --    Links on a cancelled booking of an install that goes on: on its first booking still held (the
+  --    office's first, the latest first; never over a link the proposal has there already).
+  for k in
+    select l.booking_id, l.proposal_id, serviceminder_job_booking(b.job_id) as to_booking
+      from serviceminder_proposal_links l
+      join job_bookings b on b.appointment_id = l.booking_id
+      join jobs j on j.id = b.job_id
+     where cardinality(j.merged_job_ids) = 0
+       and not exists (select 1 from serviceminder_job_links x where x.booking_id = l.booking_id and x.proposal_id = l.proposal_id)
+     order by l.set_by = 'office' desc, l.set_at desc
+  loop
+    continue when k.to_booking is null
+               or exists (select 1 from serviceminder_proposal_links o where o.booking_id = k.to_booking and o.proposal_id = k.proposal_id);
+    update serviceminder_proposal_links set booking_id = k.to_booking where booking_id = k.booking_id and proposal_id = k.proposal_id;
+  end loop;
 
   -- 2. Koala's sales, the newest accepted first: each stays while it still fits the job that holds
   --    its booking. (For given contacts: their proposals', and those on their jobs.)
