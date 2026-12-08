@@ -185,9 +185,10 @@ const pendingFrom = (v: unknown): PendingDownload | null => {
 
 /**
  * An update whose appointments failed for one of these reads no proposals either: ServiceMinder or
- * the key cannot be had (the proposals would fail the same way: no calls for nothing).
+ * the key cannot be had, or ServiceMinder asked Koala to slow down (the proposals would fail the same
+ * way, or add to the load: no calls for nothing).
  */
-const PROPOSALS_WAIT_ON: ReadonlySet<SyncErrorKind> = new Set(['bad_key', 'unavailable', 'not_set_up', 'not_connected', 'key_unreadable', 'error']);
+const PROPOSALS_WAIT_ON: ReadonlySet<SyncErrorKind> = new Set(['bad_key', 'unavailable', 'busy', 'not_set_up', 'not_connected', 'key_unreadable', 'error']);
 
 /** The saved key, opened; savedAt says which key it is (a test is recorded for that key only). */
 type Credentials = { ok: true; apiKey: string; userId: string; savedAt: string } | { ok: false; result: SyncResult; savedAt: string | null };

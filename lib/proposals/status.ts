@@ -1,7 +1,9 @@
 // What the Schedule page says about the proposals read from ServiceMinder (serviceminder_proposal_sync,
 // owner and office only): when they were last read, and what went wrong in plain words. A failure
-// here never stopped the appointments, and the words say so. Lines ServiceMinder refused, or a
-// proposal it no longer has, are said once (the read that found them), not as "the next update". Pure.
+// here never stopped the appointments, and the words say so, unless the appointments' own update did
+// not work either (then the page's banner above says that, and these words never contradict it).
+// Lines ServiceMinder refused, or a proposal it no longer has, are said once (the read that found
+// them), not as "the next update". Pure.
 import { z } from 'zod';
 import { BUSINESS_TIME_ZONE, businessDate, formatShortDateTime, formatTime, plural } from '@/lib/format';
 
@@ -60,7 +62,11 @@ export interface ProposalWords {
 const at = (iso: string, now: Date, tz: string) => (businessDate(iso, tz) === businessDate(now, tz) ? formatTime(iso, tz) : formatShortDateTime(iso, tz));
 const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
-export function describeProposals(s: ProposalStatus | null, now: Date, tz: string = BUSINESS_TIME_ZONE): ProposalWords {
+export function describeProposals(
+  s: ProposalStatus | null,
+  now: Date,
+  { tz = BUSINESS_TIME_ZONE, appointmentsFailed = false }: { tz?: string; /** The appointments' last update did not work (appointment_sync_state). */ appointmentsFailed?: boolean } = {},
+): ProposalWords {
   if (!s || !s.lastFinishedAt) return { line: null, problem: null };
   const c = s.lastCounts;
   const what = [n(c.added) ? `${n(c.added)} new` : null, n(c.changed) ? `${n(c.changed)} changed` : null].filter(Boolean).join(', ');
@@ -71,7 +77,7 @@ export function describeProposals(s: ProposalStatus | null, now: Date, tz: strin
       problem: {
         tone: 'warn',
         title: `The ${at(s.lastFinishedAt, now, tz)} read of the proposals did not work`,
-        text: `${s.lastError ?? 'ServiceMinder did not answer.'} The appointments came in as usual; the proposals come with the next update${s.failures > 1 ? ` (${plural(s.failures, 'try', 'tries')} in a row did not work)` : ''}.`,
+        text: `${s.lastError ?? 'ServiceMinder did not answer.'} ${appointmentsFailed ? 'The proposals' : 'The appointments came in as usual; the proposals'} come with the next update${s.failures > 1 ? ` (${plural(s.failures, 'try', 'tries')} in a row did not work)` : ''}.`,
       },
     };
   }

@@ -38,6 +38,19 @@ describe('describeProposals', () => {
     expect(w.line).toBe('Proposals last read 9:30 AM');
   });
 
+  it('never says the appointments came in when their own update did not work', () => {
+    const failed = row({ last_status: 'failed', last_error_kind: 'busy', last_error: 'ServiceMinder asked Koala to slow down (its proposal list). Koala tries again later.', failures: 1 });
+    const w = describeProposals(failed, NOW, { appointmentsFailed: true });
+    expect(w.problem).toEqual({
+      tone: 'warn',
+      title: 'The 9:30 AM read of the proposals did not work',
+      text: 'ServiceMinder asked Koala to slow down (its proposal list). Koala tries again later. The proposals come with the next update.',
+    });
+    expect(w.problem?.text).not.toMatch(/came in/);
+    // The appointments' update went through: said as before.
+    expect(describeProposals(failed, NOW, { appointmentsFailed: false }).problem?.text).toContain('The appointments came in as usual; the proposals come with the next update.');
+  });
+
   it('says part of them came in', () => {
     const w = describeProposals(row({ last_status: 'partial', last_error: "3 proposals' lines come with the next update." }), NOW);
     expect(w.problem).toEqual({ tone: 'info', title: 'Part of the proposals came in', text: "3 proposals' lines come with the next update." });

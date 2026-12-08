@@ -848,6 +848,21 @@ describe('in the whole update', () => {
     expect(out2).toMatchObject({ ran: true, status: 'ok' });
   });
 
+  it('reads no proposals when ServiceMinder asked Koala to slow down for the appointments', async () => {
+    mock.set({ csv: SAMPLE_CSV });
+    const log: string[] = [];
+    const s = syncStore(log);
+    const asked: string[] = [];
+    const busy: typeof fetch = async (url) => {
+      asked.push(new URL(String(url)).pathname);
+      return new Response('Too Many Requests', { status: 429 });
+    };
+    const out = await runServiceMinderSync('now', { ...runDeps(s.store, fakeStore(log)), fetch: busy });
+    expect(out).toMatchObject({ ran: true, status: 'failed', result: { error_kind: 'busy' }, proposals: null });
+    expect(asked.filter((p) => p.includes('/proposal/'))).toEqual([]);
+    expect(log).toEqual(['appointments.finish']);
+  });
+
   it('reads no proposals when ServiceMinder refused the key for the appointments', async () => {
     mock.set({ csv: SAMPLE_CSV });
     const log: string[] = [];

@@ -89,7 +89,7 @@ export default async function AppointmentsPage({ searchParams }: { searchParams:
       />
 
       {/* Sync now only on the live app: a preview shares its database (serverEnv.serviceMinderSyncHere). */}
-      {syncWords ? <SyncBar words={syncWords} canSync={staff && serverEnv.serviceMinderSyncHere()} proposals={describeProposals(proposalStatus, new Date())} /> : null}
+      {syncWords ? <SyncBar words={syncWords} canSync={staff && serverEnv.serviceMinderSyncHere()} proposals={describeProposals(proposalStatus, new Date(), { appointmentsFailed: sync?.status?.lastStatus === 'failed' })} /> : null}
 
       <div className="space-y-1 text-[15px] font-medium text-ink-2">
         {staff ? <LastImportLine last={last?.last ?? null} error={last?.error ?? null} /> : null}
