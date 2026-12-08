@@ -50,8 +50,10 @@ describe('describeSync', () => {
     expect(say({ last_success_at: '2026-12-02T20:05:00Z', last_finished_at: '2026-12-02T20:05:00Z' }).updated).toBe('Last updated Dec 2 · 3:05 PM');
   });
 
-  it('is due when the last success is over 15 minutes old, or there is none', () => {
-    expect(say({ last_success_at: '2026-12-03T15:20:00Z' }).due).toBe(true);
+  it('is due when the last success is over an hour old, or there is none (opening the app runs one at most once an hour)', () => {
+    expect(say({ last_success_at: '2026-12-03T15:20:00Z' }).due).toBe(false);
+    expect(say({ last_success_at: '2026-12-03T14:41:00Z' }).due).toBe(false);
+    expect(say({ last_success_at: '2026-12-03T14:39:00Z' }).due).toBe(true);
     expect(say({ last_success_at: null }).due).toBe(true);
     expect(say({ last_success_at: null }).updated).toBe('Not updated from ServiceMinder yet');
     expect(say({ auto_sync: false, last_success_at: null }).due).toBe(false);

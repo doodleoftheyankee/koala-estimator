@@ -5034,7 +5034,7 @@ step('appointments: on a shared phone, a crew member opening the crew app drops 
 // every appointment exactly as the manual import left it. Then: a move, a new booking and a
 // cancellation come in with Sync now (the crews get them); two Sync nows at once run one update;
 // ServiceMinder down and a wrong key are said in plain words and change nothing; opening the app runs
-// an update once the last is over 15 minutes old; the office chooses for the names new in
+// an update once the last is over an hour old (its background download never does); the office chooses for the names new in
 // ServiceMinder; the office sees the status only and an estimator nothing; the owner disconnects.
 const SM_KEY = 'sm-test-key-0000-1111-2222-3333'; // tests/mocks/serviceminder.mjs MOCK_API_KEY
 const SM_USER = '4242'; // its MOCK_USER_ID
@@ -5275,10 +5275,19 @@ step("automatic updates: ServiceMinder's download changed: a test, then Turn on 
   noConsoleErrors('turning on again with a test');
 }
 
-step('automatic updates: opening the app runs an update once the last one is over 15 minutes old');
+step('automatic updates: opening the app runs an update once the last one is over an hour old; its background download never does');
 {
-  psql("update appointment_sync_state set last_success_at = now() - interval '20 minutes', last_finished_at = now() - interval '20 minutes', last_status = 'ok', last_error_kind = null, last_error = null");
+  psql("update appointment_sync_state set last_success_at = now() - interval '50 minutes', last_finished_at = now() - interval '50 minutes', last_status = 'ok', last_error_kind = null, last_error = null");
   const before = syncAudits();
+  // Under an hour: neither opening the field app nor its background download runs one.
+  await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/field/appointments')), page.goto(BASE + '/field')]);
+  await page.waitForTimeout(3000);
+  check(syncAudits() === before, 'updated 50 minutes ago: opening the field app runs nothing');
+  psql("update appointment_sync_state set last_success_at = now() - interval '70 minutes', last_finished_at = now() - interval '70 minutes'");
+  // The background download (asked for straight away, as the phone does every minute) never starts one.
+  for (let i = 0; i < 3; i++) await page.evaluate(async () => (await fetch('/api/field/appointments')).status);
+  await page.waitForTimeout(3000);
+  check(syncAudits() === before, "the field app's background download runs nothing, even with the last update over an hour old");
   // The server asks the database at most once a minute, so open the field app until it has.
   let ran = false;
   for (let i = 0; i < 16 && !ran; i++) {

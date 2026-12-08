@@ -26,10 +26,11 @@ export function resetOpenCheck(): void {
 }
 
 /**
- * Someone signed in opened the app (a staff page, or the field or crew app's appointment download):
- * after the answer is sent, run an update if one is due (the database decides: automatic updates on,
- * the last success over 15 minutes old, no run already going). Never slows the page, never throws,
- * and never runs on a deployment other than production (serverEnv.serviceMinderSyncHere).
+ * Someone signed in opened a staff page (StaffShell: never an app's background download, which runs
+ * every minute whether or not anyone looks): after the page is sent, run an update if one is due (the
+ * database decides: automatic updates on, the last success over an hour old, no run already going).
+ * Never slows the page, never throws, and never runs on a deployment other than production
+ * (serverEnv.serviceMinderSyncHere).
  */
 export function startAutoSync(now: number = Date.now()): boolean {
   // Only the production deployment runs updates: a preview shares its database.

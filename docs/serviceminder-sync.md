@@ -66,11 +66,14 @@ sees these buttons.
 
 ## Every day
 
-- **When it runs.** When anyone on the team opens the app (any page, the field app or the crew app)
-  and the last successful update is more than 15 minutes old; once a night (the nightly job at
+- **When it runs.** When anyone on the team opens a page of the app (any page, the field app or the
+  crew app) and the last successful update is more than an hour old; once a night (the nightly job at
   07:15 UTC) as a backstop; and whenever the owner or the office taps **Sync now** (on Appointments,
-  or on the import page). Only one update runs at a time, even when several people open the app at
-  once; a failed update is not tried again from an app opening for 5 minutes.
+  or on the import page). A phone that just sits on the field or crew app does not start updates:
+  the app's own download of its list every minute never asks ServiceMinder for anything
+  (ServiceMinder's API guidelines: no calls on every refresh, whether or not anyone is looking). Only
+  one update runs at a time, even when several people open the app at once; a failed update is not
+  tried again from an app opening for 5 minutes.
 - **Where to see it.** The Appointments page (owner and office) says "Last updated 10:32 AM", what
   went wrong with the latest update in plain words, and which names need a choice. The office sees
   the same status on the import page, never the key.

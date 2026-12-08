@@ -116,7 +116,7 @@ export function ServiceMinderConnect({ role, secretSet, here = true, connection,
         </Banner>
       )}
       <p className="text-[16px] font-medium text-ink-2">
-        {`Once connected, Koala reads the appointments from ${SOURCE_LABEL} on its own (when someone opens the app, at most every 15 minutes, and once a night), so nobody downloads and imports the file by hand. It reads from 14 days back to 180 days ahead, through the same import as a file.`}
+        {`Once connected, Koala reads the appointments from ${SOURCE_LABEL} on its own (when someone opens the app, at most once an hour, and once a night), so nobody downloads and imports the file by hand. It reads from 14 days back to 180 days ahead, through the same import as a file.`}
       </p>
 
       {statusError ? <Banner tone="warn" live={false} title="The status could not be read">{statusError}</Banner> : null}

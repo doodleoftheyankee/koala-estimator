@@ -99,15 +99,16 @@ describe('GET /api/field/appointments', () => {
     expect((await GET()).status).toBe(503);
   });
 
-  it('starts an automatic update from ServiceMinder for a signed-in caller it lets in, never for one it refuses', async () => {
+  // The app asks for this every minute in the background while it is open, whether or not anyone
+  // looks (ServiceMinder's API guidelines: never call it on every refresh). Opening a page starts an
+  // update when one is due (StaffShell), never this download.
+  it('never starts an automatic update from ServiceMinder: it is the app\'s background download, not someone opening it', async () => {
     sync.started = 0;
     expect((await GET()).status).toBe(200);
-    expect(sync.started).toBe(1);
+    expect((await GET()).status).toBe(200);
     auth.value = { state: 'ok', profile: { ...estimator, role: 'crew' } };
     expect((await GET()).status).toBe(403);
-    auth.value = { state: 'signed_out' };
-    expect((await GET()).status).toBe(401);
-    expect(sync.started).toBe(1);
+    expect(sync.started).toBe(0);
   });
 
   it("reads the caller's own scheduled estimate visits from the start of today to the end of the 7th day after", async () => {

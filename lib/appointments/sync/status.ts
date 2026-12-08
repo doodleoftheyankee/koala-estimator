@@ -129,7 +129,7 @@ export interface SyncWords {
   needsChoice: string | null;
   /** How many rows of the last update had a problem, in a sentence; null when none. */
   problems: string | null;
-  /** On, and the last success is older than the 15 minutes an open app waits (or there is none). */
+  /** On, and the last success is older than the hour an opened page waits (or there is none). */
   due: boolean;
   /** A run holds the lock (and has not been holding it longer than a run can take). */
   running: boolean;
