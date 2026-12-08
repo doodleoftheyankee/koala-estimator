@@ -10,15 +10,22 @@
 --     ServiceMinder contact and service, at the same house, within 7 days of one another are one
 --     job (a multi-day install, a weekend or a holiday between its days, a second crew, the same
 --     booking read twice), and so are one crew's bookings of other services there on days that
---     touch (Air Sealing at 7 AM and Residential Retrofit at 11 AM, or the next day). The bookings
---     of an import are put on jobs at commit, oldest first, so a file gives the same jobs whatever
---     order its rows are in. A completed job or one the office cancelled never takes a new booking,
+--     touch (Air Sealing at 7 AM and Residential Retrofit at 11 AM, or the next day). A job's
+--     bookings still booked are all at one place (booking_same_place: one customer, house and unit;
+--     a booking with no unit joins one unit's job, never two units'), and a booking ServiceMinder
+--     moves to another house, unit or customer leaves its job for the job of its own install, or a
+--     job of its own (split_booking_elsewhere; the day a started job began on stays, flagged). The
+--     bookings of an import are put on jobs at commit, oldest first, then merged as below, so a file
+--     gives the same jobs whatever order its rows are in, and the migration's backfill gives the
+--     jobs a first import gives. A completed job or one the office cancelled never takes a new booking,
 --     and a job under way (started, or its booked days over when the booking came in) takes only a
 --     day that carries the install on (booked_job_takes: within 2 working days of its last day, so
 --     a Monday carries a Friday on): a return visit is a job of its own. Completing or cancelling a
 --     job lets a booking after the work go to a job of its own (split_booked_job), and so does
---     ServiceMinder moving a completed job's booking past its work (booking_after_work; one the job
---     keeps, its only booking, reaches the crew's phone as a booked install). On Complete, a
+--     ServiceMinder moving a completed job's booking past its work, or changing it after Complete
+--     (to the next day, longer, another crew) so that its days run past the day of the work
+--     (booking_after_work, job_bookings.changed_at; one the job keeps, its only booking, reaches the
+--     crew's phone as a booked install, and the job is flagged for the office). On Complete, a
 --     booking of another crew on a later day (a second crew's day still to come) goes to a job of
 --     its own too, which that crew starts. Two jobs of one install that come within 7 days of one
 --     another (a moved day, a job reopened beside one booked meanwhile) become one while neither is
@@ -36,7 +43,8 @@
 --     (crew_booked_job_view): the house is on the days booked, on the phone of the crew booked for
 --     them; the office's Set back to Scheduled follows them in Koala too. With no booking left: a
 --     job no crew started, with no actuals, is cancelled (cancelled_by_booking; it reopens if the
---     booking comes back, or when a booking of the same install is made again within 7 days); a
+--     booking comes back, or when a booking of the same install is made again within 7 days; Undo
+--     start with nothing recorded leaves a job not started); a
 --     started job is flagged ('booking_removed') and never cancelled for it, set back to scheduled
 --     too (a crew cannot set it back). A job the office cancelled reopens when ServiceMinder
 --     changes its booking (date, crew, length, booked again): ServiceMinder still has it.
@@ -79,7 +87,8 @@
 --   * jobs: quote_id and estimate_id may be null (a booked job with no quote linked yet), both or
 --     neither; booking_flag, cancelled_by_booking and quote_linked_by as above.
 --   * job_bookings: which bookings make up which job (the appointment is the key: one job per
---     booking). Written only by the booking functions here. A job with no quote always has one.
+--     booking), and when ServiceMinder last changed each one's date, crew or length (changed_at).
+--     Written only by the booking functions here. A job with no quote always has one.
 --   * jobs.unlinked_quote_ids: the quotes the office took off the job, never put back on it by
 --     Koala. (A column, not a table: a table naming both a job and a quote would give PostgREST two
 --     ways from jobs to quotes, and the app's quote:quotes(...) embed, main's code too, would
@@ -88,11 +97,12 @@
 --     second crew), never one ServiceMinder moved past a completed job's work (booking_after_work:
 --     that crew has the booking as a booked install, never the first crew's job or actuals);
 --     crew_booked_job_view is every job with a booking as a crew reads it (its words through the
---     booking strippers, each booking's own, the crew's first, never a price or the revenue; on a
---     job of two crews, the reading crew's own days); crew_appointment_view gains job_id, so the
---     crew app shows a booking that is a job as the job only. The owner and the office may reopen a
---     cancelled job ServiceMinder still has booked. sync_job_actuals skips (and names) a row of an
---     area of a quote the office took off the job, and saves the rest of the batch.
+--     booking strippers, each booking's own with its street and unit, the crew's first, never a
+--     price or the revenue; on a job of two crews, the reading crew's own days);
+--     crew_appointment_view gains job_id, so the crew app shows a booking that is a job as the job
+--     only. The owner and the office may reopen a cancelled job ServiceMinder still has booked.
+--     sync_job_actuals skips (and names) a row of an area of a quote the office took off the job,
+--     and saves the rest of the batch.
 --   * blower_door_tests: a test-out on a booked job with no estimate is kept on the job alone.
 --
 -- Appointments and quotes are only read here: no statement in this file, and no function it makes,
