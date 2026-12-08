@@ -5300,7 +5300,7 @@ step('booked jobs: on Jobs each install is one job, its date and crew from Servi
   await op.goto(BASE + '/jobs/' + jordanJob);
   await op.getByTestId('schedule-from-booking').waitFor();
   check(
-    (await op.getByTestId('schedule-from-booking').innerText()).includes('The date, days and crew follow the ServiceMinder booking. Change them in ServiceMinder, then import.') &&
+    (await op.getByTestId('schedule-from-booking').innerText()).includes('The date, days and crew follow the ServiceMinder booking. Change them in ServiceMinder: they come in with the next update or import.') &&
       (await op.locator('select[name="crew_id"]').count()) === 0 &&
       (await op.locator('input[name="scheduled_start"]').count()) === 0,
     'the job page shows its date and crew from the booking, read-only (no crew or date to change)',
@@ -5609,21 +5609,23 @@ step('visits: the owner starts an estimate from a visit on the Schedule, on a ph
 // The owner connects ServiceMinder (its stand-in, tests/mocks/serviceminder.mjs, serving the same
 // bookings the office imported by hand): the key is sealed and only its last 4 characters ever show;
 // Test connection shows the import's preview and writes nothing; turned on, the first update finds
-// every appointment exactly as the manual import left it. Then: a move, a new booking and a
-// cancellation come in with Sync now (the crews get them); two Sync nows at once run one update;
+// every appointment exactly as the manual import left it. Then: moves, new bookings and a
+// cancellation come in with Sync now, and the jobs follow as after a manual import (an install
+// moved a day moves its job, a new install is a job, a cancelled one with the crew's hours on it is
+// flagged, the crews' phones get them); two Sync nows at once run one update and change no job;
 // ServiceMinder down and a wrong key are said in plain words and change nothing; opening the app runs
 // an update once the last is over an hour old (its background download never does); the office chooses for the names new in
 // ServiceMinder; the office sees the status only and an estimator nothing; the owner disconnects.
 const SM_KEY = 'sm-test-key-0000-1111-2222-3333'; // tests/mocks/serviceminder.mjs MOCK_API_KEY
 const SM_USER = '4242'; // its MOCK_USER_ID
 const smControl = async (o) => (await fetch(`http://localhost:${process.env.MOCK_PORT}/serviceminder/__e2e/serviceminder`, { method: 'POST', body: JSON.stringify(o) })).json();
-/** The bookings as ServiceMinder's download has them: the fixture's rows on this run's days, a start moved, an Id copied, a status column. */
+/** The bookings as ServiceMinder's download has them: the fixture's rows on this run's days, a day or a start moved, an Id copied, a status column. */
 const smCsv = (list, { status = false } = {}) => {
-  const recs = list.map(({ id, as, time, cancelled }) => {
+  const recs = list.map(({ id, as, day, time, cancelled }) => {
     let r = csvRecords
       .find((x) => x.slice(0, 5) === id)
       .trimEnd()
-      .replace(/\d{1,2}\/\d{1,2}\/\d{4}(?= \d{1,2}:\d{2}:\d{2} [AP]M)/, mdy(plusDays(today, BOOKING_DAY[id])))
+      .replace(/\d{1,2}\/\d{1,2}\/\d{4}(?= \d{1,2}:\d{2}:\d{2} [AP]M)/, mdy(plusDays(today, day ?? BOOKING_DAY[id])))
       .replaceAll('Kendall Crewman', 'Carl Crew');
     if (time) r = r.replace(/(\d{1,2}\/\d{1,2}\/\d{4} )\d{1,2}:\d{2}:\d{2} [AP]M/, `$1${time}`);
     if (as) r = `${as},C${as.slice(-3)}${r.slice(10)}`;
@@ -5767,27 +5769,73 @@ step('automatic updates: the Schedule page says when it was last updated, with S
   noConsoleErrors('the Schedule page with automatic updates');
 }
 
-step('automatic updates: a move, a new booking and a cancellation in ServiceMinder come in with Sync now');
+step('automatic updates: moves, new bookings and a cancellation in ServiceMinder come in with Sync now, and the jobs follow');
 {
-  // Casey Example's visit moved to 4:30 PM, a second visit booked (90011), Jordan Placeholder's install cancelled.
+  // Casey Example's visit moved to 4:30 PM and a second visit booked (90011); Drew Sample's install
+  // moved a day later, and another customer's install booked at that house (90012); Jordan
+  // Placeholder's install cancelled.
   await smControl({
     csv: smCsv(
-      [{ id: '90001' }, { id: '90002' }, { id: '90003' }, { id: '90004', cancelled: true }, { id: '90005', time: '4:30:00 PM' }, { id: '90006' }, { id: '90005', as: '90011', time: '9:00:00 AM' }],
+      [
+        { id: '90001' },
+        { id: '90002' },
+        { id: '90003' },
+        { id: '90004', cancelled: true },
+        { id: '90005', time: '4:30:00 PM' },
+        { id: '90006', day: 7 },
+        { id: '90005', as: '90011', time: '9:00:00 AM' },
+        { id: '90006', as: '90012', day: 9 },
+      ],
       { status: true },
     ),
   });
+  const drewJob = psql(`select job_id from job_bookings where appointment_id = '${apptId('90006')}'`);
+  const jobsBefore = Number(psql('select count(*) from jobs'));
   letSyncNowRun();
   await of.goto(BASE + '/appointments');
   const bar = of.getByTestId('sync-bar');
   await bar.getByRole('button', { name: 'Sync now' }).click();
-  await bar.getByText('Updated from ServiceMinder: 1 added · 1 updated · 4 unchanged · 1 removed.', { exact: false }).waitFor({ timeout: 90000 });
-  check(true, 'the office\'s Sync now: "1 added · 1 updated · 4 unchanged · 1 removed"');
+  await bar.getByText('Updated from ServiceMinder: 2 added · 2 updated · 3 unchanged · 1 removed.', { exact: false }).waitFor({ timeout: 90000 });
+  check(true, 'the office\'s Sync now: "2 added · 2 updated · 3 unchanged · 1 removed"');
   check(psql("select status from appointments where external_id = '90004'") === 'removed', 'the cancelled install is marked removed');
   check(psql("select to_char(starts_at at time zone 'America/New_York', 'HH24:MI') from appointments where external_id = '90005'") === '16:30', 'the moved visit has its new time');
   check(psql(`select status || ':' || kind || ':' || assigned_profile_id from appointments where external_id = '90011'`) === `scheduled:estimate:${EST.id}`, "the new visit is booked, the estimator's (the saved choice)");
+  // The jobs follow, as after a manual import: the booked jobs trigger runs when the update is saved.
+  check(
+    psql(`select j.id || ':' || j.status || ':' || j.scheduled_start from jobs j join job_bookings b on b.job_id = j.id where b.appointment_id = '${apptId('90006')}'`) ===
+      `${drewJob}:scheduled:${plusDays(today, 7)}`,
+    "Drew Sample's job moved to the install's new day (the same job)",
+  );
+  const newJob = psql(`select job_id from job_bookings where appointment_id = '${apptId('90012')}'`);
+  check(
+    newJob !== '' && newJob !== drewJob &&
+      psql(`select j.status || ':' || j.scheduled_start || ':' || c.name || ':' || (j.quote_id is null) from jobs j join crews c on c.id = j.crew_id where j.id = '${newJob}'`) ===
+        `scheduled:${plusDays(today, 9)}:Crew A:true`,
+    "the new install is a job of its own (another customer), on its day, Crew A's, with no quote yet",
+  );
+  check(Number(psql('select count(*) from jobs')) === jobsBefore + 1, 'one job more, no other made or removed');
+  check(
+    psql(`select status || ':' || coalesce(booking_flag, '-') || ':' || (quote_id is not null) from jobs where id = '${jordanJob}'`) === 'scheduled:booking_removed:true',
+    "Jordan Placeholder's job, with the crew's person-hours on it, is kept and flagged: its booking is gone (never cancelled with work recorded)",
+  );
+  check(
+    psql("select count(*) from audit_log where action like 'job.%' and actor_id is null and at > now() - interval '5 minutes'") !== '0',
+    'the job changes are audited, by the server',
+  );
+  const crewJobs = JSON.parse(await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings' } })).text())).jobs;
+  const crewJob = (id) => crewJobs.find((j) => j.jobId === id);
+  check(
+    crewJob(newJob)?.scheduledStart === plusDays(today, 9) && crewJob(drewJob)?.scheduledStart === plusDays(today, 7),
+    "Crew A's phone has the new install's job and Drew Sample's on its new day",
+  );
   const crewApi = JSON.parse(await cpg.evaluate(async () => (await fetch('/api/crew/appointments')).text()));
-  check(!crewApi.appointments.some((a) => a.id === apptId('90004')) && crewApi.appointments.some((a) => a.id === apptId('90003')), "the crew's download no longer has the cancelled install");
-  await of.reload();
+  check(!crewApi.appointments.some((a) => [apptId('90004'), apptId('90006'), apptId('90012')].includes(a.id)), "the crew's booked installs list has neither the cancelled install nor the jobs (a job is one card)");
+  await of.goto(BASE + '/jobs');
+  await of.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  check(has(await of.getByRole('row', { name: /Jordan Placeholder/ }).first().innerText(), ['Booking removed']), "Jobs tags Jordan Placeholder's job: Booking removed");
+  check((await of.getByRole('link', { name: 'Drew Sample', exact: true }).count()) === 2, 'and lists the new install at that house as a job of its own');
+  await of.screenshot({ path: SHOTS + '56c-jobs-after-sync-now.png', fullPage: true });
+  await of.goto(BASE + '/appointments');
   check(has(await of.locator('main').innerText(), ['Casey Example', '4:30 PM']), 'the list shows the visit at its new time');
   noConsoleErrors('Sync now');
 }
@@ -5796,6 +5844,8 @@ step('automatic updates: two Sync nows at once run one update');
 {
   await smControl({ scenario: { readyAfterPolls: 3 } });
   letSyncNowRun();
+  const jobsState = () => psql("select count(*) || ':' || md5(coalesce(string_agg(row_to_json(j)::text, ',' order by j.id), '')) from jobs j");
+  const jobsBefore = jobsState();
   await ap.goto(BASE + '/appointments');
   await of.goto(BASE + '/appointments');
   const before = syncAudits();
@@ -5808,6 +5858,7 @@ step('automatic updates: two Sync nows at once run one update');
   const [a, b] = await Promise.all([said(ap), said(of)]);
   check([a, b].filter((t) => /already running/.test(t)).length === 1 && [a, b].filter((t) => /Updated from ServiceMinder/.test(t)).length === 1, 'one runs the update, the other is told one is already running');
   check(syncAudits() === before + 1, 'and one update is recorded');
+  check(jobsState() === jobsBefore, 'the same bookings again: no job changes');
   await smControl({ scenario: { readyAfterPolls: 1 } });
 }
 
