@@ -183,6 +183,22 @@ describe('runServiceMinderSync', () => {
     expect(store.finished[0]!.run).toBe('r9100000-0000-0000-0000-000000000001');
   });
 
+  it("asks the download only for the update's days and the 730 after them, never the account's whole history (the test too)", async () => {
+    const asked = () => mock.state.calls.filter((c) => c.path === '/api/download/startdownload').map((c) => c.body.Appointments);
+    // A day wider each side of November 19th (14 days back) to May 31st, 2029 (June 1st, 2027 and the
+    // 730 days after it, the days the appointment list is asked for a moved booking).
+    const days = { ScheduledFrom: '2026-11-18', ScheduledThrough: '2029-06-01' };
+    await runServiceMinderSync('now', deps());
+    expect(asked()).toEqual([days]);
+    // The sample's March and November visits, long past, are not in the file at all.
+    expect(store.applied[0]!.rows.map((r) => r.external_id)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
+    mock.state.calls = [];
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(asked()).toEqual([days]);
+    expect(r.preview.outsideWindow).toBe(0);
+  });
+
   it('a wrong key: recorded plainly, nothing applied, and the key is nowhere in what is recorded', async () => {
     mock.set({ apiKey: 'sm-another-key-0000' });
     const out = await runServiceMinderSync('open', deps());
@@ -285,13 +301,13 @@ describe('runServiceMinderSync', () => {
   });
 
   it('a download cut short is never taken for every appointment: the list is read, and nothing is marked removed for it', async () => {
-    // ServiceMinder's status counts 8 records; the file holds its first 2.
+    // ServiceMinder's status counts the 6 records on the days asked for; the file holds its first 2.
     mock.set({ scenario: { cutAfter: 2 } });
     await runServiceMinderSync('open', deps());
     expect(store.applied).toHaveLength(1);
     expect(store.applied[0]!.rows.map((r) => r.external_id)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
     expect(last()).toMatchObject({ status: 'ok', via: 'query', error_kind: 'download_fallback' });
-    expect(last().error).toMatch(/held 2 appointments, but ServiceMinder said 8/);
+    expect(last().error).toMatch(/held 2 appointments, but ServiceMinder said 6/);
     // And with no list either: nothing applied.
     mock.set({ scenario: { cutAfter: 2, queryDown: true } });
     t += 16 * 60_000;
@@ -562,11 +578,13 @@ describe('runServiceMinderSync', () => {
     expect(last()).toMatchObject({ status: 'ok', counts: { row_count: 0, added: 0, removed: 0 } });
   });
 
-  // Page 1 (three appointments, all on other days) is full; page 2 is not ready in time.
+  // Page 1 (three appointments, all on days after the update's, which the download is asked for too)
+  // is full; page 2 is not ready in time.
   const pageOneElsewhere = () => {
     const lines = SAMPLE.split(/\r?\n(?=\d{5},C\d{3},)/);
     const row = (id: string) => lines.find((l) => l.startsWith(`${id},`))!.trimEnd();
-    return [lines[0], row('90007'), row('90008'), row('90008').replace(/^90008,C508/, '90009,C509'), row('90001').replace(/^90001,C501/, '90010,C510')].join('\r\n') + '\r\n';
+    const later = (id: string) => row(id).replace(/\d{1,2}\/\d{1,2}\/2026/, '8/3/2027');
+    return [lines[0], later('90007'), later('90008'), later('90008').replace(/^90008,C508/, '90009,C509'), row('90001').replace(/^90001,C501/, '90010,C510')].join('\r\n') + '\r\n';
   };
 
   it('data not complete with nothing in the window: says so, applies nothing and marks nothing removed', async () => {
@@ -598,10 +616,13 @@ describe('runServiceMinderSync', () => {
   });
 
   it('two download pages, each ready only after a run stopped waiting: every cancellation is marked removed by the third run', async () => {
-    // Pages of 5 (25,000 in ServiceMinder); 90004 (page 1) and 90007 (page 2) cancelled. Each download
-    // is ready only on its 4th look, after a run's 5 s; the list needs more than one answer, so it is
-    // never complete.
-    const csv = SAMPLE.split(/\r?\n/).filter((l) => !/^(90004|90007),/.test(l)).join('\r\n');
+    // Pages of 5 (25,000 in ServiceMinder); 90004 (page 1) and 90007 (page 2) cancelled, and 90008
+    // (page 2) booked next year. Each download is ready only on its 4th look, after a run's 5 s; the
+    // list needs more than one answer, so it is never complete.
+    const csv = SAMPLE.split(/\r?\n/)
+      .filter((l) => !/^(90004|90007),/.test(l))
+      .map((l) => (l.startsWith('90008,') ? l.replace('11/1/2026', '11/1/2027') : l))
+      .join('\r\n');
     mock.set({ csv, scenario: { pageSize: 5, readyAfterPolls: 3, queryPageSize: 2 } });
     const next = async () => {
       store.state.pending_download = store.finished.at(-1)?.result.pending_download ?? null;

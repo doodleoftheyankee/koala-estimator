@@ -82,7 +82,11 @@ sees these buttons.
   no longer has on them Koala asks it for the two years after them too: found there, the booking is
   moved there; on none of them (or listed as cancelled), it is marked removed; if those days cannot
   be read, it is kept as it was and the status says which. A booking an earlier update marked removed
-  that the download lists on another day is booked again on that day.
+  that the download lists on another day is booked again on that day. The download, too, is asked
+  only for these days and the two years after them, never for the account's whole history
+  (ServiceMinder's API guidelines: no full dataset again and again), so a booking moved more than two
+  years past these days, or to before them, is on no day Koala asks for and is marked removed, as with
+  the appointment list.
 - **New names are never guessed.** A service with no kind chosen yet, or a person who is not a team
   member's exact full name and has no choice saved, shows under **Needs a choice** (and the update
   says so as a warning). Until someone chooses, an appointment new to Koala with such a name is
@@ -195,6 +199,9 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   application/octet-stream, even an Excel label): it looks at what the file is, not what it is called.
   Only a zip or an Excel workbook (known by their first bytes) cannot be read yet; then the test says
   so and the appointment list is read instead.
+- That the download keeps to the days asked for (`Appointments.ScheduledFrom` and `ScheduledThrough`,
+  as the documentation describes them; Koala asks a day wider on each side). If ServiceMinder sent
+  more, the download would only be bigger: Koala keeps to its own days either way.
 - That a ResultCode of 0 means success (any other ResultCode, with its Message, is an error).
 - The appointment list's field names (only used when the download cannot be had).
 

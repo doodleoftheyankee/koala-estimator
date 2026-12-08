@@ -2,7 +2,8 @@
 // a free port) and the end-to-end run (tests/e2e/mock-supabase.mjs serves it under /serviceminder).
 // It follows the public documentation's shapes, made-up data only:
 //
-//   POST /api/download/startdownload  {ApiKey, UserId, Kind: 'appointments', RowId?}  -> {ResultCode, Message, DownloadId}
+//   POST /api/download/startdownload  {ApiKey, UserId, Kind: 'appointments', RowId?,
+//                                      Appointments?: {ScheduledFrom, ScheduledThrough}}  -> {ResultCode, Message, DownloadId}
 //   POST /api/download/downloadstatus {ApiKey, UserId, DownloadId}                     -> {ResultCode, Message, Records, Ready}
 //   POST /api/download/getdownload    {ApiKey, UserId, DownloadId}                     -> the file (CSV, the office's download's columns)
 //   POST /api/appointments/query      {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500, IncludeContact}
@@ -10,7 +11,8 @@
 //
 // Errors come back as HTTP 200 with a non-zero ResultCode and a Message, as ServiceMinder's do. A
 // download pages by RowId: at most `pageSize` records (25,000 in ServiceMinder) from RowId up, in Id
-// order. The scenario switches the paths the tests need: ServiceMinder down (HTTP 503), a download
+// order, of the appointments scheduled on the days asked for (Appointments.ScheduledFrom and
+// ScheduledThrough, both days included; none asked: every appointment the account has). The scenario switches the paths the tests need: ServiceMinder down (HTTP 503), a download
 // that is never ready or ready after some polls, a user without Reports access (the download refused,
 // the query still works), a full queue, a column missing from the download, a status column, the
 // download sent as JSON, as a zip or as a file to save (application/octet-stream), an answer that is not JSON, an appointment list without
@@ -135,9 +137,17 @@ export function createServiceMinderMock(initial = {}) {
     };
   }
 
-  function page(rowId) {
+  /** A page of the download: from RowId up, on the days asked for. */
+  function page({ rowId, from, through }) {
     const t = table();
-    const rows = t.rows.filter((r) => t.id(r) >= rowId).slice(0, state.scenario.pageSize);
+    const at = t.raw.header.indexOf('ScheduledStart');
+    // ServiceMinder filters on the day it has; a start written oddly in the file (a test's unreadable
+    // row) is still that day's, so the stand-in keeps a row whose day it cannot read.
+    const onDays = (i) => {
+      const day = wallClock(t.raw.records[i][at])?.ymd;
+      return day === undefined || ((!from || day >= from) && (!through || day <= through));
+    };
+    const rows = t.rows.filter((r, i) => t.id(r) >= rowId && onDays(i)).slice(0, state.scenario.pageSize);
     return { header: t.header, rows };
   }
 
@@ -186,7 +196,9 @@ export function createServiceMinderMock(initial = {}) {
       if (s.downloadRefused || body.UserId !== state.userId) return { status: 200, json: refuse(3, 'The user does not have access to Reports.') };
       if (s.queueFull) return { status: 200, json: refuse(4, 'There are already 100 downloads queued for this organization.') };
       const id = `DL-${state.next++}`;
-      state.downloads.set(id, { rowId: Number(body.RowId ?? 0) || 0, polls: 0 });
+      const days = body.Appointments && typeof body.Appointments === 'object' ? body.Appointments : {};
+      const day = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
+      state.downloads.set(id, { rowId: Number(body.RowId ?? 0) || 0, from: day(days.ScheduledFrom), through: day(days.ScheduledThrough), polls: 0 });
       return { status: 200, json: ok({ DownloadId: id }) };
     }
     if (path === '/api/download/downloadstatus' || path === '/api/download/getdownload') {
@@ -196,10 +208,10 @@ export function createServiceMinderMock(initial = {}) {
       if (path === '/api/download/downloadstatus') {
         d.polls += 1;
         if (s.noRecords) return { status: 200, json: ok({ Ready: ready }) };
-        return { status: 200, json: ok({ Ready: ready, Records: ready ? page(d.rowId).rows.length : 0 }) };
+        return { status: 200, json: ok({ Ready: ready, Records: ready ? page(d).rows.length : 0 }) };
       }
       if (!ready) return { status: 200, json: refuse(6, 'The download is not ready yet.') };
-      const whole = page(d.rowId);
+      const whole = page(d);
       const p = s.cutAfter === null ? whole : { ...whole, rows: whole.rows.slice(0, s.cutAfter) };
       if (s.downloadAs === 'zip') return { status: 200, text: 'PK\u0003\u0004 not really a zip', type: 'application/zip' };
       // The CSV sent as a file to save, as file endpoints often send one.

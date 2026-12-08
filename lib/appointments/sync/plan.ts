@@ -179,6 +179,16 @@ export function syncWindow(now: Date, timeZone: string = BUSINESS_TIME_ZONE): Im
   return { start: addDays(today, -SYNC_DAYS_BACK), end: addDays(today, SYNC_DAYS_AHEAD) };
 }
 
+/**
+ * The days the download is asked for: the update's own, and the SYNC_LOOK_PAST_DAYS after them a
+ * booking moved off them is looked for on (as the appointment list is asked). Never the account's
+ * whole history (ServiceMinder's API guidelines); a booking moved further, or to before these days,
+ * is not in the download, as it is on no day the list is asked for.
+ */
+export function downloadDays(window: ImportWindow): { from: string; through: string } {
+  return { from: window.start, through: addDays(window.end, SYNC_LOOK_PAST_DAYS) };
+}
+
 export interface NeedsChoice {
   /** Services with no saved kind. */
   services: string[];

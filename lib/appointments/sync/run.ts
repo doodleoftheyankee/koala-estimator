@@ -6,7 +6,8 @@ import 'server-only';
 //      holds the lock, the last success is fresh enough or the last failure is too recent;
 //   2. open the saved key with SERVICEMINDER_KEY_SECRET;
 //   3. read ServiceMinder (api.ts: the download, else the appointment list) for the window, 14 days
-//      back to 180 days ahead;
+//      back to 180 days ahead (the download also for the days after it a moved booking is looked for
+//      on: never the account's whole history);
 //   4. plan the rows exactly as the office's import does (plan.ts), never guessing a new name, with
 //      what Koala has stored (a booking on the window's days that ServiceMinder moved elsewhere is
 //      moved there, not marked removed, and one an earlier update marked removed is booked there
@@ -30,7 +31,7 @@ import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImpo
 import { headerKey, parseServiceMinderExport, SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
 import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceMinderList, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
-import { COLUMNS_USED, columnsNotSent, columnsReliedOn, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
+import { COLUMNS_USED, columnsNotSent, columnsReliedOn, downloadDays, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
 import { openApiKey } from './sealKey';
 import { WAITING_KEEPS } from './status';
 
@@ -390,7 +391,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const deadline = now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS);
   const got = await fetchServiceMinderAppointments(
     { apiKey: c.apiKey, userId: c.userId },
-    { window, deadline, pending: pendingFrom(state?.pending_download), asOf: started },
+    { window, days: downloadDays(window), deadline, pending: pendingFrom(state?.pending_download), asOf: started },
     apiDeps(deps),
     tz,
   );
@@ -571,7 +572,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     // The update's own days: what the preview says would be marked removed is what the update marks.
     const window = syncWindow(now, tz);
     const deadline = now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS);
-    const got = await fetchServiceMinderAppointments({ apiKey: c.apiKey, userId: c.userId }, { window, deadline, pending: null, asOf: now.toISOString() }, apiDeps(deps), tz);
+    const got = await fetchServiceMinderAppointments({ apiKey: c.apiKey, userId: c.userId }, { window, days: downloadDays(window), deadline, pending: null, asOf: now.toISOString() }, apiDeps(deps), tz);
     if (!got.ok) return fail(got.error.kind, got.error.message);
     const ctx = await deps.store.loadContext();
     if (!ctx.ok) return fail('context_failed', `The team and the saved choices could not be read: ${ctx.error}`);

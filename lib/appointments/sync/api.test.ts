@@ -16,6 +16,8 @@ import { addRecords, cleanMessage, fetchServiceMinderAppointments, slotToRecord,
 const NY = 'America/New_York';
 const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
 const WINDOW = { start: '2026-11-19', end: '2027-05-18' };
+/** The days the download is asked for: here every sample appointment's (a run asks for its own: see below). */
+const DAYS = { from: '2026-01-01', through: '2027-12-31' };
 const CREDS = { apiKey: MOCK_API_KEY, userId: MOCK_USER_ID };
 
 const mock = createServiceMinderMock();
@@ -45,7 +47,7 @@ function clock(start = Date.parse('2026-12-03T15:00:00Z')) {
 
 async function run(over: { pending?: PendingDownload | null; budgetMs?: number; creds?: typeof CREDS; base?: string } = {}) {
   const c = clock();
-  const out = await fetchServiceMinderAppointments(over.creds ?? CREDS, { window: WINDOW, deadline: c.now() + (over.budgetMs ?? 45_000), pending: over.pending ?? null, asOf: RUN_AS_OF }, {
+  const out = await fetchServiceMinderAppointments(over.creds ?? CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + (over.budgetMs ?? 45_000), pending: over.pending ?? null, asOf: RUN_AS_OF }, {
     baseUrl: over.base ?? baseUrl,
     pageRecords: mock.state.scenario.pageSize,
     now: c.now,
@@ -66,12 +68,38 @@ describe('the download', () => {
     const o = ok((await run()).out);
     expect(o).toMatchObject({ via: 'download', complete: true, incomplete: null, downloadProblem: null, pending: null, pages: 1 });
     expect(parseServiceMinderExport(o.csv, { timeZone: NY })).toEqual(parseServiceMinderExport(SAMPLE, { timeZone: NY }));
-    expect(calls('/api/download/startdownload')).toEqual([{ path: '/api/download/startdownload', rightKey: true, body: { UserId: MOCK_USER_ID, Kind: 'appointments' } }]);
+    // Only the days asked for (a day wider each side: ServiceMinder's clock may not be the business's).
+    expect(calls('/api/download/startdownload')).toEqual([
+      { path: '/api/download/startdownload', rightKey: true, body: { UserId: MOCK_USER_ID, Kind: 'appointments', Appointments: { ScheduledFrom: '2025-12-31', ScheduledThrough: '2028-01-01' } } },
+    ]);
     // Not ready at the first look ("Ready": false), ready at the second.
     expect(calls('/api/download/downloadstatus')).toHaveLength(2);
     expect(calls('/api/download/getdownload')).toHaveLength(1);
     expect(mock.state.calls.every((c) => c.rightKey)).toBe(true);
     expect(calls('/api/appointments/query')).toHaveLength(0);
+  });
+
+  // ServiceMinder's API guidelines: never re-download a full dataset on a schedule. The download is
+  // asked only for the days given (an update's, and the later days a moved booking is looked for on),
+  // page after page, so the account's older appointments are never prepared at all.
+  it("asks only for the days given, on every page: the account's older appointments are never in the file", async () => {
+    const old = Array.from({ length: 40 }, (_, i) => `${70000 + i},C9${String(i).padStart(2, '0')},Evaluation,,${(i % 12) + 1}/15/2024 9:00:00 AM,1 hour`);
+    mock.set({ csv: `${SAMPLE.replace(/\s+$/, '')}\r\n${old.join('\r\n')}\r\n`, scenario: { pageSize: 4 } });
+    const c = clock();
+    const o = ok(
+      await fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: { from: WINDOW.start, through: '2029-05-18' }, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, {
+        baseUrl,
+        pageRecords: 4,
+        now: c.now,
+        sleep: c.sleep,
+      }),
+    );
+    expect(o).toMatchObject({ via: 'download', complete: true, ids: null });
+    // The window's six: not the 40 from 2024, nor the sample's March and November visits.
+    expect(ids(o.csv)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
+    const asked = calls('/api/download/startdownload').map((x) => x.body);
+    expect(asked.map((b) => b.RowId ?? 0)).toEqual([0, 90005]);
+    expect(asked.every((b) => JSON.stringify(b.Appointments) === JSON.stringify({ ScheduledFrom: '2026-11-18', ScheduledThrough: '2029-05-19' }))).toBe(true);
   });
 
   it('waits longer for a slow download, a little more each time', async () => {
@@ -164,7 +192,7 @@ describe('a download that is not ready in time', () => {
     // Each download needs one look before it is ready; give the first page time and the second none.
     const c = clock();
     let looks = 0;
-    const out = await fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 10_000, pending: null, asOf: RUN_AS_OF }, {
+    const out = await fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 10_000, pending: null, asOf: RUN_AS_OF }, {
       baseUrl,
       pageRecords: 3,
       now: c.now,
@@ -214,7 +242,7 @@ describe('a download that is not ready in time', () => {
       return fetch(url, init);
     };
     const o = ok(
-      await fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, pageRecords: 3, now: c.now, sleep: c.sleep, fetch: failing }),
+      await fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, pageRecords: 3, now: c.now, sleep: c.sleep, fetch: failing }),
     );
     expect(o).toMatchObject({ complete: true, ids: { from: 0, to: 90003 }, pending: null });
     expect(o.incomplete).toMatch(/Page 2 of the download failed/);
@@ -252,7 +280,7 @@ describe('a download that does not hold what ServiceMinder said', () => {
       return new Response((await res.text()).split('\r\n').slice(0, 2).join('\r\n') + '\r\n', { headers: { 'content-type': 'text/csv' } });
     };
     const o = ok(
-      await fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, pageRecords: 3, now: c.now, sleep: c.sleep, fetch: cut }),
+      await fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, pageRecords: 3, now: c.now, sleep: c.sleep, fetch: cut }),
     );
     expect(o).toMatchObject({ via: 'download', complete: true, ids: { from: 0, to: 90003 }, pending: null });
     expect(ids(o.csv)).toEqual(['90001', '90002', '90003']);
@@ -326,7 +354,7 @@ describe('errors that come back as HTTP 200', () => {
     };
     const c = clock();
     const get = (f: typeof fetch) =>
-      fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f });
+      fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f });
     const csv = ok(await get(as('application/vnd.ms-excel')));
     expect(csv).toMatchObject({ via: 'download', downloadProblem: null });
     expect(ids(csv.csv)).toHaveLength(8);

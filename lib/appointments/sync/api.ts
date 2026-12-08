@@ -2,8 +2,11 @@
 // documentation does not say is confirmed on the owner's first Test connection: docs/serviceminder-sync.md).
 //
 // The download (preferred: the same file as the office's CSV, so Notes, Parts and the business's own
-// questions come through and the same reader reads it):
-//   POST /api/download/startdownload  {ApiKey, UserId, Kind: 'appointments', RowId?} -> DownloadId
+// questions come through and the same reader reads it), asked only for the days an update needs
+// (Appointments.ScheduledFrom/ScheduledThrough), never the account's whole history (ServiceMinder's
+// API guidelines: no full dataset again on a schedule):
+//   POST /api/download/startdownload  {ApiKey, UserId, Kind: 'appointments', RowId?,
+//                                      Appointments: {ScheduledFrom, ScheduledThrough}}  -> DownloadId
 //   POST /api/download/downloadstatus {ApiKey, UserId, DownloadId}                   -> Records, Ready
 //   POST /api/download/getdownload    {ApiKey, UserId, DownloadId}                   -> the file
 // At most 25,000 records a download, from RowId up in Id order: the next page starts at the highest
@@ -77,6 +80,12 @@ export interface ApiDeps {
 export interface FetchOptions {
   /** Business days, both inclusive (the list's FromDate and ThroughDate). */
   window: { start: string; end: string };
+  /**
+   * The business days the download is asked for, both inclusive (its ScheduledFrom and
+   * ScheduledThrough, a day wider each side: ServiceMinder's clock may not be the business's): the
+   * window, and the days after it a booking moved off it is looked for on. Never the whole account.
+   */
+  days: { from: string; through: string };
   /** Stop waiting for a download at this time (ms since 1970). */
   deadline: number;
   pending: PendingDownload | null;
@@ -361,6 +370,8 @@ type DownloadResult =
  * appointment (ids null).
  */
 async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, opts: FetchOptions): Promise<DownloadResult> {
+  // Only the days asked for, every page: the pages go in Id order within them.
+  const scheduled = { ScheduledFrom: addDays(opts.days.from, -1), ScheduledThrough: addDays(opts.days.through, 1) };
   const pages: Page[] = [];
   let pending = opts.pending && deps.now() - Date.parse(opts.pending.queuedAt) < PENDING_MAX_AGE_MS ? opts.pending : null;
   // Where this run starts: the kept part's first Id, else the start.
@@ -389,7 +400,7 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
       queuedAt = pending.queuedAt;
       askedAs = pending.asOf;
     } else {
-      const started = await post(deps, '/api/download/startdownload', { UserId: creds.userId, Kind: 'appointments', ...(rowId > 0 ? { RowId: rowId } : {}) }, creds, 'download');
+      const started = await post(deps, '/api/download/startdownload', { UserId: creds.userId, Kind: 'appointments', ...(rowId > 0 ? { RowId: rowId } : {}), Appointments: scheduled }, creds, 'download');
       if (!started.ok) return pages.length ? partial(`${SM} refused page ${n} of the download: ${started.error.message}`) : { ok: false, error: started.error, pending: null };
       const o = started.json && typeof started.json === 'object' ? (started.json as Record<string, unknown>) : null;
       const raw = o?.DownloadId ?? o?.DownloadID ?? o?.Id;
@@ -637,8 +648,8 @@ export function addRecords(csv: string, more: string, take: (externalId: string)
 // ---------------------------------------------------------------------------------------------
 
 /**
- * The appointments for the window: the download if it can be had (the whole account's appointments,
- * which the caller keeps to the window), else the appointment list for the window. Never throws.
+ * The appointments for the window: the download if it can be had (those scheduled on `days`, which
+ * the caller keeps to the window), else the appointment list for the window. Never throws.
  */
 export async function fetchServiceMinderAppointments(
   creds: ServiceMinderCredentials,
