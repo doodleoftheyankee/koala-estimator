@@ -75,6 +75,9 @@ describe('describeSync', () => {
     });
     expect(say({ last_status: 'failed', last_error_kind: 'unavailable', last_error: 'ServiceMinder could not be reached.' }).problem!.title).toMatch(/ServiceMinder did not answer/);
     expect(say({ last_status: 'failed', last_error_kind: 'columns_changed', last_error: 'x' }).problem!.title).toMatch(/download changed/);
+    // What could not be read: the download, or the appointment list read instead of it.
+    expect(say({ last_status: 'failed', last_error_kind: 'unreadable', last_error: 'x' }).problem!.title).toMatch(/: ServiceMinder's download could not be read$/);
+    expect(say({ last_status: 'failed', last_via: 'query', last_error_kind: 'unreadable', last_error: 'x' }).problem!.title).toMatch(/: ServiceMinder's appointment list could not be read$/);
   });
 
   it('says when only new and changed appointments came in', () => {

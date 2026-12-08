@@ -142,6 +142,8 @@ const deps = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const last = () => store.finished.at(-1)!.result;
+/** What ServiceMinder's appointment list (AppointmentSlot) does not carry: Parts, Timeframe, Notes, Constraints and FlashMessage. */
+const NOT_IN_LIST = ['parts', 'crew_parts', 'timeframe', 'notes', 'constraints_text', 'flash_message'];
 /** The sample's December appointments as a download stored them (booked). */
 const storedAsSample = async () => {
   const { planSync, syncWindow } = await import('./plan');
@@ -282,9 +284,42 @@ describe('runServiceMinderSync', () => {
     expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true, error_kind: 'download_fallback' });
     expect(last().error).toMatch(/appointment list instead/);
     expect(last().error).toMatch(/Reports/);
-    // The list has none of the business's own questions: every stored appointment keeps its own.
-    expect(store.applied[0]!.hold.fields).toEqual(['custom_fields']);
+    // The list (ServiceMinder's AppointmentSlot) has no Parts, Timeframe, Notes, Constraints or
+    // FlashMessage, and none of the business's own questions: every stored appointment keeps its own.
+    expect(store.applied[0]!.hold.fields).toEqual([...NOT_IN_LIST, 'custom_fields']);
+    expect(last().error).toMatch(/does not carry Parts, Timeframe, Notes, Constraints, FlashMessage or the business's own questions/);
     expect(last().error).toMatch(/keeps what it had/);
+  });
+
+  it("the appointment list as ServiceMinder documents it: Test connection works, and an update moves a booking ServiceMinder moved", async () => {
+    // 90003 moved in ServiceMinder from December 2nd to the 4th; the user cannot run downloads.
+    store.existing = await storedAsSample();
+    mock.set({ csv: SAMPLE.replace('12/2/2026 7:00:00 AM', '12/4/2026 7:00:00 AM'), scenario: { downloadRefused: true } });
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r).toMatchObject({ via: 'query', complete: true });
+    expect(r.preview.counts).toEqual({ added: 0, updated: 1, unchanged: 5, removed: 0 });
+    expect(store.tests).toEqual([{ ok: true, columns: null, savedAt: SAVED_AT }]);
+    await runServiceMinderSync('now', deps());
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true, error_kind: 'download_fallback' });
+    expect(store.applied[0]!.rows.find((x) => x.external_id === '90003')).toMatchObject({
+      starts_at: '2026-12-04T12:00:00.000Z',
+      duration_minutes: 1440,
+      agent_name: 'Kendall Crewman',
+      additional_agents: ['Blake Installer'],
+      crew_id: CREW_A.id,
+    });
+  });
+
+  it("an appointment list Koala cannot read: said of the list, with why the list was read, never the download's CSV advice", async () => {
+    mock.set({ scenario: { downloadRefused: true, listDrop: ['DateTime', 'DateTimeFormatted'] } });
+    await runServiceMinderSync('now', deps());
+    expect(last()).toMatchObject({ status: 'failed', via: 'query', error_kind: 'unreadable' });
+    expect(last().error).toMatch(/^ServiceMinder's appointment list could not be read: it gave no start time \(DateTime\) for its appointments\./);
+    expect(last().error).toMatch(/Koala read the list because ServiceMinder's download could not be used: ServiceMinder would not run the download for this user/);
+    expect(last().error).not.toMatch(/CSV|download could not be read|ScheduledStart column/);
+    const r = await testServiceMinderConnection(deps());
+    expect(r).toMatchObject({ ok: false, kind: 'unreadable', error: last().error });
   });
 
   it("a download, then the list: the list never wipes what it does not carry, and a column it lacks is no reason to stop", async () => {
@@ -292,22 +327,22 @@ describe('runServiceMinderSync', () => {
     store.state.expected_columns = [...STANDARD_COLUMNS];
     await runServiceMinderSync('now', deps());
     expect(store.applied[0]!.hold.fields).toEqual([]);
-    // The next run: the download is not ready, and this account's list has no notes.
-    mock.set({ scenario: { neverReady: true, listDrop: ['Notes'] } });
+    // The next run: the download is not ready, and the list has no Notes (nor Parts and the rest).
+    mock.set({ scenario: { neverReady: true } });
     t += 16 * 60_000;
     await runServiceMinderSync('open', deps());
     expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true, error_kind: 'download_fallback' });
-    expect(store.applied[1]!.hold.fields).toEqual(['notes', 'custom_fields']);
-    expect(last().error).toMatch(/does not carry Notes or the business's own questions/);
+    expect(store.applied[1]!.hold.fields).toEqual([...NOT_IN_LIST, 'custom_fields']);
+    expect(last().error).toMatch(/does not carry Parts, Timeframe, Notes, Constraints, FlashMessage or the business's own questions/);
     expect(last().error).not.toMatch(/test the connection|download has no/i);
   });
 
   it('the list without the helpers: each appointment keeps its people, team member and crew together, and the status says so', async () => {
-    mock.set({ scenario: { downloadRefused: true, listDrop: ['AdditionalAgents'] } });
+    mock.set({ scenario: { downloadRefused: true, listDrop: ['AdditionalServiceAgents'] } });
     await runServiceMinderSync('now', deps());
-    expect(store.applied[0]!.hold.fields).toEqual(['agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id', 'custom_fields']);
+    expect(store.applied[0]!.hold.fields).toEqual(['parts', 'crew_parts', 'timeframe', 'agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id', 'notes', 'constraints_text', 'flash_message', 'custom_fields']);
     expect(last()).toMatchObject({ status: 'ok', via: 'query', error_kind: 'download_fallback' });
-    expect(last().error).toMatch(/does not carry AdditionalAgents or the business's own questions/);
+    expect(last().error).toMatch(/does not carry Parts, Timeframe, AdditionalAgents, Notes, Constraints, FlashMessage or the business's own questions/);
     expect(last().error).toMatch(/keeps its people, team member and crew together/);
   });
 
@@ -834,7 +869,7 @@ describe('testServiceMinderConnection', () => {
     if (!fromDownload.ok) throw new Error(fromDownload.message);
     expect(fromDownload.rows.some((r) => Object.keys(r.custom_fields).length > 0)).toBe(true);
     store.existing = fromDownload.rows.map((r, i) => ({ ...r, id: id(900 + i), source: 'serviceminder', status: 'scheduled' as const }));
-    mock.set({ scenario: { downloadRefused: true, listDrop: ['Notes'] } });
+    mock.set({ scenario: { downloadRefused: true } });
     const r = await testServiceMinderConnection(deps());
     if (!r.ok) throw new Error(r.error);
     expect(r.via).toBe('query');

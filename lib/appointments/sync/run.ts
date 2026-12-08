@@ -267,6 +267,10 @@ function nothingToApply(plan: Extract<SyncPlan, { ok: true }>, got: { complete: 
 const emptyWords = (booked: number, done: 'nothing was changed' | 'an update would change nothing') =>
   `${SOURCE_LABEL} sent no appointments for these days, but Koala has ${booked} booked on them, so ${done} (an empty download would mark them all removed).`;
 
+/** Words about the appointment list, with why it was read instead of the download (what the owner can fix). */
+const withListReason = (message: string, got: { via: 'download' | 'query'; downloadProblem: { message: string } | null }) =>
+  got.via === 'query' && got.downloadProblem ? `${message} Koala read the list because ${SOURCE_LABEL}'s download could not be used: ${got.downloadProblem.message}` : message;
+
 /** What api.ts needs of the run's dependencies. */
 const apiDeps = (deps: RunDeps) => ({
   baseUrl: deps.apiBase,
@@ -406,7 +410,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const whole = got.complete && got.ids === null;
   const base = { via: got.via, complete: whole, pending_download: got.pending };
   const planned = await planRead(deps, c, ctx.context, got, { window, timeZone: tz, expectedColumns: state?.expected_columns ?? null, deadline });
-  if (!planned.ok) return failed(planned.kind, planned.message, base);
+  if (!planned.ok) return failed(planned.kind, withListReason(planned.message, got), base);
   const plan = planned.plan;
 
   // No columns expected yet (the appointment list answered the test that turned updates on): this
@@ -581,7 +585,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     if (!ctx.ok) return fail('context_failed', `The team and the saved choices could not be read: ${ctx.error}`);
     const { profiles } = ctx.context;
     const planned = await planRead(deps, c, ctx.context, got, { window, timeZone: tz, expectedColumns: null, deadline });
-    if (!planned.ok) return fail(planned.kind, planned.message);
+    if (!planned.ok) return fail(planned.kind, withListReason(planned.message, got));
     const { plan, existing } = planned;
     // What the first update would do with this data, by the update's own rules (runServiceMinderSync).
     let diff = null;

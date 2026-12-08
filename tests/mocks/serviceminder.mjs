@@ -9,7 +9,7 @@
 //   POST /api/download/getdownload    {ApiKey, UserId, DownloadId}                     -> the file (CSV, the office's download's columns;
 //                                                                                          the business's own questions only with IncludeCustomFields)
 //   POST /api/appointments/query      {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500, IncludeContact}
-//                                     -> {ResultCode, Message, Count, Appointments: [slot, ...] ordered by Id}
+//                                     -> {ResultCode, Message, Count, Appointments: [AppointmentSlot, ...] ordered by Id}
 //
 // Errors come back as HTTP 200 with a non-zero ResultCode and a Message, as ServiceMinder's do. A
 // download pages by RowId: at most `pageSize` records (25,000 in ServiceMinder) from RowId up, in Id
@@ -45,7 +45,7 @@ const DEFAULT_SCENARIO = {
   downloadAs: 'csv',
   notJson: false,
   queryPageSize: 500,
-  // Fields the appointment list leaves out of every slot (its fields are not documented).
+  // Fields the appointment list leaves out of every slot (AppointmentSlot's, as documented).
   listDrop: [],
   // The file holds only its first `cutAfter` records, while its status counts them all (null: whole).
   cutAfter: null,
@@ -84,6 +84,18 @@ function parseCsv(text) {
   row.push(field);
   if (row.some((f) => f !== '')) out.push(row);
   return out;
+}
+
+/** "1 hour 30 mins" -> 90 (the list sends a length in minutes); null when it is not one. */
+function minutesOf(text) {
+  const t = (text ?? '').toLowerCase().match(/\d+(?:\.\d+)?|[a-z]+/g) ?? [];
+  if (t.length === 0 || t.length % 2 !== 0) return null;
+  let total = 0;
+  for (let i = 0; i < t.length; i += 2) {
+    const per = /^d/.test(t[i + 1]) ? 1440 : /^h/.test(t[i + 1]) ? 60 : /^m/.test(t[i + 1]) ? 1 : NaN;
+    total += Number(t[i]) * per;
+  }
+  return Number.isFinite(total) ? Math.round(total) : null;
 }
 
 /** The download's own columns (the office's CSV has these and the business's own questions). */
@@ -174,33 +186,48 @@ export function createServiceMinderMock(initial = {}) {
     return { header: t.header, rows };
   }
 
-  function slot(header, r) {
+  /**
+   * One appointment as the appointment list sends it: ServiceMinder's documented AppointmentSlot
+   * (AppointmentId, DateTime org-local, Duration in minutes, ServiceName, ServiceAgentName, Status as
+   * a number, CancelReasonId on a cancelled one, AdditionalServiceAgents each with its ServiceAgent,
+   * Contact when IncludeContact). It has no Parts (AddOnParts carry no names), Timeframe, Notes,
+   * Constraints or FlashMessage, and none of the business's own questions. The status codes are not
+   * documented: these are made up.
+   */
+  function slot(header, r, withContact) {
     const get = (c) => r[header.indexOf(c)] ?? '';
     const list = (v, sep = /,/) => v.split(sep).map((x) => x.trim()).filter(Boolean);
     const when = wallClock(get('ScheduledStart'));
+    const minutes = minutesOf(get('Duration'));
+    const status = get('Status') || (state.scenario.addColumns.Status?.[get('Id')] ?? '');
+    const cancelled = /cancel|delet|void/i.test(status);
     return {
-      Id: Number(get('Id')),
+      AppointmentId: Number(get('Id')),
       ContactId: get('ContactId') || null,
-      Service: get('Service'),
-      Parts: list(get('Parts')),
-      ScheduledStart: when?.iso ?? get('ScheduledStart'),
-      Duration: get('Duration') || null,
-      Timeframe: get('Timeframe') || null,
+      DateTime: when?.iso ?? get('ScheduledStart'),
+      DateTimeFormatted: get('ScheduledStart'),
+      Duration: minutes,
+      DurationFormatted: get('Duration') || null,
+      ServiceName: get('Service'),
       ServiceAgentName: get('ServiceAgentName') || null,
-      AdditionalAgents: list(get('AdditionalAgents'), /[,;]/),
-      Notes: get('Notes') || null,
-      Constraints: get('Constraints') || null,
-      FlashMessage: get('FlashMessage') || null,
-      Contact: {
-        Name: get('Name') || null,
-        Email: get('Email') || null,
-        Phone: get('Phone') || null,
-        Address1: get('Address1') || null,
-        Address2: get('Address2') || null,
-        City: get('City') || null,
-        State: get('State') || null,
-        Zip: get('Zip') || null,
-      },
+      Status: cancelled ? 3 : 1,
+      CancelReasonId: cancelled ? 2 : null,
+      AdditionalServiceAgents: list(get('AdditionalAgents'), /[,;]/).map((name, i) => ({ StartMinute: 0, Duration: minutes, ServiceAgent: { Id: 7000 + i, Name: name } })),
+      ...(withContact
+        ? {
+            Contact: {
+              Id: get('ContactId') || null,
+              Name: get('Name') || null,
+              Email: get('Email') || null,
+              Phone: get('Phone') || null,
+              Address1: get('Address1') || null,
+              Address2: get('Address2') || null,
+              City: get('City') || null,
+              State: get('State') || null,
+              Zip: get('Zip') || null,
+            },
+          }
+        : {}),
     };
   }
 
@@ -266,7 +293,7 @@ export function createServiceMinderMock(initial = {}) {
       });
       const skip = Number(body.Skip ?? 0) || 0;
       const shown = inRange.slice(skip, skip + Math.min(take, s.queryPageSize));
-      const slots = shown.map((r) => slot(t.raw.header, r));
+      const slots = shown.map((r) => slot(t.raw.header, r, body.IncludeContact === true));
       for (const x of slots) for (const k of s.listDrop) delete x[k];
       return { status: 200, json: ok({ Count: inRange.length, Appointments: slots }) };
     }

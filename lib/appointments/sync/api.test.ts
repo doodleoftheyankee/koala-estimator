@@ -11,7 +11,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID } from '@/tests/mocks/serviceminder.mjs';
 import { parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
-import { addRecords, cleanMessage, fetchServiceMinderAppointments, slotToRecord, type FetchOutcome, type PendingDownload } from './api';
+import { addRecords, cleanMessage, fetchServiceMinderAppointments, slotToRecord, toCsv, type FetchOutcome, type PendingDownload } from './api';
 
 const NY = 'America/New_York';
 const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
@@ -394,14 +394,61 @@ describe('the appointment list (the fallback)', () => {
     expect(o.incomplete).toMatch(/more than one/);
   });
 
-  it('reads the list into the download\'s columns, the same appointments as the office\'s file', async () => {
+  // The stand-in's list sends ServiceMinder's documented AppointmentSlot (AppointmentId, DateTime,
+  // Duration in minutes, ServiceName, AdditionalServiceAgents, Contact, ...).
+  it('reads the list into the download\'s columns, the same appointments as the office\'s file in what it carries', async () => {
     mock.set({ scenario: { downloadRefused: true } });
     const fromList = parseServiceMinderExport(ok((await run()).out).csv, { timeZone: NY });
     const fromFile = parseServiceMinderExport(SAMPLE, { timeZone: NY }).rows.filter((r) => r.localDay >= WINDOW.start);
-    const strip = (r: (typeof fromFile)[number]) => ({ ...r, line: 0, customFields: {} });
+    // AppointmentSlot has no Parts (its AddOnParts carry no names), Timeframe, Notes, Constraints or
+    // FlashMessage, and none of the business's own questions, nor ActualStart and the like.
+    expect(fromList.columns).toEqual(['Id', 'ContactId', 'Service', 'ScheduledStart', 'Duration', 'Name', 'Email', 'Phone', 'Address1', 'Address2', 'City', 'State', 'Zip', 'ServiceAgentName', 'AdditionalAgents']);
+    const strip = (r: (typeof fromFile)[number]) => ({ ...r, line: 0, customFields: {}, parts: [], timeframe: null, notes: null, constraints: null, flashMessage: null });
     expect(fromList.rows.map(strip)).toEqual(fromFile.map(strip));
-    // The list does not carry the business's own questions, nor ActualStart and the like.
-    expect(fromList.columns).not.toContain('ActualStart');
+    expect(fromList.rows.find((r) => r.externalId === '90004')).toMatchObject({ agentName: 'Kendall Crewman', additionalAgents: ['Taylor Fieldhand', 'Blake Installer'], durationMinutes: 240, durationText: '4 hours' });
+  });
+
+  it("reads ServiceMinder's documented AppointmentSlot: DateTime, Duration in minutes, the helpers' ServiceAgent, a cancel reason", () => {
+    const slot = {
+      AppointmentId: 75001,
+      ContactId: 6001,
+      DateTime: '2026-12-11T08:00:00',
+      DateTimeFormatted: '12/11/2026 8:00 AM',
+      Duration: 480,
+      DurationFormatted: '8 hours',
+      ServiceName: 'Residential Retrofit',
+      ServiceAgentName: 'Cora Crew',
+      Status: 1,
+      CancelReasonId: null,
+      AdditionalServiceAgents: [{ StartMinute: 0, Duration: 480, ServiceAgent: { Id: 12, Name: 'Dale Crew' } }, { ServiceAgent: { Id: 13, Name: 'Eli Crew' } }],
+      Contact: { Id: 6001, Name: 'Pat Example', Address1: '1 Sample Way', City: 'Testville', State: 'PA', Zip: '19001', Phone: '(555) 010-0199', Email: 'pat@example.com' },
+    };
+    expect(slotToRecord(slot, NY)).toEqual({
+      Id: '75001',
+      ContactId: '6001',
+      Service: 'Residential Retrofit',
+      ScheduledStart: '2026-12-11 08:00:00',
+      Duration: '8 hours',
+      Name: 'Pat Example',
+      Email: 'pat@example.com',
+      Phone: '(555) 010-0199',
+      Address1: '1 Sample Way',
+      City: 'Testville',
+      State: 'PA',
+      Zip: '19001',
+      ServiceAgentName: 'Cora Crew',
+      AdditionalAgents: 'Dale Crew, Eli Crew',
+    });
+    // Its Status codes are not documented: never read as a status. A cancel reason means cancelled.
+    expect(slotToRecord({ ...slot, Status: 3, CancelReasonId: 2 }, NY)).toMatchObject({ Cancelled: 'true' });
+    expect(slotToRecord({ ...slot, Status: 3, CancelReasonId: 2 }, NY)).not.toHaveProperty('Status');
+    // Words that do not say its minutes: the minutes. Only the friendly start: that one.
+    expect(slotToRecord({ ...slot, DurationFormatted: '7 hours' }, NY).Duration).toBe('480 mins');
+    expect(slotToRecord({ ...slot, DurationFormatted: undefined }, NY).Duration).toBe('480 mins');
+    expect(slotToRecord({ AppointmentId: 1, ServiceName: 'X', DateTimeFormatted: '12/11/2026 8:00 AM' }, NY).ScheduledStart).toBe('12/11/2026 8:00 AM');
+    // A list read into the download's columns gives the appointment as the office's file would.
+    const p = parseServiceMinderExport(toCsv(Object.keys(slotToRecord(slot, NY)), [Object.values(slotToRecord(slot, NY))]), { timeZone: NY });
+    expect(p.rows[0]).toMatchObject({ externalId: '75001', startsAt: '2026-12-11T13:00:00.000Z', durationMinutes: 480, agentName: 'Cora Crew', additionalAgents: ['Dale Crew', 'Eli Crew'] });
   });
 
   it('reads a slot defensively: other field names, an instant with its offset, a .NET date, a contact split in two', () => {

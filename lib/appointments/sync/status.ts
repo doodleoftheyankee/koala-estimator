@@ -107,6 +107,7 @@ const TITLES: Record<string, string> = {
   not_ready: `${SOURCE_LABEL} was still preparing the download`,
   busy: `${SOURCE_LABEL} is busy`,
   unreadable: `${SOURCE_LABEL}'s download could not be read`,
+  list_unreadable: `${SOURCE_LABEL}'s appointment list could not be read`,
   refused: `${SOURCE_LABEL} refused the update`,
   columns_changed: `${SOURCE_LABEL}'s download changed`,
   empty: `${SOURCE_LABEL} sent no appointments`,
@@ -145,7 +146,9 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
   let problem: SyncWords['problem'] = null;
   const text = s.lastError ?? '';
   if (s.lastStatus === 'failed') {
-    const title = TITLES[s.lastErrorKind ?? 'error'] ?? TITLES.error!;
+    // The appointment list (read when the download could not be used) is not the download.
+    const kind = s.lastErrorKind === 'unreadable' && s.lastVia === 'query' ? 'list_unreadable' : (s.lastErrorKind ?? 'error');
+    const title = TITLES[kind] ?? TITLES.error!;
     problem = { tone: 'bad', title: s.lastFinishedAt ? `The ${at(s.lastFinishedAt, now, tz)} update did not work: ${title}` : title, text };
   } else if (s.lastErrorKind === 'columns_kept') {
     // The download's columns were not known (the list answered the test): what it lacks was kept.

@@ -45,6 +45,7 @@ import {
   nameKey,
   narrowParse,
   parseServiceMinderExport,
+  REQUIRED_COLUMNS,
   SOURCE,
   SOURCE_LABEL,
   STANDARD_COLUMNS,
@@ -247,11 +248,29 @@ export type SyncPlan =
 
 const list = (names: readonly string[]) => (names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
+/** The appointment list's own fields for the columns an appointment cannot be read without (ServiceMinder's AppointmentSlot). */
+const LIST_FIELDS: Record<(typeof REQUIRED_COLUMNS)[number], string> = {
+  Id: 'number (AppointmentId)',
+  Service: 'service (ServiceName)',
+  ScheduledStart: 'start time (DateTime)',
+};
+
+/**
+ * Why data with no appointment that can be read could not be read: of the download, the reader's
+ * words; of the appointment list, what its appointments came without, in its own fields' words (never
+ * the advice to download a CSV file again, which is the download's).
+ */
+function unreadableWords(all: ServiceMinderParse, via: 'download' | 'query'): string {
+  if (via === 'download') return `${SOURCE_LABEL}'s download could not be read: ${all.problems[0]?.message ?? 'it is empty.'}`;
+  const missing = REQUIRED_COLUMNS.filter((c) => !all.columns.includes(c));
+  const why = all.columns.length && missing.length ? `it gave no ${list(missing.map((c) => LIST_FIELDS[c]))} for its appointments.` : 'it sent nothing Koala could read as appointments.';
+  return `${SOURCE_LABEL}'s appointment list could not be read: ${why}`;
+}
+
 export function planSync(input: SyncPlanInput): SyncPlan {
   const all = parseServiceMinderExport(input.csv, { timeZone: input.timeZone });
   if (all.columns.length === 0 || (all.rows.length === 0 && all.cancelled.length === 0 && all.problems.some((p) => /not a .* appointment download|file is empty/i.test(p.message)))) {
-    const why = all.problems[0]?.message ?? 'it is empty.';
-    return { ok: false, kind: 'unreadable', message: `${SOURCE_LABEL}'s download could not be read: ${why}` };
+    return { ok: false, kind: 'unreadable', message: unreadableWords(all, input.via) };
   }
   // The columns the update was turned on with are the download's: the list's are another matter.
   if (input.expectedColumns && input.via === 'download') {

@@ -21,8 +21,8 @@
 // queue is full, the download is not ready in time or cannot be read):
 //   POST /api/appointments/query {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500,
 //                                 IncludeContact} -> Count, Appointments (ordered by id)
-// Its fields are not documented, so each slot is read by the likely names into the download's
-// columns. It counts as complete only when one answer held all of it (Count, in one page): Skip and
+// Each slot (ServiceMinder's documented AppointmentSlot: slotToRecord) is read into the download's
+// columns; it has fewer than the download, and an update keeps what each appointment has for the rest. It counts as complete only when one answer held all of it (Count, in one page): Skip and
 // Take over a list that changes between pages can skip one, and a skipped appointment must never be
 // taken for a removed one. It holds only the days asked for, so an update also asks it for the days
 // after its own (fetchServiceMinderList) for a booking it no longer has on them (moved, not gone).
@@ -33,6 +33,7 @@
 import { BUSINESS_TIME_ZONE } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
 import { parseCsvRecords } from '../csv';
+import { parseDuration } from '../time';
 
 /**
  * What the download holds besides its days (ServiceMinder's downloadappointmentsettings, the
@@ -545,10 +546,23 @@ function localStart(v: unknown, timeZone: string): string {
   return s;
 }
 
+/** A whole number as ServiceMinder sends one (a number, or digits), else null: minutes, a code, an id. */
+const wholeNumber = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(v) ? Number(v) : NaN;
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+};
+
 /**
  * One slot of the list as one row of the download, by the download's column names. Only fields the
- * slot names become columns (a missing field is a missing column, never an empty one). A status or
- * cancelled field is passed on, so the reader leaves a cancelled appointment out.
+ * slot names become columns (a missing field is a missing column, never an empty one). Read as
+ * ServiceMinder documents its AppointmentSlot (AppointmentId; DateTime, the start org-local, and
+ * DateTimeFormatted; Duration in minutes and DurationFormatted; ServiceName; ServiceAgentName;
+ * AdditionalServiceAgents, each with its ServiceAgent; Contact; Status, a number; CancelReasonId),
+ * and defensively by other likely names. Its Status codes are not documented, so a numeric Status is
+ * not passed on (one in words, "Cancelled", is); a cancel reason marks the appointment cancelled, so
+ * the reader leaves it out, as it does a cancelled field. AppointmentSlot has no Parts (its
+ * AddOnParts carry no names), Timeframe, Notes, Constraints or FlashMessage: those columns are
+ * missing, and an update keeps what each appointment has for them (plan.ts notCarried).
  */
 export function slotToRecord(slot: Obj, timeZone: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -568,11 +582,17 @@ export function slotToRecord(slot: Obj, timeZone: string): Record<string, string
   put('ContactId', first(field(slot, ['ContactId', 'CustomerId']), field(c, ['Id', 'ContactId'])));
   put('Service', field(slot, ['Service', 'ServiceName', 'ServiceType']));
   put('Parts', field(slot, ['Parts', 'PartNames', 'Items']));
-  put('ScheduledStart', field(slot, ['ScheduledStart', 'ScheduledStartTime', 'StartTime', 'Start', 'StartDate', 'ScheduledDate']), (v) => localStart(v, timeZone));
-  const minutes = field(slot, ['DurationMinutes', 'DurationInMinutes']);
-  put('Duration', minutes.has ? { has: true, value: minutes.value } : field(slot, ['Duration', 'DurationText', 'Length']), (v) =>
-    minutes.has && v !== null && v !== '' && Number.isFinite(Number(v)) ? `${Number(v)} mins` : text(v),
-  );
+  put('ScheduledStart', field(slot, ['ScheduledStart', 'ScheduledStartTime', 'StartTime', 'Start', 'DateTime', 'StartDate', 'ScheduledDate', 'DateTimeFormatted']), (v) => localStart(v, timeZone));
+  // The length: minutes (ServiceMinder's Duration), written as its friendly words when they say the
+  // same (DurationFormatted, as the office's file writes it), else as minutes; or words alone.
+  const length = field(slot, ['Duration', 'Length']);
+  const minutes = first(field(slot, ['DurationMinutes', 'DurationInMinutes']), wholeNumber(length.value) !== null ? length : { has: false, value: undefined });
+  const words = first(field(slot, ['DurationFormatted', 'DurationText']), wholeNumber(length.value) === null ? length : { has: false, value: undefined });
+  const n = minutes.has ? wholeNumber(minutes.value) : null;
+  if (n !== null) {
+    const w = words.has ? text(words.value).trim() : '';
+    out.Duration = w && parseDuration(w) === n ? w : `${n} mins`;
+  } else put('Duration', words);
   put('Timeframe', field(slot, ['Timeframe', 'TimeFrame', 'ArrivalWindow']));
   const name = first(field(c, ['Name', 'FullName', 'DisplayName']), field(slot, ['Name', 'ContactName', 'CustomerName']));
   if (name.has) put('Name', name);
@@ -588,12 +608,18 @@ export function slotToRecord(slot: Obj, timeZone: string): Record<string, string
   put('State', addr(['State', 'StateCode', 'Region']));
   put('Zip', addr(['Zip', 'ZipCode', 'PostalCode']));
   put('ServiceAgentName', first(field(slot, ['ServiceAgentName', 'AgentName', 'ServiceAgent', 'Agent', 'AssignedTo'])));
-  put('AdditionalAgents', field(slot, ['AdditionalAgents', 'AdditionalAgentNames', 'OtherAgents']));
+  // Each helper by name: ServiceMinder's AdditionalServiceAgents hold each one's ServiceAgent.
+  put('AdditionalAgents', field(slot, ['AdditionalAgents', 'AdditionalAgentNames', 'OtherAgents', 'AdditionalServiceAgents']), (v) =>
+    Array.isArray(v) ? v.map((h) => (isObj(h) && isObj(field(h, ['ServiceAgent', 'Agent']).value) ? text(field(h, ['ServiceAgent', 'Agent']).value) : text(h))).filter(Boolean).join(', ') : text(v),
+  );
   put('Notes', field(slot, ['Notes', 'Note', 'Comments']));
   put('Constraints', field(slot, ['Constraints']));
   put('FlashMessage', field(slot, ['FlashMessage']));
-  put('Status', field(slot, ['Status', 'AppointmentStatus']));
-  put('Cancelled', field(slot, ['Cancelled', 'Canceled', 'IsCancelled', 'IsCanceled', 'Deleted', 'IsDeleted']));
+  const status = field(slot, ['Status', 'AppointmentStatus']);
+  if (status.has && wholeNumber(status.value) === null) put('Status', status);
+  const reason = field(slot, ['CancelReasonId']);
+  if ((wholeNumber(reason.value) ?? 0) > 0) out.Cancelled = 'true';
+  else put('Cancelled', field(slot, ['Cancelled', 'Canceled', 'IsCancelled', 'IsCanceled', 'Deleted', 'IsDeleted']));
   return out;
 }
 
