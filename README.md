@@ -145,9 +145,10 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    job comes from ServiceMinder's own record (each appointment names the proposal it was booked
    from, read in the same update) or from the office's one tap (**Use for this job**, or **No
    proposal for this job**). Koala never guesses: a job ServiceMinder names no proposal for asks the
-   office. A job's proposals are worked out from the bookings it holds now, so moves, merges, splits,
-   cancels and rebooks need no rule of their own. A proposal on two jobs is counted once (on the
-   earlier job). The owner's first Test connection says how many installs name their proposal.
+   office, and so does one whose proposal ServiceMinder no longer has or will not send. A job's
+   proposals are worked out from the bookings it holds now, so moves, merges, splits, cancels and
+   rebooks need no rule of their own. A proposal on two jobs is counted once (on the earlier job; the
+   other says where). The owner's first Test connection says how many installs name their proposal.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.
 

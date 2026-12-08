@@ -6110,6 +6110,9 @@ step("proposals: the owner sees what was sold on the job: every line, rebates as
   await dk.getByTestId('serviceminder-proposals').waitFor();
   check(await fitsPhone(dk), 'and the Estimates list too');
   await dk.screenshot({ path: SHOTS + '60b-estimates-from-serviceminder-phone-dark.png', fullPage: true });
+  await dk.goto(BASE + '/jobs');
+  await dk.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  check(await fitsPhone(dk), 'and the Jobs list too, with its sold prices and "Choose the proposal"');
   await darkx.close();
   await ap.goto(BASE + '/jobs');
   await ap.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
