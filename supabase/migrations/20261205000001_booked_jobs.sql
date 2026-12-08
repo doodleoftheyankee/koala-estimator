@@ -1302,15 +1302,23 @@ with jb as (
      and (has_role('owner', 'office')
           or (is_crew_job(j.id) and (j.scheduled_start is not null or j.status <> 'scheduled')))
 ), mine as (
-  -- A crew on a job of two crews reads its own days.
-  select jb.*, jb.shared and cardinality(jb.own_days) > 0 as own from jb
+  -- A crew on a job of two crews reads its own days. A job not completed or cancelled is on the
+  -- days its bookings still book, started or not: a started job ServiceMinder moved (another day,
+  -- another crew) is on the days still booked, with the crew they are booked to; the crew that
+  -- started it, with no day booked to it any more, keeps the job on no day (its actuals, its
+  -- Complete), and the job keeps the day it began on for the office (booking_flag).
+  select jb.*, jb.shared and cardinality(jb.own_days) > 0 as own,
+         jb.status in ('scheduled', 'in_progress') and (jb.shared or cardinality(jb.booking_days) > 0) as follows,
+         case when jb.shared then jb.own_days else jb.booking_days end as days_read
+    from jb
 )
 select mine.id as job_id, mine.status,
-       case when mine.own then mine.own_days[1] else mine.scheduled_start end as scheduled_start,
-       case when mine.own then cardinality(mine.own_days)::numeric(4,1) else mine.scheduled_days end as scheduled_days,
+       case when mine.follows then mine.days_read[1] when mine.own then mine.own_days[1] else mine.scheduled_start end as scheduled_start,
+       case when mine.follows then nullif(cardinality(mine.days_read), 0)::numeric(4,1)
+            when mine.own then cardinality(mine.own_days)::numeric(4,1) else mine.scheduled_days end as scheduled_days,
        mine.crew_id, mine.started_at, mine.completed_at,
        mine.signed, mine.booking_flag,
-       case when mine.own then mine.own_days else mine.booking_days end as booking_days,
+       case when mine.follows or mine.own then mine.days_read else mine.booking_days end as booking_days,
        mine.appointment_ids, mine.appointment_id,
        a.starts_at, a.duration_minutes,
        nullif(appointment_crew_text(a.duration_text), '') as duration_text,

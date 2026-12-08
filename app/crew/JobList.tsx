@@ -7,8 +7,8 @@
 import { useEffect, useState } from 'react';
 import { crewDb, getCachedCrewAppointments, type ActualsSyncState, type LocalActuals, type LocalJob } from '@/lib/offline/crewDb';
 import type { CachedProfile } from '@/lib/offline/db';
-import { dayLabel, nyDate } from '@/lib/jobs/dates';
-import { splitDaysText } from '@/lib/jobs/loadList';
+import { nyDate } from '@/lib/jobs/dates';
+import { jobCardWhen } from '@/lib/jobs/loadList';
 import { arrivalLine, crewListParts, unlinkedCrewAppointments, upcomingCrewAppointments, type CachedCrewAppointments } from '@/lib/jobs/crewAppointments';
 import { CREW_SECTION_LABELS, CREW_SECTIONS, groupForCrew } from '@/lib/jobs/status';
 import type { BookingFlag, CrewJob } from '@/lib/jobs/crew';
@@ -180,18 +180,9 @@ export function jobScopeLine(job: Pick<CrewJob, 'areas' | 'booking'>): string {
   return [b.service, ...parts].filter(Boolean).join(' · ') || 'Booked in ServiceMinder';
 }
 
-/** "today" / "yesterday" read better mid-sentence; dates stay as they are. */
-const relative = (label: string) => (/^(Today|Tomorrow|Yesterday)$/.test(label) ? label.toLowerCase() : label);
-
 function JobCard({ job, draft, today, onOpen }: { job: CrewJob; draft: LocalActuals | undefined; today: string; onOpen: () => void }) {
   const hazards = job.areas.some((a) => a.hazards.length > 0);
-  const when =
-    job.status === 'completed' && job.completedAt
-      ? `Completed ${relative(dayLabel(nyDate(job.completedAt), today))}`
-      : job.scheduledStart
-        ? (splitDaysText(job, today) ??
-          `${dayLabel(job.scheduledStart, today)}${job.scheduledDays ? ` · ${job.scheduledDays} day${job.scheduledDays === 1 ? '' : 's'}` : ''}`)
-        : 'Not scheduled yet';
+  const when = jobCardWhen(job, today);
   const overdue = job.status === 'scheduled' && job.scheduledStart !== null && job.scheduledStart < today;
   const badge = draft && draft.syncState !== 'synced' ? draft.syncState : null;
   const arrival = job.status === 'scheduled' && job.booking ? arrivalLine(job.booking) : null;

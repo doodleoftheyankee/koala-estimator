@@ -3,7 +3,7 @@
 // reads the answer.
 import { describe, expect, it } from 'vitest';
 import { crewJobSchema, crewJobsResponseSchema, crewViewRowSchema, groupViewRows } from './crew';
-import { dayLoadList, siteDays } from './loadList';
+import { bookedOnLine, dayLoadList, jobCardWhen, siteDays } from './loadList';
 import {
   bookedJobFromRow,
   CREW_APP_HEADER,
@@ -239,6 +239,47 @@ describe('withBookedJobs: one card per house', () => {
     // An older phone's schema: the same job fields with no booking (zod drops the key it does not know).
     const older = crewJobSchema.omit({ booking: true });
     for (const j of body.jobs) expect(older.safeParse(j).success).toBe(true);
+  });
+});
+
+describe('a started job ServiceMinder moved to another day and crew (crew_booked_job_view as each crew reads it)', () => {
+  // Crew Alpha started a one-day install on Fri Dec 4; ServiceMinder gave the booking to Crew Bravo
+  // on Wed Dec 9. The job keeps the day it began on for the office (scheduled_start in the jobs
+  // table); each phone reads the days still booked.
+  const started = { status: 'in_progress', started_at: '2026-12-04T12:10:00+00:00', booking_flag: 'changed_after_start', scheduled_days: 1 };
+  const bravo = crewBookedViewRowSchema.parse(
+    bookedRow({ ...started, scheduled_start: '2026-12-09', booking_days: ['2026-12-09'], starts_at: '2026-12-09T12:00:00+00:00' }),
+  );
+  const alpha = crewBookedViewRowSchema.parse(bookedRow({ ...started, scheduled_start: null, scheduled_days: null, booking_days: [] }));
+
+  it('the crew booked for it has the house on the booked day: its card, its day list and its load list', () => {
+    const [job] = withBookedJobs([], [bravo]);
+    expect(siteDays(job!)).toEqual(['2026-12-09']);
+    expect(dayLoadList([job!], '2026-12-04').jobs).toEqual([]);
+    expect(dayLoadList([job!], '2026-12-09').jobs.map((j) => [j.customer, j.day, j.days])).toEqual([['Alex Sample', 1, 1]]);
+    expect(jobCardWhen(job!, '2026-12-08')).toBe('Tomorrow · 1 day');
+    // The detail says the day too, not only the time: the job's own line says when it started.
+    expect(bookedOnLine(job!, '2026-12-08')).toBe('Booked on Tomorrow');
+  });
+
+  it('the crew that started it keeps the job (its actuals, its Complete) on no day of its own', () => {
+    const [job] = withBookedJobs([], [alpha]);
+    expect(siteDays(job!)).toEqual([]);
+    expect(dayLoadList([job!], '2026-12-04').jobs).toEqual([]);
+    expect(dayLoadList([job!], '2026-12-09').jobs).toEqual([]);
+    expect(jobCardWhen(job!, '2026-12-08')).toBe('Started Fri, Dec 4');
+    expect(bookedOnLine(job!, '2026-12-08')).toBeNull();
+  });
+
+  it('a two-day install whose first day moved is on the days still booked, never the day after its old start', () => {
+    const row = crewBookedViewRowSchema.parse(
+      bookedRow({ ...started, scheduled_start: '2026-12-07', scheduled_days: 2, booking_days: ['2026-12-07', '2026-12-08'] }),
+    );
+    const [job] = withBookedJobs([], [row]);
+    expect(siteDays(job!)).toEqual(['2026-12-07', '2026-12-08']);
+    expect(dayLoadList([job!], '2026-12-05').jobs).toEqual([]);
+    expect(dayLoadList([job!], '2026-12-07').jobs.map((j) => [j.day, j.days])).toEqual([[1, 2]]);
+    expect(dayLoadList([job!], '2026-12-08').continuing.map((j) => [j.day, j.days])).toEqual([[2, 2]]);
   });
 });
 

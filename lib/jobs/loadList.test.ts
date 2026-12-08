@@ -5,11 +5,13 @@ import {
   alwaysBringFromText,
   alwaysBringLines,
   blowerDoorKitLine,
+  bookedOnLine,
   changedText,
   dayLoadList,
   dayOfJob,
   dayText,
   isTicked,
+  jobCardWhen,
   jobDays,
   jobLoadList,
   loadDates,
@@ -440,5 +442,37 @@ describe('a job booked in ServiceMinder with no Koala quote yet', () => {
     const j = job({ areas: [], booking, scheduledDays: 2 });
     expect(dayLoadList([j], TODAY).jobs).toHaveLength(1);
     expect(dayLoadList([j], TOMORROW).continuing.map((x) => x.jobId)).toEqual([j.jobId]);
+  });
+});
+
+describe('when a crew job card and its booking say it is', () => {
+  const card = (over: Partial<Parameters<typeof jobCardWhen>[0]> = {}) => ({
+    status: 'scheduled' as const,
+    scheduledStart: '2027-01-08',
+    scheduledDays: 1,
+    startedAt: null,
+    completedAt: null,
+    booking: null,
+    ...over,
+  });
+  it('a job on its days: the first day and how many, or the days when they are not in a row', () => {
+    expect(jobCardWhen(card(), '2027-01-07')).toBe('Tomorrow · 1 day');
+    expect(jobCardWhen(card({ scheduledDays: 2, booking: { days: ['2027-01-08', '2027-01-11'] } as never }), '2027-01-05')).toBe('Fri, Jan 8 + Mon, Jan 11');
+    expect(jobCardWhen(card({ status: 'completed', completedAt: '2027-01-07T20:00:00Z' }), '2027-01-07')).toBe('Completed today');
+    expect(jobCardWhen(card({ scheduledStart: null, scheduledDays: null }), '2027-01-07')).toBe('Not scheduled yet');
+  });
+  it('a started job on no day of this crew (ServiceMinder gave its days to another crew): when it started', () => {
+    expect(jobCardWhen(card({ status: 'in_progress', scheduledStart: null, scheduledDays: null, startedAt: '2027-01-04T14:00:00Z' }), '2027-01-07')).toBe(
+      'Started Mon, Jan 4',
+    );
+  });
+  it('the booking card names its days when the job’s own line does not: several days, or a job started or completed', () => {
+    const one = { days: ['2027-01-08'] };
+    expect(bookedOnLine({ status: 'scheduled', booking: one }, '2027-01-07')).toBeNull();
+    expect(bookedOnLine({ status: 'in_progress', booking: one }, '2027-01-07')).toBe('Booked on Tomorrow');
+    expect(bookedOnLine({ status: 'completed', booking: one }, '2027-01-07')).toBe('Booked on Tomorrow');
+    expect(bookedOnLine({ status: 'scheduled', booking: { days: ['2027-01-08', '2027-01-11'] } }, '2027-01-07')).toBe('Booked on Tomorrow, Mon, Jan 11');
+    expect(bookedOnLine({ status: 'in_progress', booking: { days: [] } }, '2027-01-07')).toBeNull();
+    expect(bookedOnLine({ status: 'in_progress', booking: null }, '2027-01-07')).toBeNull();
   });
 });

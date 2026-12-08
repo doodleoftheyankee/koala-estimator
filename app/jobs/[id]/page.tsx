@@ -19,7 +19,7 @@ import { ActionForm, ToggleInput } from '../../admin/pricing/ActionForm';
 import { NumberField, TextField } from '../../admin/pricing/fields';
 import { changeStatus, linkQuote, saveActual, saveCrewNotes, saveSchedule, setExcluded, splitBooking, unlinkQuote, unverifyActuals, verifyActuals } from '../actions';
 import { loadCrewCopy, loadCrews, loadFollowsServiceMinder, loadJob, loadPossibleQuotes, type JobDetail } from '../data';
-import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, followsBooking, FOLLOWS_BOOKING_TEXT, splittableBookings, type JobBooking } from '@/lib/jobs/booked';
+import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, bookingFlagAction, followsBooking, FOLLOWS_BOOKING_TEXT, splittableBookings, type JobBooking } from '@/lib/jobs/booked';
 import { matchText, type PossibleMatch, type WaitingQuote } from '@/lib/jobs/waiting';
 import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
@@ -84,6 +84,8 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   const verifiedCount = job.actuals.filter((a) => a.verifiedAt).length;
   const fromBooking = followsBooking(job.bookings);
   const transitions = allowedTransitions(job.status, profile.role, verifiedCount, { stillBooked: fromBooking });
+  // A booking ServiceMinder moved after the crew started: one button follows it (its date and crew).
+  const flagAction = bookingFlagAction(job.bookingFlag, transitions);
   const badge = jobBadgeStatus({ status: job.status, scheduledStart: job.scheduledStart, actualsCount: job.actuals.length, verifiedCount });
   const revenue = option?.price ?? job.revenue;
   const crewOptions = crews.filter((c) => c.active || c.id === job.crewId);
@@ -122,6 +124,14 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         {job.bookingFlag ? (
           <Banner tone="warn" title={BOOKING_FLAG_TEXT[job.bookingFlag].title}>
             {BOOKING_FLAG_TEXT[job.bookingFlag].body}
+            {flagAction ? (
+              <div className="mt-3">
+                <ActionForm action={changeStatus} readOnly={false} submitLabel={flagAction.label} submitVariant="secondary">
+                  <input type="hidden" name="id" value={job.id} />
+                  <input type="hidden" name="status" value={flagAction.status} />
+                </ActionForm>
+              </div>
+            ) : null}
           </Banner>
         ) : null}
         {job.status === 'cancelled' && job.cancelledByBooking ? (

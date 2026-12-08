@@ -24,7 +24,7 @@
 import { PRODUCTS, type ProductCode, type ProductUnit } from '@/lib/pricing';
 import { num } from '@/lib/format';
 import { withoutPrices, type CrewJob } from './crew';
-import { addDays, dayLabel, daysBetween, isYmd } from './dates';
+import { addDays, dayLabel, daysBetween, isYmd, nyDate } from './dates';
 import type { JobStatus } from './status';
 
 // ---------------------------------------------------------------------------
@@ -109,8 +109,9 @@ type DaysOf = Pick<LoadSourceJob, 'scheduledStart' | 'scheduledDays' | 'booking'
 /**
  * The days the job is on site (YYYY-MM-DD, in order): the days booked in ServiceMinder when they
  * are the job's schedule (as many as its days, the first its start), so a Friday and a Monday are
- * those two days; else (no booking, or a started job that keeps its own dates after the booking
- * moved) its days in a row from its start. None without a start.
+ * those two days; else (no booking, or one no longer in ServiceMinder) its days in a row from its
+ * start. None without a start. (crew_booked_job_view gives a job not completed the days its
+ * bookings still book, a started one too, as its start and days.)
  */
 export function siteDays(job: DaysOf): string[] {
   const start = job.scheduledStart;
@@ -133,6 +134,40 @@ export function splitDaysText(job: DaysOf, today: string): string | null {
   const days = siteDays(job);
   const inRow = days.every((d, i) => i === 0 || daysBetween(days[i - 1]!, d) === 1);
   return inRow ? null : days.map((d) => dayLabel(d, today)).join(' + ');
+}
+
+/** "today" / "yesterday" read better mid-sentence; dates stay as they are. */
+const relative = (label: string) => (/^(Today|Tomorrow|Yesterday)$/.test(label) ? label.toLowerCase() : label);
+
+/**
+ * When a crew job card says the job is: "Completed today"; its days ("Tomorrow · 2 days", or "Fri,
+ * Dec 11 + Mon, Dec 14" when they are not in a row); for a started job on no day of the reading
+ * crew's (ServiceMinder gave its days to another crew), when it started; else "Not scheduled yet".
+ */
+export function jobCardWhen(
+  job: DaysOf & Pick<LoadSourceJob, 'status'> & { startedAt: string | null; completedAt: string | null },
+  today: string,
+): string {
+  if (job.status === 'completed' && job.completedAt) return `Completed ${relative(dayLabel(nyDate(job.completedAt), today))}`;
+  if (job.scheduledStart) {
+    return (
+      splitDaysText(job, today) ??
+      `${dayLabel(job.scheduledStart, today)}${job.scheduledDays ? ` · ${job.scheduledDays} day${job.scheduledDays === 1 ? '' : 's'}` : ''}`
+    );
+  }
+  if (job.status === 'in_progress' && job.startedAt) return `Started ${relative(dayLabel(nyDate(job.startedAt), today))}`;
+  return 'Not scheduled yet';
+}
+
+/**
+ * "Booked on Wed, Dec 9" on a job's booking card: the days its bookings book, where the job's own
+ * line does not say them: more than one day, or a job started or completed (its line says when the
+ * crew started or finished, so the day ServiceMinder has it on now shows here). Null otherwise.
+ */
+export function bookedOnLine(job: { status: JobStatus; booking?: { days: readonly string[] } | null }, today: string): string | null {
+  const days = job.booking?.days ?? [];
+  if (days.length === 0 || (days.length === 1 && job.status === 'scheduled')) return null;
+  return `Booked on ${days.map((d) => dayLabel(d, today)).join(', ')}`;
 }
 
 /** The YYYY-MM-DD dates a load list is shown for: today and tomorrow (business time zone). */

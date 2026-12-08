@@ -1,6 +1,6 @@
 // A job's ServiceMinder bookings as the office reads them. Made-up people and example streets only.
 import { describe, expect, it } from 'vitest';
-import { followsBooking, jobBookingsSchema, shownBooking, splittableBookings } from './booked';
+import { BOOKING_FLAG_TEXT, bookingFlagAction, FOLLOW_BOOKING_LABEL, followsBooking, jobBookingsSchema, shownBooking, splittableBookings } from './booked';
 
 const appt = (id: string, over: Record<string, unknown> = {}) => ({
   appointment_id: id,
@@ -67,5 +67,18 @@ describe('a booking the office can make a job of its own (a second signed quote 
     expect(ids(splittableBookings({ status: 'scheduled', startedAt: null, bookings: list.slice(0, 1) }))).toEqual([]);
     expect(ids(splittableBookings({ status: 'completed', startedAt: '2027-01-14T13:00:00Z', bookings: list }))).toEqual([]);
     expect(ids(splittableBookings({ status: 'cancelled', startedAt: null, bookings: list }))).toEqual([]);
+  });
+});
+
+describe('a booking ServiceMinder moved after the crew started: the office follows it with one button', () => {
+  it('offers Set back to Scheduled (follow ServiceMinder) when the office may set the job back', () => {
+    expect(bookingFlagAction('changed_after_start', ['completed', 'scheduled', 'cancelled'])).toEqual({ status: 'scheduled', label: FOLLOW_BOOKING_LABEL });
+    expect(FOLLOW_BOOKING_LABEL).toBe('Set back to Scheduled (follow ServiceMinder)');
+    expect(BOOKING_FLAG_TEXT.changed_after_start.body).toMatch(/Set back to Scheduled/);
+  });
+  it('none when the job cannot go back to scheduled, or for a booking removed from ServiceMinder', () => {
+    expect(bookingFlagAction('changed_after_start', ['in_progress', 'cancelled'])).toBeNull();
+    expect(bookingFlagAction('booking_removed', ['completed', 'scheduled', 'cancelled'])).toBeNull();
+    expect(bookingFlagAction(null, ['completed', 'scheduled', 'cancelled'])).toBeNull();
   });
 });

@@ -137,13 +137,21 @@ export const BOOKED_TAG = 'Booked in ServiceMinder';
 export const BOOKING_FLAG_TEXT: Record<BookingFlag, { title: string; body: string }> = {
   changed_after_start: {
     title: 'The booking moved after the crew started',
-    body: 'ServiceMinder now has another date or crew for this job. Koala kept the job as the crew started it. Check with the crew, and move the booking back in ServiceMinder if it was a mistake.',
+    body: 'ServiceMinder now has another date or crew for this job. The crews’ phones follow ServiceMinder: the house is on the days still booked, on the phone of the crew booked for them. Here the job keeps the day and crew it was started with. To follow ServiceMinder here too, tap Set back to Scheduled; if the move was a mistake, move the booking back in ServiceMinder.',
   },
   booking_removed: {
     title: 'The booking is no longer in ServiceMinder',
     body: 'The last import no longer lists this install, and the crew had already started it. Book it again in ServiceMinder, or finish or cancel the job here.',
   },
 };
+
+/** The office's button on a job whose booking moved after the crew started: back to its booking's date and crew. */
+export const FOLLOW_BOOKING_LABEL = 'Set back to Scheduled (follow ServiceMinder)';
+
+/** The status change the flag's notice offers (one the office may make now), or null. */
+export function bookingFlagAction(flag: BookingFlag | null | undefined, transitions: readonly string[]): { status: 'scheduled'; label: string } | null {
+  return flag === 'changed_after_start' && transitions.includes('scheduled') ? { status: 'scheduled', label: FOLLOW_BOOKING_LABEL } : null;
+}
 
 export function isBookingFlag(v: unknown): v is BookingFlag {
   return typeof v === 'string' && (BOOKING_FLAGS as readonly string[]).includes(v);
