@@ -88,6 +88,126 @@ create function pg_temp.crew_job(p_job uuid, p_status job_status) returns void l
 declare r jsonb; begin r := crew_set_job_status(p_job, p_status); end $$;
 
 -- ---------------------------------------------------------------------------
+-- R7 D1 "A booking ServiceMinder moves to another house (a landlord's other rental, or the other
+-- customer with the same name) stays on the old house's job". The bookings of a job are all at one
+-- place: the same ServiceMinder customer, house and unit (booking_same_place). An import that moves
+-- a booking to another house or customer takes it off its job when it is no longer at the place of
+-- the job's other bookings still booked: it goes to the job of its own install (sync_booked_jobs),
+-- else a job of its own, as a first import of the file would put it. A started job keeps the day
+-- it began on (the job is flagged for the office instead). Each booking on a job's card names its
+-- own street.
+-- ---------------------------------------------------------------------------
+-- (a) Landlord R7-01, two days at 12 Elm Rd, crew A: one job. ServiceMinder corrects the second
+-- day's location (the same booking) to the landlord's other rental, 48 Birch Ln (another ZIP).
+select pg_temp.put('r7a', '87000001', 'R7-01', 6, 'Morgan Rentals', '555-010-0701', '12 Elm Rd', :'ca');
+select pg_temp.put('r7a', '87000002', 'R7-01', 7, 'Morgan Rentals', '555-010-0701', '12 Elm Rd', :'ca', '{"crew_parts": ["Dense Pack Walls"]}');
+select pg_temp.import('r7a');
+do $$ begin
+  assert pg_temp.job_of('r7a', '87000001') = pg_temp.job_of('r7a', '87000002'), 'one job of two days at 12 Elm Rd';
+end $$;
+select set_config('r7.elm', pg_temp.job_of('r7a', '87000001')::text, false);
+select pg_temp.mv('r7a', '87000002', '{"street": "48 Birch Ln", "zip": "19702"}');
+select pg_temp.import('r7a');
+do $$ declare j jobs := pg_temp.job('r7a', '87000001'); n jobs := pg_temp.job('r7a', '87000002'); begin
+  assert j.id = current_setting('r7.elm')::uuid, 'the first day keeps its job';
+  assert n.id <> j.id, 'the day moved to 48 Birch Ln is no longer on 12 Elm Rd''s job';
+  assert j.scheduled_start = pg_temp.day(6) and j.scheduled_days = 1, '12 Elm Rd: its one day: ' || row_to_json(j)::text;
+  assert n.status = 'scheduled' and n.scheduled_start = pg_temp.day(7) and n.scheduled_days = 1 and n.crew_id = 'a9c00000-0000-0000-0000-000000000001',
+    '48 Birch Ln: a job of its own on its day, crew A: ' || row_to_json(n)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare v jsonb := pg_temp.crew_reads(pg_temp.job_of('r7a', '87000001')); w jsonb := pg_temp.crew_reads(pg_temp.job_of('r7a', '87000002')); begin
+  assert v->>'street' = '12 Elm Rd' and v->'booking_days' = to_jsonb(array[pg_temp.day(6)]), 'crew A: 12 Elm Rd on its day only: ' || v::text;
+  assert w->>'street' = '48 Birch Ln' and w->'booking_days' = to_jsonb(array[pg_temp.day(7)]), 'and 48 Birch Ln on its own: ' || coalesce(w::text, 'no row');
+  assert pg_temp.shown_as('r7a', '87000002') = pg_temp.job_of('r7a', '87000002'), 'the moved booking is shown as its own job';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- (b) A started job: crew A starts landlord R7-02's two days at 14 Elm Rd; ServiceMinder moves the
+-- second day to 50 Birch Ln. The started job keeps its first day; the second day is a job of its own.
+select pg_temp.put('r7a', '87000011', 'R7-02', 0, 'Pat Rentals', '555-010-0702', '14 Elm Rd', :'ca');
+select pg_temp.put('r7a', '87000012', 'R7-02', 1, 'Pat Rentals', '555-010-0702', '14 Elm Rd', :'ca');
+select pg_temp.import('r7a');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+select pg_temp.crew_job(pg_temp.job_of('r7a', '87000011'), 'in_progress');
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r7a', '87000012', '{"street": "50 Birch Ln", "zip": "19702"}');
+select pg_temp.import('r7a');
+do $$ declare j jobs := pg_temp.job('r7a', '87000011'); n jobs := pg_temp.job('r7a', '87000012'); begin
+  assert n.id <> j.id and n.status = 'scheduled' and n.scheduled_start = pg_temp.day(1), '50 Birch Ln: a job of its own: ' || row_to_json(n)::text;
+  assert j.status = 'in_progress' and j.scheduled_start = pg_temp.day(0) and j.booking_flag is null, 'the started job keeps its day: ' || row_to_json(j)::text;
+end $$;
+-- (c) The day a started job began on moves to another house: the job keeps it (and its other
+-- days), flagged for the office, and the crew's card names each day's own street.
+select pg_temp.put('r7a', '87000021', 'R7-03', 0, 'Sam Rentals', '555-010-0703', '16 Elm Rd', :'ca');
+select pg_temp.put('r7a', '87000022', 'R7-03', 1, 'Sam Rentals', '555-010-0703', '16 Elm Rd', :'ca');
+select pg_temp.import('r7a');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+select pg_temp.crew_job(pg_temp.job_of('r7a', '87000021'), 'in_progress');
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r7a', '87000021', '{"street": "52 Birch Ln", "zip": "19702"}');
+select pg_temp.import('r7a');
+do $$ declare j jobs := pg_temp.job('r7a', '87000021'); begin
+  assert pg_temp.job_of('r7a', '87000022') = j.id, 'the started job keeps the day it began on';
+  assert j.status = 'in_progress' and j.booking_flag = 'changed_after_start', 'flagged for the office: ' || row_to_json(j)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare v jsonb := pg_temp.crew_reads(pg_temp.job_of('r7a', '87000021')); begin
+  assert v->'streets' = '["52 Birch Ln", "16 Elm Rd"]'::jsonb, 'each day of the card names its own house: ' || v::text;
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- (d) Two customers named John Smith: the second day is booked on the wrong one (R7-11, 10 Maple
+-- St), then corrected in ServiceMinder to R7-12 at 55 Oak Ave.
+select pg_temp.put('r7b', '87100001', 'R7-11', 6, 'John Smith', '555-010-0711', '10 Maple St', :'ca');
+select pg_temp.put('r7b', '87100002', 'R7-11', 7, 'John Smith', '555-010-0711', '10 Maple St', :'ca');
+select pg_temp.import('r7b');
+do $$ begin assert pg_temp.job_of('r7b', '87100001') = pg_temp.job_of('r7b', '87100002'), 'booked as one job'; end $$;
+select pg_temp.mv('r7b', '87100002', '{"external_contact_id": "R7-12", "phone": "555-010-0712", "street": "55 Oak Ave"}');
+select pg_temp.import('r7b');
+do $$ declare n jobs := pg_temp.job('r7b', '87100002'); begin
+  assert n.id <> pg_temp.job_of('r7b', '87100001'), 'the other John Smith''s day leaves the first one''s job';
+  assert n.status = 'scheduled' and n.scheduled_start = pg_temp.day(7), 'a job of its own on its day: ' || row_to_json(n)::text;
+  assert (pg_temp.job('r7b', '87100001')).scheduled_days = 1, 'the first John Smith''s job has its one day';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert (pg_temp.crew_reads(pg_temp.job_of('r7b', '87100002')))->>'street' = '55 Oak Ave', 'its card says 55 Oak Ave';
+  assert (pg_temp.crew_reads(pg_temp.job_of('r7b', '87100001')))->'booking_days' = to_jsonb(array[pg_temp.day(6)]), '10 Maple St on its own day only';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- (e) A unit's booking ServiceMinder changes to another unit leaves the job of that unit (the
+-- building's day, with no unit, stays).
+select pg_temp.put('r7d3', '87320001', 'R7-33', 6, 'Lee Landlord', '555-010-0733', '34 Pine St', :'ca', '{"street2": "Unit A"}');
+select pg_temp.put('r7d3', '87320002', 'R7-33', 7, 'Lee Landlord', '555-010-0733', '34 Pine St', :'ca');
+select pg_temp.put('r7d3', '87320003', 'R7-33', 8, 'Lee Landlord', '555-010-0733', '34 Pine St', :'ca', '{"street2": "Unit A"}');
+select pg_temp.import('r7d3');
+do $$ begin assert cardinality(pg_temp.jobs_of('r7d3')) = 1, 'Unit A and the building: one job'; end $$;
+select pg_temp.mv('r7d3', '87320003', '{"street2": "Unit B"}');
+select pg_temp.import('r7d3');
+do $$ begin
+  assert pg_temp.job_of('r7d3', '87320003') <> pg_temp.job_of('r7d3', '87320001'), 'Unit B''s day leaves Unit A''s job';
+  assert pg_temp.job_of('r7d3', '87320002') = pg_temp.job_of('r7d3', '87320001'), 'the building''s day stays';
+end $$;
+-- An import that changes nothing at the place leaves every job as it is.
+select pg_temp.import('r7a');
+select pg_temp.import('r7b');
+do $$ begin
+  assert pg_temp.job_of('r7a', '87000001') = current_setting('r7.elm')::uuid and pg_temp.job_of('r7a', '87000002') <> current_setting('r7.elm')::uuid,
+    'the same jobs after the same file again';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+\echo '  ok R7 D1 a booking moved to another house or customer leaves the job; each day of a card names its house'
+
+-- ---------------------------------------------------------------------------
 -- R7 D3 "A booking with no unit joins two units' installs into one job". A booking with no unit
 -- may join one unit's job, but never bridges two units: no job holds bookings of two units
 -- (sync_booked_jobs and merge_booked_job check every booking still booked on both sides).

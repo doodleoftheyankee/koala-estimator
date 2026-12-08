@@ -156,6 +156,12 @@ export const crewJobBookingItemSchema = z.object({
   notes: crewNoteOrNull,
   flashMessage: crewNoteOrNull,
   customFields: z.array(customFieldSchema).transform(crewCustomFields),
+  /**
+   * The booking's own street and unit (Address2): a day of the job at another house or unit (one a
+   * started job keeps, flagged for the office) says which. Absent from a job a phone cached before
+   * the server sent it.
+   */
+  address: crewWordsOrNull.optional(),
 });
 export type CrewJobBookingItem = z.output<typeof crewJobBookingItemSchema>;
 

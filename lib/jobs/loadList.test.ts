@@ -18,11 +18,13 @@ import {
   loadProgress,
   needsBlowerDoorKit,
   notesOf,
+  otherAddress,
   siteDays,
   splitDaysText,
   parseAlwaysBring,
   qtyText,
   staleTickKeys,
+  streetOn,
   tickedBefore,
   tickOf,
   ticksKey,
@@ -421,6 +423,20 @@ describe('a job booked in ServiceMinder with no Koala quote yet', () => {
     expect(dayLoadList([j], MONDAY).continuing[0]).toMatchObject({ day: 2, parts: day2.parts });
     // A job cached before the phone had each booking: the booking's parts, as before.
     expect(dayLoadList([job({ areas: [], booking: friMon, scheduledDays: 2 })], MONDAY).continuing[0]).toMatchObject({ day: 2, parts: booking.parts });
+  });
+
+  it('a day booked at another house is on the load list at that house; the same house spelled alike is not another', () => {
+    const day1 = { days: [TODAY], startsAt: '2026-11-20T13:00:00.000Z', durationMinutes: 480, durationText: null, timeframe: null, service: 'Attic Insulation',
+                   parts: [{ name: 'Fiberglass', count: 1 }], notes: null, flashMessage: null, customFields: [], address: '12 shop ln.' };
+    const day2 = { ...day1, days: [MONDAY], startsAt: '2026-11-23T13:00:00.000Z', address: '48 Birch Ln' };
+    const j = job({ areas: [], booking: { ...friMon, perBooking: [day1, day2] }, scheduledDays: 2 });
+    expect(otherAddress(j.address.street, day1)).toBeNull();
+    expect(otherAddress(j.address.street, day2)).toBe('48 Birch Ln');
+    expect(otherAddress(j.address.street, { address: undefined })).toBeNull();
+    expect(streetOn(j, TODAY)).toBe('12 Shop Ln');
+    expect(streetOn(j, MONDAY)).toBe('48 Birch Ln');
+    expect(dayLoadList([j], TODAY).jobs[0]).toMatchObject({ street: '12 Shop Ln' });
+    expect(dayLoadList([j], MONDAY).continuing[0]).toMatchObject({ street: '48 Birch Ln' });
   });
 
   it('says the days when they are not in a row, and nothing more when they are', () => {

@@ -149,9 +149,9 @@ describe('crew_booked_job_view rows', () => {
     const job = bookedJobFromRow(crewBookedViewRowSchema.parse(row));
     expect(job.booking?.perBooking).toEqual([
       { days: ['2027-01-04'], startsAt: '2027-01-04T13:00:00.000Z', durationMinutes: 480, durationText: '8 hours', timeframe: '8:00 AM - 9:00 AM', service: 'Attic Insulation',
-        parts: [{ name: 'Home Air Sealing', count: 1 }, { name: 'Fiberglass', count: 1 }], notes: 'Day 1: attic air sealing and blow', flashMessage: null, customFields: [] },
+        parts: [{ name: 'Home Air Sealing', count: 1 }, { name: 'Fiberglass', count: 1 }], notes: 'Day 1: attic air sealing and blow', flashMessage: null, customFields: [], address: null },
       { days: ['2027-01-05'], startsAt: '2027-01-05T13:00:00.000Z', durationMinutes: 480, durationText: null, timeframe: null, service: 'Attic Insulation',
-        parts: [{ name: 'Closed Cell 2" LP', count: 2 }, { name: 'Baffles', count: 1 }], notes: 'Day 2: spray the crawlspace walls', flashMessage: 'Bring the rig', customFields: [{ label: 'Gate', value: '4411' }] },
+        parts: [{ name: 'Closed Cell 2" LP', count: 2 }, { name: 'Baffles', count: 1 }], notes: 'Day 2: spray the crawlspace walls', flashMessage: 'Bring the rig', customFields: [{ label: 'Gate', value: '4411' }], address: null },
     ]);
     expect(JSON.stringify(job)).not.toMatch(/\$/);
     // The phone reads it, and an older phone's notes have both days.
@@ -162,6 +162,35 @@ describe('crew_booked_job_view rows', () => {
         'Mon, Jan 4: Parts: Home Air Sealing, Fiberglass\nDay 1: attic air sealing and blow\n' +
         'Tue, Jan 5: Parts: Closed Cell 2" LP ×2, Baffles\nHeads up: Bring the rig\nDay 2: spray the crawlspace walls\nGate: 4411',
     );
+  });
+
+  it('each booking names its own street and unit: a day at another house says which (a started job keeps the day it began on)', () => {
+    const day = (appt: string, date: string, street: string | null, street2: string | null) => ({
+      appointment_id: appt, starts_at: `${date}T13:00:00+00:00`, days: [date], duration_minutes: 480, duration_text: null, timeframe: null,
+      service: 'Attic Insulation', street, street2, crew_parts: ['Fiberglass'], notes: null, flash_message: null, custom_fields: {},
+    });
+    const row = bookedRow({
+      status: 'in_progress',
+      booking_flag: 'changed_after_start',
+      street: '48 Birch Ln',
+      street2: null,
+      bookings: [day(APPT1, '2027-01-04', '48 Birch Ln', null), day(APPT2, '2027-01-05', '12 Example Rd', 'Unit 2 ($50 key fee)')],
+    });
+    const job = bookedJobFromRow(crewBookedViewRowSchema.parse(row));
+    expect(job.address.street).toBe('48 Birch Ln');
+    expect(job.booking?.perBooking?.map((b) => b.address)).toEqual(['48 Birch Ln', '12 Example Rd, Unit 2']);
+    // The phone reads it; a job it cached before the server sent each booking's house still reads.
+    const parsed = crewJobsResponseSchema.parse(JSON.parse(JSON.stringify({ jobs: [{ ...job, actuals: [], verified: false }], fetchedAt: '2027-01-04T12:00:00.000Z' })));
+    expect(parsed.jobs[0]!.booking?.perBooking?.[1]?.address).toBe('12 Example Rd, Unit 2');
+    const cached = { ...job, actuals: [], verified: false, booking: { ...job.booking!, perBooking: job.booking!.perBooking!.map((b) => ({ ...b, address: undefined })) } };
+    expect(crewJobSchema.parse(cached).booking?.perBooking?.[0]?.address).toBeUndefined();
+    // The day at another house is on the crew's load list at that house; an older phone's notes say it.
+    expect(dayLoadList([{ ...job, scheduledStart: '2027-01-04', scheduledDays: 2 }], '2027-01-05').continuing[0]).toMatchObject({
+      street: '12 Example Rd, Unit 2',
+    });
+    expect(forOlderCrewApp(job).notes?.estimator).toContain('Tue, Jan 5: At 12 Example Rd, Unit 2');
+    expect(forOlderCrewApp(job).notes?.estimator).not.toContain('At 48 Birch Ln');
+    expect(JSON.stringify(job)).not.toMatch(/\$/);
   });
 
   it('never carries a price: $ amounts out of every text, money questions left out, no money key', () => {

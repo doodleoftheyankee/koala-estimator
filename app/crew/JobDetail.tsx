@@ -16,7 +16,7 @@ import { ActualsForm } from './ActualsForm';
 import { ActualsTag } from './JobList';
 import { useActualsEditor } from './useActualsEditor';
 import { BlowerDoorLink } from '@/app/field/blower-door/BlowerDoorLink';
-import { bookedOnLine, isBookedOnly, jobDays, jobLoadList, notesOf, PLUS_UNKNOWN, qtyText, splitDaysText } from '@/lib/jobs/loadList';
+import { bookedOnLine, isBookedOnly, jobDays, jobLoadList, notesOf, otherAddress, PLUS_UNKNOWN, qtyText, splitDaysText } from '@/lib/jobs/loadList';
 import { crewCanUndoStart } from '@/lib/jobs/status';
 import { BookingWords } from './CrewAppointments';
 import { CrewNotesBlock, hasNotes } from './CrewNotes';
@@ -183,7 +183,7 @@ export function JobDetail({
           </Alert>
         ) : null}
 
-        {job.booking ? <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} status={job.status} today={today} /> : null}
+        {job.booking ? <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} status={job.status} street={job.address.street} today={today} /> : null}
 
         {isBookedOnly(job) ? null : (
           <>
@@ -254,7 +254,20 @@ const FLAG_TEXT: Record<NonNullable<CrewJobBooking['flag']>, string> = {
  * its own, or a second crew), what each one says, under its day. For a job with no Koala quote yet,
  * its parts are the scope: the booking gives no amounts, so nothing is added up.
  */
-function BookingCard({ booking, bookedOnly, status, today }: { booking: CrewJobBooking; bookedOnly: boolean; status: CrewJob['status']; today: string }) {
+function BookingCard({
+  booking,
+  bookedOnly,
+  status,
+  street,
+  today,
+}: {
+  booking: CrewJobBooking;
+  bookedOnly: boolean;
+  status: CrewJob['status'];
+  /** The job's street: a booking at another house says its own. */
+  street: string;
+  today: string;
+}) {
   const arrival = arrivalLine(booking);
   // Its days, where the job's own line does not say them (several days, or a job already started).
   const bookedOn = bookedOnLine({ status, booking }, today);
@@ -288,6 +301,11 @@ function BookingCard({ booking, bookedOnly, status, today }: { booking: CrewJobB
                   ) : null}
                   {arrivalLine(b) ? <span className="font-semibold text-ink-2"> · {arrivalLine(b)}</span> : null}
                 </p>
+                {otherAddress(street, b) ? (
+                  <p className="text-[15.5px] font-bold text-ink [overflow-wrap:anywhere]" data-testid="booking-other-house">
+                    At {otherAddress(street, b)}
+                  </p>
+                ) : null}
                 <BookingWords booking={b} showService={b.service !== booking.service} />
               </li>
             ))}

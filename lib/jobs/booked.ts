@@ -137,7 +137,7 @@ export const BOOKED_TAG = 'Booked in ServiceMinder';
 export const BOOKING_FLAG_TEXT: Record<BookingFlag, { title: string; body: string }> = {
   changed_after_start: {
     title: 'The booking moved after the crew started',
-    body: 'ServiceMinder now has another date or crew for this job. The crews’ phones follow ServiceMinder: the house is on the days still booked, on the phone of the crew booked for them. Here the job keeps the day and crew it was started with. To follow ServiceMinder here too, tap Set back to Scheduled; if the move was a mistake, move the booking back in ServiceMinder.',
+    body: 'ServiceMinder now has another date or crew for this job, or the day it began on at another house. The crews’ phones follow ServiceMinder: the house is on the days still booked, on the phone of the crew booked for them, and a day at another house says which. Here the job keeps the day and crew it was started with. To follow ServiceMinder here too, tap Set back to Scheduled; if the move was a mistake, move the booking back in ServiceMinder.',
   },
   booking_removed: {
     title: 'The booking is no longer in ServiceMinder',

@@ -250,11 +250,29 @@ export function bookedPartsOn(job: Pick<LoadSourceJob, 'booking'>, date: string)
   return (ofDay?.parts ?? job.booking?.parts ?? []).map((p) => ({ name: withoutPrices(p.name), count: p.count })).filter((p) => p.name !== '');
 }
 
+/**
+ * A booking's house when it is not the job's street (a day booked at another house or unit, which
+ * a started job keeps, flagged for the office): null for the job's own house, spelled alike or not
+ * (case, spaces and punctuation aside), and for a booking a phone cached before it had its house.
+ */
+export function otherAddress(jobStreet: string, booking: { address?: string | null }): string | null {
+  const at = booking.address?.trim();
+  if (!at) return null;
+  const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return key(at) === key(jobStreet) ? null : at;
+}
+
+/** The street a job is at on `date`: that day's booking's when it names another house, else the job's. */
+export function streetOn(job: Pick<LoadSourceJob, 'address' | 'booking'>, date: string): string {
+  const ofDay = job.booking?.perBooking?.find((b) => b.days.includes(date));
+  return (ofDay ? otherAddress(job.address.street, ofDay) : null) ?? job.address.street;
+}
+
 const asLoadJob = (job: LoadSourceJob, day: number, date: string): LoadJob => ({
   jobId: job.jobId,
   status: job.status,
   customer: job.customer.name,
-  street: job.address.street,
+  street: streetOn(job, date),
   day,
   days: jobDays(job),
   notes: notesOf(job),

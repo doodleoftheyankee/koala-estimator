@@ -25,6 +25,7 @@ import {
   type CrewJobBookingItem,
 } from './crew';
 import { formatYmd, isYmd } from './dates';
+import { otherAddress } from './loadList';
 import { JOB_STATUSES } from './status';
 
 /** Columns of crew_booked_job_view the crew app reads (never crew_id: the crew app does not learn it). */
@@ -62,6 +63,8 @@ const viewBookingSchema = z.object({
   duration_text: textOrNull,
   timeframe: textOrNull,
   service: textOrNull,
+  street: textOrNull,
+  street2: textOrNull,
   crew_parts: crewPartsInput,
   notes: textOrNull,
   flash_message: textOrNull,
@@ -147,7 +150,13 @@ function toCrewJobBookingItem(b: z.output<typeof viewBookingSchema>): CrewJobBoo
     notes: note(b.notes),
     flashMessage: note(b.flash_message),
     customFields: crewCustomFields(b.custom_fields),
+    address: streetLine(b.street, b.street2),
   };
+}
+
+/** "12 Example Rd, Unit 2": a street and its unit, without prices; null with neither. */
+function streetLine(street: string | null, street2: string | null): string | null {
+  return [words(street), words(street2)].map((s) => s.trim()).filter(Boolean).join(', ') || null;
 }
 
 /** A booked job's booking as the crew app carries it. */
@@ -179,7 +188,7 @@ export function bookedJobFromRow(r: CrewBookedViewRow): ServerJob {
     startedAt: r.started_at,
     completedAt: r.completed_at,
     address: {
-      street: [words(r.street), words(r.street2)].map((s) => s.trim()).filter(Boolean).join(', '),
+      street: streetLine(r.street, r.street2) ?? '',
       city: words(r.city),
       zip: words(r.zip),
       lat: null,
@@ -226,14 +235,16 @@ function bookingLines(b: Pick<CrewJobBooking, 'parts' | 'flashMessage' | 'notes'
 
 /**
  * A booking in words, for the notes an older crew app shows; null with nothing to say. A job of
- * several bookings says each one's, under its day ("Tue, Jan 5: Parts: ...").
+ * several bookings says each one's, under its day ("Tue, Jan 5: Parts: ..."), and a day at another
+ * house than the job's street (jobStreet) says where ("Tue, Jan 5: At 12 Elm Rd").
  */
-export function bookingSummary(b: CrewJobBooking): string | null {
+export function bookingSummary(b: CrewJobBooking, jobStreet = ''): string | null {
   const each = b.perBooking ?? [];
   const lines =
     each.length > 1
       ? each.flatMap((x) => {
-          const said = bookingLines(x);
+          const at = otherAddress(jobStreet, x);
+          const said = [...(at ? [`At ${at}`] : []), ...bookingLines(x)];
           const day = x.days.length ? x.days.map((d) => formatYmd(d)).join(', ') : null;
           return said.length && day ? [`${day}: ${said[0]}`, ...said.slice(1)] : said;
         })
@@ -245,7 +256,7 @@ export function bookingSummary(b: CrewJobBooking): string | null {
 /** A booked job with no areas as an older crew app needs it: its booking in the estimator's notes. */
 export function forOlderCrewApp(job: ServerJob): ServerJob {
   if (!job.booking || job.areas.length > 0) return job;
-  const summary = bookingSummary(job.booking);
+  const summary = bookingSummary(job.booking, job.address.street);
   if (!summary) return job;
   return { ...job, notes: { estimator: summary, office: job.notes?.office ?? null } };
 }

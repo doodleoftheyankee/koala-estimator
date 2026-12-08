@@ -299,7 +299,9 @@ revoke all on function booking_same_install(appointments, appointments) from pub
 -- rows alike), at the same house and unit (a booking with no unit, or no address to tell, is at any
 -- unit of the house)? The bookings still booked on a job are all at one place, each with every
 -- other: a booking with no unit (Air Sealing for the whole building) may join one unit's job, never
--- two units' (sync_booked_jobs, merge_booked_job).
+-- two units' (sync_booked_jobs, merge_booked_job), and a booking ServiceMinder moves to a landlord's
+-- other rental, to another unit, or to the other customer of the same name leaves the job
+-- (split_booking_elsewhere).
 create or replace function booking_same_place(o appointments, a appointments) returns boolean
 language sql immutable set search_path = public as $$
   select split_part(o.source, '.', 1) = split_part(a.source, '.', 1)
@@ -454,9 +456,16 @@ begin
     elsif v_status in ('in_progress', 'completed') then
       -- A started job keeps the day it began on and its crew: only a moved first day or another
       -- crew is a moved booking. A day added (or taken off) after the first is not: a job under way
-      -- follows its days; a completed one keeps them as they were.
+      -- follows its days; a completed one keeps them as they were. The day it began on moved to
+      -- another house, unit or customer is a moved booking too: it stays on the job
+      -- (split_booking_elsewhere), whose bookings are then at two places.
       if (j.scheduled_start, j.crew_id) is not distinct from (v_start, v_crew) then
-        v_flag := null;
+        v_flag := case when exists (select 1
+                                      from job_bookings b1 join appointments a1 on a1.id = b1.appointment_id,
+                                           job_bookings b2 join appointments a2 on a2.id = b2.appointment_id
+                                     where b1.job_id = p_job and b2.job_id = p_job and a1.id < a2.id
+                                       and booking_is_active(a1) and booking_is_active(a2) and not booking_same_place(a1, a2))
+                       then 'changed_after_start' end;
         if v_status = 'in_progress' then v_sdays := v_days; end if;
       else
         v_flag := 'changed_after_start';
@@ -767,6 +776,43 @@ end $$;
 revoke all on function split_booked_job(uuid) from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
+-- A booking ServiceMinder moved to another place (the office corrected it to the landlord's other
+-- rental, to another unit, or to the other customer of the same name), or booked again there: when
+-- another booking still booked on its job is at the old place (booking_same_place), it is no longer
+-- part of that job. It goes to the job of its own install, else a job of its own (sync_booked_jobs),
+-- as a first import of the file would put it, so the crew's card for that day names its house. For
+-- a job scheduled, in progress or completed (one the office cancelled keeps its bookings); the job
+-- keeps its other bookings, and a started job keeps the day it began on (refresh_booked_job flags it
+-- for the office instead). Audited. Returns the jobs made or reopened. Only reads appointments.
+-- -----------------------------------------------------------------------------
+create or replace function split_booking_elsewhere(p_job uuid, p_appointment uuid) returns uuid[]
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare j jobs; a appointments;
+begin
+  if not schedule_follows_serviceminder() then return '{}'; end if;
+  select * into j from jobs where id = p_job;
+  if not found or j.status not in ('scheduled', 'in_progress', 'completed') then return '{}'; end if;
+  select x.* into a from job_bookings b join appointments x on x.id = b.appointment_id
+   where b.job_id = p_job and b.appointment_id = p_appointment;
+  if not found or not booking_is_active(a) then return '{}'; end if;
+  if not exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
+                  where b.job_id = p_job and o.id <> a.id and booking_is_active(o) and not booking_same_place(o, a)) then
+    return '{}';
+  end if;
+  if j.started_at is not null
+     and a.starts_at <= (select min(o.starts_at) from job_bookings b join appointments o on o.id = b.appointment_id
+                          where b.job_id = p_job and booking_is_active(o)) then
+    return '{}';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
+  delete from job_bookings where appointment_id = a.id;
+  perform log_event('job.booking_moved_away', 'jobs', p_job::text, jsonb_build_object('appointment_id', a.id));
+  perform refresh_booked_job(p_job);
+  return sync_booked_jobs();
+end $$;
+revoke all on function split_booking_elsewhere(uuid, uuid) from public, anon, authenticated;
+
+-- -----------------------------------------------------------------------------
 -- A signed quote and its booked job: the exact chain (see the header). booked_quote_pairs lists
 -- every (quote, job) the chain leads to, and whether the job may take the quote by itself
 -- (by_itself); attach_booked_quotes puts a quote on its job when the pair is the only one of both
@@ -956,13 +1002,15 @@ revoke all on function attach_booked_quotes(uuid[], uuid[]) from public, anon, a
 
 -- -----------------------------------------------------------------------------
 -- The import's trigger: at commit (so a file's rows are all in, whatever their order), every
--- install not yet on a job goes on one; the job of the changed booking follows it; and a quote goes
--- on its job when the chain allows (a job made or reopened, a visit linked to an estimate, a quote
--- its job's cancellation let go: cancelled and booked again in one import, whichever row comes first).
+-- install not yet on a job goes on one; a booking moved to another house, unit or customer leaves a
+-- job whose other bookings are at the old one (split_booking_elsewhere); the job of the changed
+-- booking follows it; and a quote goes on its job when the chain allows (a job made or reopened, a
+-- visit linked to an estimate, a quote its job's cancellation let go: cancelled and booked again in
+-- one import, whichever row comes first).
 -- -----------------------------------------------------------------------------
 create or replace function tg_appointments_booked_job() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare v_jobs uuid[]; v_job uuid; v_quotes uuid[] := '{}'; v_changed boolean := false;
+declare v_jobs uuid[]; v_job uuid; v_from uuid; v_quotes uuid[] := '{}'; v_changed boolean := false;
 begin
   if not schedule_follows_serviceminder() then return null; end if;
   perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
@@ -975,6 +1023,14 @@ begin
     -- A visit just linked to an estimate: its signed quote may go on the customer's booked job.
     if new.kind = 'estimate' and old.estimate_id is null and new.estimate_id is not null then
       v_quotes := array(select q.id from quotes q where q.estimate_id = new.estimate_id and q.status = 'signed');
+    end if;
+  end if;
+  -- A booking ServiceMinder moved to another place (or booked again there): off a job whose other
+  -- bookings are at the old one, onto the job of its own install or a job of its own.
+  if tg_op = 'UPDATE' then
+    select b.job_id into v_from from job_bookings b where b.appointment_id = new.id;
+    if v_from is not null then
+      v_jobs := v_jobs || split_booking_elsewhere(v_from, new.id);
     end if;
   end if;
   select b.job_id into v_job from job_bookings b where b.appointment_id = new.id;
@@ -991,12 +1047,13 @@ begin
   v_quotes := v_quotes || array(select j.quote_id from jobs j where j.id = v_job and job_lets_quote_wait(j));
   -- One install, one job: the job of the changed booking, and a job made or reopened, joins another
   -- open job of the same install it is now within 7 days of (merge_booked_job).
-  v_jobs := array(select distinct merge_booked_job(x) from unnest(v_jobs || v_job) x where x is not null);
+  v_jobs := array(select distinct merge_booked_job(x) from unnest(v_jobs || v_job || v_from) x where x is not null);
   perform attach_booked_quotes(v_quotes, v_jobs);
   return null;
 end $$;
 drop trigger if exists appointments_booked_job on appointments;
-create constraint trigger appointments_booked_job after insert or update of kind, status, starts_at, crew_id, duration_minutes, estimate_id
+create constraint trigger appointments_booked_job
+after insert or update of kind, status, starts_at, crew_id, duration_minutes, estimate_id, external_contact_id, street, street2, zip
 on appointments deferrable initially deferred for each row execute function tg_appointments_booked_job();
 
 -- -----------------------------------------------------------------------------
@@ -1307,15 +1364,17 @@ join signed_areas sa        on sa.job_id = s.id
 left join estimate_areas a  on a.id = sa.area_id;
 
 -- -----------------------------------------------------------------------------
--- One booking as a crew reads it on its job's card: its days and arrival, and its words through
--- the booking strippers (as crew_appointment_view), never a price. (The crew view calls it, so
--- signed-in users may.)
+-- One booking as a crew reads it on its job's card: its days and arrival, its street and unit (a
+-- day of the job at another house says so), and its words through the booking strippers (as
+-- crew_appointment_view), never a price. (The crew view calls it, so signed-in users may.)
 -- -----------------------------------------------------------------------------
 create or replace function booking_crew_card(a appointments) returns jsonb
 language sql stable set search_path = public as $$
   select jsonb_build_object(
     'appointment_id', a.id,
     'starts_at', a.starts_at,
+    'street', nullif(appointment_crew_text(a.street), ''),
+    'street2', nullif(appointment_crew_text(a.street2), ''),
     'days', to_jsonb(booking_day_list(a)),
     'duration_minutes', a.duration_minutes,
     'duration_text', nullif(appointment_crew_text(a.duration_text), ''),
