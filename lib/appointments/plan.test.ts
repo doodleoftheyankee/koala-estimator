@@ -411,6 +411,21 @@ describe('applyMappings: saved choices win', () => {
     ]);
   });
 
+  it('makes an install service only estimators are on an estimate visit for that estimator', () => {
+    const text =
+      'Id,Service,ScheduledStart,Name,ServiceAgentName,AdditionalAgents\n' +
+      '7,Attic Install,12/9/2026 10:00:00 AM,Pat Example,Riley Sample,\n' +
+      '8,Attic Install,12/9/2026 11:00:00 AM,Sam Example,Riley Sample,Avery Sample\n' +
+      '9,Attic Install,12/9/2026 8:00:00 AM,Lee Example,Riley Sample,Kendall Sample\n';
+    const plan = applyMappings(parseServiceMinderExport(text, { timeZone: NY }), NO_SETTINGS, TEAM, MEMBERS, CREWS);
+    expect(rowOf(plan, '7').row).toMatchObject({ kind: 'estimate', assigned_profile_id: RILEY.id, crew_id: null, crew_parts: [] });
+    expect(rowOf(plan, '7')).toMatchObject({ crewHow: null, crewName: null });
+    expect(rowOf(plan, '8').row).toMatchObject({ kind: 'estimate', assigned_profile_id: RILEY.id, crew_id: null });
+    // A crew member on it: still an install, on that crew.
+    expect(rowOf(plan, '9').row).toMatchObject({ kind: 'install', crew_id: CREW_A.id });
+    expect(plan.problems).toEqual([]);
+  });
+
   it('works without a crew list (crew names unknown)', () => {
     const plan = applyMappings(parsed, NO_SETTINGS, TEAM, MEMBERS);
     expect(rowOf(plan, '90003')).toMatchObject({ crewName: null, crewHow: 'majority' });

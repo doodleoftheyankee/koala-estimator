@@ -364,10 +364,11 @@ function distinct(values: Iterable<string>): string[] {
 /**
  * What an automatic update keeps of an appointment Koala already has while a name on it waits for
  * the office's choice (lib/appointments/sync/plan.ts), instead of what the update would otherwise
- * give it (Other, nobody, no crew): its kind (its service has no kind chosen), and who does it
- * (someone on it is not matched): the team member and the crew it gets, which the update decides
- * from Koala's own stored values and the team members on it, never a guess. The names on it are
- * always the file's. The manual import keeps nothing (it shows the office every name first).
+ * give it (Other, nobody, no crew): its kind (its service has no kind chosen; an install only
+ * estimators are on is still their estimate visit), and who does it (someone on it is not
+ * matched): the team member and the crew it gets, which the update decides from Koala's own
+ * stored values and the team members on it, never a guess. The names on it are always the file's.
+ * The manual import keeps nothing (it shows the office every name first).
  */
 export interface KeptMapping {
   kind?: AppointmentKind;
@@ -376,7 +377,9 @@ export interface KeptMapping {
 
 /**
  * The rows for the database, with the office's choices applied:
- *  - kind: the saved kind for the service, else guessKind;
+ *  - kind: the saved kind for the service, else guessKind (an automatic update's kept kind, if
+ *    any: KeptMapping); an install service that only estimators are on is an estimate visit (the
+ *    estimator goes to give the estimate);
  *  - assigned_profile_id: the team member the agent is (matchPerson), for every kind (estimators
  *    see only their own estimate visits; crews never read the table);
  *  - installs: crew_id from the agent and additional agents (resolveCrew; none gives a problem),
@@ -405,17 +408,29 @@ export function applyMappings(
   const serviceOf = new Map(services.map((s) => [nameKey(s.name), s]));
   const personOf = new Map(people.map((p) => [nameKey(p.name), p]));
   const crewName = new Map((crews ?? []).map((c) => [c.id, c.name]));
+  const roleOf = new Map(profiles.map((p) => [p.id.toLowerCase(), p.role]));
   const problems: ImportProblem[] = [];
 
   const planned = rows.map((r): PlannedAppointment => {
     const keep = kept?.(r) ?? null;
     const service = serviceOf.get(nameKey(r.service)) ?? resolveService(r.service, settings);
-    const kind = keep?.kind ?? service.kind;
+    const lead = r.agentName ? (personOf.get(nameKey(r.agentName)) ?? null) : null;
+    // A booking of an install service that only estimators are on (no crew member) is the
+    // estimator's visit to give an estimate, not an install. The names on it decide, as the file
+    // has them, also when an automatic update keeps the kind Koala has (its service waits for a
+    // choice) or who does it (a name on it waits: that name is nobody yet, so it stays an install).
+    const onIt = [lead, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)];
+    const serviceKind = keep?.kind ?? service.kind;
+    const estimatorsOnly =
+      serviceKind === 'install' &&
+      onIt.length > 0 &&
+      onIt.every((p) => p?.profileId != null && roleOf.get(p.profileId.toLowerCase()) === 'estimator');
+    const kind: AppointmentKind = estimatorsOnly ? 'estimate' : serviceKind;
     // Who does it, while a name on it waits: the team member and the crew the update decided.
     const held = keep?.people ?? null;
     const agentName = r.agentName;
     const additionalAgents = [...r.additionalAgents];
-    const agent = !held && r.agentName ? (personOf.get(nameKey(r.agentName)) ?? null) : null;
+    const agent = held ? null : lead;
     const install = kind === 'install';
     let crew: CrewResolution | null = null;
     if (install) {
