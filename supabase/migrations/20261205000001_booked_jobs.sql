@@ -295,6 +295,19 @@ language sql immutable set search_path = public as $$
 $$;
 revoke all on function booking_same_install(appointments, appointments) from public, anon, authenticated;
 
+-- Are bookings o and a at one place: the same ServiceMinder contact (the download's or the emails'
+-- rows alike), at the same house and unit (a booking with no unit, or no address to tell, is at any
+-- unit of the house)? The bookings still booked on a job are all at one place, each with every
+-- other: a booking with no unit (Air Sealing for the whole building) may join one unit's job, never
+-- two units' (sync_booked_jobs, merge_booked_job).
+create or replace function booking_same_place(o appointments, a appointments) returns boolean
+language sql immutable set search_path = public as $$
+  select split_part(o.source, '.', 1) = split_part(a.source, '.', 1)
+     and coalesce(btrim(o.external_contact_id) = btrim(a.external_contact_id), false)
+     and coalesce(booking_same_house(o.street, o.street2, o.zip, a.street, a.street2, a.zip), true)
+$$;
+revoke all on function booking_same_place(appointments, appointments) from public, anon, authenticated;
+
 -- Today in the business's time zone.
 create or replace function booking_today() returns date
 language sql stable set search_path = public as $$ select (now() at time zone business_time_zone())::date $$;
@@ -481,9 +494,10 @@ revoke all on function refresh_booked_job(uuid, boolean) from public, anon, auth
 -- -----------------------------------------------------------------------------
 -- Every install still booked and not on a job, oldest first: onto the job of the same install
 -- (booking_same_install with one of its bookings; scheduled, in progress, or cancelled by its
--- booking's removal; one that takes it, booked_job_takes; the nearest first), else a new job with
--- no quote. Returns the jobs it made or reopened. Does nothing unless installs are scheduled in
--- ServiceMinder. Only reads appointments.
+-- booking's removal; one that takes it, booked_job_takes; none of its bookings still booked at
+-- another place, booking_same_place; the nearest first), else a new job with no quote. Returns the
+-- jobs it made or reopened. Does nothing unless installs are scheduled in ServiceMinder. Only reads
+-- appointments.
 -- -----------------------------------------------------------------------------
 create or replace function sync_booked_jobs() returns uuid[]
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -503,6 +517,10 @@ begin
      where (j.status in ('scheduled', 'in_progress') or (j.status = 'cancelled' and j.cancelled_by_booking))
        and exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
                     where b.job_id = j.id and booking_same_install(o, a))
+       -- One place: never a job with a booking still booked at another house, unit or customer (a
+       -- booking with no unit joins one unit's job, never a second unit's).
+       and not exists (select 1 from job_bookings b join appointments o on o.id = b.appointment_id
+                        where b.job_id = j.id and booking_is_active(o) and not booking_same_place(o, a))
        and booked_job_takes(j.id, a)
      order by j.status = 'cancelled',
               (select min(abs((o.starts_at at time zone business_time_zone())::date - v_day))
@@ -552,8 +570,9 @@ revoke all on function booked_job_forward(uuid) from public, anon, authenticated
 -- meanwhile, or a day is booked that carries a started job on to a later job of its install booked
 -- before it, or a job not started falls on a started job's days (whichever begins first: one
 -- brought back beside the job the crew started meanwhile), the two become one, while at most one is
--- started and at most one has a quote, unless the office made them two jobs (split_job_booking: one
--- per signed quote). The bookings of the later job go on the earlier one (on the started one; else
+-- started and at most one has a quote and their bookings still booked are at one place
+-- (booking_same_place: never two units of a house), unless the office made them two jobs
+-- (split_job_booking: one per signed quote). The bookings of the later job go on the earlier one (on the started one; else
 -- on the one with the quote, if either has it; on p_job when p_keep, as the office's Reopen does);
 -- the emptied job, which has no actuals and no blower door test on the server, is removed, its
 -- notes for the crew kept on the job that stays, and its id too (merged_job_ids): a crew phone
@@ -583,6 +602,13 @@ begin
                             job_bookings b2 join appointments a2 on a2.id = b2.appointment_id
                       where b1.job_id = k.id and b2.job_id = x.id and booking_is_active(a1) and booking_is_active(a2)
                         and booking_same_install(a2, a1))
+         -- One place: every booking still booked of the one with every one of the other (a booking
+         -- with no unit never bridges two units' jobs).
+         and not exists (select 1
+                           from job_bookings b1 join appointments a1 on a1.id = b1.appointment_id,
+                                job_bookings b2 join appointments a2 on a2.id = b2.appointment_id
+                          where b1.job_id = k.id and b2.job_id = x.id and booking_is_active(a1) and booking_is_active(a2)
+                            and not booking_same_place(a2, a1))
        order by (select min(a.starts_at) from job_bookings b join appointments a on a.id = b.appointment_id
                   where b.job_id = x.id and booking_is_active(a)), x.id
     loop
