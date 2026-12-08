@@ -1,0 +1,201 @@
+// ServiceMinder's proposals API, as its public documentation describes it, read defensively, with
+// the same org API key as the automatic appointment updates (no ServiceMinder user needed):
+//   POST /api/proposal/query   {ApiKey, Scope: all|open|accepted|won|unscheduled|projects, FromDate,
+//                               ThroughDate, FromAccepted, ThroughAccepted, UpdatedFrom, UpdatedThrough,
+//                               OwnerUserId, ContactId, Skip, Take (default and max 500), IncludeContact}
+//                              -> {Count, Proposals: [...] ordered by Id, ResultCode, Message}
+//   POST /api/proposal/details {ApiKey, Id} -> the proposal with its ProposalLines, ChangeOrders, ...
+// Errors come back as HTTP 200 with ResultCode 1 and a Message. ServiceMinder's API guidelines: page
+// one after another (never in parallel), Take at most 500, back off on errors, never fetch the same
+// record again and again. Nothing here writes anything, and nothing throws: every failure is an
+// answer. The key is sent only in request bodies and never put in a message.
+import { cleanMessage, type ServiceMinderError, type ServiceMinderErrorKind } from '@/lib/appointments/sync/api';
+
+export const PROPOSAL_TAKE = 500;
+/** A request that takes longer than this has failed. */
+const REQUEST_TIMEOUT_MS = 30_000;
+const SM = 'ServiceMinder';
+
+export type ProposalScope = 'all' | 'open' | 'accepted' | 'won' | 'unscheduled' | 'projects';
+
+export interface ProposalQuery {
+  Scope: ProposalScope;
+  FromDate?: string;
+  ThroughDate?: string;
+  FromAccepted?: string;
+  ThroughAccepted?: string;
+  UpdatedFrom?: string;
+  UpdatedThrough?: string;
+  ContactId?: number | string;
+  IncludeContact?: boolean;
+}
+
+export interface ProposalApiDeps {
+  baseUrl: string;
+  fetch?: typeof fetch;
+  now?: () => number;
+  /** Stop asking for more pages after this time (ms since 1970). */
+  deadline?: number;
+}
+
+export type Obj = Record<string, unknown>;
+export const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** A field by any of its names, whatever their case. */
+export function pick(o: Obj | null | undefined, ...names: string[]): unknown {
+  if (!o) return undefined;
+  const keys = Object.keys(o);
+  for (const n of names) {
+    const k = keys.find((x) => x.toLowerCase() === n.toLowerCase());
+    if (k !== undefined) return o[k];
+  }
+  return undefined;
+}
+
+const said = (m: string | null) => (m ? ` ${SM} said: "${m}"` : '');
+
+function failedCode(code: unknown): boolean {
+  if (code === undefined || code === null || code === '') return false;
+  if (typeof code === 'number') return code !== 0;
+  if (typeof code === 'string') return !/^(0|success|ok|succeeded)$/i.test(code.trim());
+  return true;
+}
+
+function classify(message: string | null): ServiceMinderErrorKind {
+  const m = message ?? '';
+  if (/api ?key|apikey|unauthori[sz]ed|authenticat|invalid key|key (is )?(invalid|expired|revoked|disabled)/i.test(m)) return 'bad_key';
+  if (/too many|rate|limit|throttl/i.test(m)) return 'busy';
+  return 'refused';
+}
+
+function words(kind: ServiceMinderErrorKind, message: string | null, what: string): string {
+  switch (kind) {
+    case 'bad_key':
+      return `${SM} did not accept the API key for its ${what}.${said(message)}`;
+    case 'busy':
+      return `${SM} asked Koala to slow down (its ${what}). Koala tries again later.${said(message)}`;
+    default:
+      return `${SM} refused its ${what}.${said(message)}`;
+  }
+}
+
+type Answer = { ok: true; json: unknown } | { ok: false; error: ServiceMinderError };
+
+/** One POST, its JSON answer, or an error in plain words. Never throws. */
+async function post(deps: ProposalApiDeps, path: string, body: Obj, apiKey: string, what: string): Promise<Answer> {
+  const doFetch = deps.fetch ?? fetch;
+  let res: Response;
+  try {
+    res = await doFetch(`${deps.baseUrl.replace(/\/+$/, '')}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ ApiKey: apiKey, ...body }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      cache: 'no-store',
+    });
+  } catch {
+    return { ok: false, error: { kind: 'unavailable', message: `${SM} could not be reached for its ${what}. Koala tries again later.` } };
+  }
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    return { ok: false, error: { kind: 'unavailable', message: `${SM}'s answer (its ${what}) was cut off. Koala tries again later.` } };
+  }
+  const creds = { apiKey, userId: '' };
+  if (res.status === 401 || res.status === 403) return { ok: false, error: { kind: 'bad_key', message: words('bad_key', null, what) } };
+  if (res.status === 429) return { ok: false, error: { kind: 'busy', message: words('busy', null, what) } };
+  if (res.status === 404 || res.status === 405 || res.status === 501) {
+    return { ok: false, error: { kind: 'refused', message: `${SM} does not offer its ${what} here (HTTP ${res.status}).` } };
+  }
+  if (res.status >= 500) {
+    return { ok: false, error: { kind: 'unavailable', message: `${SM} is having trouble right now (HTTP ${res.status}). Koala tries again later.` } };
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return { ok: false, error: { kind: 'unavailable', message: `${SM}'s answer (its ${what}) could not be read (not what its API sends). Koala tries again later.` } };
+  }
+  if (isObj(json) && (res.status >= 400 || failedCode(pick(json, 'ResultCode')))) {
+    const m = cleanMessage(pick(json, 'Message'), creds);
+    const kind = classify(m);
+    return { ok: false, error: { kind, message: words(kind, m, what) } };
+  }
+  if (res.status >= 400) return { ok: false, error: { kind: 'refused', message: words('refused', null, what) } };
+  return { ok: true, json };
+}
+
+export type QueryOutcome =
+  | {
+      ok: true;
+      /** Every proposal that came, once each (by Id), in the order they came. */
+      proposals: Obj[];
+      /** ServiceMinder's Count (every match before paging), or null when it did not say. */
+      count: number | null;
+      /** Every page came and held as many as Count said: none was missed. */
+      complete: boolean;
+      /** Why not complete, in plain words. */
+      incomplete: string | null;
+      pages: number;
+    }
+  | { ok: false; error: ServiceMinderError };
+
+const idOf = (p: Obj): string | null => {
+  const v = pick(p, 'Id', 'ProposalId');
+  return typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? String(v).trim() : null;
+};
+
+/**
+ * Every proposal the query matches, page after page (Skip and Take 500, one at a time). Complete
+ * when the pages held all of Count; a page that fails after the first gives what came, not complete.
+ */
+export async function queryProposals(apiKey: string, q: ProposalQuery, deps: ProposalApiDeps): Promise<QueryOutcome> {
+  const now = deps.now ?? Date.now;
+  const seen = new Map<string, Obj>();
+  let received = 0;
+  let count: number | null = null;
+  let pages = 0;
+  const what = 'proposal list';
+  const partly = (why: string): QueryOutcome => ({ ok: true, proposals: [...seen.values()], count, complete: false, incomplete: why, pages });
+  for (;;) {
+    const a = await post(deps, '/api/proposal/query', { ...q, Skip: received, Take: PROPOSAL_TAKE }, apiKey, what);
+    if (!a.ok) return pages === 0 || a.error.kind === 'bad_key' ? { ok: false, error: a.error } : partly(`${SM}'s ${what} failed part way: ${a.error.message}`);
+    pages += 1;
+    const o = isObj(a.json) ? a.json : null;
+    const list = o ? pick(o, 'Proposals', 'Items') : undefined;
+    if (!o || !Array.isArray(list)) {
+      const error: ServiceMinderError = { kind: 'unavailable', message: `${SM}'s ${what} could not be read (not what its API sends). Koala tries again later.` };
+      return pages === 1 ? { ok: false, error } : partly(error.message);
+    }
+    const c = Number(pick(o, 'Count', 'TotalCount', 'Total'));
+    if (count === null && Number.isSafeInteger(c) && c >= 0) count = c;
+    received += list.length;
+    for (const p of list) {
+      if (!isObj(p)) continue;
+      const id = idOf(p);
+      if (id && !seen.has(id)) seen.set(id, p);
+    }
+    if (list.length === 0 || (count !== null && received >= count) || (count === null && list.length < PROPOSAL_TAKE)) break;
+    if (deps.deadline !== undefined && now() > deps.deadline) return partly(`${SM}'s ${what} took too long; the rest comes next time.`);
+  }
+  if (count === null) return partly(`${SM}'s ${what} did not say how many there are.`);
+  if (received < count) return partly(`${SM}'s ${what} held ${received} of the ${count} it counted.`);
+  return { ok: true, proposals: [...seen.values()], count, complete: true, incomplete: null, pages };
+}
+
+export type DetailsOutcome = { ok: true; proposal: Obj } | { ok: false; error: ServiceMinderError };
+
+/** One proposal with its lines. */
+export async function proposalDetails(apiKey: string, id: number, deps: ProposalApiDeps): Promise<DetailsOutcome> {
+  const a = await post(deps, '/api/proposal/details', { Id: id }, apiKey, `proposal ${id}`);
+  if (!a.ok) return a;
+  const o = isObj(a.json) ? a.json : null;
+  // The answer is the proposal itself (documented), or the proposal inside it.
+  const inner = o ? pick(o, 'Proposal') : undefined;
+  const p = isObj(inner) ? inner : o;
+  if (!p || idOf(p) === null) {
+    return { ok: false, error: { kind: 'unavailable', message: `${SM}'s answer for proposal ${id} could not be read (not what its API sends).` } };
+  }
+  return { ok: true, proposal: p };
+}

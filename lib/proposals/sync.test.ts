@@ -1,0 +1,363 @@
+// The proposals part of an update, against the ServiceMinder stand-in and an in-memory store: the
+// first read is full (every open proposal, every one changed or accepted in the last 180 days), then
+// only what changed since the last complete read (less an overlap); the lines come from each
+// proposal's details, at most a few a run, the accepted proposals of booked jobs first; the owner's
+// sample is saved at 4,510.00; a failure is recorded in plain words and never throws, and an update
+// that starts on its own waits after one. In the whole update: the proposals run after the
+// appointments, while the lock is held, and a proposals failure never fails the appointments.
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID } from '@/tests/mocks/serviceminder.mjs';
+import { SAMPLE_PROPOSAL, smLine, smProposal } from './__fixtures__/proposals';
+import type { NormalizedProposal } from './normalize';
+
+vi.mock('server-only', () => ({}));
+const { runProposalsStep, previewProposals, readMode, wallTime, backoffMs } = await import('./sync');
+const { runServiceMinderSync, testServiceMinderConnection } = await import('@/lib/appointments/sync/run');
+const { sealApiKey } = await import('@/lib/appointments/sync/sealKey');
+type Store = import('./sync').ProposalStore;
+type State = import('./sync').ProposalSyncState;
+type Result = import('./sync').ProposalRunResult;
+
+const NY = 'America/New_York';
+// Today is December 8th, 2026 (10 AM in New York).
+const NOW = new Date('2026-12-08T15:00:00Z');
+const AS_OF = '2026-12-08T15:00:00.000Z';
+const SAVED_AT = '2026-12-01T14:30:00.123456+00:00';
+
+const mock = createServiceMinderMock();
+let server: http.Server;
+let baseUrl = '';
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    if (!mock.handle(req, res)) res.writeHead(404).end();
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise<void>((ok) => server.close(() => ok())));
+
+/** Five proposals: the sample (accepted, a booked job's customer), two open, two accepted elsewhere. */
+const FIVE = [
+  SAMPLE_PROPOSAL,
+  smProposal({ id: 70002, contactId: 601, date: '2026-12-02', lines: [smLine(0, 'Cellulose', 1900, 'Attic 800SQFT')] }),
+  smProposal({ id: 70003, contactId: 602, accepted: '2026-11-30', lines: [smLine(0, 'Fiberglass', 1500, 'Attic 600SQFT')] }),
+  smProposal({ id: 70004, contactId: 603, date: '2026-12-04', lines: [smLine(0, 'Batts', 800, 'Garage 300SQFT')] }),
+  smProposal({ id: 70005, contactId: 604, accepted: '2026-12-01', lines: [smLine(0, 'Spray Foam Walls', 2200, 'Basement walls 400SQFT')] }),
+];
+
+interface Fake extends Store {
+  state: State | null;
+  stored: Map<number, { head_hash: string; lines_read: boolean; is_open: boolean; total: number | null }>;
+  applied: Array<{ run: string; proposals: readonly NormalizedProposal[]; meta: { open_ids?: number[]; relink: boolean } }>;
+  finished: Array<{ run: string; result: Result }>;
+  applyFails: boolean;
+  log: string[];
+}
+
+function fakeStore(log: string[] = []): Fake {
+  const f: Fake = {
+    state: null,
+    stored: new Map(),
+    applied: [],
+    finished: [],
+    applyFails: false,
+    log,
+    loadState: async () => f.state,
+    loadStored: async (ids) => new Map(ids.flatMap((id) => (f.stored.has(id) ? [[id, { id, ...f.stored.get(id)! }] as const] : []))),
+    loadJobContacts: async () => new Set(['506']),
+    // As serviceminder_proposals_apply: added, changed, unchanged; lines kept when not sent.
+    apply: async (run, proposals, meta) => {
+      if (f.applyFails) throw new Error('the database said no');
+      f.log.push('proposals.apply');
+      f.applied.push({ run, proposals, meta });
+      let added = 0;
+      let changed = 0;
+      for (const p of proposals) {
+        const s = f.stored.get(p.id);
+        if (!s) added += 1;
+        else if (s.head_hash !== p.head_hash || p.lines !== null) changed += 1;
+        const linesRead = p.lines !== null || (!!s?.lines_read && s.head_hash === p.head_hash && !p.lines_stale);
+        f.stored.set(p.id, { head_hash: p.head_hash, lines_read: linesRead, is_open: p.is_open, total: p.lines !== null ? p.total : linesRead ? (s?.total ?? null) : null });
+      }
+      return { listed: proposals.length, added, changed, unchanged: proposals.length - added - changed, linked: 1, possible: 0 };
+    },
+    finish: async (run, r) => {
+      f.log.push('proposals.finish');
+      f.finished.push({ run, result: r });
+      const s = f.state;
+      f.state = {
+        changes_from: r.complete && r.status !== 'failed' ? r.changes_from : (s?.changes_from ?? null),
+        full_at: r.full && r.status !== 'failed' ? new Date(clock.t).toISOString() : (s?.full_at ?? null),
+        key_saved_at: r.complete && r.status !== 'failed' ? r.key_saved_at : (s?.key_saved_at ?? null),
+        last_status: r.status,
+        last_finished_at: new Date(clock.t).toISOString(),
+        failures: r.status === 'failed' ? (s?.failures ?? 0) + 1 : 0,
+      };
+      return true;
+    },
+  };
+  return f;
+}
+
+const clock = { t: NOW.getTime() };
+let store: Fake;
+beforeEach(() => {
+  mock.reset();
+  mock.set({ proposals: FIVE });
+  store = fakeStore();
+  clock.t = NOW.getTime();
+});
+
+const step = (over: Partial<Parameters<typeof runProposalsStep>[0]> = {}) =>
+  runProposalsStep({
+    run: 'r1',
+    trigger: 'now',
+    apiKey: MOCK_API_KEY,
+    keySavedAt: SAVED_AT,
+    asOf: new Date(clock.t).toISOString(),
+    now: new Date(clock.t),
+    timeZone: NY,
+    api: { baseUrl, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) },
+    deps: { store, spacingMs: 100 },
+    ...over,
+  });
+const proposalCalls = () => mock.state.calls.filter((c) => c.path.startsWith('/api/proposal/'));
+const queries = () => proposalCalls().filter((c) => c.path === '/api/proposal/query').map((c) => c.body);
+const details = () => proposalCalls().filter((c) => c.path === '/api/proposal/details').map((c) => c.body.Id);
+const sent = (id: number) => store.applied.flatMap((a) => a.proposals).find((p) => p.id === id)!;
+
+describe('runProposalsStep', () => {
+  it('reads everything the first time: the open ones, and those changed or accepted in the last 180 days', async () => {
+    const out = await step();
+    expect(out.ran).toBe(true);
+    expect(queries()).toEqual([
+      { Scope: 'open', IncludeContact: true, Skip: 0, Take: 500 },
+      { Scope: 'all', UpdatedFrom: '2026-06-11', IncludeContact: true, Skip: 0, Take: 500 },
+      { Scope: 'accepted', FromAccepted: '2026-06-11', IncludeContact: true, Skip: 0, Take: 500 },
+    ]);
+    // The lines from the details: the booked job's accepted proposal first, then the open ones, newest first.
+    expect(details()).toEqual([70001, 70004, 70002, 70005, 70003]);
+    expect(sent(70001).total).toBe(4510);
+    expect(sent(70001).lines).toHaveLength(11);
+    expect(JSON.stringify(store.applied)).not.toMatch(/cost/i);
+    expect(store.applied.at(-1)!.meta).toEqual({ relink: true, open_ids: [70002, 70004] });
+    expect(store.finished).toHaveLength(1);
+    expect(store.finished[0]!.result).toEqual({
+      mode: 'full',
+      status: 'ok',
+      complete: true,
+      full: true,
+      changes_from: AS_OF,
+      key_saved_at: SAVED_AT,
+      counts: { listed: 5, added: 5, changed: 0, unchanged: 0, linked: 1, possible: 0, details: 5, details_left: 0 },
+      error_kind: null,
+      error: null,
+    });
+  });
+
+  it('then reads only what changed since the last complete read started, less six hours', async () => {
+    await step();
+    mock.state.calls = [];
+    clock.t += 60 * 60_000;
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, Status: 'Won', Updated: '2026-12-08T10:30:00' }, ...FIVE.slice(1)] });
+    await step();
+    expect(readMode(store.state, SAVED_AT, new Date(clock.t))).toBe('changes');
+    expect(queries()).toEqual([{ Scope: 'all', UpdatedFrom: '2026-12-08T04:00:00', IncludeContact: true, Skip: 0, Take: 500 }]);
+    expect(details()).toEqual([70001]);
+    expect(store.finished.at(-1)!.result).toMatchObject({ mode: 'changes', status: 'ok', complete: true, full: false, counts: { listed: 1, changed: 1, details: 1 } });
+    expect(wallTime(new Date('2026-12-08T09:00:00Z'), NY)).toBe('2026-12-08T04:00:00');
+  });
+
+  it('reads everything again after a day, and with another key', async () => {
+    await step();
+    const s = store.state!;
+    expect(readMode(s, SAVED_AT, new Date(NOW.getTime() + 60 * 60_000))).toBe('changes');
+    expect(readMode(s, SAVED_AT, new Date(NOW.getTime() + 25 * 60 * 60_000))).toBe('full');
+    expect(readMode(s, '2026-12-08T16:00:00+00:00', new Date(NOW.getTime() + 60 * 60_000))).toBe('full');
+    expect(readMode(null, SAVED_AT, NOW)).toBe('full');
+  });
+
+  it('reads a few details a run: the rest come with the next update, said in plain words', async () => {
+    const out = await step({ deps: { store, maxDetails: 2, spacingMs: 100 } });
+    expect(details()).toEqual([70001, 70004]);
+    expect(out.ran && out.result).toMatchObject({
+      status: 'partial',
+      complete: true,
+      error_kind: 'lines_left',
+      error: "3 proposals' lines come with the next update (ServiceMinder is read a little at a time).",
+      counts: { details: 2, details_left: 3 },
+    });
+    expect(store.stored.get(70002)).toMatchObject({ lines_read: false, total: null });
+    // The next update reads those (a read of changes, but their lines are not read yet).
+    mock.state.calls = [];
+    clock.t += 60 * 60_000;
+    await step();
+    expect(details()).toEqual([]);
+    expect(queries()).toHaveLength(1);
+  });
+
+  it('asks for no details when the list carries the lines', async () => {
+    mock.set({ scenario: { queryLines: true } });
+    await step();
+    expect(details()).toEqual([]);
+    expect(sent(70001).total).toBe(4510);
+  });
+
+  it('spaces the details out, one after another', async () => {
+    const start = clock.t;
+    await step();
+    expect(clock.t - start).toBe(4 * 100);
+  });
+
+  it('records a failure in plain words, never throws, and an update that starts on its own then waits', async () => {
+    mock.set({ scenario: { proposalsDown: true } });
+    const out = await step();
+    expect(out.ran && out.result).toMatchObject({ status: 'failed', error_kind: 'unavailable', error: expect.stringContaining('HTTP 503'), complete: false, changes_from: null });
+    expect(store.applied).toHaveLength(0);
+    expect(store.state).toMatchObject({ failures: 1, last_status: 'failed' });
+    clock.t += 60_000;
+    expect(await step({ trigger: 'open' })).toEqual({ ran: false, why: 'backoff' });
+    expect(backoffMs(1)).toBe(5 * 60_000);
+    expect(backoffMs(3)).toBe(20 * 60_000);
+    expect(backoffMs(20)).toBe(4 * 60 * 60_000);
+    clock.t += 5 * 60_000;
+    mock.set({ scenario: { proposalsDown: false } });
+    expect(await step({ trigger: 'open' })).toMatchObject({ ran: true, result: { status: 'ok' } });
+  });
+
+  it('Sync now never waits after a failure', async () => {
+    mock.set({ scenario: { proposalsDown: true } });
+    await step();
+    expect(await step({ trigger: 'now' })).toMatchObject({ ran: true });
+  });
+
+  it('records a save that failed, with what was read', async () => {
+    store.applyFails = true;
+    const out = await step();
+    expect(out.ran && out.result).toMatchObject({ status: 'failed', error_kind: 'apply_failed', error: expect.stringContaining('the database said no') });
+  });
+
+  it('links the jobs even when nothing came (a job may have moved)', async () => {
+    mock.set({ proposals: [] });
+    await step();
+    expect(store.applied).toEqual([{ run: 'r1', proposals: [], meta: { relink: true, open_ids: [] } }]);
+  });
+});
+
+describe('previewProposals', () => {
+  it('counts what the first update would add and change, and asks for no details', async () => {
+    await step();
+    mock.state.calls = [];
+    mock.set({ proposals: [{ ...SAMPLE_PROPOSAL, Status: 'Won' }, ...FIVE.slice(1), smProposal({ id: 70009, contactId: 605 })] });
+    const p = await previewProposals({ apiKey: MOCK_API_KEY, now: NOW, timeZone: NY, api: { baseUrl }, deps: { store } });
+    expect(p).toEqual({ ok: true, listed: 6, added: 1, changed: 1, unchanged: 4, accepted: 3, open: 3, complete: true, incomplete: null });
+    expect(details()).toEqual([]);
+    expect(store.applied).toHaveLength(1);
+  });
+
+  it('says a failure in words', async () => {
+    mock.set({ scenario: { proposalsRefused: true } });
+    expect(await previewProposals({ apiKey: MOCK_API_KEY, now: NOW, timeZone: NY, api: { baseUrl }, deps: { store } })).toEqual({
+      ok: false,
+      error: 'ServiceMinder refused its proposal list. ServiceMinder said: "Proposals are not enabled for this organization."',
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// In the whole update (lib/appointments/sync/run.ts)
+// ---------------------------------------------------------------------------------------------
+
+const SECRET = 'proposals-test-secret-0123456789abcdefghij';
+const SAMPLE_CSV = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
+
+function syncStore(log: string[], key = MOCK_API_KEY) {
+  const finished: Array<{ status: string; error_kind: string | null }> = [];
+  return {
+    finished,
+    store: {
+      claim: async () => 'r1',
+      loadState: async () => ({ expected_columns: null, pending_download: null, last_attempt_at: AS_OF }),
+      loadConnection: async () => ({ api_key_sealed: sealApiKey(key, SECRET), sm_user_id: MOCK_USER_ID, saved_at: SAVED_AT }),
+      loadContext: async () => ({ ok: true as const, context: { saved: { services: [], people: [], parts: [] }, profiles: [], crews: [], crewMembers: [] } }),
+      countScheduled: async () => 0,
+      loadExisting: async () => ({ ok: true as const, rows: [] }),
+      loadRemovedByUpdate: async () => ({ ok: true as const, rows: [] }),
+      apply: async (_h: unknown, rows: unknown[]) => {
+        log.push('appointments.apply');
+        return { import_id: 'i1', added: rows.length, updated: 0, unchanged: 0, removed: 0, held: 0 };
+      },
+      finish: async (_run: string, r: { status: string; error_kind: string | null }) => {
+        log.push('appointments.finish');
+        finished.push(r);
+        return true;
+      },
+      recordTest: async () => true,
+    },
+  };
+}
+
+describe('in the whole update', () => {
+  const runDeps = (s: ReturnType<typeof syncStore>['store'], p: Store) => ({
+    store: s as unknown as import('@/lib/appointments/sync/run').SyncStore,
+    apiBase: baseUrl,
+    keySecret: SECRET,
+    now: () => new Date(clock.t),
+    timeZone: NY,
+    sleep: async (ms: number) => void (clock.t += ms),
+    budgetMs: 5_000,
+    proposals: { store: p, spacingMs: 0 },
+  });
+
+  it('reads the proposals after the appointments are saved, while the update holds the lock', async () => {
+    mock.set({ csv: SAMPLE_CSV });
+    const log: string[] = [];
+    const s = syncStore(log);
+    const p = fakeStore(log);
+    const out = await runServiceMinderSync('now', runDeps(s.store, p));
+    expect(out).toMatchObject({ ran: true, status: 'ok', proposals: { ran: true, result: { status: 'ok' } } });
+    expect(log).toEqual(['appointments.apply', 'proposals.apply', 'proposals.finish', 'appointments.finish']);
+    expect(p.finished[0]!.run).toBe('r1');
+  });
+
+  it('a proposals failure never fails the appointments or changes what they did', async () => {
+    mock.set({ csv: SAMPLE_CSV, scenario: { proposalsDown: true } });
+    const log: string[] = [];
+    const s = syncStore(log);
+    const p = fakeStore(log);
+    const out = await runServiceMinderSync('now', runDeps(s.store, p));
+    expect(out).toMatchObject({ ran: true, status: 'ok', proposals: { ran: true, result: { status: 'failed' } } });
+    expect(s.finished[0]!.status).toBe('ok');
+    // And a store that throws is no different.
+    const q = fakeStore(log);
+    q.loadState = async () => {
+      throw new Error('down');
+    };
+    q.finish = async () => {
+      throw new Error('down');
+    };
+    mock.set({ scenario: { proposalsDown: false } });
+    const out2 = await runServiceMinderSync('now', runDeps(syncStore(log).store, q));
+    expect(out2).toMatchObject({ ran: true, status: 'ok' });
+  });
+
+  it('reads no proposals when ServiceMinder refused the key for the appointments', async () => {
+    mock.set({ csv: SAMPLE_CSV });
+    const log: string[] = [];
+    const out = await runServiceMinderSync('now', runDeps(syncStore(log, 'a-wrong-key-0000').store, fakeStore(log)));
+    expect(out).toMatchObject({ ran: true, status: 'failed', result: { error_kind: 'bad_key' }, proposals: null });
+    expect(proposalCalls()).toHaveLength(0);
+  });
+
+  it('Test connection also counts the proposals the first update would bring', async () => {
+    mock.set({ csv: SAMPLE_CSV });
+    const log: string[] = [];
+    const t = await testServiceMinderConnection(runDeps(syncStore(log).store, fakeStore(log)));
+    expect(t.ok && t.proposals).toEqual({ ok: true, listed: 5, added: 5, changed: 0, unchanged: 0, accepted: 3, open: 2, complete: true, incomplete: null });
+    expect(log).toEqual([]);
+  });
+});

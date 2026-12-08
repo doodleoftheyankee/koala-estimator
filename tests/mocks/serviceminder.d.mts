@@ -22,6 +22,10 @@ export interface MockScenario {
   listDrop: string[];
   cutAfter: number | null;
   noRecords: boolean;
+  proposalsDown: boolean;
+  proposalsRefused: boolean;
+  queryLines: boolean;
+  proposalPageSize: number;
 }
 
 export interface MockCall {
@@ -31,12 +35,21 @@ export interface MockCall {
 }
 
 export interface ServiceMinderMock {
-  state: { apiKey: string; userId: string; csv: string; scenario: MockScenario; calls: MockCall[]; downloads: Map<string, { rowId: number; polls: number; askedAt?: number }>; now: () => number };
-  set(o: { csv?: string; scenario?: Partial<MockScenario>; apiKey?: string; userId?: string; now?: () => number }): void;
+  state: {
+    apiKey: string;
+    userId: string;
+    csv: string;
+    proposals: Array<Record<string, unknown>>;
+    scenario: MockScenario;
+    calls: MockCall[];
+    downloads: Map<string, { rowId: number; polls: number; askedAt?: number }>;
+    now: () => number;
+  };
+  set(o: { csv?: string; proposals?: Array<Record<string, unknown>>; scenario?: Partial<MockScenario>; apiKey?: string; userId?: string; now?: () => number }): void;
   reset(): void;
   handle(req: IncomingMessage, res: ServerResponse, prefix?: string): boolean;
   toCsv(rows: string[][]): string;
   parseCsv(text: string): string[][];
 }
 
-export function createServiceMinderMock(initial?: { csv?: string; scenario?: Partial<MockScenario> }): ServiceMinderMock;
+export function createServiceMinderMock(initial?: { csv?: string; proposals?: Array<Record<string, unknown>>; scenario?: Partial<MockScenario> }): ServiceMinderMock;

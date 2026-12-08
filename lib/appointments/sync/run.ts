@@ -18,7 +18,10 @@ import 'server-only';
 //      the Ids its pages hold; the next update reads on from there), and an appointment Koala
 //      changed after the data was asked for (by the office's import or another update, from newer
 //      data) is held as it is, so data kept from an earlier run never takes anything back;
-//   6. record the outcome (appointment_sync_finish): counts, the names that need a choice, any row
+//   6. read ServiceMinder's proposals, still holding the lock (lib/proposals/sync.ts: what each booked
+//      job was sold for), once the appointments are saved: recorded on their own, so a failure there
+//      never fails the appointments or changes what they did;
+//   7. record the outcome (appointment_sync_finish): counts, the names that need a choice, any row
 //      that could not be read (kept as it was: never marked removed for it), and any error in plain
 //      words. Never the key; the audit log gets counts only.
 // Nothing here throws: every failure is recorded and answered.
@@ -34,6 +37,7 @@ import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceM
 import { COLUMNS_USED, columnsNotSent, columnsReliedOn, downloadDays, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
 import { openApiKey } from './sealKey';
 import { WAITING_KEEPS } from './status';
+import { previewProposals, runProposalsStep, type ProposalDeps, type ProposalPreview, type ProposalStepOutcome } from '@/lib/proposals/sync';
 
 export type { SyncTrigger };
 
@@ -139,9 +143,11 @@ export interface RunDeps {
   sleep?: (ms: number) => Promise<void>;
   budgetMs?: number;
   pageRecords?: number;
+  /** ServiceMinder's proposals, read after the appointments (none: not read). */
+  proposals?: ProposalDeps;
 }
 
-export type RunOutcome = { ran: false } | { ran: true; status: SyncResult['status']; result: SyncResult };
+export type RunOutcome = { ran: false } | { ran: true; status: SyncResult['status']; result: SyncResult; proposals?: ProposalStepOutcome | null };
 
 const NOTHING: Omit<SyncResult, 'status'> = {
   via: null,
@@ -166,6 +172,12 @@ const pendingFrom = (v: unknown): PendingDownload | null => {
   if (rowId < 0 || !Number.isInteger(page) || page < 1 || (page === 1) !== (rowId === 0)) return null;
   return { id: p.id, rowId, page, queuedAt: p.queuedAt, asOf: p.asOf };
 };
+
+/**
+ * An update whose appointments failed for one of these reads no proposals either: ServiceMinder or
+ * the key cannot be had (the proposals would fail the same way: no calls for nothing).
+ */
+const PROPOSALS_WAIT_ON: ReadonlySet<SyncErrorKind> = new Set(['bad_key', 'unavailable', 'not_set_up', 'not_connected', 'key_unreadable', 'error']);
 
 /** The saved key, opened; savedAt says which key it is (a test is recorded for that key only). */
 type Credentials = { ok: true; apiKey: string; userId: string; savedAt: string } | { ok: false; result: SyncResult; savedAt: string | null };
@@ -369,11 +381,39 @@ export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, 
   }
   if (!run) return { ran: false };
   let creds: { apiKey: string; userId: string } | null = null;
+  // What the proposals need of the update: the key (and which one) and when the lock was taken.
+  const seen: { c: { apiKey: string; userId: string; savedAt: string } | null; asOf: string | null } = { c: null, asOf: null };
   let result: SyncResult;
   try {
-    result = await update(deps, (c) => (creds = c));
+    result = await update(
+      deps,
+      (c) => {
+        creds = c;
+        seen.c = c;
+      },
+      (asOf) => (seen.asOf = asOf),
+    );
   } catch (e) {
     result = failed('error', `The update stopped: ${safeWords(e, creds)}.`);
+  }
+  // The proposals, after the appointments are saved, while this run still holds the lock.
+  let proposals: ProposalStepOutcome | null = null;
+  if (deps.proposals && seen.c && seen.asOf && !(result.status === 'failed' && result.error_kind && PROPOSALS_WAIT_ON.has(result.error_kind))) {
+    try {
+      proposals = await runProposalsStep({
+        run,
+        trigger,
+        apiKey: seen.c.apiKey,
+        keySavedAt: seen.c.savedAt,
+        asOf: seen.asOf,
+        now: (deps.now ?? (() => new Date()))(),
+        timeZone: deps.timeZone,
+        api: { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined },
+        deps: deps.proposals,
+      });
+    } catch (e) {
+      console.error(`[proposals sync] stopped: ${safeWords(e, seen.c)}`);
+    }
   }
   try {
     if (!(await deps.store.finish(run, result))) console.error('[appointments sync] the result could not be recorded: the run no longer held the lock');
@@ -381,10 +421,14 @@ export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, 
     // Seen in the server's log; the lock frees itself after its time and the next run records its own outcome.
     console.error(`[appointments sync] the result could not be recorded: ${safeWords(e, creds)}`);
   }
-  return { ran: true, status: result.status, result };
+  return { ran: true, status: result.status, result, ...(deps.proposals ? { proposals } : {}) };
 }
 
-async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string }) => void): Promise<SyncResult> {
+async function update(
+  deps: RunDeps,
+  seen: (c: { apiKey: string; userId: string; savedAt: string }) => void,
+  started: (asOf: string) => void = () => {},
+): Promise<SyncResult> {
   const now = (deps.now ?? (() => new Date()))();
   const tz = deps.timeZone ?? BUSINESS_TIME_ZONE;
   const c = await credentials(deps);
@@ -394,11 +438,12 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const window = syncWindow(now, tz);
   // When this run took the lock, by the database's clock (the same clock as appointments.updated_at):
   // nothing asked for here is older.
-  const started = state?.last_attempt_at && Number.isFinite(Date.parse(state.last_attempt_at)) ? new Date(state.last_attempt_at).toISOString() : now.toISOString();
+  const startedAt = state?.last_attempt_at && Number.isFinite(Date.parse(state.last_attempt_at)) ? new Date(state.last_attempt_at).toISOString() : now.toISOString();
+  started(startedAt);
   const deadline = now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS);
   const got = await fetchServiceMinderAppointments(
     { apiKey: c.apiKey, userId: c.userId },
-    { window, days: downloadDays(window), deadline, pending: pendingFrom(state?.pending_download), asOf: started },
+    { window, days: downloadDays(window), deadline, pending: pendingFrom(state?.pending_download), asOf: startedAt },
     apiDeps(deps),
     tz,
   );
@@ -552,6 +597,8 @@ export type TestOutcome =
       needsChoice: NeedsChoice;
       /** ServiceMinder sent no appointment for these days while Koala has some booked: an update would change nothing (why, in words). */
       empty: string | null;
+      /** ServiceMinder's proposals the first update would bring (null or absent: not checked). */
+      proposals?: ProposalPreview | null;
     }
   | { ok: false; kind: SyncErrorKind; error: string };
 
@@ -625,6 +672,16 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     // questions. Only the download's: when the appointment list answered, the download's columns are
     // not known (none recorded), and the first update that reads the download checks them.
     const columns = got.via === 'download' ? columnsReliedOn(plan.parse) : null;
+    // The proposals the first update would bring: their lists only (no details), nothing saved.
+    const proposals = deps.proposals
+      ? await previewProposals({
+          apiKey: c.apiKey,
+          now,
+          timeZone: tz,
+          api: { baseUrl: deps.apiBase, fetch: deps.fetch, now: deps.now ? () => deps.now!().getTime() : undefined },
+          deps: deps.proposals,
+        })
+      : null;
     if (!(await deps.store.recordTest(true, columns, c.savedAt))) return { ok: false, kind: 'key_changed', error: KEY_CHANGED };
     return {
       ok: true,
@@ -640,6 +697,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       missingQuestions: questionsNotSent(plan.parse.customColumns, existing),
       needsChoice: plan.needsChoice,
       empty,
+      proposals,
     };
   } catch (e) {
     return fail('error', `The test stopped: ${safeWords(e, creds)}.`);

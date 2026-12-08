@@ -1,0 +1,465 @@
+import 'server-only';
+// The proposals part of an automatic update from ServiceMinder (docs/serviceminder-sync.md
+// "Proposals"). It runs in the same update as the appointments, after them, while the update still
+// holds the lock (appointment_sync_claim): lib/appointments/sync/run.ts calls it once the
+// appointments are saved, and nothing it does can fail the appointments or change what they did.
+//
+//  1. Which read: a full one (every open proposal, every one changed in the last 180 days and every
+//     one accepted in them) when Koala has none yet, the last full one is over a day old, or the key
+//     changed; else only what changed since the last complete read started (UpdatedFrom, less an
+//     overlap: ServiceMinder's clock and time zone are not documented). Pages of 500, one after
+//     another (ServiceMinder's API guidelines).
+//  2. The lines: when the list does not carry them, each proposal's details, for a proposal new to
+//     Koala, changed, or whose lines Koala does not have, at most MAX_DETAILS a run, one after
+//     another, a little apart, within the run's budget: the accepted proposals of the customers with
+//     a booked job first, then the open ones, newest first. The rest come with the next update.
+//  3. Saved through serviceminder_proposals_apply (the server, for the update holding the lock),
+//     which links them to booked jobs; then serviceminder_proposals_finish records what happened in
+//     plain words (counts only in the audit log).
+// After a failure, an update that starts on its own skips the proposals for a while (5 minutes,
+// doubled after each failure in a row, at most 4 hours); Sync now always tries. Nothing here throws.
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
+import { addDays } from '@/lib/jobs/dates';
+import type { SyncTrigger } from '@/lib/appointments/sync/claim';
+import { pick, proposalDetails, queryProposals, type Obj, type ProposalApiDeps, type ProposalQuery } from './api';
+import { linesOf, normalizeProposal, type NormalizedProposal } from './normalize';
+
+/** Proposals changed or accepted within this many days are read, and every open one. */
+export const PROPOSALS_WINDOW_DAYS = 180;
+/** A full read at least this often. */
+export const FULL_EVERY_MS = 24 * 60 * 60_000;
+/** A read of changes asks from this long before the last complete read started. */
+export const CHANGES_OVERLAP_MS = 6 * 60 * 60_000;
+/** The proposals' share of an update. */
+export const PROPOSALS_BUDGET_MS = 40_000;
+/** At most this many proposals' details a run. */
+export const MAX_DETAILS = 100;
+/** Between two details. */
+export const DETAILS_SPACING_MS = 100;
+/** Proposals sent to the database in one call at most. */
+const APPLY_CHUNK = 200;
+
+export interface ProposalSyncState {
+  changes_from: string | null;
+  full_at: string | null;
+  key_saved_at: string | null;
+  last_status: 'ok' | 'partial' | 'failed' | null;
+  last_finished_at: string | null;
+  failures: number;
+}
+
+export interface StoredProposal {
+  id: number;
+  head_hash: string;
+  lines_read: boolean;
+  is_open: boolean;
+}
+
+export interface ApplyCounts {
+  listed: number;
+  added: number;
+  changed: number;
+  unchanged: number;
+  linked: number;
+  possible: number;
+}
+
+export interface ProposalCounts extends ApplyCounts {
+  /** Proposals whose details (lines) were read. */
+  details: number;
+  /** Proposals whose lines come with a later update. */
+  details_left: number;
+}
+
+/** serviceminder_proposals_finish's p_result. Counts and plain words only. */
+export interface ProposalRunResult {
+  status: 'ok' | 'partial' | 'failed';
+  mode: 'full' | 'changes';
+  /** Every list was read whole: the next read of changes starts from this one. */
+  complete: boolean;
+  /** A complete full read. */
+  full: boolean;
+  /** When this read started (the database's clock). */
+  changes_from: string | null;
+  /** The key it was made with. */
+  key_saved_at: string | null;
+  counts: ProposalCounts | null;
+  error_kind: string | null;
+  error: string | null;
+}
+
+export interface ProposalStore {
+  loadState(): Promise<ProposalSyncState | null>;
+  loadStored(ids: readonly number[]): Promise<Map<number, StoredProposal>>;
+  /** The ServiceMinder contacts with a booked job: their proposals' lines are read first. */
+  loadJobContacts(): Promise<Set<string>>;
+  apply(run: string, proposals: readonly NormalizedProposal[], meta: { open_ids?: number[]; relink: boolean }): Promise<ApplyCounts>;
+  finish(run: string, result: ProposalRunResult): Promise<boolean>;
+}
+
+export interface ProposalDeps {
+  store: ProposalStore;
+  budgetMs?: number;
+  maxDetails?: number;
+  spacingMs?: number;
+}
+
+export interface ProposalStepInput {
+  run: string;
+  trigger: SyncTrigger;
+  apiKey: string;
+  /** The saved key's saved_at (which key this is). */
+  keySavedAt: string;
+  /** When the update took the lock, by the database's clock. */
+  asOf: string;
+  now: Date;
+  timeZone?: string;
+  api: { baseUrl: string; fetch?: typeof fetch; now?: () => number; sleep?: (ms: number) => Promise<void> };
+  deps: ProposalDeps;
+}
+
+export type ProposalStepOutcome = { ran: false; why: 'backoff' } | { ran: true; result: ProposalRunResult; recorded: boolean };
+
+const SM = 'ServiceMinder';
+
+/** "2026-12-08T04:30:00": a time as the business's clock reads it (ServiceMinder's own times are the org's). */
+export function wallTime(at: Date, timeZone: string): string {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      .formatToParts(at)
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;
+}
+
+/** How long an update that starts on its own leaves the proposals alone after failures in a row. */
+export function backoffMs(failures: number): number {
+  return Math.min(5 * 60_000 * 2 ** Math.min(Math.max(failures, 1) - 1, 16), 4 * 60 * 60_000);
+}
+
+const at = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
+
+/** Full (and why) or changes only. */
+export function readMode(state: ProposalSyncState | null, keySavedAt: string, now: Date): 'full' | 'changes' {
+  if (!state || !state.full_at || !state.changes_from) return 'full';
+  if (at(state.key_saved_at) !== at(keySavedAt)) return 'full';
+  if (now.getTime() - at(state.full_at) > FULL_EVERY_MS) return 'full';
+  return 'changes';
+}
+
+interface Listed {
+  query: ProposalQuery;
+  open: boolean;
+}
+
+/** The lists a read asks for. */
+export function readQueries(mode: 'full' | 'changes', state: ProposalSyncState | null, now: Date, timeZone: string): Listed[] {
+  if (mode === 'changes' && state?.changes_from) {
+    const from = new Date(at(state.changes_from) - CHANGES_OVERLAP_MS);
+    return [{ query: { Scope: 'all', UpdatedFrom: wallTime(from, timeZone), IncludeContact: true }, open: false }];
+  }
+  const since = addDays(businessDate(now, timeZone) ?? now.toISOString().slice(0, 10), -PROPOSALS_WINDOW_DAYS);
+  return [
+    { query: { Scope: 'open', IncludeContact: true }, open: true },
+    { query: { Scope: 'all', UpdatedFrom: since, IncludeContact: true }, open: false },
+    { query: { Scope: 'accepted', FromAccepted: since, IncludeContact: true }, open: false },
+  ];
+}
+
+interface Gathered {
+  /** By Id: the fullest answer (one with lines first) and whether the open list had it. */
+  found: Map<number, { o: Obj; open: boolean }>;
+  /** The open list was read whole. */
+  openComplete: boolean;
+  /** Every list was read whole. */
+  complete: boolean;
+  incomplete: string | null;
+  error: { kind: string; message: string } | null;
+}
+
+const pid = (o: Obj): number | null => {
+  const v = pick(o, 'Id', 'ProposalId');
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : NaN;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+};
+
+async function gather(apiKey: string, lists: readonly Listed[], api: ProposalApiDeps): Promise<Gathered> {
+  const g: Gathered = { found: new Map(), openComplete: false, complete: true, incomplete: null, error: null };
+  for (const l of lists) {
+    const r = await queryProposals(apiKey, l.query, api);
+    if (!r.ok) {
+      // Back off: a failed list stops the read (the next update tries again).
+      g.complete = false;
+      g.error = r.error;
+      break;
+    }
+    if (!r.complete) {
+      g.complete = false;
+      g.incomplete = r.incomplete;
+    } else if (l.open) g.openComplete = true;
+    for (const o of r.proposals) {
+      const id = pid(o);
+      if (id === null) continue;
+      const had = g.found.get(id);
+      const better = !had || (linesOf(had.o) === null && linesOf(o) !== null) ? o : had.o;
+      g.found.set(id, { o: better, open: (had?.open ?? false) || l.open });
+    }
+  }
+  return g;
+}
+
+/** Whose details are read first: accepted with a booked job, then open, then the rest; newest first in each. */
+function detailsOrder(n: NormalizedProposal, jobContacts: Set<string>): [number, string, number] {
+  const rank = n.accepted_on && n.contact_id && jobContacts.has(n.contact_id) ? 0 : n.is_open ? 1 : 2;
+  return [rank, n.accepted_on ?? n.proposal_date ?? '', n.id];
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The proposals part of an update (see the header), recorded with serviceminder_proposals_finish.
+ * { ran: false } when it waits after failures (an update that starts on its own).
+ */
+export async function runProposalsStep(input: ProposalStepInput): Promise<ProposalStepOutcome> {
+  const { store } = input.deps;
+  const tz = input.timeZone ?? BUSINESS_TIME_ZONE;
+  const clock = input.api.now ?? (() => Date.now());
+  const sleep = input.api.sleep ?? ((ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)));
+  let state: ProposalSyncState | null = null;
+  try {
+    state = await store.loadState();
+  } catch {
+    state = null;
+  }
+  if (input.trigger !== 'now' && state?.last_status === 'failed' && state.last_finished_at) {
+    if (input.now.getTime() - at(state.last_finished_at) < backoffMs(state.failures)) return { ran: false, why: 'backoff' };
+  }
+  const mode = readMode(state, input.keySavedAt, input.now);
+  const result = await read(input, state, mode, tz, clock, sleep);
+  let recorded = false;
+  try {
+    recorded = await store.finish(input.run, result);
+  } catch (e) {
+    console.error(`[proposals sync] the result could not be recorded: ${e instanceof Error ? e.name : 'error'}`);
+  }
+  return { ran: true, result, recorded };
+}
+
+async function read(
+  input: ProposalStepInput,
+  state: ProposalSyncState | null,
+  mode: 'full' | 'changes',
+  tz: string,
+  clock: () => number,
+  sleep: (ms: number) => Promise<void>,
+): Promise<ProposalRunResult> {
+  const { store } = input.deps;
+  const deadline = clock() + (input.deps.budgetMs ?? PROPOSALS_BUDGET_MS);
+  const api: ProposalApiDeps = { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline };
+  const base = { mode, complete: false, full: false, changes_from: null, key_saved_at: input.keySavedAt } as const;
+  const failed = (kind: string, error: string): ProposalRunResult => ({ ...base, status: 'failed', counts: null, error_kind: kind, error });
+
+  const g = await gather(input.apiKey, readQueries(mode, state, input.now, tz), api);
+  if (g.error && g.found.size === 0) {
+    return failed(g.error.kind, g.error.kind === 'bad_key' ? `${g.error.message} The appointments are not affected.` : g.error.message);
+  }
+
+  let stored: Map<number, StoredProposal>;
+  let jobContacts: Set<string>;
+  try {
+    [stored, jobContacts] = await Promise.all([store.loadStored([...g.found.keys()]), store.loadJobContacts()]);
+  } catch (e) {
+    return failed('context_failed', `The proposals already in Koala could not be read: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  // Each proposal as Koala keeps it, from the list.
+  const fullOpen = mode === 'full' && g.openComplete;
+  const items = [...g.found.entries()].flatMap(([id, f]) => {
+    const n = normalizeProposal(f.o, { open: f.open ? true : fullOpen ? false : undefined, wasOpen: stored.get(id)?.is_open, timeZone: tz });
+    return n ? [{ n, o: f.o, open: f.open }] : [];
+  });
+
+  // The lines the list did not carry: the details, of those that need them, in order, within the budget.
+  const needs = items.filter(({ n }) => {
+    if (n.lines !== null) return false;
+    const s = stored.get(n.id);
+    return !s || s.head_hash !== n.head_hash || !s.lines_read || mode === 'changes';
+  });
+  needs.sort((a, b) => {
+    const [ra, da, ia] = detailsOrder(a.n, jobContacts);
+    const [rb, db, ib] = detailsOrder(b.n, jobContacts);
+    return ra - rb || db.localeCompare(da) || ib - ia;
+  });
+  const max = input.deps.maxDetails ?? MAX_DETAILS;
+  const spacing = input.deps.spacingMs ?? DETAILS_SPACING_MS;
+  let details = 0;
+  let detailProblem: string | null = null;
+  const got = new Map<number, NormalizedProposal>();
+  for (const it of needs) {
+    if (details >= max || clock() > deadline) break;
+    if (details > 0 && spacing > 0) await sleep(spacing);
+    const d = await proposalDetails(input.apiKey, it.n.id, api);
+    if (!d.ok) {
+      // Busy, down or a key problem: stop asking this time. One proposal refused: go on.
+      if (d.error.kind !== 'refused') {
+        detailProblem = d.error.message;
+        break;
+      }
+      detailProblem = d.error.message;
+      continue;
+    }
+    details += 1;
+    const n = normalizeProposal({ ...it.o, ...d.proposal }, { open: it.open ? true : fullOpen ? false : undefined, wasOpen: stored.get(it.n.id)?.is_open, timeZone: tz });
+    if (n && n.lines !== null) got.set(n.id, n);
+  }
+  const out = items.map(({ n }) => {
+    const r = got.get(n.id);
+    if (r) return r;
+    if (n.lines !== null) return n;
+    const s = stored.get(n.id);
+    // Not read this time: Koala keeps the lines it has, and reads them again next time if they may have changed.
+    return needs.some((x) => x.n.id === n.id) && s?.lines_read ? { ...n, lines_stale: true } : n;
+  });
+  const left = needs.filter((x) => !got.has(x.n.id)).length;
+
+  // Saved in parts; the last part links them to the booked jobs (also when nothing came: a job may have moved).
+  const counts: ProposalCounts = { listed: 0, added: 0, changed: 0, unchanged: 0, linked: 0, possible: 0, details, details_left: left };
+  try {
+    const parts: NormalizedProposal[][] = [];
+    for (let i = 0; i < out.length; i += APPLY_CHUNK) parts.push(out.slice(i, i + APPLY_CHUNK));
+    if (parts.length === 0) parts.push([]);
+    for (const [i, part] of parts.entries()) {
+      const last = i === parts.length - 1;
+      const c = await store.apply(input.run, part, { relink: last, ...(last && fullOpen ? { open_ids: items.filter((x) => x.open).map((x) => x.n.id) } : {}) });
+      counts.listed += c.listed;
+      counts.added += c.added;
+      counts.changed += c.changed;
+      counts.unchanged += c.unchanged;
+      if (last) {
+        counts.linked = c.linked;
+        counts.possible = c.possible;
+      }
+    }
+  } catch (e) {
+    return { ...failed('apply_failed', `Koala could not save the proposals: ${e instanceof Error ? e.message : String(e)}. The appointments are not affected.`), counts };
+  }
+
+  const complete = g.complete && !g.error;
+  const why = [
+    g.error ? `${SM}'s proposal list failed part way: ${g.error.message}` : null,
+    !g.error && g.incomplete ? g.incomplete : null,
+    left ? `${plural(left, "proposal's lines", "proposals' lines")} come with the next update (${SM} is read a little at a time).` : null,
+    detailProblem && left ? `The last one asked: ${detailProblem}` : null,
+  ].filter(Boolean);
+  return {
+    mode,
+    status: why.length ? 'partial' : 'ok',
+    complete,
+    full: complete && mode === 'full',
+    changes_from: complete ? input.asOf : null,
+    key_saved_at: input.keySavedAt,
+    counts,
+    error_kind: why.length ? (g.error ? 'incomplete' : left ? 'lines_left' : 'incomplete') : null,
+    error: why.length ? why.join(' ') : null,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test connection: what the first update would bring (no details, nothing saved)
+// ---------------------------------------------------------------------------------------------
+
+export type ProposalPreview =
+  | { ok: true; listed: number; added: number; changed: number; unchanged: number; accepted: number; open: number; complete: boolean; incomplete: string | null }
+  | { ok: false; error: string };
+
+/** The full read's lists, compared with what Koala has. Writes nothing; asks for no details. Never throws. */
+export async function previewProposals(input: Pick<ProposalStepInput, 'apiKey' | 'now' | 'timeZone' | 'api' | 'deps'>): Promise<ProposalPreview> {
+  const tz = input.timeZone ?? BUSINESS_TIME_ZONE;
+  const clock = input.api.now ?? (() => Date.now());
+  try {
+    const api: ProposalApiDeps = { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline: clock() + (input.deps.budgetMs ?? PROPOSALS_BUDGET_MS) };
+    const g = await gather(input.apiKey, readQueries('full', null, input.now, tz), api);
+    if (g.error && g.found.size === 0) return { ok: false, error: g.error.message };
+    const stored = await input.deps.store.loadStored([...g.found.keys()]);
+    let added = 0;
+    let changed = 0;
+    let accepted = 0;
+    let open = 0;
+    for (const [id, f] of g.found) {
+      const n = normalizeProposal(f.o, { open: f.open ? true : g.openComplete ? false : undefined, timeZone: tz });
+      if (!n) continue;
+      const s = stored.get(id);
+      if (!s) added += 1;
+      else if (s.head_hash !== n.head_hash) changed += 1;
+      if (n.accepted_on) accepted += 1;
+      if (n.is_open) open += 1;
+    }
+    const listed = g.found.size;
+    return {
+      ok: true,
+      listed,
+      added,
+      changed,
+      unchanged: listed - added - changed,
+      accepted,
+      open,
+      complete: g.complete && !g.error,
+      incomplete: g.error ? g.error.message : g.incomplete,
+    };
+  } catch (e) {
+    return { ok: false, error: `The proposals could not be checked: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The store, on Koala's database (the server's client: service role)
+// ---------------------------------------------------------------------------------------------
+
+export function supabaseProposalStore(db: SupabaseClient): ProposalStore {
+  const must = <T>(r: { data: T; error: { message: string } | null }): T => {
+    if (r.error) throw new Error(r.error.message);
+    return r.data;
+  };
+  return {
+    loadState: async () =>
+      (must(
+        await db
+          .from('serviceminder_proposal_sync')
+          .select('changes_from, full_at, key_saved_at, last_status, last_finished_at, failures')
+          .eq('source', 'serviceminder')
+          .maybeSingle(),
+      ) as ProposalSyncState | null) ?? null,
+    loadStored: async (ids) => {
+      const out = new Map<number, StoredProposal>();
+      for (let i = 0; i < ids.length; i += 300) {
+        const rows = must(await db.from('serviceminder_proposals').select('id, head_hash, lines_read, is_open').in('id', ids.slice(i, i + 300))) as Array<{
+          id: number | string;
+          head_hash: string;
+          lines_read: boolean;
+          is_open: boolean;
+        }>;
+        for (const r of rows ?? []) out.set(Number(r.id), { id: Number(r.id), head_hash: r.head_hash, lines_read: r.lines_read, is_open: r.is_open });
+      }
+      return out;
+    },
+    loadJobContacts: async () => {
+      const rows = must(await db.from('job_bookings').select('appointment:appointments(source, external_contact_id)').limit(10_000)) as Array<{
+        appointment: { source: string; external_contact_id: string | null } | Array<{ source: string; external_contact_id: string | null }> | null;
+      }>;
+      const out = new Set<string>();
+      for (const r of rows ?? []) {
+        const a = Array.isArray(r.appointment) ? r.appointment[0] : r.appointment;
+        const c = a?.external_contact_id?.trim();
+        if (a && c && a.source.split('.')[0] === 'serviceminder') out.add(c);
+      }
+      return out;
+    },
+    apply: async (run, proposals, meta) => {
+      const d = must(await db.rpc('serviceminder_proposals_apply', { p_run: run, p_proposals: proposals, p_meta: meta })) as Record<string, unknown>;
+      const n = (k: string) => Number(d?.[k] ?? 0) || 0;
+      return { listed: n('listed'), added: n('added'), changed: n('changed'), unchanged: n('unchanged'), linked: n('linked'), possible: n('possible') };
+    },
+    finish: async (run, result) => must(await db.rpc('serviceminder_proposals_finish', { p_run: run, p_result: result })) === true,
+  };
+}
