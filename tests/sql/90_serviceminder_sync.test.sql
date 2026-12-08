@@ -391,6 +391,85 @@ do $$ begin
   assert current_setting('sm.run8') = '' and current_setting('sm.run9') <> '', 'a stale lock is taken over';
   assert current_setting('sm.late') = 'false', 'and the run that lost it cannot finish over the new one';
 end $$;
+
+-- Failures in a row (ServiceMinder's API guidelines: back off on errors): an app opening waits 5 minutes
+-- after the first, then 10, 20, 40 ... at most 4 hours. Sync now (someone asking: the app sends 60,
+-- 60) waits only its own minute, after a failure or a success alike. The arguments are the app's
+-- (lib/appointments/sync/claim.ts CLAIM).
+set role service_role;
+update appointment_sync_state set last_success_at = now() - interval '2 hours';
+select set_config('sm.b1', appointment_sync_claim('now', 60, 60, 300)::text, false);
+select appointment_sync_finish(current_setting('sm.b1')::uuid, '{"status": "failed", "error_kind": "unavailable", "error": "ServiceMinder did not answer."}');
+select set_config('sm.b_floor', coalesce(appointment_sync_claim('now', 60, 60, 300)::text, ''), false);
+update appointment_sync_state set last_finished_at = now() - interval '2 minutes';
+select set_config('sm.b2', coalesce(appointment_sync_claim('now', 60, 60, 300)::text, ''), false);
+select appointment_sync_finish(current_setting('sm.b2')::uuid, '{"status": "failed", "error_kind": "unavailable", "error": "ServiceMinder did not answer."}');
+update appointment_sync_state set last_finished_at = now() - interval '2 minutes';
+select set_config('sm.b3', coalesce(appointment_sync_claim('now', 60, 60, 300)::text, ''), false);
+select appointment_sync_finish(current_setting('sm.b3')::uuid, '{"status": "failed", "error_kind": "unavailable", "error": "ServiceMinder did not answer."}');
+-- Three in a row: an app opening waits 20 minutes.
+update appointment_sync_state set last_finished_at = now() - interval '19 minutes';
+select set_config('sm.b_open19', coalesce(appointment_sync_claim('open', 3600, 300, 300)::text, ''), false);
+update appointment_sync_state set last_finished_at = now() - interval '21 minutes';
+select set_config('sm.b_open21', coalesce(appointment_sync_claim('open', 3600, 300, 300)::text, ''), false);
+select appointment_sync_finish(current_setting('sm.b_open21')::uuid, '{"status": "failed", "error_kind": "unavailable", "error": "ServiceMinder did not answer."}');
+select set_config('sm.b_failures', (select failures::text from appointment_sync_state), false);
+-- However many: at most 4 hours.
+update appointment_sync_state set failures = 30, last_finished_at = now() - interval '3 hours 59 minutes';
+select set_config('sm.b_cap_no', coalesce(appointment_sync_claim('open', 3600, 300, 300)::text, ''), false);
+update appointment_sync_state set last_finished_at = now() - interval '4 hours 1 minute';
+select set_config('sm.b_cap', coalesce(appointment_sync_claim('open', 3600, 300, 300)::text, ''), false);
+select appointment_sync_finish(current_setting('sm.b_cap')::uuid, '{"status": "ok", "via": "download", "complete": true}');
+-- A run that worked starts again from nothing; Sync now a moment after it waits its minute.
+select set_config('sm.b_after', (select failures::text from appointment_sync_state), false);
+select set_config('sm.b_now_after_ok', coalesce(appointment_sync_claim('now', 60, 60, 300)::text, ''), false);
+reset role;
+do $$ begin
+  assert current_setting('sm.b_floor') = '', 'Sync now a moment after a failure: not yet';
+  assert current_setting('sm.b2') <> '' and current_setting('sm.b3') <> '', 'a minute later it is, after any number of failures';
+  assert current_setting('sm.b_open19') = '' and current_setting('sm.b_open21') <> '', 'three failures in a row: an app opening waits 20 minutes';
+  assert current_setting('sm.b_failures') = '4', 'failures in a row are counted';
+  assert current_setting('sm.b_cap_no') = '' and current_setting('sm.b_cap') <> '', 'at most 4 hours, however many';
+  assert current_setting('sm.b_after') = '0', 'a run that worked starts again from nothing';
+  assert current_setting('sm.b_now_after_ok') = '', 'and Sync now a moment after it does not run again';
+end $$;
+
+-- A key ServiceMinder refused is not tried again on its own (an app opening, the nightly run), however
+-- long ago, until the owner replaces it; Sync now (someone asking) still tries the saved one.
+set role service_role;
+update appointment_sync_state set last_success_at = now() - interval '2 hours', last_finished_at = now() - interval '2 hours';
+select set_config('sm.k1', appointment_sync_claim('now', 60, 60, 300)::text, false);
+select appointment_sync_finish(current_setting('sm.k1')::uuid, '{"status": "failed", "error_kind": "bad_key", "error": "ServiceMinder did not accept the API key."}');
+update appointment_sync_state set last_finished_at = now() - interval '2 days', last_success_at = now() - interval '2 days';
+select set_config('sm.k_open', coalesce(appointment_sync_claim('open', 3600, 300, 300)::text, ''), false);
+select set_config('sm.k_cron', coalesce(appointment_sync_claim('cron', 900, 0, 300)::text, ''), false);
+select set_config('sm.k_now', coalesce(appointment_sync_claim('now', 60, 60, 300)::text, ''), false);
+select appointment_sync_finish(current_setting('sm.k_now')::uuid, '{"status": "failed", "error_kind": "bad_key", "error": "ServiceMinder did not accept the API key."}');
+reset role;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'owner', false);
+select serviceminder_save_connection('v1.a2V5My1pdg.a2V5My10YWc.a2V5My1rZXk', 'K3EY', '1003');
+reset role;
+do $$ begin
+  assert (select failures = 0 and last_error_kind is null from appointment_sync_state), 'a new key starts again from nothing';
+end $$;
+set role service_role;
+select appointment_sync_record_test('{"ok": true, "columns": ["Id", "Service", "ScheduledStart", "Status"]}', (select saved_at from serviceminder_connection));
+reset role;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'owner', false);
+select appointment_sync_set_auto(true);
+reset role;
+set role service_role;
+update appointment_sync_state set last_success_at = now() - interval '2 days', last_finished_at = now() - interval '2 days';
+select set_config('sm.k_new', coalesce(appointment_sync_claim('open', 3600, 300, 300)::text, ''), false);
+select appointment_sync_finish(current_setting('sm.k_new')::uuid, '{"status": "ok", "via": "download", "complete": true}');
+reset role;
+do $$ begin
+  assert current_setting('sm.k_open') = '' and current_setting('sm.k_cron') = '', 'a refused key: no app opening and no nightly run tries it again, two days on';
+  assert current_setting('sm.k_now') <> '', 'Sync now still tries it';
+  assert current_setting('sm.k_new') <> '', 'the key replaced, tested and turned on: an app opening runs again';
+end $$;
 -- Automatic updates off, or disconnected: nothing runs.
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'owner', false);

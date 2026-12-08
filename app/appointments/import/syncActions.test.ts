@@ -39,8 +39,8 @@ vi.mock('@/lib/supabase/server', () => ({
 }));
 vi.mock('@/lib/appointments/sync/server', () => ({ productionSyncDeps: () => ({}) }));
 vi.mock('@/lib/appointments/sync/run', () => ({
-  runServiceMinderSync: async (trigger: string) => {
-    state.runs.push(trigger);
+  runServiceMinderSync: async (trigger: string, _deps: unknown, claim?: readonly number[]) => {
+    state.runs.push(claim ? `${trigger} (${claim.join(', ')})` : trigger);
     return state.runOutcome;
   },
   testServiceMinderConnection: async () => {
@@ -164,7 +164,8 @@ describe('disconnecting, testing, turning on and off: the owner only', () => {
     const r = await setAutomaticUpdates(true);
     expect(r).toMatchObject({ ok: true, message: 'Automatic updates are on. Updated from ServiceMinder: 1 added · 2 updated · 7 unchanged · 0 removed.' });
     expect(state.rpcs).toEqual([{ fn: 'appointment_sync_set_auto', args: { p_on: true } }]);
-    expect(state.runs).toEqual(['now']);
+    // Right away, whatever ran a moment ago (the owner just tested): not Sync now's minute.
+    expect(state.runs).toEqual(['now (0, 0, 300)']);
     state.rpcError = { message: 'test the connection first', code: '22023' };
     expect(await setAutomaticUpdates(true)).toMatchObject({ ok: false, error: expect.stringMatching(/^Test the connection first/) });
   });
@@ -185,7 +186,7 @@ describe('Sync now and the choices: the owner and the office', () => {
 
   it('says when an update is already running or automatic updates are off', async () => {
     state.runOutcome = { ran: false };
-    expect(await syncNow()).toMatchObject({ ok: false, error: expect.stringMatching(/already running, or automatic updates are off/) });
+    expect(await syncNow()).toMatchObject({ ok: false, error: expect.stringMatching(/already running, one ran less than a minute ago, or automatic updates are off/) });
     state.runOutcome = { ran: true, status: 'failed', result: { status: 'failed', error: 'ServiceMinder could not be reached. Koala tries again later.', counts: null, needs_choice: null } };
     expect(await syncNow()).toMatchObject({ ok: false, error: 'ServiceMinder could not be reached. Koala tries again later.' });
   });

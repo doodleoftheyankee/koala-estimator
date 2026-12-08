@@ -206,6 +206,9 @@ function questionsNotSent(sent: readonly string[], existing: readonly ExistingAp
   return [...out.values()];
 }
 
+/** A key ServiceMinder refused is not tried again on its own (appointment_sync_claim). */
+const KEY_WAITS = 'Koala does not try this key again on its own: replace it, or tap Sync now once it works again in ServiceMinder.';
+
 /** A test whose key was replaced (or disconnected) while it ran. */
 const KEY_CHANGED = `The ${SOURCE_LABEL} key was replaced (or disconnected) while this test ran, so this test does not count. Test the connection again.`;
 
@@ -350,10 +353,10 @@ async function planRead(
 
 /**
  * One automatic update. Answers { ran: false } when it was not due (nothing asked of ServiceMinder),
- * else what it recorded.
+ * else what it recorded. `claim` is when it may run (CLAIM[trigger], or TURN_ON).
  */
-export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps): Promise<RunOutcome> {
-  const [minAge, retry, lock] = CLAIM[trigger];
+export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, claim: readonly [number, number, number] = CLAIM[trigger]): Promise<RunOutcome> {
+  const [minAge, retry, lock] = claim;
   let run: string | null;
   try {
     run = await deps.store.claim(trigger, minAge, retry, lock);
@@ -395,7 +398,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
     apiDeps(deps),
     tz,
   );
-  if (!got.ok) return failed(got.error.kind, got.error.message, { pending_download: got.pending });
+  if (!got.ok) return failed(got.error.kind, got.error.kind === 'bad_key' ? `${got.error.message} ${KEY_WAITS}` : got.error.message, { pending_download: got.pending });
 
   const ctx = await deps.store.loadContext();
   if (!ctx.ok) return failed('context_failed', `The team and the saved choices could not be read, so nothing was updated: ${ctx.error}`, { via: got.via, pending_download: got.pending });

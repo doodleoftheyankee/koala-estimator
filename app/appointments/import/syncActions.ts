@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { failure, issuesMessage, type ActionResult } from '@/lib/admin/forms';
 import { APPOINTMENT_KINDS } from '@/lib/appointments/plan';
 import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
+import { TURN_ON } from '@/lib/appointments/sync/claim';
 import { runServiceMinderSync, testServiceMinderConnection, type RunOutcome, type TestOutcome } from '@/lib/appointments/sync/run';
 import { lastFour, sealApiKey } from '@/lib/appointments/sync/sealKey';
 import { productionSyncDeps } from '@/lib/appointments/sync/server';
@@ -122,7 +123,7 @@ export async function testServiceMinderConnectionNow(): Promise<TestResult> {
 
 /** What a run did, in one sentence. */
 function runWords(out: RunOutcome): ActionResult {
-  if (!out.ran) return refused(`An update is already running, or automatic updates are off. Try again in a minute.`);
+  if (!out.ran) return refused(`An update is already running, one ran less than a minute ago, or automatic updates are off. Try again in a minute.`);
   const r = out.result;
   const counts = r.counts ? `${importCountsLine(r.counts)}.` : '';
   if (r.status === 'failed') return refused(r.error ?? 'The update did not work.');
@@ -146,7 +147,8 @@ export async function setAutomaticUpdates(on: boolean): Promise<ActionResult> {
   }
   revalidate();
   if (!on) return done(`Automatic updates are off. The appointments stay as they are; import a download by hand to change them.`);
-  const first = runWords(await runServiceMinderSync('now', productionSyncDeps()));
+  // Right away, whatever ran a moment ago: the owner just tested (Turn on again with this test too).
+  const first = runWords(await runServiceMinderSync('now', productionSyncDeps(), TURN_ON));
   revalidate();
   return first.ok ? done(`Automatic updates are on. ${first.message ?? ''}`.trim()) : refused(`Automatic updates are on, but the first update did not work: ${first.error}`);
 }

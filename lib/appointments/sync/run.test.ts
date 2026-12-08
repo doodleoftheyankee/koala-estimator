@@ -67,6 +67,8 @@ interface Fake extends Store {
   tests: Array<{ ok: boolean; columns: string[] | null; savedAt: string }>;
   /** The key saved now (a test of another key is not recorded). */
   savedNow: string | null;
+  /** Each claim's arguments: [trigger, fresh enough (s), retry after a failure (s), lock (s)]. */
+  claims: Array<[string, number, number, number]>;
   applyFails: boolean;
 }
 
@@ -86,8 +88,10 @@ function fakeStore(): Fake {
     tests: [],
     savedNow: SAVED_AT,
     applyFails: false,
+    claims: [],
     // The lock records when the run started, by the database's clock.
-    claim: async () => {
+    claim: async (trigger, minAge, retry, lock) => {
+      f.claims.push([trigger, minAge, retry, lock]);
       if (!f.due) return null;
       f.state.last_attempt_at = new Date(t).toISOString();
       return 'r9100000-0000-0000-0000-000000000001';
@@ -199,6 +203,25 @@ describe('runServiceMinderSync', () => {
     expect(r.preview.outsideWindow).toBe(0);
   });
 
+  // ServiceMinder's API guidelines: no calls whether or not anyone looks, back off on errors. The
+  // database decides with these (appointment_sync_claim, tests/sql/90): an opened page only when the
+  // last success is over an hour old; Sync now not within a minute of the last run; turning on (the
+  // owner just tested) right away.
+  it('asks the lock with the right waits: an opened page an hour, Sync now a minute, turning on none', async () => {
+    const { TURN_ON } = await import('./claim');
+    store.due = false;
+    await runServiceMinderSync('open', deps());
+    await runServiceMinderSync('cron', deps());
+    await runServiceMinderSync('now', deps());
+    await runServiceMinderSync('now', deps(), TURN_ON);
+    expect(store.claims).toEqual([
+      ['open', 3600, 300, 300],
+      ['cron', 900, 0, 300],
+      ['now', 60, 60, 300],
+      ['now', 0, 0, 300],
+    ]);
+  });
+
   it('a wrong key: recorded plainly, nothing applied, and the key is nowhere in what is recorded', async () => {
     mock.set({ apiKey: 'sm-another-key-0000' });
     const out = await runServiceMinderSync('open', deps());
@@ -206,6 +229,8 @@ describe('runServiceMinderSync', () => {
     expect(store.applied).toHaveLength(0);
     expect(last()).toMatchObject({ status: 'failed', error_kind: 'bad_key' });
     expect(last().error).toMatch(/did not accept the API key/);
+    // Not tried again on its own (appointment_sync_claim): said so.
+    expect(last().error).toMatch(/Koala does not try this key again on its own: replace it, or tap Sync now once it works again in ServiceMinder\.$/);
     expect(JSON.stringify(store.finished)).not.toContain(MOCK_API_KEY);
   });
 

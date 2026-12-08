@@ -17,12 +17,16 @@
 --     writes it.
 --   * appointment_sync_claim(trigger, min_age, retry, lock): the single-flight lock: takes the row's
 --     lock and answers a run id, or null when automatic updates are off, a run holds the lock, the
---     last success is fresher than min_age seconds, or the last run ended less than retry seconds
---     ago. A lock older than `lock` seconds (a run whose function was stopped) is taken over.
---   * appointment_sync_finish(run, result): records the run (only the run that holds the lock) and
---     audits it with counts only (no name, no customer, no key, not the error's words). With no
---     columns expected yet (the list answered the test), the download columns a run that worked
---     sends (result.download_columns) are kept as the ones later updates expect.
+--     last success is fresher than min_age seconds, or the last run failed less than retry seconds
+--     ago (for a run that starts on its own, retry doubled for each failure in a row, at most 4
+--     hours; ServiceMinder's API guidelines: back off on errors), or, for a run that starts on its
+--     own, ServiceMinder refused the key (until the owner replaces it). A lock older than `lock`
+--     seconds (a run whose function was stopped) is taken over.
+--   * appointment_sync_finish(run, result): records the run (only the run that holds the lock),
+--     counts failures in a row (failures, for the claim's waits), and audits it with counts only (no
+--     name, no customer, no key, not the error's words). With no columns expected yet (the list
+--     answered the test), the download columns a run that worked sends (result.download_columns)
+--     are kept as the ones later updates expect.
 --   * appointment_sync_record_test(result, saved_at): what the owner's last "Test connection" saw,
 --     recorded only for the key it tested (the connection saved at saved_at): a test that ends after
 --     the key was replaced or disconnected counts for nothing. A test the appointment list answered
@@ -89,6 +93,7 @@ create table if not exists appointment_sync_state (
   last_counts      jsonb not null default '{}' check (jsonb_typeof(last_counts) = 'object'),
   last_error_kind  text check (last_error_kind ~ '^[a-z_]{1,40}$'),
   last_error       text check (char_length(last_error) <= 1000),
+  failures         int not null default 0 check (failures >= 0),
   needs_choice     jsonb not null default '{"services": [], "people": []}' check (jsonb_typeof(needs_choice) = 'object'),
   last_import_id   uuid references appointment_imports(id) on delete set null,
   pending_download jsonb check (pending_download is null or jsonb_typeof(pending_download) = 'object'),
@@ -111,6 +116,8 @@ comment on column appointment_sync_state.needs_choice is
 comment on column appointment_sync_state.pending_download is
   'A download page ServiceMinder was still preparing when the last run stopped waiting: {id, rowId, page, queuedAt, asOf}. The next run reads on from it, holding what changed after asOf (when its run started).';
 comment on column appointment_sync_state.running_since is 'Set while a run holds the lock (appointment_sync_claim).';
+comment on column appointment_sync_state.failures is
+  'Runs in a row that failed (appointment_sync_finish; 0 after one that worked, or a new key): a run that starts on its own waits longer after each.';
 
 insert into appointment_sync_state (source) values ('serviceminder') on conflict (source) do nothing;
 
@@ -150,7 +157,7 @@ begin
   update appointment_sync_state
      set connected = true, connection_saved_at = now(), auto_sync = false, auto_changed_by = auth.uid(), auto_changed_at = now(),
          test_ok_at = null, test_columns = null, expected_columns = null, pending_download = null,
-         last_error_kind = null, last_error = null, updated_at = now()
+         last_error_kind = null, last_error = null, failures = 0, updated_at = now()
    where source = 'serviceminder';
   perform log_event('serviceminder.connect', 'serviceminder_connection', 'serviceminder', jsonb_build_object('replaced', v_replaced));
 end $$;
@@ -168,7 +175,7 @@ begin
   delete from serviceminder_connection;
   update appointment_sync_state
      set connected = false, auto_sync = false, auto_changed_by = auth.uid(), auto_changed_at = now(), connection_saved_at = null,
-         test_ok_at = null, test_columns = null, expected_columns = null, pending_download = null, updated_at = now()
+         test_ok_at = null, test_columns = null, expected_columns = null, pending_download = null, failures = 0, updated_at = now()
    where source = 'serviceminder';
   perform log_event('serviceminder.disconnect', 'serviceminder_connection', 'serviceminder', '{}');
 end $$;
@@ -238,6 +245,10 @@ begin
     raise exception 'the trigger is open, cron or now' using errcode = '22023';
   end if;
   -- One statement: the row lock makes two claims at once take turns, and the second sees the first's lock.
+  -- After a failure, a run that starts on its own (an app opening, the nightly run) waits p_retry
+  -- seconds doubled for each failure in a row before it (5, 10, 20, 40 ... minutes), at most 4 hours;
+  -- Sync now (someone asking) waits p_retry seconds only. A key ServiceMinder refused is tried again
+  -- only by Sync now, or once the owner has replaced it (serviceminder_save_connection clears it).
   update appointment_sync_state s
      set running_since = now(), run_id = gen_random_uuid(), last_attempt_at = now(), last_trigger = p_trigger, updated_at = now()
    where s.source = 'serviceminder' and s.connected and s.auto_sync
@@ -245,12 +256,14 @@ begin
      and (coalesce(p_min_age_seconds, 0) <= 0 or s.last_success_at is null
           or s.last_success_at < now() - make_interval(secs => p_min_age_seconds))
      and (coalesce(p_retry_seconds, 0) <= 0 or s.last_finished_at is null or s.last_status is distinct from 'failed'
-          or s.last_finished_at < now() - make_interval(secs => p_retry_seconds))
+          or s.last_finished_at < now() - make_interval(secs => case when p_trigger = 'now' then p_retry_seconds
+                                                                     else least(p_retry_seconds * power(2, least(greatest(s.failures, 1) - 1, 16)), 4 * 3600) end))
+     and (p_trigger = 'now' or s.last_status is distinct from 'failed' or s.last_error_kind is distinct from 'bad_key')
   returning s.run_id into v_run;
   return v_run;
 end $$;
 comment on function appointment_sync_claim(text, int, int, int) is
-  'Takes the one-run-at-a-time lock for an automatic update: a run id, or null (off, running, fresh enough, or just failed). Server only.';
+  'Takes the one-run-at-a-time lock for an automatic update: a run id, or null (off, running, fresh enough, or just failed: a run that starts on its own waits longer after each failure in a row, up to 4 hours, and never retries a key ServiceMinder refused). Server only.';
 revoke all on function appointment_sync_claim(text, int, int, int) from public, anon, authenticated;
 grant execute on function appointment_sync_claim(text, int, int, int) to service_role;
 
@@ -270,6 +283,7 @@ begin
   update appointment_sync_state
      set running_since = null, run_id = null, last_finished_at = now(),
          last_success_at = case when v_status in ('ok', 'partial') then now() else last_success_at end,
+         failures = case when v_status = 'failed' then failures + 1 else 0 end,
          last_status = v_status, last_via = p_result->>'via', last_complete = (p_result->>'complete')::boolean,
          last_counts = v_counts, last_error_kind = p_result->>'error_kind', last_error = left(p_result->>'error', 1000),
          -- A run that read nothing keeps the names still waiting for a choice.

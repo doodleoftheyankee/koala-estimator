@@ -72,8 +72,19 @@ sees these buttons.
   or on the import page). A phone that just sits on the field or crew app does not start updates:
   the app's own download of its list every minute never asks ServiceMinder for anything
   (ServiceMinder's API guidelines: no calls on every refresh, whether or not anyone is looking). Only
-  one update runs at a time, even when several people open the app at once; a failed update is not
-  tried again from an app opening for 5 minutes.
+  one update runs at a time, even when several people open the app at once. Sync now runs at most
+  once a minute (tapped sooner, it says so); turning automatic updates on (or on again with a test)
+  runs one right away.
+- **When it fails.** After a failed update, an app opening waits 5 minutes before trying again, then
+  10, 20, 40 … minutes after each further failure in a row, at most 4 hours (ServiceMinder's API
+  guidelines: back off on errors); the first update that works starts again from nothing. A key
+  ServiceMinder refused is never tried again on its own (not by an app opening, not at night): only
+  **Sync now** tries it, or a new key (**Replace key**, test, turn on).
+- **What ServiceMinder sees.** Each update asks for one download of these days (start it, look
+  whether it is ready a few times, fetch it), and each download is also listed in that ServiceMinder
+  user's **Reports → Downloads** queue, where it can be fetched again. So expect at most about one an
+  hour while the team uses the app, one a night, and one for each Sync now. A big download still being
+  prepared is waited on by the next update, never asked for twice.
 - **Where to see it.** The Appointments page (owner and office) says "Last updated 10:32 AM", what
   went wrong with the latest update in plain words, and which names need a choice. The office sees
   the same status on the import page, never the key.
@@ -127,9 +138,10 @@ sees these buttons.
 
 | Message | What to do |
 |---|---|
-| ServiceMinder did not accept the API key | The key was deleted or mistyped in ServiceMinder. Create a new one, **Replace key**, test, turn on. |
+| ServiceMinder did not accept the API key | The key was deleted or mistyped in ServiceMinder. Create a new one, **Replace key**, test, turn on. Koala does not try that key again on its own (not on an app opening, not at night); if it works again in ServiceMinder, **Sync now** tries it. |
 | The ServiceMinder user cannot run downloads | The user id is wrong or cannot see Reports. Koala reads the appointment list instead meanwhile. The list has none of the business's own questions (and may lack notes or parts): each appointment already in Koala keeps what it has for those, and a new one gets them once the download is used. It marks nothing removed unless it is complete. If automatic updates were turned on with a download that has a status column and the list has none, the list cannot tell a cancelled appointment, so one marked removed stays removed. Replace with a user who can see Reports. |
-| ServiceMinder did not answer / is having trouble | ServiceMinder is down or slow. Nothing changed; Koala tries again (next app opening after 5 minutes, or Sync now). |
+| ServiceMinder did not answer / is having trouble | ServiceMinder is down or slow. Nothing changed; Koala tries again (an app opening 5 minutes later, then longer after each failure in a row, up to 4 hours; or Sync now). |
+| An update is already running, one ran less than a minute ago, or automatic updates are off | Sync now runs at most once a minute. Try again in a minute. |
 | Part of ServiceMinder's download came in | A big download, read a part (a page) at a time: the appointments in the pages that came were all checked; the next update reads on from the page ServiceMinder was still preparing. Nothing to do. |
 | ServiceMinder was still preparing the download | Big accounts take time. Koala waits on the same download next time instead of asking for another. That download is as old as when it was asked for, so whatever changed in Koala since (an import by hand, or an update that read the appointment list meanwhile) is newer and is left as it is: a booking is never moved back to an older time or marked removed by it. |
 | ServiceMinder's download changed | The download no longer has a column it had when automatic updates were turned on: a standard column or one of the business's own questions (an update would clear it on every appointment), or its status column (a cancelled appointment it still lists would be booked again). Nothing was updated, and every update stops here (automatic updates stay on) until the owner tests the connection again and, if the preview is right, taps **Turn on again with this test** under it. (Only the download is checked this way: when the appointment list is read instead, a column it lacks is kept as it was on each appointment, and the status says which.) |
@@ -216,13 +228,17 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `app/appointments/SyncBar.tsx`, the nightly cron (`app/api/cron/nightly`).
 - Database: `supabase/migrations/20261206000001_serviceminder_sync.sql`
   (`serviceminder_connection`, `appointment_sync_state`, the lock `appointment_sync_claim` /
-  `appointment_sync_finish`, the test's result `appointment_sync_record_test`, recorded only for the
-  key it tested (the connection's `saved_at`), with no columns when the appointment list answered it
+  `appointment_sync_finish`, which counts failures in a row in `failures`: the claim makes a run that
+  starts on its own wait the retry time doubled for each, at most 4 hours, and never retries a key
+  ServiceMinder refused on its own; the app's waits are in `lib/appointments/sync/claim.ts`; the
+  test's result `appointment_sync_record_test`, recorded only for the key it tested (the
+  connection's `saved_at`), with no columns when the appointment list answered it
   (then the first update that reads the download sends `download_columns`, which
   `appointment_sync_finish` keeps as `expected_columns`, unless the download lacks a column or a
   question the appointments it updates have values for: those fields are held as `p_hold.fields`,
-  nothing is sent and the run ends `partial` with `columns_kept`), and `appointments_apply_sync`, which is `appointments_apply_import`
-  for complete data and adds and changes only otherwise; its `p_hold` says what it leaves as it is:
+  nothing is sent and the run ends `partial` with `columns_kept`), and `appointments_apply_sync`,
+  which is `appointments_apply_import` for complete data and adds and changes only otherwise; its
+  `p_hold` says what it leaves as it is:
   `as_of`, when the data was asked for by the database's clock (the run's lock time, carried by a
   kept download), so an appointment changed after it is neither changed nor marked removed;
   `fields`, the fields the appointment list does not carry, which a stored appointment keeps;

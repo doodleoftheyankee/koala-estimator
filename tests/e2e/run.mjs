@@ -5062,6 +5062,8 @@ const waiting = () => {
   return `${n.services.join(',')} | ${n.people.join(',')}`;
 };
 const syncAudits = () => Number(psql("select count(*) from audit_log where action = 'appointments.sync'"));
+/** Sync now waits a minute after the last run (someone tapping again and again); these steps come quicker. */
+const letSyncNowRun = () => psql("update appointment_sync_state set last_success_at = last_success_at - interval '2 minutes', last_finished_at = last_finished_at - interval '2 minutes'");
 // Everything the app sends the owner's browser while the key is pasted, tested and turned on.
 const sentToOwner = [];
 const keepSent = async (r) => {
@@ -5195,6 +5197,7 @@ step('automatic updates: a move, a new booking and a cancellation in ServiceMind
       { status: true },
     ),
   });
+  letSyncNowRun();
   await of.goto(BASE + '/appointments');
   const bar = of.getByTestId('sync-bar');
   await bar.getByRole('button', { name: 'Sync now' }).click();
@@ -5213,6 +5216,7 @@ step('automatic updates: a move, a new booking and a cancellation in ServiceMind
 step('automatic updates: two Sync nows at once run one update');
 {
   await smControl({ scenario: { readyAfterPolls: 3 } });
+  letSyncNowRun();
   await ap.goto(BASE + '/appointments');
   await of.goto(BASE + '/appointments');
   const before = syncAudits();
@@ -5232,6 +5236,8 @@ step('automatic updates: ServiceMinder down, or a wrong key, is said in plain wo
 {
   const before = apptState();
   await smControl({ scenario: { down: true } });
+  letSyncNowRun();
+  const audits = syncAudits();
   await of.goto(BASE + '/appointments');
   await of.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click();
   await of.getByText('ServiceMinder is having trouble right now (HTTP 503). Koala tries again later.').first().waitFor({ timeout: 90000 });
@@ -5239,10 +5245,19 @@ step('automatic updates: ServiceMinder down, or a wrong key, is said in plain wo
   check(/The \d{1,2}:\d{2}\s?[AP]M update did not work: ServiceMinder did not answer/.test(await of.getByTestId('sync-bar').innerText()), 'the Schedule page says the update did not work: ServiceMinder did not answer');
   check(/^Last updated/.test(await of.getByTestId('sync-updated').innerText()), 'and still says when it last worked');
   await smControl({ scenario: { down: false }, apiKey: 'sm-rotated-key-9999-8888' });
+  // Sync now a moment after the failure: not yet (a minute after the last run), said in words.
+  await of.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click();
+  await of.getByText('one ran less than a minute ago', { exact: false }).first().waitFor({ timeout: 30000 });
+  check(syncAudits() === audits + 1, 'Sync now a moment after the last run runs nothing, and says why');
+  letSyncNowRun();
+  await of.reload();
   await of.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click();
   await of.getByText('ServiceMinder did not accept the API key.', { exact: false }).first().waitFor({ timeout: 90000 });
   await of.reload();
   check(/update did not work: ServiceMinder did not accept the API key/.test(await of.getByTestId('sync-bar').innerText()), 'a wrong key: "ServiceMinder did not accept the API key", with what to do');
+  check((await of.getByTestId('sync-bar').innerText()).includes('Koala does not try this key again on its own'), 'and that Koala does not try that key again on its own');
+  psql("update appointment_sync_state set last_success_at = now() - interval '2 hours', last_finished_at = now() - interval '2 hours'");
+  check(psql("select appointment_sync_claim('open', 3600, 300, 300) is null and appointment_sync_claim('cron', 900, 0, 300) is null") === 't', 'a refused key: no app opening and no nightly run tries it again, hours later');
   await of.screenshot({ path: SHOTS + '57-schedule-sync-error.png', fullPage: true });
   check(apptState() === before, 'no appointment changed');
   check(psql("select count(*) from audit_log where action = 'appointments.sync' and context->>'error_kind' in ('unavailable', 'bad_key')") === '2', 'both failures are audited, by kind');
@@ -5257,6 +5272,7 @@ step("automatic updates: ServiceMinder's download changed: a test, then Turn on 
 {
   const before = apptState();
   await smControl({ scenario: { dropColumns: ['Notes'] } });
+  letSyncNowRun();
   await ap.goto(BASE + '/appointments/import');
   const conn = ap.getByTestId('serviceminder-connect');
   await conn.getByRole('button', { name: 'Sync now' }).click();
@@ -5304,6 +5320,7 @@ step('automatic updates: opening the app runs an update once the last one is ove
 
 step('automatic updates: the office chooses for the names new in ServiceMinder; the update applies them');
 {
+  letSyncNowRun();
   await of.goto(BASE + '/appointments/import');
   const choices = of.getByTestId('serviceminder-choices');
   await choices.waitFor();
