@@ -71,12 +71,13 @@ whole picture, and each case the reviews raised with the test that shows it.)
 - **Jobs come from ServiceMinder.** Each install booked in ServiceMinder is a job on Jobs and on
   the crew app ("Booked in ServiceMinder"). Bookings of the same ServiceMinder customer and
   service at the same house (unit included) within 7 days of one another are one job: a
-  multi-day install, a weekend or holiday between its days, a second crew. An import puts its
-  bookings on jobs when it is saved, oldest first, so the file's row order never matters. A
+  multi-day install, a weekend or holiday between its days, a second crew. An import (by hand, or
+  an automatic update) puts its bookings on jobs when it is saved, oldest first, so the file's row
+  order never matters. A
   completed job, or one the office cancelled, never takes a new booking: a return visit is a job
   of its own. The date, days and crew follow the bookings and are read-only in Koala (change
-  them in ServiceMinder, then import). A booking that lasts "2 days" is two days; a Friday and a
-  Monday are a Friday and a Monday.
+  them in ServiceMinder: they come in with the next update or import). A booking that lasts "2
+  days" is two days; a Friday and a Monday are a Friday and a Monday.
 - **When ServiceMinder changes.** Before the crew starts, the job follows the booking. After the
   crew started, the job keeps its dates and the office sees "Booking moved". A booking removed in
   ServiceMinder cancels a job not started (it comes back if the booking does, or if the install is
@@ -127,11 +128,14 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    connection** (the import's preview of the days an update covers, 14 back to 180 ahead; nothing
    is saved), then **Turn on
    automatic updates**.
-3. From then on an update runs when anyone opens the app and the last one is over 15 minutes old
+3. From then on an update runs when anyone opens the app and the last one is over an hour old
    (one at a time), every night as a backstop, and on **Sync now**. The Schedule page says
    "Last updated 10:32 AM", anything that went wrong in plain words, and names new in ServiceMinder
    that need a choice (never guessed). Updates read 14 days back to 180 days ahead through the same
    import as the CSV, and mark an appointment removed only when they know they read everything.
+4. Synced installs become jobs, as after a manual import: a new install is a job on Jobs and the
+   crew's phone, a moved booking moves its job, and a booking ServiceMinder no longer has cancels a
+   job no crew started (a started one is flagged).
 - Where: `lib/appointments/sync/`, `app/appointments/import/ServiceMinderConnect.tsx`,
   `app/appointments/SyncBar.tsx`, `supabase/migrations/20261206000001_serviceminder_sync.sql`.
 

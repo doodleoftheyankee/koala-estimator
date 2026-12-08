@@ -4,7 +4,17 @@ Koala reads the booked appointments from ServiceMinder on its own, so nobody dow
 appointment CSV and imports it by hand. Every update goes through the same import as the CSV
 (the same reader, the same saved choices, the same database import), so it gives exactly what a
 manual import of a download for the same days gives. The manual import on
-**Appointments → Import from ServiceMinder** still works, any time.
+**Schedule → Import from ServiceMinder** still works, any time.
+
+**Synced installs become jobs.** When installs are scheduled in ServiceMinder (the booked jobs
+setting, `docs/booked-jobs.md`; on in production), each install an update brings in is a job on
+**Jobs** and on the crew's phone, as after a manual import: the same rules, run by the same database
+trigger when the update is saved. A date, crew or length ServiceMinder changed moves the job. A
+booking ServiceMinder no longer has cancels a job no crew started (a started job, or one with the
+crew's hours on it, stays and is flagged "Booking removed"), and it comes back if the booking does.
+The days of one install that come in over several updates are one job. An update with nothing new
+changes no job. Only an update whose data is complete marks a booking removed, so an update that
+could not read everything never cancels a job.
 
 ## For the owner: turning it on (about 5 minutes)
 
@@ -13,7 +23,7 @@ manual import of a download for the same days gives. The manual import on
 2. **Find a ServiceMinder user id.** The downloads run as a ServiceMinder user who is allowed to see
    **Reports** (the owner's own user is fine). Control Panel → **Users** → open that user: the id is
    in the page's address (…/User/1234) or on the user's details.
-3. **Paste them in Koala.** Appointments → **Import from ServiceMinder** → **Connect ServiceMinder**:
+3. **Paste them in Koala.** Schedule → **Import from ServiceMinder** → **Connect ServiceMinder**:
    paste the API key and the user id, tap **Save**. Koala locks the key on the server; from then on
    it shows only its last 4 characters ("the key ending in 3333").
 4. **Test connection.** Koala asks ServiceMinder for the days an update covers (14 days back to 180
@@ -68,7 +78,7 @@ sees these buttons.
 
 - **When it runs.** When anyone on the team opens a page of the app (any page, the field app or the
   crew app) and the last successful update is more than an hour old; once a night (the nightly job at
-  07:15 UTC) as a backstop; and whenever the owner or the office taps **Sync now** (on Appointments,
+  07:15 UTC) as a backstop; and whenever the owner or the office taps **Sync now** (on the Schedule,
   or on the import page). A phone that just sits on the field or crew app does not start updates:
   the app's own download of its list every minute never asks ServiceMinder for anything
   (ServiceMinder's API guidelines: no calls on every refresh, whether or not anyone is looking). Only
@@ -89,9 +99,10 @@ sees these buttons.
   kept for about a day (longer than the longest wait before the next update), and asked for again
   only when it is older or ServiceMinder no longer has it. The same goes for a page of a big
   download, so the newest bookings (the highest numbers, on the last page) always come in.
-- **Where to see it.** The Appointments page (owner and office) says "Last updated 10:32 AM", what
+- **Where to see it.** The Schedule page (owner and office) says "Last updated 10:32 AM", what
   went wrong with the latest update in plain words, and which names need a choice. The office sees
-  the same status on the import page, never the key.
+  the same status on the import page, never the key. The jobs an update made or moved are on
+  **Jobs** and on the crews' phones (their next sync, within a minute), as after a manual import.
 - **Which days.** From 14 days back to 180 days ahead (business days, Eastern unless the business's
   time zone is set). Appointments on other days are left alone, except a booking Koala has on those
   days that ServiceMinder moved to another day (a customer who postponed to next summer): it is
@@ -159,11 +170,33 @@ sees these buttons.
 | Not on this copy of the app | A preview (or another copy that shares the live database) never connects, tests or runs updates. Use the live app. |
 | The saved ServiceMinder key cannot be read | `SERVICEMINDER_KEY_SECRET` was changed. Paste the key again (**Replace key**), test, turn on. |
 
+## Release notes
+
+- **New:** automatic appointment updates from ServiceMinder (this page). The owner connects once;
+  updates run when someone opens the app, every night, and on **Sync now**.
+- **Synced installs become jobs.** With installs scheduled in ServiceMinder (booked jobs, released
+  just before this), an update makes, moves and cancels jobs exactly as a manual import does: a new
+  install is a job, a moved booking moves its job, a removed booking cancels a job no crew started.
+  The release check runs the first update over production's bookings: they come back unchanged and
+  the 8 jobs stay as they are.
+- **Crew status and updates.** `crew_set_job_status` now takes the booked jobs lock first, so a
+  crew's Complete at the moment an update changes that job's booking no longer fails (before, the
+  database stopped one of the two). Nothing else changes for the crews.
+- **The manual import** still works, any time, with the same result.
+
 ## Setting it up (whoever runs Vercel and Supabase)
 
-1. **Database.** Apply `supabase/migrations/20261206000001_serviceminder_sync.sql` in Supabase
-   (SQL Editor) **before** merging the code. It only adds tables and functions; the live app works
-   the same with it applied, and running it twice changes nothing.
+1. **Database.** In Supabase (SQL Editor), **before** merging the code, in this order:
+   `supabase/migrations/20261205000001_booked_jobs.sql` and `20261205000002_visit_links.sql` (they
+   ship with booked jobs: skip them if that release already applied them), then
+   `20261206000001_serviceminder_sync.sql`. The sync migration adds tables and functions, and
+   changes one function: `crew_set_job_status` takes the booked jobs lock before the job's row, the
+   order an import's trigger takes them in. The live app works the same with it applied, and
+   running it twice changes nothing. Then check (expected values for production with booked jobs
+   released: 8 jobs, one per booked install):
+   `select count(*) from jobs` (8);
+   `select count(*) from appointments a where a.kind = 'install' and a.status = 'scheduled' and not exists (select 1 from job_bookings b where b.appointment_id = a.id)` (0);
+   `select source, connected, auto_sync from appointment_sync_state` (serviceminder, false, false).
 2. **Vercel → Project → Settings → Environment Variables**, for **Production only, never Preview**:
    previews use the production database, so a preview must never connect, test or run an update
    (it would record its own errors on the live status, or write the live appointments with code that
@@ -247,6 +280,14 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `run.ts` one update and the test, `sealKey.ts` the key at rest, `status.ts` the words, `server.ts`
   the live wiring), `app/appointments/import/ServiceMinderConnect.tsx` and `syncActions.ts`,
   `app/appointments/SyncBar.tsx`, the nightly cron (`app/api/cron/nightly`).
+- Jobs: an update writes appointments only through `appointments_apply_sync`, which calls
+  `appointments_apply_import`, so the booked jobs trigger (`appointments_booked_job`, deferred to
+  commit, security definer) makes and moves the jobs as for a manual import, under the service
+  role too. Lock order: the import's advisory lock, then (at commit) the booked jobs lock, then the
+  jobs' rows; no booked jobs function takes the import's lock, and `crew_set_job_status` takes the
+  booked jobs lock before the job's row. `tests/sql/91_sync_jobs_seam.test.sql` sends the same
+  bookings both ways and checks the jobs match, and runs a Complete and an update at the same
+  moment (two sessions, through dblink).
 - Database: `supabase/migrations/20261206000001_serviceminder_sync.sql`
   (`serviceminder_connection`, `appointment_sync_state`, the lock `appointment_sync_claim` /
   `appointment_sync_finish`, which counts failures in a row in `failures`: the claim makes a run that
