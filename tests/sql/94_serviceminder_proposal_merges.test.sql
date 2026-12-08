@@ -8,10 +8,13 @@
 --     order) with a proposal sold on another job: it stays counted where it is sold, and one that
 --     goes with sales on two jobs is listed on both, counted on neither, until the office chooses;
 --   * a proposal whose details ServiceMinder refuses is remembered (how many times, when), and one
---     that a complete full read no longer lists is gone: its lines are not asked for again.
+--     that a complete full read no longer lists is gone: its lines are not asked for again;
+--   * two jobs made one, then parted again (the office's Split, a second crew's day split off when
+--     the first crew taps Complete, a booking cancelled and booked again): each sale goes with the
+--     bookings of its own install, never stays counted on the other job, never sends its crew there.
 -- Made-up customers, streets and 555 numbers; the owner's sample numbers (4,510.00). No quote,
 -- appointment, job or booking changes from the proposals (md5 of every row). Every id here is new:
--- bookings 94xx on a source of their own (serviceminder.pmtest), customers PM-7xx, proposals 940xx.
+-- bookings 94xx on a source of their own (serviceminder.pmtest), customers PM-7xx, proposals 940xx and 941xx.
 
 \set owner  '00000000-0000-0000-0000-000000000da1'
 \set office '00000000-0000-0000-0000-000000000da2'
@@ -150,6 +153,15 @@ end $$;
 create function pg_temp.counted_once() returns boolean language sql as $$
   select not exists (select proposal_id from serviceminder_job_sold_base where in_total group by proposal_id having count(*) > 1)
 $$;
+-- Every proposal Koala has but these, as a list sends them again unchanged (no lines): what the rest
+-- of a complete full read carries.
+create function pg_temp.listed_all(p_except bigint[]) returns jsonb language sql as $$
+  select coalesce(jsonb_agg((to_jsonb(p) - 'lines_read' - 'lines_hash' - 'details_at' - 'first_seen_at' - 'updated_at' - 'seen_at'
+                                         - 'details_refusals' - 'details_refused_at' - 'gone_at')
+                            || jsonb_build_object('client_url', u.client_url, 'lines', null) order by p.id), '[]')
+    from serviceminder_proposals p left join serviceminder_proposal_urls u on u.proposal_id = p.id
+   where not (p.id = any (p_except))
+$$;
 
 -- The bookings: each install a booked job of its own.
 select pg_temp.pm_book('9401', 'PM-701', 10, '14 Invented Way');    -- A: the attic install (stays when the two become one)
@@ -231,6 +243,19 @@ do $$ begin
   assert pg_temp.counted_once(), 'no proposal counted twice';
   assert pg_temp.rows_md5() = current_setting('pm.rows'), 'no quote, appointment, job or booking changed by the proposals';
 end $$;
+
+-- A sale kept from the merge with no bookings recorded (a database that ran an earlier copy of the
+-- migration) stays where it is.
+select set_config('pm.a1_bookings', (select booking_ids::text from serviceminder_job_proposals where proposal_id = 94001), false);
+update serviceminder_job_proposals set booking_ids = null where proposal_id = 94001;
+select pg_temp.apply('[]') as a5 \gset
+do $$ begin
+  assert current_setting('pm.a1_bookings') = (select array[a.id]::text from appointments a where a.source = 'serviceminder.pmtest' and a.external_id = '9401'),
+    'the attic sale recorded the attic booking as its install: ' || current_setting('pm.a1_bookings');
+  assert pg_temp.links('9401') = '94001:sold:koala,94002:sold:koala' and pg_temp.sold_total('9401') = 3900.00,
+    'kept beside the other, as before: ' || pg_temp.links('9401');
+end $$;
+update serviceminder_job_proposals set booking_ids = current_setting('pm.a1_bookings')::uuid[] where proposal_id = 94001;
 
 -- ---------------------------------------------------------------------------
 -- B. Koala sold one proposal on each install (no office choice): the one job keeps both
@@ -381,6 +406,208 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- G. Two jobs made one, then the office splits the crawl space booking off again (Split): each sale
+--    goes back with the bookings of its own install
+-- ---------------------------------------------------------------------------
+select pg_temp.pm_book('9411', 'PM-711', 10, '30 Invented Way');    -- the attic
+select pg_temp.pm_book('9412', 'PM-711', 25, '30 Invented Way');    -- the crawl space
+select pg_temp.pm_import() is not null as booked_g \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(94111, 'PM-711', current_date - 10, '30 Invented Way', pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'),
+  pg_temp.pr(94112, 'PM-711', null, '30 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as g1 \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(94112, 'PM-711', current_date - 2, '30 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as g2 \gset
+do $$ begin
+  assert pg_temp.links('9411') = '94111:sold:koala' and pg_temp.links('9412') = '94112:sold:koala',
+    'one sale on each install: ' || pg_temp.links('9411') || ' / ' || pg_temp.links('9412');
+end $$;
+-- ServiceMinder moves the crawl space to the day after the attic: one job with both sales.
+select pg_temp.pm_book('9412', 'PM-711', 11, '30 Invented Way');
+select pg_temp.pm_import() is not null as merged_g \gset
+select pg_temp.apply('[]') as g3 \gset
+do $$ begin
+  assert pg_temp.job_of('9411') = pg_temp.job_of('9412'), 'one job';
+  assert pg_temp.links('9411') = '94111:sold:koala,94112:sold:koala' and pg_temp.sold_total('9411') = 3900.00,
+    'both sales on the one job: ' || pg_temp.links('9411');
+end $$;
+-- The office makes the crawl space booking a job of its own again.
+select set_config('request.jwt.claim.sub', :'office', false);
+set role authenticated;
+select split_job_booking(pg_temp.job_of('9411'), (select id from appointments where source = 'serviceminder.pmtest' and external_id = '9412')) is not null as split_g \gset
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+select set_config('pm.rows', pg_temp.rows_md5(), false);
+select pg_temp.apply('[]') as g4 \gset
+do $$ begin
+  assert pg_temp.job_of('9411') <> pg_temp.job_of('9412'), 'two jobs again';
+  assert pg_temp.links('9411') = '94111:sold:koala' and pg_temp.sold_total('9411') = 2700.00,
+    'the attic job keeps the attic sale only: ' || pg_temp.links('9411') || ' ' || coalesce(pg_temp.sold_total('9411')::text, 'no total');
+  assert pg_temp.links('9412') = '94112:sold:koala' and pg_temp.sold_total('9412') = 1200.00,
+    'the crawl space sale goes with its booking: ' || pg_temp.links('9412') || ' ' || coalesce(pg_temp.sold_total('9412')::text, 'no total');
+  assert pg_temp.crew_scope('9411') = 'Fiberglass Attic 1050SQFT', 'the attic crew sees the attic only: ' || pg_temp.crew_scope('9411');
+  assert pg_temp.crew_scope('9412') = 'Closed Cell 2" LP Crawl space walls 210SQFT', 'the crawl space crew sees its own scope: ' || pg_temp.crew_scope('9412');
+  assert pg_temp.office_sold('9411') = '94111:sold:true' and pg_temp.office_sold('9412') = '94112:sold:true',
+    'the Jobs list counts each once: ' || pg_temp.office_sold('9411') || ' / ' || pg_temp.office_sold('9412');
+  assert not exists (select 1 from serviceminder_job_proposals where proposal_id in (94111, 94112) and merged_at is not null),
+    'neither is kept from the merge any more';
+  assert pg_temp.counted_once(), 'no proposal counted twice';
+  assert pg_temp.rows_md5() = current_setting('pm.rows'), 'no quote, appointment, job or booking changed by the proposals';
+end $$;
+select pg_temp.apply('[]') as g5 \gset
+do $$ begin
+  assert pg_temp.links('9411') = '94111:sold:koala' and pg_temp.links('9412') = '94112:sold:koala',
+    'and the update after that: ' || pg_temp.links('9411') || ' / ' || pg_temp.links('9412');
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- H. Two crews' installs made one job, then Crew A taps Complete: Crew B's later day goes to a job of
+--    its own (split_booked_job), and its sale with it
+-- ---------------------------------------------------------------------------
+insert into crews (id, name, size, blended_hourly_cost) values ('dae00000-0000-0000-0000-00000000000b', 'Crew PM-B', 2, 35);
+select pg_temp.pm_book('9413', 'PM-712', 10, '32 Invented Way');    -- the attic, Crew A
+select pg_temp.pm_book('9414', 'PM-712', 25, '32 Invented Way');    -- the crawl space, Crew B
+update pm_file set r = r || '{"crew_id": "dae00000-0000-0000-0000-00000000000b"}' where ext = '9414';
+select pg_temp.pm_import() is not null as booked_h \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(94121, 'PM-712', current_date - 10, '32 Invented Way', pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'),
+  pg_temp.pr(94122, 'PM-712', null, '32 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as h1 \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(94122, 'PM-712', current_date - 2, '32 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as h2 \gset
+do $$ begin
+  assert pg_temp.links('9413') = '94121:sold:koala' and pg_temp.links('9414') = '94122:sold:koala',
+    'one sale on each install: ' || pg_temp.links('9413') || ' / ' || pg_temp.links('9414');
+end $$;
+-- ServiceMinder moves the attic to today and the crawl space (still Crew B) to tomorrow: one job.
+select pg_temp.pm_book('9413', 'PM-712', 0, '32 Invented Way');
+select pg_temp.pm_book('9414', 'PM-712', 1, '32 Invented Way');
+update pm_file set r = r || '{"crew_id": "dae00000-0000-0000-0000-00000000000b"}' where ext = '9414';
+select pg_temp.pm_import() is not null as merged_h \gset
+select pg_temp.apply('[]') as h3 \gset
+do $$ begin
+  assert pg_temp.job_of('9413') = pg_temp.job_of('9414'), 'one job';
+  assert pg_temp.links('9413') = '94121:sold:koala,94122:sold:koala' and pg_temp.sold_total('9413') = 3900.00,
+    'both sales on the one job: ' || pg_temp.links('9413');
+end $$;
+-- Crew A's lead starts and completes the attic today.
+select set_config('request.jwt.claim.sub', :'crewa', false);
+set role authenticated;
+select crew_set_job_status(pg_temp.job_of('9413'), 'in_progress') is not null as started_h \gset
+select crew_set_job_status(pg_temp.job_of('9413'), 'completed') is not null as completed_h \gset
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+select set_config('pm.rows', pg_temp.rows_md5(), false);
+select pg_temp.apply('[]') as h4 \gset
+do $$ begin
+  assert pg_temp.job_of('9413') <> pg_temp.job_of('9414'), 'Crew B''s day is a job of its own';
+  assert (select status from jobs where id = pg_temp.job_of('9413')) = 'completed', 'the attic job is completed';
+  assert pg_temp.links('9413') = '94121:sold:koala' and pg_temp.sold_total('9413') = 2700.00,
+    'the completed attic job keeps the attic sale only: ' || pg_temp.links('9413') || ' ' || coalesce(pg_temp.sold_total('9413')::text, 'no total');
+  assert pg_temp.links('9414') = '94122:sold:koala' and pg_temp.sold_total('9414') = 1200.00,
+    'Crew B''s job has the crawl space sale: ' || pg_temp.links('9414') || ' ' || coalesce(pg_temp.sold_total('9414')::text, 'no total');
+  assert pg_temp.crew_scope('9413') = 'Fiberglass Attic 1050SQFT', 'Crew A sees the attic only: ' || pg_temp.crew_scope('9413');
+  assert pg_temp.counted_once(), 'no proposal counted twice';
+  assert pg_temp.rows_md5() = current_setting('pm.rows'), 'no quote, appointment, job or booking changed by the proposals';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- I. Part A's one job: ServiceMinder cancels the crawl space booking, then books it again three weeks
+--    later as an install of its own. The crawl space sale leaves with its booking; the attic job is
+--    back to the attic sale, and the new booking's job gets the crawl space sale.
+-- ---------------------------------------------------------------------------
+delete from pm_file where ext = '9402';
+select pg_temp.pm_import() is not null as cancelled_i \gset
+select set_config('pm.rows', pg_temp.rows_md5(), false);
+select pg_temp.apply('[]') as i1 \gset
+do $$ begin
+  assert (select status from appointments where source = 'serviceminder.pmtest' and external_id = '9402') = 'removed', 'the crawl space booking is cancelled';
+  assert pg_temp.links('9401') = '94001:sold:koala' and pg_temp.sold_total('9401') = 2700.00,
+    'the attic job is back to the attic sale: ' || pg_temp.links('9401') || ' ' || coalesce(pg_temp.sold_total('9401')::text, 'no total');
+  assert pg_temp.office_sold('9401') = '94001:sold:true', 'the Jobs list counts the attic only: ' || pg_temp.office_sold('9401');
+  assert pg_temp.crew_scope('9401') = 'Fiberglass Attic 1050SQFT', 'the crew sees the attic only: ' || pg_temp.crew_scope('9401');
+  assert not exists (select 1 from serviceminder_job_proposals where proposal_id = 94002), 'the crawl space sale is on no job while its install is cancelled';
+  assert pg_temp.rows_md5() = current_setting('pm.rows'), 'no quote, appointment, job or booking changed by the proposals';
+end $$;
+select pg_temp.pm_book('9420', 'PM-701', 32, '14 Invented Way');
+select pg_temp.pm_import() is not null as rebooked_i \gset
+select set_config('pm.rows', pg_temp.rows_md5(), false);
+select pg_temp.apply('[]') as i2 \gset
+do $$ begin
+  assert pg_temp.job_of('9420') <> pg_temp.job_of('9401'), 'the new booking is a job of its own';
+  assert pg_temp.links('9401') = '94001:sold:koala' and pg_temp.sold_total('9401') = 2700.00,
+    'the attic job keeps 2,700.00: ' || pg_temp.links('9401');
+  assert pg_temp.links('9420') = '94002:sold:koala' and pg_temp.sold_total('9420') = 1200.00,
+    'the new booking''s job gets the crawl space sale: ' || pg_temp.links('9420') || ' ' || coalesce(pg_temp.sold_total('9420')::text, 'no total');
+  assert pg_temp.crew_scope('9420') = 'Closed Cell 2" LP Crawl space walls 210SQFT', 'its crew sees the crawl space: ' || pg_temp.crew_scope('9420');
+  assert pg_temp.counted_once(), 'no proposal counted twice';
+  assert pg_temp.rows_md5() = current_setting('pm.rows'), 'no quote, appointment, job or booking changed by the proposals';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- J. The same with the attic accepted first: once the crawl space booking is cancelled, the attic job
+--    has two accepted proposals and no other install. As when the crawl space was a job of its own
+--    and ServiceMinder cancelled it: Koala cannot tell, so it guesses nothing (possible), never counts
+--    the crawl space on the attic job, and never sends the attic crew to it.
+-- ---------------------------------------------------------------------------
+select pg_temp.pm_book('9415', 'PM-713', 10, '34 Invented Way');    -- the attic
+select pg_temp.pm_book('9416', 'PM-713', 25, '34 Invented Way');    -- the crawl space
+select pg_temp.pm_import() is not null as booked_j \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(94131, 'PM-713', current_date - 10, '34 Invented Way', pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT'), '{"title": "Attic"}'),
+  pg_temp.pr(94132, 'PM-713', null, '34 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as j1 \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(94132, 'PM-713', current_date - 2, '34 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}', current_date - 6))) as j2 \gset
+select pg_temp.pm_book('9416', 'PM-713', 11, '34 Invented Way');
+select pg_temp.pm_import() is not null as merged_j \gset
+select pg_temp.apply('[]') as j3 \gset
+do $$ begin
+  assert pg_temp.job_of('9415') = pg_temp.job_of('9416') and pg_temp.links('9415') = '94131:sold:koala,94132:sold:koala', 'one job, both sales: ' || pg_temp.links('9415');
+end $$;
+delete from pm_file where ext = '9416';
+select pg_temp.pm_import() is not null as cancelled_j \gset
+select pg_temp.apply('[]') as j4 \gset
+do $$ begin
+  assert coalesce(pg_temp.sold_total('9415'), 0) <> 3900.00 and pg_temp.office_sold('9415') !~ '94132:sold',
+    'the cancelled crawl space is not counted on the attic job: ' || pg_temp.links('9415');
+  assert pg_temp.crew_scope('9415') !~ 'Crawl', 'and its crew is not sent to the crawl space: ' || pg_temp.crew_scope('9415');
+  assert pg_temp.links('9415') = '94131:possible:koala,94132:possible:koala', 'the office is asked which one: ' || pg_temp.links('9415');
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- K. One sale only: the crawl space job's sale goes onto the one job when the two merge, and back
+--    with its booking when the office splits it off again
+-- ---------------------------------------------------------------------------
+select pg_temp.pm_book('9417', 'PM-714', 10, '36 Invented Way');    -- the attic, no proposal yet
+select pg_temp.pm_book('9418', 'PM-714', 25, '36 Invented Way');    -- the crawl space
+select pg_temp.pm_import() is not null as booked_k \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(94141, 'PM-714', current_date - 2, '36 Invented Way', pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'), '{"title": "Crawl space"}'))) as k1 \gset
+select pg_temp.choose('9417', 94141, 'not_this_job') as k2 \gset
+do $$ begin
+  assert pg_temp.links('9417') = '94141:not_this_job:office' and pg_temp.links('9418') = '94141:sold:koala',
+    'the crawl space sale on its own job: ' || pg_temp.links('9417') || ' / ' || pg_temp.links('9418');
+end $$;
+select pg_temp.pm_book('9418', 'PM-714', 11, '36 Invented Way');
+select pg_temp.pm_import() is not null as merged_k \gset
+select pg_temp.apply('[]') as k3 \gset
+do $$ begin
+  assert pg_temp.job_of('9417') = pg_temp.job_of('9418') and pg_temp.links('9417') = '94141:sold:koala' and pg_temp.sold_total('9417') = 1200.00,
+    'one job with the crawl space sale: ' || pg_temp.links('9417');
+end $$;
+select set_config('request.jwt.claim.sub', :'office', false);
+set role authenticated;
+select split_job_booking(pg_temp.job_of('9417'), (select id from appointments where source = 'serviceminder.pmtest' and external_id = '9418')) is not null as split_k \gset
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+select pg_temp.apply('[]') as k4 \gset
+do $$ begin
+  assert pg_temp.job_of('9417') <> pg_temp.job_of('9418'), 'two jobs again';
+  assert pg_temp.links('9417') = '(none)' and pg_temp.sold_total('9417') is null, 'the attic job has no sale: ' || pg_temp.links('9417');
+  assert pg_temp.links('9418') = '94141:sold:koala' and pg_temp.sold_total('9418') = 1200.00,
+    'the crawl space sale went back with its booking: ' || pg_temp.links('9418');
+  assert pg_temp.crew_scope('9417') = '(none)', 'the attic crew is not sent to the crawl space: ' || pg_temp.crew_scope('9417');
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- F. Details ServiceMinder refuses: remembered; a proposal a complete full read no longer lists is gone
 -- ---------------------------------------------------------------------------
 select pg_temp.apply(jsonb_build_array(
@@ -397,11 +624,11 @@ do $$ begin
     'each refusal remembered, nothing gone yet';
 end $$;
 -- A complete full read, started after both were last seen, that lists the second one again (its
--- details refused again), not the first.
+-- details refused again) and every other proposal Koala has, not the first.
 select clock_timestamp() as full_since \gset
-select pg_temp.apply(jsonb_build_array(
+select pg_temp.apply(pg_temp.listed_all(array[94051, 94052]) || jsonb_build_array(
   pg_temp.pr(94052, 'PM-707', current_date - 3, '26 Invented Way', null, '{"title": "Lines not read yet either"}')),
-  jsonb_build_object('details_refused', jsonb_build_array(94052), 'full_read_since', :'full_since')) as f3 \gset
+  jsonb_build_object('details_refused', jsonb_build_array(94052), 'full_read_since', :'full_since', 'window_from', current_date - 180)) as f3 \gset
 select set_config('pm.f3', :'f3', false);
 do $$ begin
   assert (select gone_at is not null and details_refusals = 1 from serviceminder_proposals where id = 94051),
