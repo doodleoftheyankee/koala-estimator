@@ -195,8 +195,11 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   guesses. ServiceMinder's appointment list names, for each appointment, the customer proposal it
   was booked from (`RootProposalId`). Each update reads it for the update's days (the same days as
   the appointments) and keeps it, one row per booking. A job's proposals are:
-  - the proposal each booking it holds was booked from (a booking the job holds: still booked, or
-    any once the crew started the job). Two days booked from one proposal show it once;
+  - the proposal each booking it holds was booked from. A booking the job holds is one still
+    booked. Once the crew started the job, it also holds a day ServiceMinder cancelled after the
+    crew tapped Start, if that day is on or before the day of the tap: the work on it was begun. A
+    day cancelled for later than that, or before the tap, is no day of the work: its proposal leaves
+    the job, as the day leaves the crew's card. Two days booked from one proposal show it once;
   - the proposals the office used for the job (below).
 
   Their change orders and bundled proposals come with them, and count only once the customer
@@ -232,8 +235,10 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   its lines, its price, the crew's scope. **No proposal for this job** says there is none (a return
   trip, a warranty visit): the Jobs list stops asking. A job that has a proposal lists the customer's
   other accepted proposals on no job as **Also accepted**, each with **Use for this job** (an add-on
-  proposal that is not a change order), without asking. The office can **Remove** its own choice;
-  ServiceMinder's record is not the office's to remove. Only the owner and the office choose, only
+  proposal that is not a change order), without asking. The office can **Remove** its own choice:
+  it is off the job for good. A day of the job ServiceMinder cancelled and books again, or the
+  crew's Start, never brings it back. It stays only on another job that shows it now (the same
+  install split in two). ServiceMinder's record is not the office's to remove. Only the owner and the office choose, only
   an accepted proposal ServiceMinder still has, of the job's customer, and not a change order or a
   bundled one (those come with their proposal). A proposal already on another live job is refused
   with a plain message naming that job's day: open that job first. Every choice is in the audit log.
@@ -542,7 +547,8 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   the job held and the customer's contact id, written only by `serviceminder_office_choose` and
   `serviceminder_office_remove`; `serviceminder_root_refusals`, a root Koala does not have yet whose
   details ServiceMinder refused. A job's proposals are views, nothing stored per job and no trigger:
-  `serviceminder_held_bookings` (the bookings each live job holds: still booked, or any once started),
+  `serviceminder_held_bookings` (the bookings each live job holds: still booked, or, once started,
+  a day taken off after the Start that is on or before the day of the Start),
   `serviceminder_job_mains` (the roots of those bookings, of the bookings' customer, and the office's
   choices on any of them), `serviceminder_job_tree` (with change orders and bundled proposals,
   `in_scope` once accepted, and `in_total` on the job with the earliest first day only: counted once),

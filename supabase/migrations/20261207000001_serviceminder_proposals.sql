@@ -42,7 +42,8 @@
 -- runs on jobs or bookings. So merges, splits, a crew's Complete, a second crew, cancels and
 -- rebooks, and moves of day or house need no code of their own:
 --   * serviceminder_held_bookings: the bookings each live job holds (not cancelled; still booked,
---     or any once the job is started: booked_job_first_day's rule), each with its customer and day.
+--     or, once the job is started, a day ServiceMinder took off after the Start whose work was begun:
+--     on or before the day of the Start), each with its customer and day.
 --   * A job's proposals (serviceminder_job_mains): the distinct root proposals of the bookings it
 --     holds (a proposal of another customer than the booking's is not one), and the office's
 --     choices on it.
@@ -306,7 +307,7 @@ create table if not exists serviceminder_job_choices (
 );
 comment on table serviceminder_job_choices is
   'The owner''s or the office''s choice for a booked job: this proposal is the job''s (Use for this job), or none is (proposal_id null: No proposal for this job). Kept on the bookings the job held then and the customer''s ServiceMinder contact id: it is on whichever live job holds any of those bookings while they are that customer''s, else on none. Written only by serviceminder_office_choose and serviceminder_office_remove; no signed-in user reads it directly.';
-comment on column serviceminder_job_choices.booking_ids is 'The bookings the job held when the office chose (still booked, or any once the job was started).';
+comment on column serviceminder_job_choices.booking_ids is 'The bookings the job held when the office chose (serviceminder_held_bookings). The office''s Remove leaves only those another live job holds and shows the choice on.';
 comment on column serviceminder_job_choices.contact_id is 'The customer''s ServiceMinder contact id: the choice holds while those bookings are this customer''s.';
 create index if not exists serviceminder_job_choices_bookings_idx on serviceminder_job_choices using gin (booking_ids);
 create index if not exists serviceminder_job_choices_proposal_idx on serviceminder_job_choices (proposal_id) where proposal_id is not null;
@@ -380,8 +381,11 @@ grant execute on function serviceminder_crew_text(text) to authenticated, servic
 -- views below and the server's functions only: no signed-in user reads them. (A signed-in user who
 -- reads a view below runs the functions it calls, so those are ones signed-in users may run.)
 -- -----------------------------------------------------------------------------
--- The bookings each live job holds: still booked, or any once the job is started (as
--- booked_job_first_day counts a job's days). A cancelled job holds none.
+-- The bookings each live job holds: still booked; or, once the crew started the job, one
+-- ServiceMinder no longer books whose work was begun: it was still booked when the crew tapped Start
+-- (ServiceMinder took it off after: appointments.updated_at, when an import last changed it) and its
+-- day is on or before the day of the tap. A day cancelled for later than that (or before the tap) is
+-- no day of the work, as main's crew card drops it. A cancelled job holds none.
 create or replace view serviceminder_held_bookings as
 select b.job_id, b.appointment_id as booking_id,
        case when split_part(a.source, '.', 1) = 'serviceminder' then nullif(btrim(a.external_contact_id), '') end as contact_id,
@@ -389,9 +393,12 @@ select b.job_id, b.appointment_id as booking_id,
   from job_bookings b
   join jobs j on j.id = b.job_id
   join appointments a on a.id = b.appointment_id
- where j.status <> 'cancelled' and (j.started_at is not null or booking_is_active(a));
+ where j.status <> 'cancelled'
+   and (booking_is_active(a)
+        or (j.started_at is not null and a.updated_at >= j.started_at
+            and (a.starts_at at time zone business_time_zone())::date <= (j.started_at at time zone business_time_zone())::date));
 comment on view serviceminder_held_bookings is
-  'The bookings each live booked job holds (not cancelled; still booked, or any once the job is started), with the booking''s ServiceMinder customer and day. For the views below and the server only.';
+  'The bookings each live booked job holds (not cancelled; still booked, or, once the job is started, one taken off after the Start whose day is on or before the day of the Start: its work was begun), with the booking''s ServiceMinder customer and day. For the views below and the server only.';
 revoke all on table serviceminder_held_bookings from public, anon, authenticated;
 
 -- Each live job's proposals: the root proposal of each booking it holds (ServiceMinder's record; one
@@ -1141,9 +1148,11 @@ comment on function serviceminder_office_choose(uuid, bigint) is
 revoke all on function serviceminder_office_choose(uuid, bigint) from public, anon;
 grant execute on function serviceminder_office_choose(uuid, bigint) to authenticated;
 
--- The office takes its own choice off a job (Remove): the choice leaves the bookings this job holds;
--- with none of its bookings left, it is gone. A choice on another job (the same install split in
--- two) stays there. Audited.
+-- The office takes its own choice off a job (Remove): the choice keeps only the bookings another live
+-- job holds now and shows it on (the same install split in two: it stays there); every other booking
+-- leaves it, this job's own whether it holds them now or not (a day ServiceMinder cancelled that comes
+-- back, or that the job holds again once the crew taps Start, brings nothing back). With none left,
+-- it is gone. Audited.
 create or replace function serviceminder_office_remove(p_job uuid, p_choice uuid) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -1162,7 +1171,8 @@ begin
   end if;
   select * into c from serviceminder_job_choices x where x.id = p_choice for update;
   v_left := array(select b from unnest(c.booking_ids) b
-                   where b not in (select h.booking_id from serviceminder_held_bookings h where h.job_id = p_job)
+                   where b in (select h.booking_id from serviceminder_held_bookings h
+                                where h.job_id <> p_job and h.contact_id = btrim(c.contact_id))
                    order by b);
   if cardinality(v_left) = 0 then
     delete from serviceminder_job_choices where id = p_choice;
@@ -1174,6 +1184,6 @@ begin
   return jsonb_build_object('job_id', p_job, 'proposal_id', c.proposal_id, 'removed', true);
 end $$;
 comment on function serviceminder_office_remove(uuid, uuid) is
-  'The owner''s or the office''s Remove: takes its choice off this job (off the bookings the job holds; gone when none is left). Audited.';
+  'The owner''s or the office''s Remove: takes its choice off this job (it keeps only the bookings another live job holds now and shows it on; gone when none is left). Audited.';
 revoke all on function serviceminder_office_remove(uuid, uuid) from public, anon;
 grant execute on function serviceminder_office_remove(uuid, uuid) to authenticated;

@@ -198,7 +198,7 @@ export interface JobSold {
   reading: boolean;
   /** Nothing counts on it because its proposals count on another job: that job and its first day (sold, never "no quote yet"). */
   countedOn: { jobId: string; day: string | null } | null;
-  /** The job holds a booking (still booked, or any once started) and is not cancelled: only then is a proposal shown on it. */
+  /** The job holds a booking (still booked, or once started a day whose work was begun) and is not cancelled: only then is a proposal shown on it. */
   live: boolean;
   error: string | null;
 }
