@@ -34,7 +34,7 @@ import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImpo
 import { headerKey, parseServiceMinderExport, SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
 import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceMinderList, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
-import { COLUMNS_USED, columnsNotSent, columnsReliedOn, downloadDays, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
+import { COLUMNS_USED, columnsReliedOn, downloadDays, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
 import { openApiKey } from './sealKey';
 import { WAITING_KEEPS } from './status';
 import { previewProposals, runProposalsStep, type ProposalDeps, type ProposalPreview, type ProposalStepOutcome } from '@/lib/proposals/sync';
@@ -309,11 +309,11 @@ async function planRead(
   creds: { apiKey: string; userId: string },
   context: ImportContext,
   got: { csv: string; via: 'download' | 'query'; complete: boolean },
-  input: { window: ImportWindow; timeZone: string; expectedColumns: readonly string[] | null; deadline: number },
+  input: { window: ImportWindow; timeZone: string; expectedColumns: readonly string[] | null; deadline: number; unchecked: boolean },
 ): Promise<Planned> {
   const { saved, profiles, crews, crewMembers } = context;
-  const { window, timeZone, expectedColumns } = input;
-  const on = { window, timeZone, expectedColumns, via: got.via, saved, profiles, crews, crewMembers };
+  const { window, timeZone, expectedColumns, unchecked } = input;
+  const on = { window, timeZone, expectedColumns, via: got.via, saved, profiles, crews, crewMembers, unchecked };
   const first = planSync({ ...on, csv: got.csv });
   if (!first.ok) return first;
   const [existing, removed] = await Promise.all([
@@ -454,19 +454,19 @@ async function update(
   // Complete for every appointment, or only for part of the download (its Ids).
   const whole = got.complete && got.ids === null;
   const base = { via: got.via, complete: whole, pending_download: got.pending };
-  const planned = await planRead(deps, c, ctx.context, got, { window, timeZone: tz, expectedColumns: state?.expected_columns ?? null, deadline });
-  if (!planned.ok) return failed(planned.kind, withListReason(planned.message, got), base);
-  const plan = planned.plan;
-
   // No columns expected yet (the appointment list answered the test that turned updates on): this
   // download is checked as a test would be. Without a column Koala uses, or one of the business's own
   // questions, that the appointments it updates have values for, it would clear them: each keeps what
-  // it has (held, as the list's are), the run says so and learns nothing until a test reads the
-  // download. Else its columns become the ones later updates expect (download_columns).
+  // it has (held, as the list's are; the plan keeps the kind with the people: plan.ts columnsKept),
+  // the run says so and learns nothing until a test reads the download. Else its columns become the
+  // ones later updates expect (download_columns).
   const unchecked = got.via === 'download' && (state?.expected_columns ?? null) === null;
+  const planned = await planRead(deps, c, ctx.context, got, { window, timeZone: tz, expectedColumns: state?.expected_columns ?? null, deadline, unchecked });
+  if (!planned.ok) return failed(planned.kind, withListReason(planned.message, got), base);
+  const plan = planned.plan;
   const updates = new Set(plan.rows.map((r) => r.external_id));
   const updated = planned.existing.filter((e) => updates.has(e.external_id));
-  const columnsKept = unchecked ? columnsNotSent(plan.parse.columns, updated) : [];
+  const columnsKept = plan.columnsKept;
   const questionsKept = unchecked ? questionsNotSent(plan.parse.customColumns, updated) : [];
   const kept = [...columnsKept, ...questionsKept];
   const held: HeldField[] = [...new Set<HeldField>([...plan.notCarried.fields, ...fieldsOf(columnsKept), ...(questionsKept.length ? (['custom_fields'] as const) : [])])];
@@ -631,7 +631,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     const ctx = await deps.store.loadContext();
     if (!ctx.ok) return fail('context_failed', `The team and the saved choices could not be read: ${ctx.error}`);
     const { profiles } = ctx.context;
-    const planned = await planRead(deps, c, ctx.context, got, { window, timeZone: tz, expectedColumns: null, deadline });
+    const planned = await planRead(deps, c, ctx.context, got, { window, timeZone: tz, expectedColumns: null, deadline, unchecked: false });
     if (!planned.ok) return fail(planned.kind, withListReason(planned.message, got));
     const { plan, existing } = planned;
     // What the first update would do with this data, by the update's own rules (runServiceMinderSync).

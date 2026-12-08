@@ -348,6 +348,62 @@ describe('runServiceMinderSync', () => {
     expect(last().error).toMatch(/keeps its people, team member and crew together/);
   });
 
+  // Who is on an install service's booking decides its kind (only the estimator on it: an estimate
+  // visit). Data that keeps who is on each booking, for want of the lead's or the helpers' column,
+  // keeps each one's kind too: never an install made an estimate visit (its job cancelled) or an
+  // estimate visit made an install (a job no crew sees) from the people the data lacks.
+  describe('data without everyone on a booking changes no kind', () => {
+    // 90006 again, as 90015 (only the estimator on it) and 90016 (the estimator leads, Crew A helps).
+    const line = (ext: string, people: string) =>
+      SAMPLE.split(/\r?\n/)
+        .find((l) => l.startsWith('90006,'))!
+        .replace(/^90006,C506/, `${ext},C${ext.slice(2)}`)
+        .replace('Jamie Office,"Kendall Crewman, Taylor Fieldhand"', people);
+    const CSV = `${SAMPLE.trimEnd()}\r\n${line('90015', 'Riley Tester,')}\r\n${line('90016', 'Riley Tester,"Kendall Crewman, Blake Installer"')}\r\n`;
+    const kinds = (rows: readonly { external_id: string; kind: string }[]) => Object.fromEntries(rows.map((r) => [r.external_id, r.kind]));
+    const PEOPLE = ['agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id'];
+    beforeEach(async () => {
+      const { planSync, syncWindow } = await import('./plan');
+      const s = planSync({ csv: CSV, window: syncWindow(NOW, NY), timeZone: NY, saved: SAVED, profiles: TEAM, crews: [CREW_A], crewMembers: [id(2), id(3), id(4)].map((profileId) => ({ crewId: CREW_A.id, profileId })), expectedColumns: null, via: 'download' });
+      if (!s.ok) throw new Error(s.message);
+      store.existing = s.rows.map((r, i) => ({ ...r, id: id(940 + i), source: 'serviceminder', status: 'scheduled' as const }));
+      expect(kinds(store.existing)).toMatchObject({ '90015': 'estimate', '90016': 'install' });
+      mock.set({ csv: CSV });
+    });
+
+    it('the list without the helpers (ServiceMinder would not run the download)', async () => {
+      mock.set({ scenario: { downloadRefused: true, listDrop: ['AdditionalServiceAgents'] } });
+      await runServiceMinderSync('now', deps());
+      expect(last()).toMatchObject({ status: 'ok', via: 'query', error_kind: 'download_fallback' });
+      expect(store.applied[0]!.hold.fields).toEqual(expect.arrayContaining(PEOPLE));
+      expect(kinds(store.applied[0]!.rows)).toEqual(kinds(store.existing));
+    });
+
+    it('the list without the lead (the download was not ready in time)', async () => {
+      mock.set({ scenario: { neverReady: true, listDrop: ['ServiceAgentName'] } });
+      await runServiceMinderSync('now', deps());
+      expect(last()).toMatchObject({ status: 'ok', via: 'query', error_kind: 'download_fallback' });
+      expect(store.applied[0]!.hold.fields).toEqual(expect.arrayContaining(PEOPLE));
+      expect(kinds(store.applied[0]!.rows)).toEqual(kinds(store.existing));
+    });
+
+    it('a first download without the helpers (the test was answered by the list)', async () => {
+      store.state.expected_columns = null;
+      mock.set({ scenario: { dropColumns: ['AdditionalAgents'] } });
+      await runServiceMinderSync('now', deps());
+      expect(last()).toMatchObject({ status: 'partial', via: 'download', error_kind: 'columns_kept', download_columns: null });
+      expect(store.applied[0]!.hold.fields).toEqual(PEOPLE);
+      expect(kinds(store.applied[0]!.rows)).toEqual(kinds(store.existing));
+      // The download with everyone on it: the same kinds, from the people on each.
+      store.applied = [];
+      mock.set({ scenario: { dropColumns: [] } });
+      t += HOUR_LATER;
+      await runServiceMinderSync('now', deps());
+      expect(store.applied[0]!.hold.fields).toEqual([]);
+      expect(kinds(store.applied[0]!.rows)).toEqual(kinds(store.existing));
+    });
+  });
+
   it('data not known to be complete: adds and changes only, and says nothing was marked removed', async () => {
     mock.set({ scenario: { downloadRefused: true, queryPageSize: 4 } });
     const out = await runServiceMinderSync('now', deps());

@@ -7,13 +7,13 @@
 -- moves its job; a booking left out of complete data cancels its job (data not known to be complete
 -- changes no job); a booking listed again brings its job back; a multi-day install whose days come
 -- in over several updates is one job; the same update again changes nothing. What an update holds
--- (a booking changed since its data was asked for, the Ids outside the part of a download it read)
--- leaves its job alone. The locks: an update takes the import's lock, then the booked jobs lock at
--- commit; no booked jobs function takes the import's lock, and crew_set_job_status takes the booked
--- jobs lock before the job's row, so a crew's Complete and an update at the same moment both finish
--- (two sessions, through dblink, where the server has it). With installs not scheduled in
--- ServiceMinder an update makes no job, as an import makes none. No quote and no other source's
--- appointment changes. Made-up people, 555 numbers and example streets only; every id here is new,
+-- (a booking changed since its data was asked for, the Ids outside the part of a download it read,
+-- who is on a booking when the data does not say) leaves its job alone. The locks: an update takes
+-- the import's lock, then the booked jobs lock at commit; no booked jobs function takes the import's
+-- lock, and crew_set_job_status takes the booked jobs lock before the job's row, so a crew's
+-- Complete and an update at the same moment both finish (two sessions, through dblink, where the
+-- server has it). With installs not scheduled in ServiceMinder an update makes no job, as an import
+-- makes none. No quote and no other source's appointment changes. Made-up people, 555 numbers and example streets only; every id here is new,
 -- and the bookings are 20 to 70 days ahead, on sources of their own.
 
 \set owner '00000000-0000-0000-0000-0000000009f1'
@@ -369,7 +369,86 @@ drop schema sj_dblink;
 \endif
 
 -- ---------------------------------------------------------------------------
--- 9. Installs not scheduled in ServiceMinder: an update makes no job, as an import makes none
+-- 9. An update that keeps who is on its bookings (data without the lead's or the helpers' column:
+-- p_hold.fields holds the people, the team member and the crew) changes no job. The update keeps
+-- each booking's kind too (lib/appointments/sync/plan.ts): who is on an install service's booking
+-- decides it, and the data does not say. 9107 is an install the estimator leads with crew A on it;
+-- 9108 is the estimator's visit under an install service. The database keeps no kind: a kind
+-- decided from the people the data lacks would cancel 9107's job, and make 9108 a job no crew sees.
+-- ---------------------------------------------------------------------------
+\set est '00000000-0000-0000-0000-0000000009f4'
+insert into auth.users (id) values (:'est');
+insert into profiles (id, role, full_name) values (:'est', 'estimator', 'Estimator SJ');
+select pg_temp.sj_put('9107', 'k97', 44, 480, 'A', '47 Held Lane');
+select pg_temp.sj_put('9108', 'k98', 45, 60, null, '48 Held Lane', 'estimate');
+update sj_file set r = r || jsonb_build_object('agent_name', 'Estimator SJ', 'assigned_profile_id', :'est', 'additional_agents', jsonb_build_array('Crew Lead SJ-A'))
+ where ext = '9107';
+update sj_file set r = r || jsonb_build_object('agent_name', 'Estimator SJ', 'assigned_profile_id', :'est', 'crew_parts', '[]'::jsonb) where ext = '9108';
+select pg_temp.sj_rows() as rows \gset
+set role service_role;
+select appointments_apply_sync(:'synchdr', :'rows', true, '{}') as res \gset
+reset role;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'owner', false);
+select import_appointments(:'csvhdr', :'rows') as csvres \gset
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+do $$ begin
+  assert pg_temp.sj_jobs('sjsync') = pg_temp.sj_jobs('sjcsv'), 'the update''s jobs are the import''s: ' || pg_temp.sj_jobs('sjsync') || ' / ' || pg_temp.sj_jobs('sjcsv');
+  assert pg_temp.sj_jobs('sjsync') like '%scheduled 44+1 Crew SJ-A - f [9107:scheduled]%', 'the install the estimator leads is crew A''s job: ' || pg_temp.sj_jobs('sjsync');
+  assert pg_temp.sj_job('sjsync', '9108') is null, 'the estimator''s visit is no job';
+end $$;
+select set_config('sj.jobs_md5', pg_temp.sj_jobs_md5(), false),
+       set_config('sj.audit', (select count(*)::text from audit_log where action like 'job.%'), false),
+       set_config('sj.updated', (select max(updated_at)::text from appointments where source = 'sjsync'), false);
+-- The update from the list without the helpers (9107) and without the lead (9108), as plan.ts writes
+-- it: the people the data has, the crew those people give (none), the kind Koala has.
+select jsonb_agg(case x.e->>'external_id'
+                   when '9107' then x.e || '{"additional_agents": [], "crew_id": null}'
+                   when '9108' then x.e || '{"agent_name": null, "assigned_profile_id": null}'
+                   else x.e end order by x.i) as held_rows,
+       '{"fields": ["agent_name", "assigned_profile_id", "additional_agents", "crew_id", "custom_fields"]}' as hold
+  from jsonb_array_elements(:'rows'::jsonb) with ordinality x(e, i) \gset
+set role service_role;
+select appointments_apply_sync(:'synchdr', :'held_rows', true, :'hold') as res \gset
+reset role;
+select set_config('sj.res', :'res', false);
+do $$ begin
+  assert (current_setting('sj.res')::jsonb->>'updated') = '0' and (current_setting('sj.res')::jsonb->>'removed') = '0',
+    'who is on each booking is kept: nothing changed: ' || current_setting('sj.res');
+  assert pg_temp.sj_jobs_md5() = current_setting('sj.jobs_md5'), 'an update that keeps who is on its bookings changes no job: ' || pg_temp.sj_jobs('sjsync');
+  assert (select count(*)::text from audit_log where action like 'job.%') = current_setting('sj.audit'), 'and audits no job change';
+  assert (select max(updated_at)::text from appointments where source = 'sjsync') = current_setting('sj.updated'), 'and changes no appointment';
+  assert (select a.crew_id = 'a9f00000-0000-0000-0000-00000000000a' and a.additional_agents = array['Crew Lead SJ-A'] from appointments a
+           where a.source = 'sjsync' and a.external_id = '9107'), 'the install keeps its people and crew A';
+  assert (select a.agent_name = 'Estimator SJ' and a.kind = 'estimate' from appointments a where a.source = 'sjsync' and a.external_id = '9108'),
+    'the visit keeps its estimator';
+end $$;
+-- Why the kind is kept: the same update with the kind decided from the people the data lacks (the
+-- install made the estimator's visit, the visit made an install) cancels the install's job and makes
+-- the visit a job no crew sees. Its booked jobs trigger runs at once here (set constraints), and
+-- all of it is undone.
+begin;
+select jsonb_agg(case x.e->>'external_id' when '9107' then x.e || '{"kind": "estimate"}' when '9108' then x.e || '{"kind": "install"}' else x.e end
+                 order by x.i) as guessed_rows
+  from jsonb_array_elements(:'held_rows'::jsonb) with ordinality x(e, i) \gset
+set role service_role;
+select appointments_apply_sync(:'synchdr', :'guessed_rows', true, :'hold') as res \gset
+reset role;
+set constraints appointments_booked_job immediate;
+do $$ begin
+  assert (pg_temp.sj_job('sjsync', '9107')).status = 'cancelled' and (pg_temp.sj_job('sjsync', '9107')).cancelled_by_booking,
+    'a kind from the people the data lacks cancels the install''s job: ' || pg_temp.sj_jobs('sjsync');
+  assert (pg_temp.sj_job('sjsync', '9108')).status = 'scheduled' and (pg_temp.sj_job('sjsync', '9108')).crew_id is null,
+    'and makes the estimator''s visit a job no crew sees: ' || pg_temp.sj_jobs('sjsync');
+end $$;
+rollback;
+do $$ begin
+  assert pg_temp.sj_jobs_md5() = current_setting('sj.jobs_md5'), 'undone';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- 10. Installs not scheduled in ServiceMinder: an update makes no job, as an import makes none
 -- ---------------------------------------------------------------------------
 delete from app_settings where key = 'schedule.source';
 select pg_temp.sj_put('9106', 'k96', 50, 480, 'A', '16 Example Rd');

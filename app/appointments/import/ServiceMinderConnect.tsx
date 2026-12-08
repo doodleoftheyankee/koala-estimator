@@ -146,7 +146,7 @@ export function ServiceMinderConnect({ role, secretSet, here = true, connection,
         >
           <Field
             label={`${SOURCE_LABEL} API key`}
-            hint={`In ${SOURCE_LABEL}: Control Panel, API Keys, Add (scope: Org). Copy the key and paste it here. Koala keeps it locked on the server and shows only its last 4 characters.`}
+            hint={`In ${SOURCE_LABEL}: Control Panel, API Keys, Add (leave Branding-scoped unchecked). Copy the key and paste it here. Koala keeps it locked on the server and shows only its last 4 characters.`}
           >
             <Input name="apiKey" type="password" autoComplete="off" spellCheck={false} required minLength={8} className="font-mono" />
           </Field>

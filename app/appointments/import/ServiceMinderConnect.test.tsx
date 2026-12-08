@@ -34,7 +34,7 @@ describe('Connect ServiceMinder: the owner', () => {
     expect(html).toContain('Connect ServiceMinder');
     expect(/<input[^>]*name="apiKey"[^>]*>/.exec(html)?.[0]).toMatch(/type="password"/);
     expect(html).toMatch(/<input[^>]*name="userId"/);
-    expect(text(html)).toContain('Control Panel, API Keys, Add (scope: Org)');
+    expect(text(html)).toContain('Control Panel, API Keys, Add (leave Branding-scoped unchecked)');
     expect(text(html)).toContain('must be allowed to see Reports');
     expect(html).toContain('>Save<');
     expect(html).not.toContain('Turn on automatic updates');

@@ -18,8 +18,9 @@ could not read everything never cancels a job.
 
 ## For the owner: turning it on (about 5 minutes)
 
-1. **Create an API key in ServiceMinder.** Control Panel → **API Keys** → Add. Scope: **Org**.
-   Copy the key. (The key is free.)
+1. **Create an API key in ServiceMinder.** Control Panel → **API Keys** → Add. Name it (for example
+   *Koala Estimator*) and leave **Branding-scoped?** unchecked, so the key covers your own
+   organization. Copy the key. (The key is free.)
 2. **Find a ServiceMinder user id.** The downloads run as a ServiceMinder user who is allowed to see
    **Reports** (the owner's own user is fine). Control Panel → **Users** → open that user: the id is
    in the page's address (…/User/1234) or on the user's details.
@@ -46,7 +47,8 @@ could not read everything never cancels a job.
      list** (read when the download cannot be had), nothing is cleared: each appointment keeps what
      it already has for them, and new ones get them once the download is used. A list without one of
      the people columns (ServiceAgentName, AdditionalAgents) keeps each appointment's people, team
-     member and crew together, so a new lead is never put with the old crew.
+     member and crew together, so a new lead is never put with the old crew. It keeps each one's
+     kind too (see "A visit booked under an install service" below).
    - "ServiceMinder did not send … of the business's own questions": appointments already in Koala
      have answers to questions (for example "Attic access") that ServiceMinder did not send. From the
      **download**, an update would clear those answers on every appointment it updates, so turn
@@ -121,7 +123,12 @@ sees these buttons.
   such a booking the estimator's estimate visit, as a manual import does, also while its service
   waits for a choice. It shows on Schedule and on the estimator's phone, and never becomes a job.
   If someone on it waits for a choice (they may be on a crew), it stays an install until the office
-  chooses.
+  chooses. Data without one of the people columns (the appointment list without the lead or the
+  helpers, or a first download without one) cannot say who is on a booking, so it never decides
+  this. A booking Koala has keeps its kind with its people: an install the estimator leads with a
+  crew on it stays an install on that crew (its job is never cancelled), and the estimator's visit
+  stays the estimator's visit (it never becomes a job no crew sees). A booking new to Koala gets its
+  service's kind until the next update with everyone on it.
 - **New names are never guessed.** A service with no kind chosen yet, or a person who is not a team
   member's exact full name and has no choice saved, shows under **Needs a choice** (and the update
   says so as a warning). Until someone chooses, an appointment new to Koala with such a name is
@@ -252,7 +259,9 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   It checks the 8 jobs, then runs the first update over production's bookings: they come back
   unchanged and the 8 jobs stay as they are. It works the same whether main has booked jobs or not.
 - **A visit booked under an install service** with only the estimator on it is the estimator's
-  visit for updates too (booked jobs made it so for the manual import).
+  visit for updates too (booked jobs made it so for the manual import). An update from data without
+  the lead's or the helpers' column keeps each booking's kind with its people: it never cancels an
+  install's job, or makes a visit a job, for want of those columns.
 - **Crew status and updates.** `crew_set_job_status` now takes the booked jobs lock first, so a
   crew's Complete at the moment an update changes that job's booking no longer fails (before, the
   database stopped one of the two). Nothing else changes for the crews.
