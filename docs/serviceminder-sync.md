@@ -217,31 +217,42 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   (bundled with one, a change order of the other) is listed on both, counted on neither, and is on
   neither crew's scope until the office puts it on one: **Sold on this job** (tick **Take it off that
   job**).
-- **A job keeps its sold proposal.** Once Koala has said a proposal was sold on a job, it stays
-  there at each update while it still fits that job: the job still booked, the proposal still
-  accepted, at its house, not refused by the office, still in ServiceMinder, and nothing newer that
-  may be the job's own. The 90 days and the 3 days are for making a link, not for keeping one:
-  ServiceMinder moving an install months out keeps its sold proposal, its price and its crew scope,
-  and so does a new accepted date after the install (accepted again after an edit, or a paper
-  signature entered later). Nothing moves a sold proposal to the customer's other install by itself.
-- **Two jobs that become one.** When ServiceMinder moves one booking next to another of the same
-  install, Koala makes the two jobs one (booked jobs). The one job holds the work of both, so every
-  sale of the two stays on it, each as who made it: the office's choices move over as the office's,
-  and Koala's own sales as Koala's. Each sale still drops by itself when it no longer fits (the
-  customer declines it in ServiceMinder, it is at another house, or the office taps **Not this job**
-  on the one job), so the sold price and the crew's scope never keep work that was declined, and
-  "Chosen by the office" shows only on what the office chose. A **Not this job** the office said
-  about one of the two jobs no longer holds for a proposal the other one had sold or possible (that
-  choice was about half of what is now one job). All of it is in the audit log on the job that stays.
-  A job deleted outright takes the office's choices with it, and the audit log says which.
-- **One job made two again.** Each of Koala's sales remembers the bookings of its own install. When
-  those bookings leave the one job again (the office's **Split**, a second crew's later day that goes
-  to a job of its own when the first crew taps **Complete**), the sale goes with them: each job is
-  back to its own sale, its own sold price and its own crew scope. When ServiceMinder cancels one
-  install's bookings, its sale leaves the job too, and Koala looks at it again like any accepted
-  proposal: booked again as an install of its own, it is that job's. When Koala cannot tell (the
-  other install's proposal is newer and may be this job's own, as when the two were never one job),
-  both are possible and the office chooses. The office's own choices stay where the office put them.
+- **A sale stays with its install.** Koala keeps each sale, and each choice the office makes, on the
+  install's booking in ServiceMinder (its first booking still booked: a booking of a service quotes
+  go on, then the earliest day), not on the job. A booking stays the same booking when ServiceMinder
+  moves it, so:
+  - **Moves.** ServiceMinder moving an install, even months out or past the customer's next install,
+    keeps its sale, its price and its crew scope. So does a new accepted date after the install
+    (accepted again after an edit, or a paper signature entered later). Koala checks its own sale
+    again at each update: it stays while it still fits (the proposal still accepted, at the house,
+    not refused by the office, still in ServiceMinder, and nothing newer that may be the job's own).
+    The 90 days and the 3 days are for making a sale, not for keeping one. Nothing moves a sale to the
+    customer's other install by itself.
+  - **Two jobs that become one.** When ServiceMinder moves one booking next to another of the same
+    install, Koala makes the two jobs one (booked jobs). The one job holds both installs' bookings,
+    so it has both sales, each as who made it, and the sold price is both. Each still drops by itself
+    when it no longer fits (the customer declines it in ServiceMinder). A **Not this job** the office
+    said about one of the two does not hide what the other one sold. On the one job, a proposal the
+    office adds goes on the install that has no sale yet, and **This is the one** on one sale leaves
+    the other install's sale beside it.
+  - **One job made two again.** When bookings leave the one job (the office's **Split**, a second
+    crew's later day that goes to a job of its own when the first crew taps **Complete**), each sale
+    goes with its own install's booking: each job is back to its own sale, its own sold price and its
+    own crew scope.
+  - **Cancelled in ServiceMinder.** A cancelled booking takes its sale off the job. When the rest of
+    the install goes on (a job that was never two jobs made one: one day of a multi-day install
+    cancelled, or cancelled and booked again within the week, which Koala keeps on the same job), the
+    next update puts its sales and the office's choices on the install's first booking still booked.
+    On a job made of two, a cancelled install's sale leaves it, and Koala looks at that proposal again
+    like any accepted one: booked again as an install of its own, it is that job's. When Koala cannot
+    tell (the other install's proposal is newer and may be the job's own), both are possible and the
+    office chooses. A job ServiceMinder cancelled shows no sale, and nothing can be chosen on it
+    until it is booked again. An office choice on a cancelled booking comes back if ServiceMinder
+    books that booking again.
+  - **"Not this job"** holds for every booking of the job, so it holds for each part when the office
+    splits a booking off.
+  - Koala needs no special step for any of this, and nothing in the audit log changes when jobs merge
+    or split: the jobs' own entries (merged, split) say what happened.
 - **One job per proposal.** A proposal is sold on one job only, so its price is never counted twice.
   In **This customer's other proposals**, one already sold on another job says so (**Sold on another
   job**, with that job's day and a link). Its button is **Move to this job**, and it asks first: tick
@@ -250,8 +261,10 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   tap and it is the job's. Every later update keeps that choice, and the customer's next install then
   takes the other one by itself. **Not this job** takes a proposal off a job, and Koala never puts it
   back there by itself; **This customer's other proposals** lists the rest, each with **Use for this
-  job** (also the way back). Koala works out only its own links again at each update; the owner's and
-  the office's choices stay.
+  job** (also the way back). On a job that is one install, a proposal the office uses for the job
+  takes the place of the one Koala picked (which is then free for the customer's other installs);
+  beside the office's own choices it is added. Koala works out only its own links again at each
+  update; the owner's and the office's choices stay.
 - **How it reads them.** The first time, and once a day: every open proposal, and every one changed
   or accepted in the last 180 days, and also those changed since the last complete read. In between,
   only those changed since the last complete read (with a few hours of overlap, as ServiceMinder's
@@ -356,9 +369,8 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   booked job shows what it was sold for, line by line, the Jobs list its sold price, Estimates the
   open and accepted ones, and the crew its scope with no price. Release: run
   `supabase/migrations/20261207000001_serviceminder_proposals.sql` after the sync migration (it adds
-  tables, views and functions, and one trigger on jobs that moves a removed job's proposal links to
-  the job that takes its bookings; it writes no appointment, quote, job or booking). No new setting
-  or environment variable: the same key, the same server secret.
+  tables, views and functions only, no trigger; it writes no appointment, quote, job or booking). No
+  new setting or environment variable: the same key, the same server secret.
 - **Proposals, third review.** Two booked jobs that become one keep both sales, each as who made it
   (Koala's stays Koala's, and still drops when the customer declines it); a proposal bundled after it
   was sold is never counted on two jobs; lines ServiceMinder refuses are asked for at most once a day
@@ -370,6 +382,11 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   never sold on the customer's next install by itself. A proposal deleted in ServiceMinder after its
   lines were read leaves the job and the Estimates list. One proposal whose details always fail never
   holds back the others' lines. All in the same migration (not yet run in production).
+- **Proposals, simpler links.** Each sale and each office choice is kept on the install's booking,
+  not on the job, so moves, two jobs made one, and one job made two need no special step (the
+  trigger on jobs is gone). A day of an install cancelled, or cancelled and booked again within the
+  week, keeps the job's sale and the office's choice; "Not this job" holds for every part of a job.
+  All in the same migration (not yet run in production).
 
 ## Setting it up (whoever runs Vercel and Supabase)
 
@@ -514,19 +531,22 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   (`serviceminder_proposals_finish`, or `serviceminder_proposals_release` when they were not read).
   Database: `supabase/migrations/20261207000001_serviceminder_proposals.sql`
   (`serviceminder_proposals`, `serviceminder_proposal_lines`, `serviceminder_proposal_urls`,
-  `serviceminder_job_proposals` (one `sold` row per proposal at most), `serviceminder_proposal_sync`;
-  `serviceminder_proposals_apply` and `serviceminder_proposals_finish`, which refuse a run that holds
-  neither lock; `serviceminder_relink`, Koala's links (`serviceminder_link_candidates`,
-  `serviceminder_link_sold_fits`, `serviceminder_link_days`); `serviceminder_job_choice`, the office's
-  (`p_move` to take a proposal off another job); the `jobs_serviceminder_proposals_follow` trigger,
-  which hands a removed job's links to the job that takes its bookings (`merged_job_ids`);
+  `serviceminder_proposal_links` (each link kept on a booking, an appointment id; one `sold` row per
+  proposal at most), `serviceminder_proposal_sync`; `serviceminder_job_links`, the job each link is
+  on (the job that holds its booking, while it is still booked or the job is started), and
+  `serviceminder_job_proposals`, one row per job and proposal over it, the app's read (owner and
+  office); `serviceminder_proposals_apply` and `serviceminder_proposals_finish`, which refuse a run
+  that holds neither lock; `serviceminder_relink`, Koala's links (step 0 moves links off a cancelled
+  booking of a job never made of two onto `serviceminder_job_booking`; step 2 checks each of Koala's
+  sales on the job holding its booking with `serviceminder_link_sold_fits(..., p_booking)`; step 3
+  makes new ones with `serviceminder_link_candidates`, `serviceminder_customer_jobs`,
+  `serviceminder_link_days`); `serviceminder_job_choice`, the office's (`p_move` to take a proposal
+  off another job; a "not this job" on each of `serviceminder_job_bookings`);
   `serviceminder_job_sold` and `crew_serviceminder_scope_view`, both over `serviceminder_job_sold_base`,
-  which never counts a proposal on two jobs: `shared` marks one that goes with sales of two). Each of
-  Koala's sold links records its install's bookings (`booking_ids`); a sale Koala kept when two jobs
-  became one has `merged_at` (relink step 1 keeps it beside the job's other sales:
-  `serviceminder_link_sold_fits(..., p_merged)`, while `serviceminder_job_holds` its bookings; once
-  they left, it is tried on the job that holds them). A kept link needs no `late_days`;
-  `serviceminder_link_earlier` makes a proposal accepted after an earlier install with no sale only
+  which never counts a proposal on two jobs: `shared` marks one that goes with sales of two). No
+  trigger: merges and splits move bookings, and links follow their bookings. A kept sale needs no
+  `late_days` or `stale_days`; `serviceminder_link_earlier` makes a proposal accepted after an earlier
+  install with no sale only
   possible. Each run also loads the proposals Koala has without their lines and not gone
   (`ProposalStore.loadUnread`, those refused in the last day apart) and asks for their details,
   listed or not (`proposalDetails` says whether a failure is that proposal's own: `record`);
@@ -536,7 +556,7 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   that does not (`lib/jobs/crewScope.ts`). Tests: `lib/proposals/*.test.ts`,
   `tests/sql/92_serviceminder_proposals.test.sql`, `tests/sql/93_serviceminder_proposal_links.test.sql`,
   `tests/sql/94_serviceminder_proposal_merges.test.sql`, `tests/sql/95_serviceminder_proposal_dates.test.sql`,
-  the end-to-end run's "proposals" steps.
+  `tests/sql/96_serviceminder_proposal_installs.test.sql`, the end-to-end run's "proposals" steps.
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
   (HTTP 200 errors with a ResultCode, a download not ready yet or ready only minutes after it was
   asked for, paging by RowId, the business's own questions only with `IncludeCustomFields`, a missing

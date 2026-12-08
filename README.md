@@ -143,10 +143,11 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    customer's copy) for the owner and the office, the Jobs list its sold price, Estimates the open
    and accepted proposals, and the crew's phone the scope with no price. Koala puts a proposal on a
    job only when exactly one recent accepted proposal fits, no older one is beside it, and nothing
-   newer may be the job's own; otherwise the office taps the right one. A job keeps its proposal when
-   its install moves (even months out) or the proposal gets a later accepted date, and two jobs that
-   become one keep both sales, each as who made it, and each sale goes back with its own bookings
-   when the job is split again; a proposal is counted on one job only, also once it is bundled later;
+   newer may be the job's own; otherwise the office taps the right one. Each sale and each choice is
+   kept on the install's booking, not on the job: a job keeps its proposal when its install moves
+   (even months out) or the proposal gets a later accepted date, two jobs that become one keep both
+   sales, each as who made it, and each sale goes back with its own booking when the job is split
+   again; a proposal is counted on one job only, also once it is bundled later;
    a change order or a bundled proposal counts once accepted. The proposals are read after the
    appointments are recorded, and lines left for later are read by the next updates; lines
    ServiceMinder will not send for one proposal are asked for at most once a day, after the others,
