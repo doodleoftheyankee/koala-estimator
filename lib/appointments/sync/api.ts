@@ -22,7 +22,8 @@
 //   POST /api/appointments/query {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500,
 //                                 IncludeContact} -> Count, Appointments (ordered by id)
 // Each slot (ServiceMinder's documented AppointmentSlot: slotToRecord) is read into the download's
-// columns; it has fewer than the download, and an update keeps what each appointment has for the rest. It counts as complete only when one answer held all of it (Count, in one page): Skip and
+// columns; it has fewer than the download, and an update keeps what each appointment has for the
+// rest. It counts as complete only when one answer held all of it (Count, in one page): Skip and
 // Take over a list that changes between pages can skip one, and a skipped appointment must never be
 // taken for a removed one. It holds only the days asked for, so an update also asks it for the days
 // after its own (fetchServiceMinderList) for a booking it no longer has on them (moved, not gone).
@@ -403,7 +404,7 @@ type DownloadResult =
  * appointment (ids null).
  */
 async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, opts: FetchOptions): Promise<DownloadResult> {
-  // Only the days asked for, with what DOWNLOAD_SETTINGS asks for, every page: the pages go in Id order within them.
+  // Only the days asked for, with DOWNLOAD_SETTINGS, every page: the pages go in Id order within them.
   const scheduled = { ScheduledFrom: addDays(opts.days.from, -1), ScheduledThrough: addDays(opts.days.through, 1), ...DOWNLOAD_SETTINGS };
   const pages: Page[] = [];
   let pending = opts.pending && deps.now() - Date.parse(opts.pending.queuedAt) < PENDING_MAX_AGE_MS ? opts.pending : null;
