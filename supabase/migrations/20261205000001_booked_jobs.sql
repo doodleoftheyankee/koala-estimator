@@ -1121,7 +1121,10 @@ grant execute on function split_job_booking(uuid, uuid) to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- Crews: a job is a crew's when it is assigned to the crew, or one of its bookings still booked is
--- (a second crew on the same install). has_role() also checks profiles.active.
+-- (a second crew on the same install), unless ServiceMinder moved that booking past the work of the
+-- completed job (booking_after_work: another crew booked to finish next week reads the booking as
+-- a booked install, never the first crew's completed job or its actuals). has_role() also checks
+-- profiles.active.
 -- -----------------------------------------------------------------------------
 create or replace function is_crew_job(p_job_id uuid) returns boolean
 language sql stable security definer set search_path = public as $$
@@ -1130,7 +1133,7 @@ language sql stable security definer set search_path = public as $$
      where cm.profile_id = auth.uid()
        and (cm.crew_id = (select j.crew_id from jobs j where j.id = p_job_id)
             or cm.crew_id in (select a.crew_id from job_bookings b join appointments a on a.id = b.appointment_id
-                               where b.job_id = p_job_id and booking_is_active(a))))
+                               where b.job_id = p_job_id and booking_is_active(a) and not booking_after_work(p_job_id, a))))
 $$;
 revoke all on function is_crew_job(uuid) from public, anon;
 grant execute on function is_crew_job(uuid) to authenticated;
@@ -1184,10 +1187,11 @@ grant execute on function crew_set_job_status(uuid, job_status) to authenticated
 
 -- -----------------------------------------------------------------------------
 -- crew_job_view: the crew load list migration's definition, word for word, with two changes in who
--- reads a row: a crew reads the jobs of its bookings too (a second crew, as is_crew_job), and only
--- once the job has a date or has started (owner decision 6). Same columns, same order. (The check is
--- written out, not a call to is_crew_job: the public, which may select from this view and reads no
--- row, cannot run that function.)
+-- reads a row: a crew reads the jobs of its bookings too (a second crew, as is_crew_job: not a
+-- booking ServiceMinder moved past a completed job's work), and only once the job has a date or
+-- has started (owner decision 6). Same columns, same order. (The check is written out, not a call
+-- to is_crew_job or booking_after_work, the New York day and the carry-on days included: the
+-- public, which may select from this view and reads no row, cannot run those functions.)
 -- -----------------------------------------------------------------------------
 create or replace view crew_job_view with (security_barrier = true) as
 with signed as (
@@ -1198,6 +1202,18 @@ with signed as (
            where o->>'tier' = q.signed_tier::text limit 1) as opt
     from jobs j
     join quotes q on q.id = j.quote_id
+    -- A completed job's last day of work (booked_job_work_end).
+    cross join lateral (
+      select case when j.status = 'completed' then
+               greatest(x.done,
+                        (select max((a.starts_at at time zone 'America/New_York')::date + i)
+                           from job_bookings b join appointments a on a.id = b.appointment_id,
+                                generate_series(0, greatest(1, least(14, ceil(coalesce(a.duration_minutes, 0) / 1440.0)::int)) - 1) i
+                          where b.job_id = j.id and a.kind = 'install' and a.status = 'scheduled'
+                            and (a.starts_at at time zone 'America/New_York')::date <= x.done))
+             end as work_end
+        from (select coalesce((j.completed_at at time zone 'America/New_York')::date, (now() at time zone 'America/New_York')::date) as done) x
+    ) w
    where has_role('owner', 'office')
       or (has_role('crew')
           and (j.scheduled_start is not null or j.status <> 'scheduled')
@@ -1206,7 +1222,12 @@ with signed as (
                          and (cm.crew_id = j.crew_id
                               or exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
                                           where b.job_id = j.id and a.crew_id = cm.crew_id
-                                            and a.kind = 'install' and a.status = 'scheduled'))))
+                                            and a.kind = 'install' and a.status = 'scheduled'
+                                            -- Part of the work (not booking_after_work): carries it on from its last day.
+                                            and (w.work_end is null
+                                                 or (a.starts_at at time zone 'America/New_York')::date
+                                                    <= w.work_end + case extract(isodow from w.work_end)::int
+                                                                      when 4 then 4 when 5 then 4 when 6 then 3 else 2 end)))))
 ), signed_areas as (
   select s.id as job_id, (sa.v->>'id')::uuid as area_id, sa.v->>'name' as area_name,
          (sa.v->>'jobType')::job_type_code as job_type, (sa.v->>'sqft')::numeric as sqft,

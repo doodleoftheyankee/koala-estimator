@@ -365,6 +365,97 @@ do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R6 D3 a return trip or an air sealing day never takes the install''s quote by itself'
 
 -- ---------------------------------------------------------------------------
+-- R6 D4 "When ServiceMinder moves a completed job's booking to another crew, that crew gets the
+-- first crew's completed job on its phone and can overwrite its actuals". A booking after a
+-- completed job's work (booking_after_work) makes no crew a crew of that job: the other crew has
+-- the booking as a booked install, and cannot read or write the job.
+-- ---------------------------------------------------------------------------
+-- (a) Alex (R6-31, 11 Example Rd): one booking today, crew A starts it, enters the whole job's
+-- actuals and completes it; ServiceMinder gives the booking to crew B in 6 days.
+select pg_temp.put('r6g', '86400001', 'R6-31', 0, 'Alex Sample', '555-010-0631', '11 Example Rd', :'ca');
+select pg_temp.import('r6g');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  perform crew_set_job_status(pg_temp.job_of('r6g', '86400001'), 'in_progress');
+  r := pg_temp.actuals(pg_temp.job_of('r6g', '86400001'), jsonb_build_array(jsonb_build_object(
+         'id', gen_random_uuid(), 'area_id', null, 'product', null, 'actual_hours', 14, 'actual_drive_minutes', 25,
+         'actual_days', 1, 'actual_crew_size', 2, 'notes', 'Crew A whole attic done')));
+  assert r->>'status' = 'applied', 'crew A''s actuals: ' || r::text;
+  perform crew_set_job_status(pg_temp.job_of('r6g', '86400001'), 'completed');
+end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r6g', '86400001', jsonb_build_object('starts_at', pg_temp.at(6), 'crew_id', :'cb'));
+select pg_temp.import('r6g');
+do $$ declare j jobs := pg_temp.job('r6g', '86400001'); begin
+  assert j.status = 'completed' and j.crew_id = 'a9b00000-0000-0000-0000-000000000001', 'crew A''s completed job: ' || row_to_json(j)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewb');
+do $$ declare ok boolean := false; begin
+  assert not is_crew_job(pg_temp.job_of('r6g', '86400001')), 'crew B is no crew of crew A''s completed job';
+  assert not exists (select 1 from crew_booked_job_view where job_id = pg_temp.job_of('r6g', '86400001')), 'nor on crew B''s phone';
+  assert exists (select 1 from crew_appointment_view where appointment_id = pg_temp.appt('r6g', '86400001') and job_id is null
+                                                       and (starts_at at time zone 'America/New_York')::date = pg_temp.day(6)),
+    'crew B has the booking as a booked install on its day';
+  begin
+    perform pg_temp.actuals(pg_temp.job_of('r6g', '86400001'), jsonb_build_array(jsonb_build_object(
+              'id', gen_random_uuid(), 'area_id', null, 'product', null, 'actual_hours', 6, 'actual_drive_minutes', 35,
+              'actual_days', 1, 'actual_crew_size', 1, 'notes', 'Crew B')));
+  exception when insufficient_privilege then ok := true;
+  end;
+  assert ok, 'crew B cannot write crew A''s actuals';
+  begin
+    perform crew_set_job_status(pg_temp.job_of('r6g', '86400001'), 'in_progress');
+    ok := false;
+  exception when insufficient_privilege then ok := true;
+  end;
+  assert ok, 'nor change its status';
+end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert (select status from crew_booked_job_view where job_id = pg_temp.job_of('r6g', '86400001')) = 'completed', 'crew A still has its completed job';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (select actual_hours = 14 and actual_drive_minutes = 25 and actual_crew_size = 2 and notes = 'Crew A whole attic done'
+            from job_actuals where job_id = pg_temp.job_of('r6g', '86400001') and area_id is null), 'crew A''s actuals as it entered them';
+end $$;
+-- (b) Bo (R6-32, 13 Example Rd): the same with a signed quote the office linked: crew B reads none
+-- of its scope.
+select pg_temp.quote(32, 'Bo', '(555) 010-0632', '13 Example Rd');
+select pg_temp.put('r6g', '86410001', 'R6-32', 0, 'Bo Sample', '555-010-0632', '13 Example Rd', :'ca');
+select pg_temp.import('r6g');
+select pg_temp.sign(32);
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin r := link_job_quote(pg_temp.job_of('r6g', '86410001'), pg_temp.qid(32)); end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  perform crew_set_job_status(pg_temp.job_of('r6g', '86410001'), 'in_progress');
+  perform crew_set_job_status(pg_temp.job_of('r6g', '86410001'), 'completed');
+end $$;
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r6g', '86410001', jsonb_build_object('starts_at', pg_temp.at(6), 'crew_id', :'cb'));
+select pg_temp.import('r6g');
+set role authenticated;
+select pg_temp.as_who(:'crewb');
+do $$ begin
+  assert not exists (select 1 from crew_job_view where job_id = pg_temp.job_of('r6g', '86410001')), 'crew B reads none of crew A''s signed scope';
+end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert exists (select 1 from crew_job_view where job_id = pg_temp.job_of('r6g', '86410001')), 'crew A still does';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
+\echo '  ok R6 D4 a booking moved past a completed job''s work makes no other crew its crew'
+
+-- ---------------------------------------------------------------------------
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'
