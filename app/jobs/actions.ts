@@ -15,7 +15,8 @@ import {
   excludeForm,
   jobIdForm,
   linkQuoteForm,
-  proposalChoiceForm,
+  proposalRemoveForm,
+  proposalUseForm,
   scheduleForm,
   splitBookingForm,
   statusForm,
@@ -127,53 +128,61 @@ export async function linkQuote(_prev: ActionResult | null, fd: FormData): Promi
 }
 
 /**
- * The owner's or the office's choice of what was sold on a booked job in ServiceMinder
- * (serviceminder_job_choice: audited, kept by every update): this proposal (one of the possible ones,
- * or another of the customer's), or not this job. Koala's own links are worked out again; the job,
- * its quote and its bookings stay as they are.
+ * The owner's or the office's one tap on a booked job (serviceminder_office_choose: audited, kept by
+ * every update): Use for this job (a proposal of the job's customer listed as possible or as another
+ * accepted one), or No proposal for this job. Kept on the bookings the job holds now; the job, its
+ * quote and its bookings stay as they are.
  */
-async function chooseProposalAs(fd: FormData, state: 'sold' | 'not_this_job'): Promise<ActionResult> {
+export async function useProposal(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
   const s = await staff();
   if (!s) return failure(await actionRefusal(NOT_STAFF));
-  const parsed = parseWith(proposalChoiceForm, formToObject(fd));
+  const parsed = parseWith(proposalUseForm, formToObject(fd));
   if (!parsed.ok) return failure(parsed.error);
-  const { job_id, proposal_id, move, booking_id } = parsed.data;
-  const res = await s.db.rpc('serviceminder_job_choice', { p_job: job_id, p_proposal: proposal_id, p_state: state, p_move: state === 'sold' && move, p_booking: booking_id });
+  const { job_id, proposal_id } = parsed.data;
+  const res = await s.db.rpc('serviceminder_office_choose', { p_job: job_id, p_proposal: proposal_id });
   if (res.error) {
     if (res.error.code === 'P0002') return failure('That job or proposal was not found. Reload the page.');
     if (res.error.code === '42501') return failure(NOT_STAFF);
-    if (res.error.code === '22023') {
-      // (serviceminder_job_choice: a job made of two installs, or an install no longer on it.)
-      if (/which install/.test(res.error.message)) return failure('This job is two installs booked close together. Choose which install the proposal is for.');
-      if (/not one this job holds/.test(res.error.message)) return failure('That install is no longer on this job. Reload the page.');
-      return failure('That proposal is for another ServiceMinder customer than this job’s booking.');
-    }
-    // (serviceminder_job_choice: the job holds no booking still booked, so there is no install to choose for.)
     if (res.error.code === '55000') return failure('This job has no booking still booked in ServiceMinder. Choose once it is booked again.');
     if (res.error.code === '23505') {
-      // A proposal is sold on one job only (serviceminder_job_choice): moved only when asked.
+      // One proposal is on one job by a tap (serviceminder_office_choose): the other job's day, in plain words.
       const day = /\(the job of ([^)]+)\)/.exec(res.error.message)?.[1];
-      return failure(`That proposal is already sold on another job${day ? ` (the job of ${day})` : ''}. To move it here, tick “Take it off that job” and try again.`);
+      return failure(`That proposal is already on another job${day ? ` (the job of ${day})` : ''}. Open that job to take it off there first.`);
+    }
+    if (res.error.code === '22023') {
+      if (/not accepted/.test(res.error.message)) return failure('That proposal is not accepted yet. Only an accepted proposal can be used for a job.');
+      if (/change order|bundled/.test(res.error.message)) return failure('That proposal goes with the proposal it is a change order of, or bundled into. Use that one.');
+      if (/no longer has/.test(res.error.message)) return failure('ServiceMinder no longer has that proposal.');
+      if (/no ServiceMinder customer/.test(res.error.message)) return failure('This job has no ServiceMinder customer to choose a proposal for.');
+      return failure('That proposal is for another ServiceMinder customer than this job’s booking.');
     }
     return failure(`Saving the choice failed: ${res.error.message}`);
   }
   refresh(job_id);
   revalidatePath('/estimates');
-  const moved = (res.data as { moved_from?: unknown } | null)?.moved_from;
-  for (const other of Array.isArray(moved) ? moved : []) if (typeof other === 'string') revalidatePath(`/jobs/${other}`);
   return success(
-    state === 'sold'
-      ? `Saved: this proposal was sold on this job${Array.isArray(moved) && moved.length ? ', and it is off the other job now' : ''}. The crew sees its scope after their next sync, and every update keeps your choice.`
-      : 'Saved: not this job. Koala does not put it back on this job by itself.',
+    proposal_id === null
+      ? 'Saved: no proposal for this job. The Jobs list stops asking.'
+      : 'Saved: this proposal is used for this job. The crew sees its scope after their next sync, and every update keeps your choice.',
   );
 }
 
-export async function chooseProposal(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
-  return chooseProposalAs(fd, 'sold');
-}
-
-export async function notThisJobProposal(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
-  return chooseProposalAs(fd, 'not_this_job');
+/** The office takes its own choice off a booked job (serviceminder_office_remove: audited). */
+export async function removeProposalChoice(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  const s = await staff();
+  if (!s) return failure(await actionRefusal(NOT_STAFF));
+  const parsed = parseWith(proposalRemoveForm, formToObject(fd));
+  if (!parsed.ok) return failure(parsed.error);
+  const { job_id, choice_id } = parsed.data;
+  const res = await s.db.rpc('serviceminder_office_remove', { p_job: job_id, p_choice: choice_id });
+  if (res.error) {
+    if (res.error.code === 'P0002') return failure('That choice is no longer on this job. Reload the page.');
+    if (res.error.code === '42501') return failure(NOT_STAFF);
+    return failure(`Removing the choice failed: ${res.error.message}`);
+  }
+  refresh(job_id);
+  revalidatePath('/estimates');
+  return success('Removed. Koala does not put it back by itself.');
 }
 
 /**

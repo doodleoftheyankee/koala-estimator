@@ -1,21 +1,22 @@
-// "Sold in ServiceMinder" on a booked job's page, for the owner and the office: the proposal the
-// customer accepted in ServiceMinder (read by the automatic updates, lib/proposals), its title,
-// status and accepted day, every line (Item | Description | Price, rebates as negatives), the tax
-// and the total, and the customer's own copy to open. Its bundled proposals and change orders follow
-// it; one not accepted yet (or declined, or not chosen) is listed, not counted, and so is one that goes
-// with sales on two jobs, until the office puts it on one (asked first). When Koala could not tell which
-// accepted proposal was sold, each possible one has "This is the one"; any linked one has "Not this
-// job"; the customer's other proposals can be put on the job. A proposal is sold on one job only: one
-// already sold on another job says which (with a link), and moving it here asks first (a box to tick).
-// On a job made of two installs (ServiceMinder booked them close together), a proposal put on the job
-// says which install it is for: Koala never guesses it. Every choice is kept by the updates.
-// The crew reads the scope from the same lines, without a price (crew_serviceminder_scope_view).
-import { Card, FileText, Icon, Select, Tag, buttonClass } from '@/components/daymark';
+// "Sold in ServiceMinder" on a booked job's page, for the owner and the office. Which proposal a job
+// is comes from ServiceMinder's own record (the proposal each booking was booked from) or from the
+// office's one tap; Koala never guesses. Each proposal on the job says where it came from ("Booked
+// from this proposal in ServiceMinder", "Added by the office"), its title, status and accepted day,
+// every line (Item | Description | Price, rebates as negatives), the tax and the total, and the
+// customer's own copy to open. Its change orders and bundled proposals follow it; one not accepted yet
+// (or declined, or not chosen) is listed, not counted. A proposal on two jobs is counted once, on the
+// job with the earliest first day: the other says where ("Counted on the job of <day>"). A proposal
+// ServiceMinder named that Koala does not have yet says "Proposal #N is being read". A job with no
+// proposal offers the customer's accepted ones ("Use for this job") and "No proposal for this job";
+// a job with one offers the customer's other accepted ones the same way, without asking. The office
+// can remove its own choice. The crew reads the scope from the same lines, without a price
+// (crew_serviceminder_scope_view).
+import { Card, FileText, Icon, Tag, buttonClass } from '@/components/daymark';
 import { formatMoney, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
-import type { JobSold, ProposalView, SoldEntry } from '@/lib/proposals/data';
+import type { JobSold, ProposalView, SoldEntry, UnreadEntry } from '@/lib/proposals/data';
 import { ActionForm } from '../../admin/pricing/ActionForm';
-import { chooseProposal, notThisJobProposal } from '../actions';
+import { removeProposalChoice, useProposal } from '../actions';
 
 const price = (n: number | null) => (n === null ? '—' : formatMoney(n, { cents: 'always' }));
 const name = (p: ProposalView) => p.title ?? p.serviceName ?? `Proposal ${p.id}`;
@@ -34,60 +35,6 @@ function when(p: ProposalView, today: string): string {
   if (p.acceptedOn) return `Accepted ${formatYmd(p.acceptedOn, today)}`;
   if (p.proposalDate) return `Written ${formatYmd(p.proposalDate, today)}`;
   return 'No date';
-}
-
-/** One install of a job made of two: a booking it holds (serviceminder_job_choice p_booking) and its day. */
-export interface ProposalInstall {
-  id: string;
-  label: string;
-}
-
-function ChoiceForm({
-  jobId,
-  proposalId,
-  label,
-  notThis = false,
-  move = false,
-  installs = [],
-}: {
-  jobId: string;
-  proposalId: number;
-  label: string;
-  notThis?: boolean;
-  move?: boolean;
-  /** On a job made of two: the installs to say which one the proposal is for. */
-  installs?: readonly ProposalInstall[];
-}) {
-  return (
-    // min-w-0: on a phone the install's days wrap and never widen the page.
-    <ActionForm action={notThis ? notThisJobProposal : chooseProposal} readOnly={false} submitLabel={label} submitVariant={notThis ? 'danger' : 'secondary'} className="min-w-0 max-w-full">
-      <input type="hidden" name="job_id" value={jobId} />
-      <input type="hidden" name="proposal_id" value={proposalId} />
-      {installs.length === 1 ? <input type="hidden" name="booking_id" value={installs[0]!.id} /> : null}
-      {installs.length > 1 ? (
-        <label className="block min-w-0">
-          <span className="mb-1.5 block text-[15px] font-bold text-ink">Which install is it for?</span>
-          <Select name="booking_id" required defaultValue="">
-            <option value="" disabled>
-              Choose its day
-            </option>
-            {installs.map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.label}
-              </option>
-            ))}
-          </Select>
-        </label>
-      ) : null}
-      {move ? (
-        // Asked first: the browser does not send the form until it is ticked.
-        <label className="flex min-h-12 cursor-pointer items-center gap-3 text-[15px] font-semibold text-ink">
-          <input type="checkbox" name="move" value="true" required className="size-5 shrink-0 accent-current" />
-          Take it off that job
-        </label>
-      ) : null}
-    </ActionForm>
-  );
 }
 
 /**
@@ -180,31 +127,53 @@ function Lines({ p }: { p: ProposalView }) {
   );
 }
 
-/** Why a listed proposal is not in the sold price. */
-function notCounted(e: SoldEntry): string {
-  if (e.shared) return 'Goes with a sale on another job too: not in the sold price until you choose';
-  // A sold one: deleted in ServiceMinder (tagged so beside), or declined by the customer.
-  if (e.role === 'sold') return e.gone ? 'Not in the sold price' : 'Not accepted: not in the sold price';
+/** Use for this job (a proposal), or No proposal for this job (none). */
+function UseForm({ jobId, proposalId, label }: { jobId: string; proposalId: number | null; label: string }) {
+  return (
+    <ActionForm action={useProposal} readOnly={false} submitLabel={label} submitVariant="secondary" className="min-w-0 max-w-full">
+      <input type="hidden" name="job_id" value={jobId} />
+      {proposalId === null ? null : <input type="hidden" name="proposal_id" value={proposalId} />}
+    </ActionForm>
+  );
+}
+
+/** The office takes its own choice off this job. */
+function RemoveForm({ jobId, choiceId, label = 'Remove' }: { jobId: string; choiceId: string; label?: string }) {
+  return (
+    <ActionForm action={removeProposalChoice} readOnly={false} submitLabel={label} submitVariant="danger" className="min-w-0 max-w-full">
+      <input type="hidden" name="job_id" value={jobId} />
+      <input type="hidden" name="choice_id" value={choiceId} />
+    </ActionForm>
+  );
+}
+
+/** Where a proposal on the job came from. */
+function origin(e: SoldEntry): string {
+  switch (e.via) {
+    case 'root':
+      return 'Booked from this proposal in ServiceMinder';
+    case 'office':
+      return 'Added by the office';
+    case 'change_order':
+      return 'Change order';
+    default:
+      return 'Bundled with the proposal';
+  }
+}
+
+/** Why a listed proposal is not in the sold price (counted on another job: said beside it). */
+function notCounted(e: SoldEntry): string | null {
+  if (e.countedOn) return null;
+  if (e.gone) return 'Not in the sold price';
+  if (e.via === 'root' || e.via === 'office') return 'Not accepted: not in the sold price';
   if (e.acceptedOn) return 'What it goes with is not accepted: not in the sold price';
   return 'Not accepted yet: not in the sold price';
 }
 
-function ProposalBlock({
-  jobId,
-  e,
-  today,
-  elsewhere,
-  installs,
-}: {
-  jobId: string;
-  e: SoldEntry;
-  today: string;
-  elsewhere: JobSold['elsewhere'][number] | undefined;
-  installs: readonly ProposalInstall[];
-}) {
-  const role = e.role === 'change_order' ? 'Change order' : e.role === 'bundled' ? 'Bundled with the proposal' : null;
+function ProposalBlock({ jobId, e, today }: { jobId: string; e: SoldEntry; today: string }) {
+  const why = e.inTotal ? null : notCounted(e);
   return (
-    <article className="border-t border-line pt-4 first:border-t-0 first:pt-0" data-proposal={e.id} aria-label={name(e)}>
+    <article className="border-t border-line pt-4 first:border-t-0 first:pt-0" data-proposal={e.id} data-via={e.via} aria-label={name(e)}>
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-0">
           <h3 className="text-[19px] leading-snug font-extrabold text-ink [overflow-wrap:anywhere]">{name(e)}</h3>
@@ -214,19 +183,12 @@ function ProposalBlock({
         </div>
         {/* Each tag says why: on a phone it wraps onto more lines, never widens the page nor loses its words. */}
         <span className="flex min-w-0 flex-wrap gap-1.5">
-          {role ? (
-            <Tag tone="info" wrap>
-              {role}
-            </Tag>
-          ) : null}
+          <Tag tone={e.via === 'root' ? 'signed' : 'info'} wrap>
+            {origin(e)}
+          </Tag>
           {e.status ? (
             <Tag tone={e.acceptedOn ? 'signed' : 'line'} wrap>
               {e.status}
-            </Tag>
-          ) : null}
-          {e.setBy === 'office' && e.role === 'sold' ? (
-            <Tag tone="line" wrap>
-              Chosen by the office
             </Tag>
           ) : null}
           {e.gone ? (
@@ -234,17 +196,18 @@ function ProposalBlock({
               No longer in ServiceMinder
             </Tag>
           ) : null}
-          {!e.inTotal ? (
+          {why ? (
             <Tag tone="warn" wrap>
-              {notCounted(e)}
+              {why}
             </Tag>
           ) : null}
         </span>
       </div>
-      {e.shared && elsewhere ? (
-        <p className="mt-2 text-[15px] font-medium text-ink-2" data-shared-with={elsewhere.jobId}>
-          {`Also listed on the job of ${elsewhere.day ? formatYmd(elsewhere.day, today) : 'another day'}. `}
-          <a href={`/jobs/${elsewhere.jobId}`} className="font-bold text-ink underline underline-offset-4">
+      {e.countedOn ? (
+        <p className="mt-2 text-[15px] font-medium text-ink-2" data-counted-on={e.countedOn.jobId}>
+          <Tag tone="info" wrap>{`Counted on the job of ${e.countedOn.day ? formatYmd(e.countedOn.day, today) : 'another day'}`}</Tag>{' '}
+          <span className="[overflow-wrap:anywhere]">Its scope is on this job&apos;s crew card too; its price is counted there only. </span>
+          <a href={`/jobs/${e.countedOn.jobId}`} className="font-bold text-ink underline underline-offset-4">
             Open that job
           </a>
         </p>
@@ -257,17 +220,41 @@ function ProposalBlock({
             Open the customer&apos;s copy
           </a>
         ) : null}
-        {e.role === 'sold' ? <ChoiceForm jobId={jobId} proposalId={e.id} label="Not this job" notThis /> : null}
-        {e.shared && e.acceptedOn ? <ChoiceForm jobId={jobId} proposalId={e.id} label="Sold on this job" move installs={installs} /> : null}
+        {e.choiceId ? <RemoveForm jobId={jobId} choiceId={e.choiceId} /> : null}
       </div>
     </article>
   );
 }
 
-export function SoldCard({ jobId, sold, today, installs = [] }: { jobId: string; sold: JobSold; today: string; installs?: readonly ProposalInstall[] }) {
-  const nothing = sold.sold.length === 0 && sold.possible.length === 0;
-  // A job made of two installs: a proposal chosen for it names its install (its own sale aside).
-  const which = sold.madeOfTwo ? installs : [];
+/** One proposal offered on the job: its title, when, its total, and Use for this job. */
+function Offer({ jobId, p, today, kind }: { jobId: string; p: ProposalView; today: string; kind: 'possible' | 'also' }) {
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-3 py-3" data-offer={kind} data-proposal-offered={p.id}>
+      <div className="min-w-0 flex-[1_1_14rem]">
+        <p className="font-bold text-ink [overflow-wrap:anywhere]">{name(p)}</p>
+        <p className="text-[15px] font-medium text-ink-2">
+          {when(p, today)} · {listTotal(p)} · proposal {p.id}
+        </p>
+      </div>
+      <UseForm jobId={jobId} proposalId={p.id} label="Use for this job" />
+    </li>
+  );
+}
+
+function Unread({ u }: { u: UnreadEntry }) {
+  return (
+    <p className="rounded-control border border-line bg-sunken p-3 text-[15px] font-semibold text-ink" data-testid="proposal-being-read" data-proposal-unread={u.id}>
+      {u.refused
+        ? `ServiceMinder ${u.via === 'root' ? 'says this job was booked from' : 'has'} proposal #${u.id}, but refused to send it. Koala asks again once a day.`
+        : `Proposal #${u.id} is being read. ${u.via === 'root' ? 'ServiceMinder says this job was booked from it. ' : ''}It shows here after the next update.`}
+    </p>
+  );
+}
+
+export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold; today: string }) {
+  const mains = sold.entries.filter((e) => e.via === 'root' || e.via === 'office');
+  const counted = sold.entries.filter((e) => e.inTotal);
+  const asking = mains.length === 0 && sold.unread.length === 0 && !sold.noProposal;
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -275,9 +262,9 @@ export function SoldCard({ jobId, sold, today, installs = [] }: { jobId: string;
           Sold in ServiceMinder
         </h2>
         <p className="mt-1 text-[15px] font-medium text-ink-2">
-          The proposal the customer accepted in ServiceMinder, read by the automatic updates. The crew sees its scope on their phones, without prices or rebates.
+          The proposal ServiceMinder says this job was booked from, or the one the office chose. Koala never guesses. The crew sees its scope on their phones, without prices or rebates.
         </p>
-        {sold.soldTotal !== null && sold.sold.filter((e) => e.inTotal).length > 1 ? (
+        {sold.soldTotal !== null && counted.length > 1 ? (
           <p className="mt-2 text-[17px] font-bold text-ink" data-testid="sold-total">
             Sold price, all told: {price(sold.soldTotal)}
           </p>
@@ -286,85 +273,54 @@ export function SoldCard({ jobId, sold, today, installs = [] }: { jobId: string;
 
       {sold.error ? <p className="text-[15px] font-semibold text-bad">Could not load the proposals: {sold.error}</p> : null}
 
-      {sold.possible.length ? (
-        <div className="space-y-3 rounded-control border border-line bg-sunken p-3" data-testid="sold-possible">
-          <p className="text-[16px] font-bold text-ink">
-            {plural(sold.possible.length, 'accepted proposal')} could be this job&apos;s. Koala does not guess: choose the one that was sold.
-          </p>
-          <ul className="divide-y divide-line">
-            {sold.possible.map((p) => (
-              <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 py-3" data-possible={p.id}>
-                <div className="min-w-0 flex-[1_1_14rem]">
-                  <p className="font-bold text-ink [overflow-wrap:anywhere]">{name(p)}</p>
-                  <p className="text-[15px] font-medium text-ink-2">
-                    {when(p, today)} · {listTotal(p)} · proposal {p.id}
-                  </p>
-                </div>
-                <ChoiceForm jobId={jobId} proposalId={p.id} label="This is the one" installs={which} />
-              </li>
-            ))}
-          </ul>
+      {sold.unread.map((u) => (
+        <Unread key={u.id} u={u} />
+      ))}
+
+      {sold.noProposal ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-line bg-sunken p-3" data-testid="no-proposal">
+          <p className="min-w-0 flex-[1_1_14rem] text-[16px] font-bold text-ink">The office said: no proposal for this job.</p>
+          <RemoveForm jobId={jobId} choiceId={sold.noProposal} />
         </div>
       ) : null}
 
-      {sold.sold.length ? (
+      {asking && sold.possible.length ? (
+        <div className="space-y-3 rounded-control border border-line bg-sunken p-3" data-testid="sold-possible">
+          <p className="text-[16px] font-bold text-ink">
+            ServiceMinder does not say which proposal this install was booked from. {plural(sold.possible.length, 'accepted proposal')} of this customer could be it: use the one sold here. Koala never guesses.
+          </p>
+          <ul className="divide-y divide-line">
+            {sold.possible.map((p) => (
+              <Offer key={p.id} jobId={jobId} p={p} today={today} kind="possible" />
+            ))}
+          </ul>
+          <UseForm jobId={jobId} proposalId={null} label="No proposal for this job" />
+        </div>
+      ) : null}
+
+      {sold.entries.length ? (
         <div className="space-y-4">
-          {sold.sold.map((e) => (
-            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} elsewhere={sold.elsewhere[e.id]} installs={which} />
+          {sold.entries.map((e) => (
+            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} />
           ))}
         </div>
       ) : null}
 
-      {nothing && !sold.error ? (
+      {asking && !sold.possible.length && !sold.error ? (
         <p className="text-[15px] font-medium text-ink-2">
-          {sold.others.length
-            ? 'No accepted proposal is on this job yet. If one of this customer’s proposals below was sold here, use it for this job.'
-            : 'Koala has no ServiceMinder proposal for this customer yet. Proposals come in with the automatic updates.'}
+          ServiceMinder does not say which proposal this install was booked from, and Koala has no accepted ServiceMinder proposal of this customer to offer. Proposals come in with the automatic updates.
         </p>
       ) : null}
 
-      {sold.others.length ? (
-        <details className="group">
+      {!asking && sold.also.length ? (
+        <details className="group" data-testid="sold-also">
           <summary className="inline-flex min-h-12 cursor-pointer items-center font-bold text-ink underline underline-offset-4">
-            This customer&apos;s other proposals ({sold.others.length})
+            Also accepted by this customer ({sold.also.length})
           </summary>
-          <ul className="mt-2 divide-y divide-line">
-            {sold.others.map((p) => (
-              <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 py-3" data-other={p.id}>
-                <div className="min-w-0 flex-[1_1_14rem]">
-                  <p className="font-bold text-ink [overflow-wrap:anywhere]">{name(p)}</p>
-                  <p className="text-[15px] font-medium text-ink-2">
-                    {[p.status, when(p, today), p.total === null ? null : price(p.total), `proposal ${p.id}`].filter(Boolean).join(' · ')}
-                  </p>
-                  {sold.notThisJob.includes(p.id) || p.gone ? (
-                    <p className="mt-1 flex min-w-0 flex-wrap gap-1.5">
-                      {sold.notThisJob.includes(p.id) ? (
-                        <Tag tone="draft" wrap>
-                          Not this job (your choice)
-                        </Tag>
-                      ) : null}
-                      {p.gone ? (
-                        <Tag tone="warn" wrap>
-                          No longer in ServiceMinder
-                        </Tag>
-                      ) : null}
-                    </p>
-                  ) : null}
-                  {sold.elsewhere[p.id] ? (
-                    <p className="mt-1 text-[15px] font-medium text-ink-2" data-sold-elsewhere={sold.elsewhere[p.id]!.jobId}>
-                      <Tag tone="info" wrap>{`Sold on another job${sold.elsewhere[p.id]!.day ? `: ${formatYmd(sold.elsewhere[p.id]!.day!, today)}` : ''}`}</Tag>{' '}
-                      <a href={`/jobs/${sold.elsewhere[p.id]!.jobId}`} className="font-bold text-ink underline underline-offset-4">
-                        Open that job
-                      </a>
-                    </p>
-                  ) : null}
-                </div>
-                {sold.elsewhere[p.id] ? (
-                  <ChoiceForm jobId={jobId} proposalId={p.id} label="Move to this job" move installs={which} />
-                ) : (
-                  <ChoiceForm jobId={jobId} proposalId={p.id} label="Use for this job" installs={which} />
-                )}
-              </li>
+          <p className="mt-2 text-[15px] font-medium text-ink-2">On no job yet. If one was sold here too (an add-on), use it for this job.</p>
+          <ul className="mt-1 divide-y divide-line">
+            {sold.also.map((p) => (
+              <Offer key={p.id} jobId={jobId} p={p} today={today} kind="also" />
             ))}
           </ul>
         </details>

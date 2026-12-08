@@ -38,20 +38,22 @@ export const splitBookingForm = z.object({
   appointment_id: uuidField('Booking'),
 });
 
-/** The owner's or the office's choice of a ServiceMinder proposal on a booked job (serviceminder_job_choice). */
-export const proposalChoiceForm = z.object({
+/**
+ * The owner's or the office's one tap on a booked job (serviceminder_office_choose): Use for this job
+ * (a proposal), or No proposal for this job (none).
+ */
+export const proposalUseForm = z.object({
   job_id: uuidField('Job'),
-  proposal_id: z.coerce.number({ error: 'Pick a proposal' }).int().positive({ error: 'Pick a proposal' }),
-  /** Take it off the other job it is sold on (asked on the page before it is sent). */
-  move: z
-    .enum(['true', 'on'])
+  proposal_id: z
+    .union([z.literal(''), z.coerce.number({ error: 'Pick a proposal' }).int().positive({ error: 'Pick a proposal' })])
     .optional()
-    .transform((v) => v !== undefined),
-  /** On a job made of two installs: the booking of the install it is for. */
-  booking_id: z
-    .union([z.literal(''), uuidField('Install')])
-    .optional()
-    .transform((v) => v || null),
+    .transform((v) => (v === '' || v === undefined ? null : v)),
+});
+
+/** The office takes its own choice off a booked job (serviceminder_office_remove). */
+export const proposalRemoveForm = z.object({
+  job_id: uuidField('Job'),
+  choice_id: uuidField('Choice'),
 });
 
 /** Take the quote off a booked job (unlink_job_quote): it waits for a booking again. */

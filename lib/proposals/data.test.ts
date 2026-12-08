@@ -1,5 +1,5 @@
-// The Jobs list's ServiceMinder sale for each booked job: what it was sold for, and whether the office
-// has a proposal to choose, also beside the other install's sale on a job made of two.
+// The Jobs list's ServiceMinder sale for each booked job (serviceminder_job_summary): what it was sold
+// for, whether it is being read, and whether the office has a proposal to choose.
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
@@ -27,31 +27,32 @@ function fakeDb(tables: Record<string, Array<Record<string, unknown>>>) {
 }
 
 describe('loadJobsSold', () => {
-  it('gives each job its sold price, and asks the office to choose wherever a proposal is possible, also beside a sale', async () => {
+  it("gives each job its sold price (what counts there), and asks the office only where ServiceMinder names no proposal and the customer has accepted ones", async () => {
     const db = fakeDb({
-      serviceminder_job_sold: [
-        { job_id: A, in_total: true, role: 'sold', total: 1200, title: 'Crawl space', service_name: 'Residential Retrofit' },
-        { job_id: C, in_total: true, role: 'sold', total: 4510, title: 'Attic, basement and crawl space', service_name: 'Residential Retrofit' },
-      ],
-      serviceminder_job_proposals: [
-        { job_id: A, state: 'possible' },
-        { job_id: A, state: 'sold' },
-        { job_id: B, state: 'possible' },
-        { job_id: C, state: 'sold' },
+      serviceminder_job_summary: [
+        { job_id: A, sold_total: 1200, reading: false, asks: false, no_proposal: null, title: 'Crawl space' },
+        { job_id: B, sold_total: null, reading: false, asks: true, no_proposal: null, title: null },
+        { job_id: C, sold_total: '4510.00', reading: false, asks: false, no_proposal: null, title: 'Attic, basement and crawl space' },
+        { job_id: D, sold_total: null, reading: false, asks: false, no_proposal: '11111111-1111-4111-8111-1111111111c1', title: null },
       ],
     });
-    const out = await loadJobsSold(db as never, [A, B, C]);
-    expect(out.get(A)).toEqual({ total: 1200, title: 'Crawl space', toChoose: true, reading: false });
-    expect(out.get(B)).toEqual({ total: null, title: null, toChoose: true, reading: false });
-    expect(out.get(C)).toEqual({ total: 4510, title: 'Attic, basement and crawl space', toChoose: false, reading: false });
+    const out = await loadJobsSold(db as never, [A, B, C, D]);
+    expect(out.get(A)).toEqual({ total: 1200, title: 'Crawl space', toChoose: false, reading: false, none: false });
+    expect(out.get(B)).toEqual({ total: null, title: null, toChoose: true, reading: false, none: false });
+    expect(out.get(C)).toEqual({ total: 4510, title: 'Attic, basement and crawl space', toChoose: false, reading: false, none: false });
+    expect(out.get(D)).toEqual({ total: null, title: null, toChoose: false, reading: false, none: true });
   });
 
-  it("says a sold job's total is being read while its lines are (never 'no quote yet' for a job that is sold)", async () => {
+  it("says a job's total is being read while a proposal on it is (never 'no quote yet' for a sold job)", async () => {
     const db = fakeDb({
-      serviceminder_job_sold: [{ job_id: D, in_total: true, role: 'sold', total: null, title: 'Attic, basement and crawl space', service_name: 'Residential Retrofit' }],
-      serviceminder_job_proposals: [{ job_id: D, state: 'sold' }],
+      serviceminder_job_summary: [{ job_id: D, sold_total: null, reading: true, asks: false, no_proposal: null, title: 'Attic, basement and crawl space' }],
     });
     const out = await loadJobsSold(db as never, [D]);
-    expect(out.get(D)).toEqual({ total: null, title: 'Attic, basement and crawl space', toChoose: false, reading: true });
+    expect(out.get(D)).toEqual({ total: null, title: 'Attic, basement and crawl space', toChoose: false, reading: true, none: false });
+  });
+
+  it('a summary that cannot be read leaves the list as it is', async () => {
+    const db = fakeDb({ serviceminder_job_summary: [{ job_id: A, sold_total: 'not a number', reading: false, asks: false }] });
+    expect((await loadJobsSold(db as never, [A])).size).toBe(0);
   });
 });

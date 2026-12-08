@@ -152,110 +152,135 @@ function toView(r: z.infer<typeof proposalRow>): ProposalView {
   };
 }
 
-/** The ServiceMinder customer of a booking ("serviceminder:506" -> "506"); null for another source. */
-export function serviceMinderContact(contactKey: string | null): string | null {
-  if (!contactKey) return null;
-  const i = contactKey.indexOf(':');
-  return i > 0 && contactKey.slice(0, i) === 'serviceminder' ? contactKey.slice(i + 1).trim() || null : null;
-}
-
 // ---------------------------------------------------------------------------
 // A job's page
 // ---------------------------------------------------------------------------
 
-export type SoldRole = 'sold' | 'change_order' | 'bundled';
+/** How a proposal is on a job: booked from it in ServiceMinder, added by the office, or with one of those. */
+export type SoldVia = 'root' | 'office' | 'change_order' | 'bundled';
 
 export interface SoldEntry extends ProposalView {
-  role: SoldRole;
-  /** Counted in the sold price (a change order or a bundled proposal not accepted yet is not). */
+  via: SoldVia;
+  /** The proposal it goes with (its own id for a root or the office's). */
+  parentId: number;
+  /** The office's choice that put it on the job (for Remove), when the office added it. */
+  choiceId: string | null;
+  /** In the job's scope: accepted, still in ServiceMinder (and what it goes with too). */
+  inScope: boolean;
+  /** Counted in this job's sold price. */
   inTotal: boolean;
-  /**
-   * A bundled proposal or a change order that goes with sold proposals of two jobs: listed on both,
-   * counted on neither until the owner or the office puts it on one.
-   */
-  shared: boolean;
-  /** Who said it was sold on this job: Koala's own rule, or the owner or the office. */
-  setBy: 'koala' | 'office' | null;
+  /** In scope here but counted on another job (the one with the earliest first day): that job and its first day. */
+  countedOn: { jobId: string; day: string | null } | null;
+}
+
+/** A proposal on the job Koala does not have yet: ServiceMinder named it (or the office chose it) and it is being read. */
+export interface UnreadEntry {
+  id: number;
+  via: 'root' | 'office';
+  /** ServiceMinder refused to send it: Koala asks again once a day. */
+  refused: boolean;
 }
 
 export interface JobSold {
-  /** The job's sold proposals: each linked one, then its bundled ones and change orders. */
-  sold: SoldEntry[];
-  /** Accepted proposals that could each be this job's: the owner or the office chooses. */
+  /** The job's proposals Koala has: ServiceMinder's and the office's, each followed by its change orders and bundled proposals. */
+  entries: SoldEntry[];
+  /** Those Koala does not have yet: "Proposal #N is being read". */
+  unread: UnreadEntry[];
+  /** No proposal on the job (and no choice): the customer's accepted proposals, for the office's one tap. */
   possible: ProposalView[];
-  /** The customer's other proposals (any status), for Use for this job. */
-  others: ProposalView[];
-  /** The proposals the owner or the office said are not this job's. */
-  notThisJob: number[];
-  /**
-   * Of the customer's other proposals (and of this job's shared ones), those sold on another job (as
-   * its proposal, bundled with it or a change order of it): that job and its first day. A proposal is
-   * sold on one job only: putting one of these on this job moves it, and asks first.
-   */
-  elsewhere: Record<number, { jobId: string; day: string | null }>;
-  /** What was sold, all told: null when a proposal in it has no total yet (its lines are being read), or none is sold. */
+  /** The job has a proposal: the customer's other accepted proposals on no job, to add (Use for this job). */
+  also: ProposalView[];
+  /** The office said there is no proposal for this job: its choice (for Remove). */
+  noProposal: string | null;
+  /** What was sold, all told: null while a proposal on it is being read, or when none counts. */
   soldTotal: number | null;
-  /**
-   * Two installs ServiceMinder booked close together made one job (jobs.merged_job_ids): a proposal
-   * the office puts on it says which install it is for (serviceminder_job_choice p_booking).
-   */
-  madeOfTwo: boolean;
+  /** A proposal on it is being read: its price is not known yet. */
+  reading: boolean;
   error: string | null;
 }
 
-const linkRow = z.object({ proposal_id: bigId, state: z.enum(['sold', 'possible', 'not_this_job']), set_by: z.enum(['koala', 'office']) });
-const soldRow = z.object({ proposal_id: bigId, root_id: bigId, role: z.enum(['sold', 'change_order', 'bundled']), in_total: z.boolean(), shared: z.boolean().nullable().optional() });
+const listedRow = z.object({
+  proposal_id: bigId,
+  parent_id: bigId,
+  via: z.enum(['root', 'office', 'change_order', 'bundled']),
+  choice_id: z.guid().nullable().optional(),
+  depth: z.coerce.number().int(),
+  is_read: z.boolean(),
+  gone: z.boolean(),
+  refused: z.boolean().nullable().optional(),
+  in_scope: z.boolean(),
+  in_total: z.boolean(),
+  counted_on: z.guid().nullable().optional(),
+  counted_on_day: text,
+});
+const offerRow = z.object({ proposal_id: bigId, kind: z.enum(['possible', 'also']) });
+const summaryRow = z.object({ job_id: z.guid(), sold_total: money, reading: z.boolean(), asks: z.boolean(), no_proposal: z.guid().nullable().optional(), title: text });
+
+const VIA_ORDER: Record<SoldVia, number> = { root: 0, office: 1, bundled: 2, change_order: 3 };
+const newest = (a: ProposalView, b: ProposalView) => (b.acceptedOn ?? b.proposalDate ?? '').localeCompare(a.acceptedOn ?? a.proposalDate ?? '') || b.id - a.id;
 
 /** The proposals of a booked job, for its page (owner and office). */
-export async function loadJobSold(db: Db, jobId: string, contacts: readonly string[]): Promise<JobSold> {
-  const empty: JobSold = { sold: [], possible: [], others: [], notThisJob: [], elsewhere: {}, soldTotal: null, madeOfTwo: false, error: null };
+export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
+  const empty: JobSold = { entries: [], unread: [], possible: [], also: [], noProposal: null, soldTotal: null, reading: false, error: null };
   try {
-    const [links, sold, job] = await Promise.all([
-      db.from('serviceminder_job_proposals').select('proposal_id, state, set_by').eq('job_id', jobId),
-      db.from('serviceminder_job_sold').select('proposal_id, root_id, role, in_total, shared').eq('job_id', jobId),
-      db.from('jobs').select('merged_job_ids').eq('id', jobId).maybeSingle(),
+    const [listed, offers, summary] = await Promise.all([
+      db.from('serviceminder_job_listed').select('proposal_id, parent_id, via, choice_id, depth, is_read, gone, refused, in_scope, in_total, counted_on, counted_on_day').eq('job_id', jobId),
+      db.from('serviceminder_job_offers').select('proposal_id, kind').eq('job_id', jobId),
+      db.from('serviceminder_job_summary').select('job_id, sold_total, reading, asks, no_proposal, title').eq('job_id', jobId).maybeSingle(),
     ]);
-    const merged = z.object({ merged_job_ids: z.array(z.string()).nullable().optional() }).safeParse(job.data ?? {});
-    const madeOfTwo = !job.error && merged.success && (merged.data.merged_job_ids?.length ?? 0) > 0;
-    if (links.error) return { ...empty, error: links.error.message };
-    if (sold.error) return { ...empty, error: sold.error.message };
-    const l = z.array(linkRow).safeParse(links.data);
-    const s = z.array(soldRow).safeParse(sold.data);
-    if (!l.success || !s.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
-    const ids = [...new Set([...l.data.map((x) => x.proposal_id), ...s.data.map((x) => x.proposal_id)])];
-    const reads = [
-      ids.length ? db.from('serviceminder_proposals').select(PROPOSAL_SELECT).in('id', ids) : null,
-      contacts.length ? db.from('serviceminder_proposals').select(PROPOSAL_SELECT).in('contact_id', [...contacts]).limit(100) : null,
-    ];
-    const got = await Promise.all(reads.map((q) => q ?? Promise.resolve({ data: [], error: null })));
-    const bad = got.find((g) => g.error);
+    const bad = [listed, offers, summary].find((r) => r.error);
     if (bad?.error) return { ...empty, error: bad.error.message };
-    const rows = z.array(proposalRow).safeParse(got.flatMap((g) => (g.data ?? []) as unknown[]));
+    const l = z.array(listedRow).safeParse(listed.data ?? []);
+    const o = z.array(offerRow).safeParse(offers.data ?? []);
+    const sm = summaryRow.nullable().safeParse(summary.data ?? null);
+    if (!l.success || !o.success || !sm.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
+    const ids = [...new Set([...l.data.filter((x) => x.is_read).map((x) => x.proposal_id), ...o.data.map((x) => x.proposal_id)])];
+    const got = ids.length ? await db.from('serviceminder_proposals').select(PROPOSAL_SELECT).in('id', ids) : { data: [], error: null };
+    if (got.error) return { ...empty, error: got.error.message };
+    const rows = z.array(proposalRow).safeParse(got.data ?? []);
     if (!rows.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
     const byId = new Map(rows.data.map((r) => [r.id, toView(r)]));
-    const setBy = new Map(l.data.filter((x) => x.state === 'sold').map((x) => [x.proposal_id, x.set_by]));
-    const order: Record<SoldRole, number> = { sold: 0, bundled: 1, change_order: 2 };
-    const rootOf = new Map(s.data.map((x) => [x.proposal_id, x.root_id]));
-    const soldEntries: SoldEntry[] = s.data
+    // Mains in ServiceMinder's order first, then the office's; each followed by what goes with it.
+    const mainRank = new Map(
+      l.data
+        .filter((x) => x.depth === 0)
+        .sort((a, b) => VIA_ORDER[a.via] - VIA_ORDER[b.via] || a.proposal_id - b.proposal_id)
+        .map((x, i) => [x.proposal_id, i]),
+    );
+    const entries: SoldEntry[] = l.data
       .flatMap((x) => {
-        const p = byId.get(x.proposal_id);
-        return p ? [{ ...p, role: x.role, inTotal: x.in_total, shared: x.shared === true, setBy: setBy.get(x.root_id) ?? null }] : [];
+        const p = x.is_read ? byId.get(x.proposal_id) : undefined;
+        if (!p) return [];
+        return [
+          {
+            ...p,
+            via: x.via,
+            parentId: x.parent_id,
+            choiceId: x.via === 'office' ? (x.choice_id ?? null) : null,
+            inScope: x.in_scope,
+            inTotal: x.in_total,
+            countedOn: x.counted_on ? { jobId: x.counted_on, day: x.counted_on_day } : null,
+          },
+        ];
       })
-      .sort((a, b) => (rootOf.get(a.id) ?? 0) - (rootOf.get(b.id) ?? 0) || order[a.role] - order[b.role] || a.id - b.id);
-    const inSold = new Set(soldEntries.map((e) => e.id));
-    const possibleIds = new Set(l.data.filter((x) => x.state === 'possible').map((x) => x.proposal_id));
-    const counted = soldEntries.filter((e) => e.inTotal);
-    const soldTotal = counted.length && counted.every((e) => e.total !== null) ? Math.round(counted.reduce((sum, e) => sum + e.total! * 100, 0)) / 100 : null;
-    const newest = (a: ProposalView, b: ProposalView) => (b.acceptedOn ?? b.proposalDate ?? '').localeCompare(a.acceptedOn ?? a.proposalDate ?? '') || b.id - a.id;
-    const others = [...byId.values()].filter((p) => !inSold.has(p.id) && !possibleIds.has(p.id)).sort(newest);
+      .sort((a, b) => {
+        const ra = mainRank.get(a.via === 'root' || a.via === 'office' ? a.id : a.parentId) ?? 99;
+        const rb = mainRank.get(b.via === 'root' || b.via === 'office' ? b.id : b.parentId) ?? 99;
+        return ra - rb || VIA_ORDER[a.via] - VIA_ORDER[b.via] || a.id - b.id;
+      });
+    const unread: UnreadEntry[] = l.data
+      .filter((x) => !x.is_read && (x.via === 'root' || x.via === 'office'))
+      .map((x) => ({ id: x.proposal_id, via: x.via as 'root' | 'office', refused: x.refused === true }))
+      .sort((a, b) => a.id - b.id);
+    const offered = (kind: 'possible' | 'also') => o.data.filter((x) => x.kind === kind).flatMap((x) => byId.get(x.proposal_id) ?? []).sort(newest);
     return {
-      sold: soldEntries,
-      possible: [...byId.values()].filter((p) => possibleIds.has(p.id)).sort(newest),
-      others,
-      notThisJob: l.data.filter((x) => x.state === 'not_this_job').map((x) => x.proposal_id),
-      elsewhere: await soldElsewhere(db, jobId, [...others, ...[...byId.values()].filter((p) => possibleIds.has(p.id)), ...soldEntries.filter((e) => e.shared)].map((p) => p.id)),
-      soldTotal,
-      madeOfTwo,
+      entries,
+      unread,
+      possible: offered('possible'),
+      also: offered('also'),
+      noProposal: sm.data?.no_proposal ?? null,
+      soldTotal: sm.data?.sold_total ?? null,
+      reading: sm.data?.reading ?? false,
       error: null,
     };
   } catch (e) {
@@ -263,39 +288,22 @@ export async function loadJobSold(db: Db, jobId: string, contacts: readonly stri
   }
 }
 
-/** Which of these proposals are sold on another job than this one, and that job's first day (none when it cannot be read). */
-async function soldElsewhere(db: Db, jobId: string, ids: readonly number[]): Promise<JobSold['elsewhere']> {
-  const out: JobSold['elsewhere'] = {};
-  if (!ids.length) return out;
-  const sold = await db.from('serviceminder_job_sold').select('job_id, proposal_id').in('proposal_id', [...ids]).neq('job_id', jobId);
-  const rows = z.array(z.object({ job_id: z.guid(), proposal_id: bigId })).safeParse(sold.data ?? []);
-  if (sold.error || !rows.success || !rows.data.length) return out;
-  const jobs = await db.from('jobs').select('id, scheduled_start').in('id', [...new Set(rows.data.map((r) => r.job_id))]);
-  const days = z.array(z.object({ id: z.guid(), scheduled_start: text })).safeParse(jobs.data ?? []);
-  const dayOf = new Map(!jobs.error && days.success ? days.data.map((j) => [j.id, j.scheduled_start]) : []);
-  for (const r of rows.data) if (!out[r.proposal_id]) out[r.proposal_id] = { jobId: r.job_id, day: dayOf.get(r.job_id) ?? null };
-  return out;
-}
-
 // ---------------------------------------------------------------------------
 // The Jobs list
 // ---------------------------------------------------------------------------
 
 export interface JobSoldSummary {
-  /** What was sold, all told (null while a proposal's lines are being read). */
+  /** What was sold, all told (null while a proposal on it is being read, or none counts). */
   total: number | null;
-  /** The linked proposal's title or service, for the row. */
+  /** The job's proposal's title or service, for the row. */
   title: string | null;
-  /**
-   * Koala could not tell which accepted proposal was sold: the owner or the office chooses. Also on a
-   * job made of two whose other install has a sale.
-   */
+  /** No proposal on the job and the customer has accepted ones: the office chooses ("Choose the proposal"). */
   toChoose: boolean;
-  /** Sold, and its total is being read (a proposal's lines not read yet): never "no quote yet". */
+  /** A proposal on it is being read: never "no quote yet". */
   reading: boolean;
+  /** The office said there is no proposal for this job. */
+  none: boolean;
 }
-
-const listSoldRow = z.object({ job_id: z.guid(), in_total: z.boolean(), role: z.enum(['sold', 'change_order', 'bundled']), total: money, title: text, service_name: text });
 
 /** Each listed job's ServiceMinder sale (owner and office); an empty map when it cannot be read. */
 export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<Map<string, JobSoldSummary>> {
@@ -303,22 +311,10 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
   try {
     for (let i = 0; i < jobIds.length; i += 200) {
       const ids = jobIds.slice(i, i + 200);
-      const [sold, possible] = await Promise.all([
-        db.from('serviceminder_job_sold').select('job_id, in_total, role, total, title, service_name').in('job_id', ids),
-        db.from('serviceminder_job_proposals').select('job_id').eq('state', 'possible').in('job_id', ids),
-      ]);
-      const s = z.array(listSoldRow).safeParse(sold.data ?? []);
-      const p = z.array(z.object({ job_id: z.guid() })).safeParse(possible.data ?? []);
-      if (sold.error || !s.success) continue;
-      const byJob = new Map<string, Array<z.infer<typeof listSoldRow>>>();
-      for (const r of s.data) byJob.set(r.job_id, [...(byJob.get(r.job_id) ?? []), r]);
-      for (const [job, rows] of byJob) {
-        const counted = rows.filter((r) => r.in_total);
-        const total = counted.length && counted.every((r) => r.total !== null) ? Math.round(counted.reduce((sum, r) => sum + r.total! * 100, 0)) / 100 : null;
-        const root = rows.find((r) => r.role === 'sold');
-        out.set(job, { total, title: root?.title ?? root?.service_name ?? null, toChoose: false, reading: counted.length > 0 && total === null });
-      }
-      if (!possible.error && p.success) for (const r of p.data) out.set(r.job_id, { ...(out.get(r.job_id) ?? { total: null, title: null, reading: false }), toChoose: true });
+      const res = await db.from('serviceminder_job_summary').select('job_id, sold_total, reading, asks, no_proposal, title').in('job_id', ids);
+      const rows = z.array(summaryRow).safeParse(res.data ?? []);
+      if (res.error || !rows.success) continue;
+      for (const r of rows.data) out.set(r.job_id, { total: r.sold_total, title: r.title, toChoose: r.asks, reading: r.reading, none: !!r.no_proposal });
     }
   } catch {
     // The list shows the jobs without their ServiceMinder sale.
@@ -331,7 +327,7 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
 // ---------------------------------------------------------------------------
 
 export interface EstimateProposal extends ProposalView {
-  /** The booked job it was sold on (owner and office), if any. */
+  /** The booked job it is on (owner and office), if any. */
   jobId: string | null;
 }
 
@@ -362,15 +358,19 @@ export async function loadEstimateProposals(db: Db, limit = 50): Promise<Estimat
     const views = rows.data.map(toView);
     const jobs = new Map<number, string>();
     if (views.length) {
-      const sold = await db
-        .from('serviceminder_job_sold')
-        .select('job_id, proposal_id')
+      // The job it is on (ServiceMinder's record or the office's choice): the one it is counted on first.
+      const on = await db
+        .from('serviceminder_job_listed')
+        .select('job_id, proposal_id, in_total')
         .in(
           'proposal_id',
           views.map((v) => v.id),
-        );
-      const parsed = z.array(z.object({ job_id: z.guid(), proposal_id: bigId })).safeParse(sold.data ?? []);
-      if (!sold.error && parsed.success) for (const r of parsed.data) if (!jobs.has(r.proposal_id)) jobs.set(r.proposal_id, r.job_id);
+        )
+        .in('via', ['root', 'office']);
+      const parsed = z.array(z.object({ job_id: z.guid(), proposal_id: bigId, in_total: z.boolean() })).safeParse(on.data ?? []);
+      if (!on.error && parsed.success) {
+        for (const r of [...parsed.data].sort((a, b) => Number(b.in_total) - Number(a.in_total))) if (!jobs.has(r.proposal_id)) jobs.set(r.proposal_id, r.job_id);
+      }
     }
     return { items: views.map((v) => ({ ...v, jobId: jobs.get(v.id) ?? null })), total: Math.max(res.count ?? views.length, views.length), error: null };
   } catch (e) {

@@ -2,9 +2,10 @@
 // ServiceMinder, open and accepted, newest first, read by the automatic updates (lib/proposals). One
 // ServiceMinder no longer has (deleted there) is left out.
 // Each with its customer, what it is for, its status (as ServiceMinder writes it; accepted says
-// when) and its total. The owner and the office see every one, with a link to the booked job it was
-// sold on and to the customer's own copy; an estimator sees those of their own visits' customers,
-// with no customer link and no job (they do not open Jobs).
+// when) and its total. The owner and the office see every one, with a link to the booked job it is
+// on (a booking ServiceMinder made from it, or the office's choice) and to the customer's own copy;
+// an estimator sees those of their own visits' customers, with no customer link and no job (they do
+// not open Jobs).
 import Link from 'next/link';
 import { Card, FileText, Icon, SignLabel, Tag, buttonClass } from '@/components/daymark';
 import { formatMoney, plural } from '@/lib/format';
@@ -31,7 +32,7 @@ export function ServiceMinderProposals({ list, staff, today }: { list: EstimateP
         </h2>
         <p className="mt-1 text-[15px] font-medium text-ink-2">
           {staff
-            ? 'Open and accepted, newest first. They come in with the automatic updates; an accepted one shows on its booked job.'
+            ? 'Open and accepted, newest first. They come in with the automatic updates; one a booking was booked from shows on its job.'
             : 'Your estimate visits’ customers, open and accepted, newest first. They come in with the automatic updates.'}
         </p>
       </div>

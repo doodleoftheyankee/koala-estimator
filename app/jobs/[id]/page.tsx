@@ -25,8 +25,8 @@ import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
 import type { CrewJob } from '@/lib/jobs/crew';
 import { BlowerDoorCard } from './BlowerDoorCard';
-import { SoldCard, type ProposalInstall } from './SoldCard';
-import { loadJobSold, serviceMinderContact } from '@/lib/proposals/data';
+import { SoldCard } from './SoldCard';
+import { loadJobSold } from '@/lib/proposals/data';
 import { SourceTag } from '../../field/measure/roof/SourceTag';
 
 export const metadata: Metadata = { title: 'Job' };
@@ -68,12 +68,11 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
     );
   }
 
-  // What was sold in ServiceMinder for a booked job (its accepted proposal, lib/proposals).
-  const contacts = [...new Set(job.bookings.flatMap((b) => serviceMinderContact(b.contact) ?? []))];
+  // What was sold in ServiceMinder for a booked job (the proposal it was booked from, or the office's choice: lib/proposals).
   const [possible, followsServiceMinder, sold] = await Promise.all([
     loadPossibleQuotes(db, job),
     loadFollowsServiceMinder(db),
-    job.bookings.length ? loadJobSold(db, job.id, contacts) : Promise.resolve(null),
+    job.bookings.length ? loadJobSold(db, job.id) : Promise.resolve(null),
   ]);
   const today = nyDate(new Date());
   // A job Koala made when its quote was signed, before installs followed ServiceMinder: the quote
@@ -220,7 +219,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           ]}
         />
 
-        {sold ? <SoldCard jobId={job.id} sold={sold} today={today} installs={sold.madeOfTwo ? proposalInstalls(job, today) : []} /> : null}
+        {sold ? <SoldCard jobId={job.id} sold={sold} today={today} /> : null}
 
         <SatelliteSources areas={job.areas} />
 
@@ -680,14 +679,6 @@ function BookingCard({ job, today }: { job: JobDetail; today: string }) {
       ) : null}
     </Card>
   );
-}
-
-/**
- * The installs of a job made of two, for a proposal the office puts on it: each booking the job holds
- * (still booked, or any once the crew started), by its day and service.
- */
-function proposalInstalls(job: JobDetail, today: string): ProposalInstall[] {
-  return job.bookings.filter((b) => b.active || job.startedAt).map((b) => ({ id: b.id, label: `${formatYmd(nyDate(b.startsAt), today)} · ${b.service}` }));
 }
 
 function BookingLine({ booking: b, today }: { booking: JobBooking; today: string }) {

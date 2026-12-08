@@ -309,13 +309,34 @@ export function TestPreview({ test, again = null }: { test: Tested; again?: Turn
         test.proposals.ok ? (
           <Banner tone="info" live={false} title={`${plural(test.proposals.listed, 'proposal')} in ${SOURCE_LABEL}`}>
             <span data-testid="serviceminder-test-proposals">
-              {`Open, and changed or accepted in the last 180 days: ${test.proposals.accepted} accepted, ${test.proposals.open} open. The first update would add ${test.proposals.added} and change ${test.proposals.changed} (${test.proposals.unchanged} as Koala has them), with their lines, and put each accepted one on its booked job. Nothing was saved.`}
+              {`Open, and changed or accepted in the last 180 days: ${test.proposals.accepted} accepted, ${test.proposals.open} open. The first update would add ${test.proposals.added} and change ${test.proposals.changed} (${test.proposals.unchanged} as Koala has them), with their lines. Nothing was saved.`}
               {test.proposals.complete ? '' : ` Not every proposal could be listed: ${test.proposals.incomplete ?? 'the rest come with the updates.'}`}
             </span>
           </Banner>
         ) : (
           <Banner tone="warn" live={false} title={`${SOURCE_LABEL}'s proposals could not be read`}>
             {`${test.proposals.error} The appointments are not affected: updates bring them in either way, and try the proposals again each time.`}
+          </Banner>
+        )
+      ) : null}
+      {test.proposalLinks ? (
+        test.proposalLinks.ok ? (
+          <Banner
+            tone={test.proposalLinks.installs > 0 && test.proposalLinks.named === 0 ? 'warn' : 'info'}
+            live={false}
+            title={`${test.proposalLinks.named} of ${plural(test.proposalLinks.installs, 'install')} ${test.proposalLinks.installs === 1 ? 'names its' : 'name their'} ${SOURCE_LABEL} proposal`}
+          >
+            <span data-testid="serviceminder-test-links">
+              {`${test.proposalLinks.named} of ${plural(test.proposalLinks.installs, 'install')} on these days ${test.proposalLinks.installs === 1 ? 'names its' : 'name their'} ${SOURCE_LABEL} proposal. On their jobs, Koala shows that proposal: what was sold and the crew's scope. `}
+              {test.proposalLinks.named < test.proposalLinks.installs
+                ? `For ${plural(test.proposalLinks.installs - test.proposalLinks.named, 'install')} booked without one, the job asks the office to choose the proposal (one tap), or to say there is none. Koala never guesses.`
+                : 'Nothing for the office to choose.'}
+              {test.proposalLinks.complete ? '' : ` Not every appointment could be read: ${test.proposalLinks.incomplete ?? 'the rest come with the updates.'}`}
+            </span>
+          </Banner>
+        ) : (
+          <Banner tone="warn" live={false} title="Which proposal each install was booked from could not be read">
+            {`${test.proposalLinks.error} The appointments are not affected. Until it can be read, each job asks the office to choose its proposal.`}
           </Banner>
         )
       ) : null}

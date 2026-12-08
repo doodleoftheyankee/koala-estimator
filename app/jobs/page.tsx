@@ -51,7 +51,7 @@ interface Row {
   soldInServiceMinder: boolean;
   /** Sold in ServiceMinder, its total still being read (no quote in Koala). */
   totalBeingRead: boolean;
-  /** Koala could not tell which accepted ServiceMinder proposal was sold: the office chooses on the job. */
+  /** ServiceMinder names no proposal for this job and the customer has accepted ones: the office chooses on the job. */
   proposalToChoose: boolean;
   bookingFlag: BookingFlag | null;
   /** "Tomorrow · 2.5 days", or null with no start date. */
@@ -66,7 +66,7 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
   const option = signedOption({ document: { options: j.docOptions } }, j.signedTier, j.signedPrice);
   const stage = jobStage(j);
   const finished = stage === 'needs_check' || stage === 'verified';
-  // A booked job with no quote in Koala: what its accepted ServiceMinder proposal was sold for.
+  // A booked job with no quote in Koala: what its ServiceMinder proposals were sold for (each counted once).
   const smPrice = !option && j.noQuote && sold?.total != null ? sold.total : null;
   return {
     id: j.id,
@@ -132,7 +132,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         <KpiStrip
           title="Figures for open jobs"
           items={OPEN_STAGES.map((s) => kpiItem(s, kpis[s]))}
-          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? '; a job booked in ServiceMinder counts the price its accepted ServiceMinder proposal was sold for, until a quote signed in Koala is on it' : ''}.`}
+          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? '; a job booked in ServiceMinder counts the price of its ServiceMinder proposal (counted once), until a quote signed in Koala is on it' : ''}.`}
         />
       ) : null}
 
@@ -383,7 +383,7 @@ function BookingTags({ row: r }: { row: Row }) {
       ) : null}
       {r.proposalToChoose ? (
         <Tag tone="warn" icon={TriangleAlert} wrap>
-          Choose the sold proposal
+          Choose the proposal
         </Tag>
       ) : null}
     </span>

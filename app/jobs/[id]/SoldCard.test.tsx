@@ -1,13 +1,15 @@
 // "Sold in ServiceMinder" on a booked job's page: every line of the owner's sample (Item,
-// Description, Price, rebates as negatives), the 4,510.00 total, the customer's copy to open; the
-// possible ones with "This is the one"; an option not chosen marked and left out; a change order not
-// accepted yet said so. Made-up customers only.
+// Description, Price, rebates as negatives), the 4,510.00 total, the customer's copy to open; where
+// each proposal came from (ServiceMinder's record, the office's choice); a proposal being read; one
+// counted on another job; the possible ones with "Use for this job" and "No proposal for this job";
+// the office's Remove; an option not chosen marked and left out; a change order not accepted yet said
+// so. Made-up customers only.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobSold, SoldEntry } from '@/lib/proposals/data';
 
 vi.mock('server-only', () => ({}));
-vi.mock('../actions', () => ({ chooseProposal: async () => null, notThisJobProposal: async () => null }));
+vi.mock('../actions', () => ({ useProposal: async () => null, removeProposalChoice: async () => null }));
 const { SoldCard } = await import('./SoldCard');
 
 const SAMPLE: Array<[string, number, string | null]> = [
@@ -46,23 +48,21 @@ const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
   gone: false,
   lines: SAMPLE.map(([part, total, description], i) => ({ lineNo: i, part, description, notes: null, quantity: 1, unitPrice: total, total, internal: false, option: null, counted: true })),
   clientUrl: 'https://example.com/p/70001',
-  role: 'sold',
+  via: 'root',
+  parentId: over.id ?? 70001,
+  choiceId: null,
+  inScope: true,
   inTotal: true,
-  shared: false,
-  setBy: 'koala',
+  countedOn: null,
   ...over,
 });
 
-const sold = (over: Partial<JobSold> = {}): JobSold => ({ sold: [entry()], possible: [], others: [], notThisJob: [], elsewhere: {}, soldTotal: 4510, madeOfTwo: false, error: null, ...over });
-const INSTALLS = [
-  { id: '11111111-1111-4111-8111-1111111111c1', label: 'Wed, Dec 10 · Residential Retrofit' },
-  { id: '11111111-1111-4111-8111-1111111111c2', label: 'Fri, Dec 12 · Residential Retrofit' },
-];
-const render = (s: JobSold, installs = s.madeOfTwo ? INSTALLS : []) =>
-  renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today="2026-12-08" installs={installs} />);
+const sold = (over: Partial<JobSold> = {}): JobSold => ({ entries: [entry()], unread: [], possible: [], also: [], noProposal: null, soldTotal: 4510, reading: false, error: null, ...over });
+const render = (s: JobSold) => renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today="2026-12-08" />);
+const CHOICE = '11111111-1111-4111-8111-1111111111c1';
 
 describe('SoldCard', () => {
-  it("shows every line of the owner's sample, rebates as negatives, and the 4,510.00 total", () => {
+  it("shows every line of the owner's sample, rebates as negatives, the 4,510.00 total, and that ServiceMinder says the job was booked from it", () => {
     const html = render(sold());
     expect(html).toContain('Sold in ServiceMinder');
     expect(html).toContain('Attic and basement');
@@ -70,22 +70,67 @@ describe('SoldCard', () => {
     for (const [part] of SAMPLE) expect(html).toContain(part.replace('"', '&quot;'));
     for (const p of ['$2,700.00', '$1,600.00', '$1,850.00', '$60.00', '$600.00', '$1,200.00', '-$900.00', '-$1,100.00', '-$200.00', '-$600.00', '-$700.00']) expect(html, p).toContain(p);
     expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
-    expect(html).toContain('Residential Retrofit');
+    expect(html).toContain('Booked from this proposal in ServiceMinder');
     expect(html).toContain('href="https://example.com/p/70001"');
     expect(html).toContain('rel="noopener noreferrer"');
-    expect(html).toContain('Not this job');
+    // ServiceMinder's record is not the office's to remove, and nothing is asked.
+    expect(html).not.toContain('name="choice_id"');
+    expect(html).not.toContain('Use for this job');
   });
 
-  it('lets the office choose among the possible ones, never a guess', () => {
-    const html = render(sold({ sold: [], soldTotal: null, possible: [entry({ id: 70010, title: 'Attic' }), entry({ id: 70011, title: 'Attic, cellulose' })] }));
-    expect(html).toContain('2 accepted proposals could be this job');
-    expect((html.match(/This is the one/g) ?? []).length).toBe(2);
+  it("says a proposal the office added, with Remove (its choice's id)", () => {
+    const html = render(sold({ entries: [entry({ via: 'office', choiceId: CHOICE })] }));
+    expect(html).toContain('Added by the office');
+    expect(html).toMatch(/>Remove</);
+    expect(html).toContain(`<input type="hidden" name="choice_id" value="${CHOICE}"/>`);
+  });
+
+  it('offers the possible ones (Use for this job) and No proposal for this job when ServiceMinder names none: never a guess', () => {
+    const html = render(sold({ entries: [], soldTotal: null, possible: [entry({ id: 70010, title: 'Attic' }), entry({ id: 70011, title: 'Attic, cellulose' })] }));
+    expect(html).toContain('ServiceMinder does not say which proposal this install was booked from. 2 accepted proposals of this customer could be it');
+    expect((html.match(/Use for this job/g) ?? []).length).toBe(2);
+    expect(html).toContain('<input type="hidden" name="proposal_id" value="70010"/>');
+    expect(html).toContain('No proposal for this job');
+    const one = render(sold({ entries: [], soldTotal: null, possible: [entry({ id: 70021, title: 'Attic, signed on paper' })] }));
+    expect(one).toContain('1 accepted proposal of this customer could be it');
+  });
+
+  it('says the office said no proposal for this job, with Remove', () => {
+    const html = render(sold({ entries: [], soldTotal: null, noProposal: CHOICE, also: [entry({ id: 70010, title: 'Attic' })] }));
+    expect(html).toContain('The office said: no proposal for this job.');
+    expect(html).toContain(`<input type="hidden" name="choice_id" value="${CHOICE}"/>`);
+    expect(html).not.toContain('data-testid="sold-possible"');
+    expect(html).toContain('Also accepted by this customer (1)');
+  });
+
+  it("offers the customer's other accepted proposals beside the job's, without asking", () => {
+    const html = render(sold({ also: [entry({ id: 70012, title: 'Garage attic' })] }));
+    expect(html).toContain('Also accepted by this customer (1)');
+    expect(html.slice(html.indexOf('data-proposal-offered="70012"'))).toContain('Use for this job');
+    expect(html).not.toContain('data-testid="sold-possible"');
+  });
+
+  it('says a proposal ServiceMinder named that Koala does not have yet is being read: never a guess, never a price', () => {
+    const html = render(sold({ entries: [], unread: [{ id: 70009, via: 'root', refused: false }], soldTotal: null, reading: true }));
+    expect(html).toContain('Proposal #70009 is being read. ServiceMinder says this job was booked from it.');
+    expect(html).not.toContain('data-testid="sold-possible"');
+    expect(html).not.toContain('Koala has no accepted');
+    const refused = render(sold({ entries: [], unread: [{ id: 70009, via: 'root', refused: true }], soldTotal: null, reading: true }));
+    expect(refused).toContain('ServiceMinder says this job was booked from proposal #70009, but refused to send it. Koala asks again once a day.');
+  });
+
+  it('says where a proposal on two jobs is counted, with a link to that job', () => {
+    const other = '00000000-0000-4000-8000-0000000000b2';
+    const html = render(sold({ entries: [entry({ inTotal: false, countedOn: { jobId: other, day: '2026-12-14' } })], soldTotal: null }));
+    expect(html).toContain('Counted on the job of Mon, Dec 14');
+    expect(html).toContain(`href="/jobs/${other}"`);
+    expect(html).not.toContain('Not accepted');
   });
 
   it('marks an option the customer did not choose, and a change order not accepted yet', () => {
     const e = entry({ lines: [{ lineNo: 0, part: 'Fiberglass', description: 'Good', notes: null, quantity: 1, unitPrice: 2000, total: 2000, internal: false, option: 'Good', counted: false }], total: 0 });
-    const co = entry({ id: 70004, role: 'change_order', inTotal: false, acceptedOn: null, status: 'Open', title: 'More batts' });
-    const html = render(sold({ sold: [e, co], soldTotal: 0 }));
+    const co = entry({ id: 70004, via: 'change_order', parentId: 70001, inScope: false, inTotal: false, acceptedOn: null, status: 'Open', title: 'More batts' });
+    const html = render(sold({ entries: [e, co], soldTotal: 0 }));
     expect(html).toContain('Not chosen: not in the total');
     expect(html).toContain('Option: Good');
     expect(html).toContain('Not accepted yet: not in the sold price');
@@ -94,11 +139,21 @@ describe('SoldCard', () => {
 
   it('wraps every tag that says why, so it never runs off a 390 px phone nor loses its words', () => {
     const e = entry({ lines: [{ lineNo: 0, part: 'Fiberglass', description: 'Good', notes: null, quantity: 1, unitPrice: 2000, total: 2000, internal: false, option: 'Good: fiberglass blown in to R-49', counted: false }], total: 0 });
-    const co = entry({ id: 70004, role: 'change_order', inTotal: false, acceptedOn: null, status: 'Waiting for the customer to sign', title: 'More batts' });
-    const html = render(sold({ sold: [e, co], soldTotal: 0, others: [entry({ id: 70020, title: 'Basement' })], notThisJob: [70020], elsewhere: { 70020: { jobId: '00000000-0000-4000-8000-0000000000b2', day: '2026-12-14' } } }));
+    const co = entry({ id: 70004, via: 'change_order', parentId: 70001, inScope: false, inTotal: false, acceptedOn: null, status: 'Waiting for the customer to sign', title: 'More batts' });
+    const two = entry({ id: 70005, via: 'office', choiceId: CHOICE, inTotal: false, countedOn: { jobId: '00000000-0000-4000-8000-0000000000b2', day: '2026-12-14' }, title: 'Basement' });
+    const html = render(sold({ entries: [e, co, two], soldTotal: 0 }));
     // A tag is a span holding a span with its words: one that wraps has no "truncate" inside and "whitespace-normal" on itself.
     const tag = (words: string) => new RegExp(`<span[^>]*class="([^"]*)"[^>]*><span class="([^"]*)">${words}</span></span>`).exec(html);
-    for (const words of ['Not accepted yet: not in the sold price', 'Not chosen: not in the total', 'Option: Good: fiberglass blown in to R-49', 'Change order', 'Waiting for the customer to sign', 'Not this job \\(your choice\\)', 'Sold on another job: Mon, Dec 14']) {
+    for (const words of [
+      'Not accepted yet: not in the sold price',
+      'Not chosen: not in the total',
+      'Option: Good: fiberglass blown in to R-49',
+      'Change order',
+      'Waiting for the customer to sign',
+      'Booked from this proposal in ServiceMinder',
+      'Added by the office',
+      'Counted on the job of Mon, Dec 14',
+    ]) {
       const m = tag(words);
       expect(m, words).not.toBeNull();
       expect(m![1], words).toContain('whitespace-normal');
@@ -108,123 +163,51 @@ describe('SoldCard', () => {
     expect(html).toMatch(/<span class="(?=[^"]*\bmin-w-0\b)(?=[^"]*\bflex-wrap\b)[^"]*"><span[^>]*><span class="[^"]*">Change order<\/span>/);
   });
 
-  it('says what to do when nothing is on the job yet', () => {
-    expect(render(sold({ sold: [], soldTotal: null }))).toContain('Koala has no ServiceMinder proposal for this customer yet');
-    const html = render(sold({ sold: [], soldTotal: null, others: [entry({ id: 70020, title: 'Basement', acceptedOn: null, status: 'Open' })], notThisJob: [70020] }));
-    expect(html).toContain('This customer&#x27;s other proposals (1)');
-    expect(html).toContain('Use for this job');
-    expect(html).toContain('Not this job (your choice)');
-  });
-
-  it("says when one of the customer's proposals is sold on another job, and asks before moving it here", () => {
-    const otherJob = '00000000-0000-4000-8000-0000000000b2';
-    const html = render(
-      sold({
-        sold: [],
-        soldTotal: null,
-        others: [entry({ id: 70001, title: 'Attic' }), entry({ id: 70030, title: 'Basement', acceptedOn: null, status: 'Open' })],
-        elsewhere: { 70001: { jobId: otherJob, day: '2026-12-14' } },
-      }),
-    );
-    const attic = html.slice(html.indexOf('data-other="70001"'), html.indexOf('data-other="70030"'));
-    expect(attic).toContain('Sold on another job: Mon, Dec 14');
-    expect(attic).toContain(`href="/jobs/${otherJob}"`);
-    expect(attic).toContain('Move to this job');
-    expect(attic).toMatch(/<input type="checkbox" required=""[^>]* name="move" value="true"\/>/);
-    expect(attic).toContain('Take it off that job');
-    expect(attic).not.toContain('Use for this job');
-    const basement = html.slice(html.indexOf('data-other="70030"'));
-    expect(basement).toContain('Use for this job');
-    expect(basement).not.toContain('name="move"');
-  });
-
-  it('on a job made of two installs, a proposal put on it says which install it is for (never a guess)', () => {
-    const html = render(
-      sold({
-        madeOfTwo: true,
-        possible: [entry({ id: 70052, title: 'Attic' })],
-        others: [entry({ id: 70053, title: 'Attic: cellulose' })],
-      }),
-    );
-    const other = html.slice(html.indexOf('data-other="70053"'));
-    expect(other).toContain('Use for this job');
-    expect(other).toContain('Which install is it for?');
-    expect(other).toMatch(/<select[^>]*name="booking_id"[^>]*required=""/);
-    for (const i of INSTALLS) expect(other).toContain(`<option value="${i.id}">${i.label}</option>`);
-    // "This is the one" too; "Not this job" on a sale asks nothing (it is about the whole job).
-    const possible = html.slice(html.indexOf('data-possible="70052"'), html.indexOf('data-other="70053"'));
-    expect(possible).toContain('This is the one');
-    expect(possible).toMatch(/<select[^>]*name="booking_id"[^>]*required=""/);
-    const sale = html.slice(html.indexOf('data-proposal="70001"'), html.indexOf('data-other="70053"'));
-    expect(sale).toContain('Not this job');
-    expect(sale).not.toContain('name="booking_id"');
-    // A job of one install asks nothing.
-    expect(render(sold({ others: [entry({ id: 70053, title: 'Attic: cellulose' })] }), INSTALLS)).not.toContain('name="booking_id"');
-    // A job made of two with one install still booked (the other cancelled): that one, nothing to ask.
-    const one = render(sold({ madeOfTwo: true, others: [entry({ id: 70053, title: 'Attic: cellulose' })] }), INSTALLS.slice(0, 1));
-    expect(one).toContain(`<input type="hidden" name="booking_id" value="${INSTALLS[0]!.id}"/>`);
-    expect(one).not.toContain('Which install is it for?');
+  it('says what there is when nothing is on the job and nothing can be offered', () => {
+    expect(render(sold({ entries: [], soldTotal: null }))).toContain('Koala has no accepted ServiceMinder proposal of this customer to offer');
   });
 
   it('says when the lines are still being read', () => {
-    const html = render(sold({ sold: [entry({ lines: [], linesRead: false, total: null })], soldTotal: null }));
+    const html = render(sold({ entries: [entry({ lines: [], linesRead: false, total: null })], soldTotal: null }));
     expect(html).toContain('The lines come with the next update.');
     expect(html).toContain('Being read');
   });
 
   it('says plainly when ServiceMinder refused the lines, or no longer has the proposal: never "the next update"', () => {
-    const refused = render(sold({ sold: [entry({ lines: [], linesRead: false, linesNote: 'refused', total: null })], soldTotal: null }));
+    const refused = render(sold({ entries: [entry({ lines: [], linesRead: false, linesNote: 'refused', total: null })], soldTotal: null }));
     expect(refused).toContain('ServiceMinder refused to send its lines. Koala asks again once a day.');
     expect(refused).not.toContain('The lines come with the next update.');
     const gone = render(
       sold({
-        sold: [entry({ lines: [], linesRead: false, linesNote: 'gone', total: null })],
-        possible: [entry({ id: 70012, title: 'Attic, older', lines: [], linesRead: false, linesNote: 'gone', total: null })],
+        entries: [entry({ lines: [], linesRead: false, linesNote: 'gone', total: null, gone: true, inScope: false, inTotal: false })],
+        possible: [entry({ id: 70012, title: 'Attic, corrected' })],
         soldTotal: null,
       }),
     );
     expect(gone).toContain('ServiceMinder no longer has this proposal: its lines cannot be read.');
     expect(gone).toMatch(/data-testid="proposal-total"[^>]*>Not known</);
-    expect(gone).toContain('total not known');
+    expect(gone).toContain('No longer in ServiceMinder');
+    expect(gone).toContain('Not in the sold price');
     expect(gone).not.toContain('Being read');
-    expect(gone).not.toContain('being read');
   });
 
-  it('says so when ServiceMinder no longer has a proposal whose lines were read (listed, not counted), and asks about one possible proposal in the singular', () => {
-    const html = render(
-      sold({
-        sold: [entry({ gone: true, setBy: 'office', inTotal: false })],
-        others: [entry({ id: 70013, title: 'Deleted one', gone: true, role: 'sold' })],
-        soldTotal: null,
-      }),
-    );
+  it('a proposal ServiceMinder deleted, or one the customer declined after booking: listed, never counted', () => {
+    const html = render(sold({ entries: [entry({ gone: true, via: 'office', choiceId: CHOICE, inScope: false, inTotal: false })], soldTotal: null }));
     expect(html.slice(html.indexOf('data-proposal="70001"'))).toContain('No longer in ServiceMinder');
     expect(html.slice(html.indexOf('data-proposal="70001"'))).toContain('Not in the sold price');
-    expect(html.slice(html.indexOf('data-other="70013"'))).toContain('No longer in ServiceMinder');
     // (The proposal's own lines and total are still shown, as ServiceMinder last sent them.)
     expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
-    // One the customer declined: listed, not counted.
-    const declined = render(sold({ sold: [entry({ status: 'Declined', acceptedOn: null, setBy: 'office', inTotal: false })], soldTotal: null }));
+    const declined = render(sold({ entries: [entry({ status: 'Declined', acceptedOn: null, inScope: false, inTotal: false })], soldTotal: null }));
     expect(declined).toContain('Not accepted: not in the sold price');
     expect(declined).not.toContain('Not accepted yet');
-    const one = render(sold({ sold: [], possible: [entry({ id: 70021, title: 'Attic, signed on paper' })], soldTotal: null }));
-    expect(one).toContain('1 accepted proposal could be this job');
+    // An accepted change order whose proposal is not accepted: said so, not "not accepted yet".
+    const co = render(sold({ entries: [entry({ id: 70041, via: 'change_order', parentId: 70001, inScope: false, inTotal: false, title: 'More batts' })], soldTotal: null }));
+    expect(co).toContain('What it goes with is not accepted: not in the sold price');
     expect(render(sold())).not.toContain('No longer in ServiceMinder');
   });
 
-  it('a proposal that goes with sales on two jobs: listed, not counted, and the office puts it on one (asked first)', () => {
-    const otherJob = '00000000-0000-4000-8000-0000000000b3';
-    const shared = entry({ id: 70040, role: 'bundled', inTotal: false, shared: true, title: 'Garage ceiling', total: 500 });
-    const html = render(sold({ sold: [entry(), shared], soldTotal: 4510, elsewhere: { 70040: { jobId: otherJob, day: '2026-12-21' } } }));
-    const block = html.slice(html.indexOf('data-proposal="70040"'));
-    expect(block).toContain('Goes with a sale on another job too: not in the sold price until you choose');
-    expect(block).toContain('Also listed on the job of Mon, Dec 21.');
-    expect(block).toContain(`href="/jobs/${otherJob}"`);
-    expect(block).toContain('Sold on this job');
-    expect(block).toMatch(/<input type="checkbox" required=""[^>]* name="move" value="true"\/>/);
-    expect(block).not.toContain('Not accepted yet');
-    // An accepted change order whose proposal is not accepted: said so, not "not accepted yet".
-    const co = render(sold({ sold: [entry({ id: 70041, role: 'change_order', inTotal: false, title: 'More batts' })], soldTotal: null }));
-    expect(co).toContain('What it goes with is not accepted: not in the sold price');
+  it('shows the sold price, all told, when more than one proposal counts', () => {
+    const html = render(sold({ entries: [entry(), entry({ id: 70005, via: 'office', choiceId: CHOICE, total: 600, title: 'Rim joists' })], soldTotal: 5110 }));
+    expect(html).toContain('Sold price, all told: $5,110.00');
   });
 });
