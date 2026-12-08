@@ -303,8 +303,46 @@ describe('errors that come back as HTTP 200', () => {
     mock.set({ scenario: { downloadAs: 'zip' } });
     const o = ok((await run()).out);
     expect(o.downloadProblem?.kind).toBe('unreadable');
-    expect(o.downloadProblem?.message).toMatch(/application\/zip/);
+    expect(o.downloadProblem?.message).toMatch(/a zip file, labelled application\/zip/);
     expect(o.via).toBe('query');
+  });
+
+  // ServiceMinder's documentation says getdownload sends "the CSV file contents (so not JSON
+  // formatted)"; a file endpoint often labels that application/octet-stream, as an attachment. What
+  // the body is decides, not its label.
+  it('the CSV sent as a file (application/octet-stream, an attachment) is read as the CSV, not refused', async () => {
+    mock.set({ scenario: { downloadAs: 'octet' } });
+    const o = ok((await run()).out);
+    expect(o).toMatchObject({ via: 'download', complete: true, downloadProblem: null });
+    expect(parseServiceMinderExport(o.csv, { timeZone: NY })).toEqual(parseServiceMinderExport(SAMPLE, { timeZone: NY }));
+    expect(calls('/api/appointments/query')).toHaveLength(0);
+  });
+
+  it('the CSV labelled as Excel is read as the CSV; a real workbook (by its first bytes) is not', async () => {
+    const as = (type: string, bytes?: number[]): typeof fetch => async (url, init) => {
+      const res = await fetch(url, init);
+      if (!String(url).endsWith('/api/download/getdownload')) return res;
+      return new Response(bytes ? new Uint8Array(bytes).buffer : await res.text(), { headers: { 'content-type': type, 'content-disposition': 'attachment; filename="appointments.csv"' } });
+    };
+    const c = clock();
+    const get = (f: typeof fetch) =>
+      fetchServiceMinderAppointments(CREDS, { window: WINDOW, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f });
+    const csv = ok(await get(as('application/vnd.ms-excel')));
+    expect(csv).toMatchObject({ via: 'download', downloadProblem: null });
+    expect(ids(csv.csv)).toHaveLength(8);
+    // An old Excel workbook (D0 CF 11 E0 A1 B1 1A E1) and an .xlsx (a zip: PK 03 04), whatever their label.
+    const xls = ok(await get(as('application/octet-stream', [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x49, 0x64])));
+    expect(xls.via).toBe('query');
+    expect(xls.downloadProblem?.message).toMatch(/sent the download as an Excel workbook, labelled application\/octet-stream, which Koala cannot read yet/);
+    const xlsx = ok(await get(as('application/octet-stream', [0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])));
+    expect(xlsx.downloadProblem?.message).toMatch(/sent the download as a zip file, labelled application\/octet-stream/);
+    // Text that is no CSV (no Id column), whatever its label: not used.
+    const html = ok(await get(async (url, init) => {
+      const res = await fetch(url, init);
+      return String(url).endsWith('/api/download/getdownload') ? new Response('<html>Sign in</html>', { headers: { 'content-type': 'application/octet-stream' } }) : res;
+    }));
+    expect(html.via).toBe('query');
+    expect(html.downloadProblem?.message).toMatch(/application\/octet-stream, which Koala cannot read yet/);
   });
 });
 

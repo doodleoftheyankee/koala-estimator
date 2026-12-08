@@ -13,7 +13,7 @@
 // order. The scenario switches the paths the tests need: ServiceMinder down (HTTP 503), a download
 // that is never ready or ready after some polls, a user without Reports access (the download refused,
 // the query still works), a full queue, a column missing from the download, a status column, the
-// download sent as JSON or as a zip, an answer that is not JSON, an appointment list without
+// download sent as JSON, as a zip or as a file to save (application/octet-stream), an answer that is not JSON, an appointment list without
 // some fields, a file cut short (fewer records than its status said) and a status without Records.
 //
 // Control (tests and the e2e run): mock.set({csv, scenario}), mock.reset(); over HTTP,
@@ -202,6 +202,10 @@ export function createServiceMinderMock(initial = {}) {
       const whole = page(d.rowId);
       const p = s.cutAfter === null ? whole : { ...whole, rows: whole.rows.slice(0, s.cutAfter) };
       if (s.downloadAs === 'zip') return { status: 200, text: 'PK\u0003\u0004 not really a zip', type: 'application/zip' };
+      // The CSV sent as a file to save, as file endpoints often send one.
+      if (s.downloadAs === 'octet') {
+        return { status: 200, text: toCsv([p.header, ...p.rows]), type: 'application/octet-stream', headers: { 'content-disposition': 'attachment; filename="appointments.csv"' } };
+      }
       if (s.downloadAs === 'json') {
         return { status: 200, json: p.rows.map((r) => Object.fromEntries(p.header.map((h, i) => [h, r[i] ?? '']))) };
       }
@@ -262,7 +266,7 @@ export function createServiceMinderMock(initial = {}) {
         res.writeHead(r.status, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(r.json));
       } else {
-        res.writeHead(r.status, { 'content-type': r.type ?? 'text/plain' });
+        res.writeHead(r.status, { 'content-type': r.type ?? 'text/plain', ...(r.headers ?? {}) });
         res.end(r.text);
       }
     });

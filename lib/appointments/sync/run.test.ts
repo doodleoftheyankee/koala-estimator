@@ -767,6 +767,17 @@ describe('testServiceMinderConnection', () => {
     expect(r.incomplete).toMatch(/page 2/);
   });
 
+  it('the download sent as a file to save (application/octet-stream) is the download: the test and the update read it, not the list', async () => {
+    mock.set({ scenario: { downloadAs: 'octet' } });
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r).toMatchObject({ via: 'download', downloadProblem: null, missingColumns: [], complete: true });
+    expect(store.tests).toEqual([{ ok: true, columns: [...STANDARD_COLUMNS, 'How did you hear about us?', 'Attic access'], savedAt: SAVED_AT }]);
+    await runServiceMinderSync('now', deps());
+    expect(last()).toMatchObject({ status: 'ok', via: 'download', complete: true, error_kind: null });
+    expect(mock.state.calls.filter((c) => c.path === '/api/appointments/query')).toHaveLength(0);
+  });
+
   it('says which columns the office\'s CSV has that the API did not send', async () => {
     mock.set({ scenario: { dropColumns: ['Notes', 'Parts', 'GeoZones'] } });
     const r = await testServiceMinderConnection(deps());

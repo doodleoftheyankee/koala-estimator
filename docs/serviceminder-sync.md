@@ -190,6 +190,11 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   says). Koala uses a download only when the file holds exactly that many; if the test says the
   download "held 8 appointments, but ServiceMinder said 9" every time, tell us (the count may include
   something else), and meanwhile the appointment list is read instead.
+- How the download's file comes. ServiceMinder's documentation says the CSV file's contents, not
+  JSON. Koala reads the CSV whatever it is labelled (text/csv, or a file to save,
+  application/octet-stream, even an Excel label): it looks at what the file is, not what it is called.
+  Only a zip or an Excel workbook (known by their first bytes) cannot be read yet; then the test says
+  so and the appointment list is read instead.
 - That a ResultCode of 0 means success (any other ResultCode, with its Message, is an error).
 - The appointment list's field names (only used when the download cannot be had).
 
@@ -220,6 +225,7 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   (`{id, rowId, page, queuedAt, asOf}`), and the next update reads on from it.
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
   (HTTP 200 errors with a ResultCode, a download not ready yet, paging by RowId, a missing column, a
-  status column, JSON and zip downloads, the appointment list with Skip and Take). The unit tests
+  status column, JSON and zip downloads, the CSV sent as a file to save (application/octet-stream),
+  the appointment list with Skip and Take). The unit tests
   start it on a free port; the end-to-end run serves it under `/serviceminder` on the Supabase
   stand-in (`SERVICEMINDER_API_URL`). The real host is used only in production.

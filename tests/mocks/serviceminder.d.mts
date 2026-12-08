@@ -14,7 +14,7 @@ export interface MockScenario {
   addColumns: Record<string, Record<string, string>>;
   downloadRefused: boolean;
   queueFull: boolean;
-  downloadAs: 'csv' | 'json' | 'zip';
+  downloadAs: 'csv' | 'json' | 'zip' | 'octet';
   notJson: boolean;
   queryPageSize: number;
   listDrop: string[];

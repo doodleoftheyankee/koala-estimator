@@ -162,7 +162,8 @@ function errorWords(kind: ServiceMinderErrorKind, message: string | null, where:
   }
 }
 
-type Answer = { ok: true; json: unknown; text: string; type: string } | { ok: false; error: ServiceMinderError };
+/** An answer that worked: its JSON (if it is JSON), its text, its content type and its first bytes (what the body is). */
+type Answer = { ok: true; json: unknown; text: string; type: string; head: Uint8Array } | { ok: false; error: ServiceMinderError };
 
 /** One POST. Any error is an answer (never a throw). */
 async function post(deps: Required<ApiDeps>, path: string, body: Record<string, unknown>, creds: ServiceMinderCredentials, where: 'download' | 'query'): Promise<Answer> {
@@ -178,12 +179,14 @@ async function post(deps: Required<ApiDeps>, path: string, body: Record<string, 
   } catch {
     return { ok: false, error: { kind: 'unavailable', message: `${SM} could not be reached. Koala tries again later.` } };
   }
-  let text = '';
+  let bytes: Uint8Array;
   try {
-    text = await res.text();
+    bytes = new Uint8Array(await res.arrayBuffer());
   } catch {
     return { ok: false, error: { kind: 'unavailable', message: `${SM}'s answer was cut off. Koala tries again later.` } };
   }
+  // As Response.text() reads it (UTF-8, a byte order mark dropped); the first bytes say what it is.
+  const text = new TextDecoder().decode(bytes);
   const type = res.headers.get('content-type') ?? '';
   if (res.status === 401 || res.status === 403) {
     return { ok: false, error: { kind: 'bad_key', message: errorWords('bad_key', null, where) } };
@@ -216,7 +219,7 @@ async function post(deps: Required<ApiDeps>, path: string, body: Record<string, 
       return { ok: false, error: { kind, message: errorWords(kind, m, where) } };
     }
   }
-  return { ok: true, json, text, type };
+  return { ok: true, json, text, type, head: bytes.subarray(0, 8) };
 }
 
 const notJson = (what: string): ServiceMinderError => ({
@@ -233,13 +236,27 @@ interface Page {
   rows: string[][];
 }
 
-/** The records of a downloaded file: CSV text, JSON records, or JSON holding the CSV. */
-function readFile(answer: { json: unknown; text: string; type: string }): Page | ServiceMinderError {
+/** What a file's first bytes say it is when it is no text: a zip (an .xlsx workbook is one) or an old Excel workbook. */
+function binaryKind(head: Uint8Array): string | null {
+  // PK 03 04 (PK 05 06 empty, PK 07 08 spanned).
+  if (head[0] === 0x50 && head[1] === 0x4b && [0x03, 0x05, 0x07].includes(head[2] ?? -1) && head[3] === (head[2] ?? -2) + 1) return 'a zip file';
+  if ([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((b, i) => head[i] === b)) return 'an Excel workbook';
+  return null;
+}
+
+/**
+ * The records of a downloaded file: CSV text, JSON records, or JSON holding the CSV. What the body is
+ * decides, never its label: the CSV sent as a file to save (application/octet-stream, an attachment)
+ * or labelled as Excel is still the CSV (csvPage wants its Id column); a zip or a workbook, by its
+ * first bytes, cannot be read yet.
+ */
+function readFile(answer: { json: unknown; text: string; type: string; head: Uint8Array }): Page | ServiceMinderError {
   const unreadable = (what: string): ServiceMinderError => ({
     kind: 'unreadable',
     message: `${SM} sent the download as ${what}, which Koala cannot read yet. The appointment list is used instead.`,
   });
-  if (/zip|octet-stream|spreadsheet|excel/i.test(answer.type) || answer.text.startsWith('PK')) return unreadable(answer.type || 'a file');
+  const binary = binaryKind(answer.head);
+  if (binary) return unreadable(answer.type ? `${binary}, labelled ${answer.type}` : binary);
   let records: unknown = null;
   if (answer.json !== undefined) {
     const j = answer.json;
