@@ -243,6 +243,9 @@ function scheduleLine(job: CrewJob, today: string): string {
   return `${dayLabel(job.scheduledStart, today)}${days}`;
 }
 
+/** A completed job's booking ServiceMinder changed after Complete: the days after the work are their own card. */
+const CHANGED_AFTER_COMPLETE_TEXT =
+  'The booking changed in ServiceMinder after the job was completed. A day booked after the work is on the phone of the crew booked for it, as its own card.';
 const FLAG_TEXT: Record<NonNullable<CrewJobBooking['flag']>, string> = {
   changed_after_start: 'The booking moved in ServiceMinder after the job started. The office will sort out the dates.',
   booking_removed: 'This booking is no longer in ServiceMinder. Check with the office before doing more work: the office decides whether it goes on.',
@@ -282,7 +285,9 @@ function BookingCard({
         </p>
       ) : null}
       <div className="mt-2 space-y-3" data-testid="crew-job-booking">
-        {booking.flag ? <Alert tone="amber">{FLAG_TEXT[booking.flag]}</Alert> : null}
+        {booking.flag ? (
+          <Alert tone="amber">{booking.flag === 'changed_after_start' && status === 'completed' ? CHANGED_AFTER_COMPLETE_TEXT : FLAG_TEXT[booking.flag]}</Alert>
+        ) : null}
         {booking.startsAt ? (
           <p className="text-[16px] font-extrabold text-ink">
             {crewWhenLine({ startsAt: booking.startsAt, durationMinutes: booking.durationMinutes, durationText: booking.durationText })}

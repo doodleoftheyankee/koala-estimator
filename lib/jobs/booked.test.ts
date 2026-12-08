@@ -1,6 +1,6 @@
 // A job's ServiceMinder bookings as the office reads them. Made-up people and example streets only.
 import { describe, expect, it } from 'vitest';
-import { BOOKING_FLAG_TEXT, bookingFlagAction, FOLLOW_BOOKING_LABEL, followsBooking, jobBookingsSchema, shownBooking, splittableBookings } from './booked';
+import { BOOKING_FLAG_TEXT, bookingFlagAction, bookingFlagText, FOLLOW_BOOKING_LABEL, followsBooking, jobBookingsSchema, shownBooking, splittableBookings } from './booked';
 
 const appt = (id: string, over: Record<string, unknown> = {}) => ({
   appointment_id: id,
@@ -75,6 +75,18 @@ describe('a booking ServiceMinder moved after the crew started: the office follo
     expect(bookingFlagAction('changed_after_start', ['completed', 'scheduled', 'cancelled'])).toEqual({ status: 'scheduled', label: FOLLOW_BOOKING_LABEL });
     expect(FOLLOW_BOOKING_LABEL).toBe('Set back to Scheduled (follow ServiceMinder)');
     expect(BOOKING_FLAG_TEXT.changed_after_start.body).toMatch(/Set back to Scheduled/);
+  });
+  it('a completed job says what the crew sees: the booking changed after Complete is a booked install or a job of its own, no Set back', () => {
+    const done = bookingFlagText('changed_after_start', 'completed');
+    expect(done.title).toBe('The booking changed after the crew tapped Complete');
+    expect(done.body).toMatch(/booked install/);
+    expect(done.body).toMatch(/job of its own/);
+    expect(done.body).not.toMatch(/Set back to Scheduled|the house is on the days still booked/);
+    expect(bookingFlagAction('changed_after_start', ['in_progress', 'cancelled'])).toBeNull();
+    // A job under way, and a booking removed, read as before.
+    expect(bookingFlagText('changed_after_start', 'in_progress')).toEqual(BOOKING_FLAG_TEXT.changed_after_start);
+    expect(bookingFlagText('changed_after_start', 'scheduled')).toEqual(BOOKING_FLAG_TEXT.changed_after_start);
+    expect(bookingFlagText('booking_removed', 'completed')).toEqual(BOOKING_FLAG_TEXT.booking_removed);
   });
   it('none when the job cannot go back to scheduled, or for a booking removed from ServiceMinder', () => {
     expect(bookingFlagAction('changed_after_start', ['in_progress', 'cancelled'])).toBeNull();

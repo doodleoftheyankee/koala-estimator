@@ -136,11 +136,15 @@ comment on column jobs.quote_linked_by is
 create table if not exists job_bookings (
   appointment_id uuid primary key references appointments(id) on delete restrict,
   job_id         uuid not null references jobs(id) on delete cascade,
-  linked_at      timestamptz not null default now()
+  linked_at      timestamptz not null default now(),
+  changed_at     timestamptz
 );
+alter table job_bookings add column if not exists changed_at timestamptz;
 create index if not exists job_bookings_job_idx on job_bookings (job_id);
 comment on table job_bookings is
   'Which ServiceMinder bookings make up which job (one job per booking). Written only by the booking functions.';
+comment on column job_bookings.changed_at is
+  'When an import last changed the booking''s date, crew or length (or booked it again) while it was on this job. A booking changed after the crew tapped Complete whose days run past the work is no day of that job (booking_after_work).';
 
 alter table job_bookings enable row level security;
 -- Production grants every new table to the API roles (default privileges): the public gets nothing,
@@ -458,13 +462,18 @@ begin
       -- crew is a moved booking. A day added (or taken off) after the first is not: a job under way
       -- follows its days; a completed one keeps them as they were. The day it began on moved to
       -- another house, unit or customer is a moved booking too: it stays on the job
-      -- (split_booking_elsewhere), whose bookings are then at two places.
+      -- (split_booking_elsewhere), whose bookings are then at two places. So is a completed job's
+      -- only booking ServiceMinder moved, lengthened or gave another crew after Complete, past the
+      -- work: the job keeps it, and the crew's phone has it as a booked install (booking_after_work).
       if (j.scheduled_start, j.crew_id) is not distinct from (v_start, v_crew) then
         v_flag := case when exists (select 1
                                       from job_bookings b1 join appointments a1 on a1.id = b1.appointment_id,
                                            job_bookings b2 join appointments a2 on a2.id = b2.appointment_id
                                      where b1.job_id = p_job and b2.job_id = p_job and a1.id < a2.id
                                        and booking_is_active(a1) and booking_is_active(a2) and not booking_same_place(a1, a2))
+                            or (v_status = 'completed'
+                                and exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                                             where b.job_id = p_job and booking_changed_after_complete(p_job, a) and booking_after_work(p_job, a)))
                        then 'changed_after_start' end;
         if v_status = 'in_progress' then v_sdays := v_days; end if;
       else
@@ -706,31 +715,48 @@ end $$;
 revoke all on function merge_booked_job(uuid, boolean) from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
--- The last day of a completed job's work: the day it was completed, or a later day a booking that
--- began by then covers (a 2-day booking finished early). Null for a job not completed.
+-- Did ServiceMinder change booking a (its date, crew or length, or book it again) after the crew
+-- tapped Complete on its job p_job (job_bookings.changed_at, from the import's trigger)? False for a
+-- job not completed.
 -- -----------------------------------------------------------------------------
+create or replace function booking_changed_after_complete(p_job uuid, a appointments) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select b.changed_at > j.completed_at
+                     from job_bookings b join jobs j on j.id = b.job_id
+                    where b.appointment_id = a.id and b.job_id = p_job and j.status = 'completed'), false)
+$$;
+revoke all on function booking_changed_after_complete(uuid, appointments) from public, anon, authenticated;
+
+-- The last day of a completed job's work: the day it was completed, or a later day a booking that
+-- began by then covers (a 2-day booking finished early), as it was booked when the crew tapped
+-- Complete (a booking ServiceMinder lengthened after it does not lengthen the work). Null for a job
+-- not completed.
 create or replace function booked_job_work_end(p_job uuid) returns date
 language sql stable security definer set search_path = public as $$
   select greatest(x.done,
                   (select max(d)
                      from job_bookings b join appointments a on a.id = b.appointment_id, unnest(booking_day_list(a)) d
-                    where b.job_id = x.id and booking_is_active(a) and (a.starts_at at time zone business_time_zone())::date <= x.done))
+                    where b.job_id = x.id and booking_is_active(a) and (a.starts_at at time zone business_time_zone())::date <= x.done
+                      and not booking_changed_after_complete(x.id, a)))
     from (select j.id, coalesce((j.completed_at at time zone business_time_zone())::date, booking_today()) as done
             from jobs j where j.id = p_job and j.status = 'completed') x
 $$;
 revoke all on function booked_job_work_end(uuid) from public, anon, authenticated;
 
 -- Is booking a, still booked, after the work of its job p_job, a completed job: it does not carry
--- the work on (booking_carries_on) from its last day (booked_job_work_end)? ServiceMinder booked or
--- moved it there after the crew tapped Complete: it is no day of that job's work. It goes on a job
--- of its own (split_booked_job); one the job keeps (its only booking: the job's customer and house)
--- reaches the crew's phone as a booked install (crew_appointment_view.job_id is null), as before
--- bookings were jobs. False for a job not completed. (The crew views call it, so signed-in users
--- may; it says nothing but this.)
+-- the work on (booking_carries_on) from its last day (booked_job_work_end), or ServiceMinder changed
+-- it after the crew tapped Complete (moved to the next day, lengthened, given to another crew, booked
+-- again) and its days now run past that day? It is no day of that job's work. It goes on a job of
+-- its own (split_booked_job); one the job keeps (its only booking: the job's customer and house,
+-- flagged for the office) reaches the crew's phone as a booked install (crew_appointment_view.job_id
+-- is null), as before bookings were jobs. False for a job not completed. (The crew views call it,
+-- so signed-in users may; it says nothing but this.)
 create or replace function booking_after_work(p_job uuid, a appointments) returns boolean
 language sql stable security definer set search_path = public as $$
   select coalesce(booking_is_active(a)
-                  and not booking_carries_on(booked_job_work_end(p_job), (a.starts_at at time zone business_time_zone())::date),
+                  and (not booking_carries_on(booked_job_work_end(p_job), (a.starts_at at time zone business_time_zone())::date)
+                       or (booking_changed_after_complete(p_job, a)
+                           and (select max(d) from unnest(booking_day_list(a)) d) > booked_job_work_end(p_job))),
                   false)
 $$;
 revoke all on function booking_after_work(uuid, appointments) from public, anon;
@@ -781,6 +807,8 @@ begin
   perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
   delete from job_bookings where job_id = p_job and appointment_id = any (v_moved);
   perform log_event('job.bookings_split', 'jobs', p_job::text, jsonb_build_object('status', j.status, 'appointment_ids', to_jsonb(v_moved)));
+  -- Its flag follows the bookings it keeps.
+  perform refresh_booked_job(p_job);
   v_new := sync_booked_jobs();
   perform attach_booked_quotes('{}', v_new);
   return v_new;
@@ -1046,11 +1074,16 @@ begin
     end if;
   end if;
   select b.job_id into v_job from job_bookings b where b.appointment_id = new.id;
+  -- When ServiceMinder changed it (after the crew tapped Complete, past the work, it is no day of that work).
+  if v_job is not null and v_changed then
+    update job_bookings set changed_at = clock_timestamp() where appointment_id = new.id;
+  end if;
   if v_job is not null and refresh_booked_job(v_job, v_changed) then
     v_jobs := v_jobs || v_job;
   end if;
   -- A booking ServiceMinder moved past a completed job's work (the crew tapped Complete, the work
-  -- goes on another day): a job of its own, as on Complete, so the crew has a card for that day.
+  -- goes on another day, or the next day too): a job of its own, as on Complete, so the crew has a
+  -- card for that day.
   if v_job is not null and (select j.status from jobs j where j.id = v_job) = 'completed' then
     v_jobs := v_jobs || split_booked_job(v_job);
   end if;
@@ -1318,7 +1351,7 @@ with signed as (
            where o->>'tier' = q.signed_tier::text limit 1) as opt
     from jobs j
     join quotes q on q.id = j.quote_id
-    -- A completed job's last day of work (booked_job_work_end).
+    -- A completed job's last day of work (booked_job_work_end: not a booking changed after Complete).
     cross join lateral (
       select case when j.status = 'completed' then
                greatest(x.done,
@@ -1326,7 +1359,8 @@ with signed as (
                            from job_bookings b join appointments a on a.id = b.appointment_id,
                                 generate_series(0, greatest(1, least(14, ceil(coalesce(a.duration_minutes, 0) / 1440.0)::int)) - 1) i
                           where b.job_id = j.id and a.kind = 'install' and a.status = 'scheduled'
-                            and (a.starts_at at time zone 'America/New_York')::date <= x.done))
+                            and (a.starts_at at time zone 'America/New_York')::date <= x.done
+                            and not coalesce(b.changed_at > j.completed_at, false)))
              end as work_end
         from (select coalesce((j.completed_at at time zone 'America/New_York')::date, (now() at time zone 'America/New_York')::date) as done) x
     ) w
@@ -1339,11 +1373,16 @@ with signed as (
                               or exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
                                           where b.job_id = j.id and a.crew_id = cm.crew_id
                                             and a.kind = 'install' and a.status = 'scheduled'
-                                            -- Part of the work (not booking_after_work): carries it on from its last day.
+                                            -- Part of the work (not booking_after_work): carries it on from its last day,
+                                            -- and, changed after Complete, does not run past it.
                                             and (w.work_end is null
-                                                 or (a.starts_at at time zone 'America/New_York')::date
-                                                    <= w.work_end + case extract(isodow from w.work_end)::int
-                                                                      when 4 then 4 when 5 then 4 when 6 then 3 else 2 end)))))
+                                                 or ((a.starts_at at time zone 'America/New_York')::date
+                                                     <= w.work_end + case extract(isodow from w.work_end)::int
+                                                                       when 4 then 4 when 5 then 4 when 6 then 3 else 2 end
+                                                     and not coalesce(b.changed_at > j.completed_at
+                                                                      and (a.starts_at at time zone 'America/New_York')::date
+                                                                          + greatest(1, least(14, ceil(coalesce(a.duration_minutes, 0) / 1440.0)::int)) - 1
+                                                                          > w.work_end, false)))))))
 ), signed_areas as (
   select s.id as job_id, (sa.v->>'id')::uuid as area_id, sa.v->>'name' as area_name,
          (sa.v->>'jobType')::job_type_code as job_type, (sa.v->>'sqft')::numeric as sqft,

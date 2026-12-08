@@ -208,6 +208,146 @@ end $$;
 \echo '  ok R7 D1 a booking moved to another house or customer leaves the job; each day of a card names its house'
 
 -- ---------------------------------------------------------------------------
+-- R7 D2 "After the crew taps Complete, ServiceMinder moving the booking to the next day, or
+-- lengthening it, leaves the crew no card for that day". A booking ServiceMinder changed (its date,
+-- length or crew, or booked again) after the crew tapped Complete, whose days now run past the day
+-- the job was completed, is not part of that work (booking_after_work): a job of its own when the
+-- job has another booking, else the crew's phone has it as a booked install. The office sees the
+-- job flagged.
+-- ---------------------------------------------------------------------------
+-- (a) Rory (R7-21) and Sam (R7-22): one-day installs today, crew A, who starts and completes both.
+-- ServiceMinder moves Rory's booking to tomorrow and makes Sam's 2 days.
+select pg_temp.put('r7c', '87200001', 'R7-21', 0, 'Rory Vance', '555-010-0721', '5 Quarry Ln', :'ca');
+select pg_temp.put('r7c', '87200002', 'R7-22', 0, 'Sam Wells', '555-010-0722', '9 Ridge Rd', :'ca', '{"crew_parts": ["Dense Pack Walls"]}');
+select pg_temp.import('r7c');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200001'), 'in_progress');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200001'), 'completed');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200002'), 'in_progress');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200002'), 'completed');
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (pg_temp.job('r7c', '87200001')).status = 'completed' and (pg_temp.job('r7c', '87200002')).status = 'completed', 'both completed';
+end $$;
+select pg_temp.mv('r7c', '87200001', jsonb_build_object('starts_at', pg_temp.at(1)));
+select pg_temp.mv('r7c', '87200002', '{"duration_minutes": 2880, "duration_text": "2 days"}');
+select pg_temp.import('r7c');
+do $$ declare r jobs := pg_temp.job('r7c', '87200001'); s jobs := pg_temp.job('r7c', '87200002'); begin
+  assert r.status = 'completed' and r.booking_flag = 'changed_after_start', 'Rory''s job stays completed, flagged: ' || row_to_json(r)::text;
+  assert s.status = 'completed' and s.booking_flag = 'changed_after_start', 'Sam''s too: lengthened after Complete: ' || row_to_json(s)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.shown_as('r7c', '87200001') is null, 'crew A''s phone has Rory''s booking tomorrow as a booked install';
+  assert pg_temp.shown_as('r7c', '87200002') is null, 'and Sam''s 2-day booking';
+  assert (pg_temp.crew_reads(pg_temp.job_of('r7c', '87200001')))->>'status' = 'completed', 'Rory''s job is still completed on the phone';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- (b) Quinn (R7-23): a 2-day install booked as two days, crew A, completed on the first (finished
+-- early: the second day stays on the job). ServiceMinder then moves the second day to the day after:
+-- a job of its own, with crew A's card for its day.
+select pg_temp.put('r7c', '87200011', 'R7-23', 0, 'Quinn Hale', '555-010-0723', '7 Quarry Ln', :'ca');
+select pg_temp.put('r7c', '87200012', 'R7-23', 1, 'Quinn Hale', '555-010-0723', '7 Quarry Ln', :'ca', '{"crew_parts": ["Dense Pack Walls"]}');
+select pg_temp.import('r7c');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200011'), 'in_progress');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200011'), 'completed');
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert pg_temp.job_of('r7c', '87200012') = pg_temp.job_of('r7c', '87200011'), 'finished early: the second day stays on the completed job';
+end $$;
+select pg_temp.mv('r7c', '87200012', jsonb_build_object('starts_at', pg_temp.at(2)));
+select pg_temp.import('r7c');
+do $$ declare j jobs := pg_temp.job('r7c', '87200011'); n jobs := pg_temp.job('r7c', '87200012'); begin
+  assert n.id <> j.id and n.status = 'scheduled' and n.scheduled_start = pg_temp.day(2), 'the day moved after Complete: a job of its own: ' || row_to_json(n)::text;
+  assert j.status = 'completed' and j.booking_flag is null, 'the completed job as the crew finished it: ' || row_to_json(j)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare v jsonb := pg_temp.crew_reads(pg_temp.job_of('r7c', '87200012')); begin
+  assert v->>'status' = 'scheduled' and v->'booking_days' = to_jsonb(array[pg_temp.day(2)]), 'crew A''s card for its day: ' || coalesce(v::text, 'no row');
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- (c) Uma (R7-24): a booking ServiceMinder changes after Complete that stays on the day the job was
+-- completed (a new arrival time) is still part of the work: no card, no flag.
+select pg_temp.put('r7c', '87200021', 'R7-24', 0, 'Uma Reyes', '555-010-0724', '3 Linden Way', :'ca');
+select pg_temp.import('r7c');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200021'), 'in_progress');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200021'), 'completed');
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r7c', '87200021', jsonb_build_object('starts_at', pg_temp.at(0, 9), 'duration_minutes', 300));
+select pg_temp.import('r7c');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.shown_as('r7c', '87200021') = pg_temp.job_of('r7c', '87200021'), 'the same day: still the completed job''s';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (pg_temp.job('r7c', '87200021')).booking_flag is null, 'no flag';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+-- (d) Bo (R7-25): a signed job crew A completes today; ServiceMinder then gives the booking to
+-- crew B tomorrow. Crew B has it as a booked install, never crew A's signed scope or its actuals.
+insert into auth.users (id) values ('00000000-0000-0000-0000-0000000009e6');
+insert into profiles (id, role, full_name) values ('00000000-0000-0000-0000-0000000009e6', 'estimator', 'Estimator R7');
+insert into customers (id, first_name, last_name, phone) values ('b9c00000-0000-0000-0000-000000000025', 'Bo', 'Sample', '(555) 010-0725');
+insert into properties (id, customer_id, street, city, zip)
+values ('b9c00000-0000-0000-0000-000000000125', 'b9c00000-0000-0000-0000-000000000025', '11 Quarry Ln', 'Newark', '19713');
+insert into estimates (id, customer_id, property_id, estimator_id, status, coefficient_set_id, pricing_snapshot, pricing_snapshot_hash, crew_id)
+values ('e9c00000-0000-0000-0000-000000000025', 'b9c00000-0000-0000-0000-000000000025', 'b9c00000-0000-0000-0000-000000000125',
+        '00000000-0000-0000-0000-0000000009e6', 'sent', (select id from coefficient_sets where status = 'active'), '{}', 'r7-25', :'ca');
+insert into estimate_areas (id, estimate_id, name, job_type, sqft)
+values ('a9c10000-0000-0000-0000-000000000025', 'e9c00000-0000-0000-0000-000000000025', 'Main attic', 'attic', 900);
+insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_by, sent_at)
+values ('f9c00000-0000-0000-0000-000000000025', 'e9c00000-0000-0000-0000-000000000025', 1, 'sent', 'x/v1.pdf', 'sha-r7-25',
+        '{"options": [{"tier": "better", "crewDays": 1, "price": 5000, "lines": [{"areaId": "a9c10000-0000-0000-0000-000000000025", "kind": "material", "product": "cellulose", "description": "Blown cellulose R-49", "qty": 30, "unit": "bag", "hours": 6}]}]}',
+        'r7-token-25', now() + interval '30 days', '00000000-0000-0000-0000-0000000009e6', now() - interval '2 days');
+-- Signed as the sign route writes it (the hard rule's mark moves with it).
+update quotes set status = 'signed', signed_tier = 'better', signed_price = 5000, signed_at = now(), signer_name = 'Signer Sample'
+ where id = 'f9c00000-0000-0000-0000-000000000025';
+select set_config('r7.quotes', pg_temp.quotes_md5(), false);
+select pg_temp.put('r7c', '87200031', 'R7-25', 0, 'Bo Sample', '555-010-0725', '11 Quarry Ln', :'ca');
+select pg_temp.import('r7c');
+set role authenticated;
+select pg_temp.as_who(:'office');
+do $$ declare r jsonb; begin r := link_job_quote(pg_temp.job_of('r7c', '87200031'), 'f9c00000-0000-0000-0000-000000000025'); end $$;
+select pg_temp.as_who(:'crewa');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200031'), 'in_progress');
+select pg_temp.crew_job(pg_temp.job_of('r7c', '87200031'), 'completed');
+reset role;
+select pg_temp.as_who('');
+select pg_temp.mv('r7c', '87200031', jsonb_build_object('starts_at', pg_temp.at(1), 'crew_id', :'cb'));
+select pg_temp.import('r7c');
+set role authenticated;
+select pg_temp.as_who(:'crewb');
+do $$ begin assert not is_crew_job(pg_temp.job_of('r7c', '87200031')), 'crew B is no crew of crew A''s completed job'; end $$;
+do $$ begin assert not exists (select 1 from crew_job_view where job_id = pg_temp.job_of('r7c', '87200031')), 'nor reads its signed scope'; end $$;
+do $$ begin assert pg_temp.shown_as('r7c', '87200031') is null, 'crew B has the booking tomorrow as a booked install'; end $$;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert exists (select 1 from crew_job_view where job_id = pg_temp.job_of('r7c', '87200031')), 'crew A still has its completed job''s scope';
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin
+  assert (pg_temp.job('r7c', '87200031')).status = 'completed' and (pg_temp.job('r7c', '87200031')).booking_flag = 'changed_after_start', 'flagged for the office';
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+\echo '  ok R7 D2 a booking changed after Complete past the day of the work reaches the crew''s phone'
+
+-- ---------------------------------------------------------------------------
 -- R7 D3 "A booking with no unit joins two units' installs into one job". A booking with no unit
 -- may join one unit's job, but never bridges two units: no job holds bookings of two units
 -- (sync_booked_jobs and merge_booked_job check every booking still booked on both sides).

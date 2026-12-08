@@ -145,6 +145,21 @@ export const BOOKING_FLAG_TEXT: Record<BookingFlag, { title: string; body: strin
   },
 };
 
+/**
+ * A completed job's booking ServiceMinder changed after the crew tapped Complete (moved, lengthened,
+ * given another crew): Koala keeps the job as the crew finished it, and the days booked past the
+ * work reach the crews' phones on their own (the database's booking_after_work).
+ */
+const CHANGED_AFTER_COMPLETE = {
+  title: 'The booking changed after the crew tapped Complete',
+  body: 'ServiceMinder now has this job’s booking on another date, for longer or with another crew, after the crew completed it. Koala keeps the job completed as the crew finished it. The days booked after the work are on the phone of the crew booked for them: as a job of its own when this job has other days, else as a booked install. If the change was a mistake, change the booking back in ServiceMinder.',
+};
+
+/** What the office is told on a booked job's page: a completed job's moved booking says what the crews see. */
+export function bookingFlagText(flag: BookingFlag, status: string): { title: string; body: string } {
+  return flag === 'changed_after_start' && status === 'completed' ? CHANGED_AFTER_COMPLETE : BOOKING_FLAG_TEXT[flag];
+}
+
 /** The office's button on a job whose booking moved after the crew started: back to its booking's date and crew. */
 export const FOLLOW_BOOKING_LABEL = 'Set back to Scheduled (follow ServiceMinder)';
 

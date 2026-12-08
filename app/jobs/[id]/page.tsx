@@ -19,7 +19,7 @@ import { ActionForm, ToggleInput } from '../../admin/pricing/ActionForm';
 import { NumberField, TextField } from '../../admin/pricing/fields';
 import { changeStatus, linkQuote, saveActual, saveCrewNotes, saveSchedule, setExcluded, splitBooking, unlinkQuote, unverifyActuals, verifyActuals } from '../actions';
 import { loadCrewCopy, loadCrews, loadFollowsServiceMinder, loadJob, loadPossibleQuotes, type JobDetail } from '../data';
-import { BOOKED_TAG, BOOKING_FLAG_TEXT, bookingAddress, bookingFlagAction, followsBooking, FOLLOWS_BOOKING_TEXT, splittableBookings, type JobBooking } from '@/lib/jobs/booked';
+import { BOOKED_TAG, bookingAddress, bookingFlagAction, bookingFlagText, followsBooking, FOLLOWS_BOOKING_TEXT, splittableBookings, type JobBooking } from '@/lib/jobs/booked';
 import { matchText, type PossibleMatch, type WaitingQuote } from '@/lib/jobs/waiting';
 import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
@@ -122,8 +122,8 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         </div>
 
         {job.bookingFlag ? (
-          <Banner tone="warn" title={BOOKING_FLAG_TEXT[job.bookingFlag].title}>
-            {BOOKING_FLAG_TEXT[job.bookingFlag].body}
+          <Banner tone="warn" title={bookingFlagText(job.bookingFlag, job.status).title}>
+            {bookingFlagText(job.bookingFlag, job.status).body}
             {flagAction ? (
               <div className="mt-3">
                 <ActionForm action={changeStatus} readOnly={false} submitLabel={flagAction.label} submitVariant="secondary">
