@@ -47,6 +47,11 @@ export const proposalChoiceForm = z.object({
     .enum(['true', 'on'])
     .optional()
     .transform((v) => v !== undefined),
+  /** On a job made of two installs: the booking of the install it is for. */
+  booking_id: z
+    .union([z.literal(''), uuidField('Install')])
+    .optional()
+    .transform((v) => v || null),
 });
 
 /** Take the quote off a booked job (unlink_job_quote): it waits for a booking again. */

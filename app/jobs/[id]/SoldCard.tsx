@@ -7,9 +7,10 @@
 // accepted proposal was sold, each possible one has "This is the one"; any linked one has "Not this
 // job"; the customer's other proposals can be put on the job. A proposal is sold on one job only: one
 // already sold on another job says which (with a link), and moving it here asks first (a box to tick).
-// Every choice is kept by the updates.
+// On a job made of two installs (ServiceMinder booked them close together), a proposal put on the job
+// says which install it is for: Koala never guesses it. Every choice is kept by the updates.
 // The crew reads the scope from the same lines, without a price (crew_serviceminder_scope_view).
-import { Card, FileText, Icon, Tag, buttonClass } from '@/components/daymark';
+import { Card, FileText, Icon, Select, Tag, buttonClass } from '@/components/daymark';
 import { formatMoney, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
 import type { JobSold, ProposalView, SoldEntry } from '@/lib/proposals/data';
@@ -35,11 +36,49 @@ function when(p: ProposalView, today: string): string {
   return 'No date';
 }
 
-function ChoiceForm({ jobId, proposalId, label, notThis = false, move = false }: { jobId: string; proposalId: number; label: string; notThis?: boolean; move?: boolean }) {
+/** One install of a job made of two: a booking it holds (serviceminder_job_choice p_booking) and its day. */
+export interface ProposalInstall {
+  id: string;
+  label: string;
+}
+
+function ChoiceForm({
+  jobId,
+  proposalId,
+  label,
+  notThis = false,
+  move = false,
+  installs = [],
+}: {
+  jobId: string;
+  proposalId: number;
+  label: string;
+  notThis?: boolean;
+  move?: boolean;
+  /** On a job made of two: the installs to say which one the proposal is for. */
+  installs?: readonly ProposalInstall[];
+}) {
   return (
-    <ActionForm action={notThis ? notThisJobProposal : chooseProposal} readOnly={false} submitLabel={label} submitVariant={notThis ? 'danger' : 'secondary'}>
+    // min-w-0: on a phone the install's days wrap and never widen the page.
+    <ActionForm action={notThis ? notThisJobProposal : chooseProposal} readOnly={false} submitLabel={label} submitVariant={notThis ? 'danger' : 'secondary'} className="min-w-0 max-w-full">
       <input type="hidden" name="job_id" value={jobId} />
       <input type="hidden" name="proposal_id" value={proposalId} />
+      {installs.length === 1 ? <input type="hidden" name="booking_id" value={installs[0]!.id} /> : null}
+      {installs.length > 1 ? (
+        <label className="block min-w-0">
+          <span className="mb-1.5 block text-[15px] font-bold text-ink">Which install is it for?</span>
+          <Select name="booking_id" required defaultValue="">
+            <option value="" disabled>
+              Choose its day
+            </option>
+            {installs.map((i) => (
+              <option key={i.id} value={i.id}>
+                {i.label}
+              </option>
+            ))}
+          </Select>
+        </label>
+      ) : null}
       {move ? (
         // Asked first: the browser does not send the form until it is ticked.
         <label className="flex min-h-12 cursor-pointer items-center gap-3 text-[15px] font-semibold text-ink">
@@ -148,7 +187,19 @@ function notCounted(e: SoldEntry): string {
   return 'Not accepted yet: not in the sold price';
 }
 
-function ProposalBlock({ jobId, e, today, elsewhere }: { jobId: string; e: SoldEntry; today: string; elsewhere: JobSold['elsewhere'][number] | undefined }) {
+function ProposalBlock({
+  jobId,
+  e,
+  today,
+  elsewhere,
+  installs,
+}: {
+  jobId: string;
+  e: SoldEntry;
+  today: string;
+  elsewhere: JobSold['elsewhere'][number] | undefined;
+  installs: readonly ProposalInstall[];
+}) {
   const role = e.role === 'change_order' ? 'Change order' : e.role === 'bundled' ? 'Bundled with the proposal' : null;
   return (
     <article className="border-t border-line pt-4 first:border-t-0 first:pt-0" data-proposal={e.id} aria-label={name(e)}>
@@ -205,14 +256,16 @@ function ProposalBlock({ jobId, e, today, elsewhere }: { jobId: string; e: SoldE
           </a>
         ) : null}
         {e.role === 'sold' ? <ChoiceForm jobId={jobId} proposalId={e.id} label="Not this job" notThis /> : null}
-        {e.shared && e.acceptedOn ? <ChoiceForm jobId={jobId} proposalId={e.id} label="Sold on this job" move /> : null}
+        {e.shared && e.acceptedOn ? <ChoiceForm jobId={jobId} proposalId={e.id} label="Sold on this job" move installs={installs} /> : null}
       </div>
     </article>
   );
 }
 
-export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold; today: string }) {
+export function SoldCard({ jobId, sold, today, installs = [] }: { jobId: string; sold: JobSold; today: string; installs?: readonly ProposalInstall[] }) {
   const nothing = sold.sold.length === 0 && sold.possible.length === 0;
+  // A job made of two installs: a proposal chosen for it names its install (its own sale aside).
+  const which = sold.madeOfTwo ? installs : [];
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -245,7 +298,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
                     {when(p, today)} · {listTotal(p)} · proposal {p.id}
                   </p>
                 </div>
-                <ChoiceForm jobId={jobId} proposalId={p.id} label="This is the one" />
+                <ChoiceForm jobId={jobId} proposalId={p.id} label="This is the one" installs={which} />
               </li>
             ))}
           </ul>
@@ -255,7 +308,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       {sold.sold.length ? (
         <div className="space-y-4">
           {sold.sold.map((e) => (
-            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} elsewhere={sold.elsewhere[e.id]} />
+            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} elsewhere={sold.elsewhere[e.id]} installs={which} />
           ))}
         </div>
       ) : null}
@@ -305,9 +358,9 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
                   ) : null}
                 </div>
                 {sold.elsewhere[p.id] ? (
-                  <ChoiceForm jobId={jobId} proposalId={p.id} label="Move to this job" move />
+                  <ChoiceForm jobId={jobId} proposalId={p.id} label="Move to this job" move installs={which} />
                 ) : (
-                  <ChoiceForm jobId={jobId} proposalId={p.id} label="Use for this job" />
+                  <ChoiceForm jobId={jobId} proposalId={p.id} label="Use for this job" installs={which} />
                 )}
               </li>
             ))}

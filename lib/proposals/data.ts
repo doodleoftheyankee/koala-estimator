@@ -195,6 +195,11 @@ export interface JobSold {
   elsewhere: Record<number, { jobId: string; day: string | null }>;
   /** What was sold, all told: null when a proposal in it has no total yet (its lines are being read), or none is sold. */
   soldTotal: number | null;
+  /**
+   * Two installs ServiceMinder booked close together made one job (jobs.merged_job_ids): a proposal
+   * the office puts on it says which install it is for (serviceminder_job_choice p_booking).
+   */
+  madeOfTwo: boolean;
   error: string | null;
 }
 
@@ -203,12 +208,15 @@ const soldRow = z.object({ proposal_id: bigId, root_id: bigId, role: z.enum(['so
 
 /** The proposals of a booked job, for its page (owner and office). */
 export async function loadJobSold(db: Db, jobId: string, contacts: readonly string[]): Promise<JobSold> {
-  const empty: JobSold = { sold: [], possible: [], others: [], notThisJob: [], elsewhere: {}, soldTotal: null, error: null };
+  const empty: JobSold = { sold: [], possible: [], others: [], notThisJob: [], elsewhere: {}, soldTotal: null, madeOfTwo: false, error: null };
   try {
-    const [links, sold] = await Promise.all([
+    const [links, sold, job] = await Promise.all([
       db.from('serviceminder_job_proposals').select('proposal_id, state, set_by').eq('job_id', jobId),
       db.from('serviceminder_job_sold').select('proposal_id, root_id, role, in_total, shared').eq('job_id', jobId),
+      db.from('jobs').select('merged_job_ids').eq('id', jobId).maybeSingle(),
     ]);
+    const merged = z.object({ merged_job_ids: z.array(z.string()).nullable().optional() }).safeParse(job.data ?? {});
+    const madeOfTwo = !job.error && merged.success && (merged.data.merged_job_ids?.length ?? 0) > 0;
     if (links.error) return { ...empty, error: links.error.message };
     if (sold.error) return { ...empty, error: sold.error.message };
     const l = z.array(linkRow).safeParse(links.data);
@@ -247,6 +255,7 @@ export async function loadJobSold(db: Db, jobId: string, contacts: readonly stri
       notThisJob: l.data.filter((x) => x.state === 'not_this_job').map((x) => x.proposal_id),
       elsewhere: await soldElsewhere(db, jobId, [...others, ...[...byId.values()].filter((p) => possibleIds.has(p.id)), ...soldEntries.filter((e) => e.shared)].map((p) => p.id)),
       soldTotal,
+      madeOfTwo,
       error: null,
     };
   } catch (e) {
@@ -277,7 +286,10 @@ export interface JobSoldSummary {
   total: number | null;
   /** The linked proposal's title or service, for the row. */
   title: string | null;
-  /** Koala could not tell which accepted proposal was sold: the owner or the office chooses. */
+  /**
+   * Koala could not tell which accepted proposal was sold: the owner or the office chooses. Also on a
+   * job made of two whose other install has a sale.
+   */
   toChoose: boolean;
 }
 
@@ -304,7 +316,7 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
         const root = rows.find((r) => r.role === 'sold');
         out.set(job, { total, title: root?.title ?? root?.service_name ?? null, toChoose: false });
       }
-      if (!possible.error && p.success) for (const r of p.data) if (!out.has(r.job_id)) out.set(r.job_id, { total: null, title: null, toChoose: true });
+      if (!possible.error && p.success) for (const r of p.data) out.set(r.job_id, { ...(out.get(r.job_id) ?? { total: null, title: null }), toChoose: true });
     }
   } catch {
     // The list shows the jobs without their ServiceMinder sale.

@@ -137,12 +137,17 @@ async function chooseProposalAs(fd: FormData, state: 'sold' | 'not_this_job'): P
   if (!s) return failure(await actionRefusal(NOT_STAFF));
   const parsed = parseWith(proposalChoiceForm, formToObject(fd));
   if (!parsed.ok) return failure(parsed.error);
-  const { job_id, proposal_id, move } = parsed.data;
-  const res = await s.db.rpc('serviceminder_job_choice', { p_job: job_id, p_proposal: proposal_id, p_state: state, p_move: state === 'sold' && move });
+  const { job_id, proposal_id, move, booking_id } = parsed.data;
+  const res = await s.db.rpc('serviceminder_job_choice', { p_job: job_id, p_proposal: proposal_id, p_state: state, p_move: state === 'sold' && move, p_booking: booking_id });
   if (res.error) {
     if (res.error.code === 'P0002') return failure('That job or proposal was not found. Reload the page.');
     if (res.error.code === '42501') return failure(NOT_STAFF);
-    if (res.error.code === '22023') return failure('That proposal is for another ServiceMinder customer than this job’s booking.');
+    if (res.error.code === '22023') {
+      // (serviceminder_job_choice: a job made of two installs, or an install no longer on it.)
+      if (/which install/.test(res.error.message)) return failure('This job is two installs booked close together. Choose which install the proposal is for.');
+      if (/not one this job holds/.test(res.error.message)) return failure('That install is no longer on this job. Reload the page.');
+      return failure('That proposal is for another ServiceMinder customer than this job’s booking.');
+    }
     // (serviceminder_job_choice: the job holds no booking still booked, so there is no install to choose for.)
     if (res.error.code === '55000') return failure('This job has no booking still booked in ServiceMinder. Choose once it is booked again.');
     if (res.error.code === '23505') {

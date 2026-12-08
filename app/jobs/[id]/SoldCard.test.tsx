@@ -53,8 +53,13 @@ const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
   ...over,
 });
 
-const sold = (over: Partial<JobSold> = {}): JobSold => ({ sold: [entry()], possible: [], others: [], notThisJob: [], elsewhere: {}, soldTotal: 4510, error: null, ...over });
-const render = (s: JobSold) => renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today="2026-12-08" />);
+const sold = (over: Partial<JobSold> = {}): JobSold => ({ sold: [entry()], possible: [], others: [], notThisJob: [], elsewhere: {}, soldTotal: 4510, madeOfTwo: false, error: null, ...over });
+const INSTALLS = [
+  { id: '11111111-1111-4111-8111-1111111111c1', label: 'Wed, Dec 10 · Residential Retrofit' },
+  { id: '11111111-1111-4111-8111-1111111111c2', label: 'Fri, Dec 12 · Residential Retrofit' },
+];
+const render = (s: JobSold, installs = s.madeOfTwo ? INSTALLS : []) =>
+  renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today="2026-12-08" installs={installs} />);
 
 describe('SoldCard', () => {
   it("shows every line of the owner's sample, rebates as negatives, and the 4,510.00 total", () => {
@@ -131,6 +136,34 @@ describe('SoldCard', () => {
     const basement = html.slice(html.indexOf('data-other="70030"'));
     expect(basement).toContain('Use for this job');
     expect(basement).not.toContain('name="move"');
+  });
+
+  it('on a job made of two installs, a proposal put on it says which install it is for (never a guess)', () => {
+    const html = render(
+      sold({
+        madeOfTwo: true,
+        possible: [entry({ id: 70052, title: 'Attic' })],
+        others: [entry({ id: 70053, title: 'Attic: cellulose' })],
+      }),
+    );
+    const other = html.slice(html.indexOf('data-other="70053"'));
+    expect(other).toContain('Use for this job');
+    expect(other).toContain('Which install is it for?');
+    expect(other).toMatch(/<select[^>]*name="booking_id"[^>]*required=""/);
+    for (const i of INSTALLS) expect(other).toContain(`<option value="${i.id}">${i.label}</option>`);
+    // "This is the one" too; "Not this job" on a sale asks nothing (it is about the whole job).
+    const possible = html.slice(html.indexOf('data-possible="70052"'), html.indexOf('data-other="70053"'));
+    expect(possible).toContain('This is the one');
+    expect(possible).toMatch(/<select[^>]*name="booking_id"[^>]*required=""/);
+    const sale = html.slice(html.indexOf('data-proposal="70001"'), html.indexOf('data-other="70053"'));
+    expect(sale).toContain('Not this job');
+    expect(sale).not.toContain('name="booking_id"');
+    // A job of one install asks nothing.
+    expect(render(sold({ others: [entry({ id: 70053, title: 'Attic: cellulose' })] }), INSTALLS)).not.toContain('name="booking_id"');
+    // A job made of two with one install still booked (the other cancelled): that one, nothing to ask.
+    const one = render(sold({ madeOfTwo: true, others: [entry({ id: 70053, title: 'Attic: cellulose' })] }), INSTALLS.slice(0, 1));
+    expect(one).toContain(`<input type="hidden" name="booking_id" value="${INSTALLS[0]!.id}"/>`);
+    expect(one).not.toContain('Which install is it for?');
   });
 
   it('says when the lines are still being read', () => {
