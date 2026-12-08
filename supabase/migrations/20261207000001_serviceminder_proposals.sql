@@ -343,9 +343,15 @@ begin
   if schedule_follows_serviceminder() then
     perform pg_advisory_xact_lock(hashtext('koala.booked_jobs'));
   end if;
+  -- All: the customers with both a proposal and a booked job (no other has a link to make).
   v_contacts := coalesce(
     (select array_agg(distinct btrim(c)) from unnest(p_contacts) c where nullif(btrim(c), '') is not null),
-    case when p_contacts is null then (select array_agg(distinct btrim(p.contact_id)) from serviceminder_proposals p where p.contact_id is not null) end,
+    case when p_contacts is null then
+      (select array_agg(distinct x.c)
+         from (select btrim(a.external_contact_id) as c
+                 from job_bookings b join appointments a on a.id = b.appointment_id
+                where split_part(a.source, '.', 1) = 'serviceminder' and nullif(btrim(a.external_contact_id), '') is not null) x
+        where exists (select 1 from serviceminder_proposals p where btrim(p.contact_id) = x.c)) end,
     '{}');
   if p_contacts is null then
     delete from serviceminder_job_proposals where set_by = 'koala';
