@@ -12,7 +12,18 @@
 import { z } from 'zod';
 import { customFieldsInput, minutesOrNull } from '@/lib/appointments/wire';
 import { parseCrewPart } from '@/lib/appointments/plan';
-import { BOOKING_FLAGS, crewCustomFields, notesWithoutPrices, withoutPrices, type CrewJob, type CrewJobBooking, type CrewJobBookingItem } from './crew';
+import {
+  BOOKING_FLAGS,
+  crewCustomFields,
+  naturalKey,
+  notesWithoutPrices,
+  withoutPrices,
+  type ActualsRow,
+  type ActualsSyncResponse,
+  type CrewJob,
+  type CrewJobBooking,
+  type CrewJobBookingItem,
+} from './crew';
 import { formatYmd, isYmd } from './dates';
 import { JOB_STATUSES } from './status';
 
@@ -237,6 +248,23 @@ export function forOlderCrewApp(job: ServerJob): ServerJob {
   const summary = bookingSummary(job.booking);
   if (!summary) return job;
   return { ...job, notes: { estimator: summary, office: job.notes?.office ?? null } };
+}
+
+/**
+ * The actuals answer as an older crew app reads it. That app does not know `skipped` (a row of an
+ * area no longer part of the job, since the office took its quote off): it would keep such a row
+ * unsent and send it again for ever, the job stuck at "Syncing…" and never completed. To it, a
+ * skipped row reads as saved under the id and version it sent (0 for a row new to the server), so
+ * it stops sending it; nothing is stored for it, as for the app that reads bookings, which shows
+ * it as "Not part of this job any more".
+ */
+export function actualsAnswerForOlderCrewApp(res: ActualsSyncResponse, sent: readonly ActualsRow[]): ActualsSyncResponse {
+  if (res.status !== 'applied' || !res.skipped?.length) return res;
+  const skipped = new Set(res.skipped.map((r) => naturalKey(r.areaId, r.product)));
+  const asSaved = sent
+    .filter((r) => skipped.has(naturalKey(r.areaId, r.product)))
+    .map((r) => ({ id: r.id, areaId: r.areaId, product: r.product, rowVersion: r.baseVersion ?? 0 }));
+  return { ...res, saved: [...res.saved, ...asSaved] };
 }
 
 /** The jobs as the asking crew app reads them (see above). */
