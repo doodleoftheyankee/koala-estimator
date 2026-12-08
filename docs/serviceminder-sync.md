@@ -116,6 +116,12 @@ sees these buttons.
   (ServiceMinder's API guidelines: no full dataset again and again), so a booking moved more than two
   years past these days, or to before them, is on no day Koala asks for and is marked removed, as with
   the appointment list.
+- **A visit booked under an install service.** ServiceMinder books some estimate visits under an
+  install service (for example Residential Retrofit) with only the estimator on them. An update makes
+  such a booking the estimator's estimate visit, as a manual import does, also while its service
+  waits for a choice. It shows on Schedule and on the estimator's phone, and never becomes a job.
+  If someone on it waits for a choice (they may be on a crew), it stays an install until the office
+  chooses.
 - **New names are never guessed.** A service with no kind chosen yet, or a person who is not a team
   member's exact full name and has no choice saved, shows under **Needs a choice** (and the update
   says so as a warning). Until someone chooses, an appointment new to Koala with such a name is

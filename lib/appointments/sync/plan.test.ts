@@ -210,6 +210,62 @@ describe('planSync: a name waiting for a choice on an appointment Koala has', ()
   });
 });
 
+// ServiceMinder books some estimate visits under an install service, with only the estimator on
+// them. An update makes such a booking the estimator's visit, as Save import does: never an install
+// with no crew (the booked jobs trigger would make it a job no crew sees, and the estimator would
+// never get the visit).
+describe('planSync: an install service only the estimator is on', () => {
+  // 90006 again as 90015, with only these people on it.
+  const withPeople = (people: string) => {
+    const extra = SAMPLE.split(/\r?\n/)
+      .find((l) => l.startsWith('90006,'))!
+      .replace(/^90006,C506/, '90015,C515')
+      .replace('Jamie Office,"Kendall Crewman, Taylor Fieldhand"', people);
+    return `${SAMPLE.trimEnd()}\r\n${extra}\r\n`;
+  };
+  const csv = withPeople('Riley Tester,');
+  const of = <R extends { external_id: string }>(rows: readonly R[], ext: string): R => rows.find((r) => r.external_id === ext)!;
+
+  it('new to Koala: the estimator\'s estimate visit, exactly as Save import writes it', () => {
+    const s = plan({ csv });
+    if (!s.ok) throw new Error(s.message);
+    expect(of(s.rows, '90015')).toMatchObject({ service: 'Residential Retrofit', kind: 'estimate', agent_name: 'Riley Tester', assigned_profile_id: id(1), crew_id: null, crew_parts: [] });
+    expect(s.plan.rows.find((r) => r.row.external_id === '90015')).toMatchObject({ assignedName: 'Riley Tester', crewName: null, crewHow: null });
+    expect(s.rows).toEqual(manualSave(csv, DECEMBER, SAVED).rows);
+    expect(s.header.problems).toEqual([]);
+  });
+
+  it('stored as an install with no crew (an import before the rule): the update makes it the estimator\'s visit', () => {
+    const first = plan({ csv });
+    if (!first.ok) throw new Error(first.message);
+    const stored = first.rows.map((r, i) => ({
+      ...r,
+      ...(r.external_id === '90015' ? { kind: 'install' as const, crew_id: null, crew_parts: ['Air Sealing'] } : {}),
+      id: id(950 + i),
+      source: 'serviceminder',
+      status: 'scheduled' as const,
+    }));
+    const s = plan({ csv, stored });
+    if (!s.ok) throw new Error(s.message);
+    expect(of(s.rows, '90015')).toMatchObject({ kind: 'estimate', assigned_profile_id: id(1), crew_id: null, crew_parts: [] });
+    expect(s.header.problems).toEqual([]);
+    // Its service renamed (waiting for a choice): Koala keeps the kind it knows (install), and with
+    // only the estimator on it, it is still the estimator's visit.
+    const renamed = plan({ csv: csv.replaceAll('Residential Retrofit', 'Residential Retrofit (Attic)'), stored });
+    if (!renamed.ok) throw new Error(renamed.message);
+    expect(renamed.needsChoice.services).toEqual(['Residential Retrofit (Attic)']);
+    expect(of(renamed.rows, '90015')).toMatchObject({ kind: 'estimate', assigned_profile_id: id(1), crew_id: null, crew_parts: [] });
+    expect(of(renamed.rows, '90003')).toMatchObject({ kind: 'install', crew_id: CREW_A.id });
+    expect(renamed.header.problems).toEqual([]);
+    // Someone on it waits for a choice (they may be a crew member): it stays an install, and its
+    // crew waits for the office's choice.
+    const waiting = plan({ csv: withPeople('Riley Tester,Nina Newhire'), stored });
+    if (!waiting.ok) throw new Error(waiting.message);
+    expect(waiting.needsChoice.people).toEqual(['Nina Newhire']);
+    expect(of(waiting.rows, '90015')).toMatchObject({ kind: 'install', assigned_profile_id: id(1), crew_id: null });
+  });
+});
+
 describe('planSync: what is never written', () => {
   it('a download that lost a column the update was turned on with', () => {
     const noNotes = SAMPLE.split(/\r?\n/)
