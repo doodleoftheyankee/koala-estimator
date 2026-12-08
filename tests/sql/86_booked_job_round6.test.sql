@@ -217,6 +217,66 @@ do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R6 D1 a started job''s card is on the days still booked, with the crew they are booked to'
 
 -- ---------------------------------------------------------------------------
+-- R6 D2 "One house, one day, two ServiceMinder services (Air Sealing + Residential Retrofit) become
+-- two jobs; Cancel on the extra job is undone by the next time change". Bookings of the same
+-- customer at the same house for the same crew (or one with no crew) whose days touch (the same
+-- day, or one carries the other on) are one job whatever their service: there is no extra job to
+-- cancel, and a time change keeps the one job as it is.
+-- ---------------------------------------------------------------------------
+-- (a) Robin (R6-11, 15 Ash St): the visit linked, the quote signed; ServiceMinder books Air
+-- Sealing at 7 AM for 4 hours and Residential Retrofit at 11 AM for 6 hours on day 8, crew A.
+select pg_temp.quote(11, 'Robin', '(555) 010-0611', '15 Ash St');
+select pg_temp.visit('r6b', '86100001', 'R6-11', -5, 'Robin Hale', '555-010-0611', '15 Ash St');
+select pg_temp.import('r6b');
+select pg_temp.link_visit('r6b', '86100001', 11);
+select pg_temp.sign(11);
+select pg_temp.put('r6b', '86100002', 'R6-11', 8, 'Robin Hale', '555-010-0611', '15 Ash St', :'ca',
+                   jsonb_build_object('starts_at', pg_temp.at(8, 7), 'duration_minutes', 240, 'duration_text', '4 hours',
+                                      'parts', '["Air Sealing"]'::jsonb, 'crew_parts', '["Air Sealing"]'::jsonb), 'Air Sealing');
+select pg_temp.put('r6b', '86100003', 'R6-11', 8, 'Robin Hale', '555-010-0611', '15 Ash St', :'ca',
+                   jsonb_build_object('starts_at', pg_temp.at(8, 11), 'duration_minutes', 360, 'duration_text', '6 hours'));
+select pg_temp.import('r6b');
+do $$ declare j jobs := pg_temp.job('r6b', '86100003'); begin
+  assert pg_temp.job_of('r6b', '86100002') = j.id, 'one house, one day: one job, whatever the service';
+  assert j.scheduled_start = pg_temp.day(8) and j.scheduled_days = 1, 'on its day: ' || row_to_json(j)::text;
+  assert j.quote_id = pg_temp.qid(11) and j.quote_linked_by = 'visit', 'the signed quote goes on it by itself';
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin
+  assert pg_temp.crew_cards('r6b') = 1, 'crew A has the house once';
+  assert (select jsonb_array_length(bookings) from crew_booked_job_view where job_id = pg_temp.job_of('r6b', '86100002')) = 2,
+    'its card says what each booking says';
+end $$;
+reset role;
+select pg_temp.as_who('');
+-- Two services a week apart, or two crews on two services the same day, are two jobs, as before.
+select pg_temp.put('r6b2', '86100011', 'R6-12', 8, 'Ash Twoservice', '555-010-0612', '19 Ash St', :'ca', '{}', 'Air Sealing');
+select pg_temp.put('r6b2', '86100012', 'R6-12', 15, 'Ash Twoservice', '555-010-0612', '19 Ash St', :'ca');
+select pg_temp.put('r6b2', '86100021', 'R6-14', 8, 'Ash Twocrew', '555-010-0614', '21 Ash St', :'ca');
+select pg_temp.put('r6b2', '86100022', 'R6-14', 8, 'Ash Twocrew', '555-010-0614', '21 Ash St', :'cb', '{}', 'Crawl Space');
+select pg_temp.import('r6b2');
+do $$ begin
+  assert pg_temp.job_of('r6b2', '86100011') <> pg_temp.job_of('r6b2', '86100012'), 'another service a week later: a job of its own';
+  assert pg_temp.job_of('r6b2', '86100021') <> pg_temp.job_of('r6b2', '86100022'), 'another crew on another service: each crew''s own job';
+end $$;
+-- (b) ServiceMinder moves the air sealing arrival from 7 AM to 8 AM: still one job, with its
+-- quote, and one card (no second job comes back for the office to cancel).
+select pg_temp.mv('r6b', '86100002', jsonb_build_object('starts_at', pg_temp.at(8, 8), 'timeframe', '8:00 AM - 8:30 AM'));
+select pg_temp.import('r6b');
+do $$ declare j jobs := pg_temp.job('r6b', '86100002'); begin
+  assert pg_temp.job_of('r6b', '86100003') = j.id and j.status = 'scheduled' and j.quote_id = pg_temp.qid(11),
+    'a new arrival time: the same one job, with its quote: ' || row_to_json(j)::text;
+end $$;
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ begin assert pg_temp.crew_cards('r6b') = 1, 'crew A: one card for 15 Ash St'; end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
+\echo '  ok R6 D2 one customer, one house, one day, one crew: one job whatever the service'
+
+-- ---------------------------------------------------------------------------
 do $$ begin assert pg_temp.quotes_same(), 'every quotes row as it was after the last signing'; end $$;
 delete from app_settings where key = 'schedule.source';
 \echo '  ok'

@@ -253,26 +253,6 @@ $$;
 revoke all on function booking_day_list(appointments) from public, anon;
 grant execute on function booking_day_list(appointments) to authenticated, service_role;
 
--- Is booking o the same install as booking a: an install of the same ServiceMinder contact (the
--- download's or the emails' rows alike) and service, at the same house and unit (Address2; or one
--- of the two has no address to tell), within 7 days of it.
-create or replace function booking_same_install(o appointments, a appointments) returns boolean
-language sql immutable set search_path = public as $$
-  select o.kind = 'install'
-     and nullif(btrim(a.external_contact_id), '') is not null
-     and split_part(o.source, '.', 1) = split_part(a.source, '.', 1)
-     and btrim(o.external_contact_id) = btrim(a.external_contact_id)
-     and lower(btrim(o.service)) = lower(btrim(a.service))
-     and coalesce(booking_same_house(o.street, o.street2, o.zip, a.street, a.street2, a.zip), true)
-     and abs((o.starts_at at time zone business_time_zone())::date - (a.starts_at at time zone business_time_zone())::date) <= 7
-$$;
-revoke all on function booking_same_install(appointments, appointments) from public, anon, authenticated;
-
--- Today in the business's time zone.
-create or replace function booking_today() returns date
-language sql stable set search_path = public as $$ select (now() at time zone business_time_zone())::date $$;
-revoke all on function booking_today() from public, anon, authenticated;
-
 -- Does a day carry on an install whose last booked day is p_last? Within 2 working days after it: a
 -- Saturday and a Sunday in between do not count (a Friday install finished on the Monday or the
 -- Tuesday; a Wednesday one on the Thursday or the Friday). Later is another visit.
@@ -281,6 +261,33 @@ language sql immutable set search_path = public as $$
   select p_day <= p_last + case extract(isodow from p_last)::int when 4 then 4 when 5 then 4 when 6 then 3 else 2 end
 $$;
 revoke all on function booking_carries_on(date, date) from public, anon, authenticated;
+
+-- Is booking o the same install as booking a: an install of the same ServiceMinder contact (the
+-- download's or the emails' rows alike), at the same house and unit (Address2; or one of the two
+-- has no address to tell), and either of the same service within 7 days of it, or of another
+-- service for the same crew (or one of the two with no crew) on days that touch it: the same day,
+-- or one carries the other on (booking_carries_on). The franchise books one crew's install as
+-- several services (Air Sealing at 7 AM, Residential Retrofit at 11 AM, or the next day): one
+-- house, one job, one card. Two crews on two services are two jobs, each crew's own.
+create or replace function booking_same_install(o appointments, a appointments) returns boolean
+language sql immutable set search_path = public as $$
+  select o.kind = 'install'
+     and nullif(btrim(a.external_contact_id), '') is not null
+     and split_part(o.source, '.', 1) = split_part(a.source, '.', 1)
+     and btrim(o.external_contact_id) = btrim(a.external_contact_id)
+     and coalesce(booking_same_house(o.street, o.street2, o.zip, a.street, a.street2, a.zip), true)
+     and ((lower(btrim(o.service)) = lower(btrim(a.service))
+           and abs((o.starts_at at time zone business_time_zone())::date - (a.starts_at at time zone business_time_zone())::date) <= 7)
+          or (coalesce(o.crew_id = a.crew_id, true)
+              and booking_carries_on((select max(d) from unnest(booking_day_list(o)) d), (a.starts_at at time zone business_time_zone())::date)
+              and booking_carries_on((select max(d) from unnest(booking_day_list(a)) d), (o.starts_at at time zone business_time_zone())::date)))
+$$;
+revoke all on function booking_same_install(appointments, appointments) from public, anon, authenticated;
+
+-- Today in the business's time zone.
+create or replace function booking_today() returns date
+language sql stable set search_path = public as $$ select (now() at time zone business_time_zone())::date $$;
+revoke all on function booking_today() from public, anon, authenticated;
 
 -- May job p_job take booking a of the same install? Not once the install is under way and a came in
 -- after it: a job the crew started, or one whose booked days were all over when a was imported (in
