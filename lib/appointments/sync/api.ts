@@ -4,9 +4,11 @@
 // The download (preferred: the same file as the office's CSV, so Notes, Parts and the business's own
 // questions come through and the same reader reads it), asked only for the days an update needs
 // (Appointments.ScheduledFrom/ScheduledThrough), never the account's whole history (ServiceMinder's
-// API guidelines: no full dataset again on a schedule):
+// API guidelines: no full dataset again on a schedule), with the business's own questions and every
+// appointment but a cancelled one (DOWNLOAD_SETTINGS):
 //   POST /api/download/startdownload  {ApiKey, UserId, Kind: 'appointments', RowId?,
-//                                      Appointments: {ScheduledFrom, ScheduledThrough}}  -> DownloadId
+//                                      Appointments: {ScheduledFrom, ScheduledThrough, IncludeCustomFields,
+//                                                     Scheduled, Queued, Started, Completed, Canceled}}  -> DownloadId
 //   POST /api/download/downloadstatus {ApiKey, UserId, DownloadId}                   -> Records, Ready
 //   POST /api/download/getdownload    {ApiKey, UserId, DownloadId}                   -> the file
 // At most 25,000 records a download, from RowId up in Id order: the next page starts at the highest
@@ -31,6 +33,27 @@
 import { BUSINESS_TIME_ZONE } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
 import { parseCsvRecords } from '../csv';
+
+/**
+ * What the download holds besides its days (ServiceMinder's downloadappointmentsettings, the
+ * switches of the web's Downloads form; what one left out does is not documented), set on every page
+ * so the file is the office's CSV:
+ *  - IncludeCustomFields: the business's own questions as columns ("Attic access"): without them an
+ *    update would clear every answer the office's import stored;
+ *  - Scheduled, Queued, Started and Completed: every appointment that is booked, under way or done
+ *    (an install finished last week is on the update's days: left out, it would be marked removed);
+ *  - Canceled: false. The office's CSV has no status column, so a cancelled appointment in the file
+ *    would read as booked; left out, it drops out of the file, and a complete update marks it removed
+ *    (a status column, when ServiceMinder sends one, is still read: serviceminder.ts).
+ */
+export const DOWNLOAD_SETTINGS = {
+  Scheduled: true,
+  Queued: true,
+  Started: true,
+  Completed: true,
+  Canceled: false,
+  IncludeCustomFields: true,
+} as const;
 
 export const DOWNLOAD_PAGE_RECORDS = 25_000;
 export const QUERY_TAKE = 500;
@@ -379,8 +402,8 @@ type DownloadResult =
  * appointment (ids null).
  */
 async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, opts: FetchOptions): Promise<DownloadResult> {
-  // Only the days asked for, every page: the pages go in Id order within them.
-  const scheduled = { ScheduledFrom: addDays(opts.days.from, -1), ScheduledThrough: addDays(opts.days.through, 1) };
+  // Only the days asked for, with what DOWNLOAD_SETTINGS asks for, every page: the pages go in Id order within them.
+  const scheduled = { ScheduledFrom: addDays(opts.days.from, -1), ScheduledThrough: addDays(opts.days.through, 1), ...DOWNLOAD_SETTINGS };
   const pages: Page[] = [];
   let pending = opts.pending && deps.now() - Date.parse(opts.pending.queuedAt) < PENDING_MAX_AGE_MS ? opts.pending : null;
   // Where this run starts: the kept part's first Id, else the start.

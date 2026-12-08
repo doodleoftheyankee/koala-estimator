@@ -19,6 +19,8 @@ const WINDOW = { start: '2026-11-19', end: '2027-05-18' };
 /** The days the download is asked for: here every sample appointment's (a run asks for its own: see below). */
 const DAYS = { from: '2026-01-01', through: '2027-12-31' };
 const CREDS = { apiKey: MOCK_API_KEY, userId: MOCK_USER_ID };
+/** What every download is asked to hold: the business's own questions, and every appointment but a cancelled one. */
+const SWITCHES = { Scheduled: true, Queued: true, Started: true, Completed: true, Canceled: false, IncludeCustomFields: true };
 
 const mock = createServiceMinderMock();
 let server: http.Server;
@@ -70,7 +72,7 @@ describe('the download', () => {
     expect(parseServiceMinderExport(o.csv, { timeZone: NY })).toEqual(parseServiceMinderExport(SAMPLE, { timeZone: NY }));
     // Only the days asked for (a day wider each side: ServiceMinder's clock may not be the business's).
     expect(calls('/api/download/startdownload')).toEqual([
-      { path: '/api/download/startdownload', rightKey: true, body: { UserId: MOCK_USER_ID, Kind: 'appointments', Appointments: { ScheduledFrom: '2025-12-31', ScheduledThrough: '2028-01-01' } } },
+      { path: '/api/download/startdownload', rightKey: true, body: { UserId: MOCK_USER_ID, Kind: 'appointments', Appointments: { ScheduledFrom: '2025-12-31', ScheduledThrough: '2028-01-01', ...SWITCHES } } },
     ]);
     // Not ready at the first look ("Ready": false), ready at the second.
     expect(calls('/api/download/downloadstatus')).toHaveLength(2);
@@ -99,7 +101,7 @@ describe('the download', () => {
     expect(ids(o.csv)).toEqual(['90001', '90002', '90003', '90004', '90005', '90006']);
     const asked = calls('/api/download/startdownload').map((x) => x.body);
     expect(asked.map((b) => b.RowId ?? 0)).toEqual([0, 90005]);
-    expect(asked.every((b) => JSON.stringify(b.Appointments) === JSON.stringify({ ScheduledFrom: '2026-11-18', ScheduledThrough: '2029-05-19' }))).toBe(true);
+    expect(asked.map((b) => b.Appointments)).toEqual([0, 1].map(() => ({ ScheduledFrom: '2026-11-18', ScheduledThrough: '2029-05-19', ...SWITCHES })));
   });
 
   it('waits longer for a slow download, a little more each time', async () => {

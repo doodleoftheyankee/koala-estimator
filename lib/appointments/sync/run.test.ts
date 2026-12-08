@@ -191,7 +191,7 @@ describe('runServiceMinderSync', () => {
     const asked = () => mock.state.calls.filter((c) => c.path === '/api/download/startdownload').map((c) => c.body.Appointments);
     // A day wider each side of November 19th (14 days back) to May 31st, 2029 (June 1st, 2027 and the
     // 730 days after it, the days the appointment list is asked for a moved booking).
-    const days = { ScheduledFrom: '2026-11-18', ScheduledThrough: '2029-06-01' };
+    const days = expect.objectContaining({ ScheduledFrom: '2026-11-18', ScheduledThrough: '2029-06-01' });
     await runServiceMinderSync('now', deps());
     expect(asked()).toEqual([days]);
     // The sample's March and November visits, long past, are not in the file at all.
@@ -201,6 +201,39 @@ describe('runServiceMinderSync', () => {
     if (!r.ok) throw new Error(r.error);
     expect(asked()).toEqual([days]);
     expect(r.preview.outsideWindow).toBe(0);
+  });
+
+  // The download holds what its switches ask for (ServiceMinder's downloadappointmentsettings, the
+  // same as the web's Downloads form): the business's own questions only with IncludeCustomFields,
+  // and each kind of appointment only when it is asked for.
+  it("asks the download for the business's own questions and every appointment but a cancelled one, on every page (the test too)", async () => {
+    const switches = { Scheduled: true, Queued: true, Started: true, Completed: true, Canceled: false, IncludeCustomFields: true };
+    const asked = () => mock.state.calls.filter((c) => c.path === '/api/download/startdownload').map((c) => c.body.Appointments);
+    mock.set({ scenario: { pageSize: 4 } });
+    await runServiceMinderSync('now', deps({ pageRecords: 4 }));
+    expect(asked()).toEqual([expect.objectContaining(switches), expect.objectContaining(switches)]);
+    mock.state.calls = [];
+    const r = await testServiceMinderConnection(deps({ pageRecords: 4 }));
+    if (!r.ok) throw new Error(r.error);
+    expect(asked()).toEqual([expect.objectContaining(switches), expect.objectContaining(switches)]);
+  });
+
+  it("the answers the office's import stored: the test finds every question in the download, and the update keeps the answers", async () => {
+    const { TURN_ON } = await import('./claim');
+    // Stored by the office's import of its CSV, with the answers to "How did you hear about us?" and "Attic access".
+    store.existing = await storedAsSample();
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r).toMatchObject({ via: 'download', missingQuestions: [], missingColumns: [] });
+    expect(store.tests[0]!.columns).toEqual([...STANDARD_COLUMNS, 'How did you hear about us?', 'Attic access']);
+    // Turned on with that test: the first update sends each appointment's answers, never empty ones.
+    store.state.expected_columns = store.tests[0]!.columns;
+    await runServiceMinderSync('now', deps(), TURN_ON);
+    expect(last()).toMatchObject({ status: 'ok', via: 'download', error_kind: null });
+    expect(store.applied[0]!.hold.fields).toEqual([]);
+    const answers = Object.fromEntries(store.applied[0]!.rows.map((x) => [x.external_id, x.custom_fields]));
+    expect(answers).toEqual(Object.fromEntries(store.existing.map((e) => [e.external_id, e.custom_fields])));
+    expect(answers['90004']).toEqual({ 'Attic access': 'Attic hatch in closet' });
   });
 
   // ServiceMinder's API guidelines: no calls whether or not anyone looks, back off on errors. The

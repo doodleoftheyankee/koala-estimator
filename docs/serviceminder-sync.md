@@ -202,9 +202,11 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
 
 - Whether the API's appointment download has the same columns as the office's CSV (Id, ContactId,
   Service, Parts, ScheduledStart, …, Notes). The test lists any column Koala uses that did not come.
-- How a cancelled appointment appears. If the download has a Status (or Cancelled) column, a row it
-  calls cancelled, deleted or void is left out and, on a complete update, marked removed. If not, a
-  cancelled appointment simply drops out of the download, which a complete update also marks removed.
+- How a cancelled appointment appears. Koala asks the download without cancelled appointments
+  (`Canceled` off: the office's CSV has no status column, so one in the file would read as booked), so
+  a cancelled appointment drops out of the download, which a complete update marks removed. If the
+  download has a Status (or Cancelled) column all the same, a row it calls cancelled, deleted or void
+  is left out and, on a complete update, marked removed.
   The test records the status column and the business's own question columns with the standard ones
   (when the download answered it; else the first update that reads the download records them, if it
   lacks nothing the appointments it updates have); a download that later lacks one of them (renamed
@@ -221,6 +223,12 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
 - That the download keeps to the days asked for (`Appointments.ScheduledFrom` and `ScheduledThrough`,
   as the documentation describes them; Koala asks a day wider on each side). If ServiceMinder sent
   more, the download would only be bigger: Koala keeps to its own days either way.
+- That the download holds what it is asked for, as the documentation's switches (the same as the
+  web's Reports → Downloads form) describe them: the business's own questions as columns
+  (`IncludeCustomFields`), and every appointment booked, queued, started or done (`Scheduled`,
+  `Queued`, `Started` and `Completed` on; `Canceled` off), as the office's CSV has them. An install
+  finished last week is still on the update's days: a download without it would mark it removed. The
+  test lists any of the business's own questions the appointments here answer that still did not come.
 - That a ResultCode of 0 means success (any other ResultCode, with its Message, is an error).
 - The appointment list's field names (only used when the download cannot be had).
 
@@ -254,8 +262,9 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   appointment again). A download page still being prepared is kept in `appointment_sync_state.pending_download`
   (`{id, rowId, page, queuedAt, asOf}`), and the next update reads on from it.
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
-  (HTTP 200 errors with a ResultCode, a download not ready yet, paging by RowId, a missing column, a
-  status column, JSON and zip downloads, the CSV sent as a file to save (application/octet-stream),
+  (HTTP 200 errors with a ResultCode, a download not ready yet or ready only minutes after it was
+  asked for, paging by RowId, the business's own questions only with `IncludeCustomFields`, a missing
+  column, a status column, JSON and zip downloads, the CSV sent as a file to save (application/octet-stream),
   the appointment list with Skip and Take). The unit tests
   start it on a free port; the end-to-end run serves it under `/serviceminder` on the Supabase
   stand-in (`SERVICEMINDER_API_URL`). The real host is used only in production.

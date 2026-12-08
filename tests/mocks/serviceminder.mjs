@@ -3,9 +3,11 @@
 // It follows the public documentation's shapes, made-up data only:
 //
 //   POST /api/download/startdownload  {ApiKey, UserId, Kind: 'appointments', RowId?,
-//                                      Appointments?: {ScheduledFrom, ScheduledThrough}}  -> {ResultCode, Message, DownloadId}
+//                                      Appointments?: {ScheduledFrom, ScheduledThrough, IncludeCustomFields, ...}}
+//                                                                                       -> {ResultCode, Message, DownloadId}
 //   POST /api/download/downloadstatus {ApiKey, UserId, DownloadId}                     -> {ResultCode, Message, Records, Ready}
-//   POST /api/download/getdownload    {ApiKey, UserId, DownloadId}                     -> the file (CSV, the office's download's columns)
+//   POST /api/download/getdownload    {ApiKey, UserId, DownloadId}                     -> the file (CSV, the office's download's columns;
+//                                                                                          the business's own questions only with IncludeCustomFields)
 //   POST /api/appointments/query      {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500, IncludeContact}
 //                                     -> {ResultCode, Message, Count, Appointments: [slot, ...] ordered by Id}
 //
@@ -84,6 +86,13 @@ function parseCsv(text) {
   return out;
 }
 
+/** The download's own columns (the office's CSV has these and the business's own questions). */
+const OWN_COLUMNS = new Set(
+  ['Id', 'ContactId', 'Service', 'Parts', 'ScheduledStart', 'Duration', 'Timeframe', 'ActualStart', 'ActualDuration', 'Name', 'Email', 'Phone', 'Address1', 'Address2', 'City', 'State', 'Zip', 'ServiceAgentName', 'AdditionalAgents', 'Notes', 'Constraints', 'FlashMessage', 'EnRouteDisplay', 'GeoZones', 'Status'],
+);
+/** One of the business's own questions (an appointment custom field column). */
+const isQuestion = (h) => !OWN_COLUMNS.has(h);
+
 const q = (v) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
 const toCsv = (rows) => rows.map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
 
@@ -131,11 +140,15 @@ export function createServiceMinderMock(initial = {}) {
   }
   set(initial);
 
-  /** The file's header and its records in Id order, with the scenario's columns dropped or added. */
-  function table() {
+  /**
+   * The file's header and its records in Id order, with the scenario's columns dropped or added. The
+   * business's own questions (the file's columns that are not the download's own) only when asked for
+   * (Appointments.IncludeCustomFields, as ServiceMinder documents it).
+   */
+  function table({ questions = true } = {}) {
     const [header = [], ...records] = parseCsv(state.csv);
     const s = state.scenario;
-    const keep = header.map((h, i) => (s.dropColumns.includes(h) ? -1 : i)).filter((i) => i >= 0);
+    const keep = header.map((h, i) => (s.dropColumns.includes(h) || (!questions && isQuestion(h)) ? -1 : i)).filter((i) => i >= 0);
     const extra = Object.keys(s.addColumns);
     const idAt = header.indexOf('Id');
     const sorted = [...records].sort((a, b) => Number(a[idAt]) - Number(b[idAt]));
@@ -147,9 +160,9 @@ export function createServiceMinderMock(initial = {}) {
     };
   }
 
-  /** A page of the download: from RowId up, on the days asked for. */
-  function page({ rowId, from, through }) {
-    const t = table();
+  /** A page of the download: from RowId up, on the days asked for, with the questions when asked for. */
+  function page({ rowId, from, through, questions }) {
+    const t = table({ questions: questions !== false });
     const at = t.raw.header.indexOf('ScheduledStart');
     // ServiceMinder filters on the day it has; a start written oddly in the file (a test's unreadable
     // row) is still that day's, so the stand-in keeps a row whose day it cannot read.
@@ -208,7 +221,14 @@ export function createServiceMinderMock(initial = {}) {
       const id = `DL-${state.next++}`;
       const days = body.Appointments && typeof body.Appointments === 'object' ? body.Appointments : {};
       const day = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
-      state.downloads.set(id, { rowId: Number(body.RowId ?? 0) || 0, from: day(days.ScheduledFrom), through: day(days.ScheduledThrough), polls: 0, askedAt: state.now() });
+      state.downloads.set(id, {
+        rowId: Number(body.RowId ?? 0) || 0,
+        from: day(days.ScheduledFrom),
+        through: day(days.ScheduledThrough),
+        questions: days.IncludeCustomFields === true,
+        polls: 0,
+        askedAt: state.now(),
+      });
       return { status: 200, json: ok({ DownloadId: id }) };
     }
     if (path === '/api/download/downloadstatus' || path === '/api/download/getdownload') {
