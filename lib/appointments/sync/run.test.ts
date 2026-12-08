@@ -142,6 +142,8 @@ const deps = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const last = () => store.finished.at(-1)!.result;
+/** The next app opening after a run that worked: an hour and a minute later (CLAIM.open: an hour). */
+const HOUR_LATER = 61 * 60_000;
 /** What ServiceMinder's appointment list (AppointmentSlot) does not carry: Parts, Timeframe, Notes, Constraints and FlashMessage. */
 const NOT_IN_LIST = ['parts', 'crew_parts', 'timeframe', 'notes', 'constraints_text', 'flash_message'];
 /** The sample's December appointments as a download stored them (booked). */
@@ -329,7 +331,7 @@ describe('runServiceMinderSync', () => {
     expect(store.applied[0]!.hold.fields).toEqual([]);
     // The next run: the download is not ready, and the list has no Notes (nor Parts and the rest).
     mock.set({ scenario: { neverReady: true } });
-    t += 16 * 60_000;
+    t += HOUR_LATER;
     await runServiceMinderSync('open', deps());
     expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true, error_kind: 'download_fallback' });
     expect(store.applied[1]!.hold.fields).toEqual([...NOT_IN_LIST, 'custom_fields']);
@@ -368,11 +370,11 @@ describe('runServiceMinderSync', () => {
     expect(last()).toMatchObject({ status: 'ok', via: 'query' });
     expect(kept).toEqual({ id: 'DL-1', rowId: 0, page: 1, queuedAt: NOW.toISOString(), asOf: NOW.toISOString() });
     const run1 = store.applied[0]!;
-    // Run 2, 16 minutes later: the kept download is ready and is applied as of when it was asked for,
+    // Run 2, an hour later (the next app opening): the kept download is ready and is applied as of when it was asked for,
     // before run 1 applied the list: whatever run 1 changed or added is held (never moved back or removed).
     store.state.pending_download = kept;
     mock.set({ scenario: { neverReady: false } });
-    t += 16 * 60_000;
+    t += HOUR_LATER;
     await runServiceMinderSync('open', deps());
     expect(last()).toMatchObject({ status: 'ok', via: 'download', pending_download: null });
     const run2 = store.applied[1]!;
@@ -403,7 +405,7 @@ describe('runServiceMinderSync', () => {
     expect(last().error).toMatch(/held 2 appointments, but ServiceMinder said 6/);
     // And with no list either: nothing applied.
     mock.set({ scenario: { cutAfter: 2, queryDown: true } });
-    t += 16 * 60_000;
+    t += HOUR_LATER;
     await runServiceMinderSync('open', deps());
     expect(store.applied).toHaveLength(1);
     expect(last()).toMatchObject({ status: 'failed' });
@@ -486,7 +488,7 @@ describe('runServiceMinderSync', () => {
     // A later list that came in more than one part cannot say it is gone either.
     mock.set({ scenario: { downloadRefused: true, queryPageSize: 3 } });
     store.applied = [];
-    t += 16 * 60_000;
+    t += HOUR_LATER;
     await runServiceMinderSync('now', deps());
     expect(store.applied[0]!.complete).toBe(false);
   });
@@ -589,14 +591,14 @@ describe('runServiceMinderSync', () => {
     expect(last()).toMatchObject({ status: 'ok', counts: { cancelled: 1 } });
     // ServiceMinder renames its status column: the cancelled install would be read as booked.
     mock.set({ scenario: { addColumns: { 'Slot Status': { '90002': 'Cancelled', '90001': 'Scheduled' } } } });
-    t += 16 * 60_000;
+    t += HOUR_LATER;
     await runServiceMinderSync('open', deps());
     expect(store.applied).toHaveLength(1);
     expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed' });
     expect(last().error).toMatch(/no Status column/);
     // Or drops one of the business's own questions: its answers would be cleared.
     mock.set({ scenario: { addColumns: { Status: { '90002': 'Cancelled' } }, dropColumns: ['Attic access'] } });
-    t += 16 * 60_000;
+    t += HOUR_LATER;
     await runServiceMinderSync('open', deps());
     expect(store.applied).toHaveLength(1);
     expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed' });
@@ -642,7 +644,7 @@ describe('runServiceMinderSync', () => {
     // Without anything to lose, the download's columns are the ones later updates expect.
     store.applied = [];
     store.existing = store.existing.map((e) => ({ ...e, parts: [], crew_parts: [], notes: null, agent_name: null, assigned_profile_id: null, additional_agents: [], crew_id: null }));
-    t += 16 * 60_000;
+    t += HOUR_LATER;
     await runServiceMinderSync('now', deps());
     expect(store.applied[0]!.hold.fields).toEqual([]);
     expect(last()).toMatchObject({ status: 'ok', error_kind: null });
@@ -661,7 +663,7 @@ describe('runServiceMinderSync', () => {
     // Kept (appointment_sync_finish): a later download that loses one of them updates nothing.
     store.state.expected_columns = last().download_columns;
     mock.set({ scenario: { addColumns: {}, dropColumns: [] } });
-    t += 16 * 60_000;
+    t += HOUR_LATER;
     await runServiceMinderSync('now', deps());
     expect(store.applied).toHaveLength(1);
     expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed', download_columns: null });
@@ -679,7 +681,7 @@ describe('runServiceMinderSync', () => {
     // A list that has the status column, or an update turned on without one: no need.
     mock.set({ scenario: { downloadRefused: true, listDrop: [] } });
     store.state.expected_columns = [...STANDARD_COLUMNS];
-    t += 16 * 60_000;
+    t += HOUR_LATER;
     await runServiceMinderSync('now', deps());
     expect(store.applied[1]!.hold.keep_removed).toBe(false);
   });
@@ -768,7 +770,7 @@ describe('runServiceMinderSync', () => {
     mock.set({ csv, scenario: { pageSize: 5, readyAfterPolls: 3, queryPageSize: 2 } });
     const next = async () => {
       store.state.pending_download = store.finished.at(-1)?.result.pending_download ?? null;
-      t += 16 * 60_000;
+      t += HOUR_LATER;
       await runServiceMinderSync('open', deps({ pageRecords: 5 }));
       return { result: last(), apply: store.applied.at(-1)! };
     };
