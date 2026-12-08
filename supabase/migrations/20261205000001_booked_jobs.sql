@@ -1280,10 +1280,14 @@ revoke all on function is_crew_job(uuid) from public, anon;
 grant execute on function is_crew_job(uuid) to authenticated;
 
 -- As before, with the crew check through is_crew_job (a second crew too). A job set back to
--- scheduled takes its booking's date and crew again. The owner and the office may reopen a
--- cancelled job ServiceMinder still has booked. A crew cannot set back to scheduled a started job
--- ServiceMinder no longer books (the office decides what becomes of it); the office can, and the
--- job stays open, flagged (refresh_booked_job never cancels a job the crew started).
+-- scheduled takes its booking's date and crew again. Undo start (set back to scheduled) with
+-- nothing recorded, no actuals and no blower door test, on a job still booked (or one with no
+-- booking) is no start at all: started_at is cleared, so the install's next day booked later joins
+-- the job as it would have without the tap (booked_job_takes, merge_booked_job). The owner and the
+-- office may reopen a cancelled job ServiceMinder still has booked. A crew cannot set back to
+-- scheduled a started job ServiceMinder no longer books (the office decides what becomes of it);
+-- the office can, and the job stays open, flagged, its start kept (refresh_booked_job never cancels
+-- a job the crew started).
 create or replace function crew_set_job_status(p_job_id uuid, p_status job_status)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v jobs;
@@ -1310,7 +1314,15 @@ begin
   end if;
   update jobs set
     status       = p_status,
-    started_at   = case when p_status = 'in_progress' then coalesce(started_at, now()) else started_at end,
+    started_at   = case when p_status = 'in_progress' then coalesce(started_at, now())
+                        -- Undo start with nothing recorded: never started.
+                        when v.status = 'in_progress' and p_status = 'scheduled'
+                             and not exists (select 1 from job_actuals x where x.job_id = p_job_id)
+                             and not exists (select 1 from blower_door_tests t where t.job_id = p_job_id)
+                             and (not exists (select 1 from job_bookings b where b.job_id = p_job_id)
+                                  or exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                                              where b.job_id = p_job_id and booking_is_active(a))) then null
+                        else started_at end,
     completed_at = case when p_status = 'completed' then now() else null end,
     -- The office's own cancel or reopen: no longer the booking's doing.
     cancelled_by_booking = case when p_status = status then cancelled_by_booking else false end

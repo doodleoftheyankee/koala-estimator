@@ -386,6 +386,48 @@ do $$ begin assert pg_temp.quotes_same(), 'no quote written'; end $$;
 \echo '  ok R7 D3 a booking with no unit never joins two units into one job'
 
 -- ---------------------------------------------------------------------------
+-- R7 D5 "A crew's Start then Undo start leaves the job marked as started for good". Undo start on
+-- a job with nothing recorded (no actuals, no blower door test) and still booked clears its start:
+-- the install's next day joins it as it would have without the tap.
+-- ---------------------------------------------------------------------------
+select pg_temp.put('r7f', '87500001', 'R7-51', 1, 'Tess Grant', '555-010-0751', '14 Willow Ct', :'ca');
+select pg_temp.import('r7f');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+select pg_temp.crew_job(pg_temp.job_of('r7f', '87500001'), 'in_progress');
+select pg_temp.crew_job(pg_temp.job_of('r7f', '87500001'), 'scheduled');
+reset role;
+select pg_temp.as_who('');
+do $$ declare j jobs := pg_temp.job('r7f', '87500001'); begin
+  assert j.status = 'scheduled' and j.started_at is null, 'Undo start: not started: ' || row_to_json(j)::text;
+end $$;
+select pg_temp.put('r7f', '87500002', 'R7-51', 6, 'Tess Grant', '555-010-0751', '14 Willow Ct', :'ca', '{"crew_parts": ["Dense Pack Walls"]}');
+select pg_temp.import('r7f');
+do $$ declare j jobs := pg_temp.job('r7f', '87500001'); begin
+  assert pg_temp.job_of('r7f', '87500002') = j.id, 'the install''s second day joins the job: one card';
+  assert j.scheduled_days = 2, 'two days: ' || row_to_json(j)::text;
+end $$;
+-- A job with the crew's actuals keeps its start through Undo start.
+select pg_temp.put('r7f', '87500011', 'R7-52', 1, 'Vic Grant', '555-010-0752', '16 Willow Ct', :'ca');
+select pg_temp.import('r7f');
+set role authenticated;
+select pg_temp.as_who(:'crewa');
+do $$ declare r jsonb; begin
+  perform pg_temp.crew_job(pg_temp.job_of('r7f', '87500011'), 'in_progress');
+  r := sync_job_actuals(gen_random_uuid(), pg_temp.job_of('r7f', '87500011'), jsonb_build_array(jsonb_build_object(
+         'id', gen_random_uuid(), 'area_id', null, 'product', null, 'actual_drive_minutes', 20)));
+  assert r->>'status' = 'applied', 'actuals saved: ' || r::text;
+  perform pg_temp.crew_job(pg_temp.job_of('r7f', '87500011'), 'scheduled');
+end $$;
+reset role;
+select pg_temp.as_who('');
+do $$ declare j jobs := pg_temp.job('r7f', '87500011'); begin
+  assert j.status = 'scheduled' and j.started_at is not null, 'with actuals the start stays: ' || row_to_json(j)::text;
+  assert pg_temp.quotes_same(), 'no quote written';
+end $$;
+\echo '  ok R7 D5 Undo start with nothing recorded leaves the job not started'
+
+-- ---------------------------------------------------------------------------
 -- R7 D4 "The migration's backfill gives different jobs from a first import of the same file". The
 -- backfill (production's path: December imported before the release) runs the same merge pass as an
 -- import: one crew's Residential Retrofit on a Monday, Air Sealing on the Thursday and Residential
