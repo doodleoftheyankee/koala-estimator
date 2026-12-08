@@ -43,6 +43,19 @@ describe('describeProposals', () => {
     expect(w.problem).toEqual({ tone: 'info', title: 'Part of the proposals came in', text: "3 proposals' lines come with the next update." });
   });
 
+  it('says lines ServiceMinder refused, or a proposal it no longer has, as such: not as part of the proposals', () => {
+    const refused = describeProposals(
+      row({ last_status: 'partial', last_error_kind: 'details_refused', last_error: 'ServiceMinder refused its proposal 70003. Koala asks for its lines again tomorrow.' }),
+      NOW,
+    );
+    expect(refused.problem).toEqual({ tone: 'info', title: 'Some proposals’ lines could not be read', text: 'ServiceMinder refused its proposal 70003. Koala asks for its lines again tomorrow.' });
+    const gone = describeProposals(row({ last_status: 'partial', last_error_kind: 'proposals_gone', last_error: 'ServiceMinder no longer has proposal 70003: its lines cannot be read.' }), NOW);
+    expect(gone.problem?.title).toBe('Some proposals’ lines could not be read');
+    expect(gone.problem?.text).not.toMatch(/next update/);
+    // The read after: nothing to say.
+    expect(describeProposals(row({ last_status: 'ok', last_counts: { added: 0, changed: 0, details_waiting: 1 } }), NOW).problem).toBeNull();
+  });
+
   it('reads no row that is not the status', () => {
     expect(parseProposalStatus({ last_status: 'maybe' })).toBeNull();
     expect(parseProposalStatus(null)).toBeNull();

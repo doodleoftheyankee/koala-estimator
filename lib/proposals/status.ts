@@ -1,6 +1,7 @@
 // What the Schedule page says about the proposals read from ServiceMinder (serviceminder_proposal_sync,
 // owner and office only): when they were last read, and what went wrong in plain words. A failure
-// here never stopped the appointments, and the words say so. Pure.
+// here never stopped the appointments, and the words say so. Lines ServiceMinder refused, or a
+// proposal it no longer has, are said once (the read that found them), not as "the next update". Pure.
 import { z } from 'zod';
 import { BUSINESS_TIME_ZONE, businessDate, formatShortDateTime, formatTime, plural } from '@/lib/format';
 
@@ -75,7 +76,9 @@ export function describeProposals(s: ProposalStatus | null, now: Date, tz: strin
     };
   }
   if (s.lastStatus === 'partial') {
-    return { line, problem: { tone: 'info', title: 'Part of the proposals came in', text: s.lastError ?? 'The rest come with the next update.' } };
+    // Lines ServiceMinder refused, or proposals it no longer has: said once, nothing comes with the next update.
+    const title = s.lastErrorKind === 'details_refused' || s.lastErrorKind === 'proposals_gone' ? 'Some proposals’ lines could not be read' : 'Part of the proposals came in';
+    return { line, problem: { tone: 'info', title, text: s.lastError ?? 'The rest come with the next update.' } };
   }
   return { line, problem: null };
 }

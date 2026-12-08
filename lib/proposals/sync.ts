@@ -15,14 +15,20 @@ import 'server-only';
 //     never missed. Pages of 500, one after another (ServiceMinder's API guidelines).
 //  2. The lines: when the list does not carry them, each proposal's details, for a proposal new to
 //     Koala, changed (in the list of what changed, or its head is not what Koala has), or whose lines
-//     Koala does not have, listed this time or not (every proposal Koala has without its lines:
-//     one left by an earlier update, or whose details were refused once, is asked for again by every
-//     update until its lines are read, a read of changes too), at most MAX_DETAILS a run, one after
-//     another, a little apart, within the run's budget: the accepted proposals of the customers with a
-//     booked job first, then the open ones, newest first. The rest come with the next update, and
-//     until then the read says so (partial). The details add the lines: a field they leave out or
-//     send empty (the Contact) keeps what the list said (or, for one not listed this time, what Koala
-//     has), and the proposal's head (what tells a change) is the list's (or Koala's).
+//     Koala does not have, listed this time or not (one left by an earlier update is asked for by the
+//     next ones until its lines are read, a read of changes too). At most MAX_DETAILS requests a run,
+//     refused or not, one after another, DETAILS_SPACING_MS apart, within the run's budget: those
+//     ServiceMinder lists this time first, then the accepted proposals of the customers with a booked
+//     job, then the open ones, newest first; one whose details ServiceMinder refused before goes last.
+//     The rest come with the next update, and until then the read says so (partial). The details add
+//     the lines: a field they leave out or send empty (the Contact) keeps what the list said (or, for
+//     one not listed this time, what Koala has), and the proposal's head (what tells a change) is the
+//     list's (or Koala's).
+//     Details ServiceMinder refuses are remembered (serviceminder_proposals_apply, details_refused):
+//     that one is asked for again at most once a day (REFUSED_WAIT_MS), said once when refused, and
+//     not counted as left meanwhile. A complete full read that no longer lists one whose details
+//     were refused: ServiceMinder no longer has it (gone, said once); its lines are not asked for
+//     again unless ServiceMinder lists it again.
 //  3. Saved through serviceminder_proposals_apply (the server, for the update holding the lock),
 //     which links them to booked jobs; then serviceminder_proposals_finish records what happened in
 //     plain words (counts only in the audit log).
@@ -51,6 +57,8 @@ export const DETAILS_SPACING_MS = 100;
 const APPLY_CHUNK = 200;
 /** The proposals Koala has without their lines, read a run at most (more than MAX_DETAILS: the queue's order picks). */
 export const UNREAD_LOAD = 500;
+/** A proposal whose details ServiceMinder refused is asked for again after this long (at most once a day). */
+export const REFUSED_WAIT_MS = 24 * 60 * 60_000;
 
 export interface ProposalSyncState {
   changes_from: string | null;
@@ -66,6 +74,33 @@ export interface StoredProposal {
   head_hash: string;
   lines_read: boolean;
   is_open: boolean;
+  /** When ServiceMinder last refused its details (null: never, or its lines were read since). */
+  details_refused_at: string | null;
+}
+
+/** The proposals Koala has without their lines and not gone (serviceminder_proposals: lines_read false, gone_at null). */
+export interface UnreadProposals {
+  /** Those to ask for now (none refused since refusedBefore): never refused first, then newest accepted first; at most the limit. */
+  items: NormalizedProposal[];
+  /** How many there are to ask for now, in all. */
+  count: number;
+  /** Of the items, those whose details ServiceMinder refused before (asked for after every other one). */
+  refused: number[];
+  /** Those waiting a day after ServiceMinder refused their details (at most the limit), and how many in all. */
+  waiting: number[];
+  waitingCount: number;
+}
+
+/** serviceminder_proposals_apply's p_meta. */
+export interface ApplyMeta {
+  /** A complete read of every open proposal: any other stored as open is not open any more. */
+  open_ids?: number[];
+  /** False: another part follows (the last one links the jobs). */
+  relink: boolean;
+  /** The proposals whose details ServiceMinder refused this time. */
+  details_refused?: number[];
+  /** This update read every list whole (a full read) and started then: one whose details were refused and that it did not list is gone. */
+  full_read_since?: string;
 }
 
 export interface ApplyCounts {
@@ -77,11 +112,23 @@ export interface ApplyCounts {
   possible: number;
 }
 
+export interface ApplyResult extends ApplyCounts {
+  /** Proposals found gone (ServiceMinder no longer has them), and which. */
+  gone: number;
+  gone_ids: number[];
+}
+
 export interface ProposalCounts extends ApplyCounts {
   /** Proposals whose details (lines) were read. */
   details: number;
-  /** Proposals whose lines come with a later update. */
+  /** Proposals whose lines come with the next update. */
   details_left: number;
+  /** Proposals whose details ServiceMinder refused this time (asked for again in a day). */
+  details_refused: number;
+  /** Proposals waiting a day after ServiceMinder refused their details. */
+  details_waiting: number;
+  /** Proposals found gone this time: ServiceMinder no longer has them; their lines cannot be read. */
+  gone: number;
 }
 
 /** serviceminder_proposals_finish's p_result. Counts and plain words only. */
@@ -114,12 +161,12 @@ export interface ProposalStore {
   /** The ServiceMinder contacts with a booked job: their proposals' lines are read first. */
   loadJobContacts(): Promise<Set<string>>;
   /**
-   * The proposals Koala has without their lines (new, changed, or their details refused once), at
-   * most `limit`, newest accepted first, each as Koala keeps it (its head; no lines), and how many
-   * there are in all.
+   * The proposals Koala has without their lines (new, changed, or their details refused), not gone,
+   * each as Koala keeps it (its head; no lines): those to ask for now (none refused since
+   * refusedBefore), at most `limit`, and those waiting after a refusal.
    */
-  loadUnread(limit: number): Promise<{ items: NormalizedProposal[]; count: number }>;
-  apply(run: string, proposals: readonly NormalizedProposal[], meta: { open_ids?: number[]; relink: boolean }): Promise<ApplyCounts>;
+  loadUnread(limit: number, refusedBefore: string): Promise<UnreadProposals>;
+  apply(run: string, proposals: readonly NormalizedProposal[], meta: ApplyMeta): Promise<ApplyResult>;
   finish(run: string, result: ProposalRunResult): Promise<boolean>;
 }
 
@@ -272,13 +319,19 @@ async function gather(apiKey: string, lists: readonly Listed[], api: ProposalApi
   return g;
 }
 
-/** Whose details are read first: accepted with a booked job, then open, then the rest; newest first in each. */
-function detailsOrder(n: NormalizedProposal, jobContacts: Set<string>): [number, string, number] {
+/**
+ * Whose details are read first: one whose details ServiceMinder refused before goes last; then those
+ * ServiceMinder lists this time (it has them now) before those Koala has from an earlier read; then
+ * accepted with a booked job, then open, then the rest; newest first in each.
+ */
+function detailsOrder(n: NormalizedProposal, listed: boolean, refusedBefore: boolean, jobContacts: Set<string>): [number, string, number] {
   const rank = n.accepted_on && n.contact_id && jobContacts.has(n.contact_id) ? 0 : n.is_open ? 1 : 2;
-  return [rank, n.accepted_on ?? n.proposal_date ?? '', n.id];
+  return [(refusedBefore ? 6 : 0) + (listed ? 0 : 3) + rank, n.accepted_on ?? n.proposal_date ?? '', n.id];
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** "78000, 78001, 78002, 78003, 78004 and 145 more". */
+const someIds = (ids: readonly number[]) => (ids.length > 5 ? `${ids.slice(0, 5).join(', ')} and ${ids.length - 5} more` : ids.join(', '));
 
 /**
  * The proposals part of an update (see the header), recorded with serviceminder_proposals_finish.
@@ -334,12 +387,19 @@ async function read(
 
   let stored: Map<number, StoredProposal>;
   let jobContacts: Set<string>;
-  let unread: { items: NormalizedProposal[]; count: number };
+  let unread: UnreadProposals;
+  const refusedBefore = new Date(input.now.getTime() - REFUSED_WAIT_MS).toISOString();
   try {
-    [stored, jobContacts, unread] = await Promise.all([store.loadStored([...g.found.keys()]), store.loadJobContacts(), store.loadUnread(UNREAD_LOAD)]);
+    [stored, jobContacts, unread] = await Promise.all([
+      store.loadStored([...g.found.keys()]),
+      store.loadJobContacts(),
+      store.loadUnread(UNREAD_LOAD, refusedBefore),
+    ]);
   } catch (e) {
     return failed('context_failed', `The proposals already in Koala could not be read: ${e instanceof Error ? e.message : String(e)}`);
   }
+  /** ServiceMinder refused its details less than a day ago: not asked for again yet. */
+  const waits = (s: StoredProposal | undefined) => !!s?.details_refused_at && at(s.details_refused_at) > at(refusedBefore);
 
   // Each proposal as Koala keeps it, from the list.
   const fullOpen = mode === 'full' && g.openComplete;
@@ -349,36 +409,49 @@ async function read(
   });
 
   // The lines the list did not carry: the details, of those that need them, in order, within the
-  // budget. Those Koala has without their lines and no list carried this time too (o: null).
+  // budget. Those Koala has without their lines and no list carried this time too (o: null). One
+  // whose details ServiceMinder refused less than a day ago waits.
+  const listedNeeds = items.filter(({ n, changed }) => {
+    if (n.lines !== null) return false;
+    const s = stored.get(n.id);
+    return !s || s.head_hash !== n.head_hash || !s.lines_read || mode === 'changes' || changed;
+  });
+  const waiting = new Set([...unread.waiting.filter((id) => !g.found.has(id)), ...listedNeeds.filter(({ n }) => waits(stored.get(n.id))).map(({ n }) => n.id)]);
+  const refusedBeforeIds = new Set([...unread.refused, ...listedNeeds.filter(({ n }) => !!stored.get(n.id)?.details_refused_at).map(({ n }) => n.id)]);
   const needs: Array<{ n: NormalizedProposal; o: Obj | null; open: boolean }> = [
-    ...items.filter(({ n, changed }) => {
-      if (n.lines !== null) return false;
-      const s = stored.get(n.id);
-      return !s || s.head_hash !== n.head_hash || !s.lines_read || mode === 'changes' || changed;
-    }),
+    ...listedNeeds.filter(({ n }) => !waiting.has(n.id)),
     ...unread.items.filter((u) => !g.found.has(u.id)).map((n) => ({ n, o: null, open: false })),
   ];
+  const order = new Map(needs.map((x) => [x.n.id, detailsOrder(x.n, x.o !== null, refusedBeforeIds.has(x.n.id), jobContacts)]));
   needs.sort((a, b) => {
-    const [ra, da, ia] = detailsOrder(a.n, jobContacts);
-    const [rb, db, ib] = detailsOrder(b.n, jobContacts);
+    const [ra, da, ia] = order.get(a.n.id)!;
+    const [rb, db, ib] = order.get(b.n.id)!;
     return ra - rb || db.localeCompare(da) || ib - ia;
   });
   const max = input.deps.maxDetails ?? MAX_DETAILS;
   const spacing = input.deps.spacingMs ?? DETAILS_SPACING_MS;
+  // Every request counts toward the run's limit and is spaced from the one before, refused or not.
+  let asked = 0;
   let details = 0;
-  let detailProblem: string | null = null;
+  let stopped: string | null = null;
+  let lastRefusal: string | null = null;
+  const refused: number[] = [];
   const got = new Map<number, NormalizedProposal>();
   for (const it of needs) {
-    if (details >= max || clock() > deadline) break;
-    if (details > 0 && spacing > 0) await sleep(spacing);
+    if (asked >= max || clock() > deadline) break;
+    if (asked > 0 && spacing > 0) await sleep(spacing);
+    if (clock() > deadline) break;
+    asked += 1;
     const d = await proposalDetails(input.apiKey, it.n.id, api);
     if (!d.ok) {
-      // Busy, down or a key problem: stop asking this time. One proposal refused: go on.
+      // Busy, down, a key problem or out of time: stop asking this time. One proposal refused:
+      // remembered (asked for again in a day), go on.
       if (d.error.kind !== 'refused') {
-        detailProblem = d.error.message;
+        stopped = d.error.message;
         break;
       }
-      detailProblem = d.error.message;
+      refused.push(it.n.id);
+      lastRefusal = d.error.message;
       continue;
     }
     details += 1;
@@ -393,6 +466,7 @@ async function read(
     const n = normalizeProposal(overList(it.o, d.proposal), { open: it.open ? true : fullOpen ? false : undefined, wasOpen: stored.get(it.n.id)?.is_open, timeZone: tz });
     if (n && n.lines !== null) got.set(n.id, { ...n, head_hash: it.n.head_hash });
   }
+  const refusedSet = new Set(refused);
   const out = [
     ...items.map(({ n }) => {
       const r = got.get(n.id);
@@ -400,23 +474,33 @@ async function read(
       if (n.lines !== null) return n;
       const s = stored.get(n.id);
       // Not read this time: Koala keeps the lines it has, and reads them again next time if they may have changed.
-      return needs.some((x) => x.n.id === n.id) && s?.lines_read ? { ...n, lines_stale: true } : n;
+      return listedNeeds.some((x) => x.n.id === n.id) && s?.lines_read ? { ...n, lines_stale: true } : n;
     }),
     // Koala's own that no list carried, now with their lines.
     ...needs.flatMap(({ n, o }) => (o === null && got.has(n.id) ? [got.get(n.id)!] : [])),
   ];
-  // Left for the next update: those asked for and not read, and those Koala has without their lines that were not even loaded.
-  const left = needs.filter((x) => !got.has(x.n.id)).length + Math.max(0, unread.count - unread.items.length);
+  // Left for the next update: those asked for and not read (not refused: those wait a day), and
+  // those Koala has without their lines that were not even loaded.
+  const left = needs.filter((x) => !got.has(x.n.id) && !refusedSet.has(x.n.id)).length + Math.max(0, unread.count - unread.items.length);
+  // A complete full read: one whose details were refused, and that it did not list, is gone.
+  const complete = g.complete && !g.error;
 
   // Saved in parts; the last part links them to the booked jobs (also when nothing came: a job may have moved).
-  const counts: ProposalCounts = { listed: 0, added: 0, changed: 0, unchanged: 0, linked: 0, possible: 0, details, details_left: left };
+  const counts: ProposalCounts = { listed: 0, added: 0, changed: 0, unchanged: 0, linked: 0, possible: 0, details, details_left: left, details_refused: 0, details_waiting: 0, gone: 0 };
+  let goneIds: number[] = [];
   try {
     const parts: NormalizedProposal[][] = [];
     for (let i = 0; i < out.length; i += APPLY_CHUNK) parts.push(out.slice(i, i + APPLY_CHUNK));
     if (parts.length === 0) parts.push([]);
     for (const [i, part] of parts.entries()) {
       const last = i === parts.length - 1;
-      const c = await store.apply(input.run, part, { relink: last, ...(last && fullOpen ? { open_ids: items.filter((x) => x.open).map((x) => x.n.id) } : {}) });
+      const meta: ApplyMeta = {
+        relink: last,
+        ...(last && fullOpen ? { open_ids: items.filter((x) => x.open).map((x) => x.n.id) } : {}),
+        ...(last && refused.length ? { details_refused: refused } : {}),
+        ...(last && complete && mode === 'full' ? { full_read_since: input.asOf } : {}),
+      };
+      const c = await store.apply(input.run, part, meta);
       counts.listed += c.listed;
       counts.added += c.added;
       counts.changed += c.changed;
@@ -424,19 +508,30 @@ async function read(
       if (last) {
         counts.linked = c.linked;
         counts.possible = c.possible;
+        goneIds = [...(c.gone_ids ?? [])];
       }
     }
   } catch (e) {
     return { ...failed('apply_failed', `Koala could not save the proposals: ${e instanceof Error ? e.message : String(e)}. The appointments are not affected.`), counts };
   }
+  const gone = new Set(goneIds);
+  // Refused this time and not found gone: said once, asked for again tomorrow.
+  const refusedNow = refused.filter((id) => !gone.has(id));
+  counts.details_refused = refusedNow.length;
+  counts.details_waiting = [...waiting].filter((id) => !gone.has(id)).length + Math.max(0, unread.waitingCount - unread.waiting.length);
+  counts.gone = goneIds.length;
 
-  const complete = g.complete && !g.error;
   const why = [
     g.error ? `${SM}'s proposal list failed part way: ${g.error.message}` : null,
     !g.error && g.incomplete ? g.incomplete : null,
     left ? `${plural(left, "proposal's lines", "proposals' lines")} come with the next update (${SM} is read a little at a time).` : null,
-    detailProblem && left ? `The last one asked: ${detailProblem}` : null,
+    stopped && left ? `The last one asked: ${stopped}` : null,
+    refusedNow.length === 1 ? `${lastRefusal} Koala asks for its lines again tomorrow.` : null,
+    refusedNow.length > 1 ? `${SM} refused the details of ${refusedNow.length} proposals (${someIds(refusedNow)}): Koala asks for their lines again tomorrow. The last one: ${lastRefusal}` : null,
+    goneIds.length === 1 ? `${SM} no longer has proposal ${goneIds[0]}: its lines cannot be read.` : null,
+    goneIds.length > 1 ? `${SM} no longer has ${goneIds.length} proposals (${someIds(goneIds)}): their lines cannot be read.` : null,
   ].filter(Boolean);
+  const kind = g.error ? 'incomplete' : left ? 'lines_left' : refusedNow.length ? 'details_refused' : goneIds.length ? 'proposals_gone' : 'incomplete';
   return {
     mode,
     status: why.length ? 'partial' : 'ok',
@@ -445,7 +540,7 @@ async function read(
     changes_from: complete ? input.asOf : null,
     key_saved_at: input.keySavedAt,
     counts,
-    error_kind: why.length ? (g.error ? 'incomplete' : left ? 'lines_left' : 'incomplete') : null,
+    error_kind: why.length ? kind : null,
     error: why.length ? why.join(' ') : null,
   };
 }
@@ -520,28 +615,44 @@ export function supabaseProposalStore(db: SupabaseClient): ProposalStore {
     loadStored: async (ids) => {
       const out = new Map<number, StoredProposal>();
       for (let i = 0; i < ids.length; i += 300) {
-        const rows = must(await db.from('serviceminder_proposals').select('id, head_hash, lines_read, is_open').in('id', ids.slice(i, i + 300))) as Array<{
-          id: number | string;
-          head_hash: string;
-          lines_read: boolean;
-          is_open: boolean;
-        }>;
-        for (const r of rows ?? []) out.set(Number(r.id), { id: Number(r.id), head_hash: r.head_hash, lines_read: r.lines_read, is_open: r.is_open });
+        const rows = must(
+          await db
+            .from('serviceminder_proposals')
+            .select('id, head_hash, lines_read, is_open, details_refused_at')
+            .in('id', ids.slice(i, i + 300)),
+        ) as Array<{ id: number | string; head_hash: string; lines_read: boolean; is_open: boolean; details_refused_at: string | null }>;
+        for (const r of rows ?? []) {
+          out.set(Number(r.id), { id: Number(r.id), head_hash: r.head_hash, lines_read: r.lines_read, is_open: r.is_open, details_refused_at: r.details_refused_at ?? null });
+        }
       }
       return out;
     },
-    loadUnread: async (limit) => {
+    loadUnread: async (limit, refusedBefore) => {
+      // A time in a PostgREST filter: quoted (its dots and colons).
+      const before = `"${new Date(refusedBefore).toISOString()}"`;
       const r = await db
         .from('serviceminder_proposals')
         .select(
-          'id, contact_id, customer_name, street, street2, city, state, zip, proposal_date, status, accepted_on, is_open, title, service_name, description, service_price, tax, change_order_for, bundle_with, head_hash',
+          'id, contact_id, customer_name, street, street2, city, state, zip, proposal_date, status, accepted_on, is_open, title, service_name, description, service_price, tax, change_order_for, bundle_with, head_hash, details_refused_at',
           { count: 'exact' },
         )
         .eq('lines_read', false)
+        .is('gone_at', null)
+        .or(`details_refused_at.is.null,details_refused_at.lt.${before}`)
+        .order('details_refused_at', { ascending: true, nullsFirst: true })
         .order('accepted_on', { ascending: false, nullsFirst: false })
         .order('id', { ascending: false })
         .limit(limit);
       const rows = (must(r) ?? []) as Array<Record<string, unknown>>;
+      const w = await db
+        .from('serviceminder_proposals')
+        .select('id', { count: 'exact' })
+        .eq('lines_read', false)
+        .is('gone_at', null)
+        .gte('details_refused_at', new Date(refusedBefore).toISOString())
+        .order('id', { ascending: true })
+        .limit(limit);
+      const waitingRows = (must(w) ?? []) as Array<{ id: number | string }>;
       const ids = rows.map((x) => Number(x.id));
       const urls = new Map<number, string>();
       for (let i = 0; i < ids.length; i += 300) {
@@ -578,7 +689,14 @@ export function supabaseProposalStore(db: SupabaseClient): ProposalStore {
         head_hash: String(x.head_hash),
         lines: null,
       }));
-      return { items, count: r.count ?? items.length };
+      const waiting = waitingRows.map((x) => Number(x.id));
+      return {
+        items,
+        count: r.count ?? items.length,
+        refused: rows.filter((x) => x.details_refused_at !== null && x.details_refused_at !== undefined).map((x) => Number(x.id)),
+        waiting,
+        waitingCount: Math.max(w.count ?? waiting.length, waiting.length),
+      };
     },
     loadJobContacts: async () => {
       const rows = must(await db.from('job_bookings').select('appointment:appointments(source, external_contact_id)').limit(10_000)) as Array<{
@@ -595,7 +713,17 @@ export function supabaseProposalStore(db: SupabaseClient): ProposalStore {
     apply: async (run, proposals, meta) => {
       const d = must(await db.rpc('serviceminder_proposals_apply', { p_run: run, p_proposals: proposals, p_meta: meta })) as Record<string, unknown>;
       const n = (k: string) => Number(d?.[k] ?? 0) || 0;
-      return { listed: n('listed'), added: n('added'), changed: n('changed'), unchanged: n('unchanged'), linked: n('linked'), possible: n('possible') };
+      const goneIds = Array.isArray(d?.gone_ids) ? d.gone_ids.map(Number).filter((x) => Number.isSafeInteger(x) && x > 0) : [];
+      return {
+        listed: n('listed'),
+        added: n('added'),
+        changed: n('changed'),
+        unchanged: n('unchanged'),
+        linked: n('linked'),
+        possible: n('possible'),
+        gone: n('gone'),
+        gone_ids: goneIds,
+      };
     },
     finish: async (run, result) => must(await db.rpc('serviceminder_proposals_finish', { p_run: run, p_result: result })) === true,
   };

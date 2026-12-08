@@ -6016,6 +6016,8 @@ const SM_PROPOSALS = [
   smProposal({ id: 70020, contact: 'C505', name: 'Casey Example', street: '90 Pretend Court', city: 'Testville', zip: '19002', date: plusDays(today, -1), title: 'Attic air sealing and insulation',
     lines: [smLine(0, 'Home Air Sealing', 1250, 'Seal the attic floor'), smLine(1, 'Fiberglass', 1900, 'Attic 800SQFT')] }),
 ];
+/** What ServiceMinder has now (a step that adds proposals keeps the ones before). */
+let smProposalsNow = SM_PROPOSALS;
 const jobOf = (externalId) => psql(`select job_id from job_bookings where appointment_id = '${apptId(externalId)}'`);
 const proposalCalls = async () => (await smControl({})).calls.filter((c) => c.path.startsWith('/api/proposal/'));
 /** Amounts of the sample that must never reach a crew: its prices, with or without a $ and cents. */
@@ -6219,10 +6221,8 @@ step('proposals: a change order not accepted yet and an option not chosen: the j
     ChangeOrderForProposalId: 70001,
   };
   const updated = new Date().toISOString().slice(0, 19);
-  await smControl({
-    proposals: [{ ...SM_PROPOSALS[0], ProposalLines: [...SM_PROPOSALS[0].ProposalLines, optionLine], Updated: updated }, ...SM_PROPOSALS.slice(1), { ...changeOrder, Updated: updated }],
-    reset: false,
-  });
+  smProposalsNow = [{ ...SM_PROPOSALS[0], ProposalLines: [...SM_PROPOSALS[0].ProposalLines, optionLine], Updated: updated }, ...SM_PROPOSALS.slice(1), { ...changeOrder, Updated: updated }];
+  await smControl({ proposals: smProposalsNow, reset: false });
   letSyncNowRun();
   await of.goto(BASE + '/appointments');
   const bar = of.getByTestId('sync-bar');
@@ -6259,6 +6259,41 @@ step('proposals: a change order not accepted yet and an option not chosen: the j
     await ctx.close();
   }
   noConsoleErrors('a change order not accepted yet on a phone');
+}
+
+step("proposals: ServiceMinder refuses one proposal's lines: said once, not asked for again that day, never \"with the next update\"");
+{
+  // A new customer's open proposal whose details ServiceMinder refuses ("Proposal not found."), though its lists carry it.
+  const refusedOne = smProposal({ id: 70031, contact: 'C777', name: 'Robin Example', street: '31 Invented Way', city: 'Testville', zip: '19004', date: today, title: 'Garage walls',
+    lines: [smLine(0, 'Spray Foam Walls', 2200, 'Garage walls 300SQFT')] });
+  await smControl({ proposals: [...smProposalsNow, refusedOne], scenario: { detailsRefused: [70031] }, reset: false });
+  const syncOnce = async (words) => {
+    letSyncNowRun();
+    await of.goto(BASE + '/appointments');
+    const bar = of.getByTestId('sync-bar');
+    await bar.getByRole('button', { name: 'Sync now' }).click();
+    // The sentence may show twice: in Sync now's answer and in the status line under it.
+    await bar.getByText(words, { exact: false }).first().waitFor({ timeout: 90000 });
+  };
+  await syncOnce('Koala asks for its lines again tomorrow');
+  const asked = async () => (await proposalCalls()).filter((c) => c.path === '/api/proposal/details' && Number(c.body.Id) === 70031).length;
+  check((await asked()) === 1, 'its details were asked for once');
+  check(psql('select details_refusals || \':\' || lines_read || \':\' || (gone_at is null) from serviceminder_proposals where id = 70031') === '1:false:true', 'the refusal is remembered (not gone: ServiceMinder still lists it)');
+  await of.reload();
+  const problem = await of.getByTestId('sync-proposals-problem').innerText();
+  check(has(problem, ['ServiceMinder refused its proposal 70031', 'Proposal not found', 'Koala asks for its lines again tomorrow']) && !/next update/.test(problem), 'the status bar says so once, in plain words');
+  // The next update that day: not asked again, nothing to say.
+  await syncOnce('Proposals: 0 new');
+  check((await asked()) === 1, 'not asked for again the same day');
+  check(psql('select last_status from serviceminder_proposal_sync') === 'ok', 'the read is ok');
+  await of.reload();
+  check((await of.getByTestId('sync-proposals-problem').count()) === 0, 'and the status bar has nothing to say');
+  // Estimates lists it, its total "being read" (ServiceMinder still has it), never a wrong word.
+  await ap.goto(BASE + '/estimates');
+  const row = ap.getByTestId('serviceminder-proposals').locator('xpath=..').locator('li[data-sm-proposal="70031"]');
+  check(has(await row.innerText(), ['Robin Example', 'Total being read']), 'Estimates lists it, its total being read');
+  await smControl({ scenario: { detailsRefused: [] } });
+  noConsoleErrors('a proposal whose lines ServiceMinder refuses');
 }
 
 step('automatic updates: the office sees the status only; an estimator and a crew see none of it');
