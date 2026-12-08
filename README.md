@@ -144,9 +144,11 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    and accepted proposals, and the crew's phone the scope with no price. Koala puts a proposal on a
    job only when exactly one recent accepted proposal fits, no older one is beside it, and nothing
    newer may be the job's own; otherwise the office taps the right one. A job keeps its proposal when
-   its install moves (even months out), and when two jobs become one; a proposal is sold on one job
-   only; a change order or a bundled proposal counts once accepted. The proposals are read after the
-   appointments are recorded, and lines left for later are read by the next updates.
+   its install moves (even months out), and two jobs that become one keep both sales, each as who
+   made it; a proposal is counted on one job only, also once it is bundled later; a change order or a
+   bundled proposal counts once accepted. The proposals are read after the appointments are recorded,
+   and lines left for later are read by the next updates; lines ServiceMinder refuses are asked for
+   at most once a day, and one it no longer has stops being asked for.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.
 
