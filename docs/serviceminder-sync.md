@@ -247,8 +247,12 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
 - **Synced installs become jobs.** With installs scheduled in ServiceMinder (booked jobs, released
   just before this), an update makes, moves and cancels jobs exactly as a manual import does: a new
   install is a job, a moved booking moves its job, a removed booking cancels a job no crew started.
-  The release check runs the first update over production's bookings: they come back unchanged and
-  the 8 jobs stay as they are.
+  The release check (`scripts/release-migrations.sh`) builds a database the way production got
+  there: the bookings come in first, then the booked jobs migrations and this one, in order, twice.
+  It checks the 8 jobs, then runs the first update over production's bookings: they come back
+  unchanged and the 8 jobs stay as they are. It works the same whether main has booked jobs or not.
+- **A visit booked under an install service** with only the estimator on it is the estimator's
+  visit for updates too (booked jobs made it so for the manual import).
 - **Crew status and updates.** `crew_set_job_status` now takes the booked jobs lock first, so a
   crew's Complete at the moment an update changes that job's booking no longer fails (before, the
   database stopped one of the two). Nothing else changes for the crews.
@@ -277,6 +281,9 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
    only; it writes no appointment, quote, job or booking, and running it twice changes nothing), and
    check: `select count(*) from serviceminder_proposals` (0);
    `select source, last_status from serviceminder_proposal_sync` (serviceminder, null: never read yet).
+   Before that, on a local copy: `git fetch`, then `bash scripts/release-migrations.sh`. It applies
+   the same files in the same order, twice, on a database shaped like production, and runs these
+   checks, the first update and the first read of the proposals. It must end with `done`.
 2. **Vercel → Project → Settings → Environment Variables**, for **Production only, never Preview**:
    previews use the production database, so a preview must never connect, test or run an update
    (it would record its own errors on the live status, or write the live appointments with code that

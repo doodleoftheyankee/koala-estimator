@@ -2,12 +2,16 @@
 # Usage: bash scripts/release-migrations.sh (Postgres 16 on socket /tmp/kpg port 5499; edit PG/url for another server).
 # Release step 3: the migrations this branch adds to origin/main (every file in supabase/migrations
 # that origin/main does not have) on a production-shaped database (the test stub, which has
-# production's default privileges since review B database-B5, plus every migration on origin/main),
-# in order, twice; the second run must change nothing. Then origin/main's code against the migrated
-# database: crew_job_view keeps every column main reads, in the same order (columns are only
-# appended), and main's crew app queries run on it as a crew member and as the office. Bookings
-# shaped like production's (8 installs on one crew, 2 estimate visits; made-up people) are in the
-# database before the first run: the checks the release runs on production after the migration are
+# production's default privileges since review B database-B5, plus the migrations on origin/main),
+# in order, twice; the second run must change nothing. Production's bookings came in (the CSV
+# import) before booked jobs (20261205000001_booked_jobs.sql), whose backfill makes their jobs. So
+# bookings shaped like production's (8 installs on one crew, 2 estimate visits; made-up people) go
+# in after main's migrations before booked jobs. Main's migrations from booked jobs on (when main
+# has booked jobs) run after them, with this branch's, in order, twice: the release applies them in
+# that order (skipping those an earlier release applied, which a second run shows changes nothing).
+# Then origin/main's code against the migrated database: crew_job_view keeps every column main
+# reads, in the same order (columns are only appended), and main's crew app queries run on it as a
+# crew member and as the office. The checks the release runs on production after the migration are
 # run here too (8 jobs, one per booked install, every appointment and quote row the same, md5 for
 # md5). Then the first automatic update from ServiceMinder over those bookings, as the server runs it
 # (rolled back): the same bookings change no appointment and no job; and its first read of the
@@ -27,10 +31,28 @@ cleanup
 MAIN_MIGS=$(git ls-tree --name-only origin/main supabase/migrations/ | sort)
 NEW=$(comm -13 <(echo "$MAIN_MIGS") <(ls supabase/migrations/*.sql | sort))
 if [ -z "$NEW" ]; then echo "No migration here that origin/main does not have."; exit 0; fi
+# Where production's bookings go in: before booked jobs, whether main or this branch has it.
+BOOKED=supabase/migrations/20261205000001_booked_jobs.sql
+MAIN_BEFORE=$(for f in $MAIN_MIGS; do if [[ "$f" < "$BOOKED" ]]; then echo "$f"; fi; done)
+MAIN_AFTER=$(for f in $MAIN_MIGS; do if [[ ! "$f" < "$BOOKED" ]]; then echo "$f"; fi; done)
+# What the release applies, in order: main's from booked jobs on, then this branch's ("<file> main"
+# or "<file> here").
+RUN=$({ for f in $MAIN_AFTER; do echo "$f main"; done; for f in $NEW; do echo "$f here"; done; } | sort)
 
 apply_file() { psql "$(url "$1")" -q -v ON_ERROR_STOP=1 -f "$2" >/dev/null; }
+apply_main_file() { git show "origin/main:$2" > "$OUT/main-$(basename "$2")"; apply_file "$1" "$OUT/main-$(basename "$2")"; }
 apply_main() {
-  for f in $MAIN_MIGS; do git show "origin/main:$f" > "$OUT/main-$(basename "$f")"; apply_file "$1" "$OUT/main-$(basename "$f")"; done
+  for f in $MAIN_BEFORE; do apply_main_file "$1" "$f"; done
+}
+# The release's migrations ($RUN) on $1, "$2 run" in the log. Main's crew_job_view is read once
+# main's migrations are in, before this branch's first one.
+apply_run() {
+  while read -r f from; do
+    if [ "$from" = main ]; then echo "  $2 run: $f (origin/main's)"; apply_main_file "$1" "$f"; else
+      if [ "$2" = first ] && [ -z "${MAIN_VIEW:-}" ]; then MAIN_VIEW=$(view_cols "$1" crew_job_view); fi
+      echo "  $2 run: $f"; apply_file "$1" "$f"
+    fi
+  done <<< "$RUN"
 }
 q() { psql "$(url "$1")" -qAt -v ON_ERROR_STOP=1 -c "$2"; }
 snapshot() {
@@ -45,7 +67,9 @@ snapshot() {
 }
 view_cols() { q "$1" "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = '$2'"; }
 
-echo "== A: stub + origin/main's migrations ($(echo $MAIN_MIGS | wc -w) files) + $(echo $NEW | wc -w) new: $(echo $NEW | xargs -n1 basename | tr '\n' ' '), twice"
+names() { echo $1 | xargs -rn1 basename | tr '\n' ' ' | sed 's/ $//'; }
+MAIN_RUN=; if [ -n "$MAIN_AFTER" ]; then MAIN_RUN="origin/main's $(names "$MAIN_AFTER") and "; fi
+echo "== A: stub + origin/main's migrations before booked jobs ($(echo $MAIN_BEFORE | wc -w) files), production's bookings (made up), then twice, in order: $MAIN_RUN$(echo $NEW | wc -w) new: $(names "$NEW")"
 psql "$PG" -qtc "create database $A" >/dev/null
 apply_file $A tests/sql/00_supabase_stub.sql
 apply_main $A
@@ -65,8 +89,8 @@ q $A "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-
 md5s() { q "$1" "select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a" && q "$1" "select md5(coalesce(string_agg(row_to_json(x)::text, ',' order by x.id), '')) from quotes x"; }
 MD5_MAIN=$(md5s $A)
 snapshot $A 0-main
-MAIN_VIEW=$(view_cols $A crew_job_view)
-for f in $NEW; do echo "  first run: $f"; apply_file $A "$f"; done
+MAIN_VIEW=
+apply_run $A first
 snapshot $A 1-first
 if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE FIRST RUN WROTE AN APPOINTMENT OR A QUOTE"; exit 1; fi
 echo "  the first run wrote no appointment and no quote (md5 of every row of each, before and after)"
@@ -98,7 +122,7 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
   echo "  schedule.source (a ServiceMinder download is in: installs are scheduled there): $SOURCE"
   if [ "$SOURCE" != serviceminder ]; then echo "  THE MIGRATION DID NOT TURN ON SCHEDULING IN SERVICEMINDER"; exit 1; fi
 fi
-for f in $NEW; do echo "  second run: $f"; apply_file $A "$f"; done
+apply_run $A second
 snapshot $A 2-second
 if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE SECOND RUN WROTE AN APPOINTMENT OR A QUOTE"; exit 1; fi
 for k in schema.sql data.txt grants.txt; do
