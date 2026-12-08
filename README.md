@@ -145,9 +145,12 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    job only when exactly one recent accepted proposal fits, no older one is beside it, and nothing
    newer may be the job's own; otherwise the office taps the right one. Each sale and each choice is
    kept on the install's booking, not on the job: a job keeps its proposal when its install moves
-   (even months out) or the proposal gets a later accepted date, two jobs that become one keep both
-   sales, each as who made it, and each sale goes back with its own booking when the job is split
-   again; a proposal is counted on one job only, also once it is bundled later;
+   (even months out) or the proposal gets a later accepted date, an install cancelled and booked
+   again keeps its sale and the office's choice, two jobs that become one keep both sales, each as
+   who made it (the office says which install a proposal it adds is for), and each sale goes back
+   with its own booking when the job is split again. Koala keeps its own sale only while one read of
+   the data would make it again, so two accepted proposals are never a guess, whatever order they
+   came in; a proposal is counted on one job only, also once it is bundled later;
    a change order or a bundled proposal counts once accepted. The proposals are read after the
    appointments are recorded, and lines left for later are read by the next updates; lines
    ServiceMinder will not send for one proposal are asked for at most once a day, after the others,
