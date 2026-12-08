@@ -171,9 +171,14 @@ export function BookingFlagTag({ flag }: { flag: BookingFlag | null | undefined 
   );
 }
 
-/** What a job card's last line says: its areas, or for a job booked with no Koala quote, the service and parts. */
-export function jobScopeLine(job: Pick<CrewJob, 'areas' | 'booking'>): string {
+/**
+ * What a job card's last line says: its areas, or for a job booked with no Koala quote, what was sold
+ * in ServiceMinder (each item once), else the booking's service and parts.
+ */
+export function jobScopeLine(job: Pick<CrewJob, 'areas' | 'booking'> & Partial<Pick<CrewJob, 'soldScope'>>): string {
   if (job.areas.length) return job.areas.map((a) => a.name).join(' · ');
+  const sold = [...new Set((job.soldScope ?? []).map((l) => l.part).filter(Boolean))];
+  if (sold.length) return sold.join(' · ');
   const b = job.booking;
   if (!b) return 'No areas';
   const parts = b.parts.map((p) => (p.count > 1 ? `${p.name} ×${p.count}` : p.name));

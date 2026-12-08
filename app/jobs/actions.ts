@@ -15,6 +15,7 @@ import {
   excludeForm,
   jobIdForm,
   linkQuoteForm,
+  proposalChoiceForm,
   scheduleForm,
   splitBookingForm,
   statusForm,
@@ -123,6 +124,42 @@ export async function linkQuote(_prev: ActionResult | null, fd: FormData): Promi
   refresh(job_id);
   if (from) revalidatePath(`/jobs/${from}`);
   return success('Quote linked. The crew sees the signed scope on this job after their next sync.');
+}
+
+/**
+ * The owner's or the office's choice of what was sold on a booked job in ServiceMinder
+ * (serviceminder_job_choice: audited, kept by every update): this proposal (one of the possible ones,
+ * or another of the customer's), or not this job. Koala's own links are worked out again; the job,
+ * its quote and its bookings stay as they are.
+ */
+async function chooseProposalAs(fd: FormData, state: 'sold' | 'not_this_job'): Promise<ActionResult> {
+  const s = await staff();
+  if (!s) return failure(await actionRefusal(NOT_STAFF));
+  const parsed = parseWith(proposalChoiceForm, formToObject(fd));
+  if (!parsed.ok) return failure(parsed.error);
+  const { job_id, proposal_id } = parsed.data;
+  const res = await s.db.rpc('serviceminder_job_choice', { p_job: job_id, p_proposal: proposal_id, p_state: state });
+  if (res.error) {
+    if (res.error.code === 'P0002') return failure('That job or proposal was not found. Reload the page.');
+    if (res.error.code === '42501') return failure(NOT_STAFF);
+    if (res.error.code === '22023') return failure('That proposal is for another ServiceMinder customer than this job’s booking.');
+    return failure(`Saving the choice failed: ${res.error.message}`);
+  }
+  refresh(job_id);
+  revalidatePath('/estimates');
+  return success(
+    state === 'sold'
+      ? 'Saved: this proposal was sold on this job. The crew sees its scope after their next sync, and every update keeps your choice.'
+      : 'Saved: not this job. Koala does not put it back on this job by itself.',
+  );
+}
+
+export async function chooseProposal(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  return chooseProposalAs(fd, 'sold');
+}
+
+export async function notThisJobProposal(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
+  return chooseProposalAs(fd, 'not_this_job');
 }
 
 /**

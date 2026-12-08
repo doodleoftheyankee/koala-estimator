@@ -10,13 +10,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Banner, Button, RefreshCw } from '@/components/daymark';
 import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
 import type { SyncWords } from '@/lib/appointments/sync/status';
+import type { ProposalWords } from '@/lib/proposals/status';
 import { syncNow } from './import/syncActions';
 
 /** How long after opening the page to look for what an update brought, and how many times at most. */
 export const REFRESH_AFTER_MS = 12_000;
 export const MAX_REFRESHES = 3;
 
-export function SyncBar({ words, canSync }: { words: SyncWords; canSync: boolean }) {
+export function SyncBar({ words, canSync, proposals = null }: { words: SyncWords; canSync: boolean; proposals?: ProposalWords | null }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: 'ok' | 'bad'; text: string } | null>(null);
@@ -59,9 +60,19 @@ export function SyncBar({ words, canSync }: { words: SyncWords; canSync: boolean
           </Button>
         ) : null}
       </div>
+      {proposals?.line ? (
+        <p className="text-[15px] font-medium text-ink-2" data-testid="sync-proposals">
+          {proposals.line}
+        </p>
+      ) : null}
       {words.problem ? (
         <Banner tone={words.problem.tone} live={false} title={words.problem.title}>
           {words.problem.text}
+        </Banner>
+      ) : null}
+      {proposals?.problem ? (
+        <Banner tone={proposals.problem.tone} live={false} title={proposals.problem.title}>
+          <span data-testid="sync-proposals-problem">{proposals.problem.text}</span>
         </Banner>
       ) : null}
       {words.problems ? <p className="text-[15px] font-medium text-ink-2" data-testid="sync-problems">{words.problems}</p> : null}

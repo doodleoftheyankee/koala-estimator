@@ -305,6 +305,20 @@ export function TestPreview({ test, again = null }: { test: Tested; again?: Turn
           {`The appointment list answered this test, so the download’s columns are not known yet: the first update that reads the download keeps its columns as the ones later updates expect. If it lacks a column, or one of the business’s own questions, that the appointments here have values for, nothing is cleared: each appointment keeps what it has, and the update says to test the connection again.`}
         </Banner>
       ) : null}
+      {test.proposals ? (
+        test.proposals.ok ? (
+          <Banner tone="info" live={false} title={`${plural(test.proposals.listed, 'proposal')} in ${SOURCE_LABEL}`}>
+            <span data-testid="serviceminder-test-proposals">
+              {`Open, and changed or accepted in the last 180 days: ${test.proposals.accepted} accepted, ${test.proposals.open} open. The first update would add ${test.proposals.added} and change ${test.proposals.changed} (${test.proposals.unchanged} as Koala has them), with their lines, and put each accepted one on its booked job. Nothing was saved.`}
+              {test.proposals.complete ? '' : ` Not every proposal could be listed: ${test.proposals.incomplete ?? 'the rest come with the updates.'}`}
+            </span>
+          </Banner>
+        ) : (
+          <Banner tone="warn" live={false} title={`${SOURCE_LABEL}'s proposals could not be read`}>
+            {`${test.proposals.error} The appointments are not affected: updates bring them in either way, and try the proposals again each time.`}
+          </Banner>
+        )
+      ) : null}
       {test.empty ? (
         <Banner tone="warn" live={false} title={`${SOURCE_LABEL} sent no appointments for these days`}>
           {test.empty}

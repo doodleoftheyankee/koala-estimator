@@ -29,6 +29,7 @@ import {
   type OpenStage,
 } from '@/lib/office/jobs';
 import type { MoneyGroup } from '@/lib/office/figures';
+import { loadJobsSold, type JobSoldSummary } from '@/lib/proposals/data';
 import { loadJobList, loadWaiting, type JobListItem } from './data';
 import { WaitingSection } from './Waiting';
 
@@ -46,6 +47,10 @@ interface Row {
   booked: boolean;
   /** No quote signed in Koala yet. */
   noQuote: boolean;
+  /** Its price is what the customer accepted in ServiceMinder (no quote in Koala). */
+  soldInServiceMinder: boolean;
+  /** Koala could not tell which accepted ServiceMinder proposal was sold: the office chooses on the job. */
+  proposalToChoose: boolean;
   bookingFlag: BookingFlag | null;
   /** "Tomorrow · 2.5 days", or null with no start date. */
   when: string | null;
@@ -55,19 +60,23 @@ interface Row {
   completedAt: string | null;
 }
 
-function toRow(j: JobListItem, today: string): Row {
+function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined): Row {
   const option = signedOption({ document: { options: j.docOptions } }, j.signedTier, j.signedPrice);
   const stage = jobStage(j);
   const finished = stage === 'needs_check' || stage === 'verified';
+  // A booked job with no quote in Koala: what its accepted ServiceMinder proposal was sold for.
+  const smPrice = !option && j.noQuote && sold?.total != null ? sold.total : null;
   return {
     id: j.id,
     stage,
     customer: j.customer,
     address: j.address,
-    work: option ? option.label : j.noQuote ? (j.service ?? 'Install') : 'Signed option unknown',
-    price: option?.price ?? null,
+    work: option ? option.label : j.noQuote ? (sold?.title ?? j.service ?? 'Install') : 'Signed option unknown',
+    price: option?.price ?? smPrice,
     booked: j.booked,
     noQuote: j.noQuote,
+    soldInServiceMinder: smPrice !== null,
+    proposalToChoose: j.noQuote && !!sold?.toChoose,
     bookingFlag: j.bookingFlag,
     when: j.scheduledStart
       ? `${dayLabel(j.scheduledStart, today)}${j.scheduledDays ? ` · ${num(j.scheduledDays, 1)} ${j.scheduledDays === 1 ? 'day' : 'days'}` : ''}`
@@ -87,7 +96,12 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   const [{ jobs, partial, error }, waiting] = await Promise.all([loadJobList(db, showAll), loadWaiting(db)]);
   const sm = waiting.followsServiceMinder;
   const today = nyDate(new Date());
-  const rows = jobs.map((j) => toRow(j, today));
+  // What each booked job with no quote in Koala was sold for in ServiceMinder (lib/proposals).
+  const sold = await loadJobsSold(
+    db,
+    jobs.filter((j) => j.booked && j.noQuote).map((j) => j.id),
+  );
+  const rows = jobs.map((j) => toRow(j, today, sold.get(j.id)));
   const groups = byStage(rows);
   groups.needs_check = sortByCompletion(groups.needs_check);
   groups.verified = sortByCompletion(groups.verified);
@@ -115,7 +129,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         <KpiStrip
           title="Figures for open jobs"
           items={OPEN_STAGES.map((s) => kpiItem(s, kpis[s]))}
-          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? '; a job booked in ServiceMinder has none until its signed quote is on it' : ''}.`}
+          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? '; a job booked in ServiceMinder counts the price its accepted ServiceMinder proposal was sold for, until a quote signed in Koala is on it' : ''}.`}
         />
       ) : null}
 
@@ -254,7 +268,7 @@ function StageSection({
                 <Schedule row={r} inline />
                 {r.actuals ? <Finished row={r} /> : null}
               </div>
-              <Price price={r.price} noQuote={r.noQuote} />
+              <Price row={r} />
             </div>
           </li>
         ))}
@@ -316,7 +330,7 @@ function StageSection({
                   ) : null}
                 </td>
                 <td className={`${TABLE.td} ${TABLE.tdNum}`}>
-                  <Price price={r.price} noQuote={r.noQuote} />
+                  <Price row={r} />
                 </td>
               </tr>
             ))}
@@ -351,7 +365,7 @@ const FLAG_TAG: Record<BookingFlag, string> = { changed_after_start: 'Booking mo
 
 /** "Booked in ServiceMinder", and what needs the office about the booking (icon + word + colour). */
 function BookingTags({ row: r }: { row: Row }) {
-  if (!r.booked && !r.bookingFlag) return null;
+  if (!r.booked && !r.bookingFlag && !r.proposalToChoose) return null;
   return (
     <span className="mt-1 flex flex-wrap gap-1.5">
       {r.booked ? (
@@ -362,6 +376,11 @@ function BookingTags({ row: r }: { row: Row }) {
       {r.bookingFlag ? (
         <Tag tone="warn" icon={TriangleAlert} wrap>
           {FLAG_TAG[r.bookingFlag]}
+        </Tag>
+      ) : null}
+      {r.proposalToChoose ? (
+        <Tag tone="warn" icon={TriangleAlert} wrap>
+          Choose the sold proposal
         </Tag>
       ) : null}
     </span>
@@ -384,12 +403,19 @@ function Finished({ row: r }: { row: Row }) {
   );
 }
 
-function Price({ price, noQuote = false }: { price: number | null; noQuote?: boolean }) {
-  if (price === null) return <span className="text-[15px] font-semibold text-ink-3">{noQuote ? 'No quote yet' : 'No price'}</span>;
+function Price({ row: r }: { row: Row }) {
+  if (r.price === null) return <span className="text-[15px] font-semibold text-ink-3">{r.noQuote ? 'No quote yet' : 'No price'}</span>;
   return (
-    <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
-      <span className="sr-only">Signed price </span>
-      {formatMoney(price)}
+    <span className="inline-flex flex-col items-end gap-1" data-testid={r.soldInServiceMinder ? 'sold-in-serviceminder-price' : undefined}>
+      <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
+        <span className="sr-only">{r.soldInServiceMinder ? 'Sold in ServiceMinder for ' : 'Signed price '}</span>
+        {formatMoney(r.price)}
+      </span>
+      {r.soldInServiceMinder ? (
+        <span aria-hidden="true" className="sign-label text-ink-2 [--sign-size:11px]">
+          ServiceMinder
+        </span>
+      ) : null}
     </span>
   );
 }

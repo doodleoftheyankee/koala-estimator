@@ -1,0 +1,100 @@
+// "Sold in ServiceMinder" on a booked job's page: every line of the owner's sample (Item,
+// Description, Price, rebates as negatives), the 4,510.00 total, the customer's copy to open; the
+// possible ones with "This is the one"; an option not chosen marked and left out; a change order not
+// accepted yet said so. Made-up customers only.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { JobSold, SoldEntry } from '@/lib/proposals/data';
+
+vi.mock('server-only', () => ({}));
+vi.mock('../actions', () => ({ chooseProposal: async () => null, notThisJobProposal: async () => null }));
+const { SoldCard } = await import('./SoldCard');
+
+const SAMPLE: Array<[string, number, string | null]> = [
+  ['Fiberglass', 2700, 'Install fiberglass blown-in to R-49 1050SQFT'],
+  ['Insulation Removal and Disposal', 1600, 'Remove and dispose of the old attic insulation 1050SQFT'],
+  ['Home Air Sealing', 1850, 'Seal the attic bypasses and top plates'],
+  ['Sales', 60, 'Baffle attic space at the eaves'],
+  ['Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT'],
+  ['Closed Cell 2" LP', 1200, 'Closed cell foam on the crawl space walls 210SQFT'],
+  ['Air Seal Rebate', -900, '20% Reduction'],
+  ['R-30 Rebate', -1100, null],
+  ['Rim Joist Rebate', -200, null],
+  ['Foundation Wall Rebate', -600, null],
+  ['Sales', -700, 'Bonus Rebate (Valid Until 12/31)'],
+];
+
+const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
+  id: 70001,
+  contactId: '506',
+  customer: 'Drew Sample',
+  address: '11 Madeup Blvd, Testville',
+  proposalDate: '2026-11-20',
+  status: 'Accepted',
+  acceptedOn: '2026-11-28',
+  open: false,
+  title: 'Attic and basement',
+  serviceName: 'Residential Retrofit',
+  description: null,
+  servicePrice: 0,
+  tax: 0,
+  total: 4510,
+  changeOrderFor: null,
+  bundleWith: null,
+  linesRead: true,
+  lines: SAMPLE.map(([part, total, description], i) => ({ lineNo: i, part, description, notes: null, quantity: 1, unitPrice: total, total, internal: false, option: null, counted: true })),
+  clientUrl: 'https://example.com/p/70001',
+  role: 'sold',
+  inTotal: true,
+  setBy: 'koala',
+  ...over,
+});
+
+const sold = (over: Partial<JobSold> = {}): JobSold => ({ sold: [entry()], possible: [], others: [], notThisJob: [], soldTotal: 4510, error: null, ...over });
+const render = (s: JobSold) => renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today="2026-12-08" />);
+
+describe('SoldCard', () => {
+  it("shows every line of the owner's sample, rebates as negatives, and the 4,510.00 total", () => {
+    const html = render(sold());
+    expect(html).toContain('Sold in ServiceMinder');
+    expect(html).toContain('Attic and basement');
+    expect(html).toContain('Accepted Sat, Nov 28');
+    for (const [part] of SAMPLE) expect(html).toContain(part.replace('"', '&quot;'));
+    for (const p of ['$2,700.00', '$1,600.00', '$1,850.00', '$60.00', '$600.00', '$1,200.00', '-$900.00', '-$1,100.00', '-$200.00', '-$600.00', '-$700.00']) expect(html, p).toContain(p);
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    expect(html).toContain('Residential Retrofit');
+    expect(html).toContain('href="https://example.com/p/70001"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain('Not this job');
+  });
+
+  it('lets the office choose among the possible ones, never a guess', () => {
+    const html = render(sold({ sold: [], soldTotal: null, possible: [entry({ id: 70010, title: 'Attic' }), entry({ id: 70011, title: 'Attic, cellulose' })] }));
+    expect(html).toContain('2 accepted proposals could be this job');
+    expect((html.match(/This is the one/g) ?? []).length).toBe(2);
+  });
+
+  it('marks an option the customer did not choose, and a change order not accepted yet', () => {
+    const e = entry({ lines: [{ lineNo: 0, part: 'Fiberglass', description: 'Good', notes: null, quantity: 1, unitPrice: 2000, total: 2000, internal: false, option: 'Good', counted: false }], total: 0 });
+    const co = entry({ id: 70004, role: 'change_order', inTotal: false, acceptedOn: null, status: 'Open', title: 'More batts' });
+    const html = render(sold({ sold: [e, co], soldTotal: 0 }));
+    expect(html).toContain('Not chosen: not in the total');
+    expect(html).toContain('Option: Good');
+    expect(html).toContain('Not accepted yet: not in the sold price');
+    expect(html).toContain('Change order');
+  });
+
+  it('says what to do when nothing is on the job yet', () => {
+    expect(render(sold({ sold: [], soldTotal: null }))).toContain('Koala has no ServiceMinder proposal for this customer yet');
+    const html = render(sold({ sold: [], soldTotal: null, others: [entry({ id: 70020, title: 'Basement', acceptedOn: null, status: 'Open' })], notThisJob: [70020] }));
+    expect(html).toContain('This customer&#x27;s other proposals (1)');
+    expect(html).toContain('Use for this job');
+    expect(html).toContain('Not this job (your choice)');
+  });
+
+  it('says when the lines are still being read', () => {
+    const html = render(sold({ sold: [entry({ lines: [], linesRead: false, total: null })], soldTotal: null }));
+    expect(html).toContain('The lines come with the next update.');
+    expect(html).toContain('Being read');
+  });
+});
