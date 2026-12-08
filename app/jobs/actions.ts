@@ -143,6 +143,8 @@ async function chooseProposalAs(fd: FormData, state: 'sold' | 'not_this_job'): P
     if (res.error.code === 'P0002') return failure('That job or proposal was not found. Reload the page.');
     if (res.error.code === '42501') return failure(NOT_STAFF);
     if (res.error.code === '22023') return failure('That proposal is for another ServiceMinder customer than this job’s booking.');
+    // (serviceminder_job_choice: the job holds no booking still booked, so there is no install to choose for.)
+    if (res.error.code === '55000') return failure('This job has no booking still booked in ServiceMinder. Choose once it is booked again.');
     if (res.error.code === '23505') {
       // A proposal is sold on one job only (serviceminder_job_choice): moved only when asked.
       const day = /\(the job of ([^)]+)\)/.exec(res.error.message)?.[1];

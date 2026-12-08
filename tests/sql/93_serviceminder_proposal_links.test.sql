@@ -293,7 +293,7 @@ end $$;
 -- F. A proposal is sold on one job only
 -- ---------------------------------------------------------------------------
 do $$ begin
-  assert exists (select 1 from pg_indexes where indexname = 'serviceminder_job_proposals_one_sold'), 'one sold job per proposal (unique index)';
+  assert exists (select 1 from pg_indexes where indexname = 'serviceminder_proposal_links_one_sold'), 'one sold job per proposal (unique index)';
   begin
     perform pg_temp.choose('9309', 93050);
     assert false, 'a proposal the office chose for one job was sold on another too';
@@ -481,10 +481,7 @@ do $$ begin
   assert pg_temp.job_of('9315') = pg_temp.job_of('9316') and pg_temp.job_of('9315') = current_setting('pl.jk1')::uuid
      and not exists (select 1 from jobs where id = current_setting('pl.jk2')::uuid), 'one job now: the first one stays';
   assert pg_temp.links('9315') = '93100:sold:office,93101:sold:office' and pg_temp.sold_total('9315') = 3900.00,
-    'both of the office''s choices on it: 2,700.00 + 1,200.00: ' || pg_temp.links('9315');
-  assert (select count(*) from audit_log where action = 'serviceminder.proposal_choices_moved' and row_id = current_setting('pl.jk1')
-            and context->>'from_job' = current_setting('pl.jk2') and context->'moved' @> '[{"proposal_id": 93101, "state": "sold", "set_by": "office"}]') = 1,
-    'the move is audited on the job that stays';
+    'both of the office''s choices on it (each kept on its own install''s booking): 2,700.00 + 1,200.00: ' || pg_temp.links('9315');
 end $$;
 select pg_temp.apply('[]') as k4 \gset
 do $$ begin
@@ -515,20 +512,22 @@ select pg_temp.apply('[]') as k8 \gset
 do $$ begin
   assert pg_temp.job_of('9317') = pg_temp.job_of('9318') and pg_temp.job_of('9317') = current_setting('pl.jk3')::uuid, 'one job now';
   assert pg_temp.links('9317') = '93110:sold:koala,93111:sold:office' and pg_temp.sold_total('9317') = 3900.00,
-    'both sales stay on it, after the next update too: ' || pg_temp.links('9317');
-  assert (select count(*) from audit_log where action = 'serviceminder.proposal_choices_moved' and row_id = current_setting('pl.jk3')
-            and context->>'from_job' = current_setting('pl.jk4') and context->'moved' = '[{"proposal_id": 93111, "state": "sold", "set_by": "office"}]'
-            and context->'koala_kept' = '[93110]') = 1,
-    'audited: the office''s choice moved, Koala''s sale kept beside it as Koala''s';
+    'both sales stay on it, each as who made it, after the next update too: ' || pg_temp.links('9317');
 end $$;
--- A job deleted outright (no job takes its bookings): the office's choices go with it, audited.
+-- A job deleted outright: the choices stay with the install's bookings, and are on the job the
+-- bookings are on next (the booking sync makes one for them, as the next import's change does).
 delete from jobs where id = current_setting('pl.jk3')::uuid;
+do $$ begin
+  assert not exists (select 1 from serviceminder_job_proposals where job_id = current_setting('pl.jk3')::uuid), 'nothing left on the job';
+  assert (select count(*) from serviceminder_proposal_links where proposal_id = 93111 and state = 'sold' and set_by = 'office') = 1,
+    'the office''s choice is not lost';
+end $$;
+select cardinality(sync_booked_jobs()) as rebooked_k2 \gset
 select set_config('pl.rows', pg_temp.rows_md5(), false);
 do $$ begin
-  assert not exists (select 1 from serviceminder_job_proposals where job_id = current_setting('pl.jk3')::uuid), 'nothing left of the job';
-  assert (select context->'choices' from audit_log where action = 'serviceminder.proposal_choices_dropped' and row_id = current_setting('pl.jk3'))
-       = '[{"proposal_id": 93111, "state": "sold"}]',
-    'the office''s choices that went with it are audited';
+  assert pg_temp.job_of('9317') is not null and pg_temp.job_of('9317') <> current_setting('pl.jk3')::uuid, 'the bookings are on a job again';
+  assert pg_temp.links('9317') = '93110:sold:koala,93111:sold:office' and pg_temp.links('9318') = pg_temp.links('9317'),
+    'with both sales on it: ' || pg_temp.links('9317') || ' / ' || pg_temp.links('9318');
 end $$;
 
 -- ---------------------------------------------------------------------------

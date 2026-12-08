@@ -1,9 +1,9 @@
 -- ServiceMinder proposals and booked jobs (20261207000001_serviceminder_proposals.sql), the cases a
 -- second version got wrong:
 --   * two booked jobs that become one (ServiceMinder moves one install next to the other) keep every
---     sale of both halves: Koala's own as Koala's (marked kept from the merge, so each stays beside
---     the other and beside the office's, and each still drops when the customer declines it), and
---     the office's "not this job" said about one half no longer hides what the other half had sold;
+--     sale of both halves, each as who made it: Koala's own as Koala's (each stays beside the other and
+--     beside the office's, and each still drops when the customer declines it), and the office's "not
+--     this job" said about one half does not hide what the other half had sold;
 --   * a proposal is counted on one job only, also once ServiceMinder bundles it (or makes it a change
 --     order) with a proposal sold on another job: it stays counted where it is sold, and one that
 --     goes with sales on two jobs is listed on both, counted on neither, until the office chooses;
@@ -222,15 +222,8 @@ do $$ begin
   assert pg_temp.job_of('9401') = pg_temp.job_of('9402') and pg_temp.job_of('9401') = current_setting('pm.ja1')::uuid
      and not exists (select 1 from jobs where id = current_setting('pm.ja2')::uuid), 'one job now: the first one stays';
   assert pg_temp.links('9401') = '94001:sold:koala,94002:sold:koala' and pg_temp.sold_total('9401') = 3900.00,
-    'both sales on the one job, as Koala''s: 2,700.00 + 1,200.00: ' || pg_temp.links('9401') || ' ' || coalesce(pg_temp.sold_total('9401')::text, 'no total');
-  assert (select count(*) from serviceminder_job_proposals where job_id = current_setting('pm.ja1')::uuid and merged_at is not null) = 2,
-    'each marked as kept from the merge';
-  assert (select count(*) from audit_log where action = 'serviceminder.proposal_choices_moved' and row_id = current_setting('pm.ja1')
-            and context->>'from_job' = current_setting('pm.ja2')
-            and context->'moved' = '[{"proposal_id": 94002, "state": "sold", "set_by": "koala"}]'
-            and context->'koala_kept' = '[94001, 94002]'
-            and context->'not_this_job_cleared' = '[94002]') = 1,
-    'audited on the job that stays: Koala''s sale moved over, both kept, the office''s "not this job" about the attic half cleared';
+    'both sales on the one job, as Koala''s (the office''s "not this job" about the attic half does not hide the crawl space half''s sale): 2,700.00 + 1,200.00: '
+    || pg_temp.links('9401') || ' ' || coalesce(pg_temp.sold_total('9401')::text, 'no total');
 end $$;
 -- The next update keeps them (nothing to choose: both were sold).
 select pg_temp.apply('[]') as a4 \gset
@@ -244,18 +237,13 @@ do $$ begin
   assert pg_temp.rows_md5() = current_setting('pm.rows'), 'no quote, appointment, job or booking changed by the proposals';
 end $$;
 
--- A sale kept from the merge with no bookings recorded (a database that ran an earlier copy of the
--- migration) stays where it is.
-select set_config('pm.a1_bookings', (select booking_ids::text from serviceminder_job_proposals where proposal_id = 94001), false);
-update serviceminder_job_proposals set booking_ids = null where proposal_id = 94001;
-select pg_temp.apply('[]') as a5 \gset
+-- Each sale is kept on its own install's booking.
 do $$ begin
-  assert current_setting('pm.a1_bookings') = (select array[a.id]::text from appointments a where a.source = 'serviceminder.pmtest' and a.external_id = '9401'),
-    'the attic sale recorded the attic booking as its install: ' || current_setting('pm.a1_bookings');
-  assert pg_temp.links('9401') = '94001:sold:koala,94002:sold:koala' and pg_temp.sold_total('9401') = 3900.00,
-    'kept beside the other, as before: ' || pg_temp.links('9401');
+  assert (select string_agg(l.proposal_id || ':' || a.external_id, ',' order by l.proposal_id)
+            from serviceminder_proposal_links l join appointments a on a.id = l.booking_id
+           where l.proposal_id in (94001, 94002) and l.state = 'sold') = '94001:9401,94002:9402',
+    'the attic sale on the attic booking, the crawl space sale on the crawl space booking';
 end $$;
-update serviceminder_job_proposals set booking_ids = current_setting('pm.a1_bookings')::uuid[] where proposal_id = 94001;
 
 -- ---------------------------------------------------------------------------
 -- B. Koala sold one proposal on each install (no office choice): the one job keeps both
@@ -319,7 +307,7 @@ do $$ begin
   assert pg_temp.job_of('9405') = pg_temp.job_of('9406') and pg_temp.job_of('9405') = current_setting('pm.jc1')::uuid, 'one job now';
   assert pg_temp.links('9405') = '94021:sold:koala,94022:sold:office' and pg_temp.sold_total('9405') = 3900.00,
     'both sales stay, each as who made it: ' || pg_temp.links('9405');
-  assert (select set_by_profile is null and merged_at is not null from serviceminder_job_proposals where job_id = current_setting('pm.jc1')::uuid and proposal_id = 94021),
+  assert (select set_by_profile is null and set_by = 'koala' from serviceminder_job_proposals where job_id = current_setting('pm.jc1')::uuid and proposal_id = 94021),
     'Koala''s stays Koala''s: nobody chose it';
   assert (select set_by_profile = '00000000-0000-0000-0000-000000000da2'::uuid from serviceminder_job_proposals where job_id = current_setting('pm.jc1')::uuid and proposal_id = 94022),
     'the office''s choice keeps who made it';
@@ -448,8 +436,6 @@ do $$ begin
   assert pg_temp.crew_scope('9412') = 'Closed Cell 2" LP Crawl space walls 210SQFT', 'the crawl space crew sees its own scope: ' || pg_temp.crew_scope('9412');
   assert pg_temp.office_sold('9411') = '94111:sold:true' and pg_temp.office_sold('9412') = '94112:sold:true',
     'the Jobs list counts each once: ' || pg_temp.office_sold('9411') || ' / ' || pg_temp.office_sold('9412');
-  assert not exists (select 1 from serviceminder_job_proposals where proposal_id in (94111, 94112) and merged_at is not null),
-    'neither is kept from the merge any more';
   assert pg_temp.counted_once(), 'no proposal counted twice';
   assert pg_temp.rows_md5() = current_setting('pm.rows'), 'no quote, appointment, job or booking changed by the proposals';
 end $$;
@@ -520,11 +506,13 @@ select set_config('pm.rows', pg_temp.rows_md5(), false);
 select pg_temp.apply('[]') as i1 \gset
 do $$ begin
   assert (select status from appointments where source = 'serviceminder.pmtest' and external_id = '9402') = 'removed', 'the crawl space booking is cancelled';
-  assert pg_temp.links('9401') = '94001:sold:koala' and pg_temp.sold_total('9401') = 2700.00,
+  -- (With the office's own "not this job" about the crawl space proposal, said on the attic install
+  -- before the two were one: that install's word again.)
+  assert pg_temp.links('9401') = '94001:sold:koala,94002:not_this_job:office' and pg_temp.sold_total('9401') = 2700.00,
     'the attic job is back to the attic sale: ' || pg_temp.links('9401') || ' ' || coalesce(pg_temp.sold_total('9401')::text, 'no total');
   assert pg_temp.office_sold('9401') = '94001:sold:true', 'the Jobs list counts the attic only: ' || pg_temp.office_sold('9401');
   assert pg_temp.crew_scope('9401') = 'Fiberglass Attic 1050SQFT', 'the crew sees the attic only: ' || pg_temp.crew_scope('9401');
-  assert not exists (select 1 from serviceminder_job_proposals where proposal_id = 94002), 'the crawl space sale is on no job while its install is cancelled';
+  assert not exists (select 1 from serviceminder_job_proposals where proposal_id = 94002 and state <> 'not_this_job'), 'the crawl space sale is on no job while its install is cancelled';
   assert pg_temp.rows_md5() = current_setting('pm.rows'), 'no quote, appointment, job or booking changed by the proposals';
 end $$;
 select pg_temp.pm_book('9420', 'PM-701', 32, '14 Invented Way');
@@ -533,7 +521,7 @@ select set_config('pm.rows', pg_temp.rows_md5(), false);
 select pg_temp.apply('[]') as i2 \gset
 do $$ begin
   assert pg_temp.job_of('9420') <> pg_temp.job_of('9401'), 'the new booking is a job of its own';
-  assert pg_temp.links('9401') = '94001:sold:koala' and pg_temp.sold_total('9401') = 2700.00,
+  assert pg_temp.links('9401') = '94001:sold:koala,94002:not_this_job:office' and pg_temp.sold_total('9401') = 2700.00,
     'the attic job keeps 2,700.00: ' || pg_temp.links('9401');
   assert pg_temp.links('9420') = '94002:sold:koala' and pg_temp.sold_total('9420') = 1200.00,
     'the new booking''s job gets the crawl space sale: ' || pg_temp.links('9420') || ' ' || coalesce(pg_temp.sold_total('9420')::text, 'no total');
@@ -601,7 +589,9 @@ select set_config('request.jwt.claim.sub', '', false);
 select pg_temp.apply('[]') as k4 \gset
 do $$ begin
   assert pg_temp.job_of('9417') <> pg_temp.job_of('9418'), 'two jobs again';
-  assert pg_temp.links('9417') = '(none)' and pg_temp.sold_total('9417') is null, 'the attic job has no sale: ' || pg_temp.links('9417');
+  -- (The office's own "not this job" about the attic install, said before the two were one, is
+  -- that install's again.)
+  assert pg_temp.links('9417') = '94141:not_this_job:office' and pg_temp.sold_total('9417') is null, 'the attic job has no sale: ' || pg_temp.links('9417');
   assert pg_temp.links('9418') = '94141:sold:koala' and pg_temp.sold_total('9418') = 1200.00,
     'the crawl space sale went back with its booking: ' || pg_temp.links('9418');
   assert pg_temp.crew_scope('9417') = '(none)', 'the attic crew is not sent to the crawl space: ' || pg_temp.crew_scope('9417');

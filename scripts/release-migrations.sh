@@ -197,12 +197,12 @@ echo "  the ServiceMinder key: the service role only; the sync's claim, finish a
 # but for the owner and the office); only the server saves and records a read; the office's choice
 # goes through its own function.
 if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'serviceminder_proposals'")" ]; then
-  PR_TABLES='(serviceminder_proposals|serviceminder_proposal_lines|serviceminder_proposal_urls|serviceminder_job_proposals|serviceminder_proposal_sync|serviceminder_job_sold|serviceminder_job_sold_base|crew_serviceminder_scope_view)'
-  echo "  proposal tables and views grants (anon must not be listed; authenticated only reads, and never the private base view):"
+  PR_TABLES='(serviceminder_proposals|serviceminder_proposal_lines|serviceminder_proposal_urls|serviceminder_proposal_links|serviceminder_job_links|serviceminder_job_proposals|serviceminder_proposal_sync|serviceminder_job_sold|serviceminder_job_sold_base|crew_serviceminder_scope_view)'
+  echo "  proposal tables and views grants (anon must not be listed; authenticated only reads, and never the links themselves or the private views):"
   grep -E " $PR_TABLES " "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
   if grep -qE "^anon $PR_TABLES " "$OUT/2-second.grants.txt"; then echo "  PROPOSALS GRANTED TO THE PUBLIC"; exit 1; fi
   if grep -qE "^authenticated $PR_TABLES .*(INSERT|UPDATE|DELETE|TRUNCATE)" "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS CAN WRITE PROPOSALS"; exit 1; fi
-  if grep -qE "^authenticated serviceminder_job_sold_base " "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS READ THE PRIVATE BASE VIEW"; exit 1; fi
+  if grep -qE "^authenticated (serviceminder_job_sold_base|serviceminder_proposal_links|serviceminder_job_links) " "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS READ THE LINKS OR A PRIVATE VIEW"; exit 1; fi
   PR_FN=$(q $A "select has_function_privilege('authenticated', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_proposals_finish(uuid, jsonb)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_proposals_claim(uuid, integer)', 'execute')
@@ -210,24 +210,23 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
                     or has_function_privilege('authenticated', 'serviceminder_proposals_run_holds(uuid)', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_relink(text[])', 'execute')
                     or has_function_privilege('authenticated', 'serviceminder_link_candidates(uuid, text, date)', 'execute')
-                    or has_function_privilege('authenticated', 'serviceminder_link_sold_fits(uuid, text, bigint, date, uuid[], boolean, boolean)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_link_sold_fits(uuid, text, bigint, date, uuid[], uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_job_bookings(uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_customer_jobs(text)', 'execute')
                     or has_function_privilege('anon', 'serviceminder_job_choice(uuid, bigint, text, boolean)', 'execute')
                     or not has_function_privilege('authenticated', 'serviceminder_job_choice(uuid, bigint, text, boolean)', 'execute')
-                    or to_regprocedure('serviceminder_job_choice(uuid, bigint, text)') is not null
-                    or to_regprocedure('serviceminder_link_sold_fits(uuid, text, bigint, date, uuid[])') is not null
-                    or to_regprocedure('serviceminder_link_sold_fits(uuid, text, bigint, date, uuid[], boolean)') is not null
                     or not has_function_privilege('service_role', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
                     or not has_function_privilege('service_role', 'serviceminder_proposals_claim(uuid, integer)', 'execute')")
   if [ "$PR_FN" != f ]; then echo "  PROPOSAL FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
   echo "  serviceminder_proposals_apply, _finish, _claim, _release and serviceminder_relink: the service role only; serviceminder_job_choice: signed-in users only (owner and office, checked inside)"
-  if [ "$(q $A "select count(*) from pg_indexes where indexname = 'serviceminder_job_proposals_one_sold'")" != 1 ]; then echo "  A PROPOSAL CAN BE SOLD ON TWO JOBS"; exit 1; fi
-  echo "  a proposal is sold on one job at most (serviceminder_job_proposals_one_sold)"
-  if [ "$(q $A "select count(*) from pg_trigger where tgname = 'jobs_serviceminder_proposals_follow' and tgrelid = 'public.jobs'::regclass and not tgisinternal")" != 1 ]; then echo "  A REMOVED JOB WOULD TAKE THE OFFICE'S PROPOSAL CHOICES WITH IT"; exit 1; fi
-  echo "  a removed job's proposal links go to the job that takes its bookings (jobs_serviceminder_proposals_follow, once)"
+  if [ "$(q $A "select count(*) from pg_indexes where indexname = 'serviceminder_proposal_links_one_sold'")" != 1 ]; then echo "  A PROPOSAL CAN BE SOLD ON TWO JOBS"; exit 1; fi
+  echo "  a proposal is sold on one job at most (serviceminder_proposal_links_one_sold)"
+  if [ "$(q $A "select count(*) from pg_trigger t join pg_proc p on p.oid = t.tgfoid where not t.tgisinternal and p.proname like 'serviceminder%'")" != 0 ]; then echo "  A PROPOSAL TRIGGER IS ON AN EXISTING TABLE"; exit 1; fi
+  echo "  links are kept on bookings: no trigger on jobs or bookings"
   echo "  the checks the release runs on production after the migration (expected: 0, 0, 0, 1 never read):"
   q $A "select 'serviceminder_proposals: ' || count(*) from serviceminder_proposals"
   q $A "select 'serviceminder_proposal_lines: ' || count(*) from serviceminder_proposal_lines"
-  q $A "select 'serviceminder_job_proposals: ' || count(*) from serviceminder_job_proposals"
+  q $A "select 'serviceminder_proposal_links: ' || count(*) from serviceminder_proposal_links"
   q $A "select 'serviceminder_proposal_sync: ' || count(*) || ' ' || coalesce(max(last_status), 'never read') from serviceminder_proposal_sync"
 fi
 # Satellite lookups (20261202000001_roof_lookup_choices.sql): the public has nothing; signed-in users

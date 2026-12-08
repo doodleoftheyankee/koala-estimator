@@ -35,8 +35,9 @@ D -f tests/sql/01_grants.sql
 # read the counters or write price requests themselves, nor write appointments (directly or through
 # the crew view) or call the server's appointment import or automatic update; nobody signed in reads
 # the ServiceMinder key (20261206000001_serviceminder_sync.sql); the public reads no appointment, and no
-# ServiceMinder proposal; signed-in users write no proposal, link or line and never call the server's
-# proposals apply (20261207000001_serviceminder_proposals.sql). Satellite
+# ServiceMinder proposal; signed-in users write no proposal, link or line, never read the links
+# themselves (only by job, owner and office) and never call the server's proposals apply
+# (20261207000001_serviceminder_proposals.sql). Satellite
 # lookups: the public has nothing, and signed-in users never insert or delete one and update only the
 # house check and the choices (20261202000001_roof_lookup_choices.sql).
 GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_number(int)', 'execute') or has_table_privilege('authenticated', 'quote_number_counters', 'select') or has_table_privilege('authenticated', 'price_approvals', 'insert')
@@ -53,7 +54,8 @@ GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_n
   or has_table_privilege('anon', 'serviceminder_proposals', 'select') or has_table_privilege('anon', 'crew_serviceminder_scope_view', 'select')
   or has_table_privilege('authenticated', 'serviceminder_proposals', 'insert') or has_table_privilege('authenticated', 'serviceminder_proposals', 'update')
   or has_table_privilege('authenticated', 'serviceminder_proposal_lines', 'insert') or has_table_privilege('authenticated', 'serviceminder_job_proposals', 'insert')
-  or has_table_privilege('authenticated', 'serviceminder_job_sold_base', 'select')
+  or has_table_privilege('authenticated', 'serviceminder_job_sold_base', 'select') or has_table_privilege('authenticated', 'serviceminder_proposal_links', 'select')
+  or has_table_privilege('authenticated', 'serviceminder_job_links', 'select')
   or has_function_privilege('authenticated', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
   or has_function_privilege('authenticated', 'serviceminder_relink(text[])', 'execute')
   or has_function_privilege('authenticated', 'serviceminder_proposals_claim(uuid, integer)', 'execute')
