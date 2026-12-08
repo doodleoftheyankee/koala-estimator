@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { applyMappings, importHeader, type CrewLite, type CrewMemberLite, type ProfileLite } from '../plan';
+import { parseCsv } from '../csv';
 import { narrowParse, parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
 import { settingsFromSaved, settingsWithChoices, type SavedMappings } from '@/lib/office/appointmentImport';
 import { columnsNotSent, planSync, SYNC_FILENAME, syncWindow } from './plan';
@@ -424,6 +425,96 @@ describe('planSync: the appointment list', () => {
     const s = plan({ csv: noHelpers, via: 'query' });
     if (!s.ok) throw new Error(s.message);
     expect(s.notCarried).toEqual({ columns: ['AdditionalAgents'], fields: ['agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id', 'custom_fields'] });
+  });
+});
+
+// Data without the lead's or the helpers' column (the appointment list without them, or a first
+// download without them) cannot say who is on a booking, so an update keeps who is on each one Koala
+// has (p_hold.fields). Who is on an install service's booking also decides its kind (only the
+// estimator on it: an estimate visit), so the update keeps that appointment's kind too. Never
+// decided from the people the data lacks: an install the estimator leads with the crew on it is
+// never made an estimate visit (the booked jobs trigger would cancel its job), and an estimate visit
+// under an install service is never made an install (a job no crew sees).
+describe('planSync: data without everyone on a booking keeps the kind Koala has', () => {
+  // 90006 again, as 90015 (only the estimator on it), 90016 (the estimator leads, Crew A helps) and
+  // 90017 (new to Koala).
+  const line = (ext: string, people: string, service = 'Residential Retrofit') =>
+    SAMPLE.split(/\r?\n/)
+      .find((l) => l.startsWith('90006,'))!
+      .replace(/^90006,C506,Residential Retrofit/, `${ext},C${ext.slice(2)},${service}`)
+      .replace('Jamie Office,"Kendall Crewman, Taylor Fieldhand"', people);
+  const VISIT = line('90015', 'Riley Tester,');
+  const LED = line('90016', 'Riley Tester,"Kendall Crewman, Blake Installer"');
+  const csv = `${SAMPLE.trimEnd()}\r\n${VISIT}\r\n${LED}\r\n`;
+  const full = plan({ csv });
+  if (!full.ok) throw new Error(full.message);
+  const stored = full.rows.map((r, i) => ({ ...r, id: id(970 + i), source: 'serviceminder', status: 'scheduled' as const }));
+  const of = <R extends { external_id: string }>(rows: readonly R[], ext: string): R => rows.find((r) => r.external_id === ext)!;
+  /** The file without one column (as the appointment list without a field, or a download without a column). */
+  const without = (text: string, column: string) => {
+    const rows = parseCsv(text.replace(/^﻿/, ''));
+    const at = rows[0]!.indexOf(column);
+    const q = (f: string) => (/[",\r\n]/.test(f) ? `"${f.replaceAll('"', '""')}"` : f);
+    return `${rows.map((r) => r.filter((_, i) => i !== at).map(q).join(',')).join('\r\n')}\r\n`;
+  };
+  const kinds = (rows: readonly { external_id: string; kind: string }[]) => Object.fromEntries(rows.map((r) => [r.external_id, r.kind]));
+
+  it('as the full data writes them: the estimator\'s visit, and the install the estimator leads on Crew A', () => {
+    expect(of(full.rows, '90015')).toMatchObject({ kind: 'estimate', crew_id: null });
+    expect(of(full.rows, '90016')).toMatchObject({ kind: 'install', crew_id: CREW_A.id, additional_agents: ['Kendall Crewman', 'Blake Installer'] });
+  });
+
+  it('the list without the helpers: the install the estimator leads stays an install', () => {
+    const s = plan({ csv: without(csv, 'AdditionalAgents'), via: 'query', stored });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.notCarried.fields).toEqual(expect.arrayContaining(['agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id']));
+    expect(of(s.rows, '90016')).toMatchObject({ kind: 'install', crew_parts: ['Air Sealing'] });
+    expect(kinds(s.rows)).toEqual(kinds(stored));
+  });
+
+  it('the list without the lead: the estimator\'s visit under an install service stays the estimator\'s visit', () => {
+    const s = plan({ csv: without(csv, 'ServiceAgentName'), via: 'query', stored });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.notCarried.fields).toEqual(expect.arrayContaining(['agent_name', 'assigned_profile_id', 'additional_agents', 'crew_id']));
+    expect(of(s.rows, '90015')).toMatchObject({ kind: 'estimate', crew_parts: [] });
+    expect(kinds(s.rows)).toEqual(kinds(stored));
+  });
+
+  it('a first download without the helpers, which keeps who is on each booking: no kind changes either', () => {
+    const noHelpers = without(csv, 'AdditionalAgents');
+    // An update's first download (no columns expected yet): it keeps what it lacks.
+    const s = plan({ csv: noHelpers, stored, unchecked: true });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.columnsKept).toEqual(['AdditionalAgents']);
+    expect(of(s.rows, '90016')).toMatchObject({ kind: 'install', crew_parts: ['Air Sealing'] });
+    expect(kinds(s.rows)).toEqual(kinds(stored));
+    // The test of the connection keeps nothing (an update turned on with its columns expects no
+    // helpers and writes the people the download has), so it shows the kind those people give.
+    const t = plan({ csv: noHelpers, stored });
+    if (!t.ok) throw new Error(t.message);
+    expect(t.columnsKept).toEqual([]);
+    expect(of(t.rows, '90016')).toMatchObject({ kind: 'estimate', agent_name: 'Riley Tester', additional_agents: [] });
+  });
+
+  it('the service still decides: a booking whose service is now an estimate visit\'s is one', () => {
+    const moved = csv.replace(LED, line('90016', 'Riley Tester,"Kendall Crewman, Blake Installer"', 'Evaluation'));
+    const s = plan({ csv: without(moved, 'AdditionalAgents'), via: 'query', stored });
+    if (!s.ok) throw new Error(s.message);
+    expect(of(s.rows, '90016')).toMatchObject({ kind: 'estimate', crew_parts: [] });
+  });
+
+  it("a booking new to Koala in such data: its service's kind, never a guess from the people the data lacks", () => {
+    const fresh = `${csv.trimEnd()}\r\n${line('90017', 'Riley Tester,"Kendall Crewman, Blake Installer"')}\r\n`;
+    const s = plan({ csv: without(fresh, 'AdditionalAgents'), via: 'query', stored });
+    if (!s.ok) throw new Error(s.message);
+    expect(of(s.rows, '90017')).toMatchObject({ kind: 'install', agent_name: 'Riley Tester', crew_id: null });
+    // The data with everyone on it decides from them, as Save import does.
+    const all = plan({ csv: fresh, via: 'query', stored });
+    if (!all.ok) throw new Error(all.message);
+    expect(of(all.rows, '90017')).toMatchObject({ kind: 'install', crew_id: CREW_A.id });
+    const alone = plan({ csv: `${csv.trimEnd()}\r\n${line('90017', 'Riley Tester,')}\r\n`, via: 'query', stored });
+    if (!alone.ok) throw new Error(alone.message);
+    expect(of(alone.rows, '90017')).toMatchObject({ kind: 'estimate' });
   });
 });
 

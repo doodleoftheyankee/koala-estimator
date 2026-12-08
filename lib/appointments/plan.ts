@@ -369,17 +369,23 @@ function distinct(values: Iterable<string>): string[] {
  * matched): the team member and the crew it gets, which the update decides from Koala's own
  * stored values and the team members on it, never a guess. The names on it are always the file's.
  * The manual import keeps nothing (it shows the office every name first).
+ *
+ * peopleUnknown: the data does not say everyone on it (an update from data without the lead's or
+ * the helpers' column, which keeps who is on each appointment Koala has). Its kind is then never
+ * decided from the people on it: it is `kind` (the kind Koala has), else its service's.
  */
 export interface KeptMapping {
   kind?: AppointmentKind;
   people?: { profileId: string | null; crewId: string | null };
+  peopleUnknown?: boolean;
 }
 
 /**
  * The rows for the database, with the office's choices applied:
  *  - kind: the saved kind for the service, else guessKind (an automatic update's kept kind, if
  *    any: KeptMapping); an install service that only estimators are on is an estimate visit (the
- *    estimator goes to give the estimate);
+ *    estimator goes to give the estimate), unless the data does not say everyone on it
+ *    (KeptMapping.peopleUnknown);
  *  - assigned_profile_id: the team member the agent is (matchPerson), for every kind (estimators
  *    see only their own estimate visits; crews never read the table);
  *  - installs: crew_id from the agent and additional agents (resolveCrew; none gives a problem),
@@ -419,9 +425,11 @@ export function applyMappings(
     // estimator's visit to give an estimate, not an install. The names on it decide, as the file
     // has them, also when an automatic update keeps the kind Koala has (its service waits for a
     // choice) or who does it (a name on it waits: that name is nobody yet, so it stays an install).
+    // Never from data that does not say everyone on it: the people it lacks would decide.
     const onIt = [lead, ...r.additionalAgents.map((n) => personOf.get(nameKey(n)) ?? null)];
     const serviceKind = keep?.kind ?? service.kind;
     const estimatorsOnly =
+      !keep?.peopleUnknown &&
       serviceKind === 'install' &&
       onIt.length > 0 &&
       onIt.every((p) => p?.profileId != null && roleOf.get(p.profileId.toLowerCase()) === 'estimator');

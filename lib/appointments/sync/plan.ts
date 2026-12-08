@@ -17,7 +17,10 @@
 // (the download could not be had), it carries none of the business's own questions and maybe not
 // every column: an appointment already stored keeps its own values for those (notCarried, applied
 // as appointments_apply_sync's p_hold.fields), so a list run never wipes them, and a column the
-// list lacks is no reason to stop. Pure.
+// list lacks is no reason to stop. Data without the lead's or the helpers' column keeps who is on
+// each appointment Koala has, and so its kind where the people on it decide it (an install service's
+// booking only the estimator is on is the estimator's visit): never an install made a visit, or a
+// visit made an install, from the people the data lacks. Pure.
 
 import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
@@ -222,6 +225,12 @@ export interface SyncPlanInput {
    * as a manual import of the same data books it.
    */
   removedByUpdate?: readonly string[] | null;
+  /**
+   * An update's download with no columns expected yet (the appointment list answered the test that
+   * turned updates on). Never a test. A column Koala uses that it lacks, and that the appointments
+   * it updates have values for, is kept as stored (columnsKept), never cleared.
+   */
+  unchecked?: boolean;
 }
 
 export type SyncPlan =
@@ -238,6 +247,8 @@ export type SyncPlan =
       outsideWindow: number;
       /** What the data does not carry: kept as stored. */
       notCarried: NotCarried;
+      /** The columns an unchecked download lacks that the appointments it updates have values for: kept as stored too. */
+      columnsKept: StandardColumn[];
       /**
        * The data cannot tell a cancelled appointment (the appointment list, without the status column
        * the update was turned on with): an appointment marked removed stays removed (p_hold.keep_removed).
@@ -302,6 +313,16 @@ export function planSync(input: SyncPlanInput): SyncPlan {
   );
   const parse = narrowParse(all, inWindow, (externalId) => bookedHere.has(externalId));
   const saved = settingsFromSaved(input.saved);
+  // What the data does not carry, and what an unchecked download lacks that the appointments it
+  // updates have: each appointment Koala has keeps its own values for those (p_hold.fields).
+  const carried = notCarried(all.columns, input.via);
+  const updates = new Set(parse.rows.map((r) => r.externalId));
+  const columnsKept =
+    input.unchecked && input.via === 'download' ? columnsNotSent(parse.columns, (input.stored ?? []).filter((e) => updates.has(e.external_id))) : [];
+  // Who is on each appointment Koala has is kept (PEOPLE): the data does not say everyone on it.
+  const peopleKept = [...carried.fields, ...fieldsOf(columnsKept)].includes('agent_name');
+  // Data without the lead's or the helpers' column never says everyone on a booking.
+  const peopleUnknown = !(parse.columns.includes('ServiceAgentName') && parse.columns.includes('AdditionalAgents'));
 
   // Names a manual import would show the office first: never guessed here.
   const services = parse.serviceNames.filter((n) => !resolveService(n, saved).saved);
@@ -327,16 +348,25 @@ export function planSync(input: SyncPlanInput): SyncPlan {
   const profileOf = (n: string) => matchPerson(n, input.profiles, settings, parse.peopleNames).profileId;
   const kept = (r: ParsedAppointment): KeptMapping | null => {
     const e = storedById.get(r.externalId);
-    if (!e) return null;
+    // New to Koala, from data that does not say everyone on it: its service's kind, never one from
+    // the people the data lacks (a lead alone, for want of the helpers' column, is no estimator's visit).
+    if (!e) return peopleUnknown ? { peopleUnknown: true } : null;
     const kind = serviceWaits.has(nameKey(r.service));
     const who = [r.agentName, ...r.additionalAgents].some(waits);
-    if (!kind && !who) return null;
+    if (!kind && !who && !peopleKept) return null;
     let people: KeptMapping['people'];
     if (who) {
       const lead = r.agentName === null ? null : !waits(r.agentName) ? profileOf(r.agentName) : nameKey(r.agentName) === nameKey(e.agent_name ?? '') ? e.assigned_profile_id : null;
       const known = [lead, ...r.additionalAgents.map((n) => (waits(n) ? null : profileOf(n)))];
       const crew = resolveCrew(known, input.crewMembers, input.profiles, input.crews).crewId;
       people = { profileId: lead, crewId: crew !== null && crew === e.crew_id ? crew : null };
+    }
+    if (peopleKept) {
+      // Who is on it is kept as Koala has it, and so is its kind where the people on it decide it:
+      // an install service's booking is an install, or the estimator's visit when only the
+      // estimator is on it. Another service's booking is that service's kind.
+      const service = kind ? e.kind : resolveService(r.service, settings).kind;
+      return { kind: service === 'install' ? e.kind : service, peopleUnknown: true, ...(people ? { people } : {}) };
     }
     return { ...(kind ? { kind: e.kind } : {}), ...(people ? { people } : {}) };
   };
@@ -351,7 +381,8 @@ export function planSync(input: SyncPlanInput): SyncPlan {
     header,
     needsChoice: { services, people },
     outsideWindow: all.rows.length - parse.rows.length,
-    notCarried: notCarried(all.columns, input.via),
+    notCarried: carried,
+    columnsKept,
     keepRemoved: input.via === 'query' && all.statusColumns.length === 0 && (input.expectedColumns ?? []).some((c) => isStatusHeader(headerKey(c))),
   };
 }
