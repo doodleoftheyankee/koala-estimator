@@ -233,8 +233,8 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
     so it has both sales, each as who made it, and the sold price is both. Each still drops by itself
     when it no longer fits (the customer declines it in ServiceMinder). A **Not this job** the office
     said about one of the two does not hide what the other one sold. On the one job, a proposal the
-    office adds goes on the install that has no sale yet, and **This is the one** on one sale leaves
-    the other install's sale beside it.
+    office uses for the job goes on the install that has no sale yet, beside the other install's
+    sale, never in its place.
   - **One job made two again.** When bookings leave the one job (the office's **Split**, a second
     crew's later day that goes to a job of its own when the first crew taps **Complete**), each sale
     goes with its own install's booking: each job is back to its own sale, its own sold price and its
