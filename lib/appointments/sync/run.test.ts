@@ -414,6 +414,8 @@ describe('runServiceMinderSync', () => {
     expect(store.applied).toHaveLength(0);
     expect(last()).toMatchObject({ status: 'failed', error_kind: 'columns_changed' });
     expect(last().error).toMatch(/no Notes column/);
+    // Automatic updates are still on: the way out is a test, then Turn on again with it.
+    expect(last().error).toMatch(/test the connection again and, if its preview is right, tap Turn on again with this test/);
   });
 
   it('the status column and the questions the test saw: an update stops when the download loses one', async () => {
@@ -478,7 +480,7 @@ describe('runServiceMinderSync', () => {
     expect(last().error).toMatch(/ServiceMinder's download has no Parts, ServiceAgentName and Notes columns, which appointments in Koala have values for/);
     expect(last().error).toMatch(/each appointment keeps what it has for them/);
     expect(last().error).toMatch(/keeps its people, team member and crew together/);
-    expect(last().error).toMatch(/Test the connection again/);
+    expect(last().error).toMatch(/Test the connection again: .*Turn on again with this test makes its columns the ones updates expect/);
     // Without anything to lose, the download's columns are the ones later updates expect.
     store.applied = [];
     store.existing = store.existing.map((e) => ({ ...e, parts: [], crew_parts: [], notes: null, agent_name: null, assigned_profile_id: null, additional_agents: [], crew_id: null }));

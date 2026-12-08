@@ -2,9 +2,11 @@
 // Automatic updates from ServiceMinder, at the top of the import page.
 //  - The owner: paste the API key and the ServiceMinder user id (where to find them is written
 //    under each field), Save; then Test connection (the import's preview of the days an update
-//    covers, 14 days back to 180 ahead, nothing written), then Turn on automatic updates. Once
-//    saved, only the key's last 4 characters are shown, with Replace and Disconnect. The key is
-//    never sent back to this page.
+//    covers, 14 days back to 180 ahead, nothing written), then Turn on automatic updates. While they
+//    are on, a good test offers Turn on again with this test: updates check the download against the
+//    columns of the test they were turned on with, so after ServiceMinder's download changed, this is
+//    how a new test counts. Once saved, only the key's last 4 characters are shown, with Replace and
+//    Disconnect. The key is never sent back to this page.
 //  - The office: the status only (connected or not, on or off, last updated, any problem).
 //  - Both: names new in ServiceMinder waiting for a choice (SyncChoices), and Sync now.
 //  - On a deployment that is not the live app (a preview shares the live database): the status only,
@@ -232,7 +234,12 @@ export function ServiceMinderConnect({ role, secretSet, here = true, connection,
         </Banner>
       ) : null}
 
-      {test ? <TestPreview test={test} /> : null}
+      {test ? (
+        <TestPreview
+          test={test}
+          again={owner && on ? { busy: busy === 'on', disabled: working, onClick: () => void act('on', () => setAutomaticUpdates(true)) } : null}
+        />
+      ) : null}
     </section>
   );
 }
@@ -263,8 +270,18 @@ export function StatusLines({ words, connection }: { words: SyncWords | null; co
   );
 }
 
-/** What Test connection found: the import's preview of the days an update covers, and what to check first. */
-export function TestPreview({ test }: { test: Tested }) {
+/** Turn on again with a test, while automatic updates are on (the owner's). */
+export interface TurnOnAgain {
+  busy: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}
+
+/**
+ * What Test connection found: the import's preview of the days an update covers, and what to check
+ * first. With `again` (automatic updates on), the way to make this test the one updates check against.
+ */
+export function TestPreview({ test, again = null }: { test: Tested; again?: TurnOnAgain | null }) {
   const p = test.preview;
   const items: KpiItem[] = [
     { key: 'added', label: 'Added', value: p.counts.added, detail: 'not here yet' },
@@ -324,6 +341,16 @@ export function TestPreview({ test }: { test: Tested }) {
         </Banner>
       ) : null}
       <KpiStrip title="What an update would do" items={items} />
+      {again ? (
+        <div className="space-y-2" data-testid="serviceminder-again">
+          <p className="text-[16px] font-medium text-ink-2">
+            {`Automatic updates check ${SOURCE_LABEL}’s download against the columns of the test they were turned on with. If this preview is right, turn them on again with this test: ${test.via === 'download' ? 'later updates expect the columns this test read' : 'it read the appointment list, so the first update that reads the download is checked as above'}.`}
+          </p>
+          <Button variant="main" onClick={again.onClick} disabled={again.disabled} aria-busy={again.busy}>
+            {again.busy ? 'Turning on…' : 'Turn on again with this test'}
+          </Button>
+        </div>
+      ) : null}
       {p.problems.length ? <Problems preview={p} /> : null}
       {p.rowCount > 0 ? <Rows preview={p} /> : null}
       {p.removed.length ? <Removed preview={p} /> : null}

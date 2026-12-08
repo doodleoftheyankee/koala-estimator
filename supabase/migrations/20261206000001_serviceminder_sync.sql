@@ -195,7 +195,7 @@ begin
   perform log_event(case when p_on then 'serviceminder.auto_on' else 'serviceminder.auto_off' end, 'appointment_sync_state', 'serviceminder', '{}');
 end $$;
 comment on function appointment_sync_set_auto(boolean) is
-  'The owner turns automatic updates on (only after a successful test with the current key; the columns it saw are kept) or off. Audited.';
+  'The owner turns automatic updates on (only after a successful test with the current key; the columns it saw are kept) or off. Audited. Turned on again while on (Turn on again with this test), the latest test''s columns become the ones updates expect: the way back after the download changed.';
 revoke all on function appointment_sync_set_auto(boolean) from public, anon;
 grant execute on function appointment_sync_set_auto(boolean) to authenticated, service_role;
 

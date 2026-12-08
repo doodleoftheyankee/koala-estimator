@@ -5250,6 +5250,31 @@ step('automatic updates: ServiceMinder down, or a wrong key, is said in plain wo
   noConsoleErrors('ServiceMinder down and a wrong key');
 }
 
+// Updates check the download against the columns of the test they were turned on with: when it loses
+// one, every update stops, and a good test alone changes nothing while they are on. Turn on again with
+// this test (under the test) keeps them on and makes its columns the ones updates expect.
+step("automatic updates: ServiceMinder's download changed: a test, then Turn on again with this test, lets updates run again");
+{
+  const before = apptState();
+  await smControl({ scenario: { dropColumns: ['Notes'] } });
+  await ap.goto(BASE + '/appointments/import');
+  const conn = ap.getByTestId('serviceminder-connect');
+  await conn.getByRole('button', { name: 'Sync now' }).click();
+  await conn.getByText("ServiceMinder's download has no Notes column any more, so nothing was updated", { exact: false }).first().waitFor({ timeout: 90000 });
+  check(smState().last_error_kind === 'columns_changed' && apptState() === before, 'the update stops on the lost column: nothing changed');
+  await conn.getByRole('button', { name: 'Test connection' }).click();
+  const test = ap.getByTestId('serviceminder-test');
+  await test.waitFor({ timeout: 90000 });
+  check(has(await test.innerText(), ['Missing: Notes.', 'Turn on again with this test']), 'the test says the download has no Notes column, and offers Turn on again with this test');
+  check(smState().auto_sync && smState().expected_columns.includes('Notes'), 'the test alone changes nothing: still on, still expecting Notes');
+  await test.getByRole('button', { name: 'Turn on again with this test' }).click();
+  await conn.getByText('Automatic updates are on. Updated from ServiceMinder:', { exact: false }).waitFor({ timeout: 90000 });
+  const s = smState();
+  check(s.auto_sync && s.last_status === 'ok' && !s.expected_columns.includes('Notes'), 'still on, and the update ran with the columns the test read');
+  await smControl({ scenario: { dropColumns: [] } });
+  noConsoleErrors('turning on again with a test');
+}
+
 step('automatic updates: opening the app runs an update once the last one is over 15 minutes old');
 {
   psql("update appointment_sync_state set last_success_at = now() - interval '20 minutes', last_finished_at = now() - interval '20 minutes', last_status = 'ok', last_error_kind = null, last_error = null");

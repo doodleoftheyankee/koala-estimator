@@ -441,6 +441,47 @@ do $$ begin
   assert (select expected_columns = array['Id', 'Service', 'ScheduledStart', 'Status', 'Attic access'] from appointment_sync_state),
     'the first download''s columns are kept as the ones later updates expect, and a later run does not change them';
 end $$;
+
+-- ServiceMinder's download changed (columns_changed) while automatic updates are on: the owner tests
+-- again, and Turn on again with this test (appointment_sync_set_auto(true) while on) makes that test's
+-- columns the ones updates expect, without turning them off first. A failed test is none to turn on with.
+set role service_role;
+select set_config('sm.run16', appointment_sync_claim('now', 0, 0, 300)::text, false);
+select appointment_sync_finish(current_setting('sm.run16')::uuid,
+  '{"status": "failed", "via": "download", "error_kind": "columns_changed", "error": "ServiceMinder''s download has no Attic access column any more, so nothing was updated."}');
+select appointment_sync_record_test('{"ok": false, "columns": []}', (select saved_at from serviceminder_connection));
+reset role;
+select set_config('sm.auto_on_before', (select count(*) from audit_log where action = 'serviceminder.auto_on')::text, false);
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'owner', false);
+do $$ begin
+  begin
+    perform appointment_sync_set_auto(true);
+    assert false, 'turned on again with a failed test';
+  exception when sqlstate '22023' then null;
+  end;
+end $$;
+reset role;
+do $$ begin
+  assert (select auto_sync and expected_columns = array['Id', 'Service', 'ScheduledStart', 'Status', 'Attic access'] from appointment_sync_state),
+    'a failed test changes nothing: still on, expecting the columns they were turned on with';
+end $$;
+set role service_role;
+select appointment_sync_record_test('{"ok": true, "columns": ["Id", "Service", "ScheduledStart", "Status"]}', (select saved_at from serviceminder_connection));
+reset role;
+do $$ begin
+  assert (select auto_sync and expected_columns = array['Id', 'Service', 'ScheduledStart', 'Status', 'Attic access'] from appointment_sync_state),
+    'a good test alone changes what updates expect no more than it writes appointments';
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'owner', false);
+select appointment_sync_set_auto(true);
+reset role;
+do $$ begin
+  assert (select auto_sync and expected_columns = array['Id', 'Service', 'ScheduledStart', 'Status'] from appointment_sync_state),
+    'turned on again with the new test: still on, and its columns are the ones updates expect';
+  assert (select count(*) from audit_log where action = 'serviceminder.auto_on') = current_setting('sm.auto_on_before')::int + 1, 'audited as turning on';
+end $$;
 set role authenticated;
 select set_config('request.jwt.claim.sub', :'owner', false);
 select appointment_sync_set_auto(false);

@@ -257,7 +257,7 @@ export function planSync(input: SyncPlanInput): SyncPlan {
       return {
         ok: false,
         kind: 'columns_changed',
-        message: `${SOURCE_LABEL}'s download has no ${list(missing)} column${missing.length === 1 ? '' : 's'} any more, so nothing was updated (${why.filter(Boolean).join(', and ')}). The owner can test the connection again and turn automatic updates back on.`,
+        message: `${SOURCE_LABEL}'s download has no ${list(missing)} column${missing.length === 1 ? '' : 's'} any more, so nothing was updated (${why.filter(Boolean).join(', and ')}). The owner can test the connection again and, if its preview is right, tap Turn on again with this test.`,
       };
     }
   }

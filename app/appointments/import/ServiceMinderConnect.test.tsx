@@ -148,6 +148,23 @@ describe('Test connection: what came, and what an update would check', () => {
     expect(text(renderToStaticMarkup(<TestPreview test={TESTED} />))).not.toContain('sent no appointments');
   });
 
+  // Automatic updates check the download against the columns of the test they were turned on with:
+  // after "ServiceMinder's download changed", a good test while they are on must be usable without
+  // turning them off and on.
+  it('a good test while automatic updates are on: Turn on again with this test, which takes what it read', () => {
+    const again = { busy: false, disabled: false, onClick: () => {} };
+    const html = renderToStaticMarkup(<TestPreview test={TESTED} again={again} />);
+    expect(/<button[^>]*>Turn on again with this test<\/button>/.exec(html)?.[0]).not.toMatch(/disabled=""/);
+    expect(text(html)).toContain('Automatic updates check ServiceMinder’s download against the columns of the test they were turned on with');
+    expect(text(html)).toContain('later updates expect the columns this test read');
+    // Read from the list, the next download is checked instead.
+    const list = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query' }} again={again} />));
+    expect(list).toContain('the first update that reads the download is checked as above');
+    // Off (Turn on is the switch), or not the owner: none.
+    expect(renderToStaticMarkup(<TestPreview test={TESTED} />)).not.toContain('Turn on again');
+    expect(renderToStaticMarkup(<TestPreview test={TESTED} again={{ ...again, busy: true }} />)).toContain('Turning on…');
+  });
+
   it('part of a big download: only the appointments in it would be checked', () => {
     const incomplete = 'ServiceMinder had not finished preparing page 2 of the download (appointment 90004 on); the next update picks it up.';
     const html = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, complete: false, part: true, incomplete }} />));

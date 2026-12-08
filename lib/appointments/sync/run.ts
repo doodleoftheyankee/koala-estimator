@@ -448,7 +448,7 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
     : null;
   const them = kept.length === 1 ? 'it' : 'them';
   const keptWords = kept.length
-    ? `${SOURCE_LABEL}'s download has no ${andList(kept)} column${kept.length === 1 ? '' : 's'}, which appointments in Koala have ${columnsKept.length ? 'values for' : 'answers to'}. The connection was tested with the appointment list, so the download's columns were not known: nothing was cleared, and each appointment keeps what it has for ${them}.${peopleKept} Test the connection again: a test that reads the download says what an update would clear.`
+    ? `${SOURCE_LABEL}'s download has no ${andList(kept)} column${kept.length === 1 ? '' : 's'}, which appointments in Koala have ${columnsKept.length ? 'values for' : 'answers to'}. The connection was tested with the appointment list, so the download's columns were not known: nothing was cleared, and each appointment keeps what it has for ${them}.${peopleKept} Test the connection again: a test that reads the download says what an update would clear, and if its preview is right, Turn on again with this test makes its columns the ones updates expect.`
     : null;
   // Names that wait for a choice are a warning, not ok: said in words (the names are in needs_choice).
   const waiting = plan.needsChoice.services.length + plan.needsChoice.people.length;
