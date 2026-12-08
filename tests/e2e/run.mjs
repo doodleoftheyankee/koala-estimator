@@ -6107,7 +6107,10 @@ step('proposals: two accepted proposals for one job: the office chooses with one
   await possible.waitFor();
   check((await possible.getByRole('button', { name: 'This is the one' }).count()) === 2, 'each possible one has This is the one');
   await possible.locator('li[data-possible="70011"]').getByRole('button', { name: 'This is the one' }).click();
-  await of.getByText('Saved: this proposal was sold on this job.', { exact: false }).first().waitFor({ timeout: 20000 });
+  // The card answers at once: the chosen proposal is the job's, marked as the office's choice.
+  const chosen = of.locator('section[aria-labelledby="sold-title"] article[data-proposal="70011"]');
+  await chosen.getByText('Chosen by the office').waitFor({ timeout: 20000 });
+  check((await of.getByTestId('sold-possible').count()) === 0 && has(await chosen.innerText(), ['Garage attic: cellulose', '$1,700.00']), 'the card shows the chosen one as sold, nothing left to choose');
   const links = () => psql(`select string_agg(proposal_id || ':' || state || ':' || set_by, ',' order by proposal_id) from serviceminder_job_proposals where job_id = '${job}'`);
   check(links() === '70011:sold:office', 'the office\'s choice is the sold proposal; the other is no longer possible');
   check(psql(`select count(*) from audit_log where action = 'serviceminder.proposal_chosen' and actor_id = '${OFFICE.id}'`) === '1', 'audited, with who chose');
