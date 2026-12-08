@@ -5974,6 +5974,234 @@ step('automatic updates: the office chooses for the names new in ServiceMinder; 
   noConsoleErrors('the choices for new names');
 }
 
+// ---------------------------------------------------------------- Proposals from ServiceMinder
+// The franchise writes its proposals in ServiceMinder. Each automatic update reads them too, after
+// the appointments (tests/mocks/serviceminder.mjs proposal/query and proposal/details, made-up
+// customers, the owner's sample numbers: 4,510.00). Test connection counts them; Sync now brings them
+// in and puts the accepted one on its booked job; the owner sees every line and the total on the
+// job, the Jobs list the sold price, Estimates the open and accepted ones; two accepted proposals for
+// one job wait for the office's one-tap choice, which the next update keeps; the crew sees the scope
+// with no price; an estimator only their own visits' customers'; ServiceMinder's proposals down never
+// stops the appointments, and the status bar says so.
+const SM_SAMPLE_LINES = [
+  ['Fiberglass', 2700, 'Install fiberglass blown-in to R-49 1050SQFT'],
+  ['Insulation Removal and Disposal', 1600, 'Remove and dispose of the old attic insulation 1050SQFT'],
+  ['Home Air Sealing', 1850, 'Seal the attic bypasses and top plates'],
+  ['Sales', 60, 'Baffle attic space at the eaves'],
+  ['Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT'],
+  ['Closed Cell 2" LP', 1200, 'Closed cell foam on the crawl space walls 210SQFT'],
+  ['Air Seal Rebate', -900, '20% Reduction'],
+  ['R-30 Rebate', -1100, null],
+  ['Rim Joist Rebate', -200, null],
+  ['Foundation Wall Rebate', -600, null],
+  ['Sales', -700, 'Bonus Rebate (Valid Until 12/31)'],
+];
+const smLine = (i, part, total, description) => ({
+  Id: 880000 + i, Quantity: 1, UnitPrice: total, UnitCost: Math.round(total * 40) / 100, Discount: 0, ExtendedTotal: total, LineTax: 0,
+  Taxable: false, IsInternal: false, LineDescription: description, Notes: null, SortIndex: i, Part: { Id: 990 + i, Name: part }, ProposalOption: null,
+});
+const smProposal = ({ id, contact, name, street, city, zip, accepted = null, date, title, lines }) => ({
+  Id: id, ContactId: contact,
+  Contact: { Id: contact, Name: name, Address1: street, Address2: null, City: city, State: 'PA', Zip: zip, Phone: '(555) 010-0199', Email: 'proposal.customer@example.com' },
+  ClientUrl: `https://example.com/p/${id}`, Date: date ?? plusDays(today, -14), Status: accepted ? 'Accepted' : 'Open', AcceptedDate: accepted,
+  ServiceId: 31, ServiceName: 'Residential Retrofit', Description: null, Duration: 480, BasePrice: 0, UnitPrice: 0, Quantity: 1, Tax: 0, Taxable: false,
+  Title: title, OwnerUserId: 4242, ServiceAgentId: 77, ProposalLines: lines, ChangeOrderForProposalId: null, BundleWithProposalId: null,
+  Updated: new Date().toISOString().slice(0, 19),
+});
+const drew = { name: 'Drew Sample', street: '11 Madeup Blvd', city: 'Sampleton', zip: '19003' };
+const SM_PROPOSALS = [
+  smProposal({ id: 70001, contact: 'C506', ...drew, accepted: plusDays(today, -10), title: 'Attic, basement and crawl space', lines: SM_SAMPLE_LINES.map(([p, t, d], i) => smLine(i, p, t, d)) }),
+  smProposal({ id: 70010, contact: 'C012', ...drew, accepted: plusDays(today, -6), title: 'Garage attic: fiberglass', lines: [smLine(0, 'Fiberglass', 1500, 'Garage attic 600SQFT')] }),
+  smProposal({ id: 70011, contact: 'C012', ...drew, accepted: plusDays(today, -3), title: 'Garage attic: cellulose', lines: [smLine(0, 'Cellulose', 1700, 'Garage attic 600SQFT')] }),
+  smProposal({ id: 70020, contact: 'C505', name: 'Casey Example', street: '90 Pretend Court', city: 'Testville', zip: '19002', date: plusDays(today, -1), title: 'Attic air sealing and insulation',
+    lines: [smLine(0, 'Home Air Sealing', 1250, 'Seal the attic floor'), smLine(1, 'Fiberglass', 1900, 'Attic 800SQFT')] }),
+];
+const jobOf = (externalId) => psql(`select job_id from job_bookings where appointment_id = '${apptId(externalId)}'`);
+const proposalCalls = async () => (await smControl({})).calls.filter((c) => c.path.startsWith('/api/proposal/'));
+/** Amounts of the sample that must never reach a crew: its prices, with or without a $ and cents. */
+const PRICE_WORDS = /\$|2,?700|1,?600|1,?850|4,?510|-?9\d\d\.\d\d|1,?100|-200|-600|-700|1,?500|1,?700|\.00\b/;
+
+step('proposals: Test connection counts the proposals the first update would bring, and saves none');
+{
+  await smControl({ proposals: SM_PROPOSALS });
+  await ap.goto(BASE + '/appointments/import');
+  await ap.getByTestId('serviceminder-connect').getByRole('button', { name: 'Test connection' }).click();
+  const tp = ap.getByTestId('serviceminder-test-proposals');
+  await tp.waitFor({ timeout: 90000 });
+  const t = await tp.innerText();
+  check(has(t, ['2 accepted, 1 open', 'The first update would add 4 and change 0', 'Nothing was saved']), `the test counts them: "${t}"`);
+  check(psql('select count(*) from serviceminder_proposals') === '0', 'and saves none');
+  check((await proposalCalls()).every((c) => c.path === '/api/proposal/query' && c.rightKey && c.body.Take === 500), 'asking only for the lists (pages of 500), with the key, no details');
+  noConsoleErrors('Test connection with proposals');
+}
+
+step('proposals: Sync now reads every proposal from ServiceMinder and puts the accepted one on its booked job');
+{
+  const before = apptState();
+  await smControl({ proposals: SM_PROPOSALS, reset: false });
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments');
+  const bar = of.getByTestId('sync-bar');
+  await bar.getByRole('button', { name: 'Sync now' }).click();
+  await bar.getByText('Proposals: 4 new, 0 changed, 2 to choose on their jobs.', { exact: false }).waitFor({ timeout: 90000 });
+  check(true, 'Sync now: "Proposals: 4 new, 0 changed, 2 to choose on their jobs."');
+  check(apptState() === before, 'the appointments are as they were');
+  check(psql('select total from serviceminder_proposals where id = 70001') === '4510.00', "the owner's sample is saved at 4,510.00");
+  check(psql("select count(*) from serviceminder_proposal_lines where raw::text ilike '%cost%'") === '0', 'no line keeps a cost');
+  check(psql(`select proposal_id || ':' || state || ':' || set_by from serviceminder_job_proposals where job_id = '${jobOf('90006')}'`) === '70001:sold:koala', "it is on Drew Sample's booked job");
+  check(
+    psql(`select string_agg(proposal_id || ':' || state, ',' order by proposal_id) from serviceminder_job_proposals where job_id = '${jobOf('90012')}'`) === '70010:possible,70011:possible',
+    'two accepted proposals for the other install: both possible, never a guess',
+  );
+  const calls = await proposalCalls();
+  check(calls.filter((c) => c.path === '/api/proposal/details').map((c) => c.body.Id).sort().join(',') === '70001,70010,70011,70020', 'each proposal\'s lines from its details, once');
+  check(psql('select last_status from serviceminder_proposal_sync') === 'ok', 'the read is recorded: ok');
+  const ctx = psql("select string_agg(context::text, ' ') from audit_log where action like 'serviceminder.proposal%'");
+  check(!/Sample|Example|example\.com|Madeup|Pretend|555|4510|2700/.test(ctx), `audited with counts only: ${ctx}`);
+  await of.reload();
+  check(/^Proposals last read \d{1,2}:\d{2}\s?[AP]M/.test(await of.getByTestId('sync-proposals').innerText()), 'the Schedule page says when the proposals were last read');
+  noConsoleErrors('Sync now with proposals');
+}
+
+step("proposals: the owner sees what was sold on the job: every line, rebates as negatives, the 4,510.00 total, the customer's copy");
+{
+  await ap.goto(BASE + `/jobs/${jobOf('90006')}`);
+  const card = ap.locator('section[aria-labelledby="sold-title"]');
+  await card.waitFor();
+  const t = await card.innerText();
+  check(
+    has(t, ['Attic, basement and crawl space', 'Accepted', 'Residential Retrofit', 'Fiberglass', 'Insulation Removal and Disposal', 'Home Air Sealing', 'Air Seal Rebate', 'R-30 Rebate', 'Rim Joist Rebate', 'Foundation Wall Rebate', 'Bonus Rebate (Valid Until 12/31)', '$2,700.00', '-$900.00', '-$1,100.00', '-$700.00']),
+    'every line, Item, Description and Price, the rebates as negatives',
+  );
+  check((await card.getByTestId('proposal-total').innerText()) === '$4,510.00', 'the total: $4,510.00');
+  check((await card.getByTestId('proposal-customer-link').getAttribute('href')) === 'https://example.com/p/70001', "a button opens the customer's copy");
+  check(has(await ap.locator('main').innerText(), ['Sold in ServiceMinder', '$4,510.00']), 'and About this job says what it was sold for');
+  await ap.screenshot({ path: SHOTS + '60-job-sold-in-serviceminder.png', fullPage: true });
+  // On a phone, in the dark: nothing runs off the side.
+  const darkx = await browser.newContext({ ...phone, colorScheme: 'dark' });
+  await darkx.addCookies([sessionCookie(OWNER)]);
+  const dk = await darkx.newPage();
+  watchErrors(dk, 'OWNER-PHONE');
+  await dk.goto(BASE + `/jobs/${jobOf('90006')}`);
+  await dk.getByTestId('sold-in-serviceminder').waitFor();
+  check((await dk.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'on a 390 px phone in dark mode nothing runs off the side');
+  await dk.screenshot({ path: SHOTS + '60a-job-sold-phone-dark.png', fullPage: true });
+  await dk.goto(BASE + '/estimates');
+  await dk.getByTestId('serviceminder-proposals').waitFor();
+  check((await dk.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'and the Estimates list too');
+  await dk.screenshot({ path: SHOTS + '60b-estimates-from-serviceminder-phone-dark.png', fullPage: true });
+  await darkx.close();
+  await ap.goto(BASE + '/jobs');
+  await ap.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  const price = ap.locator('table [data-testid="sold-in-serviceminder-price"]').first();
+  check(has(await price.innerText(), ['$4,510', 'ServiceMinder']), 'the Jobs list shows the sold price, from ServiceMinder');
+  check((await ap.getByText('Choose the sold proposal').count()) > 0, 'and the job whose proposal is to choose says so');
+  noConsoleErrors('the job sold in ServiceMinder');
+}
+
+step('proposals: two accepted proposals for one job: the office chooses with one tap, and the next update keeps the choice');
+{
+  const job = jobOf('90012');
+  await of.goto(BASE + `/jobs/${job}`);
+  const possible = of.getByTestId('sold-possible');
+  await possible.waitFor();
+  check((await possible.getByRole('button', { name: 'This is the one' }).count()) === 2, 'each possible one has This is the one');
+  await possible.locator('li[data-possible="70011"]').getByRole('button', { name: 'This is the one' }).click();
+  await of.getByText('Saved: this proposal was sold on this job.', { exact: false }).first().waitFor({ timeout: 20000 });
+  const links = () => psql(`select string_agg(proposal_id || ':' || state || ':' || set_by, ',' order by proposal_id) from serviceminder_job_proposals where job_id = '${job}'`);
+  check(links() === '70011:sold:office', 'the office\'s choice is the sold proposal; the other is no longer possible');
+  check(psql(`select count(*) from audit_log where action = 'serviceminder.proposal_chosen' and actor_id = '${OFFICE.id}'`) === '1', 'audited, with who chose');
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments');
+  await of.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).click();
+  await of.getByTestId('sync-bar').getByText('Updated from ServiceMinder:', { exact: false }).waitFor({ timeout: 90000 });
+  check(links() === '70011:sold:office', 'the next update keeps it');
+  noConsoleErrors('choosing the sold proposal');
+}
+
+step('proposals: the crew sees the scope on its phone, never a price; an older crew app gets it in its notes');
+{
+  const jobs = JSON.parse(
+    await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder' } })).text()),
+  ).jobs;
+  const drewJob = jobs.find((j) => j.jobId === jobOf('90006'));
+  check(
+    (drewJob?.soldScope ?? []).map((l) => l.part).join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Closed Cell 2" LP | Closed Cell 2" LP',
+    `the scope sold: the parts, no rebate, no Sales line (${(drewJob?.soldScope ?? []).map((l) => l.part).join(' | ')})`,
+  );
+  const scopeText = JSON.stringify(jobs.map((j) => j.soldScope ?? []));
+  check(!PRICE_WORDS.test(scopeText) && !/rebate|sales/i.test(scopeText), `no $ and no digits that are prices in any job's scope: ${scopeText}`);
+  check(jobs.find((j) => j.jobId === jobOf('90012'))?.soldScope?.[0]?.part === 'Cellulose', "the office's choice reaches the crew too");
+  const older = JSON.parse(await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings' } })).text())).jobs;
+  const olderNotes = older.find((j) => j.jobId === jobOf('90006'))?.notes?.estimator ?? '';
+  check(olderNotes.includes('Scope sold in ServiceMinder:') && olderNotes.includes('Fiberglass: 1,050 sq ft') && !PRICE_WORDS.test(olderNotes), 'an app that does not show the scope gets it in its notes, no price');
+  check(!older.some((j) => 'soldScope' in j), 'and no field it does not know');
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.waitForTimeout(1500);
+  // Drew Sample's install, its card naming what was sold (the other install's says Cellulose).
+  await cpg.locator('button', { hasText: 'Insulation Removal and Disposal' }).first().click();
+  const scope = cpg.getByTestId('crew-sold-scope');
+  await scope.waitFor({ timeout: 20000 });
+  const st = await scope.innerText();
+  check(has(st, ['Fiberglass', '1,050 sq ft', 'Insulation Removal and Disposal', 'Closed Cell 2" LP', '130 linear ft', '210 sq ft']) && !PRICE_WORDS.test(st), 'the crew phone shows the scope: item, how much, what to do');
+  check(!/\$/.test(await cpg.locator('body').innerText()), 'no $ anywhere on the job');
+  check((await cpg.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 0, 'and nothing runs off the side of a 390 px phone');
+  await cpg.screenshot({ path: SHOTS + '61-crew-sold-scope.png', fullPage: true });
+  await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
+  const rest = (path, sub) => fetch(`http://localhost:${process.env.MOCK_PORT}/rest/v1/${path}`, { headers: { apikey: 'anon', Authorization: `Bearer ${sign({ sub, role: 'authenticated', aud: 'authenticated' })}` } });
+  for (const t of ['serviceminder_proposals', 'serviceminder_proposal_lines', 'serviceminder_proposal_urls', 'serviceminder_job_proposals', 'serviceminder_job_sold']) {
+    const r = await rest(`${t}?select=*`, CREW.id);
+    check(r.ok && JSON.stringify(await r.json()) === '[]', `a crew member reads nothing of ${t} through the API`);
+  }
+  noConsoleErrors('the crew scope');
+}
+
+step("proposals: Estimates lists them; an estimator sees only their own visits' customers', never the customer's link or a job");
+{
+  await ap.goto(BASE + '/estimates');
+  const sec = ap.getByTestId('serviceminder-proposals').locator('xpath=..');
+  await sec.waitFor();
+  const t = await sec.innerText();
+  check(has(t, ['From ServiceMinder', '4 proposals written in ServiceMinder', 'Drew Sample', 'Casey Example', '$4,510.00', '$3,150.00', 'Open']), 'the owner sees the open and accepted ones, newest first, with their totals');
+  check(
+    (await sec.locator('li[data-sm-proposal]').evaluateAll((els) => els.map((e) => e.getAttribute('data-sm-proposal')))).join(',') === '70020,70011,70010,70001',
+    'newest first',
+  );
+  check((await sec.locator('li[data-sm-proposal="70001"]').getByRole('link', { name: 'Its job' }).getAttribute('href')) === `/jobs/${jobOf('90006')}`, 'an accepted one links to its job');
+  await ap.screenshot({ path: SHOTS + '62-estimates-from-serviceminder.png', fullPage: true });
+  await page.goto(BASE + '/estimates');
+  const es = page.getByTestId('serviceminder-proposals').locator('xpath=..');
+  await es.waitFor();
+  const et = await es.innerText();
+  check(has(et, ['Casey Example', '$3,150.00']) && !/Drew Sample/.test(et), "the estimator sees their own visit's customer's proposal only");
+  check((await es.getByRole('link').count()) === 0, "with no link to a job or the customer's copy");
+  const rest = (path, sub) => fetch(`http://localhost:${process.env.MOCK_PORT}/rest/v1/${path}`, { headers: { apikey: 'anon', Authorization: `Bearer ${sign({ sub, role: 'authenticated', aud: 'authenticated' })}` } });
+  const mine = await (await rest('serviceminder_proposals?select=id', EST.id)).json();
+  check(JSON.stringify(mine) === '[{"id":70020}]', `through the API too: ${JSON.stringify(mine)}`);
+  check(JSON.stringify(await (await rest('serviceminder_proposal_urls?select=*', EST.id)).json()) === '[]', "never the customer's link");
+  noConsoleErrors('the proposals on Estimates');
+}
+
+step("proposals: ServiceMinder's proposals down: the appointments still update, and the status bar says so in plain words");
+{
+  await smControl({ scenario: { proposalsDown: true } });
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments');
+  const bar = of.getByTestId('sync-bar');
+  await bar.getByRole('button', { name: 'Sync now' }).click();
+  await bar.getByText('The proposals could not be read this time', { exact: false }).waitFor({ timeout: 90000 });
+  check(smState().last_status === 'ok', 'the appointments update worked');
+  check(psql('select last_status from serviceminder_proposal_sync') === 'failed', 'the proposals read is recorded as failed, on its own');
+  await of.reload();
+  check(has(await of.getByTestId('sync-proposals-problem').innerText(), ['HTTP 503', 'The appointments came in as usual']), 'the status bar says so plainly');
+  check(psql('select total from serviceminder_proposals where id = 70001') === '4510.00', 'what was read before stays');
+  await of.screenshot({ path: SHOTS + '63-schedule-proposals-failed.png', fullPage: true });
+  await smControl({ scenario: { proposalsDown: false } });
+  noConsoleErrors('the proposals down');
+}
+
 step('automatic updates: the office sees the status only; an estimator and a crew see none of it');
 {
   await of.goto(BASE + '/appointments/import');

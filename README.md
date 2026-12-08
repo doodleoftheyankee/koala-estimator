@@ -138,6 +138,13 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    job no crew started (a started one is flagged).
 - Where: `lib/appointments/sync/`, `app/appointments/import/ServiceMinderConnect.tsx`,
   `app/appointments/SyncBar.tsx`, `supabase/migrations/20261206000001_serviceminder_sync.sql`.
+5. Each update also reads ServiceMinder's proposals in bulk, so nobody downloads them one by one: a
+   booked job shows **Sold in ServiceMinder** (every line, rebates as negatives, the total and the
+   customer's copy) for the owner and the office, the Jobs list its sold price, Estimates the open
+   and accepted proposals, and the crew's phone the scope with no price. Koala puts a proposal on a
+   job only when exactly one accepted proposal fits; otherwise the office taps the right one.
+   Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
+   `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.
 
 ### How learning works
 1. A signed quote becomes a job. The office assigns a crew and a start date on **Jobs**. (When

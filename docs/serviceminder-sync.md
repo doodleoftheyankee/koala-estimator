@@ -156,6 +156,67 @@ sees these buttons.
   appointment list instead (or, for a later page of a big download, checks only the pages before it)
   and says so; the next update asks for the download again.
 
+## Proposals: what each job was sold for
+
+The franchise writes its proposals in ServiceMinder. With the same API key, each automatic update
+also reads every proposal in bulk, so nobody downloads proposals one by one to know a job's scope
+and price. Nothing to set up: once automatic updates are on, the proposals come with them.
+
+- **Where it shows.** On a booked job's page, the owner and the office see **Sold in ServiceMinder**:
+  the proposal's title, its status as ServiceMinder writes it, the day it was accepted, every line
+  (Item, Description, Price; rebates are negative lines), the tax and the total, and **Open the
+  customer's copy** (the customer's own link to the proposal in ServiceMinder). The job's **About this
+  job** says what it was sold for, and its costs use that price for the margin. On **Jobs**, a booked
+  job with no quote in Koala shows that price, marked ServiceMinder. On **Estimates**, **From
+  ServiceMinder** lists the open and accepted proposals, newest first, with their totals and a link to
+  the job an accepted one is on.
+- **What the crew sees.** On the crew's phone, the job has a **Scope** card: each item, how much
+  ("1,050 sq ft", read from the line's words such as 1050SQFT, 130LNFT, 210SQFT), and what to do.
+  Never a price, a total or the customer's link. Rebates, Sales lines, discounts and any other line
+  about money are left out (the same choice as the booking's parts: **Schedule → Import** lets the
+  office show or hide each part by name), and so is any option the customer did not choose. A phone
+  still on the app from before gets the same scope in its notes.
+- **What an estimator sees.** On **All my estimates**, the proposals of the customers of the estimate
+  visits assigned to them, with their totals (they wrote them). Never the customer's link, and never
+  a job (estimators do not open Jobs). Any other proposal, none.
+- **Which job a proposal goes on.** Koala never guesses. A proposal goes on a booked job by itself
+  only when all of this holds: it is for the same ServiceMinder customer as the job's booking; it was
+  accepted on or before the job's first booked day, and after the first day of that customer's
+  previous install in Koala (what was accepted before an earlier install was that install's); the job
+  is an install that takes a quote (an install, a retrofit or insulation, not a return trip or an air
+  sealing day on its own); its address is the booking's house, when both have one; it is not a change
+  order or a proposal bundled into another; and it is the only one. Its accepted change orders and
+  its bundled proposals come with it (a change order not accepted yet is listed, not counted).
+- **Two accepted proposals for one job.** Both show as possible, each with **This is the one**: one
+  tap and it is the job's. Every later update keeps that choice. **Not this job** takes a proposal
+  off a job, and Koala never puts it back there by itself; **This customer's other proposals** lists
+  the rest, each with **Use for this job** (also the way back). Koala works out only its own links
+  again at each update; the owner's and the office's choices stay.
+- **How it reads them.** The first time, and once a day: every open proposal, and every one changed
+  or accepted in the last 180 days. In between, only those changed since the last complete read (with
+  a few hours of overlap, as ServiceMinder's clock and time zone are not documented). Pages of 500,
+  one after another. The list may not carry each proposal's lines; then Koala asks for that proposal's
+  details, for a proposal new to Koala or changed (at most 100 a run, the accepted ones of booked jobs
+  first, then the open ones): the rest come with the next update, and the job says "being read".
+  ServiceMinder's API guidelines: page one after another, never re-read everything on a schedule, back
+  off on errors.
+- **When it runs, and when it fails.** In the same update as the appointments, right after them. A
+  failure there never stops the appointments or changes what they did: the Schedule page says
+  "Proposals last read 10:32 AM" and, when the proposals did not work, what went wrong in plain words.
+  After a failure, an update that starts on its own leaves the proposals alone for a while (5
+  minutes, then longer after each failure in a row, at most 4 hours); **Sync now** always tries.
+- **Test connection** also counts the proposals the first update would bring (how many are open and
+  accepted, how many it would add and change). It saves none and asks for no details.
+- **What Koala keeps.** Each proposal (its ServiceMinder number, customer name and service address,
+  dates, status, title, service, tax and total) and each line as ServiceMinder sends it, with every
+  cost taken out (a line's unit cost is never stored or shown). No email or phone. The audit log gets
+  counts only.
+- **Known limits.** ServiceMinder does not document its status words, so Koala shows them as they
+  are and goes by the accepted date. A proposal deleted in ServiceMinder stays in Koala as it was last
+  read (take it off a job with **Not this job**). The service line's price is its base price plus its
+  unit price times its quantity (0.00 in the owner's sample); a line's total is ServiceMinder's
+  ExtendedTotal. If a total looks wrong against ServiceMinder's own, tell us with the proposal number.
+
 ## What the messages mean
 
 | Message | What to do |
@@ -175,6 +236,9 @@ sees these buttons.
 | Automatic updates are not set up on the server | `SERVICEMINDER_KEY_SECRET` is missing in Vercel (see below). |
 | Not on this copy of the app | A preview (or another copy that shares the live database) never connects, tests or runs updates. Use the live app. |
 | The saved ServiceMinder key cannot be read | `SERVICEMINDER_KEY_SECRET` was changed. Paste the key again (**Replace key**), test, turn on. |
+| The … read of the proposals did not work | ServiceMinder's proposals could not be read this time (the message says why). The appointments came in as usual. Koala tries again with the next update (Sync now tries at once); what it read before stays as it was. |
+| Part of the proposals came in | Some proposals' lines come with the next update (ServiceMinder is read a little at a time), or a list was cut short. Nothing to do. |
+| N accepted proposals could be this job's | Koala does not guess: tap **This is the one** on the proposal that was sold here. Every update keeps it. |
 
 ## Release notes
 
@@ -189,6 +253,12 @@ sees these buttons.
   crew's Complete at the moment an update changes that job's booking no longer fails (before, the
   database stopped one of the two). Nothing else changes for the crews.
 - **The manual import** still works, any time, with the same result.
+- **Proposals from ServiceMinder.** Each update also reads the proposals (see Proposals above): a
+  booked job shows what it was sold for, line by line, the Jobs list its sold price, Estimates the
+  open and accepted ones, and the crew its scope with no price. Release: run
+  `supabase/migrations/20261207000001_serviceminder_proposals.sql` after the sync migration (it adds
+  tables, views and functions only, and writes no appointment, quote, job or booking). No new setting
+  or environment variable: the same key, the same server secret.
 
 ## Setting it up (whoever runs Vercel and Supabase)
 
@@ -203,6 +273,10 @@ sees these buttons.
    `select count(*) from jobs` (8);
    `select count(*) from appointments a where a.kind = 'install' and a.status = 'scheduled' and not exists (select 1 from job_bookings b where b.appointment_id = a.id)` (0);
    `select source, connected, auto_sync from appointment_sync_state` (serviceminder, false, false).
+   Then `20261207000001_serviceminder_proposals.sql` (the proposals: new tables, views and functions
+   only; it writes no appointment, quote, job or booking, and running it twice changes nothing), and
+   check: `select count(*) from serviceminder_proposals` (0);
+   `select source, last_status from serviceminder_proposal_sync` (serviceminder, null: never read yet).
 2. **Vercel → Project → Settings → Environment Variables**, for **Production only, never Preview**:
    previews use the production database, so a preview must never connect, test or run an update
    (it would record its own errors on the live status, or write the live appointments with code that
@@ -317,10 +391,23 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   removed; `keep_removed`, data that cannot tell a cancelled appointment, which books no removed
   appointment again). A download page still being prepared is kept in `appointment_sync_state.pending_download`
   (`{id, rowId, page, queuedAt, asOf}`), and the next update reads on from it.
+- Proposals: `lib/proposals/` (`api.ts` the proposal list and details, `normalize.ts` a proposal as
+  Koala keeps it, totals in whole cents, no cost, `scope.ts` the crew's words and quantities,
+  `sync.ts` the read in an update and the test's count, `status.ts` the words, `data.ts` the pages'
+  reads), called from `runServiceMinderSync` after `update()` and before `appointment_sync_finish`,
+  with the same run id. Database: `supabase/migrations/20261207000001_serviceminder_proposals.sql`
+  (`serviceminder_proposals`, `serviceminder_proposal_lines`, `serviceminder_proposal_urls`,
+  `serviceminder_job_proposals`, `serviceminder_proposal_sync`; `serviceminder_proposals_apply` and
+  `serviceminder_proposals_finish`, which refuse a run that does not hold the lock;
+  `serviceminder_relink`, Koala's links; `serviceminder_job_choice`, the office's;
+  `serviceminder_job_sold` and `crew_serviceminder_scope_view`). The crew API puts each job's scope
+  on `soldScope` for the app that sends `x-koala-crew-scope: serviceminder`, and in the notes for one
+  that does not (`lib/jobs/crewScope.ts`). Tests: `lib/proposals/*.test.ts`,
+  `tests/sql/92_serviceminder_proposals.test.sql`, the end-to-end run's "proposals" steps.
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
   (HTTP 200 errors with a ResultCode, a download not ready yet or ready only minutes after it was
   asked for, paging by RowId, the business's own questions only with `IncludeCustomFields`, a missing
   column, a status column, JSON and zip downloads, the CSV sent as a file to save (application/octet-stream),
-  the appointment list with Skip and Take). The unit tests
+  the appointment list with Skip and Take, and the proposal list and details). The unit tests
   start it on a free port; the end-to-end run serves it under `/serviceminder` on the Supabase
   stand-in (`SERVICEMINDER_API_URL`). The real host is used only in production.
