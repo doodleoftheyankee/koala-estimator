@@ -196,6 +196,8 @@ export interface JobSold {
   soldTotal: number | null;
   /** A proposal on it is being read: its price is not known yet. */
   reading: boolean;
+  /** The job holds a booking (still booked, or any once started) and is not cancelled: only then is a proposal shown on it. */
+  live: boolean;
   error: string | null;
 }
 
@@ -221,7 +223,7 @@ const newest = (a: ProposalView, b: ProposalView) => (b.acceptedOn ?? b.proposal
 
 /** The proposals of a booked job, for its page (owner and office). */
 export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
-  const empty: JobSold = { entries: [], unread: [], possible: [], also: [], noProposal: null, soldTotal: null, reading: false, error: null };
+  const empty: JobSold = { entries: [], unread: [], possible: [], also: [], noProposal: null, soldTotal: null, reading: false, live: true, error: null };
   try {
     const [listed, offers, summary] = await Promise.all([
       db.from('serviceminder_job_listed').select('proposal_id, parent_id, via, choice_id, depth, is_read, gone, refused, in_scope, in_total, counted_on, counted_on_day').eq('job_id', jobId),
@@ -281,6 +283,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       noProposal: sm.data?.no_proposal ?? null,
       soldTotal: sm.data?.sold_total ?? null,
       reading: sm.data?.reading ?? false,
+      live: sm.data !== null,
       error: null,
     };
   } catch (e) {

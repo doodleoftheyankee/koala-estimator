@@ -254,7 +254,7 @@ function Unread({ u }: { u: UnreadEntry }) {
 export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold; today: string }) {
   const mains = sold.entries.filter((e) => e.via === 'root' || e.via === 'office');
   const counted = sold.entries.filter((e) => e.inTotal);
-  const asking = mains.length === 0 && sold.unread.length === 0 && !sold.noProposal;
+  const asking = sold.live && mains.length === 0 && sold.unread.length === 0 && !sold.noProposal;
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -272,6 +272,12 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       </div>
 
       {sold.error ? <p className="text-[15px] font-semibold text-bad">Could not load the proposals: {sold.error}</p> : null}
+
+      {!sold.live && !sold.error ? (
+        <p className="text-[15px] font-medium text-ink-2" data-testid="sold-not-live">
+          This job holds no booking still booked in ServiceMinder (or it is cancelled), so no proposal is shown on it.
+        </p>
+      ) : null}
 
       {sold.unread.map((u) => (
         <Unread key={u.id} u={u} />

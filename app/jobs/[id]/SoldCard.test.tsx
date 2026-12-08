@@ -57,7 +57,7 @@ const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
   ...over,
 });
 
-const sold = (over: Partial<JobSold> = {}): JobSold => ({ entries: [entry()], unread: [], possible: [], also: [], noProposal: null, soldTotal: 4510, reading: false, error: null, ...over });
+const sold = (over: Partial<JobSold> = {}): JobSold => ({ entries: [entry()], unread: [], possible: [], also: [], noProposal: null, soldTotal: 4510, reading: false, live: true, error: null, ...over });
 const render = (s: JobSold) => renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today="2026-12-08" />);
 const CHOICE = '11111111-1111-4111-8111-1111111111c1';
 
@@ -165,6 +165,10 @@ describe('SoldCard', () => {
 
   it('says what there is when nothing is on the job and nothing can be offered', () => {
     expect(render(sold({ entries: [], soldTotal: null }))).toContain('Koala has no accepted ServiceMinder proposal of this customer to offer');
+    // A cancelled job (no booking still booked): no proposal, nothing to ask.
+    const off = render(sold({ entries: [], soldTotal: null, live: false }));
+    expect(off).toContain('This job holds no booking still booked in ServiceMinder (or it is cancelled), so no proposal is shown on it.');
+    expect(off).not.toContain('Koala has no accepted');
   });
 
   it('says when the lines are still being read', () => {
