@@ -11,7 +11,8 @@
 // its notes (lib/jobs/crewBooked.ts forOlderCrewApp).
 //
 // The scope sold in ServiceMinder (crew_serviceminder_scope_view: part, quantity and description of
-// each line of the job's proposals in scope, no price, the hidden lines left out) comes on each job
+// each line of the job's proposals in scope, no price, the hidden lines left out; on a job of two
+// crews, what the signed-in crew's own bookings bring, as its card has its own days) comes on each job
 // (soldScope); a phone on an app that does not show it (no x-koala-crew-scope header) gets it in the
 // notes it shows (lib/jobs/crewScope.ts). Not being able to read it never costs the crew its jobs.
 import { NextResponse } from 'next/server';

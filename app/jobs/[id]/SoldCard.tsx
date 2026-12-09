@@ -10,8 +10,9 @@
 // proposal offers the customer's accepted ones ("Use for this job") and "No proposal for this job";
 // a job with one offers the customer's other accepted ones the same way, without asking. A proposal
 // that cannot count (one ServiceMinder no longer has, or a root it refuses to send) is said and holds
-// nothing back: the job asks exactly when the Jobs list does (serviceminder_job_offers). The office
-// can remove its own choice. The crew reads the scope from the same lines, without a price
+// nothing back: the job asks exactly when the Jobs list does (serviceminder_job_offers). A proposal
+// whose lines ServiceMinder refuses to send says so, its total "Not known", and the job's price is the
+// part Koala knows, said as such (never "being read" for good). The office can remove its own choice. The crew reads the scope from the same lines, without a price
 // (crew_serviceminder_scope_view).
 import { Card, FileText, Icon, Tag, buttonClass } from '@/components/daymark';
 import { formatMoney, plural } from '@/lib/format';
@@ -31,7 +32,7 @@ function linesNote(p: ProposalView): string {
 }
 
 /** A proposal's total for a list: its amount, or why there is none yet. */
-const listTotal = (p: ProposalView) => (p.total !== null ? price(p.total) : p.linesNote === 'gone' ? 'total not known' : 'total being read');
+const listTotal = (p: ProposalView) => (p.total !== null ? price(p.total) : p.linesNote ? 'total not known' : 'total being read');
 
 function when(p: ProposalView, today: string): string {
   if (p.acceptedOn) return `Accepted ${formatYmd(p.acceptedOn, today)}`;
@@ -121,7 +122,7 @@ function Lines({ p }: { p: ProposalView }) {
           </th>
           <DescriptionGap />
           <td className="py-2 text-right text-[17px] font-extrabold whitespace-nowrap tabular-nums text-ink" data-testid="proposal-total">
-            {p.total === null ? (p.linesNote === 'gone' ? 'Not known' : 'Being read') : price(p.total)}
+            {p.total === null ? (p.linesNote ? 'Not known' : 'Being read') : price(p.total)}
           </td>
         </tr>
       </tfoot>
@@ -271,11 +272,21 @@ function whyAsk(sold: JobSold): string {
  * customer's other job, counted once). Never "no quote" for a job sold in ServiceMinder.
  */
 export function SoldFact({ sold, today }: { sold: JobSold | null; today: string }) {
+  const refused = sold?.linesRefused != null ? `ServiceMinder refused to send proposal #${sold.linesRefused}'s lines` : null;
   if (sold?.soldTotal != null) {
     return (
       <span className="flex flex-col gap-1">
         <span>Sold in ServiceMinder</span>
         <span className="gauge-m text-[22px]">{formatMoney(sold.soldTotal, { cents: 'always' })}</span>
+        {refused ? <span className="[overflow-wrap:anywhere]">{`Part only: ${refused}`}</span> : null}
+      </span>
+    );
+  }
+  if (refused && !sold?.reading) {
+    return (
+      <span className="flex flex-col gap-1">
+        <span>Sold in ServiceMinder</span>
+        <span className="[overflow-wrap:anywhere]">{`Total not known: ${refused}`}</span>
       </span>
     );
   }
@@ -315,9 +326,15 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
         <p className="mt-1 text-[15px] font-medium text-ink-2">
           The proposal ServiceMinder says this job was booked from, or the one the office chose. Koala never guesses. The crew sees its scope on their phones, without prices or rebates.
         </p>
-        {sold.soldTotal !== null && counted.length > 1 ? (
+        {sold.soldTotal !== null && counted.length > 1 && sold.linesRefused === null ? (
           <p className="mt-2 text-[17px] font-bold text-ink" data-testid="sold-total">
             Sold price, all told: {price(sold.soldTotal)}
+          </p>
+        ) : null}
+        {sold.linesRefused !== null ? (
+          <p className="mt-2 text-[17px] font-bold text-ink [overflow-wrap:anywhere]" data-testid="sold-total" data-lines-refused={sold.linesRefused}>
+            {sold.soldTotal !== null ? `Known so far: ${price(sold.soldTotal)}. ` : ''}
+            {`ServiceMinder refused to send proposal #${sold.linesRefused}'s lines, so the sold price is not known yet.`}
           </p>
         ) : null}
       </div>

@@ -177,7 +177,9 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   job** says what it was sold for, and its costs use that price for the margin. On **Jobs**, a booked
   job with no quote in Koala shows that price, marked ServiceMinder ("Total being read" while a
   proposal on it is still being read; "Counted on the job of Sun, Dec 13" when its proposal counts on
-  the customer's other job; never "No quote yet" for a job sold in ServiceMinder). On **Estimates**, **From
+  the customer's other job; the part Koala knows, marked "Part only", or "Total not known", when
+  ServiceMinder refuses to send a proposal's lines; never "No quote yet" for a job sold in
+  ServiceMinder). On **Estimates**, **From
   ServiceMinder** lists the open and accepted proposals, newest first, with their totals and a link to
   the job one is on.
 - **What the crew sees.** On the crew's phone, the job has a **Scope** card: each item, how much
@@ -188,6 +190,11 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   that takes money off (a negative amount: a rebate, a "Bonus Rebate" under Sales) never reaches a
   crew as work, even when the office shows its part: showing a part brings back only its lines of
   work. A phone still on the app from before gets the same scope in its notes.
+- **Two crews on one job.** When the attic is booked on Crew A and the crawl space on Crew B at the
+  same house, the two days are one job, and each crew's card has the house on its own days only. The
+  Scope card follows: each crew reads the proposals its own bookings were booked from (and those the
+  office chose for the job), with their change orders. Crew A reads the attic, Crew B the crawl space.
+  A booking with no crew counts as every crew's. The owner and the office read the whole job.
 - **A change order that takes work off.** The customer drops the crawl space walls, or swaps R-38
   for R-49, and accepts a change order in ServiceMinder. Its line that takes money off is then a
   change of scope, not money: the crew reads **Taken off: Closed Cell 2" LP** and the line's words
@@ -196,8 +203,14 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   changes or of an earlier change order of it, that line of work leaves the crew's scope. So a swap
   shows only R-49, and the crawl space walls are no longer work. Only a line of work can be taken
   off: a line of a part about money (Rebate, Sales, Discount and the like, even when the office shows
-  it) or whose words are about money (a rebate, a discount, a credit, a bonus) is money and stays
-  off the crew's scope. When a take-off fits two lines alike (two walls, the same part, amount and
+  it) or whose words are about money (a rebate, a discount, a credit, a bonus, a reduction, an
+  adjustment, a percentage such as "20% Reduction") is money and stays off the crew's scope. A
+  negative line is a take-off only when it reads as scope: it fits a line of work whole, or its words
+  say how much (1050SQFT, 210SQFT). Any other negative line is money, even under the work's own part:
+  "Home Air Sealing -370.00 20% Reduction" leaves the air sealing as work and says nothing of the
+  discount. A change order is a change order even when ServiceMinder books a day from it (the extra
+  half day for the R-49): on the same job it goes with the proposal it changes, so the swap still
+  shows only R-49 and "Taken off: ... R-38". When a take-off fits two lines alike (two walls, the same part, amount and
   size), Koala does not guess which: both stay, and the crew reads what was taken off. A change
   order not accepted yet changes nothing. The owner's and the office's job page shows every line with
   its price, as before. Phones on an older app read the same words ("Taken off: ...").
@@ -298,7 +311,11 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   so once ("… proposal N … Koala asks for its lines again tomorrow"), goes on with the next proposal,
   and asks for that one again at most once a day, after every other proposal. So one bad proposal
   never holds back the others' lines. Meanwhile the job says "ServiceMinder refused to send its
-  lines" and the Schedule page has nothing more to say. Koala stops asking for the rest of that run
+  lines", its total "Not known", and the Schedule page has nothing more to say. A refused proposal
+  is never "being read" for good: the job's price is the part Koala knows ("Known so far" on the job
+  page, "Part only" on the Jobs list), or "Total not known" when that proposal is all the job has,
+  and the Jobs list names it ("ServiceMinder refused to send proposal #N's lines"). Once ServiceMinder
+  sends the lines, the job has its whole price. Koala stops asking for the rest of that run
   only when ServiceMinder as a whole is the problem: it asks Koala to slow down (HTTP 429, or words
   like "too many requests" or "rate limit"; "generate" or "unlimited" are not such words), refuses
   the key, cannot be reached, the time is up, or two proposals in a row fail (it may be down).
@@ -371,6 +388,7 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
 | Proposal links were not read this time | ServiceMinder's appointment list (which names the proposal each booking was booked from) did not answer, or answered part way. The proposals and the appointments came in as usual; the jobs keep the links read before. The next update reads them again. Nothing to do. |
 | Proposal #N is being read | ServiceMinder says this job was booked from a proposal Koala does not have yet (an old one, outside the 180 days). The next update reads it. If ServiceMinder refuses to send it, the job says so and Koala asks again once a day. |
 | ServiceMinder refused to send proposal #N | ServiceMinder says this job was booked from that proposal but will not send it (often it was deleted there). It is not counted and holds nothing back: the job's other proposals count. If it was the job's only one, the job asks: tap **Use for this job** on the one sold here (a corrected proposal), or **No proposal for this job**. Koala asks ServiceMinder again once a day. |
+| ServiceMinder refused to send proposal #N's lines | ServiceMinder lists the proposal (it has it) but will not send its lines, so its price is not known. The job shows the part Koala knows ("Part only", "Known so far"), or "Total not known" when that proposal is all the job has. Koala asks again once a day; once the lines come, the job has its whole price. If it lasts, look at the proposal in ServiceMinder. |
 | Choose the proposal | ServiceMinder does not say which proposal this install was booked from (it was booked by hand), or the one it names cannot count (ServiceMinder no longer has it, or will not send it), and the customer has accepted proposals on no other job. Open the job and tap **Use for this job** on the one sold here, or **No proposal for this job**. Every update keeps it. |
 | That proposal is already on another job | A proposal is put on one job by a tap. Open that job (its day is in the message) and **Remove** it there first, or leave it: a proposal on two jobs counts on the earlier one only. |
 | Counted on the job of … | This proposal is on two jobs (two appointments booked from it, or a job split in two). Its price counts on the earlier job only; its scope is on both crews' cards. On the Jobs list the other job says this instead of a price: it is sold, and not among the jobs without a price. Nothing to do. |
@@ -565,17 +583,22 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   details ServiceMinder refused. A job's proposals are views, nothing stored per job and no trigger:
   `serviceminder_held_bookings` (the bookings each live job holds: still booked, or, once started,
   a day taken off after the Start that is on or before the day of the Start),
-  `serviceminder_job_mains` (the roots of those bookings, of the bookings' customer, and the office's
-  choices on any of them), `serviceminder_job_tree` (with change orders and bundled proposals,
-  `in_scope` once accepted, and `in_total` on the job with the earliest first day only: counted once),
+  `serviceminder_job_main_bookings` (which booking brings which proposal: its root, of the booking's
+  customer, or an office choice made on it) and `serviceminder_job_mains` (the same per job),
+  `serviceminder_job_tree` (with change orders and bundled proposals, a change order named as a root
+  too going with the proposal it changes on the same job, `in_scope` once accepted, `in_total` on the
+  job with the earliest first day only: counted once, `refused` for a root or lines ServiceMinder
+  refused, and `path`),
   and over them `serviceminder_job_listed`, `serviceminder_job_offers` (possible or also: the
   customer's accepted proposals on no live job; a gone proposal or a refused root Koala does not
   have does not hold the office back), `serviceminder_job_summary` (the Jobs list: sold price, being
-  read (a refused root is not), asks, no proposal, `counted_on` and `counted_on_day` when its
-  proposals count only on another job, `refused_proposal`), all three owner and office only, and
-  `crew_serviceminder_scope_view` (in-scope lines, no money, never a negative line as work; what an
-  accepted change order takes off as "Taken off: ..." with `taken_off`, and a line it takes off whole
-  left out; `serviceminder_quantity_words` reads the quantity in a line's words for that);
+  read (a refused root or refused lines are not), asks, no proposal, `counted_on` and
+  `counted_on_day` when its proposals count only on another job, `refused_proposal`,
+  `lines_refused`), all three owner and office only, and `crew_serviceminder_scope_view` (in-scope
+  lines, no money, never a negative line as work; what an accepted change order takes off as scope
+  as "Taken off: ..." with `taken_off`, and a line it takes off whole left out;
+  `serviceminder_quantity_words` reads the quantity in a line's words for that; on a job of two
+  crews, a crew's rows are those its own bookings bring);
   `serviceminder_roots_to_read`, the roots the next update reads with their details;
   `serviceminder_proposals_apply`, `serviceminder_roots_apply` and `serviceminder_proposals_finish`,
   which refuse a run that holds neither lock). The step reads ServiceMinder's appointment list for
@@ -593,13 +616,14 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `tests/sql/92_serviceminder_proposals.test.sql` (saving, roles, totals),
   `tests/sql/93_serviceminder_proposal_roots.test.sql` (ServiceMinder's record),
   `tests/sql/94_serviceminder_proposal_office.test.sql` (the office's tap),
-  `tests/sql/95_serviceminder_proposal_jobs.test.sql` (merges, splits, Complete, cancels, rebooks),
+  `tests/sql/95_serviceminder_proposal_jobs.test.sql` (merges, splits, Complete, cancels, rebooks,
+  each crew's scope on a job of two crews),
   `tests/sql/96_serviceminder_proposal_followers.test.sql` (change orders, bundles, declined and
-  deleted proposals), `tests/sql/97_serviceminder_proposal_held_back.test.sql` (a refused root holds
-  nothing back; a job whose proposal counts on another job says where),
+  deleted proposals), `tests/sql/97_serviceminder_proposal_held_back.test.sql` (a refused root or
+  refused lines hold nothing back; a job whose proposal counts on another job says where),
   `tests/sql/98_serviceminder_proposal_removed_days.test.sql` (a day ServiceMinder no longer books),
   `tests/sql/99_serviceminder_proposal_change_orders.test.sql` (a change order that takes work off or
-  swaps an item: the crew's scope), with `tests/sql/proposal_links_helpers.psql`, and the end-to-end run's
+  swaps an item, booked from or not, and money in a change order: the crew's scope), with `tests/sql/proposal_links_helpers.psql`, and the end-to-end run's
   "proposals" steps.
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
   (HTTP 200 errors with a ResultCode, a download not ready yet or ready only minutes after it was

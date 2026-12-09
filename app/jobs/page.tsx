@@ -62,6 +62,11 @@ interface Row {
   pricedElsewhere: boolean;
   /** A proposal ServiceMinder says the job was booked from, that it refused to send. */
   refusedProposal: number | null;
+  /**
+   * A proposal counted on the job whose lines ServiceMinder refused to send (Koala asks again once a
+   * day): the price is the part Koala knows ("Part only"), or "Total not known".
+   */
+  linesRefused: number | null;
   bookingFlag: BookingFlag | null;
   /** "Tomorrow · 2.5 days", or null with no start date. */
   when: string | null;
@@ -93,6 +98,7 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
     countedOn: countedOn ? (countedOn.day ? formatYmd(countedOn.day, today) : 'another day') : null,
     pricedElsewhere: countedOn !== null,
     refusedProposal: j.noQuote ? (sold?.refused ?? null) : null,
+    linesRefused: !option && j.noQuote ? (sold?.linesRefused ?? null) : null,
     bookingFlag: j.bookingFlag,
     when: j.scheduledStart
       ? `${dayLabel(j.scheduledStart, today)}${j.scheduledDays ? ` · ${num(j.scheduledDays, 1)} ${j.scheduledDays === 1 ? 'day' : 'days'}` : ''}`
@@ -381,7 +387,7 @@ const FLAG_TAG: Record<BookingFlag, string> = { changed_after_start: 'Booking mo
 
 /** "Booked in ServiceMinder", and what needs the office about the booking (icon + word + colour). */
 function BookingTags({ row: r }: { row: Row }) {
-  if (!r.booked && !r.bookingFlag && !r.proposalToChoose && r.refusedProposal === null) return null;
+  if (!r.booked && !r.bookingFlag && !r.proposalToChoose && r.refusedProposal === null && r.linesRefused === null) return null;
   return (
     <span className="mt-1 flex flex-wrap gap-1.5">
       {r.booked ? (
@@ -402,6 +408,11 @@ function BookingTags({ row: r }: { row: Row }) {
       {r.refusedProposal !== null ? (
         <Tag tone="warn" icon={TriangleAlert} wrap>
           {`ServiceMinder refused to send proposal #${r.refusedProposal}`}
+        </Tag>
+      ) : null}
+      {r.linesRefused !== null ? (
+        <Tag tone="warn" icon={TriangleAlert} wrap>
+          {`ServiceMinder refused to send proposal #${r.linesRefused}'s lines`}
         </Tag>
       ) : null}
     </span>
@@ -441,16 +452,19 @@ function Price({ row: r }: { row: Row }) {
       </span>
     );
   }
-  if (price === null) return <span className="text-[15px] font-semibold text-ink-3">{r.totalBeingRead ? 'Total being read' : r.noQuote ? 'No quote yet' : 'No price'}</span>;
+  if (price === null) {
+    const why = r.totalBeingRead ? 'Total being read' : r.linesRefused !== null ? 'Total not known' : r.noQuote ? 'No quote yet' : 'No price';
+    return <span className="text-[15px] font-semibold text-ink-3">{why}</span>;
+  }
   return (
     <span className="inline-flex flex-col items-end gap-1" data-testid={r.soldInServiceMinder ? 'sold-in-serviceminder-price' : undefined}>
       <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
-        <span className="sr-only">{r.soldInServiceMinder ? 'Sold in ServiceMinder for ' : 'Signed price '}</span>
+        <span className="sr-only">{r.soldInServiceMinder ? (r.linesRefused !== null ? 'Sold in ServiceMinder, the part known: ' : 'Sold in ServiceMinder for ') : 'Signed price '}</span>
         {formatMoney(price)}
       </span>
       {r.soldInServiceMinder ? (
         <span aria-hidden="true" className="sign-label text-ink-2 [--sign-size:11px]">
-          ServiceMinder
+          {r.linesRefused !== null ? 'Part only' : 'ServiceMinder'}
         </span>
       ) : null}
     </span>

@@ -3,7 +3,8 @@
 // each proposal came from (ServiceMinder's record, the office's choice); a proposal being read; one
 // counted on another job; the possible ones with "Use for this job" and "No proposal for this job";
 // the office's Remove; an option not chosen marked and left out; a change order not accepted yet said
-// so. Made-up customers only.
+// so; a proposal whose lines ServiceMinder refused (never "Being read" beside "refused"; the job's
+// price is the part Koala knows, said as such). Made-up customers only.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobSold, SoldEntry } from '@/lib/proposals/data';
@@ -57,7 +58,20 @@ const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
   ...over,
 });
 
-const sold = (over: Partial<JobSold> = {}): JobSold => ({ entries: [entry()], unread: [], possible: [], also: [], noProposal: null, soldTotal: 4510, reading: false, countedOn: null, live: true, error: null, ...over });
+const sold = (over: Partial<JobSold> = {}): JobSold => ({
+  entries: [entry()],
+  unread: [],
+  possible: [],
+  also: [],
+  noProposal: null,
+  soldTotal: 4510,
+  reading: false,
+  linesRefused: null,
+  countedOn: null,
+  live: true,
+  error: null,
+  ...over,
+});
 const render = (s: JobSold) => renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today="2026-12-08" />);
 const CHOICE = '11111111-1111-4111-8111-1111111111c1';
 
@@ -181,6 +195,9 @@ describe('SoldCard', () => {
     const refused = render(sold({ entries: [entry({ lines: [], linesRead: false, linesNote: 'refused', total: null })], soldTotal: null }));
     expect(refused).toContain('ServiceMinder refused to send its lines. Koala asks again once a day.');
     expect(refused).not.toContain('The lines come with the next update.');
+    // Never "refused" and "Being read" at once: its total is not known.
+    expect(refused).toMatch(/data-testid="proposal-total"[^>]*>Not known</);
+    expect(refused).not.toContain('Being read');
     const gone = render(
       sold({
         entries: [entry({ lines: [], linesRead: false, linesNote: 'gone', total: null, gone: true, inScope: false, inTotal: false })],
@@ -258,6 +275,26 @@ describe('SoldCard', () => {
     expect(fact(sold({ entries: [], unread: [{ id: 70009, via: 'root', refused: false }], soldTotal: null, reading: true }))).toContain('Total being read');
     expect(fact(sold({ entries: [], soldTotal: null }))).toBe('No quote on this job yet');
     expect(fact(null)).toBe('No quote on this job yet');
+  });
+
+  it("a job one of whose proposals' lines ServiceMinder refused: the part known, said as such, never 'being read' for good", () => {
+    const refused = entry({ id: 70002, title: 'Crawl space', lines: [], linesRead: false, linesNote: 'refused', total: null });
+    const two = sold({ entries: [entry({ total: 2700, title: 'Attic' }), refused], soldTotal: 2700, linesRefused: 70002 });
+    const html = render(two);
+    expect(html).toContain('Known so far: $2,700.00. ServiceMinder refused to send proposal #70002&#x27;s lines, so the sold price is not known yet.');
+    expect(html).not.toContain('Sold price, all told');
+    expect(html).not.toContain('Being read');
+    const fact = (s: JobSold) => renderToStaticMarkup(<>{SoldFact({ sold: s, today: '2026-12-08' })}</>);
+    const part = fact(two);
+    expect(part).toContain('$2,700.00');
+    expect(part).toContain('Part only: ServiceMinder refused to send proposal #70002&#x27;s lines');
+    expect(part).not.toContain('Total being read');
+    // Its only proposal: no price known, said so (never "being read", never "no quote").
+    const none = fact(sold({ entries: [refused], soldTotal: null, linesRefused: 70002 }));
+    expect(none).toContain('Sold in ServiceMinder');
+    expect(none).toContain('Total not known: ServiceMinder refused to send proposal #70002&#x27;s lines');
+    expect(none).not.toContain('being read');
+    expect(none).not.toContain('No quote');
   });
 
   it('shows the sold price, all told, when more than one proposal counts', () => {

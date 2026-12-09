@@ -13,12 +13,18 @@
 --   C. a part taken off (half the crawl space walls, -600.00, the rim joists' amount): both lines of work
 --      stay (no line is taken off whole) and the crew reads what was taken off;
 --   D. money in a change order (a Bonus Rebate under Sales, shown to crews by the office; a rebate; a
---      discount on a line of work): never on the crew's scope, never "Taken off", nothing left out;
+--      discount on a line of work; the sample's "20% Reduction" written under the work's own part; a
+--      goodwill amount in words of its own): never on the crew's scope, never "Taken off", nothing left
+--      out. A change order's negative line is scope only when it reads as scope: it fits a line of work
+--      whole, or its words say how much (1050SQFT); else it is money;
 --   E. a second change order taking off what the first one added: the added line goes;
 --   F. two lines a take-off fits alike: neither is left out (Koala never guesses), the take-off is shown;
 --   G. a swap at no charge (R-38 off, R-49 on, both 2,700.00): only the line the change order changes
 --      goes, never the one it puts on;
---   H. the crawl space walls taken off, then put back by a later change order: the later one is work.
+--   H. the crawl space walls taken off, then put back by a later change order: the later one is work;
+--   I. a swap whose extra day ServiceMinder books from the change order itself (the next day: one job):
+--      the change order is still the change order of the proposal it changes (what it is, not how it
+--      reached the job), so the crew reads R-49 and "Taken off: ... R-38", never both depths as work.
 -- Made-up customers, streets and 555 numbers. Every id here is new: bookings 99xx on a source of their
 -- own (serviceminder.px99), customers PX-9xx, proposals 990xx.
 
@@ -71,6 +77,8 @@ select pg_temp.book('9941', 'PX-941', 9, '18 Sample Court');                    
 select pg_temp.book('9951', 'PX-951', 10, '20 Sample Court');                         -- F
 select pg_temp.book('9961', 'PX-961', 11, '22 Sample Court');                         -- G
 select pg_temp.book('9971', 'PX-971', 12, '24 Sample Court');                         -- H
+select pg_temp.book('9981', 'PX-981', 13, '26 Sample Court');                         -- I: the install ...
+select pg_temp.book('9982', 'PX-981', 14, '26 Sample Court');                         -- I: ... and the R-49 day
 select pg_temp.sync() is not null as booked \gset
 select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(99001, 'PX-901', current_date - 10, pg_temp.sample()),
@@ -89,7 +97,9 @@ select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(99032, 'PX-931', current_date - 1,
              jsonb_build_array(pg_temp.ln(0, 'Sales', -300.00, 'Bonus Rebate (Valid Until 1/31)'),
                                pg_temp.ln(1, 'Air Seal Rebate', -200.00, '20% Reduction'),
-                               pg_temp.ln(2, 'Fiberglass', -150.00, 'Repeat customer discount')),
+                               pg_temp.ln(2, 'Fiberglass', -150.00, 'Repeat customer discount'),
+                               pg_temp.ln(3, 'Home Air Sealing', -370.00, '20% Reduction'),
+                               pg_temp.ln(4, 'Fiberglass', -270.00, 'Goodwill for the late start')),
              '{"change_order_for": 99031}'),
   pg_temp.pr(99041, 'PX-941', current_date - 10, pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT')),
   pg_temp.pr(99042, 'PX-941', current_date - 3, pg_temp.one('Garage Ceiling Batts', 500.00, 'Garage ceiling 300SQFT'), '{"change_order_for": 99041}'),
@@ -105,9 +115,17 @@ select pg_temp.apply(jsonb_build_array(
              '{"change_order_for": 99061}'),
   pg_temp.pr(99071, 'PX-971', current_date - 10, pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT')),
   pg_temp.pr(99072, 'PX-971', current_date - 3, pg_temp.one('Closed Cell 2" LP', -1200.00, 'Take off: crawl space walls 210SQFT'), '{"change_order_for": 99071}'),
-  pg_temp.pr(99073, 'PX-971', current_date - 1, pg_temp.one('Closed Cell 2" LP', 1200.00, 'Put back: crawl space walls 210SQFT'), '{"change_order_for": 99071}')))
+  pg_temp.pr(99073, 'PX-971', current_date - 1, pg_temp.one('Closed Cell 2" LP', 1200.00, 'Put back: crawl space walls 210SQFT'), '{"change_order_for": 99071}'),
+  pg_temp.pr(99081, 'PX-981', current_date - 10,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 2700.00, 'Attic to R-38 1050SQFT'),
+                               pg_temp.ln(1, 'Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT'))),
+  pg_temp.pr(99082, 'PX-981', current_date - 2,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', -2700.00, 'Attic to R-38 1050SQFT'),
+                               pg_temp.ln(1, 'Fiberglass', 3100.00, 'Attic to R-49 1050SQFT')),
+             '{"change_order_for": 99081}')))
   is not null as saved \gset
-select pg_temp.roots('{"9901": 99001, "9911": 99011, "9921": 99021, "9931": 99031, "9941": 99041, "9951": 99051, "9961": 99061, "9971": 99071}')
+select pg_temp.roots('{"9901": 99001, "9911": 99011, "9921": 99021, "9931": 99031, "9941": 99041, "9951": 99051, "9961": 99061, "9971": 99071,
+                       "9981": 99081, "9982": 99082}')
   is not null as r1 \gset
 -- The office shows the "Sales" part on booking cards: its lines of work (the 60.00 baffles) reach the
 -- crew; never a line that takes money off.
@@ -161,11 +179,13 @@ end $$;
 -- D. Money in a change order: never on the crew's scope
 -- ---------------------------------------------------------------------------
 do $$ begin
-  assert pg_temp.state('9931') = '99031:root:counted,99032:change_order:counted | 3860.00 | Residential Retrofit | '
+  assert pg_temp.state('9931') = '99031:root:counted,99032:change_order:counted | 3220.00 | Residential Retrofit | '
        || 'Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | '
        || 'Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | '
        || 'Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT',
-    'a rebate, a Bonus Rebate under Sales (shown) and a discount: in the total, never on the crew''s scope: ' || pg_temp.state('9931');
+    'a rebate, a Bonus Rebate under Sales (shown), a discount, 20% off the air sealing under its own part and a goodwill amount: '
+    || 'in the total, never on the crew''s scope; the air sealing is still work: ' || pg_temp.state('9931');
+  assert pg_temp.crew_rows('9931') !~* '(taken off|reduction|goodwill|%)', 'D: nothing of the money reads as taken off: ' || pg_temp.crew_rows('9931');
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -205,13 +225,26 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- I. The R-49 day booked from the change order itself (one job): still the change order of the attic
+-- ---------------------------------------------------------------------------
+do $$ begin
+  assert pg_temp.job_of('9981') = pg_temp.job_of('9982'), 'I: one job';
+  assert pg_temp.state('9981') = '99081:root:counted,99082:change_order:counted | 4300.00 | '
+       || 'Closed Cell 2" LP Crawl space walls 210SQFT | Taken off: Fiberglass Attic to R-38 1050SQFT | Fiberglass Attic to R-49 1050SQFT',
+    'I: the crew blows R-49 only and reads that R-38 was taken off, as when both days came from the attic: ' || pg_temp.state('9981');
+  assert (select parent_id from serviceminder_job_listed where job_id = pg_temp.job_of('9981') and proposal_id = 99082) = 99081,
+    'I: the owner''s card shows it as the attic''s change order';
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- Never a price; the crew view's columns; nothing else changed
 -- ---------------------------------------------------------------------------
 do $$
 declare t text := pg_temp.crew_text();
 begin
-  assert t !~ '\$' and t !~ '(2700|1600|1850|4510|3310|3100|3910|3860|1200|\.00|(^|\s)-[0-9])' and t !~* '(rebate|discount|price|total|cost|https|customer)',
-    'no price, rebate, discount, total, cost, link or customer anywhere in what a crew reads: ' || t;
+  assert t !~ '\$' and t !~ '(2700|1600|1850|4510|3310|3100|3910|3860|3220|1200|\.00|(^|\s)-[0-9]|%)'
+     and t !~* '(rebate|discount|reduction|goodwill|price|total|cost|https|customer)',
+    'no price, rebate, discount, rate, total, cost, link or customer anywhere in what a crew reads: ' || t;
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
            where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view') = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off',
     'the crew view''s columns: no money column';

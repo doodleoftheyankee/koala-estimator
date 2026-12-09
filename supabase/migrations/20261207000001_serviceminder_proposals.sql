@@ -47,7 +47,9 @@
 --   * A job's proposals (serviceminder_job_mains): the distinct root proposals of the bookings it
 --     holds (a proposal of another customer than the booking's is not one), and the office's
 --     choices on it.
---   * Their change orders and bundled proposals go with them (serviceminder_job_tree). Each one
+--   * Their change orders and bundled proposals go with them (serviceminder_job_tree), a change
+--     order ServiceMinder also names as a booking's root too, on the job of what it changes: a
+--     proposal is on a job as what it is. Each one
 --     counts only once the customer accepted it (its accepted date) and what it hangs on counts:
 --     one declined, not accepted yet, or an alternative the customer did not choose is listed, not
 --     counted, and not on the crew's scope. A proposal ServiceMinder no longer has (gone) is listed
@@ -59,7 +61,9 @@
 --   * A root Koala does not have yet is being read (the job's total waits for it, nothing is
 --     offered meanwhile) until ServiceMinder refuses to send it. Refused, it holds nothing back, as a
 --     proposal ServiceMinder no longer has: listed and said, never counted, and the job asks if it
---     has nothing else. Koala asks for it again once a day; sent, it is the job's as any root.
+--     has nothing else. Koala asks for it again once a day; sent, it is the job's as any root. A
+--     proposal ServiceMinder lists but whose lines it refuses to send holds nothing back either: the
+--     job's sold price is the part Koala knows (lines_refused names it), never "being read" for good.
 --   * Possible (serviceminder_job_offers): a live job with no root proposal (one being read
 --     counts; one gone or refused does not) and no office choice is offered every accepted
 --     proposal of its customer that ServiceMinder still has, is not a change order or bundled
@@ -71,9 +75,11 @@
 --     and the office read (the job page, the Jobs list). crew_serviceminder_scope_view: what a crew
 --     reads (its own jobs' scope: part, quantity, description, never a price; the hidden lines left
 --     out: appointment_hidden_parts, rebates, Sales and other money lines; never a line that takes
---     money off as work). What an accepted change order takes off is scope, not money: the crew
---     reads "Taken off: <part>" with no amount, and a line of work it takes off whole (the same part,
---     amount and quantity, one line only) is left out, so a swap (R-38 for R-49) shows only R-49.
+--     money off as work; on a job of two crews, the scope its own bookings bring). What an accepted
+--     change order takes off as scope (it fits a line of work whole, or says how much) is scope, not
+--     money: the crew reads "Taken off: <part>" with no amount, and a line of work it takes off whole
+--     (the same part, amount and quantity, one line only) is left out, so a swap (R-38 for R-49) shows
+--     only R-49. Any other negative line is money ("20% Reduction"), never on a crew's scope.
 --
 --   * serviceminder_proposal_sync: the proposals' own status (the last read, how it went in plain
 --     words, counts, where the next read of changes starts) and their own lock (an update takes it
@@ -421,20 +427,28 @@ comment on view serviceminder_held_bookings is
   'The bookings each live booked job holds (not cancelled; still booked, or, once the job is started, one taken off after the Start whose day is on or before the day of the Start: its work was begun), with the booking''s ServiceMinder customer and day. For the views below and the server only.';
 revoke all on table serviceminder_held_bookings from public, anon, authenticated;
 
--- Each live job's proposals: the root proposal of each booking it holds (ServiceMinder's record; one
--- Koala does not have yet too; never one of another customer than the booking's), and each office
--- choice on it (proposal_id null: No proposal for this job).
-create or replace view serviceminder_job_mains as
-select distinct h.job_id, r.root_proposal_id as proposal_id, 'root'::text as via, null::uuid as choice_id
+-- Which booking brings which proposal onto its live job: the root proposal of each booking the job
+-- holds (ServiceMinder's record; one Koala does not have yet too; never one of another customer than
+-- the booking's), and each office choice on the bookings it was made on (proposal_id null: No proposal
+-- for this job). A crew on a job of two crews reads the scope its own bookings bring.
+create or replace view serviceminder_job_main_bookings as
+select h.job_id, r.root_proposal_id as proposal_id, 'root'::text as via, null::uuid as choice_id, h.booking_id
   from serviceminder_held_bookings h
   join serviceminder_appointment_roots r on r.booking_id = h.booking_id
   left join serviceminder_proposals p on p.id = r.root_proposal_id
  where r.root_proposal_id is not null
    and (p.id is null or nullif(btrim(p.contact_id), '') is null or h.contact_id is null or btrim(p.contact_id) = h.contact_id)
 union all
-select distinct h.job_id, c.proposal_id, 'office'::text, c.id
+select h.job_id, c.proposal_id, 'office'::text, c.id, h.booking_id
   from serviceminder_job_choices c
   join serviceminder_held_bookings h on h.booking_id = any (c.booking_ids) and h.contact_id = btrim(c.contact_id);
+comment on view serviceminder_job_main_bookings is
+  'Each booking a live job holds and the proposal it brings onto the job: its root proposal (via root), or an office choice made on it (via office; proposal_id null: no proposal for this job). For the views below and the server only.';
+revoke all on table serviceminder_job_main_bookings from public, anon, authenticated;
+
+-- Each live job's proposals: the root proposal of each booking it holds and each office choice on it.
+create or replace view serviceminder_job_mains as
+select distinct m.job_id, m.proposal_id, m.via, m.choice_id from serviceminder_job_main_bookings m;
 comment on view serviceminder_job_mains is
   'Each live job''s proposals: the root proposal of each booking it holds (via root) and the office''s choices on it (via office; proposal_id null: no proposal for this job). For the views below and the server only.';
 revoke all on table serviceminder_job_mains from public, anon, authenticated;
@@ -442,6 +456,12 @@ revoke all on table serviceminder_job_mains from public, anon, authenticated;
 -- Each live job's proposals with their change orders and bundled proposals, whether each is in its
 -- scope (accepted, ServiceMinder still has it, and what it hangs on is in scope), and where it is
 -- counted (the job with the earliest first day among those it is in scope on; a tie: the lowest id).
+-- A proposal is on the job as what it is: a change order of (or one bundled with) a proposal on the
+-- job goes with that proposal, even when ServiceMinder also names it as a booking's root (the extra
+-- day booked from the change order itself). Only when that proposal is itself reached from another on
+-- the job (a loop in ServiceMinder's data) does each stay on its own. Refused: ServiceMinder refused
+-- to send it (a root Koala does not have yet) or its lines (one it lists): Koala asks again once a
+-- day, and it holds nothing back. path: the proposals it hangs on, from the job's own one down to it.
 create or replace view serviceminder_job_tree as
 with recursive m as (
   select distinct on (x.job_id, x.proposal_id) x.job_id, x.proposal_id, x.via, x.choice_id
@@ -461,9 +481,11 @@ with recursive m as (
     join serviceminder_proposals p on p.change_order_for = t.proposal_id or p.bundle_with = t.proposal_id
    where t.depth < 4 and p.gone_at is null and not (p.id = any (t.path))
 ), d as (
-  select distinct on (t.job_id, t.proposal_id) t.job_id, t.proposal_id, t.parent_id, t.via, t.choice_id, t.depth, t.in_scope
+  select distinct on (t.job_id, t.proposal_id) t.job_id, t.proposal_id, t.parent_id, t.via, t.choice_id, t.depth, t.in_scope, t.path
     from t
-   order by t.job_id, t.proposal_id, t.depth, t.in_scope desc, t.parent_id
+   order by t.job_id, t.proposal_id,
+            (t.depth > 0 and not exists (select 1 from t u where u.job_id = t.job_id and u.proposal_id = t.path[1] and u.depth > 0)) desc,
+            t.depth, t.in_scope desc, t.parent_id
 ), f as (
   select h.job_id, min(h.day) as first_day from serviceminder_held_bookings h group by h.job_id
 ), c as (
@@ -475,17 +497,19 @@ with recursive m as (
 select d.job_id, d.proposal_id, d.parent_id, d.via, d.choice_id, d.depth,
        p.id is not null as is_read,
        coalesce(p.gone_at is not null, false) as gone,
-       p.id is null and exists (select 1 from serviceminder_root_refusals r where r.proposal_id = d.proposal_id and r.refused_at is not null) as refused,
+       case when p.id is null then exists (select 1 from serviceminder_root_refusals r where r.proposal_id = d.proposal_id and r.refused_at is not null)
+            else not p.lines_read and p.details_refused_at is not null and p.gone_at is null end as refused,
        d.in_scope,
        d.in_scope and c.job_id = d.job_id as in_total,
        case when d.in_scope and c.job_id <> d.job_id then c.job_id end as counted_on,
        case when d.in_scope and c.job_id <> d.job_id then (select g.first_day from f g where g.job_id = c.job_id) end as counted_on_day,
-       p.total
+       p.total,
+       d.path
   from d
   left join serviceminder_proposals p on p.id = d.proposal_id
   left join c on c.proposal_id = d.proposal_id;
 comment on view serviceminder_job_tree is
-  'Each live job''s proposals (root, office) with their change orders and bundled proposals: read yet, gone, in scope (accepted and still in ServiceMinder, as what it hangs on), counted here (in_total) or on the job with the earliest first day (counted_on). For the views below and the server only.';
+  'Each live job''s proposals (root, office) with their change orders and bundled proposals (one of those named as a root too goes with what it hangs on): read yet, gone, refused (it or its lines: asked for again once a day), in scope (accepted and still in ServiceMinder, as what it hangs on), counted here (in_total) or on the job with the earliest first day (counted_on), and the path it hangs on. For the views below and the server only.';
 revoke all on table serviceminder_job_tree from public, anon, authenticated;
 
 -- What the owner and the office read. (The database's own roles, which run the migrations, the
@@ -534,20 +558,23 @@ grant select on table serviceminder_job_offers to authenticated;
 -- proposal on it is being read, or when nothing counts), being read, whether it asks the office
 -- (possible proposals and no choice), the office's "No proposal for this job", a title; when nothing
 -- counts on it because its proposals count on another job, that job and its first day (counted_on,
--- counted_on_day: sold, never "no quote yet"); and a root ServiceMinder refused to send (Koala does not
--- have it). Being read is a proposal on it Koala does not have yet and ServiceMinder has not refused, or
--- one counted here whose lines are not read: a refused one holds nothing back, as a gone one does.
+-- counted_on_day: sold, never "no quote yet"); a root ServiceMinder refused to send (Koala does not
+-- have it: refused_proposal); and a proposal counted here whose lines ServiceMinder refused to send
+-- (lines_refused: the sold price is then the part Koala knows, or none). Being read is a proposal on
+-- it Koala does not have yet, or one counted here whose lines are not read, that ServiceMinder has not
+-- refused: a refused one holds nothing back, as a gone one does.
 create or replace view serviceminder_job_summary with (security_barrier = true) as
 with j as (
   select distinct h.job_id from serviceminder_held_bookings h
 ), t as (
   select x.job_id,
-         bool_or((not x.is_read and not x.refused) or (x.in_total and x.total is null)) as reading,
+         bool_or(not x.refused and (not x.is_read or (x.in_total and x.total is null))) as reading,
          sum(x.total) filter (where x.in_total) as total,
          count(*) filter (where x.in_total) as counted,
          (array_agg(x.counted_on order by x.counted_on_day, x.counted_on) filter (where x.counted_on is not null))[1] as counted_on,
          min(x.counted_on_day) as counted_on_day,
-         min(x.proposal_id) filter (where x.refused) as refused_proposal
+         min(x.proposal_id) filter (where x.refused and not x.is_read) as refused_proposal,
+         min(x.proposal_id) filter (where x.refused and x.is_read and x.in_total and x.total is null) as lines_refused
     from serviceminder_job_tree x group by x.job_id
 )
 select j.job_id,
@@ -562,11 +589,12 @@ select j.job_id,
          limit 1) as title,
        case when coalesce(t.counted, 0) = 0 then t.counted_on end as counted_on,
        case when coalesce(t.counted, 0) = 0 then t.counted_on_day end as counted_on_day,
-       t.refused_proposal
+       t.refused_proposal,
+       t.lines_refused
   from j left join t on t.job_id = j.job_id
  where current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'));
 comment on view serviceminder_job_summary is
-  'Each live booked job''s ServiceMinder sale in one row: the sold price (null while a proposal on it is being read, or none counts), being read, asks (possible proposals and no choice: Choose the proposal), the office''s no proposal for this job, a title, where its proposals count when none counts on it (counted_on, counted_on_day), and a root ServiceMinder refused to send. Owner and office only. Read only.';
+  'Each live booked job''s ServiceMinder sale in one row: the sold price (null while a proposal on it is being read, or none counts; the part Koala knows when ServiceMinder refused a counted proposal''s lines), being read, asks (possible proposals and no choice: Choose the proposal), the office''s no proposal for this job, a title, where its proposals count when none counts on it (counted_on, counted_on_day), a root ServiceMinder refused to send (refused_proposal), and a counted proposal whose lines it refused to send (lines_refused). Owner and office only. Read only.';
 revoke all on table serviceminder_job_summary from public, anon, authenticated;
 grant select on table serviceminder_job_summary to authenticated;
 
@@ -575,23 +603,30 @@ grant select on table serviceminder_job_summary to authenticated;
 -- out (appointment_hidden_parts, the office's choice for each part; a part never chosen about:
 -- rebates, Sales and other money lines hidden); an option the customer did not choose left out. Only
 -- the jobs the crew reads on its phone. A proposal counted on another job is on this crew's scope too.
+-- On a job of two crews (a booking of another crew still booked, and one of the reader's), a crew reads
+-- the scope its own bookings bring (and those with no crew): the proposals they were booked from or
+-- the office chose on them, with what goes with those; as its card has its own days and parts
+-- (crew_booked_job_view). The owner and the office read the whole job's.
 -- A line that takes money off is never work, whatever the office shows of its part: "shown" brings
 -- back only that part's lines of work. In an accepted change order such a line, of a part of work (not
--- hidden, never a part about money) and with words not about money, takes that work off: the crew
--- reads "Taken off: <part>" and its words, never its amount. When it fits one line of work whole (the
+-- hidden, never a part about money) and with words not about money (a rebate, a discount, a reduction,
+-- a percentage, ...), takes that work off when it reads as scope: it fits one line of work whole (the
 -- same part, the same amount, the same quantity in its words) of the proposal it changes or of an
--- earlier change order of it, that line is no longer the crew's work and is left out. Two lines that
--- fit alike: neither is left out (Koala never guesses), and the crew reads what was taken off.
+-- earlier change order of it, or its words say how much (1050SQFT). Any other is money (20% off the air
+-- sealing written under the work's own part, a goodwill amount): never on the crew's scope. A take-off
+-- reads "Taken off: <part>" and its words, never its amount; the one line of work it fits whole is no
+-- longer the crew's work and is left out. Two lines that fit alike: neither is left out (Koala never
+-- guesses), and the crew reads what was taken off.
 create or replace view crew_serviceminder_scope_view with (security_barrier = true) as
 with ln as (
-  select t.job_id, t.proposal_id, t.parent_id, t.via, l.line_no, l.quantity, l.line_total,
+  select t.job_id, t.proposal_id, t.parent_id, t.via, t.path, l.line_no, l.quantity, l.line_total,
          serviceminder_crew_text(l.part_name) as part,
          serviceminder_crew_text(l.description) as description,
          lower(regexp_replace(btrim(coalesce(l.part_name, '')), '\s+', ' ', 'g')) as part_key,
          serviceminder_quantity_words(l.description) as qty,
          coalesce(l.line_total, 0) < 0 or coalesce(l.unit_price, 0) < 0 as takes_off,
          coalesce(l.part_name, '') ~* '(rebate|sales|discount|fee|deposit|tax|credit|financ|payment)' as money_part,
-         coalesce(l.description, '') ~* '\m(rebate|discount|coupon|promo|incentive|refund|credit|bonus)' as money_words,
+         coalesce(l.description, '') ~* '(\m(rebate|discount|coupon|promo|incentive|refund|credit|bonus|reduction|reduced|adjustment|courtesy|allowance|price|percent)|[0-9]\s*%)' as money_words,
          (select h.hidden from appointment_hidden_parts h
            where lower(regexp_replace(btrim(h.name), '\s+', ' ', 'g')) = lower(regexp_replace(btrim(coalesce(l.part_name, '')), '\s+', ' ', 'g'))
            limit 1) as office_hides
@@ -605,35 +640,63 @@ with ln as (
   -- The lines of work: not hidden (the office's choice for the part, else a part about money is), and
   -- taking nothing off.
   select * from ln where not ln.takes_off and not coalesce(ln.office_hides, ln.money_part)
-), off as (
-  -- What an accepted change order takes off (it is in scope only once accepted, as what it changes).
+), cand as (
+  -- An accepted change order's line that takes something off, of a part of work, with words not about
+  -- money (it is in scope only once accepted, as what it changes).
   select * from ln
    where ln.via = 'change_order' and ln.takes_off and ln.part_key <> ''
      and not coalesce(ln.office_hides, false) and not ln.money_part and not ln.money_words
-), gone as (
-  -- The one line of work each take-off fits whole, among what was there when it was written: the
-  -- proposal it changes and that proposal's earlier change orders (a lower ServiceMinder Id).
-  select o.job_id, min(w.proposal_id) as proposal_id, min(w.line_no) as line_no
-    from off o
+), fits as (
+  -- Each line of work it fits whole, among what was there when it was written: the proposal it changes
+  -- and that proposal's earlier change orders (a lower ServiceMinder Id).
+  select o.job_id, o.proposal_id as off_id, o.line_no as off_line, w.proposal_id, w.line_no
+    from cand o
     join work w on w.job_id = o.job_id
                and (w.proposal_id = o.parent_id or (w.via = 'change_order' and w.parent_id = o.parent_id and w.proposal_id < o.proposal_id))
                and w.part_key = o.part_key and w.line_total = -o.line_total and w.qty is not distinct from o.qty
-   group by o.job_id, o.proposal_id, o.line_no
+), off as (
+  -- What it takes off, when it reads as scope: it fits a line of work whole, or its words say how much.
+  select o.* from cand o
+   where o.qty is not null or exists (select 1 from fits f where f.job_id = o.job_id and f.off_id = o.proposal_id and f.off_line = o.line_no)
+), gone as (
+  -- The one line of work each take-off fits whole.
+  select f.job_id, min(f.proposal_id) as proposal_id, min(f.line_no) as line_no
+    from fits f
+   group by f.job_id, f.off_id, f.off_line
   having count(*) = 1
+), lines_out as (
+  select w.job_id, w.proposal_id, w.via, w.path, w.line_no, w.part, w.quantity, w.description, false as taken_off
+    from work w
+   where not exists (select 1 from gone g where g.job_id = w.job_id and g.proposal_id = w.proposal_id and g.line_no = w.line_no)
+  union all
+  select o.job_id, o.proposal_id, o.via, o.path, o.line_no, 'Taken off: ' || o.part, abs(o.quantity)::numeric(14,4), o.description, true
+    from off o
+   where o.part is not null
+), own_only as (
+  -- The jobs of two crews the reading crew reads its own part of: another crew's booking still booked,
+  -- and one of the reader's (or with no crew). Never for the owner or the office.
+  select j.job_id
+    from (select distinct ln.job_id from ln) j
+   where not has_role('owner', 'office')
+     and exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                  where b.job_id = j.job_id and booking_is_active(a) and not booking_after_work(j.job_id, a)
+                    and a.crew_id is not null
+                    and not exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id))
+     and exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                  where b.job_id = j.job_id and booking_is_active(a) and not booking_after_work(j.job_id, a)
+                    and (a.crew_id is null or exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id)))
 )
 select x.job_id, x.proposal_id,
        case x.via when 'root' then 0 when 'office' then 0 when 'bundled' then 1 else 2 end as sort,
        x.line_no, x.part, x.quantity, x.description, x.taken_off
-  from (select w.job_id, w.proposal_id, w.via, w.line_no, w.part, w.quantity, w.description, false as taken_off
-          from work w
-         where not exists (select 1 from gone g where g.job_id = w.job_id and g.proposal_id = w.proposal_id and g.line_no = w.line_no)
-        union all
-        select o.job_id, o.proposal_id, o.via, o.line_no, 'Taken off: ' || o.part, abs(o.quantity)::numeric(14,4), o.description, true
-          from off o
-         where o.part is not null) x
- where x.part is not null or x.description is not null;
+  from lines_out x
+ where (x.part is not null or x.description is not null)
+   and (not exists (select 1 from own_only o where o.job_id = x.job_id)
+        or exists (select 1 from serviceminder_job_main_bookings mb join appointments a on a.id = mb.booking_id
+                    where mb.job_id = x.job_id and mb.proposal_id = any (x.path)
+                      and (a.crew_id is null or exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id))));
 comment on view crew_serviceminder_scope_view is
-  'The scope sold in ServiceMinder as a crew reads it: each in-scope line''s part, quantity and description, no price, no total, no link; hidden lines (rebates, Sales, money lines, the office''s choices) and options not chosen left out, and never a line that takes money off. What an accepted change order takes off is said ("Taken off: <part>", taken_off), with no amount, and a line of work it takes off whole is left out. A crew reads its own jobs (as on crew_booked_job_view); owner and office every job. Read only.';
+  'The scope sold in ServiceMinder as a crew reads it: each in-scope line''s part, quantity and description, no price, no total, no link; hidden lines (rebates, Sales, money lines, the office''s choices) and options not chosen left out, and never a line that takes money off. What an accepted change order takes off as scope (it fits a line of work whole, or says how much) is said ("Taken off: <part>", taken_off), with no amount, and a line of work it takes off whole is left out. A crew reads its own jobs (as on crew_booked_job_view), on a job of two crews the scope its own bookings bring; owner and office every job, whole. Read only.';
 revoke all on table crew_serviceminder_scope_view from anon, authenticated;
 grant select on table crew_serviceminder_scope_view to authenticated;
 

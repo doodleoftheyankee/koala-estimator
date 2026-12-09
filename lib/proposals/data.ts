@@ -192,10 +192,15 @@ export interface JobSold {
   also: ProposalView[];
   /** The office said there is no proposal for this job: its choice (for Remove). */
   noProposal: string | null;
-  /** What was sold, all told: null while a proposal on it is being read, or when none counts. */
+  /**
+   * What was sold, all told: null while a proposal on it is being read, or when none counts. With
+   * linesRefused, the part Koala knows (or null when it knows none).
+   */
   soldTotal: number | null;
   /** A proposal on it is being read: its price is not known yet. */
   reading: boolean;
+  /** A proposal counted on it whose lines ServiceMinder refused to send (Koala asks again once a day): its price is not known. */
+  linesRefused: number | null;
   /** Nothing counts on it because its proposals count on another job: that job and its first day (sold, never "no quote yet"). */
   countedOn: { jobId: string; day: string | null } | null;
   /** The job holds a booking (still booked, or once started a day whose work was begun) and is not cancelled: only then is a proposal shown on it. */
@@ -228,8 +233,9 @@ const summaryRow = z.object({
   counted_on: z.guid().nullable().optional(),
   counted_on_day: text,
   refused_proposal: bigId.nullable().optional(),
+  lines_refused: bigId.nullable().optional(),
 });
-const SUMMARY_SELECT = 'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal';
+const SUMMARY_SELECT = 'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused';
 /** Where a job's proposals count when none counts on it. */
 const countedOnOf = (r: z.infer<typeof summaryRow> | null) => (r?.counted_on ? { jobId: r.counted_on, day: r.counted_on_day } : null);
 
@@ -238,7 +244,19 @@ const newest = (a: ProposalView, b: ProposalView) => (b.acceptedOn ?? b.proposal
 
 /** The proposals of a booked job, for its page (owner and office). */
 export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
-  const empty: JobSold = { entries: [], unread: [], possible: [], also: [], noProposal: null, soldTotal: null, reading: false, countedOn: null, live: true, error: null };
+  const empty: JobSold = {
+    entries: [],
+    unread: [],
+    possible: [],
+    also: [],
+    noProposal: null,
+    soldTotal: null,
+    reading: false,
+    linesRefused: null,
+    countedOn: null,
+    live: true,
+    error: null,
+  };
   try {
     const [listed, offers, summary] = await Promise.all([
       db.from('serviceminder_job_listed').select('proposal_id, parent_id, via, choice_id, depth, is_read, gone, refused, in_scope, in_total, counted_on, counted_on_day').eq('job_id', jobId),
@@ -298,6 +316,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       noProposal: sm.data?.no_proposal ?? null,
       soldTotal: sm.data?.sold_total ?? null,
       reading: sm.data?.reading ?? false,
+      linesRefused: sm.data?.lines_refused ?? null,
       countedOn: countedOnOf(sm.data),
       live: sm.data !== null,
       error: null,
@@ -312,7 +331,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
 // ---------------------------------------------------------------------------
 
 export interface JobSoldSummary {
-  /** What was sold, all told (null while a proposal on it is being read, or none counts). */
+  /** What was sold, all told (null while a proposal on it is being read, or none counts; with linesRefused, the part Koala knows). */
   total: number | null;
   /** The job's proposal's title or service, for the row. */
   title: string | null;
@@ -326,6 +345,8 @@ export interface JobSoldSummary {
   countedOn: { jobId: string; day: string | null } | null;
   /** A proposal ServiceMinder says the job was booked from, that it refused to send (Koala asks again once a day). */
   refused: number | null;
+  /** A proposal counted on the job whose lines ServiceMinder refused to send: the total is only the part Koala knows. */
+  linesRefused: number | null;
 }
 
 /** Each listed job's ServiceMinder sale (owner and office); an empty map when it cannot be read. */
@@ -338,7 +359,16 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
       const rows = z.array(summaryRow).safeParse(res.data ?? []);
       if (res.error || !rows.success) continue;
       for (const r of rows.data) {
-        out.set(r.job_id, { total: r.sold_total, title: r.title, toChoose: r.asks, reading: r.reading, none: !!r.no_proposal, countedOn: countedOnOf(r), refused: r.refused_proposal ?? null });
+        out.set(r.job_id, {
+          total: r.sold_total,
+          title: r.title,
+          toChoose: r.asks,
+          reading: r.reading,
+          none: !!r.no_proposal,
+          countedOn: countedOnOf(r),
+          refused: r.refused_proposal ?? null,
+          linesRefused: r.lines_refused ?? null,
+        });
       }
     }
   } catch {

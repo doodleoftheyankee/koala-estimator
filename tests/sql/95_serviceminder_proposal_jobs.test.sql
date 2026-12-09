@@ -6,14 +6,17 @@
 -- and the proposals. Per job: what is listed, the Jobs list's price and prompt, the crew's scope; no
 -- appointment, quote, job or booking row changes from the proposals (md5).
 --   A. two installs made one job (ServiceMinder moves one next to the other), then Split again;
---   B. two crews on one job, Crew A taps Complete: Crew B's later day is a job of its own;
+--   B. two crews on one job, each crew's scope its own booking's proposal (as each crew's card has its own
+--      days and parts); Crew A taps Complete: Crew B's later day is a job of its own;
 --   C. a second crew booked from the same proposal: listed on both, counted once, on both crews' scope;
 --   D. ServiceMinder cancels the install: nothing on a cancelled job;
 --   E. cancelled and booked again from the same proposal: the new install's;
 --   F. cancelled and booked again by hand: the office is asked;
 --   G. a booking moved to another house of the same customer: ServiceMinder's record stays;
 --   H. a started job whose later day ServiceMinder cancels: the job keeps its proposal;
---   I. two jobs made one where one half's root is still being read: no total until it is read.
+--   I. two jobs made one where one half's root is still being read: no total until it is read;
+--   J. two crews on one job on the same day, each booked from its own proposal: each crew's scope its own;
+--   K. two crews on one job booked by hand: the office's choice for the job is on both crews' scope.
 -- Made-up customers, streets and 555 numbers. Every id here is new: bookings 95xx on a source of their
 -- own (serviceminder.px95), customers PX-5xx, proposals 950xx.
 
@@ -34,6 +37,18 @@ select set_config('px.source', 'serviceminder.px95', false), set_config('px.offi
        set_config('px.crew_b_id', 'e9500000-0000-0000-0000-00000000000b', false) \gset
 \ir proposal_links_helpers.psql
 
+-- What the office reads of the job's scope (the whole job's), signed in.
+create function pg_temp.office_scope(p_ext text) returns text language plpgsql as $$
+declare v text;
+begin
+  perform pg_temp.as_user(current_setting('px.office'));
+  set local role authenticated;
+  select coalesce(string_agg(part || coalesce(' ' || description, ''), ' | ' order by sort, proposal_id, line_no), '(none)') into v
+    from crew_serviceminder_scope_view where job_id = pg_temp.job_of(p_ext);
+  reset role;
+  return v;
+end $$;
+
 select pg_temp.book('9501', 'PX-501', 10, '10 Sample Court');          -- A: the attic
 select pg_temp.book('9502', 'PX-501', 30, '10 Sample Court');          -- A: the crawl space
 select pg_temp.book('9503', 'PX-503', 0, '12 Sample Court');           -- B: Crew A today
@@ -48,6 +63,10 @@ select pg_temp.book('9513', 'PX-513', -1, '24 Sample Court');          -- H: yes
 select pg_temp.book('9514', 'PX-513', 0, '24 Sample Court');           -- H: ... and today
 select pg_temp.book('9515', 'PX-515', 25, '26 Sample Court');          -- I: the attic
 select pg_temp.book('9516', 'PX-515', 45, '26 Sample Court');          -- I: the crawl space
+select pg_temp.book('9517', 'PX-517', 2, '28 Sample Court');           -- J: Crew A ...
+select pg_temp.book('9518', 'PX-517', 2, '28 Sample Court', 'B');      -- J: ... and Crew B, the same day
+select pg_temp.book('9519', 'PX-519', 3, '30 Sample Court');           -- K: Crew A ...
+select pg_temp.book('9520', 'PX-519', 3, '30 Sample Court', 'B');      -- K: ... and Crew B, booked by hand
 select pg_temp.sync() is not null as booked \gset
 select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(95001, 'PX-501', current_date - 10, pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT')),
@@ -60,9 +79,13 @@ select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(95008, 'PX-510', current_date - 8, pg_temp.one('Fiberglass', 1500.00, 'Attic 600SQFT')),
   pg_temp.pr(95009, 'PX-512', current_date - 8, pg_temp.one('Fiberglass', 1300.00, 'Attic 500SQFT')),
   pg_temp.pr(95010, 'PX-513', current_date - 12, pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT')),
-  pg_temp.pr(95011, 'PX-515', current_date - 12, pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT')))) as saved \gset
+  pg_temp.pr(95011, 'PX-515', current_date - 12, pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT')),
+  pg_temp.pr(95013, 'PX-517', current_date - 12, pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT')),
+  pg_temp.pr(95014, 'PX-517', current_date - 11, pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT')),
+  pg_temp.pr(95015, 'PX-519', current_date - 12, pg_temp.one('Fiberglass', 1900.00, 'Attic 800SQFT')))) as saved \gset
 select pg_temp.roots('{"9501": 95001, "9502": 95002, "9503": 95003, "9504": 95004, "9505": 95005, "9506": 95005, "9507": 95006,
-                       "9508": 95007, "9510": 95008, "9512": 95009, "9513": 95010, "9514": 95010, "9515": 95011, "9516": 95012}') is not null as r1 \gset
+                       "9508": 95007, "9510": 95008, "9512": 95009, "9513": 95010, "9514": 95010, "9515": 95011, "9516": 95012,
+                       "9517": 95013, "9518": 95014, "9519": 0, "9520": 0}') is not null as r1 \gset
 select set_config('px.rows', pg_temp.rows_md5(), false) \gset
 
 -- ---------------------------------------------------------------------------
@@ -96,6 +119,10 @@ end $$;
 do $$ begin
   assert pg_temp.job_of('9503') = pg_temp.job_of('9504'), 'one job of two crews';
   assert pg_temp.listed('9503') = '95003:root:counted,95004:root:counted' and pg_temp.jobs_row('9503') = '3900.00', 'both proposals';
+  -- Each crew has the house on its own day only (crew_booked_job_view), and the scope of its own booking only.
+  assert pg_temp.scope('9503', 'A') = 'Fiberglass Attic 1050SQFT', 'Crew A''s scope is its own booking''s: ' || pg_temp.scope('9503', 'A');
+  assert pg_temp.scope('9503', 'B') = 'Closed Cell 2" LP Crawl space walls 210SQFT', 'Crew B''s scope is its own booking''s: ' || pg_temp.scope('9503', 'B');
+  assert pg_temp.office_scope('9503') = 'Fiberglass Attic 1050SQFT | Closed Cell 2" LP Crawl space walls 210SQFT', 'the office reads the whole job''s';
 end $$;
 select pg_temp.crew('9503', true) is not null as completed_b \gset
 select set_config('px.rows', pg_temp.rows_md5(), false) \gset
@@ -178,6 +205,29 @@ select pg_temp.apply(jsonb_build_array(pg_temp.pr(95012, 'PX-515', current_date 
 do $$ begin
   assert pg_temp.state('9515') = '95011:root:counted,95012:root:counted | 3900.00 | Fiberglass Attic 1050SQFT | Closed Cell 2" LP Crawl space walls 210SQFT',
     'read: both: ' || pg_temp.state('9515');
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- J. Two crews on the same day, each booked from its own proposal
+-- ---------------------------------------------------------------------------
+do $$ begin
+  assert pg_temp.job_of('9517') = pg_temp.job_of('9518'), 'J: one job';
+  assert pg_temp.listed('9517') = '95013:root:counted,95014:root:counted' and pg_temp.jobs_row('9517') = '3900.00', 'J: both on the job, both counted';
+  assert pg_temp.scope('9517', 'A') = 'Fiberglass Attic 1050SQFT' and pg_temp.scope('9518', 'B') = 'Closed Cell 2" LP Crawl space walls 210SQFT',
+    'J: each crew its own: ' || pg_temp.scope('9517', 'A') || ' / ' || pg_temp.scope('9518', 'B');
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- K. Two crews on one job booked by hand: the office's choice is the whole job's
+-- ---------------------------------------------------------------------------
+do $$ begin
+  assert pg_temp.job_of('9519') = pg_temp.job_of('9520'), 'K: one job';
+  assert pg_temp.scope('9519', 'A') = '(none)' and pg_temp.scope('9520', 'B') = '(none)' and pg_temp.offers('9519') = 'possible:95015', 'K: the office is asked';
+end $$;
+select pg_temp.use('9519', 95015) is not null as used_k \gset
+do $$ begin
+  assert pg_temp.scope('9519', 'A') = 'Fiberglass Attic 800SQFT' and pg_temp.scope('9520', 'B') = 'Fiberglass Attic 800SQFT',
+    'K: the office chose it for the job: on both crews'' scope: ' || pg_temp.scope('9519', 'A') || ' / ' || pg_temp.scope('9520', 'B');
   assert pg_temp.counted_once(), 'no proposal counted twice';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed by the proposals';
 end $$;

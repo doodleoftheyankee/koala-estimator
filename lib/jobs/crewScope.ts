@@ -2,7 +2,8 @@
 // crew_serviceminder_scope_view (part, quantity, description; no price, no total; the hidden lines
 // and every line that takes money off, a rebate or a discount, already left out, whatever the office
 // shows of its part; what an accepted change order took off said as "Taken off: <part>", taken_off,
-// and the line of work it took off whole left out), in order, put on the crew app's jobs (soldScope).
+// and the line of work it took off whole left out; on a job of two crews, only what the reading crew's
+// own bookings bring), in order, put on the crew app's jobs (soldScope).
 // Every text goes through the price rule again (scopeWords). A phone still on an app that does not
 // show the sold scope (it does not send CREW_APP_SCOPE_HEADER) gets it in the notes it shows, so its
 // crew still reads it; an app that shows it but does not know the takenOff mark reads the words. Pure.

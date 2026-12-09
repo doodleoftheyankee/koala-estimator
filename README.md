@@ -150,7 +150,9 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    rebooks need no rule of their own. A proposal on two jobs is counted once (on the earlier job; the
    other says where). The owner's first Test connection says how many installs name their proposal.
    An accepted change order that takes work off changes the crew's scope too: the crew reads
-   "Taken off: ..." with no amount, and a line taken off whole leaves the scope.
+   "Taken off: ..." with no amount, and a line taken off whole leaves the scope. A discount in a
+   change order stays money. On a job of two crews, each crew reads the scope of its own bookings.
+   A proposal whose lines ServiceMinder refuses to send is named; the job shows the part Koala knows.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.
 
