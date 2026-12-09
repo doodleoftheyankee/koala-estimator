@@ -151,13 +151,18 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    other says where). The owner's first Test connection says how many installs name their proposal.
    An accepted change order that takes work off changes the crew's scope too: the crew reads
    "Taken off: ..." with no amount, and a line taken off whole leaves the scope. A discount in a
-   change order stays money. On a job of two crews, each crew reads the scope of its own bookings
-   (a day booked by hand reads the whole job's; the office's choice is every crew's; a day whose link
+   change order stays money (a take-off line written with the part alone fits on the part and the
+   amount). On a job of two crews, each crew reads the scope of its own bookings (a crew whose own
+   days were all booked by hand reads the whole job's; a day by hand beside its own named day, or a
+   day with no crew, adds no other crew's work; the office's choice is every crew's; a day whose link
    is not read yet brings nothing until it is). A booking whose link the update could not read yet
    waits ("being read"): neither its job nor the customer's other jobs ask or offer meanwhile. Koala says
    "being read" only when an update will read it: before the owner connects ServiceMinder (and after
    a disconnect, or with automatic updates off) the jobs show as they did before proposals were read,
-   nothing asks, and what was read before stays as it was read, said plainly.
+   nothing asks, and what was read before stays as it was read, said plainly. When the read of the
+   links does not work (the first time, or twice in a row after it did), nothing waits: the job says
+   it could not be read and asks the office. Each update reads the links first, whatever the
+   proposals do.
    A proposal whose lines ServiceMinder refuses to send is named; the job shows the part Koala knows.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.

@@ -71,6 +71,7 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   reading: false,
   linksReading: false,
   customerLinksReading: false,
+  linksNotRead: false,
   linesRefused: null,
   notRead: null,
   countedOn: null,
@@ -155,6 +156,28 @@ describe('SoldCard', () => {
     const asked = render(sold({ entries: [], soldTotal: null }));
     expect(asked).not.toContain('proposal-link-being-read');
     expect(asked).toContain('ServiceMinder does not say which proposal this install was booked from.');
+  });
+
+  it('when the read of where bookings came from does not work: says plainly it could not be read, never "being read", and asks the office (the tap works)', () => {
+    // Updates run, but their read of ServiceMinder's appointment list does not get through (serviceminder_links_read).
+    const offer = entry({ id: 70110, title: 'Attic', via: 'root', inScope: false, inTotal: false });
+    const html = render(sold({ entries: [], soldTotal: null, linksNotRead: true, possible: [offer] }));
+    expect(html).toContain('Koala could not read which proposal this install was booked from: the automatic updates do not get through ServiceMinder’s appointment list right now.');
+    expect(html).not.toMatch(/being read/i);
+    expect(html).not.toContain('ServiceMinder does not say');
+    expect(html).toContain('Use for this job');
+    expect(html).toContain('No proposal for this job');
+    // No accepted proposal to offer: said the same way, and No proposal for this job is not offered without a question.
+    const none = render(sold({ entries: [], soldTotal: null, linksNotRead: true }));
+    expect(none).toContain('Koala could not read which proposal this install was booked from');
+    expect(none).toContain('Koala has no accepted ServiceMinder proposal of this customer to offer.');
+    // A job with a proposal of its own (another day of it read): says it beside its sale, asks nothing.
+    const own = render(sold({ linksNotRead: true }));
+    expect(own).toContain('data-testid="proposal-link-not-read"');
+    expect(own).toContain('Koala could not read which proposal one install of this job was booked from');
+    expect(own).not.toMatch(/being read/i);
+    // No update reads ServiceMinder: nothing of it is said (the server says false then).
+    expect(render(sold({ entries: [], soldTotal: null, updating: false }))).not.toContain('could not read');
   });
 
   it("while the customer's other install's link is being read: says so, asks nothing and offers nothing; its own sale stays", () => {

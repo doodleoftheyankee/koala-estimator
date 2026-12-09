@@ -25,6 +25,11 @@
 --   I. a swap whose extra day ServiceMinder books from the change order itself (the next day: one job):
 --      the change order is still the change order of the proposal it changes (what it is, not how it
 --      reached the job), so the crew reads R-49 and "Taken off: ... R-38", never both depths as work.
+--   J. the crawl space walls taken off by a line with the part and the exact amount but no words: it
+--      fits the one line of work of that part and amount whole (3,310.00; the crew reads "Taken off:
+--      Closed Cell 2\" LP" and no longer the crawl space walls; the rim joists stay);
+--   K. the same, with words that do not repeat the size ("Customer removed crawl space walls");
+--   L. a swap whose take-off line has no words (R-38 off, R-49 on at 3,400.00): the crew reads R-49 only.
 -- Made-up customers, streets and 555 numbers. Every id here is new: bookings 99xx on a source of their
 -- own (serviceminder.px99), customers PX-9xx, proposals 990xx.
 
@@ -79,6 +84,9 @@ select pg_temp.book('9961', 'PX-961', 11, '22 Sample Court');                   
 select pg_temp.book('9971', 'PX-971', 12, '24 Sample Court');                         -- H
 select pg_temp.book('9981', 'PX-981', 13, '26 Sample Court');                         -- I: the install ...
 select pg_temp.book('9982', 'PX-981', 14, '26 Sample Court');                         -- I: ... and the R-49 day
+select pg_temp.book('9991', 'PX-991', 15, '28 Sample Court');                         -- J
+select pg_temp.book('9992', 'PX-992', 16, '30 Sample Court');                         -- K
+select pg_temp.book('9993', 'PX-993', 17, '32 Sample Court');                         -- L
 select pg_temp.sync() is not null as booked \gset
 select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(99001, 'PX-901', current_date - 10, pg_temp.sample()),
@@ -122,10 +130,20 @@ select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(99082, 'PX-981', current_date - 2,
              jsonb_build_array(pg_temp.ln(0, 'Fiberglass', -2700.00, 'Attic to R-38 1050SQFT'),
                                pg_temp.ln(1, 'Fiberglass', 3100.00, 'Attic to R-49 1050SQFT')),
-             '{"change_order_for": 99081}')))
+             '{"change_order_for": 99081}'),
+  pg_temp.pr(99091, 'PX-991', current_date - 10, pg_temp.sample()),
+  pg_temp.pr(99092, 'PX-991', current_date - 2, jsonb_build_array(pg_temp.ln(0, 'Closed Cell 2" LP', -1200.00)), '{"change_order_for": 99091}'),
+  pg_temp.pr(99093, 'PX-992', current_date - 10, pg_temp.sample()),
+  pg_temp.pr(99094, 'PX-992', current_date - 2, pg_temp.one('Closed Cell 2" LP', -1200.00, 'Customer removed crawl space walls'),
+             '{"change_order_for": 99093}'),
+  pg_temp.pr(99095, 'PX-993', current_date - 10, pg_temp.one('Fiberglass', 2700.00, 'Install fiberglass blown-in to R-38 1050SQFT')),
+  pg_temp.pr(99096, 'PX-993', current_date - 2,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', -2700.00),
+                               pg_temp.ln(1, 'Fiberglass', 3400.00, 'Install fiberglass blown-in to R-49 1050SQFT')),
+             '{"change_order_for": 99095}')))
   is not null as saved \gset
 select pg_temp.roots('{"9901": 99001, "9911": 99011, "9921": 99021, "9931": 99031, "9941": 99041, "9951": 99051, "9961": 99061, "9971": 99071,
-                       "9981": 99081, "9982": 99082}')
+                       "9981": 99081, "9982": 99082, "9991": 99091, "9992": 99093, "9993": 99095}')
   is not null as r1 \gset
 -- The office shows the "Sales" part on booking cards: its lines of work (the 60.00 baffles) reach the
 -- crew; never a line that takes money off.
@@ -237,13 +255,34 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- J, K, L. A take-off line whose words do not say the size: the part and the exact amount
+-- ---------------------------------------------------------------------------
+do $$ begin
+  assert pg_temp.state('9991') = '99091:root:counted,99092:change_order:counted | 3310.00 | Residential Retrofit | '
+       || 'Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | '
+       || 'Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | '
+       || 'Taken off: Closed Cell 2" LP',
+    'J: a take-off line with no words: the crawl space walls are no work of the crew''s, the rim joists stay: ' || pg_temp.state('9991');
+  assert pg_temp.crew_rows('9991') like '%' || E'\nTaken off: Closed Cell 2" LP / 1 / taken off',
+    'J: the crew''s row says taken off, with no amount: ' || pg_temp.crew_rows('9991');
+  assert pg_temp.state('9992') = '99093:root:counted,99094:change_order:counted | 3310.00 | Residential Retrofit | '
+       || 'Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | '
+       || 'Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | '
+       || 'Taken off: Closed Cell 2" LP Customer removed crawl space walls',
+    'K: words that do not repeat the size: the same: ' || pg_temp.state('9992');
+  assert pg_temp.state('9993') = '99095:root:counted,99096:change_order:counted | 3400.00 | '
+       || 'Taken off: Fiberglass | Fiberglass Install fiberglass blown-in to R-49 1050SQFT',
+    'L: a swap whose take-off line has no words: the crew blows R-49 only: ' || pg_temp.state('9993');
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- Never a price; the crew view's columns; nothing else changed
 -- ---------------------------------------------------------------------------
 do $$
 declare t text := pg_temp.crew_text();
 begin
   assert t !~ '\$' and t !~ '(2700|1600|1850|4510|3310|3100|3910|3860|3220|1200|\.00|(^|\s)-[0-9]|%)'
-     and t !~* '(rebate|discount|reduction|goodwill|price|total|cost|https|customer)',
+     and t !~* '(rebate|discount|reduction|goodwill|price|total|cost|https|link customer|px-9)',
     'no price, rebate, discount, rate, total, cost, link or customer anywhere in what a crew reads: ' || t;
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
            where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view') = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off',

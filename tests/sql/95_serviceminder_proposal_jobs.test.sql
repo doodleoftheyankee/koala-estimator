@@ -22,7 +22,10 @@
 --   M. the same with Crew A's day cancelled after its Start: Crew B's scope tomorrow stays its own;
 --   N. the office's choice on a job booked by hand, then a second crew's day added by hand: on both crews'
 --      scope, no second tap;
---   O. one crew's day booked from the proposal, the other's by hand: the day by hand reads the job's scope.
+--   O. one crew's day booked from the proposal, the other's by hand: the day by hand reads the job's scope;
+--   P. two crews on one day, each booked from its own proposal; ServiceMinder adds Crew A a second day by
+--      hand: Crew A's scope stays its own (its own day names its proposal), never Crew B's;
+--   Q. the same with a cleanup day booked by hand with no crew: each crew's scope stays its own.
 -- Made-up customers, streets and 555 numbers. Every id here is new: bookings 95xx on a source of their
 -- own (serviceminder.px95), customers PX-5xx, proposals 950xx.
 
@@ -339,6 +342,47 @@ do $$ begin
   assert pg_temp.scope('9530', 'A') = pg_temp.office_scope('9530') and pg_temp.scope('9531', 'B') = pg_temp.office_scope('9530'),
     'O: the other way round: ' || pg_temp.scope('9530', 'A');
   assert pg_temp.offers('9528') = '(none)' and pg_temp.offers('9530') = '(none)', 'O: nothing to ask';
+  assert pg_temp.counted_once(), 'no proposal counted twice';
+  assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed by the proposals';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- P, Q. Two crews on one day, each booked from its own proposal; then a day booked by hand: for Crew A (P), or
+--    with no crew yet (Q). A crew whose own day names its proposal reads that one only: a day by hand adds
+--    nothing of the other crew's. A day with no crew is no crew's own: it brings what it names (none here).
+-- ---------------------------------------------------------------------------
+select pg_temp.book('9532', 'PX-532', 5, '42 Sample Court', 'A');      -- P: the attic, from 95023
+select pg_temp.book('9533', 'PX-532', 5, '42 Sample Court', 'B');      -- P: the crawl space, from 95024
+select pg_temp.book('9535', 'PX-535', 5, '44 Sample Court', 'A');      -- Q: the attic, from 95025
+select pg_temp.book('9536', 'PX-535', 5, '44 Sample Court', 'B');      -- Q: the crawl space, from 95026
+select pg_temp.sync() is not null as booked_p \gset
+select pg_temp.roots('{"9532": 95023, "9533": 95024, "9535": 95025, "9536": 95026}') is not null as roots_p \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(95023, 'PX-532', current_date - 10, pg_temp.one('Fiberglass', 2700.00, 'Attic R-49 1050SQFT')),
+  pg_temp.pr(95024, 'PX-532', current_date - 9, pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT')),
+  pg_temp.pr(95025, 'PX-535', current_date - 10, pg_temp.one('Fiberglass', 2700.00, 'Attic R-49 1050SQFT')),
+  pg_temp.pr(95026, 'PX-535', current_date - 9, pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT')))) is not null as saved_p \gset
+do $$ begin
+  assert pg_temp.job_of('9532') = pg_temp.job_of('9533') and pg_temp.job_of('9535') = pg_temp.job_of('9536'), 'P, Q: one job each';
+  assert pg_temp.scope('9532', 'A') = 'Fiberglass Attic R-49 1050SQFT' and pg_temp.scope('9533', 'B') = 'Closed Cell 2" LP Crawl space walls 210SQFT',
+    'P: each crew its own: ' || pg_temp.scope('9532', 'A') || ' / ' || pg_temp.scope('9533', 'B');
+end $$;
+select pg_temp.book('9534', 'PX-532', 6, '42 Sample Court', 'A');      -- P: the attic runs over: a second day for Crew A, by hand
+select pg_temp.book('9537', 'PX-535', 6, '44 Sample Court', 'none');   -- Q: a cleanup day by hand, no crew yet
+select pg_temp.sync() is not null as booked_p2 \gset
+select pg_temp.roots('{"9534": 0, "9537": 0}') is not null as roots_p2 \gset
+select set_config('px.rows', pg_temp.rows_md5(), false) \gset
+do $$ begin
+  assert pg_temp.job_of('9534') = pg_temp.job_of('9532') and pg_temp.job_of('9537') = pg_temp.job_of('9535'), 'P, Q: the day by hand is on the same job';
+  assert pg_temp.listed('9532') = '95023:root:counted,95024:root:counted' and pg_temp.jobs_row('9532') = '3900.00', 'P: the job''s proposals, as before';
+  assert pg_temp.scope('9532', 'A') = 'Fiberglass Attic R-49 1050SQFT',
+    'P: Crew A''s second day by hand brings nothing of Crew B''s: ' || pg_temp.scope('9532', 'A');
+  assert pg_temp.scope('9533', 'B') = 'Closed Cell 2" LP Crawl space walls 210SQFT', 'P: Crew B''s stays its own: ' || pg_temp.scope('9533', 'B');
+  assert pg_temp.office_scope('9532') = 'Fiberglass Attic R-49 1050SQFT | Closed Cell 2" LP Crawl space walls 210SQFT', 'P: the office reads the whole job''s';
+  assert pg_temp.scope('9535', 'A') = 'Fiberglass Attic R-49 1050SQFT',
+    'Q: a day with no crew brings nothing of Crew B''s to Crew A: ' || pg_temp.scope('9535', 'A');
+  assert pg_temp.scope('9536', 'B') = 'Closed Cell 2" LP Crawl space walls 210SQFT',
+    'Q: nor of Crew A''s to Crew B: ' || pg_temp.scope('9536', 'B');
   assert pg_temp.counted_once(), 'no proposal counted twice';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed by the proposals';
 end $$;

@@ -20,6 +20,7 @@ import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
 import { NOT_HERE, WAITING_KEEPS, type SyncWords } from '@/lib/appointments/sync/status';
 import { formatShortDateTime, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
+import { linksPreviewWords } from '@/lib/proposals/previewWords';
 import type { TeamOption } from '@/lib/office/appointmentImport';
 import { Problems, Removed, Rows } from './ImportScreen';
 import {
@@ -323,31 +324,17 @@ export function TestPreview({ test, again = null }: { test: Tested; again?: Turn
           </Banner>
         )
       ) : null}
-      {test.proposalLinks ? (
-        test.proposalLinks.ok ? (
-          <Banner
-            tone={test.proposalLinks.installs > 0 && test.proposalLinks.named === 0 ? 'warn' : 'info'}
-            live={false}
-            title={`${test.proposalLinks.named} of ${plural(test.proposalLinks.installs, 'install')} ${test.proposalLinks.installs === 1 ? 'names its' : 'name their'} ${SOURCE_LABEL} proposal`}
-          >
-            <span data-testid="serviceminder-test-links">
-              {`${test.proposalLinks.named} of ${plural(test.proposalLinks.installs, 'install')} on these days ${test.proposalLinks.installs === 1 ? 'names its' : 'name their'} ${SOURCE_LABEL} proposal. On their jobs, Koala shows that proposal: what was sold and the crew's scope. `}
-              {test.proposalLinks.named < test.proposalLinks.installs
-                ? `For ${plural(test.proposalLinks.installs - test.proposalLinks.named, 'install')} booked without one, the job asks the office to choose the proposal (one tap), or to say there is none. Koala never guesses.`
-                : 'Nothing for the office to choose.'}
-              {test.proposalLinks.complete ? '' : ` Not every appointment could be read: ${test.proposalLinks.incomplete ?? 'the rest come with the updates.'}`}
-            </span>
-          </Banner>
-        ) : test.proposalLinks.notChecked ? (
-          <Banner tone="info" live={false} title="Which proposal each install was booked from was not checked">
-            {`${test.proposalLinks.error} The test itself went through. Each update reads it as usual.`}
-          </Banner>
-        ) : (
-          <Banner tone="warn" live={false} title="Which proposal each install was booked from could not be read">
-            {`${test.proposalLinks.error} The appointments are not affected. Until it can be read, each job asks the office to choose its proposal.`}
-          </Banner>
-        )
-      ) : null}
+      {test.proposalLinks
+        ? (() => {
+            // Said as the jobs will then do it: with the proposals read or not (lib/proposals/previewWords.ts).
+            const w = linksPreviewWords(test.proposalLinks, test.proposals ?? null);
+            return (
+              <Banner tone={w.tone} live={false} title={w.title}>
+                <span data-testid={test.proposalLinks.ok ? 'serviceminder-test-links' : 'serviceminder-test-links-problem'}>{w.text}</span>
+              </Banner>
+            );
+          })()
+        : null}
       {test.empty ? (
         <Banner tone="warn" live={false} title={`${SOURCE_LABEL} sent no appointments for these days`}>
           {test.empty}

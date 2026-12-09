@@ -39,20 +39,26 @@ import 'server-only';
 //     down: both wait a day). A complete full read that no longer lists a proposal it would have
 //     (open, accepted in its window, or one whose details were refused): ServiceMinder no longer has
 //     it (gone, said once); it is not asked for again unless ServiceMinder lists it again.
-//  3. Where each booking came from: ServiceMinder's appointment list for the update's days
-//     (appointments/query, pages of 500 while a page is full) names, for each appointment, the
-//     customer proposal it was booked from (RootProposalId). Kept with serviceminder_roots_apply: a
-//     job's proposals are the roots of the bookings it holds (a view in the database; Koala never
-//     guesses). Asked for after the proposal lists, within the same budget; when ServiceMinder asks
-//     Koala to slow down (or refuses the key) no details are asked for after it. Its failure fails
-//     nothing else: the jobs keep the roots read before, and the read says the links were not read.
-//     A root Koala does not have yet (older than the window, or not listed) is read with its details,
-//     first in the queue, within the same limit; one ServiceMinder refuses waits a day.
+//  0. Where each booking came from, first, whatever the proposal lists do: ServiceMinder's
+//     appointment list for the update's days (appointments/query, pages of 500 while a page is full)
+//     names, for each appointment, the customer proposal it was booked from (RootProposalId). Kept
+//     with serviceminder_roots_apply: a job's proposals are the roots of the bookings it holds (a view
+//     in the database; Koala never guesses). Within the same budget. When ServiceMinder asks Koala to
+//     slow down for it (or refuses the key), nothing more is asked this update. Its failure fails
+//     nothing else: the jobs keep the roots read before, and the read says the links were not read
+//     (serviceminder_proposals_finish counts it: a job says a link is being read only while that read
+//     works). A root Koala does not have yet (older than the window, or not listed) is read with its
+//     details, first in the queue, within the same limit; one ServiceMinder refuses waits a day. When
+//     ServiceMinder refuses its proposal lists (not when it is down or busy), the details are still
+//     asked for: a root it will not send either is said once and holds nothing back, never "being
+//     read" for good; the read is recorded as failed.
 //  4. Saved through serviceminder_proposals_apply (the server, for the update holding the lock);
 //     then serviceminder_proposals_finish records what happened in plain words (counts only in the
 //     audit log).
 // After a failure, an update that starts on its own skips the proposals for a while (5 minutes,
-// doubled after each failure in a row, at most 4 hours); Sync now always tries. Nothing here throws.
+// doubled after each failure in a row, at most 4 hours), but still reads where each booking came from
+// (recorded on its own: the proposals' status stays), unless ServiceMinder asked Koala to slow down or
+// refused the key; Sync now always tries. Nothing here throws.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BUSINESS_TIME_ZONE, businessDate } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
@@ -89,6 +95,8 @@ export interface ProposalSyncState {
   last_status: 'ok' | 'partial' | 'failed' | null;
   last_finished_at: string | null;
   failures: number;
+  /** What the last failure was (busy, bad_key, ...): after busy or a refused key, a backoff asks for nothing. */
+  last_error_kind?: string | null;
 }
 
 export interface StoredProposal {
@@ -186,7 +194,8 @@ export interface ProposalCounts extends ApplyCounts {
 /** serviceminder_proposals_finish's p_result. Counts and plain words only. */
 export interface ProposalRunResult {
   status: 'ok' | 'partial' | 'failed';
-  mode: 'full' | 'changes';
+  /** roots: only where each booking came from was read (the proposals wait after failures): the proposals' own status stays. */
+  mode: 'full' | 'changes' | 'roots';
   /** Every list was read whole: the next read of changes starts from this one. */
   complete: boolean;
   /** A complete full read. */
@@ -252,10 +261,13 @@ export interface ProposalStepInput {
 }
 
 /**
- * Not read: waiting after failures (backoff), another update still reading them (busy), or the
- * appointments took nearly all of this update's time (no_time). Else what was read and recorded.
+ * Not read: waiting after failures (backoff: where each booking came from is still read, roots),
+ * another update still reading them (busy), or the appointments took nearly all of this update's time
+ * (no_time). Else what was read and recorded.
  */
-export type ProposalStepOutcome = { ran: false; why: 'backoff' | 'busy' | 'no_time' } | { ran: true; result: ProposalRunResult; recorded: boolean };
+export type ProposalStepOutcome =
+  | { ran: false; why: 'backoff' | 'busy' | 'no_time'; roots?: ProposalRunResult }
+  | { ran: true; result: ProposalRunResult; recorded: boolean };
 
 const SM = 'ServiceMinder';
 
@@ -419,9 +431,21 @@ export async function runProposalsStep(input: ProposalStepInput): Promise<Propos
   }
   if (input.trigger !== 'now' && state?.last_status === 'failed' && state.last_finished_at) {
     if (input.now.getTime() - at(state.last_finished_at) < backoffMs(state.failures)) {
-      // Not read this time: the proposals' lock is let go at once.
-      await store.release(input.run).catch(() => false);
-      return { ran: false, why: 'backoff' };
+      // The proposals wait. Where each booking came from is still read (a job says its link is being
+      // read only while that read works), unless ServiceMinder asked Koala to slow down or refused the
+      // key: then nothing is asked, and the proposals' lock is let go at once.
+      if (state.last_error_kind === 'busy' || state.last_error_kind === 'bad_key') {
+        await store.release(input.run).catch(() => false);
+        return { ran: false, why: 'backoff' };
+      }
+      const roots = await readRootsAlone(input, tz, clock);
+      try {
+        if (!(await store.finish(input.run, roots))) await store.release(input.run).catch(() => false);
+      } catch (e) {
+        console.error(`[proposals sync] the proposal links could not be recorded: ${e instanceof Error ? e.name : 'error'}`);
+        await store.release(input.run).catch(() => false);
+      }
+      return { ran: false, why: 'backoff', roots };
     }
   }
   const mode = readMode(state, input.keySavedAt, input.now);
@@ -447,20 +471,44 @@ async function read(
   const deadline = clock() + Math.min(input.deps.budgetMs ?? PROPOSALS_BUDGET_MS, input.budgetMs ?? Infinity);
   const api: ProposalApiDeps = { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline };
   const base = { mode, complete: false, full: false, changes_from: null, key_saved_at: input.keySavedAt } as const;
-  const failed = (kind: string, error: string): ProposalRunResult => ({ ...base, status: 'failed', counts: null, error_kind: kind, error });
 
-  const g = await gather(input.apiKey, readQueries(mode, state, input.now, tz), api);
-  if (g.error && g.found.size === 0) {
-    return failed(g.error.kind, g.error.kind === 'bad_key' ? `${g.error.message} The appointments are not affected.` : g.error.message);
+  // Where each booking came from, first (see the header): whatever the proposal lists do, and before
+  // the details, so a root Koala does not have yet is read in this update. Its failure fails nothing
+  // else. ServiceMinder asked Koala to slow down (or refused the key) for it: nothing more is asked.
+  const roots = await readRoots(input, api, tz);
+  const zero: ProposalCounts = {
+    listed: 0,
+    added: 0,
+    changed: 0,
+    unchanged: 0,
+    linked: 0,
+    possible: 0,
+    details: 0,
+    details_left: 0,
+    details_refused: 0,
+    details_waiting: 0,
+    gone: 0,
+    roots_read: roots.read,
+    roots_listed: roots.listed,
+    roots_named: roots.named,
+    roots_left: 0,
+  };
+  // A failure recorded with what was read of where each booking came from (the links).
+  const failed = (kind: string, error: string): ProposalRunResult => ({ ...base, status: 'failed', counts: zero, error_kind: kind, error });
+  if (roots.stop) {
+    return failed(roots.stop.kind, `${roots.why ?? roots.stop.message} The proposals were not read either: Koala asks ${SM} for nothing more this update. The appointments are not affected.`);
   }
 
-  // Where each booking came from (see the header): kept before the details, so a root Koala does not
-  // have yet is read in this update. Its failure fails nothing else. ServiceMinder asked Koala to slow
-  // down (or refused the key) for the lists: nothing more is asked this update.
+  const g = await gather(input.apiKey, readQueries(mode, state, input.now, tz), api);
+  // The lists failed whole. ServiceMinder down, busy or the key refused: nothing more is asked. It
+  // refused them (its answer, not its trouble): the details are still asked for, so a root it will
+  // not send either is said once and holds nothing back; the read is recorded as failed.
+  const listsFailed = g.error !== null && g.found.size === 0 ? g.error : null;
+  if (listsFailed && listsFailed.kind !== 'refused') {
+    return failed(listsFailed.kind, listsFailed.kind === 'bad_key' ? `${listsFailed.message} The appointments are not affected.` : listsFailed.message);
+  }
+  // ServiceMinder asked Koala to slow down (or refused the key) for a list: no details now.
   const listStop = g.error && (g.error.kind === 'busy' || g.error.kind === 'bad_key') ? g.error.message : null;
-  const roots: RootsRead = listStop
-    ? { read: false, listed: 0, named: 0, why: rootsNotRead(listStop), stop: listStop }
-    : await readRoots(input, api, tz);
 
   let stored: Map<number, StoredProposal>;
   let jobContacts: Set<string>;
@@ -534,8 +582,8 @@ async function read(
   // Every request counts toward the run's limit and is spaced from the one before, refused or not.
   let asked = 0;
   let details = 0;
-  // ServiceMinder asked Koala to slow down (or refused the key) for where bookings came from: no details now.
-  let stopped: string | null = roots.stop;
+  // ServiceMinder asked Koala to slow down (or refused the key) for a list: no details now.
+  let stopped: string | null = listStop;
   let lastRefusal: string | null = null;
   let failedInARow = 0;
   const refused: number[] = [];
@@ -603,23 +651,7 @@ async function read(
   const complete = g.complete && !g.error;
 
   // Saved in parts; the last part counts the jobs with a proposal and those that ask (also when nothing came).
-  const counts: ProposalCounts = {
-    listed: 0,
-    added: 0,
-    changed: 0,
-    unchanged: 0,
-    linked: 0,
-    possible: 0,
-    details,
-    details_left: left,
-    details_refused: 0,
-    details_waiting: 0,
-    gone: 0,
-    roots_read: roots.read,
-    roots_listed: roots.listed,
-    roots_named: roots.named,
-    roots_left: rootsLeft,
-  };
+  const counts: ProposalCounts = { ...zero, details, details_left: left, roots_left: rootsLeft };
   let goneIds: number[] = [];
   try {
     const parts: NormalizedProposal[][] = [];
@@ -658,21 +690,34 @@ async function read(
   counts.gone = goneIds.length;
 
   const why = [
-    g.error ? `${SM}'s proposal list failed part way: ${g.error.message}` : null,
+    listsFailed ? listsFailed.message : g.error ? `${SM}'s proposal list failed part way: ${g.error.message}` : null,
     !g.error && g.incomplete ? g.incomplete : null,
     left ? `${plural(left, "proposal's lines", "proposals' lines")} come with the next update (${SM} is read a little at a time).` : null,
     rootsLeft ? `${plural(rootsLeft, 'proposal a booking was', 'proposals bookings were')} booked from ${rootsLeft === 1 ? 'is' : 'are'} read with the next update; the job says "being read" meanwhile.` : null,
-    stopped && (left || rootsLeft) && stopped !== roots.stop ? `The last one asked: ${stopped}` : null,
+    stopped && (left || rootsLeft) && stopped !== listStop ? `The last one asked: ${stopped}` : null,
     refusedNow.length === 1 ? `${lastRefusal} Koala asks for its lines again tomorrow.` : null,
     refusedNow.length > 1 ? `${SM} did not send the details of ${refusedNow.length} proposals (${someIds(refusedNow)}): Koala asks for their lines again tomorrow. The last one: ${lastRefusal}` : null,
     goneIds.length === 1 ? `${SM} no longer has proposal ${goneIds[0]}: Koala stops reading it and counts it on no job.` : null,
     goneIds.length > 1 ? `${SM} no longer has ${goneIds.length} proposals (${someIds(goneIds)}): Koala stops reading them and counts them on no job.` : null,
     roots.why,
   ].filter(Boolean);
-  const kind = g.error ? 'incomplete' : left || rootsLeft ? 'lines_left' : refusedNow.length ? 'details_refused' : goneIds.length ? 'proposals_gone' : roots.why ? 'roots_unread' : 'incomplete';
+  const kind = listsFailed
+    ? listsFailed.kind
+    : g.error
+      ? 'incomplete'
+      : left || rootsLeft
+        ? 'lines_left'
+        : refusedNow.length
+          ? 'details_refused'
+          : goneIds.length
+            ? 'proposals_gone'
+            : roots.why
+              ? 'roots_unread'
+              : 'incomplete';
   return {
     mode,
-    status: why.length ? 'partial' : 'ok',
+    // The lists refused whole: failed (an update that starts on its own waits), with what was read.
+    status: listsFailed ? 'failed' : why.length ? 'partial' : 'ok',
     complete,
     full: complete && mode === 'full',
     changes_from: complete && !rereadLater ? input.asOf : null,
@@ -692,7 +737,7 @@ interface RootsRead {
   /** Why not (plain words), or null. */
   why: string | null;
   /** ServiceMinder asked Koala to slow down, or refused the key: no more requests this update. */
-  stop: string | null;
+  stop: { kind: string; message: string } | null;
 }
 
 /** The update's days, as the appointment update covered them. */
@@ -713,7 +758,7 @@ async function readRoots(input: ProposalStepInput, api: ProposalApiDeps, tz: str
   const notRead = rootsNotRead;
   const r = await queryAppointmentRoots(input.apiKey, rootDays(input, tz), api);
   if (!r.ok) {
-    const stop = r.error.kind === 'busy' || r.error.kind === 'bad_key' ? r.error.message : null;
+    const stop = r.error.kind === 'busy' || r.error.kind === 'bad_key' ? r.error : null;
     return { read: false, listed: 0, named: 0, why: notRead(r.error.message), stop };
   }
   const list = [...r.roots].map(([appointment_id, root_proposal_id]) => ({ appointment_id, root_proposal_id }));
@@ -724,6 +769,44 @@ async function readRoots(input: ProposalStepInput, api: ProposalApiDeps, tz: str
   } catch (e) {
     return { read: false, listed: list.length, named: 0, why: notRead(`Koala could not save them (${e instanceof Error ? e.message : String(e)}).`), stop: null };
   }
+}
+
+/**
+ * Where each booking came from, alone: an update that starts on its own while the proposals wait after
+ * failures. Recorded on its own (mode roots): the proposals' status, counts and failures stay as they
+ * are. Never throws.
+ */
+async function readRootsAlone(input: ProposalStepInput, tz: string, clock: () => number): Promise<ProposalRunResult> {
+  const deadline = clock() + Math.min(input.deps.budgetMs ?? PROPOSALS_BUDGET_MS, input.budgetMs ?? Infinity);
+  const roots = await readRoots(input, { baseUrl: input.api.baseUrl, fetch: input.api.fetch, now: clock, deadline }, tz);
+  const counts: ProposalCounts = {
+    listed: 0,
+    added: 0,
+    changed: 0,
+    unchanged: 0,
+    linked: 0,
+    possible: 0,
+    details: 0,
+    details_left: 0,
+    details_refused: 0,
+    details_waiting: 0,
+    gone: 0,
+    roots_read: roots.read,
+    roots_listed: roots.listed,
+    roots_named: roots.named,
+    roots_left: 0,
+  };
+  return {
+    status: roots.why ? 'partial' : 'ok',
+    mode: 'roots',
+    complete: false,
+    full: false,
+    changes_from: null,
+    key_saved_at: input.keySavedAt,
+    counts,
+    error_kind: roots.why ? 'roots_unread' : null,
+    error: roots.why,
+  };
 }
 
 /**
@@ -828,7 +911,7 @@ export function supabaseProposalStore(db: SupabaseClient): ProposalStore {
       (must(
         await db
           .from('serviceminder_proposal_sync')
-          .select('changes_from, full_at, key_saved_at, last_status, last_finished_at, failures')
+          .select('changes_from, full_at, key_saved_at, last_status, last_finished_at, failures, last_error_kind')
           .eq('source', 'serviceminder')
           .maybeSingle(),
       ) as ProposalSyncState | null) ?? null,

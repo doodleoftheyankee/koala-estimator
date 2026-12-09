@@ -201,6 +201,8 @@ function fakeStore(log: string[] = []): Fake {
     finish: async (run, r) => {
       f.log.push('proposals.finish');
       f.finished.push({ run, result: r });
+      // As serviceminder_proposals_finish: only the links' read (the proposals wait): their own status stays.
+      if (r.mode === 'roots') return true;
       const s = f.state;
       f.state = {
         changes_from: r.complete && r.status !== 'failed' && r.changes_from ? r.changes_from : (s?.changes_from ?? null),
@@ -209,6 +211,7 @@ function fakeStore(log: string[] = []): Fake {
         last_status: r.status,
         last_finished_at: new Date(clock.t).toISOString(),
         failures: r.status === 'failed' ? (s?.failures ?? 0) + 1 : 0,
+        last_error_kind: r.error_kind,
       };
       return true;
     },
@@ -459,9 +462,13 @@ describe('runProposalsStep', () => {
     expect(store.applied).toHaveLength(0);
     expect(store.state).toMatchObject({ failures: 1, last_status: 'failed' });
     clock.t += 60_000;
-    expect(await step({ trigger: 'open' })).toEqual({ ran: false, why: 'backoff' });
-    // Not read: the proposals' lock is let go at once.
-    expect(store.log.at(-1)).toBe('proposals.release');
+    mock.state.calls.length = 0;
+    // The proposals wait; where each booking came from is still read, and recorded on its own.
+    expect(await step({ trigger: 'open' })).toMatchObject({ ran: false, why: 'backoff', roots: { mode: 'roots', status: 'ok', counts: { roots_read: true } } });
+    expect(proposalCalls()).toHaveLength(0);
+    expect(mock.state.calls.map((c) => c.path)).toEqual(['/api/appointments/query']);
+    expect(store.log.at(-1)).toBe('proposals.finish');
+    expect(store.state).toMatchObject({ failures: 1, last_status: 'failed' });
     expect(backoffMs(1)).toBe(5 * 60_000);
     expect(backoffMs(3)).toBe(20 * 60_000);
     expect(backoffMs(20)).toBe(4 * 60 * 60_000);
@@ -857,14 +864,14 @@ describe('where each booking came from', () => {
     store.appointments = new Set(['90003', '90004', '90006', '90007']);
   });
 
-  it("reads the appointment list for the update's days after the proposal lists, and keeps each root: 0, null and missing name none", async () => {
+  it("reads the appointment list for the update's days first, and keeps each root: 0, null and missing name none", async () => {
     mock.set({ csv: CSV, roots: { '90003': 70001, '90004': 0, '90006': null, '90099': 70005 } });
     const out = await step({ window: { start: '2026-11-24', end: '2027-06-06' } });
     expect(rootCalls().map((c) => c.body)).toEqual([{ FromDate: '2026-11-24', ThroughDate: '2027-06-07', Skip: 0, Take: 500 }]);
-    // After the lists, before the details.
+    // First (whatever the proposal lists do), so before the details too.
     const paths = mock.state.calls.map((c) => c.path);
-    expect(paths.indexOf('/api/appointments/query')).toBeGreaterThan(paths.lastIndexOf('/api/proposal/query'));
-    expect(paths.indexOf('/api/appointments/query')).toBeLessThan(paths.indexOf('/api/proposal/details'));
+    expect(paths[0]).toBe('/api/appointments/query');
+    expect(paths.indexOf('/api/appointments/query')).toBeLessThan(paths.indexOf('/api/proposal/query'));
     expect([...store.roots]).toEqual([
       ['90003', 70001],
       ['90004', null],
@@ -942,26 +949,71 @@ describe('where each booking came from', () => {
     expect(store.stored.get(70001)).toMatchObject({ lines_read: true });
   });
 
-  it('ServiceMinder asking Koala to slow down for a proposal list: nothing more is asked that update (no appointment list, no details)', async () => {
+  it('ServiceMinder asking Koala to slow down for a proposal list: no details are asked after it (the links were read first)', async () => {
     mock.set({ csv: CSV, roots: { '90003': 70001 } });
     let lists = 0;
     const busyOnSecond: typeof fetch = async (url, init) =>
       String(url).includes('/api/proposal/query') && ++lists === 2 ? new Response('Too Many Requests', { status: 429 }) : fetch(url, init);
     const out = await step({ api: { baseUrl, fetch: busyOnSecond, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
-    expect(rootCalls()).toHaveLength(0);
+    expect(rootCalls()).toHaveLength(1);
+    expect(store.roots.get('90003')).toBe(70001);
     expect(details()).toEqual([]);
-    expect(out.ran && out.result).toMatchObject({ status: 'partial', complete: false, counts: { roots_read: false, details: 0 } });
+    expect(out.ran && out.result).toMatchObject({ status: 'partial', complete: false, counts: { roots_read: true, details: 0 } });
     expect(out.ran && out.result.error).toContain('ServiceMinder asked Koala to slow down');
   });
 
-  it('ServiceMinder asking Koala to slow down for the appointment list: no details are asked after it', async () => {
+  it('ServiceMinder asking Koala to slow down for the appointment list: nothing more is asked that update', async () => {
     mock.set({ csv: CSV, roots: { '90003': 70001 } });
     const slow: typeof fetch = async (url, init) => (String(url).includes('/api/appointments/query') ? new Response('Too Many Requests', { status: 429 }) : fetch(url, init));
     const out = await step({ api: { baseUrl, fetch: slow, now: () => clock.t, sleep: async (ms) => void (clock.t += ms) } });
-    expect(details()).toEqual([]);
-    expect(store.applied).toHaveLength(1);
-    expect(out.ran && out.result).toMatchObject({ status: 'partial', counts: { roots_read: false, details: 0, details_left: 5 } });
+    expect(proposalCalls()).toEqual([]);
+    expect(store.applied).toHaveLength(0);
+    expect(out.ran && out.result).toMatchObject({ status: 'failed', error_kind: 'busy', counts: { roots_read: false, details: 0 } });
     expect(out.ran && out.result.error).toContain('ServiceMinder asked Koala to slow down');
+    // An update that starts on its own then asks for nothing while it waits (not even the links).
+    clock.t += 60_000;
+    mock.state.calls.length = 0;
+    expect(await step({ trigger: 'open' })).toEqual({ ran: false, why: 'backoff' });
+    expect(mock.state.calls).toHaveLength(0);
+    expect(store.log.at(-1)).toBe('proposals.release');
+  });
+
+  it('ServiceMinder refusing its proposal lists: the links are read and kept all the same, a root Koala does not have is asked for (refused too: said once), and the read is recorded as failed', async () => {
+    store.appointments = new Set(['90003', '90004']);
+    mock.set({ csv: CSV, roots: { '90003': 70001, '90004': 0 }, scenario: { proposalsRefused: true } });
+    for (const run of [1, 2, 3]) {
+      mock.state.calls.length = 0;
+      const out = await step({ trigger: 'open' });
+      // Every update reads the links, the proposals waiting or not.
+      expect(rootCalls(), `update ${run}`).toHaveLength(1);
+      expect([...store.roots], `update ${run}`).toEqual([
+        ['90003', 70001],
+        ['90004', null],
+      ]);
+      if (run === 1) {
+        expect(details()).toEqual([70001]);
+        expect(store.applied.at(-1)!.meta.details_refused).toEqual([70001]);
+        expect(store.rootRefusals.get(70001)?.refusals).toBe(1);
+        expect(out.ran && out.result).toMatchObject({ status: 'failed', error_kind: 'refused', complete: false, counts: { roots_read: true, roots_named: 1 } });
+        expect(out.ran && out.result.error).toContain('ServiceMinder refused its proposal list.');
+        expect(out.ran && out.result.error).toContain('ServiceMinder refused its proposal 70001.');
+      } else {
+        expect(out).toMatchObject({ ran: false, why: 'backoff', roots: { mode: 'roots', counts: { roots_read: true } } });
+        expect(proposalCalls()).toEqual([]);
+      }
+      // Within the wait after the first failure (5 minutes).
+      clock.t += 2 * 60_000;
+    }
+  });
+
+  it("ServiceMinder down for its proposals (HTTP 503): the links are read and kept; no details are asked (they would fail too and wait a day)", async () => {
+    mock.set({ csv: CSV, roots: { '90003': 70001 }, scenario: { proposalsDown: true } });
+    const out = await step();
+    expect(rootCalls()).toHaveLength(1);
+    expect(store.roots.get('90003')).toBe(70001);
+    expect(details()).toEqual([]);
+    expect(store.rootRefusals.size).toBe(0);
+    expect(out.ran && out.result).toMatchObject({ status: 'failed', error_kind: 'unavailable', counts: { roots_read: true, roots_named: 1 } });
   });
 });
 

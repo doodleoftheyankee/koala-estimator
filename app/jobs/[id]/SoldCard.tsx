@@ -20,6 +20,9 @@
 // part Koala knows, said as such (never "being read" for good). The office can remove its own choice. The crew reads the scope from the same lines, without a price
 // (crew_serviceminder_scope_view).
 // Nothing is "being read" unless an update will read it (sold.updating: serviceminder_updates_read).
+// While updates run but their read of ServiceMinder's appointment list does not work
+// (serviceminder_links_read), a link Koala does not know is not being read either: the job says
+// plainly that it could not be read and asks the office (sold.linksNotRead).
 // Before the owner connects ServiceMinder, after a disconnect and while automatic updates are off, a
 // job Koala read nothing for shows one plain line (a job that holds no booking, nothing), as it did
 // before proposals were read; a job read before shows what was read, said plainly, and asks nothing.
@@ -35,6 +38,8 @@ const name = (p: ProposalView) => p.title ?? p.serviceName ?? `Proposal ${p.id}`
 
 /** While no update reads ServiceMinder, what is not read yet waits for this. */
 const WHEN_UPDATES_RUN = 'once automatic updates from ServiceMinder run';
+/** Why a link could not be read while updates run (serviceminder_links_read). */
+const NOT_GETTING_THROUGH = 'the automatic updates do not get through ServiceMinder’s appointment list right now.';
 
 /** Why a proposal's lines are not here yet, in plain words (updating: an update will read them). */
 function linesNote(p: ProposalView, updating: boolean): string {
@@ -282,6 +287,8 @@ function whyAsk(sold: JobSold): string {
   const dead = sold.entries.find((e) => (e.via === 'root' || e.via === 'office') && e.gone);
   if (dead) return `ServiceMinder no longer has the proposal ${dead.via === 'root' ? 'this install was booked from' : 'the office chose for this job'}.`;
   if (sold.unread.some((u) => u.refused)) return 'ServiceMinder will not send the proposal this install was booked from.';
+  // Never "ServiceMinder does not say": Koala could not read what it says.
+  if (sold.linksNotRead) return `Koala could not read which proposal this install was booked from: ${NOT_GETTING_THROUGH}`;
   return 'ServiceMinder does not say which proposal this install was booked from.';
 }
 
@@ -401,6 +408,13 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       {sold.linksReading && sold.live ? (
         <p className="rounded-control border border-line bg-sunken p-3 text-[15px] font-semibold text-ink" data-testid="proposal-link-being-read">
           Which proposal this install was booked from is being read. It shows here after the next update.
+        </p>
+      ) : null}
+
+      {/* A job that asks says it in its question (whyAsk); one with proposals of its own says it here. */}
+      {sold.linksNotRead && sold.live && !asking ? (
+        <p className="rounded-control border border-line bg-sunken p-3 text-[15px] font-semibold text-ink [overflow-wrap:anywhere]" data-testid="proposal-link-not-read">
+          {`Koala could not read which proposal one install of this job was booked from: ${NOT_GETTING_THROUGH} It shows here once an update reads it.`}
         </p>
       ) : null}
 

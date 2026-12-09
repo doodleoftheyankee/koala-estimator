@@ -230,6 +230,12 @@ export interface JobSold {
    * offered until the next update reads it (serviceminder_jobs_waiting). Its own sold price stays.
    */
   customerLinksReading: boolean;
+  /**
+   * Which proposal a booking of the job was booked from could not be read: updates run, but their read
+   * of ServiceMinder's appointment list does not work (serviceminder_links_read). Never "being read":
+   * the job says so plainly, holds nothing back and asks the office like a job booked by hand.
+   */
+  linksNotRead: boolean;
   /** A proposal counted on it whose lines ServiceMinder refused to send (Koala asks again once a day): its price is not known. */
   linesRefused: number | null;
   /**
@@ -279,9 +285,10 @@ const summaryRow = z.object({
   links_reading: z.boolean().nullable().optional(),
   not_read: bigId.nullable().optional(),
   customer_links_reading: z.boolean().nullable().optional(),
+  links_not_read: z.boolean().nullable().optional(),
 });
 const SUMMARY_SELECT =
-  'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read, customer_links_reading';
+  'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read, customer_links_reading, links_not_read';
 /** Where a job's proposals count when none counts on it. */
 const countedOnOf = (r: z.infer<typeof summaryRow> | null) => (r?.counted_on ? { jobId: r.counted_on, day: r.counted_on_day } : null);
 
@@ -300,6 +307,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     reading: false,
     linksReading: false,
     customerLinksReading: false,
+    linksNotRead: false,
     linesRefused: null,
     notRead: null,
     countedOn: null,
@@ -370,6 +378,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       reading: sm.data?.reading ?? false,
       linksReading: sm.data?.links_reading ?? false,
       customerLinksReading: sm.data?.customer_links_reading ?? false,
+      linksNotRead: sm.data?.links_not_read ?? false,
       linesRefused: sm.data?.lines_refused ?? null,
       notRead: sm.data?.not_read ?? null,
       countedOn: countedOnOf(sm.data),

@@ -15,9 +15,10 @@
 --   G. a booking moved to another customer while ServiceMinder still names the old customer's
 --      proposal: not that proposal; the office is asked with the new customer's;
 --   H. only the update that holds the lock keeps the roots; counts only in the audit log;
---   I. a booking whose link is not read yet (the read of the list did not get through): not "none
---      named": no asking, nothing offered, the total being read, no tap; once read, ServiceMinder's
---      record; one a complete read did not name: the office is asked.
+--   I. a booking whose link is not read yet (the read of the list did not get through once, after it
+--      worked before): not "none named": no asking, nothing offered, the total being read, no tap; once
+--      read, ServiceMinder's record; one a complete read did not name: the office is asked. (When the
+--      read does not work: 9c_serviceminder_proposal_links_fail.test.sql.)
 -- Made-up customers, streets and 555 numbers. Every id here is new: bookings 93xx on a source of their
 -- own (serviceminder.px93), customers PX-3xx, proposals 930xx.
 
@@ -230,6 +231,12 @@ end $$;
 --    choose meanwhile. Once read, ServiceMinder's record, and nothing counted on top of it. A booking a
 --    complete read of the list did not name (no record after it) is none named: the office is asked.
 -- ---------------------------------------------------------------------------
+-- An earlier update read ServiceMinder's appointment list whole (the read works); the next one takes the lock.
+set role service_role;
+select serviceminder_proposals_finish(current_setting('px.run')::uuid, '{"status": "ok", "mode": "changes", "counts": {"roots_read": true}}') as fin_i0 \gset
+select appointment_sync_finish(current_setting('px.run')::uuid, '{"status": "ok", "via": "download", "complete": true, "counts": {}}') as done_i0 \gset
+select set_config('px.run', appointment_sync_claim('now', 0, 0, 300)::text, false) is not null as claimed_i0 \gset
+reset role;
 select pg_temp.book('9313', 'PX-311', 18, '28 Fake Avenue');
 select pg_temp.book('9314', 'PX-312', 19, '30 Fake Avenue');
 select pg_temp.sync() is not null as booked_i \gset
@@ -262,7 +269,7 @@ select appointment_sync_finish(current_setting('px.run')::uuid, '{"status": "ok"
 select set_config('px.run', appointment_sync_claim('now', 0, 0, 300)::text, false) is not null as claimed_i2 \gset
 reset role;
 do $$ begin
-  assert pg_temp.state('9314') = '(none) | being read | (none)', 'I: still being read after a read that did not get through: ' || pg_temp.state('9314');
+  assert pg_temp.state('9314') = '(none) | being read | (none)', 'I: still being read after one read that did not get through: ' || pg_temp.state('9314');
 end $$;
 select pg_temp.roots('{"9313": 93017}') is not null as read_i \gset
 set role service_role;
