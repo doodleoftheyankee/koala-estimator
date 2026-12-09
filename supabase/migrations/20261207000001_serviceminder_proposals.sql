@@ -54,6 +54,13 @@
 --     the appointment list did not get through) is not "none named": while one of a job's bookings is
 --     unread, the job's total is being read, nothing is offered on it, it does not ask, and the
 --     office cannot choose for it. The next update that reads the list says.
+--   * Being read only when an update will read it (serviceminder_updates_read: ServiceMinder
+--     connected, automatic updates on, the last update not stopped on a refused key). Before the owner
+--     connects ServiceMinder (production at this release: its booked jobs came from the office's CSV
+--     import and nothing has read ServiceMinder), after a disconnect, and while automatic updates are
+--     off, nothing is being read, no job asks, nothing is offered and the office cannot choose: a job
+--     shows what Koala read (nothing, before the first read: as before this feature), and a proposal
+--     named on it that Koala never read is not read (serviceminder_job_summary.not_read).
 --   * Their change orders and bundled proposals go with them (serviceminder_job_tree), a change
 --     order ServiceMinder also names as a booking's root too, on the job of what it changes: a
 --     proposal is on a job as what it is. Each one
@@ -418,6 +425,32 @@ revoke all on function serviceminder_quantity_words(text) from public, anon;
 grant execute on function serviceminder_quantity_words(text) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
+-- Whether an update will read ServiceMinder: Koala says a link or a proposal is being read only then.
+-- An update runs (the app opened, the nightly run, Sync now: appointment_sync_claim) only while
+-- ServiceMinder is connected and automatic updates are on, and only the production deployment runs
+-- one (serverEnv.serviceMinderSyncHere, VERCEL_ENV): a preview shares the database and reads this
+-- same answer, and automatic updates can only be turned on where updates run (Test connection runs
+-- there only). It reads nothing while the last update stopped on what only a person can fix: the key
+-- ServiceMinder refused (no update tries it again on its own), a key the server cannot open, a server
+-- not set up for it, or no key saved. So: false before the owner connects ServiceMinder, after a
+-- disconnect, while automatic updates are off, and while such a stop lasts. Then nothing is being
+-- read, nothing asks and nothing is offered, and the office cannot choose; what Koala read before
+-- stays as it was read (the job's proposals, its sold price, the crew's scope).
+-- -----------------------------------------------------------------------------
+create or replace function serviceminder_updates_read() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from appointment_sync_state s
+     where s.source = 'serviceminder' and s.connected and s.auto_sync
+       and not (s.last_status is not distinct from 'failed'
+                and coalesce(s.last_error_kind, '') in ('bad_key', 'key_unreadable', 'not_set_up', 'not_connected')))
+$$;
+comment on function serviceminder_updates_read() is
+  'True when an automatic update will read ServiceMinder (connected, automatic updates on, and the last update did not stop on a refused key, a key the server cannot open, a server not set up, or no key): only then is a link or a proposal "being read", does a job ask, and can the office choose.';
+revoke all on function serviceminder_updates_read() from public, anon;
+grant execute on function serviceminder_updates_read() to authenticated, service_role;
+
+-- -----------------------------------------------------------------------------
 -- The job's proposals: views over what is there now (see the header). The first three are for the
 -- views below and the server's functions only: no signed-in user reads them. (A signed-in user who
 -- reads a view below runs the functions it calls, so those are ones signed-in users may run.)
@@ -442,22 +475,26 @@ comment on view serviceminder_held_bookings is
   'The bookings each live booked job holds (not cancelled; still booked, or, once the job is started, one taken off after the Start whose day is on or before the day of the Start: its work was begun), with the booking''s ServiceMinder customer and day. For the views below and the server only.';
 revoke all on table serviceminder_held_bookings from public, anon, authenticated;
 
--- The bookings live jobs hold whose link Koala has not read yet: a ServiceMinder booking with no
--- record of where it came from, that ServiceMinder changed (appointments.updated_at, when an import
--- last changed it) after the last complete read of the appointment list began, or with none ever
--- complete. Not "none named" (a record with no root, or no record after a complete read): the job's
--- total is being read, nothing is offered on it, it does not ask, and the office cannot choose for it
--- until the next update reads the list. A booking no read covers (a day before the update's days)
--- is none named once a complete read began after its last change: the office is asked.
+-- The bookings live jobs hold whose link is being read: a ServiceMinder booking with no record of
+-- where it came from, that ServiceMinder changed (appointments.updated_at, when an import last changed
+-- it) after the last complete read of the appointment list began, or with none ever complete, while
+-- an update will read the list (serviceminder_updates_read). Not "none named" (a record with no root,
+-- or no record after a complete read): the job's total is being read, nothing is offered on it, it
+-- does not ask, and the office cannot choose for it until the next update reads the list. A booking
+-- no read covers (a day before the update's days) is none named once a complete read began after its
+-- last change: the office is asked. While no update will read the list (before ServiceMinder is
+-- connected, after a disconnect, automatic updates off), none is being read: such a booking is not
+-- known, and its job shows what Koala read of its other bookings, asks nothing and offers nothing.
 create or replace view serviceminder_links_unread as
 select h.job_id, h.booking_id
   from serviceminder_held_bookings h
   join appointments a on a.id = h.booking_id
  where split_part(a.source, '.', 1) = 'serviceminder'
    and not exists (select 1 from serviceminder_appointment_roots r where r.booking_id = h.booking_id)
-   and coalesce(a.updated_at >= (select s.roots_read_from from serviceminder_proposal_sync s where s.source = 'serviceminder'), true);
+   and coalesce(a.updated_at >= (select s.roots_read_from from serviceminder_proposal_sync s where s.source = 'serviceminder'), true)
+   and serviceminder_updates_read();
 comment on view serviceminder_links_unread is
-  'The bookings live booked jobs hold whose link (the proposal ServiceMinder says each was booked from) Koala has not read yet: no record, and changed after the last complete read of the appointment list began (or none was ever complete). Never none named: the job waits for the next read. For the views below and the server only.';
+  'The bookings live booked jobs hold whose link (the proposal ServiceMinder says each was booked from) is being read: no record, changed after the last complete read of the appointment list began (or none was ever complete), and an update will read the list (serviceminder_updates_read). Never none named: the job waits for the next read. For the views below and the server only.';
 revoke all on table serviceminder_links_unread from public, anon, authenticated;
 
 -- Which booking brings which proposal onto its live job: the root proposal of each booking the job
@@ -563,12 +600,15 @@ grant select on table serviceminder_job_listed to authenticated;
 -- that cannot count on the job does not hold the office back: one ServiceMinder no longer has (gone),
 -- and a root Koala does not have whose details ServiceMinder refused (asked for again once a day).
 -- A job with a booking whose link Koala has not read yet (serviceminder_links_unread) is offered
--- nothing until the next read says where it came from.
+-- nothing until the next read says where it came from. While no update will read ServiceMinder
+-- (serviceminder_updates_read: not connected, disconnected, automatic updates off) nothing is offered
+-- and no job asks: what was read stays as it was, and the office chooses once updates run.
 create or replace view serviceminder_job_offers with (security_barrier = true) as
 with jobs as (
   select distinct h.job_id, h.contact_id from serviceminder_held_bookings h
    where h.contact_id is not null
      and not exists (select 1 from serviceminder_links_unread u where u.job_id = h.job_id)
+     and serviceminder_updates_read()
 ), has as (
   -- A root (read, or being read and not refused) or an office choice (none too), of a proposal ServiceMinder still has.
   select distinct x.job_id
@@ -587,7 +627,7 @@ select distinct j.job_id, p.id as proposal_id, case when h.job_id is null then '
    and not exists (select 1 from taken k where k.proposal_id = p.id)
    and (current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew')));
 comment on view serviceminder_job_offers is
-  'The accepted proposals offered on each live booked job (never counted, never on a crew''s scope): possible (the job has no proposal and no office choice: the office chooses) or also (it has one). Only those of the job''s customer, still in ServiceMinder, not a change order or bundled, and on no live job; none while a booking''s link is not read yet. Owner and office only. Read only.';
+  'The accepted proposals offered on each live booked job (never counted, never on a crew''s scope): possible (the job has no proposal and no office choice: the office chooses) or also (it has one). Only those of the job''s customer, still in ServiceMinder, not a change order or bundled, and on no live job; none while a booking''s link is not read yet, and none while no update will read ServiceMinder (serviceminder_updates_read). Owner and office only. Read only.';
 revoke all on table serviceminder_job_offers from public, anon, authenticated;
 grant select on table serviceminder_job_offers to authenticated;
 
@@ -600,27 +640,35 @@ grant select on table serviceminder_job_offers to authenticated;
 -- (lines_refused: the sold price is then the part Koala knows, or none). Being read is a proposal on
 -- it Koala does not have yet, or one counted here whose lines are not read, that ServiceMinder has not
 -- refused: a refused one holds nothing back, as a gone one does. A booking whose link Koala has not
--- read yet (links_reading) holds the total back too, and the job does not ask meanwhile.
+-- read yet (links_reading) holds the total back too, and the job does not ask meanwhile. "Being read"
+-- only while an update will read ServiceMinder (serviceminder_updates_read). While none will (not
+-- connected yet, disconnected, automatic updates off), a job shows what Koala read: a proposal named on
+-- it that Koala never read, or whose lines it never read, is not being read (not_read: its price is
+-- not known, so the sold price is not either), and a booking whose link was never read holds nothing
+-- back. A job nothing was read for then shows nothing: as before proposals were read.
 create or replace view serviceminder_job_summary with (security_barrier = true) as
-with j as (
+with u as (
+  select serviceminder_updates_read() as reads
+), j as (
   select h.job_id, bool_or(u.booking_id is not null) as links_reading
     from serviceminder_held_bookings h
     left join serviceminder_links_unread u on u.booking_id = h.booking_id and u.job_id = h.job_id
    group by h.job_id
 ), t as (
   select x.job_id,
-         bool_or(not x.refused and (not x.is_read or (x.in_total and x.total is null))) as reading,
+         bool_or(not x.refused and (not x.is_read or (x.in_total and x.total is null))) as pending,
          sum(x.total) filter (where x.in_total) as total,
          count(*) filter (where x.in_total) as counted,
          (array_agg(x.counted_on order by x.counted_on_day, x.counted_on) filter (where x.counted_on is not null))[1] as counted_on,
          min(x.counted_on_day) as counted_on_day,
          min(x.proposal_id) filter (where x.refused and not x.is_read) as refused_proposal,
-         min(x.proposal_id) filter (where x.refused and x.is_read and x.in_total and x.total is null) as lines_refused
+         min(x.proposal_id) filter (where x.refused and x.is_read and x.in_total and x.total is null) as lines_refused,
+         min(x.proposal_id) filter (where not x.refused and (not x.is_read or (x.in_total and x.total is null))) as pending_proposal
     from serviceminder_job_tree x group by x.job_id
 )
 select j.job_id,
-       case when coalesce(t.reading, false) or j.links_reading or coalesce(t.counted, 0) = 0 then null else t.total end as sold_total,
-       coalesce(t.reading, false) or j.links_reading as reading,
+       case when coalesce(t.pending, false) or j.links_reading or coalesce(t.counted, 0) = 0 then null else t.total end as sold_total,
+       u.reads and (coalesce(t.pending, false) or j.links_reading) as reading,
        exists (select 1 from serviceminder_job_offers o where o.job_id = j.job_id and o.kind = 'possible') as asks,
        (select min(x.choice_id::text)::uuid from serviceminder_job_mains x where x.job_id = j.job_id and x.via = 'office' and x.proposal_id is null) as no_proposal,
        (select coalesce(p.title, p.service_name)
@@ -632,11 +680,12 @@ select j.job_id,
        case when coalesce(t.counted, 0) = 0 then t.counted_on_day end as counted_on_day,
        t.refused_proposal,
        t.lines_refused,
-       j.links_reading
-  from j left join t on t.job_id = j.job_id
+       j.links_reading,
+       case when not u.reads then t.pending_proposal end as not_read
+  from j cross join u left join t on t.job_id = j.job_id
  where current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'));
 comment on view serviceminder_job_summary is
-  'Each live booked job''s ServiceMinder sale in one row: the sold price (null while a proposal on it or a booking''s link is being read, or none counts; the part Koala knows when ServiceMinder refused a counted proposal''s lines), being read, asks (possible proposals and no choice: Choose the proposal), the office''s no proposal for this job, a title, where its proposals count when none counts on it (counted_on, counted_on_day), a root ServiceMinder refused to send (refused_proposal), a counted proposal whose lines it refused to send (lines_refused), and a booking whose link (the proposal it was booked from) is not read yet (links_reading: the job waits, never asks). Owner and office only. Read only.';
+  'Each live booked job''s ServiceMinder sale in one row: the sold price (null while a proposal on it or a booking''s link is being read, or none counts; the part Koala knows when ServiceMinder refused a counted proposal''s lines), being read (only while an update will read ServiceMinder), asks (possible proposals and no choice: Choose the proposal), the office''s no proposal for this job, a title, where its proposals count when none counts on it (counted_on, counted_on_day), a root ServiceMinder refused to send (refused_proposal), a counted proposal whose lines it refused to send (lines_refused), a booking whose link (the proposal it was booked from) is being read (links_reading: the job waits, never asks), and, while no update will read ServiceMinder, a proposal named on the job that Koala never read, or whose lines it never read (not_read: its price is not known). Owner and office only. Read only.';
 revoke all on table serviceminder_job_summary from public, anon, authenticated;
 grant select on table serviceminder_job_summary to authenticated;
 
@@ -1238,8 +1287,10 @@ grant execute on function serviceminder_roots_apply(uuid, jsonb) to service_role
 --     already on this job changes nothing.
 --   * p_proposal null: No proposal for this job (the Jobs list stops asking).
 -- Kept on the bookings the job holds now and the customer's ServiceMinder contact id. Only a job
--- that holds a booking (55000: none still booked, nothing to choose for), and none whose link is not
--- read yet (55000: being read; the job offers nothing meanwhile). Audited.
+-- that holds a booking (55000: none still booked, nothing to choose for), none whose link is not
+-- read yet (55000: being read; the job offers nothing meanwhile), and only while an update reads
+-- ServiceMinder (55000: not running; serviceminder_updates_read). Audited. (The office's Remove of its
+-- own choice works whatever the updates do.)
 -- -----------------------------------------------------------------------------
 create or replace function serviceminder_office_choose(p_job uuid, p_proposal bigint) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -1256,6 +1307,12 @@ begin
   end if;
   if p_job is null or not exists (select 1 from jobs j where j.id = p_job) then
     raise exception 'no such job' using errcode = 'P0002';
+  end if;
+  -- No update reads ServiceMinder (not connected yet, disconnected, automatic updates off): Koala does
+  -- not know where the job's bookings came from now, and nothing is offered to choose from.
+  if not serviceminder_updates_read() then
+    raise exception 'automatic updates from ServiceMinder are not running, so Koala reads nothing from it now: choose once they run'
+      using errcode = '55000';
   end if;
   -- The bookings do not change between this look and the choice (the booked jobs' lock, as an
   -- import takes it); nor do the proposals (theirs).

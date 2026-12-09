@@ -3,8 +3,10 @@
 // other job is sold: it says where it is counted, never "No quote yet", and the figures do not count
 // it among the jobs without a price. A root ServiceMinder refuses to send is named on the row, and so
 // is a proposal whose lines it refuses to send (the row shows the part Koala knows, marked as only a
-// part, never "Total being read" for good). The page is rendered with stand-in loaders; made-up
-// customers only.
+// part, never "Total being read" for good). Before ServiceMinder is connected (production at the
+// release: 13 booked jobs from the office's CSV import, no key saved) the list is as it was before
+// proposals were read: no "Total being read", nothing asked, origin/main's note on the figures. The
+// page is rendered with stand-in loaders; made-up customers only.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JobSoldSummary } from '@/lib/proposals/data';
@@ -61,6 +63,7 @@ const summary = (over: Partial<JobSoldSummary>): JobSoldSummary => ({
   countedOn: null,
   refused: null,
   linesRefused: null,
+  notRead: null,
   ...over,
 });
 
@@ -123,5 +126,44 @@ describe('/jobs: booked jobs sold in ServiceMinder', () => {
     expect(none).toContain('ServiceMinder refused to send proposal #510003&#x27;s lines');
     expect(none).not.toContain('Total being read');
     expect(none).not.toContain('No quote yet');
+  });
+});
+
+describe('/jobs while no update reads ServiceMinder (before it is connected, after a disconnect)', () => {
+  const ids = Array.from({ length: 13 }, (_, i) => `00000000-0000-4000-8000-0000000001${String(i).padStart(2, '0')}`);
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-08T15:00:00Z'));
+    // Production at the release: 13 booked installs from the office's CSV import, no quote in Koala,
+    // and nothing read from ServiceMinder (serviceminder_job_summary: nothing being read, nothing asked).
+    state.jobs = ids.map((id, i) => job(id, `Customer ${i + 1} Madeup`, `2026-12-${String(i * 2 + 1).padStart(2, '0')}`));
+    state.sold = new Map(ids.map((id) => [id, summary({})]));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('shows the 13 booked jobs as before proposals were read: No quote yet and the service, never "Total being read", nothing asked', async () => {
+    const html = renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) }));
+    for (const id of ids) {
+      const row = rowOf(html, id);
+      expect(row, id).toContain('No quote yet');
+      expect(row, id).toContain('Attic Insulation');
+    }
+    expect(html).not.toMatch(/being read/i);
+    expect(html).not.toContain('Choose the proposal');
+    expect(html).not.toContain('Total not known');
+    expect(html).not.toContain('sold-in-serviceminder-price');
+    // The figures say what origin/main says: no ServiceMinder price is counted yet.
+    expect(html).toContain('a job booked in ServiceMinder has none until its signed quote is on it');
+    expect(html).not.toContain('counts the price of its ServiceMinder proposal');
+  });
+
+  it('a job whose proposal ServiceMinder named but Koala never read: "Total not known", never "being read"', async () => {
+    const first = ids[0]!;
+    state.sold.set(first, summary({ title: null, notRead: 640108 }));
+    const html = renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) }));
+    const row = rowOf(html, first);
+    expect(row).toContain('Total not known');
+    expect(row).not.toMatch(/being read/i);
+    expect(row).not.toContain('No quote yet');
   });
 });

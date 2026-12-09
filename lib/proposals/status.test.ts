@@ -23,6 +23,12 @@ describe('describeProposals', () => {
     expect(describeProposals(row({ last_finished_at: null, last_success_at: null }), NOW)).toEqual({ line: null, problem: null });
   });
 
+  it('says nothing while no update reads ServiceMinder (after a disconnect, or automatic updates off): never "the next update"', () => {
+    expect(describeProposals(row(), NOW, { updating: false })).toEqual({ line: null, problem: null });
+    expect(describeProposals(row({ last_status: 'failed', last_error: 'ServiceMinder did not answer.' }), NOW, { updating: false })).toEqual({ line: null, problem: null });
+    expect(describeProposals(row(), NOW, { updating: true }).line).toBe('Proposals last read 9:30 AM: 3 new, 1 changed');
+  });
+
   it('says when they were last read and what came', () => {
     expect(describeProposals(row(), NOW)).toEqual({ line: 'Proposals last read 9:30 AM: 3 new, 1 changed', problem: null });
     expect(describeProposals(row({ last_counts: { added: 0, changed: 0 } }), NOW).line).toBe('Proposals last read 9:30 AM');

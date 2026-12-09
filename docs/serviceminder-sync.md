@@ -169,6 +169,33 @@ The franchise writes its proposals in ServiceMinder. With the same API key, each
 also reads every proposal in bulk, so nobody downloads proposals one by one to know a job's scope
 and price. Nothing to set up: once automatic updates are on, the proposals come with them.
 
+- **Before ServiceMinder is connected.** Koala says a proposal or a link is "being read" only when an
+  update will read it. An update reads ServiceMinder only while it is connected (a key saved) and
+  automatic updates are on: then the app opening (once the last update is over an hour old), the
+  nightly run and **Sync now** run one, on the live app only (a preview shares the database but never
+  runs an update, and automatic updates can only be turned on where updates run). An update reads
+  nothing while the last one stopped on something only a person can fix: ServiceMinder refused the
+  key (no update tries it again on its own), the server cannot open the saved key, or the server is
+  not set up. In any other state (before the owner connects ServiceMinder, with a key saved but
+  automatic updates still off, after a disconnect, or while such a stop lasts):
+  - nothing is "being read", no job asks ("Choose the proposal"), nothing is offered, and the office
+    cannot choose a proposal (it can still **Remove** its own choice);
+  - a job Koala has read nothing for shows as it did before proposals were read: on **Jobs**, "No
+    quote yet" and the service; on its page, "No quote on this job yet" and one plain line, "What this
+    job was sold for in ServiceMinder shows here once automatic updates from ServiceMinder run"; no
+    scope on the crew's phone; nothing on **Estimates** or the **Schedule** page. This is production
+    at this release: its 13 booked jobs came from the office's CSV import, and no key is saved yet;
+  - what Koala read before (after a disconnect) stays as it was read: the job's proposals, lines and
+    sold price, the price on **Jobs**, the crew's scope, the **Estimates** list. The job page and
+    Estimates say plainly "This is what Koala last read from ServiceMinder. Automatic updates are not
+    running, so it is not kept up to date." A proposal ServiceMinder named that Koala never read (or
+    whose lines it never read) is "Total not known", never "being read". A booking Koala never read
+    the link of (imported by hand since) holds nothing back and asks nothing.
+
+  Once the owner turns automatic updates on, every booked job whose link Koala has not read is
+  "being read" (the Jobs list says "Total being read") until the first update reads ServiceMinder's
+  appointment list a moment later; then each job shows ServiceMinder's own record, or asks the office.
+
 - **Where it shows.** On a booked job's page, the owner and the office see **Sold in ServiceMinder**:
   where the proposal came from ("Booked from this proposal in ServiceMinder", or "Added by the
   office"), its title, its status as ServiceMinder writes it, the day it was accepted, every line
@@ -368,9 +395,11 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   are and goes by the accepted date. Where each booking came from is read for the update's days (two
   weeks back, six months ahead): a booking older than that keeps what was read while it was on them,
   and one never read (a job finished before this release) asks the office once a whole read of the
-  list began after ServiceMinder last changed it. Until the first whole read after this release, every
-  install's link is being read. If ServiceMinder's appointment list never answers, new installs keep
-  waiting ("being read") and the Schedule page says why each time. A proposal deleted in
+  list began after ServiceMinder last changed it. Before the owner connects ServiceMinder nothing is
+  being read (the jobs show as before this release); from the moment automatic updates are turned on
+  until the first whole read of the list (the first update, right away), every install's link is
+  being read. If ServiceMinder's appointment list never answers, new installs keep waiting ("being
+  read") and the Schedule page says why each time. A proposal deleted in
   ServiceMinder that was accepted more than 180 days ago is not in the daily read, so Koala cannot
   tell it was deleted: it stays as it was last read. The service line's price is its base price plus
   its unit price times its quantity (0.00 in the owner's sample); a line's total is ServiceMinder's
@@ -399,6 +428,10 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
 | Part of the proposals came in | Some proposals' lines come with the next update (ServiceMinder is read a little at a time: 100 a run), or a list was cut short. Each update reads more, until none is left; the message says how many. Nothing to do. |
 | Some proposals' lines could not be read | ServiceMinder refused a proposal's details, or its answer for that one proposal failed (the message says what it said): Koala asks again once a day, after the others, and says nothing more meanwhile. Or ServiceMinder no longer has it (deleted there): Koala stops reading it and counts it on no job. Said once. If the proposal matters, look at it in ServiceMinder. |
 | Proposal links were not read this time | ServiceMinder's appointment list (which names the proposal each booking was booked from) did not answer, or answered part way. The proposals and the appointments came in as usual; the jobs keep the links read before. The next update reads them again. Nothing to do. |
+| What this job was sold for in ServiceMinder shows here once automatic updates from ServiceMinder run | ServiceMinder is not connected yet (or was disconnected, or automatic updates are off), and Koala has read nothing for this job. Nothing to do until the owner connects ServiceMinder and turns on automatic updates; the job is as it was before proposals were read. |
+| This is what Koala last read from ServiceMinder. Automatic updates are not running, so it is not kept up to date. | ServiceMinder was disconnected, automatic updates are off, or ServiceMinder refused the key. What was read stays, but nothing is read again and nothing is asked until automatic updates run (connect, test, turn on). |
+| Automatic updates from ServiceMinder are not running, so Koala reads no proposal now | The office tapped **Use for this job** or **No proposal for this job** while no update reads ServiceMinder. Choose once automatic updates run. |
+| Total not known (no update reads ServiceMinder) | ServiceMinder named a proposal for this job that Koala never read (or never read its lines), and no update reads ServiceMinder now. It is read once automatic updates run. |
 | Proposal #N is being read | ServiceMinder says this job was booked from a proposal Koala does not have yet (an old one, outside the 180 days). The next update reads it. If ServiceMinder refuses to send it, the job says so and Koala asks again once a day. |
 | Which proposal this install was booked from is being read | The update brought this booking (or ServiceMinder changed it), but its read of the appointment list (which names the proposal each booking was booked from) did not get through. The job waits: its total is "being read", it asks nothing and offers nothing. The next update that reads the list says. If a page opened before shows **Use for this job**, the tap is refused with this message: reload after the next update. |
 | ServiceMinder refused to send proposal #N | ServiceMinder says this job was booked from that proposal but will not send it (often it was deleted there). It is not counted and holds nothing back: the job's other proposals count. If it was the job's only one, the job asks: tap **Use for this job** on the one sold here (a corrected proposal), or **No proposal for this job**. Koala asks ServiceMinder again once a day. |
@@ -435,9 +468,11 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   rebooks need no rule of their own. A proposal on two jobs is counted once. Release: run
   `supabase/migrations/20261207000001_serviceminder_proposals.sql` after the sync migration (it adds
   tables, views and functions only, no trigger; it writes no appointment, quote, job or booking). No
-  new setting or environment variable: the same key, the same server secret. After the release, the
-  owner's first **Test connection** says how many installs name their proposal (see "What is
-  confirmed on the owner's first run").
+  new setting or environment variable: the same key, the same server secret. Until the owner connects
+  ServiceMinder, the jobs show exactly as before the release: nothing is "being read" and nothing
+  asks (the release check counts it: 0 of the 8 jobs). After the release, the owner's first **Test
+  connection** says how many installs name their proposal (see "What is confirmed on the owner's
+  first run"); once automatic updates are on, the first update reads them right away.
 
 ## Setting it up (whoever runs Vercel and Supabase)
 
@@ -616,9 +651,17 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   the whole job's for one that names no proposal, and the office's choices);
   `serviceminder_links_unread` (a held booking with no record of where it came from that
   ServiceMinder changed after the last whole read of the list began, `serviceminder_proposal_sync.roots_read_from`,
-  which `serviceminder_proposals_finish` moves when `counts.roots_read`: the job's total is being
-  read, `links_reading` on the summary, nothing offered, and `serviceminder_office_choose` refuses
-  with 55000);
+  which `serviceminder_proposals_finish` moves when `counts.roots_read`, while an update will read
+  the list: the job's total is being read, `links_reading` on the summary, nothing offered, and
+  `serviceminder_office_choose` refuses with 55000);
+  `serviceminder_updates_read()` (signed-in users may call it: `loadUpdatesRead`): an update will
+  read ServiceMinder (`appointment_sync_state` connected and `auto_sync`, and the last update not
+  failed with `bad_key`, `key_unreadable`, `not_set_up` or `not_connected`). When false,
+  `serviceminder_links_unread` and `serviceminder_job_offers` are empty, the summary's `reading` is
+  false and `not_read` names a proposal on the job Koala never read (or never read the lines of),
+  `serviceminder_office_choose` refuses with 55000 ("not running"), and the pages (`JobSold.updating`,
+  `EstimateProposals.updating`, `describeProposals({ updating })`) show what was last read, said
+  plainly, and a job read for nothing as before;
   `serviceminder_roots_to_read`, the roots the next update reads with their details;
   `serviceminder_proposals_apply`, `serviceminder_roots_apply` and `serviceminder_proposals_finish`,
   which refuse a run that holds neither lock). The step reads ServiceMinder's appointment list for
@@ -644,8 +687,13 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   refused lines hold nothing back; a job whose proposal counts on another job says where),
   `tests/sql/98_serviceminder_proposal_removed_days.test.sql` (a day ServiceMinder no longer books),
   `tests/sql/99_serviceminder_proposal_change_orders.test.sql` (a change order that takes work off or
-  swaps an item, booked from or not, and money in a change order: the crew's scope), with `tests/sql/proposal_links_helpers.psql`, and the end-to-end run's
-  "proposals" steps.
+  swaps an item, booked from or not, and money in a change order: the crew's scope),
+  `tests/sql/9a_serviceminder_proposals_before_connect.test.sql` (production's shape: 13 booked jobs
+  from the CSV import with no key saved, nothing being read or asked; a key saved; automatic updates
+  on, being read; a refused key; the first whole read; a disconnect; connected again), with
+  `tests/sql/proposal_links_helpers.psql`, and the end-to-end run's "proposals" steps (and the checks
+  in "booked jobs: on Jobs each install is one job" before ServiceMinder is connected, and in "the
+  owner disconnects").
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
   (HTTP 200 errors with a ResultCode, a download not ready yet or ready only minutes after it was
   asked for, paging by RowId, the business's own questions only with `IncludeCustomFields`, a missing

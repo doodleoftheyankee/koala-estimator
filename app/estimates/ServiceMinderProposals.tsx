@@ -5,7 +5,9 @@
 // when) and its total. The owner and the office see every one, with a link to the booked job it is
 // on (a booking ServiceMinder made from it, or the office's choice) and to the customer's own copy;
 // an estimator sees those of their own visits' customers, with no customer link and no job (they do
-// not open Jobs).
+// not open Jobs). Nothing shows before Koala has read a proposal (ServiceMinder not connected yet).
+// While no update reads ServiceMinder (disconnected, automatic updates off) it is what Koala last
+// read, said plainly: a total not read is "not known", never "being read".
 import Link from 'next/link';
 import { Card, FileText, Icon, SignLabel, Tag, buttonClass } from '@/components/daymark';
 import { formatMoney, plural } from '@/lib/format';
@@ -35,6 +37,11 @@ export function ServiceMinderProposals({ list, staff, today }: { list: EstimateP
             ? 'Open and accepted, newest first. They come in with the automatic updates; one a booking was booked from shows on its job.'
             : 'Your estimate visits’ customers, open and accepted, newest first. They come in with the automatic updates.'}
         </p>
+        {list.updating ? null : (
+          <p className="mt-1 text-[15px] font-semibold text-ink" data-testid="serviceminder-proposals-not-updated">
+            What Koala last read from ServiceMinder. Automatic updates are not running, so it is not kept up to date.
+          </p>
+        )}
       </div>
       <ul className="divide-y divide-solid divide-line" aria-label="Proposals from ServiceMinder">
         {list.items.map((p) => (
@@ -57,7 +64,11 @@ export function ServiceMinderProposals({ list, staff, today }: { list: EstimateP
             <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
               <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
                 <span className="sr-only">Total </span>
-                {p.total === null ? <span className="text-[15px] font-semibold text-ink-3">Total being read</span> : formatMoney(p.total, { cents: 'always' })}
+                {p.total === null ? (
+                  <span className="text-[15px] font-semibold text-ink-3">{list.updating ? 'Total being read' : 'Total not known'}</span>
+                ) : (
+                  formatMoney(p.total, { cents: 'always' })
+                )}
               </span>
               {staff && p.jobId ? (
                 <Link href={`/jobs/${p.jobId}`} prefetch={false} className="inline-flex min-h-12 items-center font-bold text-ink underline underline-offset-4">

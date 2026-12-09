@@ -4,7 +4,10 @@
 // counted on another job; the possible ones with "Use for this job" and "No proposal for this job";
 // the office's Remove; an option not chosen marked and left out; a change order not accepted yet said
 // so; a proposal whose lines ServiceMinder refused (never "Being read" beside "refused"; the job's
-// price is the part Koala knows, said as such). Made-up customers only.
+// price is the part Koala knows, said as such). Before ServiceMinder is connected (and after a
+// disconnect, or with automatic updates off) nothing is "being read" and nothing is asked: a job Koala
+// read nothing for shows one plain line, as before proposals were read; one read before shows what was
+// read, said plainly. Made-up customers only.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobSold, SoldEntry } from '@/lib/proposals/data';
@@ -68,8 +71,10 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   reading: false,
   linksReading: false,
   linesRefused: null,
+  notRead: null,
   countedOn: null,
   live: true,
+  updating: true,
   error: null,
   ...over,
 });
@@ -318,5 +323,63 @@ describe('SoldCard', () => {
   it('shows the sold price, all told, when more than one proposal counts', () => {
     const html = render(sold({ entries: [entry(), entry({ id: 70005, via: 'office', choiceId: CHOICE, total: 600, title: 'Rim joists' })], soldTotal: 5110 }));
     expect(html).toContain('Sold price, all told: $5,110.00');
+  });
+});
+
+describe('SoldCard while no update reads ServiceMinder (before it is connected, after a disconnect, updates off)', () => {
+  const idle = (over: Partial<JobSold> = {}) => sold({ entries: [], soldTotal: null, updating: false, ...over });
+
+  it('a job Koala read nothing for (production at the release: CSV-imported, no key saved) shows one plain line: never "being read", never a question', () => {
+    const html = render(idle());
+    expect(html).toContain('data-testid="sold-not-read-yet"');
+    expect(html).toContain('What this job was sold for in ServiceMinder shows here once automatic updates from ServiceMinder run.');
+    expect(html).not.toContain('Sold in ServiceMinder');
+    expect(html).not.toMatch(/being read/i);
+    expect(html).not.toContain('Use for this job');
+    expect(html).not.toContain('No proposal for this job');
+    expect(html).not.toContain('does not say which proposal');
+    expect(html).not.toContain('Koala has no accepted');
+    expect((html.match(/<p[ >]/g) ?? []).length).toBe(1);
+  });
+
+  it('a job that holds no booking still booked shows nothing at all', () => {
+    expect(render(idle({ live: false }))).toBe('');
+  });
+
+  it('what Koala read before stays as it was read, said plainly; a proposal it never read is not "being read"; nothing is offered', () => {
+    const html = render(idle({ entries: [entry()], soldTotal: 4510, unread: [{ id: 70009, via: 'root', refused: false }] }));
+    expect(html).toContain('Sold in ServiceMinder');
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    expect(html).toContain('data-testid="sold-not-updated"');
+    expect(html).toContain('This is what Koala last read from ServiceMinder. Automatic updates are not running, so it is not kept up to date.');
+    expect(html).toContain('ServiceMinder says this job was booked from proposal #70009. Koala reads it once automatic updates from ServiceMinder run.');
+    expect(html).not.toMatch(/being read|next update/i);
+    expect(html).not.toContain('Use for this job');
+  });
+
+  it('a proposal whose lines Koala never read: not known; one ServiceMinder refused: no "asks again"', () => {
+    const html = render(idle({ entries: [entry({ lines: [], linesRead: false, total: null })], notRead: 70001 }));
+    expect(html).toContain('Its lines are read once automatic updates from ServiceMinder run.');
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>Not known</);
+    expect(html).not.toMatch(/being read|next update/i);
+    const refused = render(idle({ unread: [{ id: 70009, via: 'root', refused: true }] }));
+    expect(refused).toContain('ServiceMinder says this job was booked from proposal #70009, but refused to send it.');
+    expect(refused).not.toContain('asks again');
+    expect(refused).not.toContain('Use for this job');
+  });
+
+  it('the office can still remove its own choice', () => {
+    const html = render(idle({ entries: [entry({ via: 'office', choiceId: CHOICE })], soldTotal: 4510 }));
+    expect(html).toContain(`<input type="hidden" name="choice_id" value="${CHOICE}"/>`);
+  });
+
+  it('About this job: "No quote on this job yet" as before proposals were read; "Total not known" for a proposal named but never read', () => {
+    const fact = (s: JobSold) => renderToStaticMarkup(<>{SoldFact({ sold: s, today: '2026-12-08' })}</>);
+    expect(fact(idle())).toBe('No quote on this job yet');
+    const notRead = fact(idle({ unread: [{ id: 70009, via: 'root', refused: false }], notRead: 70009 }));
+    expect(notRead).toContain('Sold in ServiceMinder');
+    expect(notRead).toContain('Total not known');
+    expect(notRead).not.toMatch(/being read/i);
+    expect(fact(idle({ entries: [entry()], soldTotal: 4510 }))).toContain('$4,510.00');
   });
 });

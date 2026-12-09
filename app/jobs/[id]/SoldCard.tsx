@@ -17,6 +17,10 @@
 // whose lines ServiceMinder refuses to send says so, its total "Not known", and the job's price is the
 // part Koala knows, said as such (never "being read" for good). The office can remove its own choice. The crew reads the scope from the same lines, without a price
 // (crew_serviceminder_scope_view).
+// Nothing is "being read" unless an update will read it (sold.updating: serviceminder_updates_read).
+// Before the owner connects ServiceMinder, after a disconnect and while automatic updates are off, a
+// job Koala read nothing for shows one plain line (a job that holds no booking, nothing), as it did
+// before proposals were read; a job read before shows what was read, said plainly, and asks nothing.
 import { Card, FileText, Icon, Tag, buttonClass } from '@/components/daymark';
 import { formatMoney, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
@@ -27,11 +31,14 @@ import { removeProposalChoice, useProposal } from '../actions';
 const price = (n: number | null) => (n === null ? '—' : formatMoney(n, { cents: 'always' }));
 const name = (p: ProposalView) => p.title ?? p.serviceName ?? `Proposal ${p.id}`;
 
-/** Why a proposal's lines are not here yet, in plain words. */
-function linesNote(p: ProposalView): string {
+/** While no update reads ServiceMinder, what is not read yet waits for this. */
+const WHEN_UPDATES_RUN = 'once automatic updates from ServiceMinder run';
+
+/** Why a proposal's lines are not here yet, in plain words (updating: an update will read them). */
+function linesNote(p: ProposalView, updating: boolean): string {
   if (p.linesNote === 'gone') return 'ServiceMinder no longer has this proposal: its lines cannot be read.';
-  if (p.linesNote === 'refused') return 'ServiceMinder refused to send its lines. Koala asks again once a day.';
-  return 'The lines come with the next update.';
+  if (p.linesNote === 'refused') return updating ? 'ServiceMinder refused to send its lines. Koala asks again once a day.' : 'ServiceMinder refused to send its lines.';
+  return updating ? 'The lines come with the next update.' : `Its lines are read ${WHEN_UPDATES_RUN}.`;
 }
 
 /** A proposal's total for a list: its amount, or why there is none yet. */
@@ -52,7 +59,7 @@ function DescriptionGap() {
 }
 
 /** One proposal's lines: the service line, each part line, the tax and the total. */
-function Lines({ p }: { p: ProposalView }) {
+function Lines({ p, updating }: { p: ProposalView; updating: boolean }) {
   const rows = [
     ...(p.serviceName ? [{ key: 'service', item: p.serviceName, description: p.description, price: p.servicePrice, counted: true, internal: false, option: null as string | null }] : []),
     ...p.lines.map((l) => ({ key: `l${l.lineNo}`, item: l.part ?? '—', description: [l.description, l.notes].filter(Boolean).join(' · ') || null, price: l.total, counted: l.counted, internal: l.internal, option: l.option })),
@@ -101,8 +108,8 @@ function Lines({ p }: { p: ProposalView }) {
         ))}
         {p.lines.length === 0 && !p.linesRead ? (
           <tr>
-            <td className="py-2 pr-3 font-medium text-ink-2" data-lines-note={p.linesNote ?? 'reading'}>
-              {linesNote(p)}
+            <td className="py-2 pr-3 font-medium text-ink-2" data-lines-note={p.linesNote ?? (updating ? 'reading' : 'not_read')}>
+              {linesNote(p, updating)}
             </td>
             <DescriptionGap />
             <td />
@@ -125,7 +132,7 @@ function Lines({ p }: { p: ProposalView }) {
           </th>
           <DescriptionGap />
           <td className="py-2 text-right text-[17px] font-extrabold whitespace-nowrap tabular-nums text-ink" data-testid="proposal-total">
-            {p.total === null ? (p.linesNote ? 'Not known' : 'Being read') : price(p.total)}
+            {p.total === null ? (p.linesNote || !updating ? 'Not known' : 'Being read') : price(p.total)}
           </td>
         </tr>
       </tfoot>
@@ -176,7 +183,7 @@ function notCounted(e: SoldEntry): string | null {
   return 'Not accepted yet: not in the sold price';
 }
 
-function ProposalBlock({ jobId, e, today }: { jobId: string; e: SoldEntry; today: string }) {
+function ProposalBlock({ jobId, e, today, updating }: { jobId: string; e: SoldEntry; today: string; updating: boolean }) {
   const why = e.inTotal ? null : notCounted(e);
   return (
     <article className="border-t border-line pt-4 first:border-t-0 first:pt-0" data-proposal={e.id} data-via={e.via} aria-label={name(e)}>
@@ -218,7 +225,7 @@ function ProposalBlock({ jobId, e, today }: { jobId: string; e: SoldEntry; today
           </a>
         </p>
       ) : null}
-      <Lines p={e} />
+      <Lines p={e} updating={updating} />
       <div className="mt-3 flex flex-wrap items-center gap-3">
         {/* A proposal ServiceMinder no longer has: its link would open nothing. */}
         {e.clientUrl && !e.gone ? (
@@ -248,12 +255,19 @@ function Offer({ jobId, p, today, kind }: { jobId: string; p: ProposalView; toda
   );
 }
 
-function Unread({ u }: { u: UnreadEntry }) {
+function Unread({ u, updating }: { u: UnreadEntry; updating: boolean }) {
+  const named = u.via === 'root' ? `ServiceMinder says this job was booked from proposal #${u.id}` : `The office chose proposal #${u.id}`;
   return (
-    <p className="rounded-control border border-line bg-sunken p-3 text-[15px] font-semibold text-ink" data-testid="proposal-being-read" data-proposal-unread={u.id}>
+    <p
+      className="rounded-control border border-line bg-sunken p-3 text-[15px] font-semibold text-ink [overflow-wrap:anywhere]"
+      data-testid={updating ? 'proposal-being-read' : 'proposal-not-read'}
+      data-proposal-unread={u.id}
+    >
       {u.refused
-        ? `ServiceMinder ${u.via === 'root' ? 'says this job was booked from' : 'has'} proposal #${u.id}, but refused to send it. Koala asks again once a day.`
-        : `Proposal #${u.id} is being read. ${u.via === 'root' ? 'ServiceMinder says this job was booked from it. ' : ''}It shows here after the next update.`}
+        ? `ServiceMinder ${u.via === 'root' ? 'says this job was booked from' : 'has'} proposal #${u.id}, but refused to send it.${updating ? ' Koala asks again once a day.' : ''}`
+        : updating
+          ? `Proposal #${u.id} is being read. ${u.via === 'root' ? 'ServiceMinder says this job was booked from it. ' : ''}It shows here after the next update.`
+          : `${named}. Koala reads it ${WHEN_UPDATES_RUN}.`}
     </p>
   );
 }
@@ -293,6 +307,15 @@ export function SoldFact({ sold, today }: { sold: JobSold | null; today: string 
       </span>
     );
   }
+  // No update reads ServiceMinder, and a proposal named on the job was never read: its price is not known.
+  if (sold?.notRead != null && !sold.reading) {
+    return (
+      <span className="flex flex-col gap-1">
+        <span>Sold in ServiceMinder</span>
+        <span>Total not known</span>
+      </span>
+    );
+  }
   if (sold?.reading || sold?.countedOn) {
     return (
       <span className="flex flex-col gap-1">
@@ -315,12 +338,25 @@ export function SoldFact({ sold, today }: { sold: JobSold | null; today: string 
 }
 
 export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold; today: string }) {
+  // No update reads ServiceMinder (not connected yet, disconnected, automatic updates off): a job
+  // Koala read nothing for is as it was before proposals were read: one plain line, or nothing for a
+  // job that holds no booking.
+  const read = sold.entries.length > 0 || sold.unread.length > 0 || sold.noProposal !== null;
+  if (!sold.updating && !sold.error && (!sold.live || !read)) {
+    if (!sold.live) return null;
+    return (
+      <p className="text-[15px] font-medium text-ink-2 [overflow-wrap:anywhere]" data-testid="sold-not-read-yet">
+        {`What this job was sold for in ServiceMinder shows here ${WHEN_UPDATES_RUN}.`}
+      </p>
+    );
+  }
   // The job's own proposals that hold: not one ServiceMinder no longer has, nor a root it refuses to
   // send (as serviceminder_job_offers counts them). With none, and no choice of the office, it asks.
-  // While which proposal a booking was booked from is being read, the job waits: it never asks.
+  // While which proposal a booking was booked from is being read, the job waits: it never asks; and
+  // while no update reads ServiceMinder nothing asks (serviceminder_job_offers offers nothing).
   const holding = sold.entries.some((e) => (e.via === 'root' || e.via === 'office') && !e.gone) || sold.unread.some((u) => !u.refused);
   const counted = sold.entries.filter((e) => e.inTotal);
-  const asking = sold.live && !holding && !sold.noProposal && !sold.linksReading;
+  const asking = sold.updating && sold.live && !holding && !sold.noProposal && !sold.linksReading;
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -330,6 +366,11 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
         <p className="mt-1 text-[15px] font-medium text-ink-2">
           The proposal ServiceMinder says this job was booked from, or the one the office chose. Koala never guesses. The crew sees its scope on their phones, without prices or rebates.
         </p>
+        {!sold.updating && !sold.error ? (
+          <p className="mt-2 text-[15px] font-semibold text-ink [overflow-wrap:anywhere]" data-testid="sold-not-updated">
+            This is what Koala last read from ServiceMinder. Automatic updates are not running, so it is not kept up to date.
+          </p>
+        ) : null}
         {sold.soldTotal !== null && counted.length > 1 && sold.linesRefused === null ? (
           <p className="mt-2 text-[17px] font-bold text-ink" data-testid="sold-total">
             Sold price, all told: {price(sold.soldTotal)}
@@ -358,7 +399,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       ) : null}
 
       {sold.unread.map((u) => (
-        <Unread key={u.id} u={u} />
+        <Unread key={u.id} u={u} updating={sold.updating} />
       ))}
 
       {sold.noProposal ? (
@@ -386,7 +427,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       {sold.entries.length ? (
         <div className="space-y-4">
           {sold.entries.map((e) => (
-            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} />
+            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} updating={sold.updating} />
           ))}
         </div>
       ) : null}

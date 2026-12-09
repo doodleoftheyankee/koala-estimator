@@ -5296,6 +5296,13 @@ step('booked jobs: on Jobs each install is one job, its date and crew from Servi
   }
   const jordanRow = op.getByRole('row', { name: /Jordan Placeholder/ });
   check(has(await jordanRow.innerText(), ['Booked in ServiceMinder', 'Crew A']), "Jordan Placeholder's row: Booked in ServiceMinder, Crew A");
+  // ServiceMinder is not connected yet (no key saved: no update reads it): the booked jobs are as before
+  // proposals were read. Nothing is "being read", nothing asks, and the figures say what they said.
+  const listText = await op.locator('main').innerText();
+  check(
+    !/being read/i.test(listText) && !listText.includes('Choose the proposal') && has(await jordanRow.innerText(), ['No quote yet']) && (await op.getByTestId('sold-in-serviceminder-price').count()) === 0,
+    'before ServiceMinder is connected, no job on Jobs is "being read" or asks: No quote yet',
+  );
   await op.screenshot({ path: SHOTS + '54-jobs-booked.png', fullPage: true });
   await op.goto(BASE + '/jobs/' + jordanJob);
   await op.getByTestId('schedule-from-booking').waitFor();
@@ -5306,6 +5313,12 @@ step('booked jobs: on Jobs each install is one job, its date and crew from Servi
     'the job page shows its date and crew from the booking, read-only (no crew or date to change)',
   );
   check(has(await op.locator('main').innerText(), ['ServiceMinder booking', 'Residential Retrofit']), 'and the booking it follows');
+  const jobText = await op.locator('main').innerText();
+  check(
+    !/being read/i.test(jobText) && jobText.includes('No quote on this job yet') && (await op.getByTestId('sold-in-serviceminder').count()) === 0 &&
+      (await op.getByTestId('sold-not-read-yet').innerText()) === 'What this job was sold for in ServiceMinder shows here once automatic updates from ServiceMinder run.',
+    'and its page says only, in one line, that what was sold shows once automatic updates run: nothing "being read", nothing to choose',
+  );
   await op.screenshot({ path: SHOTS + '55-job-booked.png', fullPage: true });
   noConsoleErrors('Jobs with booked installs');
 }
@@ -6465,6 +6478,33 @@ step('automatic updates: the owner disconnects: the key is gone and nothing runs
   check(psql(`select count(*) from audit_log where action = 'serviceminder.disconnect' and actor_id = '${OWNER.id}'`) === '1', 'audited');
   await ap.goto(BASE + '/appointments');
   check((await ap.getByTestId('sync-bar').getByRole('button', { name: 'Sync now' }).count()) === 0, 'Sync now is no longer offered');
+  check((await ap.getByTestId('sync-proposals').count()) === 0 && (await ap.getByTestId('sync-proposals-problem').count()) === 0, 'and the Schedule page says nothing of the proposals: no update reads them');
+  // What Koala read stays as it was read, said plainly; nothing is "being read" and nothing asks.
+  const job = jobOf('90006');
+  await ap.goto(BASE + `/jobs/${job}`);
+  await ap.getByTestId('sold-in-serviceminder').waitFor();
+  check((await ap.getByTestId('sold-total').innerText()).includes('$3,310.00'), "Drew Sample's job keeps its sold price as read: $3,310.00");
+  check(
+    (await ap.getByTestId('sold-not-updated').innerText()) === 'This is what Koala last read from ServiceMinder. Automatic updates are not running, so it is not kept up to date.',
+    'and says plainly that it is what Koala last read',
+  );
+  check(!/being read/i.test(await ap.locator('main').innerText()) && (await ap.getByRole('button', { name: 'Use for this job' }).count()) === 0, 'nothing "being read", nothing offered');
+  await ap.goto(BASE + '/jobs');
+  await ap.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  const listText = await ap.locator('main').innerText();
+  check(!/being read/i.test(listText) && !listText.includes('Choose the proposal'), 'the Jobs list: nothing "being read", nothing to choose');
+  check((await ap.locator('table [data-testid="sold-in-serviceminder-price"]').count()) > 0, 'and the sold prices read before');
+  const crewJobs = JSON.parse(await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder' } })).text())).jobs;
+  check((crewJobs.find((j) => j.jobId === job)?.soldScope ?? []).length > 0, "the crew keeps the scope read before");
+  const darkx = await browser.newContext({ ...phone, colorScheme: 'dark' });
+  await darkx.addCookies([sessionCookie(OWNER)]);
+  const dk = await darkx.newPage();
+  watchErrors(dk, 'OWNER-PHONE');
+  await dk.goto(BASE + `/jobs/${job}`);
+  await dk.getByTestId('sold-not-updated').waitFor();
+  check(await fitsPhone(dk), 'on a 390 px phone in dark mode nothing runs off the side');
+  await dk.screenshot({ path: SHOTS + '67-job-sold-disconnected-phone-dark.png', fullPage: true });
+  await darkx.close();
   noConsoleErrors('disconnecting ServiceMinder');
 }
 

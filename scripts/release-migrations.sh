@@ -13,7 +13,8 @@
 # reads, in the same order (columns are only appended), and main's crew app queries run on it as a
 # crew member and as the office. The checks the release runs on production after the migration are
 # run here too (8 jobs, one per booked install, every appointment and quote row the same, md5 for
-# md5). Then the first automatic update from ServiceMinder over those bookings, as the server runs it
+# md5; with ServiceMinder not connected yet, none of them is being read, asks or is sold). Then the
+# first automatic update from ServiceMinder over those bookings, as the server runs it
 # (rolled back): the same bookings change no appointment and no job; and its first read of the
 # proposals (rolled back): the proposal ServiceMinder says the first install was booked from is on that
 # job, at its total, and no appointment, quote or job changes. Then every SQL test on that database
@@ -226,12 +227,18 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
   GONE_FN=$(q $A "select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('serviceminder_relink', 'serviceminder_job_choice', 'serviceminder_link_days', 'serviceminder_link_candidates', 'serviceminder_link_pick', 'serviceminder_link_earlier', 'serviceminder_link_may_take', 'serviceminder_installs_note', 'serviceminder_customer_installs', 'serviceminder_customer_jobs', 'serviceminder_job_bookings', 'serviceminder_job_booking', 'serviceminder_job_installs', 'serviceminder_install', 'serviceminder_install_sold', 'serviceminder_job_house', 'serviceminder_sale_counts', 'serviceminder_link_at_house', 'serviceminder_proposal_links_house')")
   if [ "$GONE" != 0 ] || [ "$GONE_FN" != 0 ]; then echo "  KOALA'S OWN LINK RULES ARE STILL THERE"; exit 1; fi
   echo "  none of Koala's own link rules is left (no links table, no relink, no install notes)"
-  echo "  the checks the release runs on production after the migration (expected: 0, 0, 0, 0, 1 never read):"
+  echo "  the checks the release runs on production after the migration (expected: 0, 0, 0, 0, 1 never read, f, 0 of 8):"
   q $A "select 'serviceminder_proposals: ' || count(*) from serviceminder_proposals"
   q $A "select 'serviceminder_proposal_lines: ' || count(*) from serviceminder_proposal_lines"
   q $A "select 'serviceminder_appointment_roots: ' || count(*) from serviceminder_appointment_roots"
   q $A "select 'serviceminder_job_choices: ' || count(*) from serviceminder_job_choices"
   q $A "select 'serviceminder_proposal_sync: ' || count(*) || ' ' || coalesce(max(last_status), 'never read') from serviceminder_proposal_sync"
+  # ServiceMinder is not connected on production yet (no key saved): no update reads it, so no job is
+  # "being read", asks the office or is offered anything; the jobs show as before this release.
+  q $A "select 'an update will read ServiceMinder: ' || serviceminder_updates_read()"
+  IDLE=$(q $A "select count(*) filter (where reading or links_reading or asks or sold_total is not null or not_read is not null) || ' of ' || count(*) from serviceminder_job_summary")
+  echo "  jobs being read, asking or sold before ServiceMinder is connected: $IDLE"
+  if [ "$IDLE" != "0 of 8" ] || [ "$(q $A "select count(*) from serviceminder_job_offers")" != 0 ]; then echo "  A JOB IS BEING READ OR ASKS BEFORE SERVICEMINDER IS CONNECTED"; exit 1; fi
 fi
 # Satellite lookups (20261202000001_roof_lookup_choices.sql): the public has nothing; signed-in users
 # read (RLS decides which) and update only the house check and the choices; only the server writes the rest.

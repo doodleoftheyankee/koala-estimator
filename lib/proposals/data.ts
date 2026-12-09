@@ -3,6 +3,9 @@ import 'server-only';
 // owner and office everything; an estimator the proposals of their own visits' customers, never a
 // link or a job; a crew nothing), parsed at the boundary (numbers may come as strings, an embedded
 // one-to-one row as an object or a one-item array). A read that fails is said, never thrown.
+// Whether an update will read ServiceMinder (serviceminder_updates_read: connected, automatic updates
+// on, not stopped on a refused key) comes with each: only then is anything "being read"; else the
+// pages show what Koala last read, said plainly, and a job Koala read nothing for as before.
 import { z } from 'zod';
 import type { createClient } from '@/lib/supabase/server';
 import { PROPOSAL_SYNC_COLUMNS, parseProposalStatus, type ProposalStatus } from './status';
@@ -152,6 +155,22 @@ function toView(r: z.infer<typeof proposalRow>): ProposalView {
   };
 }
 
+/**
+ * Whether an automatic update will read ServiceMinder (serviceminder_updates_read): ServiceMinder
+ * connected, automatic updates on, and the last update not stopped on a key ServiceMinder refused.
+ * False before the owner connects it, after a disconnect and while updates are off: then nothing is
+ * "being read" and nothing is asked.
+ */
+export async function loadUpdatesRead(db: Db): Promise<{ updating: boolean; error: string | null }> {
+  try {
+    const r = await db.rpc('serviceminder_updates_read');
+    if (r.error) return { updating: false, error: r.error.message };
+    return { updating: r.data === true, error: null };
+  } catch (e) {
+    return { updating: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // A job's page
 // ---------------------------------------------------------------------------
@@ -207,10 +226,21 @@ export interface JobSold {
   linksReading: boolean;
   /** A proposal counted on it whose lines ServiceMinder refused to send (Koala asks again once a day): its price is not known. */
   linesRefused: number | null;
+  /**
+   * While no update reads ServiceMinder: a proposal named on the job that Koala never read, or whose
+   * lines it never read. Its price is not known (never "being read": nothing reads it).
+   */
+  notRead: number | null;
   /** Nothing counts on it because its proposals count on another job: that job and its first day (sold, never "no quote yet"). */
   countedOn: { jobId: string; day: string | null } | null;
   /** The job holds a booking (still booked, or once started a day whose work was begun) and is not cancelled: only then is a proposal shown on it. */
   live: boolean;
+  /**
+   * An automatic update will read ServiceMinder (serviceminder_updates_read). False before the owner
+   * connects it, after a disconnect and while updates are off: the job shows what Koala last read,
+   * said plainly (nothing at all when Koala read nothing for it), nothing is "being read" or asked.
+   */
+  updating: boolean;
   error: string | null;
 }
 
@@ -241,8 +271,9 @@ const summaryRow = z.object({
   refused_proposal: bigId.nullable().optional(),
   lines_refused: bigId.nullable().optional(),
   links_reading: z.boolean().nullable().optional(),
+  not_read: bigId.nullable().optional(),
 });
-const SUMMARY_SELECT = 'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading';
+const SUMMARY_SELECT = 'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read';
 /** Where a job's proposals count when none counts on it. */
 const countedOnOf = (r: z.infer<typeof summaryRow> | null) => (r?.counted_on ? { jobId: r.counted_on, day: r.counted_on_day } : null);
 
@@ -261,18 +292,22 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     reading: false,
     linksReading: false,
     linesRefused: null,
+    notRead: null,
     countedOn: null,
     live: true,
+    updating: false,
     error: null,
   };
   try {
-    const [listed, offers, summary] = await Promise.all([
+    const [listed, offers, summary, updates] = await Promise.all([
       db.from('serviceminder_job_listed').select('proposal_id, parent_id, via, choice_id, depth, is_read, gone, refused, in_scope, in_total, counted_on, counted_on_day').eq('job_id', jobId),
       db.from('serviceminder_job_offers').select('proposal_id, kind').eq('job_id', jobId),
       db.from('serviceminder_job_summary').select(SUMMARY_SELECT).eq('job_id', jobId).maybeSingle(),
+      loadUpdatesRead(db),
     ]);
     const bad = [listed, offers, summary].find((r) => r.error);
     if (bad?.error) return { ...empty, error: bad.error.message };
+    if (updates.error) return { ...empty, error: updates.error };
     const l = z.array(listedRow).safeParse(listed.data ?? []);
     const o = z.array(offerRow).safeParse(offers.data ?? []);
     const sm = summaryRow.nullable().safeParse(summary.data ?? null);
@@ -326,8 +361,10 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       reading: sm.data?.reading ?? false,
       linksReading: sm.data?.links_reading ?? false,
       linesRefused: sm.data?.lines_refused ?? null,
+      notRead: sm.data?.not_read ?? null,
       countedOn: countedOnOf(sm.data),
       live: sm.data !== null,
+      updating: updates.updating,
       error: null,
     };
   } catch (e) {
@@ -356,6 +393,8 @@ export interface JobSoldSummary {
   refused: number | null;
   /** A proposal counted on the job whose lines ServiceMinder refused to send: the total is only the part Koala knows. */
   linesRefused: number | null;
+  /** While no update reads ServiceMinder: a proposal named on the job that Koala never read (or its lines): "Total not known". */
+  notRead: number | null;
 }
 
 /** Each listed job's ServiceMinder sale (owner and office); an empty map when it cannot be read. */
@@ -377,6 +416,7 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
           countedOn: countedOnOf(r),
           refused: r.refused_proposal ?? null,
           linesRefused: r.lines_refused ?? null,
+          notRead: r.not_read ?? null,
         });
       }
     }
@@ -399,6 +439,8 @@ export interface EstimateProposals {
   items: EstimateProposal[];
   /** How many open or accepted proposals there are in all. */
   total: number;
+  /** An automatic update will read ServiceMinder: a total not read yet is "being read" (else "not known"). */
+  updating: boolean;
   error: string | null;
 }
 
@@ -408,17 +450,21 @@ export interface EstimateProposals {
  */
 export async function loadEstimateProposals(db: Db, limit = 50): Promise<EstimateProposals> {
   try {
-    const res = await db
-      .from('serviceminder_proposals')
-      .select(PROPOSAL_SELECT.replace(/, lines:[^)]*\)/, ''), { count: 'exact' })
-      .or('is_open.is.true,accepted_on.not.is.null')
-      .is('gone_at', null)
-      .order('proposal_date', { ascending: false, nullsFirst: false })
-      .order('id', { ascending: false })
-      .limit(limit);
-    if (res.error) return { items: [], total: 0, error: res.error.message };
+    const [res, updates] = await Promise.all([
+      db
+        .from('serviceminder_proposals')
+        .select(PROPOSAL_SELECT.replace(/, lines:[^)]*\)/, ''), { count: 'exact' })
+        .or('is_open.is.true,accepted_on.not.is.null')
+        .is('gone_at', null)
+        .order('proposal_date', { ascending: false, nullsFirst: false })
+        .order('id', { ascending: false })
+        .limit(limit),
+      loadUpdatesRead(db),
+    ]);
+    const updating = updates.updating;
+    if (res.error) return { items: [], total: 0, updating, error: res.error.message };
     const rows = z.array(proposalRow).safeParse(res.data);
-    if (!rows.success) return { items: [], total: 0, error: 'Unexpected proposal data from the server.' };
+    if (!rows.success) return { items: [], total: 0, updating, error: 'Unexpected proposal data from the server.' };
     const views = rows.data.map(toView);
     const jobs = new Map<number, string>();
     if (views.length) {
@@ -436,9 +482,9 @@ export async function loadEstimateProposals(db: Db, limit = 50): Promise<Estimat
         for (const r of [...parsed.data].sort((a, b) => Number(b.in_total) - Number(a.in_total))) if (!jobs.has(r.proposal_id)) jobs.set(r.proposal_id, r.job_id);
       }
     }
-    return { items: views.map((v) => ({ ...v, jobId: jobs.get(v.id) ?? null })), total: Math.max(res.count ?? views.length, views.length), error: null };
+    return { items: views.map((v) => ({ ...v, jobId: jobs.get(v.id) ?? null })), total: Math.max(res.count ?? views.length, views.length), updating, error: null };
   } catch (e) {
-    return { items: [], total: 0, error: e instanceof Error ? e.message : String(e) };
+    return { items: [], total: 0, updating: false, error: e instanceof Error ? e.message : String(e) };
   }
 }
 

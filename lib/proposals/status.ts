@@ -4,7 +4,9 @@
 // not work either (then the page's banner above says that, and these words never contradict it).
 // Lines ServiceMinder refused, or a proposal it no longer has, are said once (the read that found
 // them), not as "the next update"; and so is a read of where each booking came from (the proposal
-// links) that did not work: the jobs keep the links read before. Pure.
+// links) that did not work: the jobs keep the links read before. While no update reads ServiceMinder
+// (disconnected, automatic updates off, the key refused: serviceminder_updates_read) it says nothing:
+// there is no next update to promise, and the jobs show what was last read. Pure.
 import { z } from 'zod';
 import { BUSINESS_TIME_ZONE, businessDate, formatShortDateTime, formatTime, plural } from '@/lib/format';
 
@@ -66,9 +68,19 @@ const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 export function describeProposals(
   s: ProposalStatus | null,
   now: Date,
-  { tz = BUSINESS_TIME_ZONE, appointmentsFailed = false }: { tz?: string; /** The appointments' last update did not work (appointment_sync_state). */ appointmentsFailed?: boolean } = {},
+  {
+    tz = BUSINESS_TIME_ZONE,
+    appointmentsFailed = false,
+    updating = true,
+  }: {
+    tz?: string;
+    /** The appointments' last update did not work (appointment_sync_state). */
+    appointmentsFailed?: boolean;
+    /** An automatic update will read ServiceMinder (serviceminder_updates_read). */
+    updating?: boolean;
+  } = {},
 ): ProposalWords {
-  if (!s || !s.lastFinishedAt) return { line: null, problem: null };
+  if (!s || !s.lastFinishedAt || !updating) return { line: null, problem: null };
   const c = s.lastCounts;
   const what = [n(c.added) ? `${n(c.added)} new` : null, n(c.changed) ? `${n(c.changed)} changed` : null].filter(Boolean).join(', ');
   const line = s.lastSuccessAt ? `Proposals last read ${at(s.lastSuccessAt, now, tz)}${what && s.lastStatus !== 'failed' ? `: ${what}` : ''}` : 'Proposals not read from ServiceMinder yet';

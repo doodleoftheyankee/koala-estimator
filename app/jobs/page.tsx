@@ -67,6 +67,11 @@ interface Row {
    * day): the price is the part Koala knows ("Part only"), or "Total not known".
    */
   linesRefused: number | null;
+  /**
+   * No update reads ServiceMinder (disconnected, automatic updates off) and a proposal named on the
+   * job was never read: "Total not known", never "being read".
+   */
+  totalNotKnown: boolean;
   bookingFlag: BookingFlag | null;
   /** "Tomorrow · 2.5 days", or null with no start date. */
   when: string | null;
@@ -99,6 +104,7 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
     pricedElsewhere: countedOn !== null,
     refusedProposal: j.noQuote ? (sold?.refused ?? null) : null,
     linesRefused: !option && j.noQuote ? (sold?.linesRefused ?? null) : null,
+    totalNotKnown: !option && j.noQuote && smPrice === null && !sold?.reading && sold?.notRead != null,
     bookingFlag: j.bookingFlag,
     when: j.scheduledStart
       ? `${dayLabel(j.scheduledStart, today)}${j.scheduledDays ? ` · ${num(j.scheduledDays, 1)} ${j.scheduledDays === 1 ? 'day' : 'days'}` : ''}`
@@ -128,6 +134,11 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   groups.needs_check = sortByCompletion(groups.needs_check);
   groups.verified = sortByCompletion(groups.verified);
   const kpis = jobKpis(rows);
+  // Any ServiceMinder sale on the list (a price, one being read, one to choose, ...): before Koala
+  // read a proposal (ServiceMinder not connected yet) the figures say what they said before.
+  const smSales = rows.some(
+    (r) => r.soldInServiceMinder || r.totalBeingRead || r.proposalToChoose || r.pricedElsewhere || r.refusedProposal !== null || r.linesRefused !== null || r.totalNotKnown,
+  );
   const shown = (stage ? [stage] : JOB_STAGES).filter((s) => groups[s].length > 0);
   const openCount = OPEN_STAGES.reduce((n, s) => n + kpis[s].count, 0);
 
@@ -151,7 +162,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         <KpiStrip
           title="Figures for open jobs"
           items={OPEN_STAGES.map((s) => kpiItem(s, kpis[s]))}
-          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? '; a job booked in ServiceMinder counts the price of its ServiceMinder proposal (counted once), until a quote signed in Koala is on it' : ''}.`}
+          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? (smSales ? '; a job booked in ServiceMinder counts the price of its ServiceMinder proposal (counted once), until a quote signed in Koala is on it' : '; a job booked in ServiceMinder has none until its signed quote is on it') : ''}.`}
         />
       ) : null}
 
@@ -453,20 +464,27 @@ function Price({ row: r }: { row: Row }) {
     );
   }
   if (price === null) {
-    const why = r.totalBeingRead ? 'Total being read' : r.linesRefused !== null ? 'Total not known' : r.noQuote ? 'No quote yet' : 'No price';
+    const why = r.totalBeingRead ? 'Total being read' : r.linesRefused !== null || r.totalNotKnown ? 'Total not known' : r.noQuote ? 'No quote yet' : 'No price';
     return <span className="text-[15px] font-semibold text-ink-3">{why}</span>;
   }
-  return (
-    <span className="inline-flex flex-col items-end gap-1" data-testid={r.soldInServiceMinder ? 'sold-in-serviceminder-price' : undefined}>
+  // A price signed in Koala: as before proposals were read.
+  if (!r.soldInServiceMinder) {
+    return (
       <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
-        <span className="sr-only">{r.soldInServiceMinder ? (r.linesRefused !== null ? 'Sold in ServiceMinder, the part known: ' : 'Sold in ServiceMinder for ') : 'Signed price '}</span>
+        <span className="sr-only">Signed price </span>
         {formatMoney(price)}
       </span>
-      {r.soldInServiceMinder ? (
-        <span aria-hidden="true" className="sign-label text-ink-2 [--sign-size:11px]">
-          {r.linesRefused !== null ? 'Part only' : 'ServiceMinder'}
-        </span>
-      ) : null}
+    );
+  }
+  return (
+    <span className="inline-flex flex-col items-end gap-1" data-testid="sold-in-serviceminder-price">
+      <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
+        <span className="sr-only">{r.linesRefused !== null ? 'Sold in ServiceMinder, the part known: ' : 'Sold in ServiceMinder for '}</span>
+        {formatMoney(price)}
+      </span>
+      <span aria-hidden="true" className="sign-label text-ink-2 [--sign-size:11px]">
+        {r.linesRefused !== null ? 'Part only' : 'ServiceMinder'}
+      </span>
     </span>
   );
 }

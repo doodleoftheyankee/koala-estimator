@@ -1,28 +1,32 @@
 // The Jobs list's ServiceMinder sale for each booked job (serviceminder_job_summary): what it was sold
-// for, whether it is being read, and whether the office has a proposal to choose.
+// for, whether it is being read, and whether the office has a proposal to choose; and a job's page
+// (loadJobSold) before ServiceMinder is connected: nothing being read, nothing asked.
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
-const { loadJobsSold } = await import('./data');
+const { loadJobSold, loadJobsSold } = await import('./data');
 
 const A = '00000000-0000-4000-8000-0000000000a1';
 const B = '00000000-0000-4000-8000-0000000000a2';
 const C = '00000000-0000-4000-8000-0000000000a3';
 const D = '00000000-0000-4000-8000-0000000000a4';
 
-/** Just what loadJobsSold asks of the database: select, then eq and in filters. */
-function fakeDb(tables: Record<string, Array<Record<string, unknown>>>) {
+/** Just what the loaders ask of the database: select, then eq and in filters, one row, and the functions they call. */
+function fakeDb(tables: Record<string, Array<Record<string, unknown>>>, rpcs: Record<string, unknown> = {}) {
   return {
     from(table: string) {
       const filters: Array<(r: Record<string, unknown>) => boolean> = [];
+      const rows = () => (tables[table] ?? []).filter((r) => filters.every((f) => f(r)));
       const q = {
         select: () => q,
         eq: (col: string, v: unknown) => (filters.push((r) => r[col] === v), q),
         in: (col: string, vs: unknown[]) => (filters.push((r) => vs.includes(r[col])), q),
-        then: (resolve: (v: { data: unknown[]; error: null }) => void) => resolve({ data: (tables[table] ?? []).filter((r) => filters.every((f) => f(r))), error: null }),
+        maybeSingle: async () => ({ data: rows()[0] ?? null, error: null }),
+        then: (resolve: (v: { data: unknown[]; error: null }) => void) => resolve({ data: rows(), error: null }),
       };
       return q;
     },
+    rpc: async (name: string) => ({ data: rpcs[name] ?? null, error: null }),
   };
 }
 
@@ -37,7 +41,7 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [A, B, C, D]);
-    const plain = { countedOn: null, refused: null, linesRefused: null };
+    const plain = { countedOn: null, refused: null, linesRefused: null, notRead: null };
     expect(out.get(A)).toEqual({ total: 1200, title: 'Crawl space', toChoose: false, reading: false, none: false, ...plain });
     expect(out.get(B)).toEqual({ total: null, title: null, toChoose: true, reading: false, none: false, ...plain });
     expect(out.get(C)).toEqual({ total: 4510, title: 'Attic, basement and crawl space', toChoose: false, reading: false, none: false, ...plain });
@@ -49,7 +53,7 @@ describe('loadJobsSold', () => {
       serviceminder_job_summary: [{ job_id: D, sold_total: null, reading: true, asks: false, no_proposal: null, title: 'Attic, basement and crawl space' }],
     });
     const out = await loadJobsSold(db as never, [D]);
-    expect(out.get(D)).toEqual({ total: null, title: 'Attic, basement and crawl space', toChoose: false, reading: true, none: false, countedOn: null, refused: null, linesRefused: null });
+    expect(out.get(D)).toEqual({ total: null, title: 'Attic, basement and crawl space', toChoose: false, reading: true, none: false, countedOn: null, refused: null, linesRefused: null, notRead: null });
   });
 
   it("says where a job's proposal is counted when it counts on the customer's other job (sold, never 'no quote yet'), and names a root ServiceMinder refused", async () => {
@@ -60,8 +64,8 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [B, C]);
-    expect(out.get(B)).toEqual({ total: null, title: 'Attic and crawl space', toChoose: false, reading: false, none: false, countedOn: { jobId: A, day: '2026-12-13' }, refused: null, linesRefused: null });
-    expect(out.get(C)).toEqual({ total: 4510, title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: 81009, linesRefused: null });
+    expect(out.get(B)).toEqual({ total: null, title: 'Attic and crawl space', toChoose: false, reading: false, none: false, countedOn: { jobId: A, day: '2026-12-13' }, refused: null, linesRefused: null, notRead: null });
+    expect(out.get(C)).toEqual({ total: 4510, title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: 81009, linesRefused: null, notRead: null });
   });
 
   it("gives the part it knows of a job one of whose proposals' lines ServiceMinder refused, and names that proposal (never 'being read' for good)", async () => {
@@ -72,12 +76,42 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [A, B]);
-    expect(out.get(A)).toEqual({ total: 2700, title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510002 });
-    expect(out.get(B)).toEqual({ total: null, title: 'Crawl space', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510003 });
+    expect(out.get(A)).toEqual({ total: 2700, title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510002, notRead: null });
+    expect(out.get(B)).toEqual({ total: null, title: 'Crawl space', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510003, notRead: null });
+  });
+
+  it('names a proposal on a job that no update will read (ServiceMinder disconnected before Koala read it): its price not known, never being read', async () => {
+    const db = fakeDb({
+      serviceminder_job_summary: [{ job_id: A, sold_total: null, reading: false, asks: false, no_proposal: null, title: null, links_reading: false, not_read: '640108' }],
+    });
+    const out = await loadJobsSold(db as never, [A]);
+    expect(out.get(A)).toEqual({ total: null, title: null, toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: null, notRead: 640108 });
   });
 
   it('a summary that cannot be read leaves the list as it is', async () => {
     const db = fakeDb({ serviceminder_job_summary: [{ job_id: A, sold_total: 'not a number', reading: false, asks: false }] });
     expect((await loadJobsSold(db as never, [A])).size).toBe(0);
+  });
+});
+
+describe('loadJobSold', () => {
+  const JOB = '00000000-0000-4000-8000-0000000000b1';
+
+  it("before ServiceMinder is connected (no update reads it): nothing on the job, nothing being read or asked, and it says no update reads ServiceMinder", async () => {
+    // Production at the release: the job came from the office's CSV import; Koala has read nothing.
+    const db = fakeDb(
+      { serviceminder_job_summary: [{ job_id: JOB, sold_total: null, reading: false, asks: false, no_proposal: null, title: null, links_reading: false, not_read: null }] },
+      { serviceminder_updates_read: false },
+    );
+    const sold = await loadJobSold(db as never, JOB);
+    expect(sold).toMatchObject({ entries: [], unread: [], possible: [], also: [], noProposal: null, soldTotal: null, reading: false, linksReading: false, notRead: null, live: true, updating: false, error: null });
+  });
+
+  it('while an update reads ServiceMinder, says so (being read is then true)', async () => {
+    const db = fakeDb(
+      { serviceminder_job_summary: [{ job_id: JOB, sold_total: null, reading: true, asks: false, no_proposal: null, title: null, links_reading: true, not_read: null }] },
+      { serviceminder_updates_read: true },
+    );
+    expect(await loadJobSold(db as never, JOB)).toMatchObject({ reading: true, linksReading: true, updating: true, error: null });
   });
 });
