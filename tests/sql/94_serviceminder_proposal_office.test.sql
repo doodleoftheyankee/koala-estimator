@@ -127,6 +127,7 @@ end $$;
 select pg_temp.book('9412', 'PX-411', 50, '26 Pretend Row');
 select pg_temp.book('9413', 'PX-401', 60, '10 Pretend Row');
 select pg_temp.sync() is not null as booked_b \gset
+select pg_temp.roots('{"9412": 0, "9413": 0}') is not null as r_b \gset
 select set_config('px.rows', pg_temp.rows_md5(), false) \gset
 do $$
 declare d text := to_char(current_date + 19, 'Dy, FMMon FMDD'); e text := to_char(current_date + 10, 'Dy, FMMon FMDD');

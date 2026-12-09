@@ -6,7 +6,10 @@
 // customer's own copy to open. Its change orders and bundled proposals follow it; one not accepted yet
 // (or declined, or not chosen) is listed, not counted. A proposal on two jobs is counted once, on the
 // job with the earliest first day: the other says where ("Counted on the job of <day>"). A proposal
-// ServiceMinder named that Koala does not have yet says "Proposal #N is being read". A job with no
+// ServiceMinder named that Koala does not have yet says "Proposal #N is being read". While which
+// proposal a booking was booked from is not read yet (the update's read of ServiceMinder's appointment
+// list did not get through), the job says so and waits: it never says ServiceMinder names none, asks
+// or offers anything until the next update reads it. A job with no
 // proposal offers the customer's accepted ones ("Use for this job") and "No proposal for this job";
 // a job with one offers the customer's other accepted ones the same way, without asking. A proposal
 // that cannot count (one ServiceMinder no longer has, or a root it refuses to send) is said and holds
@@ -314,9 +317,10 @@ export function SoldFact({ sold, today }: { sold: JobSold | null; today: string 
 export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold; today: string }) {
   // The job's own proposals that hold: not one ServiceMinder no longer has, nor a root it refuses to
   // send (as serviceminder_job_offers counts them). With none, and no choice of the office, it asks.
+  // While which proposal a booking was booked from is being read, the job waits: it never asks.
   const holding = sold.entries.some((e) => (e.via === 'root' || e.via === 'office') && !e.gone) || sold.unread.some((u) => !u.refused);
   const counted = sold.entries.filter((e) => e.inTotal);
-  const asking = sold.live && !holding && !sold.noProposal;
+  const asking = sold.live && !holding && !sold.noProposal && !sold.linksReading;
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -344,6 +348,12 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       {!sold.live && !sold.error ? (
         <p className="text-[15px] font-medium text-ink-2" data-testid="sold-not-live">
           This job holds no booking still booked in ServiceMinder (or it is cancelled), so no proposal is shown on it.
+        </p>
+      ) : null}
+
+      {sold.linksReading && sold.live ? (
+        <p className="rounded-control border border-line bg-sunken p-3 text-[15px] font-semibold text-ink" data-testid="proposal-link-being-read">
+          Which proposal this install was booked from is being read. It shows here after the next update.
         </p>
       ) : null}
 

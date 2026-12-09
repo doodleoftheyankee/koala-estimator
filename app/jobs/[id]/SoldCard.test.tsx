@@ -66,6 +66,7 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   noProposal: null,
   soldTotal: 4510,
   reading: false,
+  linksReading: false,
   linesRefused: null,
   countedOn: null,
   live: true,
@@ -131,6 +132,23 @@ describe('SoldCard', () => {
     expect(html).not.toContain('Koala has no accepted');
     const refused = render(sold({ entries: [], unread: [{ id: 70009, via: 'root', refused: true }], soldTotal: null, reading: true }));
     expect(refused).toContain('ServiceMinder says this job was booked from proposal #70009, but refused to send it. Koala asks again once a day.');
+  });
+
+  it('says which proposal the install was booked from is being read while its link is not read: never that ServiceMinder names none, never asks', () => {
+    // The update saved the proposals but its read of the appointment list did not get through.
+    const html = render(sold({ entries: [], soldTotal: null, reading: true, linksReading: true }));
+    expect(html).toContain('data-testid="proposal-link-being-read"');
+    expect(html).toContain('Which proposal this install was booked from is being read. It shows here after the next update.');
+    expect(html).not.toContain('ServiceMinder does not say');
+    expect(html).not.toContain('Koala has no accepted');
+    expect(html).not.toContain('Use for this job');
+    expect(html).not.toContain('No proposal for this job');
+    const fact = renderToStaticMarkup(<>{SoldFact({ sold: sold({ entries: [], soldTotal: null, reading: true, linksReading: true }), today: '2026-12-08' })}</>);
+    expect(fact).toContain('Total being read');
+    // Read: none named, and the office is asked as before.
+    const asked = render(sold({ entries: [], soldTotal: null }));
+    expect(asked).not.toContain('proposal-link-being-read');
+    expect(asked).toContain('ServiceMinder does not say which proposal this install was booked from.');
   });
 
   it('says where a proposal on two jobs is counted, with a link to that job', () => {

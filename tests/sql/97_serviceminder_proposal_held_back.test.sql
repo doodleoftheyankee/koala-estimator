@@ -91,11 +91,11 @@ do $$ begin
   assert pg_temp.state('9701') = '97009:root:refused | - asks | (none)', 'A: refused: not being read for good, the job asks: ' || pg_temp.state('9701');
   assert pg_temp.offers('9701') = 'possible:97001', 'A: the customer''s accepted proposal is offered: ' || pg_temp.offers('9701');
   assert (select refused from serviceminder_job_listed where job_id = pg_temp.job_of('9701') and proposal_id = 97009), 'A: the job says ServiceMinder refused it';
-  assert pg_temp.summary('9701') = '{"asks": true, "reading": false, "counted_on": null, "sold_total": null, "counted_on_day": null, "refused_proposal": 97009, "lines_refused": null}',
+  assert pg_temp.summary('9701') = '{"asks": true, "reading": false, "counted_on": null, "sold_total": null, "counted_on_day": null, "refused_proposal": 97009, "links_reading": false, "lines_refused": null}',
     'A: the Jobs list: Choose the proposal, and which one ServiceMinder refused: ' || pg_temp.summary('9701')::text;
   -- B: the first root's price; the Jobs list names the refused one.
   assert pg_temp.state('9705') = '97050:root:counted,97059:root:refused | 2700.00 | Fiberglass Attic 1050SQFT', 'B: ' || pg_temp.state('9705');
-  assert pg_temp.summary('9705') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": 2700.00, "counted_on_day": null, "refused_proposal": 97059, "lines_refused": null}',
+  assert pg_temp.summary('9705') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": 2700.00, "counted_on_day": null, "refused_proposal": 97059, "links_reading": false, "lines_refused": null}',
     'B: ' || pg_temp.summary('9705')::text;
 end $$;
 
@@ -139,16 +139,16 @@ end $$;
 do $$ begin
   assert pg_temp.job_of('9703') <> pg_temp.job_of('9704'), 'C: two jobs';
   assert pg_temp.listed('9703') = '97030:root:counted' and pg_temp.listed('9704') = '97030:root:elsewhere', 'C: counted once: ' || pg_temp.listed('9704');
-  assert pg_temp.summary('9703') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": 4510.00, "counted_on_day": null, "refused_proposal": null, "lines_refused": null}',
+  assert pg_temp.summary('9703') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": 4510.00, "counted_on_day": null, "refused_proposal": null, "links_reading": false, "lines_refused": null}',
     'C: the first job: ' || pg_temp.summary('9703')::text;
   assert pg_temp.summary('9704') = jsonb_build_object('asks', false, 'reading', false, 'counted_on', pg_temp.job_of('9703'), 'sold_total', null,
-                                                       'counted_on_day', current_date + 5, 'refused_proposal', null, 'lines_refused', null),
+                                                       'counted_on_day', current_date + 5, 'refused_proposal', null, 'links_reading', false, 'lines_refused', null),
     'C: the second job says where it is counted, never "no quote yet": ' || pg_temp.summary('9704')::text;
 end $$;
 select pg_temp.use('9704', 97031) is not null as used_c \gset
 do $$ begin
   assert pg_temp.listed('9704') = '97030:root:elsewhere,97031:office:counted', 'C: ' || pg_temp.listed('9704');
-  assert pg_temp.summary('9704') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": 1200.00, "counted_on_day": null, "refused_proposal": null, "lines_refused": null}',
+  assert pg_temp.summary('9704') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": 1200.00, "counted_on_day": null, "refused_proposal": null, "links_reading": false, "lines_refused": null}',
     'C: with a proposal of its own counted there, its own price: ' || pg_temp.summary('9704')::text;
 end $$;
 
@@ -172,10 +172,10 @@ select pg_temp.apply(jsonb_build_array(pg_temp.pr(97071, 'PX-707', current_date 
 do $$ begin
   assert pg_temp.state('9707') = '97070:root:counted,97071:root:counted | 2700.00 | Fiberglass Attic 1050SQFT',
     'D: refused: the part Koala knows, never "being read" for good: ' || pg_temp.state('9707');
-  assert pg_temp.summary('9707') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": 2700.00, "counted_on_day": null, "refused_proposal": null, "lines_refused": 97071}',
+  assert pg_temp.summary('9707') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": 2700.00, "counted_on_day": null, "refused_proposal": null, "links_reading": false, "lines_refused": 97071}',
     'D: the Jobs list names the proposal whose lines were refused: ' || pg_temp.summary('9707')::text;
   assert (select refused from serviceminder_job_listed where job_id = pg_temp.job_of('9707') and proposal_id = 97071), 'D: the job page says ServiceMinder refused its lines';
-  assert pg_temp.summary('9709') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": null, "counted_on_day": null, "refused_proposal": null, "lines_refused": 97090}',
+  assert pg_temp.summary('9709') = '{"asks": false, "reading": false, "counted_on": null, "sold_total": null, "counted_on_day": null, "refused_proposal": null, "links_reading": false, "lines_refused": 97090}',
     'D: the job of one proposal: no price, not being read, the proposal named: ' || pg_temp.summary('9709')::text;
 end $$;
 -- A day later refused again; a complete full read lists them (ServiceMinder has them: not gone).

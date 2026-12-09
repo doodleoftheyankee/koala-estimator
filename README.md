@@ -151,7 +151,9 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    other says where). The owner's first Test connection says how many installs name their proposal.
    An accepted change order that takes work off changes the crew's scope too: the crew reads
    "Taken off: ..." with no amount, and a line taken off whole leaves the scope. A discount in a
-   change order stays money. On a job of two crews, each crew reads the scope of its own bookings.
+   change order stays money. On a job of two crews, each crew reads the scope of its own bookings
+   (a day booked by hand reads the whole job's; the office's choice is every crew's). A booking whose
+   link the update could not read yet waits ("being read"): the job never asks meanwhile.
    A proposal whose lines ServiceMinder refuses to send is named; the job shows the part Koala knows.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.

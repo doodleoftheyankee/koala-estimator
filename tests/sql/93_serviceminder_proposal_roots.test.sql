@@ -14,7 +14,10 @@
 --   F. bookings moved in time, past the customer's other install: each keeps its own proposal;
 --   G. a booking moved to another customer while ServiceMinder still names the old customer's
 --      proposal: not that proposal; the office is asked with the new customer's;
---   H. only the update that holds the lock keeps the roots; counts only in the audit log.
+--   H. only the update that holds the lock keeps the roots; counts only in the audit log;
+--   I. a booking whose link is not read yet (the read of the list did not get through): not "none
+--      named": no asking, nothing offered, the total being read, no tap; once read, ServiceMinder's
+--      record; one a complete read did not name: the office is asked.
 -- Made-up customers, streets and 555 numbers. Every id here is new: bookings 93xx on a source of their
 -- own (serviceminder.px93), customers PX-3xx, proposals 930xx.
 
@@ -218,6 +221,69 @@ do $$ begin
     'audited with counts only: no proposal, booking or customer';
   assert pg_temp.counted_once(), 'no proposal counted twice';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed by the proposals';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- I. A booking whose link Koala has not read yet (the update saved the proposals, but its read of
+--    ServiceMinder's appointment list did not get through: 429, a 5xx, the time was up). Never "none
+--    named": the job does not ask, nothing is offered, its total is being read, and the office cannot
+--    choose meanwhile. Once read, ServiceMinder's record, and nothing counted on top of it. A booking a
+--    complete read of the list did not name (no record after it) is none named: the office is asked.
+-- ---------------------------------------------------------------------------
+select pg_temp.book('9313', 'PX-311', 18, '28 Fake Avenue');
+select pg_temp.book('9314', 'PX-312', 19, '30 Fake Avenue');
+select pg_temp.sync() is not null as booked_i \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(93017, 'PX-311', current_date - 10, pg_temp.sample()),
+  pg_temp.pr(93018, 'PX-311', current_date - 4, pg_temp.one('Spray Foam Walls', 2200.00, 'Garage walls 300SQFT')),
+  pg_temp.pr(93019, 'PX-312', current_date - 6, pg_temp.one('Fiberglass', 1500.00, 'Attic 600SQFT')))) is not null as saved_i \gset
+select set_config('px.rows', pg_temp.rows_md5(), false) \gset
+do $$ begin
+  assert not exists (select 1 from serviceminder_appointment_roots where booking_id in (pg_temp.booking('9313'), pg_temp.booking('9314'))), 'I: no record yet';
+  assert pg_temp.state('9313') = '(none) | being read | (none)', 'I: the link is being read: not asked, the total being read: ' || pg_temp.state('9313');
+  assert pg_temp.offers('9313') = '(none)' and pg_temp.offers('9314') = '(none)', 'I: nothing offered meanwhile: ' || pg_temp.offers('9313');
+  assert (select links_reading and reading and not asks and sold_total is null from serviceminder_job_summary where job_id = pg_temp.job_of('9313')),
+    'I: the Jobs list says the link is being read, never Choose the proposal';
+end $$;
+-- A page opened before the update: the office's tap is refused meanwhile, with the reason.
+do $$ begin
+  begin perform pg_temp.use('9313', 93018); assert false, 'I: a proposal was used while the link was being read';
+  exception when sqlstate '55000' then assert sqlerrm ~ 'being read', sqlerrm; end;
+  begin perform pg_temp.use('9313', null); assert false, 'I: no proposal was said while the link was being read';
+  exception when sqlstate '55000' then null; end;
+  assert not exists (select 1 from serviceminder_job_choices where contact_id = 'PX-311'), 'I: no choice kept';
+end $$;
+-- This update's proposals step ends with the links not read.
+set role service_role;
+select serviceminder_proposals_finish(current_setting('px.run')::uuid,
+  '{"status": "partial", "mode": "changes", "error_kind": "roots_unread", "error": "The proposal links were not read this time.", "counts": {"roots_read": false}}') as fin_i1 \gset
+select appointment_sync_finish(current_setting('px.run')::uuid, '{"status": "ok", "via": "download", "complete": true, "counts": {}}') as done_i1 \gset
+-- The next update reads the whole list: 9313 was booked from 93017; 9314 is not named.
+select set_config('px.run', appointment_sync_claim('now', 0, 0, 300)::text, false) is not null as claimed_i2 \gset
+reset role;
+do $$ begin
+  assert pg_temp.state('9314') = '(none) | being read | (none)', 'I: still being read after a read that did not get through: ' || pg_temp.state('9314');
+end $$;
+select pg_temp.roots('{"9313": 93017}') is not null as read_i \gset
+set role service_role;
+select serviceminder_proposals_finish(current_setting('px.run')::uuid,
+  '{"status": "ok", "mode": "changes", "counts": {"roots_read": true, "roots_listed": 1, "roots_named": 1}}') as fin_i2 \gset
+reset role;
+do $$ begin
+  assert pg_temp.state('9313') = '93017:root:counted | 4510.00 | ' || current_setting('px.sample_scope'),
+    'I: read: ServiceMinder''s record, the sample''s 4,510.00, nothing on top: ' || pg_temp.state('9313');
+  assert pg_temp.offers('9313') = 'also:93018', 'I: the other accepted proposal is offered beside it, not asked';
+  assert pg_temp.state('9314') = '(none) | - asks | (none)' and pg_temp.offers('9314') = 'possible:93019',
+    'I: a complete read did not name it: none named, the office is asked: ' || pg_temp.state('9314');
+  assert pg_temp.rows_md5() = current_setting('px.rows'), 'I: no quote, appointment, job or booking changed by the proposals';
+end $$;
+-- ServiceMinder changes 9314 after that read began (another day): being read again until the next read.
+select pg_temp.book('9314', 'PX-312', 20, '30 Fake Avenue');
+select pg_temp.sync() is not null as moved_i \gset
+do $$ begin
+  assert pg_temp.state('9314') = '(none) | being read | (none)' and pg_temp.offers('9314') = '(none)',
+    'I: changed since the last read: being read again: ' || pg_temp.state('9314');
+  assert pg_temp.counted_once(), 'no proposal counted twice';
 end $$;
 
 -- The update finishes (frees the lock) as the server does.

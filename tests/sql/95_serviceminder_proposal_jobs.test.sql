@@ -16,7 +16,13 @@
 --   H. a started job whose later day ServiceMinder cancels: the job keeps its proposal;
 --   I. two jobs made one where one half's root is still being read: no total until it is read;
 --   J. two crews on one job on the same day, each booked from its own proposal: each crew's scope its own;
---   K. two crews on one job booked by hand: the office's choice for the job is on both crews' scope.
+--   K. two crews on one job booked by hand: the office's choice for the job is on both crews' scope;
+--   L. two crews today, Crew A taps Start, ServiceMinder then cancels Crew B's day (still the job's: begun)
+--      and books it again next week: Crew A's scope stays its own;
+--   M. the same with Crew A's day cancelled after its Start: Crew B's scope tomorrow stays its own;
+--   N. the office's choice on a job booked by hand, then a second crew's day added by hand: on both crews'
+--      scope, no second tap;
+--   O. one crew's day booked from the proposal, the other's by hand: the day by hand reads the job's scope.
 -- Made-up customers, streets and 555 numbers. Every id here is new: bookings 95xx on a source of their
 -- own (serviceminder.px95), customers PX-5xx, proposals 950xx.
 
@@ -228,6 +234,111 @@ select pg_temp.use('9519', 95015) is not null as used_k \gset
 do $$ begin
   assert pg_temp.scope('9519', 'A') = 'Fiberglass Attic 800SQFT' and pg_temp.scope('9520', 'B') = 'Fiberglass Attic 800SQFT',
     'K: the office chose it for the job: on both crews'' scope: ' || pg_temp.scope('9519', 'A') || ' / ' || pg_temp.scope('9520', 'B');
+  assert pg_temp.counted_once(), 'no proposal counted twice';
+  assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed by the proposals';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- L. Two crews on one job today, each booked from its own proposal; Crew A taps Start; ServiceMinder then
+--    cancels Crew B's day (the crawl space postponed) and books it again next week from its proposal. The
+--    cancelled day is still the job's (its day was begun), so the job is still one of two crews: Crew A's
+--    scope stays its own, never the cancelled day's.
+-- ---------------------------------------------------------------------------
+select pg_temp.book('9521', 'PX-521', 0, '32 Sample Court', 'A');      -- L: the attic, from 95016
+select pg_temp.book('9522', 'PX-521', 0, '32 Sample Court', 'B');      -- L: the crawl space, from 95017
+select pg_temp.sync() is not null as booked_l \gset
+select pg_temp.roots('{"9521": 95016, "9522": 95017}') is not null as roots_l \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(95016, 'PX-521', current_date - 10, pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT')),
+  pg_temp.pr(95017, 'PX-521', current_date - 9, pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT')))) is not null as saved_l \gset
+do $$ begin
+  assert pg_temp.job_of('9521') = pg_temp.job_of('9522'), 'L: one job';
+  assert pg_temp.scope('9521', 'A') = 'Fiberglass Attic 1050SQFT' and pg_temp.scope('9522', 'B') = 'Closed Cell 2" LP Crawl space walls 210SQFT',
+    'L: each crew its own: ' || pg_temp.scope('9521', 'A') || ' / ' || pg_temp.scope('9522', 'B');
+end $$;
+select pg_temp.crew('9521', false) is not null as started_l \gset
+select pg_temp.cancel('9522');
+select pg_temp.sync() is not null as cancelled_l \gset
+do $$ begin
+  assert pg_temp.job_of('9521') = pg_temp.job_of('9522') and (select status from jobs where id = pg_temp.job_of('9521')) = 'in_progress', 'L: the started job';
+  assert pg_temp.listed('9521') = '95016:root:counted,95017:root:counted', 'L: the day begun is still the job''s: ' || pg_temp.listed('9521');
+  assert pg_temp.scope('9521', 'A') = 'Fiberglass Attic 1050SQFT', 'L: Crew A''s scope is still its own, never the cancelled crawl space: ' || pg_temp.scope('9521', 'A');
+end $$;
+select pg_temp.book('9523', 'PX-521', 7, '32 Sample Court', 'B');      -- L: the crawl space booked again next week
+select pg_temp.sync() is not null as rebooked_l \gset
+select pg_temp.roots('{"9523": 95017}') is not null as roots_l2 \gset
+do $$ begin
+  assert pg_temp.job_of('9523') <> pg_temp.job_of('9521'), 'L: next week''s day is a job of its own';
+  assert pg_temp.scope('9521', 'A') = 'Fiberglass Attic 1050SQFT', 'L: Crew A''s scope today is still its own: ' || pg_temp.scope('9521', 'A');
+  assert pg_temp.scope('9523', 'B') = 'Closed Cell 2" LP Crawl space walls 210SQFT', 'L: Crew B''s scope next week: ' || pg_temp.scope('9523', 'B');
+  assert pg_temp.counted_once(), 'L: no proposal counted twice';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- M. Two crews on one job: Crew A the attic today, Crew B the crawl space tomorrow; Crew A taps Start, then
+--    ServiceMinder cancels Crew A's day. It is still the job's (begun), so Crew B's scope tomorrow is its own,
+--    and Crew A's stays its own.
+-- ---------------------------------------------------------------------------
+select pg_temp.book('9524', 'PX-524', 0, '34 Sample Court', 'A');      -- M: the attic today, from 95018
+select pg_temp.book('9525', 'PX-524', 1, '34 Sample Court', 'B');      -- M: the crawl space tomorrow, from 95019
+select pg_temp.sync() is not null as booked_m \gset
+select pg_temp.roots('{"9524": 95018, "9525": 95019}') is not null as roots_m \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(95018, 'PX-524', current_date - 10, pg_temp.one('Fiberglass', 2700.00, 'Attic 1050SQFT')),
+  pg_temp.pr(95019, 'PX-524', current_date - 9, pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT')))) is not null as saved_m \gset
+select pg_temp.crew('9524', false) is not null as started_m \gset
+select pg_temp.cancel('9524');
+select pg_temp.sync() is not null as cancelled_m \gset
+do $$ begin
+  assert pg_temp.job_of('9524') = pg_temp.job_of('9525'), 'M: one job';
+  assert pg_temp.listed('9525') = '95018:root:counted,95019:root:counted', 'M: the day begun is still the job''s: ' || pg_temp.listed('9525');
+  assert pg_temp.scope('9525', 'B') = 'Closed Cell 2" LP Crawl space walls 210SQFT', 'M: Crew B''s scope is its own, never the cancelled attic: ' || pg_temp.scope('9525', 'B');
+  assert pg_temp.scope('9524', 'A') = 'Fiberglass Attic 1050SQFT', 'M: Crew A''s scope is its own: ' || pg_temp.scope('9524', 'A');
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- N. An install booked by hand for Crew A; the office uses the customer's proposal for the job; ServiceMinder
+--    then adds Crew B's day by hand to the same install. The office's choice is the whole job's: on both
+--    crews' scope, with no second tap.
+-- ---------------------------------------------------------------------------
+select pg_temp.book('9526', 'PX-526', 3, '36 Sample Court', 'A');
+select pg_temp.sync() is not null as booked_n \gset
+select pg_temp.roots('{"9526": 0}') is not null as roots_n \gset
+select pg_temp.apply(jsonb_build_array(pg_temp.pr(95020, 'PX-526', current_date - 10, pg_temp.sample()))) is not null as saved_n \gset
+select pg_temp.use('9526', 95020) is not null as used_n \gset
+select pg_temp.book('9527', 'PX-526', 4, '36 Sample Court', 'B');
+select pg_temp.sync() is not null as booked_n2 \gset
+select pg_temp.roots('{"9526": 0, "9527": 0}') is not null as roots_n2 \gset
+do $$ begin
+  assert pg_temp.job_of('9526') = pg_temp.job_of('9527'), 'N: one job';
+  assert pg_temp.listed('9526') = '95020:office:counted' and pg_temp.jobs_row('9526') = '4510.00', 'N: the office''s choice, counted: ' || pg_temp.listed('9526');
+  assert pg_temp.scope('9526', 'A') = pg_temp.office_scope('9526') and pg_temp.office_scope('9526') <> '(none)', 'N: Crew A reads it';
+  assert pg_temp.scope('9527', 'B') = pg_temp.office_scope('9526'), 'N: Crew B reads it too, with no second tap: ' || pg_temp.scope('9527', 'B');
+  assert (pg_temp.use('9527', 95020)->>'already')::boolean, 'N: a second tap changes nothing';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- O. Crew A's day booked from the proposal in ServiceMinder, Crew B's day added by hand (none named): Crew B's
+--    booking brings no proposal of its own, so Crew B reads the job's (never no scope at all). The same with
+--    the crews the other way round.
+-- ---------------------------------------------------------------------------
+select pg_temp.book('9528', 'PX-528', 3, '38 Sample Court', 'A');
+select pg_temp.book('9529', 'PX-528', 4, '38 Sample Court', 'B');
+select pg_temp.book('9530', 'PX-530', 3, '40 Sample Court', 'A');
+select pg_temp.book('9531', 'PX-530', 4, '40 Sample Court', 'B');
+select pg_temp.sync() is not null as booked_o \gset
+select pg_temp.roots('{"9528": 95021, "9529": 0, "9530": 0, "9531": 95022}') is not null as roots_o \gset
+select pg_temp.apply(jsonb_build_array(pg_temp.pr(95021, 'PX-528', current_date - 10, pg_temp.sample()),
+                                       pg_temp.pr(95022, 'PX-530', current_date - 10, pg_temp.sample()))) is not null as saved_o \gset
+select set_config('px.rows', pg_temp.rows_md5(), false) \gset
+do $$ begin
+  assert pg_temp.job_of('9528') = pg_temp.job_of('9529') and pg_temp.job_of('9530') = pg_temp.job_of('9531'), 'O: one job each';
+  assert pg_temp.state('9528') = '95021:root:counted | 4510.00 | ' || pg_temp.office_scope('9528'), 'O: the proposal, counted: ' || pg_temp.state('9528');
+  assert pg_temp.scope('9529', 'B') = pg_temp.office_scope('9528') and pg_temp.office_scope('9528') <> '(none)',
+    'O: Crew B''s day by hand reads the job''s scope: ' || pg_temp.scope('9529', 'B');
+  assert pg_temp.scope('9530', 'A') = pg_temp.office_scope('9530') and pg_temp.scope('9531', 'B') = pg_temp.office_scope('9530'),
+    'O: the other way round: ' || pg_temp.scope('9530', 'A');
+  assert pg_temp.offers('9528') = '(none)' and pg_temp.offers('9530') = '(none)', 'O: nothing to ask';
   assert pg_temp.counted_once(), 'no proposal counted twice';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed by the proposals';
 end $$;

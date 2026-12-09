@@ -197,8 +197,14 @@ export interface JobSold {
    * linesRefused, the part Koala knows (or null when it knows none).
    */
   soldTotal: number | null;
-  /** A proposal on it is being read: its price is not known yet. */
+  /** A proposal on it, or which proposal a booking of it was booked from, is being read: its price is not known yet. */
   reading: boolean;
+  /**
+   * Which proposal a booking of the job was booked from is not read yet (the update's read of
+   * ServiceMinder's appointment list did not get through): the job waits for the next update, never
+   * asks, and nothing is offered meanwhile.
+   */
+  linksReading: boolean;
   /** A proposal counted on it whose lines ServiceMinder refused to send (Koala asks again once a day): its price is not known. */
   linesRefused: number | null;
   /** Nothing counts on it because its proposals count on another job: that job and its first day (sold, never "no quote yet"). */
@@ -234,8 +240,9 @@ const summaryRow = z.object({
   counted_on_day: text,
   refused_proposal: bigId.nullable().optional(),
   lines_refused: bigId.nullable().optional(),
+  links_reading: z.boolean().nullable().optional(),
 });
-const SUMMARY_SELECT = 'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused';
+const SUMMARY_SELECT = 'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading';
 /** Where a job's proposals count when none counts on it. */
 const countedOnOf = (r: z.infer<typeof summaryRow> | null) => (r?.counted_on ? { jobId: r.counted_on, day: r.counted_on_day } : null);
 
@@ -252,6 +259,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     noProposal: null,
     soldTotal: null,
     reading: false,
+    linksReading: false,
     linesRefused: null,
     countedOn: null,
     live: true,
@@ -316,6 +324,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       noProposal: sm.data?.no_proposal ?? null,
       soldTotal: sm.data?.sold_total ?? null,
       reading: sm.data?.reading ?? false,
+      linksReading: sm.data?.links_reading ?? false,
       linesRefused: sm.data?.lines_refused ?? null,
       countedOn: countedOnOf(sm.data),
       live: sm.data !== null,
@@ -337,7 +346,7 @@ export interface JobSoldSummary {
   title: string | null;
   /** No proposal on the job and the customer has accepted ones: the office chooses ("Choose the proposal"). */
   toChoose: boolean;
-  /** A proposal on it is being read: never "no quote yet". */
+  /** A proposal on it, or which proposal a booking of it was booked from, is being read: never "no quote yet", never asks. */
   reading: boolean;
   /** The office said there is no proposal for this job. */
   none: boolean;

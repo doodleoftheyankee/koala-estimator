@@ -143,7 +143,11 @@ export async function useProposal(_prev: ActionResult | null, fd: FormData): Pro
   if (res.error) {
     if (res.error.code === 'P0002') return failure('That job or proposal was not found. Reload the page.');
     if (res.error.code === '42501') return failure(NOT_STAFF);
-    if (res.error.code === '55000') return failure('This job has no booking still booked in ServiceMinder. Choose once it is booked again.');
+    if (res.error.code === '55000') {
+      // Where a booking of the job came from is not read yet: the next update says (a page opened before it).
+      if (/being read/.test(res.error.message)) return failure('Which proposal this install was booked from is being read. Reload the page after the next update.');
+      return failure('This job has no booking still booked in ServiceMinder. Choose once it is booked again.');
+    }
     if (res.error.code === '23505') {
       // One proposal is on one job by a tap (serviceminder_office_choose): the other job's day, in plain words.
       const day = /\(the job of ([^)]+)\)/.exec(res.error.message)?.[1];
