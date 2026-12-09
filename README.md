@@ -152,8 +152,9 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    An accepted change order that takes work off changes the crew's scope too: the crew reads
    "Taken off: ..." with no amount, and a line taken off whole leaves the scope. A discount in a
    change order stays money. On a job of two crews, each crew reads the scope of its own bookings
-   (a day booked by hand reads the whole job's; the office's choice is every crew's). A booking whose
-   link the update could not read yet waits ("being read"): the job never asks meanwhile. Koala says
+   (a day booked by hand reads the whole job's; the office's choice is every crew's; a day whose link
+   is not read yet brings nothing until it is). A booking whose link the update could not read yet
+   waits ("being read"): neither its job nor the customer's other jobs ask or offer meanwhile. Koala says
    "being read" only when an update will read it: before the owner connects ServiceMinder (and after
    a disconnect, or with automatic updates off) the jobs show as they did before proposals were read,
    nothing asks, and what was read before stays as it was read, said plainly.

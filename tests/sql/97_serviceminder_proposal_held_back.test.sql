@@ -47,8 +47,9 @@ declare v jsonb;
 begin
   perform pg_temp.as_user(current_setting('px.office'));
   set local role authenticated;
-  -- (not_read is null while updates read ServiceMinder, as here: 9a_serviceminder_proposals_before_connect.test.sql reads it.)
-  select to_jsonb(s) - 'job_id' - 'no_proposal' - 'title' - 'not_read' into v from serviceminder_job_summary s where s.job_id = pg_temp.job_of(p_ext);
+  -- (not_read is null while updates read ServiceMinder, as here: 9a_serviceminder_proposals_before_connect.test.sql reads it;
+  -- customer_links_reading is false, no link being read here: 9b_serviceminder_proposal_links_wait.test.sql reads it.)
+  select to_jsonb(s) - 'job_id' - 'no_proposal' - 'title' - 'not_read' - 'customer_links_reading' into v from serviceminder_job_summary s where s.job_id = pg_temp.job_of(p_ext);
   reset role;
   return v;
 end $$;

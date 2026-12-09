@@ -224,6 +224,12 @@ export interface JobSold {
    * asks, and nothing is offered meanwhile.
    */
   linksReading: boolean;
+  /**
+   * Which proposal a booking of the job's customer on another job was booked from is being read: the
+   * proposals this job could be offered may be that booking's, so it does not ask and nothing is
+   * offered until the next update reads it (serviceminder_jobs_waiting). Its own sold price stays.
+   */
+  customerLinksReading: boolean;
   /** A proposal counted on it whose lines ServiceMinder refused to send (Koala asks again once a day): its price is not known. */
   linesRefused: number | null;
   /**
@@ -272,8 +278,10 @@ const summaryRow = z.object({
   lines_refused: bigId.nullable().optional(),
   links_reading: z.boolean().nullable().optional(),
   not_read: bigId.nullable().optional(),
+  customer_links_reading: z.boolean().nullable().optional(),
 });
-const SUMMARY_SELECT = 'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read';
+const SUMMARY_SELECT =
+  'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read, customer_links_reading';
 /** Where a job's proposals count when none counts on it. */
 const countedOnOf = (r: z.infer<typeof summaryRow> | null) => (r?.counted_on ? { jobId: r.counted_on, day: r.counted_on_day } : null);
 
@@ -291,6 +299,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     soldTotal: null,
     reading: false,
     linksReading: false,
+    customerLinksReading: false,
     linesRefused: null,
     notRead: null,
     countedOn: null,
@@ -360,6 +369,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       soldTotal: sm.data?.sold_total ?? null,
       reading: sm.data?.reading ?? false,
       linksReading: sm.data?.links_reading ?? false,
+      customerLinksReading: sm.data?.customer_links_reading ?? false,
       linesRefused: sm.data?.lines_refused ?? null,
       notRead: sm.data?.not_read ?? null,
       countedOn: countedOnOf(sm.data),

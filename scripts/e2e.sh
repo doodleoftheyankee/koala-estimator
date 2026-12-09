@@ -58,6 +58,8 @@ GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_n
   or has_table_privilege('authenticated', 'serviceminder_held_bookings', 'select') or has_table_privilege('authenticated', 'serviceminder_roots_to_read', 'select')
   or has_table_privilege('authenticated', 'serviceminder_appointment_roots', 'select') or has_table_privilege('authenticated', 'serviceminder_job_choices', 'select')
   or has_table_privilege('authenticated', 'serviceminder_root_refusals', 'select')
+  or has_table_privilege('authenticated', 'serviceminder_links_unknown', 'select') or has_table_privilege('authenticated', 'serviceminder_links_unread', 'select')
+  or has_table_privilege('authenticated', 'serviceminder_jobs_waiting', 'select')
   or has_function_privilege('authenticated', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
   or has_function_privilege('authenticated', 'serviceminder_roots_apply(uuid, jsonb)', 'execute')
   or has_function_privilege('authenticated', 'serviceminder_proposals_claim(uuid, integer)', 'execute')

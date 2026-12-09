@@ -9,7 +9,9 @@
 // ServiceMinder named that Koala does not have yet says "Proposal #N is being read". While which
 // proposal a booking was booked from is not read yet (the update's read of ServiceMinder's appointment
 // list did not get through), the job says so and waits: it never says ServiceMinder names none, asks
-// or offers anything until the next update reads it. A job with no
+// or offers anything until the next update reads it. While that of the customer's other install is
+// being read, the job asks and offers nothing either (the proposal may be that install's), and says
+// why. A job with no
 // proposal offers the customer's accepted ones ("Use for this job") and "No proposal for this job";
 // a job with one offers the customer's other accepted ones the same way, without asking. A proposal
 // that cannot count (one ServiceMinder no longer has, or a root it refuses to send) is said and holds
@@ -356,7 +358,11 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
   // while no update reads ServiceMinder nothing asks (serviceminder_job_offers offers nothing).
   const holding = sold.entries.some((e) => (e.via === 'root' || e.via === 'office') && !e.gone) || sold.unread.some((u) => !u.refused);
   const counted = sold.entries.filter((e) => e.inTotal);
-  const asking = sold.updating && sold.live && !holding && !sold.noProposal && !sold.linksReading;
+  const waiting = sold.updating && sold.live && !holding && !sold.noProposal && !sold.linksReading;
+  // Which proposal the customer's other install was booked from is being read: what this job could be
+  // offered may be that install's, so it waits too (serviceminder_jobs_waiting) and asks nothing yet.
+  const customerWait = waiting && sold.customerLinksReading;
+  const asking = waiting && !sold.customerLinksReading;
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -395,6 +401,12 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       {sold.linksReading && sold.live ? (
         <p className="rounded-control border border-line bg-sunken p-3 text-[15px] font-semibold text-ink" data-testid="proposal-link-being-read">
           Which proposal this install was booked from is being read. It shows here after the next update.
+        </p>
+      ) : null}
+
+      {customerWait ? (
+        <p className="rounded-control border border-line bg-sunken p-3 text-[15px] font-semibold text-ink" data-testid="proposal-link-being-read-customer">
+          Which proposal this customer’s other install was booked from is being read. The customer’s accepted proposals are offered here after the next update.
         </p>
       ) : null}
 

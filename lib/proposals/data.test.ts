@@ -104,7 +104,7 @@ describe('loadJobSold', () => {
       { serviceminder_updates_read: false },
     );
     const sold = await loadJobSold(db as never, JOB);
-    expect(sold).toMatchObject({ entries: [], unread: [], possible: [], also: [], noProposal: null, soldTotal: null, reading: false, linksReading: false, notRead: null, live: true, updating: false, error: null });
+    expect(sold).toMatchObject({ entries: [], unread: [], possible: [], also: [], noProposal: null, soldTotal: null, reading: false, linksReading: false, customerLinksReading: false, notRead: null, live: true, updating: false, error: null });
   });
 
   it('while an update reads ServiceMinder, says so (being read is then true)', async () => {
@@ -113,5 +113,17 @@ describe('loadJobSold', () => {
       { serviceminder_updates_read: true },
     );
     expect(await loadJobSold(db as never, JOB)).toMatchObject({ reading: true, linksReading: true, updating: true, error: null });
+  });
+
+  it("reads whether the customer's other install's link is being read (the job then asks nothing; its own price stays)", async () => {
+    const db = fakeDb(
+      {
+        serviceminder_job_summary: [
+          { job_id: JOB, sold_total: 2700, reading: false, asks: false, no_proposal: null, title: null, links_reading: false, not_read: null, customer_links_reading: true },
+        ],
+      },
+      { serviceminder_updates_read: true },
+    );
+    expect(await loadJobSold(db as never, JOB)).toMatchObject({ soldTotal: 2700, reading: false, linksReading: false, customerLinksReading: true, updating: true, error: null });
   });
 });

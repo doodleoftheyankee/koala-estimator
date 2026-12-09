@@ -223,7 +223,10 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   change orders. Crew A reads the attic, Crew B the crawl space. What the office chose for the job
   (**Use for this job**) is the whole job's: every crew on it reads it, with no second tap. A day
   booked by hand (ServiceMinder names no proposal for it) reads the whole job's scope, so a helper
-  crew added by hand is never sent out without one. A booking with no crew counts as every crew's.
+  crew added by hand is never sent out without one. A day whose link Koala has not read yet (new, or
+  changed since the last whole read of ServiceMinder's appointment list) brings nothing until it is
+  read: that crew never reads the other crew's proposal as its own work meanwhile, connected or not.
+  A booking with no crew counts as every crew's.
   This goes by the same days the job's proposals come from: a day ServiceMinder cancels after the
   crew's Start, whose work was begun, still counts, so the other crew's card never picks up its scope.
   A crew with no day of its own left on the job reads only what the office chose. The owner and the
@@ -371,7 +374,12 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   was not read yet (new, or changed since the last whole read of the list) is never taken for "none
   named": its job says **Which proposal this install was booked from is being read**, its total is
   being read, it does not ask and offers nothing, and the office cannot choose for it until an update
-  reads the list. So a tap made meanwhile can never count on top of ServiceMinder's own record. With less than 10
+  reads the list. The customer's other jobs wait too: the accepted proposal they could be offered may
+  be the one this booking was booked from. They keep their own proposals and prices, but ask nothing,
+  offer nothing (not even **Also accepted**), and refuse the office's tap; a job with no proposal says
+  **Which proposal this customer's other install was booked from is being read**. So a tap made
+  meanwhile can never count on top of ServiceMinder's own record, on this job or on the customer's
+  other one. With less than 10
   seconds left, they wait for the next update, and Sync now says so. A slow or failing ServiceMinder
   never stops or delays the appointments, or changes what they did: the Schedule page says "Proposals
   last read 10:32 AM" and, when the proposals did not work, what went wrong in plain words. It says
@@ -434,6 +442,7 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
 | Total not known (no update reads ServiceMinder) | ServiceMinder named a proposal for this job that Koala never read (or never read its lines), and no update reads ServiceMinder now. It is read once automatic updates run. |
 | Proposal #N is being read | ServiceMinder says this job was booked from a proposal Koala does not have yet (an old one, outside the 180 days). The next update reads it. If ServiceMinder refuses to send it, the job says so and Koala asks again once a day. |
 | Which proposal this install was booked from is being read | The update brought this booking (or ServiceMinder changed it), but its read of the appointment list (which names the proposal each booking was booked from) did not get through. The job waits: its total is "being read", it asks nothing and offers nothing. The next update that reads the list says. If a page opened before shows **Use for this job**, the tap is refused with this message: reload after the next update. |
+| Which proposal this customer's other install was booked from is being read | The same, for another job of this customer. The proposal this job could be offered may be that install's, so this job asks nothing and offers nothing until the next update reads the list. Its own proposals and price stay. A tap from a page opened before is refused with this message. |
 | ServiceMinder refused to send proposal #N | ServiceMinder says this job was booked from that proposal but will not send it (often it was deleted there). It is not counted and holds nothing back: the job's other proposals count. If it was the job's only one, the job asks: tap **Use for this job** on the one sold here (a corrected proposal), or **No proposal for this job**. Koala asks ServiceMinder again once a day. |
 | ServiceMinder refused to send proposal #N's lines | ServiceMinder lists the proposal (it has it) but will not send its lines, so its price is not known. The job shows the part Koala knows ("Part only", "Known so far"), or "Total not known" when that proposal is all the job has. Koala asks again once a day; once the lines come, the job has its whole price. If it lasts, look at the proposal in ServiceMinder. |
 | Choose the proposal | ServiceMinder does not say which proposal this install was booked from (it was booked by hand), or the one it names cannot count (ServiceMinder no longer has it, or will not send it), and the customer has accepted proposals on no other job. Open the job and tap **Use for this job** on the one sold here, or **No proposal for this job**. Every update keeps it. |
@@ -648,12 +657,16 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   as "Taken off: ..." with `taken_off`, and a line it takes off whole left out;
   `serviceminder_quantity_words` reads the quantity in a line's words for that; on a job of two
   crews, decided over the bookings the job holds, a crew's rows are those its own bookings bring,
-  the whole job's for one that names no proposal, and the office's choices);
-  `serviceminder_links_unread` (a held booking with no record of where it came from that
+  the whole job's for one that names no proposal, nothing for one whose link is not known, and the
+  office's choices);
+  `serviceminder_links_unknown` (a held booking with no record of where it came from that
   ServiceMinder changed after the last whole read of the list began, `serviceminder_proposal_sync.roots_read_from`,
-  which `serviceminder_proposals_finish` moves when `counts.roots_read`, while an update will read
-  the list: the job's total is being read, `links_reading` on the summary, nothing offered, and
-  `serviceminder_office_choose` refuses with 55000);
+  which `serviceminder_proposals_finish` moves when `counts.roots_read`: never "names none", on a
+  crew's scope or anywhere) and `serviceminder_links_unread` (those, while an update will read the
+  list: the job's total is being read, `links_reading` on the summary);
+  `serviceminder_jobs_waiting` (the jobs holding such a booking, `own`, or holding a booking of a
+  customer who has one on another live job, `customers`: nothing offered, `asks` false,
+  `customer_links_reading` on the summary, and `serviceminder_office_choose` refuses with 55000);
   `serviceminder_updates_read()` (signed-in users may call it: `loadUpdatesRead`): an update will
   read ServiceMinder (`appointment_sync_state` connected and `auto_sync`, and the last update not
   failed with `bad_key`, `key_unreadable`, `not_set_up` or `not_connected`). When false,
@@ -690,7 +703,10 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   swaps an item, booked from or not, and money in a change order: the crew's scope),
   `tests/sql/9a_serviceminder_proposals_before_connect.test.sql` (production's shape: 13 booked jobs
   from the CSV import with no key saved, nothing being read or asked; a key saved; automatic updates
-  on, being read; a refused key; the first whole read; a disconnect; connected again), with
+  on, being read; a refused key; the first whole read; a disconnect; connected again),
+  `tests/sql/9b_serviceminder_proposal_links_wait.test.sql` (a link not read yet: the customer's
+  other jobs ask and offer nothing and refuse the tap; a second crew's day brings nothing onto its
+  scope until read, after a disconnect too), with
   `tests/sql/proposal_links_helpers.psql`, and the end-to-end run's "proposals" steps (and the checks
   in "booked jobs: on Jobs each install is one job" before ServiceMinder is connected, and in "the
   owner disconnects").

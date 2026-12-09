@@ -70,6 +70,7 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   soldTotal: 4510,
   reading: false,
   linksReading: false,
+  customerLinksReading: false,
   linesRefused: null,
   notRead: null,
   countedOn: null,
@@ -154,6 +155,30 @@ describe('SoldCard', () => {
     const asked = render(sold({ entries: [], soldTotal: null }));
     expect(asked).not.toContain('proposal-link-being-read');
     expect(asked).toContain('ServiceMinder does not say which proposal this install was booked from.');
+  });
+
+  it("while the customer's other install's link is being read: says so, asks nothing and offers nothing; its own sale stays", () => {
+    // Read: this install was booked by hand (none named); the customer's new install's link is not read yet.
+    const html = render(sold({ entries: [], soldTotal: null, customerLinksReading: true }));
+    expect(html).toContain('data-testid="proposal-link-being-read-customer"');
+    expect(html).toContain('Which proposal this customer’s other install was booked from is being read. The customer’s accepted proposals are offered here after the next update.');
+    expect(html).not.toContain('data-testid="proposal-link-being-read"');
+    expect(html).not.toContain('ServiceMinder does not say');
+    expect(html).not.toContain('Koala has no accepted');
+    expect(html).not.toContain('Use for this job');
+    expect(html).not.toContain('No proposal for this job');
+    // A job with its own sale keeps it, says nothing more; Also accepted waits (nothing offered meanwhile).
+    const own = render(sold({ customerLinksReading: true }));
+    expect(own).toContain('data-testid="proposal-total"');
+    expect(own).not.toContain('proposal-link-being-read-customer');
+    expect(own).not.toContain('Also accepted');
+    // Its own link being read says that instead.
+    const both = render(sold({ entries: [], soldTotal: null, reading: true, linksReading: true, customerLinksReading: true }));
+    expect(both).toContain('data-testid="proposal-link-being-read"');
+    expect(both).not.toContain('proposal-link-being-read-customer');
+    // No update reads ServiceMinder: nothing is being read (the server says false then).
+    const off = render(sold({ entries: [], soldTotal: null, updating: false }));
+    expect(off).not.toMatch(/being read/i);
   });
 
   it('says where a proposal on two jobs is counted, with a link to that job', () => {

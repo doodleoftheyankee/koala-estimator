@@ -50,10 +50,13 @@
 --   * A job's proposals (serviceminder_job_mains): the distinct root proposals of the bookings it
 --     holds (a proposal of another customer than the booking's is not one), and the office's
 --     choices on it.
---   * A booking whose link Koala has not read yet (serviceminder_links_unread: the update's read of
---     the appointment list did not get through) is not "none named": while one of a job's bookings is
---     unread, the job's total is being read, nothing is offered on it, it does not ask, and the
---     office cannot choose for it. The next update that reads the list says.
+--   * A booking whose link Koala does not know (serviceminder_links_unknown: the update's read of
+--     the appointment list did not get through, or ServiceMinder changed it since) is not "none
+--     named". While an update will read it (serviceminder_links_unread), the job's total is being
+--     read; and as a customer's proposal is on a job by the root of one of that customer's bookings,
+--     every job of that customer waits (serviceminder_jobs_waiting): nothing is offered on it, it
+--     does not ask, and the office cannot choose for it. The next update that reads the list says.
+--     Connected or not, such a booking brings nothing onto its crew's scope until it is read.
 --   * Being read only when an update will read it (serviceminder_updates_read: ServiceMinder
 --     connected, automatic updates on, the last update not stopped on a refused key). Before the owner
 --     connects ServiceMinder (production at this release: its booked jobs came from the office's CSV
@@ -85,14 +88,16 @@
 --     proposal"). A job that has a proposal is
 --     offered the same as "Also accepted", without asking. These are never counted and never on a
 --     crew's scope. Open proposals are not offered (they are on Estimates). A job with a booking
---     whose link is not read yet is offered nothing until it is.
+--     whose link is being read, or whose customer has one on another job, is offered nothing until
+--     it is read.
 --   * serviceminder_job_listed, serviceminder_job_offers, serviceminder_job_summary: what the owner
 --     and the office read (the job page, the Jobs list). crew_serviceminder_scope_view: what a crew
 --     reads (its own jobs' scope: part, quantity, description, never a price; the hidden lines left
 --     out: appointment_hidden_parts, rebates, Sales and other money lines; never a line that takes
 --     money off as work; on a job of two crews, the scope its own bookings bring, over the bookings
 --     the job holds, as the job's proposals are: the proposal each was booked from, the whole job's
---     for one that names none, and the office's choices, which are the whole job's). What an accepted
+--     for one that names none, nothing for one whose link Koala does not know yet, and the office's
+--     choices, which are the whole job's). What an accepted
 --     change order takes off as scope (it fits a line of work whole, or says how much) is scope, not
 --     money: the crew reads "Taken off: <part>" with no amount, and a line of work it takes off whole
 --     (the same part, amount and quantity, one line only) is left out, so a swap (R-38 for R-49) shows
@@ -475,27 +480,51 @@ comment on view serviceminder_held_bookings is
   'The bookings each live booked job holds (not cancelled; still booked, or, once the job is started, one taken off after the Start whose day is on or before the day of the Start: its work was begun), with the booking''s ServiceMinder customer and day. For the views below and the server only.';
 revoke all on table serviceminder_held_bookings from public, anon, authenticated;
 
--- The bookings live jobs hold whose link is being read: a ServiceMinder booking with no record of
--- where it came from, that ServiceMinder changed (appointments.updated_at, when an import last changed
--- it) after the last complete read of the appointment list began, or with none ever complete, while
--- an update will read the list (serviceminder_updates_read). Not "none named" (a record with no root,
--- or no record after a complete read): the job's total is being read, nothing is offered on it, it
--- does not ask, and the office cannot choose for it until the next update reads the list. A booking
--- no read covers (a day before the update's days) is none named once a complete read began after its
--- last change: the office is asked. While no update will read the list (before ServiceMinder is
--- connected, after a disconnect, automatic updates off), none is being read: such a booking is not
--- known, and its job shows what Koala read of its other bookings, asks nothing and offers nothing.
-create or replace view serviceminder_links_unread as
-select h.job_id, h.booking_id
+-- The bookings live jobs hold whose link Koala does not know: a ServiceMinder booking with no record
+-- of where it came from, that ServiceMinder changed (appointments.updated_at, when an import last
+-- changed it) after the last complete read of the appointment list began, or with none ever complete.
+-- Never "none named" (that is a record with no root, or no record after a complete read): such a
+-- booking brings no proposal onto a crew's scope, whether or not an update will read it.
+create or replace view serviceminder_links_unknown as
+select h.job_id, h.booking_id, h.contact_id
   from serviceminder_held_bookings h
   join appointments a on a.id = h.booking_id
  where split_part(a.source, '.', 1) = 'serviceminder'
    and not exists (select 1 from serviceminder_appointment_roots r where r.booking_id = h.booking_id)
-   and coalesce(a.updated_at >= (select s.roots_read_from from serviceminder_proposal_sync s where s.source = 'serviceminder'), true)
-   and serviceminder_updates_read();
+   and coalesce(a.updated_at >= (select s.roots_read_from from serviceminder_proposal_sync s where s.source = 'serviceminder'), true);
+comment on view serviceminder_links_unknown is
+  'The bookings live booked jobs hold whose link (the proposal ServiceMinder says each was booked from) Koala does not know: no record, and changed after the last complete read of the appointment list began (or none was ever complete). Never none named. For the views below and the server only.';
+revoke all on table serviceminder_links_unknown from public, anon, authenticated;
+
+-- Those being read: while an update will read the list (serviceminder_updates_read). The job's total
+-- is being read, it does not ask, and nothing is offered on any job of the booking's customer, nor can
+-- the office choose for one, until the next update reads the list (serviceminder_jobs_waiting). A
+-- booking no read covers (a day before the update's days) is none named once a complete read began
+-- after its last change: the office is asked. While no update will read the list (before ServiceMinder
+-- is connected, after a disconnect, automatic updates off), none is being read: such a booking is not
+-- known, and its job shows what Koala read of its other bookings, asks nothing and offers nothing.
+create or replace view serviceminder_links_unread as
+select k.job_id, k.booking_id, k.contact_id
+  from serviceminder_links_unknown k
+ where serviceminder_updates_read();
 comment on view serviceminder_links_unread is
-  'The bookings live booked jobs hold whose link (the proposal ServiceMinder says each was booked from) is being read: no record, changed after the last complete read of the appointment list began (or none was ever complete), and an update will read the list (serviceminder_updates_read). Never none named: the job waits for the next read. For the views below and the server only.';
+  'The bookings live booked jobs hold whose link (the proposal ServiceMinder says each was booked from) is being read: not known (serviceminder_links_unknown) while an update will read the list (serviceminder_updates_read). Never none named: the jobs of its customer wait for the next read. For the views below and the server only.';
 revoke all on table serviceminder_links_unread from public, anon, authenticated;
+
+-- The live jobs that wait for the next read of the appointment list: one holds a booking whose link
+-- is being read (own), or a booking of one of its customers on another live job has one (customers).
+-- A proposal is on a job by the root of a booking of its own customer, so which of a customer's
+-- accepted proposals are on no live job is not known until every link of that customer is: nothing is
+-- offered on the customer's jobs, none asks, and the office cannot choose for one meanwhile (never a
+-- tap on top of what ServiceMinder says of the customer's other install).
+create or replace view serviceminder_jobs_waiting as
+select h.job_id, bool_or(u.job_id = h.job_id) as own, bool_or(u.job_id <> h.job_id) as customers
+  from serviceminder_held_bookings h
+  join serviceminder_links_unread u on u.job_id = h.job_id or u.contact_id = h.contact_id
+ group by h.job_id;
+comment on view serviceminder_jobs_waiting is
+  'The live booked jobs that wait for the next read of ServiceMinder''s appointment list: a booking of their own (own) or of one of their customers on another live job (customers) has a link being read. Nothing is offered on them, none asks, and the office cannot choose for them meanwhile. For the views below and the server only.';
+revoke all on table serviceminder_jobs_waiting from public, anon, authenticated;
 
 -- Which booking brings which proposal onto its live job: the root proposal of each booking the job
 -- holds (ServiceMinder's record; one Koala does not have yet too; never one of another customer than
@@ -599,15 +628,16 @@ grant select on table serviceminder_job_listed to authenticated;
 -- ServiceMinder still has, not a change order or bundled into another, and on no live job. A proposal
 -- that cannot count on the job does not hold the office back: one ServiceMinder no longer has (gone),
 -- and a root Koala does not have whose details ServiceMinder refused (asked for again once a day).
--- A job with a booking whose link Koala has not read yet (serviceminder_links_unread) is offered
--- nothing until the next read says where it came from. While no update will read ServiceMinder
--- (serviceminder_updates_read: not connected, disconnected, automatic updates off) nothing is offered
--- and no job asks: what was read stays as it was, and the office chooses once updates run.
+-- A job with a booking whose link Koala has not read yet, or whose customer has one on another live job
+-- (serviceminder_jobs_waiting), is offered nothing until the next read says where it came from: the
+-- proposal may be that booking's. While no update will read ServiceMinder (serviceminder_updates_read:
+-- not connected, disconnected, automatic updates off) nothing is offered and no job asks: what was read
+-- stays as it was, and the office chooses once updates run.
 create or replace view serviceminder_job_offers with (security_barrier = true) as
 with jobs as (
   select distinct h.job_id, h.contact_id from serviceminder_held_bookings h
    where h.contact_id is not null
-     and not exists (select 1 from serviceminder_links_unread u where u.job_id = h.job_id)
+     and not exists (select 1 from serviceminder_jobs_waiting w where w.job_id = h.job_id)
      and serviceminder_updates_read()
 ), has as (
   -- A root (read, or being read and not refused) or an office choice (none too), of a proposal ServiceMinder still has.
@@ -627,7 +657,7 @@ select distinct j.job_id, p.id as proposal_id, case when h.job_id is null then '
    and not exists (select 1 from taken k where k.proposal_id = p.id)
    and (current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew')));
 comment on view serviceminder_job_offers is
-  'The accepted proposals offered on each live booked job (never counted, never on a crew''s scope): possible (the job has no proposal and no office choice: the office chooses) or also (it has one). Only those of the job''s customer, still in ServiceMinder, not a change order or bundled, and on no live job; none while a booking''s link is not read yet, and none while no update will read ServiceMinder (serviceminder_updates_read). Owner and office only. Read only.';
+  'The accepted proposals offered on each live booked job (never counted, never on a crew''s scope): possible (the job has no proposal and no office choice: the office chooses) or also (it has one). Only those of the job''s customer, still in ServiceMinder, not a change order or bundled, and on no live job; none while a link of the job''s or of its customer''s other bookings is being read (serviceminder_jobs_waiting), and none while no update will read ServiceMinder (serviceminder_updates_read). Owner and office only. Read only.';
 revoke all on table serviceminder_job_offers from public, anon, authenticated;
 grant select on table serviceminder_job_offers to authenticated;
 
@@ -640,7 +670,9 @@ grant select on table serviceminder_job_offers to authenticated;
 -- (lines_refused: the sold price is then the part Koala knows, or none). Being read is a proposal on
 -- it Koala does not have yet, or one counted here whose lines are not read, that ServiceMinder has not
 -- refused: a refused one holds nothing back, as a gone one does. A booking whose link Koala has not
--- read yet (links_reading) holds the total back too, and the job does not ask meanwhile. "Being read"
+-- read yet (links_reading) holds the total back too, and the job does not ask meanwhile; one of its
+-- customer's other bookings (customer_links_reading) holds back only the asking: what the job could be
+-- offered may be that booking's (serviceminder_jobs_waiting). "Being read"
 -- only while an update will read ServiceMinder (serviceminder_updates_read). While none will (not
 -- connected yet, disconnected, automatic updates off), a job shows what Koala read: a proposal named on
 -- it that Koala never read, or whose lines it never read, is not being read (not_read: its price is
@@ -681,11 +713,12 @@ select j.job_id,
        t.refused_proposal,
        t.lines_refused,
        j.links_reading,
-       case when not u.reads then t.pending_proposal end as not_read
+       case when not u.reads then t.pending_proposal end as not_read,
+       coalesce((select w.customers from serviceminder_jobs_waiting w where w.job_id = j.job_id), false) as customer_links_reading
   from j cross join u left join t on t.job_id = j.job_id
  where current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'));
 comment on view serviceminder_job_summary is
-  'Each live booked job''s ServiceMinder sale in one row: the sold price (null while a proposal on it or a booking''s link is being read, or none counts; the part Koala knows when ServiceMinder refused a counted proposal''s lines), being read (only while an update will read ServiceMinder), asks (possible proposals and no choice: Choose the proposal), the office''s no proposal for this job, a title, where its proposals count when none counts on it (counted_on, counted_on_day), a root ServiceMinder refused to send (refused_proposal), a counted proposal whose lines it refused to send (lines_refused), a booking whose link (the proposal it was booked from) is being read (links_reading: the job waits, never asks), and, while no update will read ServiceMinder, a proposal named on the job that Koala never read, or whose lines it never read (not_read: its price is not known). Owner and office only. Read only.';
+  'Each live booked job''s ServiceMinder sale in one row: the sold price (null while a proposal on it or a booking''s link is being read, or none counts; the part Koala knows when ServiceMinder refused a counted proposal''s lines), being read (only while an update will read ServiceMinder), asks (possible proposals and no choice: Choose the proposal), the office''s no proposal for this job, a title, where its proposals count when none counts on it (counted_on, counted_on_day), a root ServiceMinder refused to send (refused_proposal), a counted proposal whose lines it refused to send (lines_refused), a booking whose link (the proposal it was booked from) is being read (links_reading: the job waits, never asks), and, while no update will read ServiceMinder, a proposal named on the job that Koala never read, or whose lines it never read (not_read: its price is not known); and whether a booking of its customer on another live job has a link being read (customer_links_reading: the job does not ask and is offered nothing until the next read). Owner and office only. Read only.';
 revoke all on table serviceminder_job_summary from public, anon, authenticated;
 grant select on table serviceminder_job_summary to authenticated;
 
@@ -699,10 +732,12 @@ grant select on table serviceminder_job_summary to authenticated;
 -- proposals come from (serviceminder_held_bookings: a day ServiceMinder cancelled after the Start
 -- whose work was begun is one): a job of two crews holds a booking of another crew; the reader's own
 -- are its crew's and those with no crew. Each brings the proposal it was booked from, with what goes
--- with it; one that names none (booked by hand, or its link not read yet) brings the whole job's. The
--- office's choices are the whole job's: every crew on it reads them. A crew that holds no booking of
--- its own there reads the office's choices only, never another crew's. The owner and the office read
--- the whole job's.
+-- with it; one that names none (ServiceMinder's record, or no record after a complete read of the list
+-- since its last change: booked by hand) brings the whole job's; one whose link Koala does not know
+-- (serviceminder_links_unknown: not read yet, or changed since; connected or not) brings nothing until
+-- it is read, never another crew's proposal. The office's choices are the whole job's: every crew on
+-- it reads them. A crew that holds no booking of its own there that brings something reads the
+-- office's choices only. The owner and the office read the whole job's.
 -- A line that takes money off is never work, whatever the office shows of its part: "shown" brings
 -- back only that part's lines of work. In an accepted change order such a line, of a part of work (not
 -- hidden, never a part about money) and with words not about money (a rebate, a discount, a reduction,
@@ -769,10 +804,13 @@ with ln as (
     from off o
    where o.part is not null
 ), held as (
-  -- The bookings each job the reading crew reads holds (where its proposals come from), and whether
-  -- each is the reader's own: its crew's, or no crew's. Never for the owner or the office.
+  -- The bookings each job the reading crew reads holds (where its proposals come from), whether each
+  -- is the reader's own (its crew's, or no crew's), and whether Koala knows where it was booked from
+  -- (serviceminder_links_unknown: not read yet, or changed since the last read). Never for the owner or
+  -- the office.
   select h.job_id, h.booking_id,
-         a.crew_id is null or exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id) as mine
+         a.crew_id is null or exists (select 1 from crew_members cm where cm.profile_id = auth.uid() and cm.crew_id = a.crew_id) as mine,
+         exists (select 1 from serviceminder_links_unknown k where k.booking_id = h.booking_id) as unknown
     from serviceminder_held_bookings h
     join appointments a on a.id = h.booking_id
    where not has_role('owner', 'office') and h.job_id in (select ln.job_id from ln)
@@ -788,12 +826,14 @@ select x.job_id, x.proposal_id,
    and (not exists (select 1 from own_only o where o.job_id = x.job_id)
         -- The office's choices are the whole job's.
         or exists (select 1 from serviceminder_job_mains m where m.job_id = x.job_id and m.via = 'office' and m.proposal_id = any (x.path))
-        -- What the reader's own bookings bring: the proposal each was booked from; one that names none, the whole job's.
+        -- What the reader's own bookings bring: the proposal each was booked from; one that names none, the
+        -- whole job's; one Koala does not know yet, nothing until it is read (never another crew's).
         or exists (select 1 from held h
                      left join serviceminder_job_main_bookings mb on mb.job_id = h.job_id and mb.booking_id = h.booking_id and mb.via = 'root'
-                    where h.job_id = x.job_id and h.mine and (mb.proposal_id is null or mb.proposal_id = any (x.path))));
+                    where h.job_id = x.job_id and h.mine
+                      and (mb.proposal_id = any (x.path) or (mb.booking_id is null and not h.unknown))));
 comment on view crew_serviceminder_scope_view is
-  'The scope sold in ServiceMinder as a crew reads it: each in-scope line''s part, quantity and description, no price, no total, no link; hidden lines (rebates, Sales, money lines, the office''s choices) and options not chosen left out, and never a line that takes money off. What an accepted change order takes off as scope (it fits a line of work whole, or says how much) is said ("Taken off: <part>", taken_off), with no amount, and a line of work it takes off whole is left out. A crew reads its own jobs (as on crew_booked_job_view); on a job of two crews (over the bookings the job holds) the scope its own bookings bring (the whole job''s for one that names no proposal) and the office''s choices; owner and office every job, whole. Read only.';
+  'The scope sold in ServiceMinder as a crew reads it: each in-scope line''s part, quantity and description, no price, no total, no link; hidden lines (rebates, Sales, money lines, the office''s choices) and options not chosen left out, and never a line that takes money off. What an accepted change order takes off as scope (it fits a line of work whole, or says how much) is said ("Taken off: <part>", taken_off), with no amount, and a line of work it takes off whole is left out. A crew reads its own jobs (as on crew_booked_job_view); on a job of two crews (over the bookings the job holds) the scope its own bookings bring (the whole job''s for one that names no proposal, nothing for one whose link Koala does not know yet) and the office''s choices; owner and office every job, whole. Read only.';
 revoke all on table crew_serviceminder_scope_view from anon, authenticated;
 grant select on table crew_serviceminder_scope_view to authenticated;
 
@@ -1288,8 +1328,9 @@ grant execute on function serviceminder_roots_apply(uuid, jsonb) to service_role
 --   * p_proposal null: No proposal for this job (the Jobs list stops asking).
 -- Kept on the bookings the job holds now and the customer's ServiceMinder contact id. Only a job
 -- that holds a booking (55000: none still booked, nothing to choose for), none whose link is not
--- read yet (55000: being read; the job offers nothing meanwhile), and only while an update reads
--- ServiceMinder (55000: not running; serviceminder_updates_read). Audited. (The office's Remove of its
+-- read yet and no other booking of its customer's either (55000: being read; nothing is offered on the
+-- customer's jobs meanwhile: serviceminder_jobs_waiting), and only while an update reads ServiceMinder
+-- (55000: not running; serviceminder_updates_read). Audited. (The office's Remove of its
 -- own choice works whatever the updates do.)
 -- -----------------------------------------------------------------------------
 create or replace function serviceminder_office_choose(p_job uuid, p_proposal bigint) returns jsonb
@@ -1301,6 +1342,7 @@ declare
   p serviceminder_proposals;
   v_other uuid;
   v_id uuid;
+  v_own boolean;
 begin
   if not (has_role('owner', 'office') and not has_role('crew')) then
     raise exception 'only the owner or the office chooses a job''s proposal' using errcode = '42501';
@@ -1329,10 +1371,14 @@ begin
   if coalesce(cardinality(v_contacts), 0) = 0 then
     raise exception 'this job has no ServiceMinder customer' using errcode = '22023';
   end if;
-  -- Where a booking of the job came from is not read yet (a page opened before the update): the next
-  -- read says, and a choice now could count on top of ServiceMinder's own record.
-  if exists (select 1 from serviceminder_links_unread u where u.job_id = p_job) then
+  -- Where a booking of the job came from is not read yet, or one of its customer's other bookings (a
+  -- page opened before the update): the next read says, and a choice now could count on top of
+  -- ServiceMinder's own record, here or on the customer's other install (serviceminder_jobs_waiting).
+  select w.own into v_own from serviceminder_jobs_waiting w where w.job_id = p_job;
+  if v_own then
     raise exception 'which proposal this install was booked from is being read: choose after the next update' using errcode = '55000';
+  elsif not v_own then
+    raise exception 'which proposal this customer''s other install was booked from is being read: choose after the next update' using errcode = '55000';
   end if;
   if p_proposal is null then
     if exists (select 1 from serviceminder_job_mains m where m.job_id = p_job and m.via = 'office' and m.proposal_id is null) then

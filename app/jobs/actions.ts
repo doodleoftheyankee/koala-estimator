@@ -146,7 +146,9 @@ export async function useProposal(_prev: ActionResult | null, fd: FormData): Pro
     if (res.error.code === '55000') {
       // No update reads ServiceMinder (not connected yet, disconnected, automatic updates off): nothing to choose from now.
       if (/not running/.test(res.error.message)) return failure('Automatic updates from ServiceMinder are not running, so Koala reads no proposal now. Choose once they run.');
-      // Where a booking of the job came from is not read yet: the next update says (a page opened before it).
+      // Where a booking of the job, or of its customer's other install, came from is not read yet: the
+      // next update says (a page opened before it).
+      if (/other install/.test(res.error.message)) return failure('Which proposal this customer’s other install was booked from is being read. Reload the page after the next update.');
       if (/being read/.test(res.error.message)) return failure('Which proposal this install was booked from is being read. Reload the page after the next update.');
       return failure('This job has no booking still booked in ServiceMinder. Choose once it is booked again.');
     }
