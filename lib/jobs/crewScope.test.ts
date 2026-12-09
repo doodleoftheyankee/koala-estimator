@@ -62,6 +62,29 @@ describe('withSoldScope', () => {
     expect(JSON.stringify(a)).not.toMatch(/\$|2700|1600\.00/);
   });
 
+  // The owner's sample with an accepted change order taking the crawl space walls off: the view leaves
+  // that line of work out and says what was taken off (taken_off), with no amount.
+  const TAKEN = [
+    row({ line_no: 5, part: 'Closed Cell 2" LP', description: 'Closed cell foam on the basement rim joists 130LNFT' }),
+    row({ proposal_id: 70004, sort: 2, line_no: 0, part: 'Taken off: Closed Cell 2" LP', description: 'Take off: closed cell foam on the crawl space walls 210SQFT', taken_off: true }),
+  ];
+
+  it('marks what a change order took off for the app that shows the scope', () => {
+    const [a] = withSoldScope([job(JOB)], TAKEN, { readsScope: true });
+    expect(a!.soldScope).toEqual([
+      { part: 'Closed Cell 2" LP', quantity: 1, description: 'Closed cell foam on the basement rim joists 130LNFT' },
+      { part: 'Taken off: Closed Cell 2" LP', quantity: 1, description: 'Take off: closed cell foam on the crawl space walls 210SQFT', takenOff: true },
+    ]);
+  });
+
+  it('says what was taken off in the notes of an app that does not show the scope, never a price', () => {
+    const [a] = withSoldScope([job(JOB)], TAKEN, { readsScope: false });
+    expect(a!.notes?.estimator).toBe(
+      'Scope sold in ServiceMinder:\n- Closed Cell 2" LP: 130 linear ft. Closed cell foam on the basement rim joists 130LNFT\n- Taken off: Closed Cell 2" LP: 210 sq ft. Take off: closed cell foam on the crawl space walls 210SQFT',
+    );
+    expect(JSON.stringify(a)).not.toMatch(/\$|1200|\.00/);
+  });
+
   it('knows the app that shows it by its header', () => {
     expect(readsSoldScope(new Headers({ 'x-koala-crew-scope': 'serviceminder' }))).toBe(true);
     expect(readsSoldScope(new Headers({ 'x-koala-crew-app': 'bookings' }))).toBe(false);

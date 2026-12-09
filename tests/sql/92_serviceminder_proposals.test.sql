@@ -367,7 +367,7 @@ begin
   assert t !~ '\$' and t !~ '(2700|1600|1850|4510|4930|1100|1200|\.00|(^|\s)-[0-9])' and t !~* '(price|total|cost|https|customer)',
     'no price, total, cost, link or customer anywhere in what a crew reads: ' || t;
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
-           where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view') = 'job_id,proposal_id,sort,line_no,part,quantity,description',
+           where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view') = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off',
     'the crew view''s columns: no money column';
   assert (select quantity from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201') and proposal_id = 70001 and line_no = 0) = 1, 'the line''s quantity';
 end $$;

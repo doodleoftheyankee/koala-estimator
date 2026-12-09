@@ -1,15 +1,17 @@
 // The scope sold in ServiceMinder on the crew's phone: each job's lines from
 // crew_serviceminder_scope_view (part, quantity, description; no price, no total; the hidden lines
 // and every line that takes money off, a rebate or a discount, already left out, whatever the office
-// shows of its part), in order, put on the crew app's jobs (soldScope). Every text goes through the
-// price rule again (scopeWords). A phone still on an app that does not show the sold scope (it does
-// not send CREW_APP_SCOPE_HEADER) gets it in the notes it shows, so its crew still reads it. Pure.
+// shows of its part; what an accepted change order took off said as "Taken off: <part>", taken_off,
+// and the line of work it took off whole left out), in order, put on the crew app's jobs (soldScope).
+// Every text goes through the price rule again (scopeWords). A phone still on an app that does not
+// show the sold scope (it does not send CREW_APP_SCOPE_HEADER) gets it in the notes it shows, so its
+// crew still reads it; an app that shows it but does not know the takenOff mark reads the words. Pure.
 import { z } from 'zod';
 import { scopeSummary } from '@/lib/proposals/scope';
 import { scopeWords, type CrewJob, type SoldScopeLine } from './crew';
 
 /** Columns of crew_serviceminder_scope_view the server reads (there is no money column to read). */
-export const CREW_SCOPE_VIEW_COLUMNS = 'job_id, proposal_id, sort, line_no, part, quantity, description';
+export const CREW_SCOPE_VIEW_COLUMNS = 'job_id, proposal_id, sort, line_no, part, quantity, description, taken_off';
 
 /** The header the crew app that shows the sold scope sends on its jobs request. */
 export const CREW_APP_SCOPE_HEADER = 'x-koala-crew-scope';
@@ -33,6 +35,7 @@ export const crewScopeRowSchema = z.object({
   part: z.string().nullable().optional(),
   quantity: num,
   description: z.string().nullable().optional(),
+  taken_off: z.boolean().nullable().optional(),
 });
 export type CrewScopeRow = z.output<typeof crewScopeRowSchema>;
 
@@ -44,7 +47,8 @@ export function scopeByJob(rows: readonly CrewScopeRow[]): Map<string, SoldScope
     const part = scopeWords(r.part);
     const description = scopeWords(r.description) || null;
     if (!part && !description) continue;
-    out.set(r.job_id, [...(out.get(r.job_id) ?? []), { part, quantity: r.quantity, description }]);
+    const line: SoldScopeLine = r.taken_off ? { part, quantity: r.quantity, description, takenOff: true } : { part, quantity: r.quantity, description };
+    out.set(r.job_id, [...(out.get(r.job_id) ?? []), line]);
   }
   return out;
 }

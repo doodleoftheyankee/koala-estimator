@@ -6367,6 +6367,66 @@ step('proposals: ServiceMinder deletes a proposal Koala has read: the next full 
   noConsoleErrors('a proposal deleted in ServiceMinder');
 }
 
+step('proposals: an accepted change order takes the crawl space walls off: the owner sees 3,310.00; the crew reads "Taken off", never as work, never a price');
+{
+  // Drew Sample drops the crawl space walls: the office writes a change order in ServiceMinder and the customer accepts it.
+  const takeOff = {
+    ...smProposal({ id: 70005, contact: 'C506', ...drew, accepted: plusDays(today, -1), date: plusDays(today, -1), title: 'Change order: no crawl space walls',
+      lines: [smLine(0, 'Closed Cell 2" LP', -1200, 'Take off: closed cell foam on the crawl space walls 210SQFT')] }),
+    ChangeOrderForProposalId: 70001,
+  };
+  smProposalsNow = [...smProposalsNow.filter((p) => p.Id !== 70020), takeOff];
+  await smControl({ proposals: smProposalsNow, reset: false });
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments');
+  const bar = of.getByTestId('sync-bar');
+  await bar.getByRole('button', { name: 'Sync now' }).click();
+  await bar.getByText('Proposals: 1 new', { exact: false }).first().waitFor({ timeout: 90000 });
+  const job = jobOf('90006');
+  check(psql(`select sold_total from serviceminder_job_summary where job_id = '${job}'`) === '3310.00', 'the change order counts with its proposal: 3,310.00');
+  await ap.goto(BASE + `/jobs/${job}`);
+  const sold = ap.getByTestId('sold-total');
+  await sold.waitFor();
+  check((await sold.innerText()).includes('$3,310.00'), 'the owner sees the sold price, all told: $3,310.00');
+  // The crew's phone: the crawl space walls are no longer work; it reads what was taken off, with no amount.
+  const fetchJobs = (headers) => cpg.evaluate(async (h) => (await fetch('/api/crew/jobs', { headers: h })).text(), headers);
+  const jobs = JSON.parse(await fetchJobs({ 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder' })).jobs;
+  const lines = jobs.find((j) => j.jobId === job)?.soldScope ?? [];
+  check(
+    lines.map((l) => l.part).join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Closed Cell 2" LP | Taken off: Closed Cell 2" LP',
+    `the scope: the rim joists stay, the crawl space walls are taken off (${lines.map((l) => l.part).join(' | ')})`,
+  );
+  check(lines.at(-1)?.takenOff === true && !lines.some((l) => !l.takenOff && /crawl space walls/i.test(l.description ?? '')), 'marked taken off, and never as work');
+  const words = JSON.stringify(lines);
+  check(!PRICE_WORDS.test(words) && !/1,?200|3,?310|rebate/i.test(words), `no $ and no digits that are prices: ${words}`);
+  const older = JSON.parse(await fetchJobs({ 'x-koala-crew-app': 'bookings' })).jobs;
+  const notes = older.find((j) => j.jobId === job)?.notes?.estimator ?? '';
+  check(notes.includes('- Taken off: Closed Cell 2" LP: 210 sq ft.') && !PRICE_WORDS.test(notes) && !/1,?200/.test(notes), 'an older app reads it in its notes, no price');
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.waitForTimeout(1500);
+  const card = cpg.locator('button', { hasText: 'Insulation Removal and Disposal' }).first();
+  check(!/Taken off/.test(await card.innerText()), "the job card names the items of work only");
+  await card.click();
+  const scope = cpg.getByTestId('crew-sold-scope');
+  await scope.waitFor({ timeout: 20000 });
+  const taken = scope.locator('li[data-taken-off="true"]');
+  check((await taken.count()) === 1 && has(await taken.innerText(), ['Taken off: Closed Cell 2" LP', '210 sq ft']), 'the Scope card says what was taken off');
+  check(!/crawl space walls/i.test(await scope.locator('li:not([data-taken-off])').allInnerTexts().then((t) => t.join(' '))), 'the crawl space walls are not on it as work');
+  check(!/\$|1,?200|3,?310/.test(await cpg.locator('body').innerText()), 'no price anywhere on the job');
+  check(await fitsPhone(cpg), 'and nothing runs off the side of a 390 px phone');
+  // The Scope card itself (a full-page shot puts the phone's tab bar over its last row).
+  for (const scheme of ['light', 'dark']) {
+    await cpg.emulateMedia({ colorScheme: scheme });
+    check(await fitsPhone(cpg), `${scheme}: the Scope card fits a 390 px phone`);
+    await cpg.locator('[aria-labelledby="sold-scope-title"]').screenshot({ path: SHOTS + `65-crew-scope-taken-off-${scheme}.png` });
+  }
+  await cpg.emulateMedia({ colorScheme: 'light' });
+  await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
+  noConsoleErrors('a change order that takes work off');
+}
+
 step('automatic updates: the office sees the status only; an estimator and a crew see none of it');
 {
   await of.goto(BASE + '/appointments/import');

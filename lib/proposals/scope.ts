@@ -41,6 +41,11 @@ export function scopeQuantity(l: { quantity: number | null; description: string 
   return null;
 }
 
+/** The items of work for a job card's line, each once: never what a change order took off. */
+export function scopeParts(lines: readonly SoldScopeLine[]): string[] {
+  return [...new Set(lines.filter((l) => !l.takenOff).map((l) => l.part).filter(Boolean))];
+}
+
 /**
  * The sold scope in words, for a crew phone still on an app that does not show it (its notes): one
  * line per item, "Fiberglass: 1,050 sq ft. Install fiberglass blown-in ...". Null with none.

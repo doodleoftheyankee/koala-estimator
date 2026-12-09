@@ -71,7 +71,9 @@
 --     and the office read (the job page, the Jobs list). crew_serviceminder_scope_view: what a crew
 --     reads (its own jobs' scope: part, quantity, description, never a price; the hidden lines left
 --     out: appointment_hidden_parts, rebates, Sales and other money lines; never a line that takes
---     money off).
+--     money off as work). What an accepted change order takes off is scope, not money: the crew
+--     reads "Taken off: <part>" with no amount, and a line of work it takes off whole (the same part,
+--     amount and quantity, one line only) is left out, so a swap (R-38 for R-49) shows only R-49.
 --
 --   * serviceminder_proposal_sync: the proposals' own status (the last read, how it went in plain
 --     words, counts, where the next read of changes starts) and their own lock (an update takes it
@@ -376,6 +378,24 @@ comment on function serviceminder_crew_text(text) is
 revoke all on function serviceminder_crew_text(text) from public, anon;
 grant execute on function serviceminder_crew_text(text) to authenticated, service_role;
 
+-- How much a line's words say, the first quantity with a unit ("1050SQFT" is "1050 sq ft", "130 LNFT"
+-- is "130 linear ft"), or null: what tells two lines of the same part apart when a change order takes
+-- one off. The app reads quantities the same way (lib/proposals/scope.ts quantityInWords).
+create or replace function serviceminder_quantity_words(t text) returns text
+language sql immutable set search_path = public as $fn$
+  select trim_scale(replace(m[1], ',', '')::numeric)::text || ' ' ||
+         case when m[2] ~* '^(sq|sf|square)' then 'sq ft' when m[2] ~* '^(ln|lin|lf)' then 'linear ft'
+              when m[2] ~* '^(bd|board)' then 'board ft' when m[2] ~* '^bag' then 'bags' when m[2] ~* '^roll' then 'rolls' else 'sets' end
+    from (select regexp_match(coalesce(t, ''),
+            '(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(sq\.?\s*f(?:ee|oo)?t|sqft|sf|square\s*f(?:ee|oo)t|ln\.?\s*f(?:ee|oo)?t|lnft|lin\.?\s*f(?:ee|oo)?t|linft|lf|linear\s*f(?:ee|oo)t|bd\.?\s*f(?:ee|oo)?t|bdft|board\s*f(?:ee|oo)t|bags?|rolls?|sets?)(?![a-z])',
+            'i') as m) x
+   where m is not null
+$fn$;
+comment on function serviceminder_quantity_words(text) is
+  'The first quantity with a unit in a line''s words ("1050 sq ft"), or null. Tells two lines of the same part apart when a change order takes one off.';
+revoke all on function serviceminder_quantity_words(text) from public, anon;
+grant execute on function serviceminder_quantity_words(text) to authenticated, service_role;
+
 -- -----------------------------------------------------------------------------
 -- The job's proposals: views over what is there now (see the header). The first three are for the
 -- views below and the server's functions only: no signed-in user reads them. (A signed-in user who
@@ -553,32 +573,67 @@ grant select on table serviceminder_job_summary to authenticated;
 -- What a crew reads: each in-scope line's part, quantity and description, words through the price
 -- strippers, never a price, a total, a link or a customer detail; the lines hidden from crews left
 -- out (appointment_hidden_parts, the office's choice for each part; a part never chosen about:
--- rebates, Sales and other money lines hidden); never a line that takes money off, whatever the
--- office shows of its part; an option the customer did not choose left out. Only the jobs the crew
--- reads on its phone. A proposal counted on another job is on this crew's scope too.
+-- rebates, Sales and other money lines hidden); an option the customer did not choose left out. Only
+-- the jobs the crew reads on its phone. A proposal counted on another job is on this crew's scope too.
+-- A line that takes money off is never work, whatever the office shows of its part: "shown" brings
+-- back only that part's lines of work. In an accepted change order such a line, of a part of work (not
+-- hidden, never a part about money) and with words not about money, takes that work off: the crew
+-- reads "Taken off: <part>" and its words, never its amount. When it fits one line of work whole (the
+-- same part, the same amount, the same quantity in its words) of the proposal it changes or of an
+-- earlier change order of it, that line is no longer the crew's work and is left out. Two lines that
+-- fit alike: neither is left out (Koala never guesses), and the crew reads what was taken off.
 create or replace view crew_serviceminder_scope_view with (security_barrier = true) as
-select t.job_id, t.proposal_id,
-       case t.via when 'root' then 0 when 'office' then 0 when 'bundled' then 1 else 2 end as sort,
-       l.line_no,
-       serviceminder_crew_text(l.part_name) as part,
-       l.quantity,
-       serviceminder_crew_text(l.description) as description
-  from serviceminder_job_tree t
-  join jobs j on j.id = t.job_id
-  join serviceminder_proposal_lines l on l.proposal_id = t.proposal_id
- where t.in_scope and l.counted
-   -- A line that takes money off (a rebate, a discount) is never scope, whatever the office chose for
-   -- its part: "shown" brings back only that part's lines of work.
-   and coalesce(l.line_total, 0) >= 0 and coalesce(l.unit_price, 0) >= 0
-   and not coalesce((select h.hidden from appointment_hidden_parts h
-                      where lower(regexp_replace(btrim(h.name), '\s+', ' ', 'g')) = lower(regexp_replace(btrim(coalesce(l.part_name, '')), '\s+', ' ', 'g'))
-                      limit 1),
-                    coalesce(l.part_name, '') ~* '(rebate|sales|discount|fee|deposit|tax|credit|financ|payment)')
-   and (serviceminder_crew_text(l.part_name) is not null or serviceminder_crew_text(l.description) is not null)
-   and (has_role('owner', 'office')
-        or (is_crew_job(j.id) and (j.scheduled_start is not null or j.status <> 'scheduled')));
+with ln as (
+  select t.job_id, t.proposal_id, t.parent_id, t.via, l.line_no, l.quantity, l.line_total,
+         serviceminder_crew_text(l.part_name) as part,
+         serviceminder_crew_text(l.description) as description,
+         lower(regexp_replace(btrim(coalesce(l.part_name, '')), '\s+', ' ', 'g')) as part_key,
+         serviceminder_quantity_words(l.description) as qty,
+         coalesce(l.line_total, 0) < 0 or coalesce(l.unit_price, 0) < 0 as takes_off,
+         coalesce(l.part_name, '') ~* '(rebate|sales|discount|fee|deposit|tax|credit|financ|payment)' as money_part,
+         coalesce(l.description, '') ~* '\m(rebate|discount|coupon|promo|incentive|refund|credit|bonus)' as money_words,
+         (select h.hidden from appointment_hidden_parts h
+           where lower(regexp_replace(btrim(h.name), '\s+', ' ', 'g')) = lower(regexp_replace(btrim(coalesce(l.part_name, '')), '\s+', ' ', 'g'))
+           limit 1) as office_hides
+    from serviceminder_job_tree t
+    join jobs j on j.id = t.job_id
+    join serviceminder_proposal_lines l on l.proposal_id = t.proposal_id
+   where t.in_scope and l.counted
+     and (has_role('owner', 'office')
+          or (is_crew_job(j.id) and (j.scheduled_start is not null or j.status <> 'scheduled')))
+), work as (
+  -- The lines of work: not hidden (the office's choice for the part, else a part about money is), and
+  -- taking nothing off.
+  select * from ln where not ln.takes_off and not coalesce(ln.office_hides, ln.money_part)
+), off as (
+  -- What an accepted change order takes off (it is in scope only once accepted, as what it changes).
+  select * from ln
+   where ln.via = 'change_order' and ln.takes_off and ln.part_key <> ''
+     and not coalesce(ln.office_hides, false) and not ln.money_part and not ln.money_words
+), gone as (
+  -- The one line of work each take-off fits whole, among what was there when it was written: the
+  -- proposal it changes and that proposal's earlier change orders (a lower ServiceMinder Id).
+  select o.job_id, min(w.proposal_id) as proposal_id, min(w.line_no) as line_no
+    from off o
+    join work w on w.job_id = o.job_id
+               and (w.proposal_id = o.parent_id or (w.via = 'change_order' and w.parent_id = o.parent_id and w.proposal_id < o.proposal_id))
+               and w.part_key = o.part_key and w.line_total = -o.line_total and w.qty is not distinct from o.qty
+   group by o.job_id, o.proposal_id, o.line_no
+  having count(*) = 1
+)
+select x.job_id, x.proposal_id,
+       case x.via when 'root' then 0 when 'office' then 0 when 'bundled' then 1 else 2 end as sort,
+       x.line_no, x.part, x.quantity, x.description, x.taken_off
+  from (select w.job_id, w.proposal_id, w.via, w.line_no, w.part, w.quantity, w.description, false as taken_off
+          from work w
+         where not exists (select 1 from gone g where g.job_id = w.job_id and g.proposal_id = w.proposal_id and g.line_no = w.line_no)
+        union all
+        select o.job_id, o.proposal_id, o.via, o.line_no, 'Taken off: ' || o.part, abs(o.quantity)::numeric(14,4), o.description, true
+          from off o
+         where o.part is not null) x
+ where x.part is not null or x.description is not null;
 comment on view crew_serviceminder_scope_view is
-  'The scope sold in ServiceMinder as a crew reads it: each in-scope line''s part, quantity and description, no price, no total, no link; hidden lines (rebates, Sales, money lines, the office''s choices) and options not chosen left out, and never a line that takes money off. A crew reads its own jobs (as on crew_booked_job_view); owner and office every job. Read only.';
+  'The scope sold in ServiceMinder as a crew reads it: each in-scope line''s part, quantity and description, no price, no total, no link; hidden lines (rebates, Sales, money lines, the office''s choices) and options not chosen left out, and never a line that takes money off. What an accepted change order takes off is said ("Taken off: <part>", taken_off), with no amount, and a line of work it takes off whole is left out. A crew reads its own jobs (as on crew_booked_job_view); owner and office every job. Read only.';
 revoke all on table crew_serviceminder_scope_view from anon, authenticated;
 grant select on table crew_serviceminder_scope_view to authenticated;
 

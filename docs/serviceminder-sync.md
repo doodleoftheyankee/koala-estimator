@@ -186,8 +186,21 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   about money are left out (the same choice as the booking's parts: **Schedule → Import** lets the
   office show or hide each part by name), and so is any option the customer did not choose. A line
   that takes money off (a negative amount: a rebate, a "Bonus Rebate" under Sales) never reaches a
-  crew, even when the office shows its part: showing a part brings back only its lines of work. A
-  phone still on the app from before gets the same scope in its notes.
+  crew as work, even when the office shows its part: showing a part brings back only its lines of
+  work. A phone still on the app from before gets the same scope in its notes.
+- **A change order that takes work off.** The customer drops the crawl space walls, or swaps R-38
+  for R-49, and accepts a change order in ServiceMinder. Its line that takes money off is then a
+  change of scope, not money: the crew reads **Taken off: Closed Cell 2" LP** and the line's words
+  (in red on the Scope card), never its amount. When that line fits one line of work whole (the same
+  part, the same amount and the same quantity in its words, such as 210SQFT) of the proposal it
+  changes or of an earlier change order of it, that line of work leaves the crew's scope. So a swap
+  shows only R-49, and the crawl space walls are no longer work. Only a line of work can be taken
+  off: a line of a part about money (Rebate, Sales, Discount and the like, even when the office shows
+  it) or whose words are about money (a rebate, a discount, a credit, a bonus) is money and stays
+  off the crew's scope. When a take-off fits two lines alike (two walls, the same part, amount and
+  size), Koala does not guess which: both stay, and the crew reads what was taken off. A change
+  order not accepted yet changes nothing. The owner's and the office's job page shows every line with
+  its price, as before. Phones on an older app read the same words ("Taken off: ...").
 - **What an estimator sees.** On **All my estimates**, the proposals of the customers of the estimate
   visits assigned to them, with their totals (they wrote them). Never the customer's link, and never
   a job (estimators do not open Jobs). Any other proposal, none.
@@ -560,7 +573,9 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   have does not hold the office back), `serviceminder_job_summary` (the Jobs list: sold price, being
   read (a refused root is not), asks, no proposal, `counted_on` and `counted_on_day` when its
   proposals count only on another job, `refused_proposal`), all three owner and office only, and
-  `crew_serviceminder_scope_view` (in-scope lines, no money, never a negative line);
+  `crew_serviceminder_scope_view` (in-scope lines, no money, never a negative line as work; what an
+  accepted change order takes off as "Taken off: ..." with `taken_off`, and a line it takes off whole
+  left out; `serviceminder_quantity_words` reads the quantity in a line's words for that);
   `serviceminder_roots_to_read`, the roots the next update reads with their details;
   `serviceminder_proposals_apply`, `serviceminder_roots_apply` and `serviceminder_proposals_finish`,
   which refuse a run that holds neither lock). The step reads ServiceMinder's appointment list for
@@ -581,7 +596,10 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `tests/sql/95_serviceminder_proposal_jobs.test.sql` (merges, splits, Complete, cancels, rebooks),
   `tests/sql/96_serviceminder_proposal_followers.test.sql` (change orders, bundles, declined and
   deleted proposals), `tests/sql/97_serviceminder_proposal_held_back.test.sql` (a refused root holds
-  nothing back; a job whose proposal counts on another job says where), with `tests/sql/proposal_links_helpers.psql`, and the end-to-end run's
+  nothing back; a job whose proposal counts on another job says where),
+  `tests/sql/98_serviceminder_proposal_removed_days.test.sql` (a day ServiceMinder no longer books),
+  `tests/sql/99_serviceminder_proposal_change_orders.test.sql` (a change order that takes work off or
+  swaps an item: the crew's scope), with `tests/sql/proposal_links_helpers.psql`, and the end-to-end run's
   "proposals" steps.
 - A stand-in for ServiceMinder's API, `tests/mocks/serviceminder.mjs`, follows the documented shapes
   (HTTP 200 errors with a ResultCode, a download not ready yet or ready only minutes after it was

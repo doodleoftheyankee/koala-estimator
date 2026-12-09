@@ -3,7 +3,7 @@
 // dates kept. The wire format leaves out a line that does not read, never the whole job.
 import { describe, expect, it } from 'vitest';
 import { crewJobSchema } from '@/lib/jobs/crew';
-import { quantityInWords, scopeQuantity, scopeSummary, scopeWords } from './scope';
+import { quantityInWords, scopeParts, scopeQuantity, scopeSummary, scopeWords, type SoldScopeLine } from './scope';
 
 describe('quantityInWords and scopeQuantity', () => {
   it('reads the quantity the description gives', () => {
@@ -80,5 +80,30 @@ describe('the crew wire format', () => {
       ]),
     ).toBe('Scope sold in ServiceMinder:\n- Fiberglass: 1,050 sq ft. Install fiberglass blown-in to R-49 1050SQFT\n- Home Air Sealing');
     expect(scopeSummary([])).toBeNull();
+  });
+
+  // A change order that swaps R-38 for R-49 (the view leaves the R-38 line of work out and says what
+  // was taken off): an app from before reads the words, so it never shows both depths as work.
+  const SWAP: SoldScopeLine[] = [
+    { part: 'Taken off: Fiberglass', quantity: 1, description: 'Take off: fiberglass blown-in to R-38 1050SQFT', takenOff: true },
+    { part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT' },
+  ];
+
+  it('carries what a change order took off, and an app that does not know the mark still reads it in the words', () => {
+    const parsed = crewJobSchema.parse({ ...job, soldScope: [...SWAP, { part: 'Baffles', quantity: 1, description: null, takenOff: 'garbled' }] });
+    expect(parsed.soldScope).toEqual([...SWAP, { part: 'Baffles', quantity: 1, description: null }]);
+    expect(parsed.soldScope?.[0]?.takenOff).toBe(true);
+    expect(scopeSummary(parsed.soldScope ?? [])).toBe(
+      'Scope sold in ServiceMinder:\n- Taken off: Fiberglass: 1,050 sq ft. Take off: fiberglass blown-in to R-38 1050SQFT\n- Fiberglass: 1,050 sq ft. Install fiberglass blown-in to R-49 1050SQFT\n- Baffles',
+    );
+  });
+
+  it('names the items of work on the job card, never one taken off', () => {
+    expect(scopeParts(SWAP)).toEqual(['Fiberglass']);
+    expect(scopeParts([{ part: 'Taken off: Closed Cell 2" LP', quantity: 1, description: null, takenOff: true }])).toEqual([]);
+    expect(scopeParts([...SWAP, { part: 'Home Air Sealing', quantity: 1, description: null }, { part: '', quantity: 1, description: 'Seal' }])).toEqual([
+      'Fiberglass',
+      'Home Air Sealing',
+    ]);
   });
 });

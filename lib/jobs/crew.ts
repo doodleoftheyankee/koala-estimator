@@ -201,6 +201,8 @@ export type CrewJobBooking = z.output<typeof crewJobBookingSchema>;
 /**
  * One line of the scope sold in ServiceMinder, as the crew reads it (crew_serviceminder_scope_view):
  * the part, the line's quantity and what to do, never a price. Its words go through scopeWords again.
+ * takenOff: what an accepted change order took off (its part reads "Taken off: <part>", so an app from
+ * before this mark still says it); absent on a line of work and on a copy cached before it existed.
  */
 export const soldScopeLineSchema = z.object({
   part: z.string().transform((v) => scopeWords(v)),
@@ -209,6 +211,7 @@ export const soldScopeLineSchema = z.object({
     .string()
     .nullable()
     .transform((v) => (v === null ? null : scopeWords(v) || null)),
+  takenOff: z.literal(true).optional().catch(undefined),
 });
 export type SoldScopeLine = z.output<typeof soldScopeLineSchema>;
 

@@ -149,6 +149,8 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    proposals are worked out from the bookings it holds now, so moves, merges, splits, cancels and
    rebooks need no rule of their own. A proposal on two jobs is counted once (on the earlier job; the
    other says where). The owner's first Test connection says how many installs name their proposal.
+   An accepted change order that takes work off changes the crew's scope too: the crew reads
+   "Taken off: ..." with no amount, and a line taken off whole leaves the scope.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.
 
