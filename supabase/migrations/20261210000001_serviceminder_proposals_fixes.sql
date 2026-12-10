@@ -9,21 +9,27 @@
 --     list does not work, a link Koala does not know is not being read: the jobs ask and the office's
 --     tap works (20261207000001, serviceminder_links_read). Such a tap may name the proposal
 --     ServiceMinder in fact booked the customer's other install from: the tap keeps the customer's
---     other bookings whose link Koala did not know then (serviceminder_job_choices.unknown_bookings).
---     Once a read names the proposal on one of those, the tap is overruled, for good: listed on its job
---     with where ServiceMinder booked it (serviceminder_job_listed overruled, overruled_on,
+--     other bookings whose link Koala did not know then (serviceminder_job_choices.unknown_bookings),
+--     and waits for the first whole read of the list recorded after it (settled_at, stamped by
+--     serviceminder_proposals_finish). What Koala learns of the customer's bookings up to that read is
+--     what ServiceMinder's record says of the tap: a booking whose link Koala did not know at the tap,
+--     or one it learned of since (ServiceMinder moves an install by cancelling it and booking it again:
+--     a booking Koala never had at the tap), that names the proposal overrules it, for good: listed on
+--     its job with where ServiceMinder booked it (serviceminder_job_listed overruled, overruled_on,
 --     overruled_on_day; the Jobs list: serviceminder_job_summary overruled_proposal, overruled_on,
 --     overruled_on_day; no job when that install is no longer booked, cancelled or not), never in its
---     scope there (not counted, not on its crew's card, nothing that goes with it), holding nothing back
---     (the job asks again when the customer has another accepted proposal on no job), and the office
---     can Remove it. The proposal counts on ServiceMinder's job, as it would have had the tap been
---     refused then; and when ServiceMinder cancels that install the tap does not come back on its own
---     (the office removes it, and may then use the proposal again; or taps it again on the job, which
---     takes the overruled one's place). A tap made while every link of the customer was known is never
---     overruled: a booking ServiceMinder makes later from the same proposal (a second phase, a return
---     visit) is R4 (listed on each job, its scope on each crew's card, counted once on the earliest), as
---     is one where ServiceMinder names the proposal on one of the tap's own bookings (the tapped job
---     split since, a day booked again).
+--     scope there (not counted, not on its crew's card, nothing that goes with it), and the office can
+--     Remove it. It holds nothing anywhere: the job asks again, and the proposal is on no job by it (not
+--     "already on another job" for a tap, offered on the customer's jobs once ServiceMinder no longer
+--     books it). The proposal counts on ServiceMinder's job, as it would have had the tap been refused
+--     then; and when ServiceMinder cancels that install the tap does not come back on its own (the
+--     office uses the proposal for the job it was sold for; a tap of it on the overruled tap's job takes
+--     the overruled one's place). A tap made while every link of the customer was known is never
+--     overruled, nor one by a booking Koala learns of after that first whole read: a booking
+--     ServiceMinder makes later from the same proposal (a second phase, a return visit) is R4 (listed on
+--     each job, its scope on each crew's card, counted once on the earliest), as is one where
+--     ServiceMinder names the proposal on one of the tap's own bookings (the tapped job split since, a
+--     day booked again).
 --     While the read of the list does not work, a job whose customer has another live job with a link
 --     Koala could not read says so (serviceminder_job_summary.customer_links_not_read): a proposal it is
 --     offered may be that install's, and ServiceMinder's record wins once read.
@@ -34,39 +40,52 @@
 --     the day ServiceMinder names it on, so on a job of two crews the other crew reads only its own.
 --   * A change order's line that takes money off under the work's own part with words of its own that
 --     give the work free ("No charge", "Waived", "Goodwill", "Complimentary", "N/C", "free of charge",
---     "for free", "free for the customer", "Free" first, "at no cost", ...) is money, never a take-off:
---     the crew keeps the work (crew_serviceminder_scope_view money words). Never "free" in the
---     product's words ("formaldehyde-free", "dust-free", "(formaldehyde free)"). And a take-off line that copies a line of
---     work it fits whole (the same part, the exact amount, the same words: ServiceMinder fills a line's
---     words from the part's) takes that work off whatever its words say.
+--     "for free", "free for the customer", "Free" first, "at no cost", "fee waived", "waived the
+--     charge", "On the house", ...) is money, never a take-off: the crew keeps the work
+--     (crew_serviceminder_scope_view money words). Only in their money sense: never "free" in the
+--     product's words ("formaldehyde-free", "dust-free", "(formaldehyde free)"), never a customer who
+--     waived the work ("Homeowner waived the removal ..."), never "on the house" naming a place ("on
+--     the house side of the garage"): those take the work off as on 20261207000001. And a take-off line
+--     that copies a line of work it fits whole (the same part, the exact amount, the same words:
+--     ServiceMinder fills a line's words from the part's) takes that work off whatever its words say.
 --   * Use for this job of a proposal on another live job names ServiceMinder's job first (the job
 --     whose booking was booked from it), else the earliest.
 --
--- Additive and idempotent: one new column on the office's choices (unknown_bookings, empty for any
--- choice made before), one new view, views and one function made again with the same columns (columns
--- are only appended). Nothing here writes quotes, appointments, jobs or job_bookings, no row of those
--- changes, and no trigger is put anywhere, so main's code (which reads the views' first columns and
--- calls the same functions) and the automatic updates' code work the same with this applied. Running it
--- twice changes nothing.
+-- Additive and idempotent: two new columns on the office's choices (unknown_bookings, empty for any
+-- choice made before; settled_at), one new view, views and two functions made again with the same
+-- columns and arguments (columns are only appended). Nothing here writes quotes, appointments, jobs or
+-- job_bookings, no row of those changes, and no trigger is put anywhere, so main's code (which reads
+-- the views' first columns and calls the same functions) and the automatic updates' code work the same
+-- with this applied. Running it twice changes nothing.
 
 -- The customer's other bookings whose link (the proposal ServiceMinder says each was booked from) Koala
--- did not know when the office tapped (serviceminder_links_unknown then): the bookings ServiceMinder's
--- record may overrule the tap by. Empty: every link was known, and the tap is never overruled.
+-- did not know when the office tapped (serviceminder_links_unknown then). Empty: every link was known,
+-- and the tap is never overruled.
 alter table serviceminder_job_choices add column if not exists unknown_bookings uuid[] not null default '{}';
 comment on column serviceminder_job_choices.unknown_bookings is
-  'The customer''s other bookings (not the choice''s own) whose link Koala did not know when the office tapped (serviceminder_links_unknown then). ServiceMinder''s record overrules the tap only by one of these (serviceminder_job_overruled). Empty: every link was known.';
+  'The customer''s other bookings (not the choice''s own) whose link Koala did not know when the office tapped (serviceminder_links_unknown then). Empty: every link was known, and ServiceMinder''s record never overrules the tap. Else it may, by one of these or a booking Koala learned of since, up to the first whole read after the tap (settled_at; serviceminder_job_overruled).';
+-- When the first whole read of ServiceMinder's appointment list after such a tap was recorded
+-- (serviceminder_proposals_finish): what Koala learned of the customer's bookings up to then is
+-- what ServiceMinder's record says of the tap. Null: not yet (or the tap had every link).
+alter table serviceminder_job_choices add column if not exists settled_at timestamptz;
+comment on column serviceminder_job_choices.settled_at is
+  'For a tap made while a link of its customer was not known (unknown_bookings): when the first whole read of ServiceMinder''s appointment list after it was recorded (serviceminder_proposals_finish). A booking whose link Koala learned of later (a second phase booked from the proposal, ...) never overrules the tap: R4. Null: not read whole since, or the tap had every link.';
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
 -- The office's choices ServiceMinder's record overrules: the taps R5 would have refused had Koala known
--- the customer's links. ServiceMinder names the chosen proposal as the root of a booking whose link Koala
--- did not know when the office tapped (unknown_bookings), whether a live job still holds that booking or
--- not (cancelled since, moved away: the tap does not come back on its own); the job the choice is on has
--- no booking booked from it; and ServiceMinder names it on none of the choice's own bookings (where they
--- agree, nothing is overruled). A booking ServiceMinder makes from it after the tap, or one whose link was
--- known then, never overrules it (R4: listed on each job, counted once). root_job, root_day: the live job
--- ServiceMinder booked from it (the earliest first day; a tie: the lowest id) and its first day; null when
--- none is booked now. For the views below and the server only.
+-- the customer's links. The tap was made while a link of the customer was not known (unknown_bookings),
+-- and ServiceMinder names the chosen proposal as the root of a booking of the customer (not one of the
+-- choice's own) that Koala learned of by the first whole read after the tap (settled_at): one whose link
+-- it did not know at the tap, or one whose record it wrote after the tap (a booking ServiceMinder made
+-- since: it moves an install by cancelling it and booking it again), up to that read. Whether a live job
+-- still holds that booking or not (cancelled since, moved away: the tap does not come back on its own).
+-- The job the choice is on has no booking booked from it, and ServiceMinder names it on none of the
+-- choice's own bookings (where they agree, nothing is overruled). A booking Koala learns of after that
+-- read (a second phase booked from it), or any for a tap made while every link was known, never
+-- overrules it (R4: listed on each job, counted once). root_job, root_day: the live job ServiceMinder
+-- booked from it (the earliest first day; a tie: the lowest id) and its first day; null when none is
+-- booked now. For the views below and the server only.
 -- -----------------------------------------------------------------------------
 create or replace view serviceminder_job_overruled as
 select y.job_id, y.proposal_id, y.choice_id, o.job_id as root_job, o.first_day as root_day
@@ -81,13 +100,18 @@ select y.job_id, y.proposal_id, y.choice_id, o.job_id as root_job, o.first_day a
      order by min(h.day), r.job_id
      limit 1) o on true
  where y.via = 'office' and y.proposal_id is not null
-   and exists (select 1 from serviceminder_appointment_roots a
-                where a.booking_id = any (c.unknown_bookings) and not (a.booking_id = any (c.booking_ids))
-                  and a.root_proposal_id = y.proposal_id)
+   and cardinality(c.unknown_bookings) > 0
+   and exists (select 1 from serviceminder_appointment_roots r
+                 join appointments a on a.id = r.booking_id
+                where r.root_proposal_id = y.proposal_id
+                  and not (r.booking_id = any (c.booking_ids))
+                  and split_part(a.source, '.', 1) = 'serviceminder' and btrim(a.external_contact_id) = btrim(c.contact_id)
+                  and (r.booking_id = any (c.unknown_bookings) or r.changed_at > c.made_at)
+                  and (c.settled_at is null or r.changed_at <= c.settled_at))
    and not exists (select 1 from serviceminder_job_mains s where s.job_id = y.job_id and s.proposal_id = y.proposal_id and s.via = 'root')
    and not exists (select 1 from serviceminder_appointment_roots a where a.booking_id = any (c.booking_ids) and a.root_proposal_id = y.proposal_id);
 comment on view serviceminder_job_overruled is
-  'The office''s choices ServiceMinder''s own record overrules: the proposal is the root of a booking of the customer whose link Koala did not know when the office tapped (serviceminder_job_choices.unknown_bookings; booked now or not), the choice''s job has none booked from it, and ServiceMinder names it on none of the choice''s own bookings. root_job, root_day: the live job ServiceMinder booked from it (the earliest) and its first day; null when none is booked now. For the views below and the server only.';
+  'The office''s choices ServiceMinder''s own record overrules: made while a link of the customer was not known (serviceminder_job_choices.unknown_bookings), the proposal is the root of a booking of the customer that Koala learned of by the first whole read after the tap (settled_at): one whose link it did not know then, or one whose record it wrote since (booked again, ...); booked now or not. The choice''s job has none booked from it, and ServiceMinder names it on none of the choice''s own bookings. root_job, root_day: the live job ServiceMinder booked from it (the earliest) and its first day; null when none is booked now. For the views below and the server only.';
 revoke all on table serviceminder_job_overruled from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
@@ -170,7 +194,8 @@ revoke all on table serviceminder_job_listed from public, anon, authenticated;
 grant select on table serviceminder_job_listed to authenticated;
 
 -- The proposals offered on a live job (as in 20261207000001). An office choice ServiceMinder's record
--- overrules holds nothing back: the job is offered what it would be without it.
+-- overrules holds nothing anywhere: the job is offered what it would be without it, and the proposal is
+-- on no job by it (once ServiceMinder no longer books it, the customer's jobs are offered it).
 create or replace view serviceminder_job_offers with (security_barrier = true) as
 with jobs as (
   select distinct h.job_id, h.contact_id from serviceminder_held_bookings h
@@ -187,7 +212,10 @@ with jobs as (
               and exists (select 1 from serviceminder_root_refusals f where f.proposal_id = x.proposal_id and f.refused_at is not null))
      and not exists (select 1 from serviceminder_job_overruled o where o.job_id = x.job_id and o.proposal_id = x.proposal_id and o.choice_id = x.choice_id)
 ), taken as (
-  select distinct x.proposal_id from serviceminder_job_mains x where x.proposal_id is not null
+  -- On a live job: ServiceMinder's record, or an office choice it does not overrule.
+  select distinct x.proposal_id from serviceminder_job_mains x
+   where x.proposal_id is not null
+     and not exists (select 1 from serviceminder_job_overruled o where o.job_id = x.job_id and o.proposal_id = x.proposal_id and o.choice_id = x.choice_id)
 )
 select distinct j.job_id, p.id as proposal_id, case when h.job_id is null then 'possible' else 'also' end as kind
   from jobs j
@@ -197,7 +225,7 @@ select distinct j.job_id, p.id as proposal_id, case when h.job_id is null then '
    and not exists (select 1 from taken k where k.proposal_id = p.id)
    and (current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew')));
 comment on view serviceminder_job_offers is
-  'The accepted proposals offered on each live booked job (never counted, never on a crew''s scope): possible (the job has no proposal and no office choice, an office choice ServiceMinder''s record overrules not counting: the office chooses) or also (it has one). Only those of the job''s customer, still in ServiceMinder, not a change order or bundled, and on no live job; none while a link of the job''s or of its customer''s other bookings is being read (serviceminder_jobs_waiting), and none while no update will read ServiceMinder (serviceminder_updates_read). Owner and office only. Read only.';
+  'The accepted proposals offered on each live booked job (never counted, never on a crew''s scope): possible (the job has no proposal and no office choice, an office choice ServiceMinder''s record overrules not counting: the office chooses) or also (it has one). Only those of the job''s customer, still in ServiceMinder, not a change order or bundled, and on no live job (an office choice ServiceMinder''s record overrules puts it on none); none while a link of the job''s or of its customer''s other bookings is being read (serviceminder_jobs_waiting), and none while no update will read ServiceMinder (serviceminder_updates_read). Owner and office only. Read only.';
 revoke all on table serviceminder_job_offers from public, anon, authenticated;
 grant select on table serviceminder_job_offers to authenticated;
 
@@ -275,11 +303,14 @@ grant select on table serviceminder_job_summary to authenticated;
 --   * the office's choices are the whole job's only where the job shows the office's choice
 --     (serviceminder_job_tree via office): one ServiceMinder also names on a day of the job is that
 --     day's, as any root (each crew its own scope); one ServiceMinder's record overrules is in no scope;
---   * words of a line's own that give the work free (no charge, waived, goodwill, complimentary, a gift,
---     N/C, free of charge, for free, free for the customer, words that start with "Free", at no cost,
---     comped, on the house) are words about money: such a line in a change order is money, never a
---     take-off. Never "free" in the product's words: "formaldehyde-free", "dust-free" or "(formaldehyde
---     free)" say what the product is;
+--   * words of a line's own that give the work free (no charge, goodwill, complimentary, a gift, N/C,
+--     free of charge, for free, free for the customer, words that start with "Free", at no cost, comped;
+--     a fee, charge or cost waived, "waived the charge ...", "Waived" alone or "Waived per ..."; "On the
+--     house" alone, "is on the house.") are words about money: such a line in a change order is money,
+--     never a take-off. Only in their money sense: never "free" in the product's words
+--     ("formaldehyde-free", "dust-free" or "(formaldehyde free)" say what the product is), never a
+--     customer who waived the work ("Homeowner waived the removal of ...": the work is given up), never
+--     "on the house" naming a place ("on the house side of the garage");
 --   * a change order's line that copies a line of work it fits whole (the same part, the exact amount
 --     taken off, the same words: ServiceMinder fills a line's words from the part's default text) takes
 --     that work off whatever its words say: the part's words cannot turn removed work into money.
@@ -294,9 +325,16 @@ with ln as (
          coalesce(l.line_total, 0) < 0 or coalesce(l.unit_price, 0) < 0 as takes_off,
          coalesce(l.part_name, '') ~* '(rebate|sales|discount|fee|deposit|tax|credit|financ|payment)' as money_part,
          coalesce(l.description, '') ~* ('(\m(rebate|discount|coupon|promo|incentive|refund|credit|bonus|reduction|reduced|adjustment|courtesy|allowance|price|percent'
-                                         || '|waiv|goodwill|complimentary|gift)|\m(comped|comp''d|n/c)\M|\mno[\s-]+((extra|additional)\s+)?(charge|cost)'
+                                         || '|goodwill|complimentary|gift)|\m(comped|comp''d|n/c)\M|\mno[\s-]+((extra|additional)\s+)?(charge|cost)'
                                          || '|^\s*free\M(?!-)|\mfree\s+of\s+(charge|cost)|\mfor\s+free\M|\mfree\s+(for|to)\s+(the\s+|this\s+|our\s+)?(customer|client|homeowner|owner)'
-                                         || '|\mon\s+the\s+house\M|[0-9]\s*%)') as money_words,
+                                         -- Waived: the money (a fee, charge or cost waived; waived the charge ...), or
+                                         -- "Waived" alone (or "Waived per ..."): never someone who waived the work.
+                                         || '|\m(fees?|charges?|costs?|payments?|balance)\s+((is|are|was|were|been|being|has|have|had)\s+)*waived?\M'
+                                         || '|\mwaiv(e|ed|es|ing)\s+((the|a|an|all|any|this|that|our|its|their|his|her)\s+)?(\S+\s+){0,2}(fees?|charges?|costs?|payments?|balance)\M'
+                                         || '|^\W*waived?\M(\s+per\M.*)?\W*$'
+                                         -- On the house: alone, or said of the line ("is on the house."), never a place.
+                                         || '|^\W*on\s+the\s+house\W*$|\m(is|are|was|were|be|been)\s+on\s+the\s+house\s*([.!,;:)]|$)'
+                                         || '|[0-9]\s*%)') as money_words,
          lower(regexp_replace(btrim(coalesce(l.description, '')), '\s+', ' ', 'g')) as words_key,
          (select h.hidden from appointment_hidden_parts h
            where lower(regexp_replace(btrim(h.name), '\s+', ' ', 'g')) = lower(regexp_replace(btrim(coalesce(l.part_name, '')), '\s+', ' ', 'g'))
@@ -396,9 +434,11 @@ grant select on table crew_serviceminder_scope_view to authenticated;
 --     only ones ServiceMinder's record can overrule it by (serviceminder_job_overruled);
 --   * a proposal already on another live job is refused naming ServiceMinder's job first (one holding a
 --     booking booked from it), else the earliest; and so is one the office chose for this job that
---     ServiceMinder's record overrules while ServiceMinder's job is booked (never "already");
---   * once that install is no longer booked, a tap of it on this job takes the overruled choice's place
---     (the office's Remove of it, then the new choice).
+--     ServiceMinder's record overrules while ServiceMinder's job is booked (never "already"). An office
+--     choice ServiceMinder's record overrules puts the proposal on no job: once ServiceMinder no longer
+--     books it, the office can use it for any job of the customer (the one it was sold for);
+--   * on the overruled choice's own job, such a tap takes the overruled choice's place (the office's
+--     Remove of it, then the new choice).
 -- -----------------------------------------------------------------------------
 create or replace function serviceminder_office_choose(p_job uuid, p_proposal bigint) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
@@ -478,10 +518,13 @@ begin
                                    where o.job_id = m.job_id and o.proposal_id = m.proposal_id and o.choice_id = m.choice_id)) then
       return jsonb_build_object('job_id', p_job, 'proposal_id', p_proposal, 'already', true);
     end if;
-    -- On another live job: ServiceMinder's job first (its record outranks a tap), else the earliest.
+    -- On another live job: ServiceMinder's job first (its record outranks a tap), else the earliest. An
+    -- office choice there that ServiceMinder's record overrules puts it on no job.
     select m.job_id into v_other
       from serviceminder_job_mains m join serviceminder_held_bookings h on h.job_id = m.job_id
      where m.proposal_id = p_proposal and m.job_id <> p_job
+       and not exists (select 1 from serviceminder_job_overruled o
+                        where o.job_id = m.job_id and o.proposal_id = m.proposal_id and o.choice_id = m.choice_id)
      group by m.job_id
      order by bool_or(m.via = 'root') desc, min(h.day), m.job_id
      limit 1;
@@ -509,6 +552,117 @@ begin
   return jsonb_build_object('job_id', p_job, 'proposal_id', p_proposal, 'choice_id', v_id, 'already', false);
 end $$;
 comment on function serviceminder_office_choose(uuid, bigint) is
-  'The owner''s or the office''s one tap: this accepted proposal of the job''s customer is the job''s (Use for this job), or none is (null: No proposal for this job). Kept on the bookings the job holds now and the customer, with the customer''s other bookings whose link Koala does not know now (unknown_bookings: ServiceMinder''s record may overrule the tap by those only). One already on another live job is refused (23505), naming ServiceMinder''s job first; a tap of one the office chose here that ServiceMinder''s record overrules takes that choice''s place once ServiceMinder''s install is no longer booked. Audited.';
+  'The owner''s or the office''s one tap: this accepted proposal of the job''s customer is the job''s (Use for this job), or none is (null: No proposal for this job). Kept on the bookings the job holds now and the customer, with the customer''s other bookings whose link Koala does not know now (unknown_bookings: ServiceMinder''s record may overrule the tap by those only). One already on another live job is refused (23505), naming ServiceMinder''s job first (an office choice ServiceMinder''s record overrules puts it on none); a tap of one the office chose here that ServiceMinder''s record overrules takes that choice''s place once ServiceMinder''s install is no longer booked. Audited.';
 revoke all on function serviceminder_office_choose(uuid, bigint) from public, anon;
 grant execute on function serviceminder_office_choose(uuid, bigint) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- An update's record of its read (as in 20261207000001), and: a whole read of ServiceMinder's
+-- appointment list (counts.roots_read) settles the office's taps made before it while a link of their
+-- customer was not known (serviceminder_job_choices.settled_at): what Koala learned of the
+-- customer's bookings up to that read is what ServiceMinder's record says of each such tap
+-- (serviceminder_job_overruled); a booking it learns of later is R4.
+-- -----------------------------------------------------------------------------
+create or replace function serviceminder_proposals_finish(p_run uuid, p_result jsonb)
+returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_status text := p_result->>'status';
+  v_counts jsonb := case when jsonb_typeof(p_result->'counts') = 'object' then p_result->'counts' else '{}' end;
+  v_complete boolean;
+  v_full boolean;
+  v_roots boolean;
+  v_from timestamptz;
+  v_key timestamptz;
+begin
+  if p_result is null or jsonb_typeof(p_result) <> 'object' or v_status is null or v_status not in ('ok', 'partial', 'failed')
+     or coalesce(p_result->>'mode', '') not in ('full', 'changes', 'roots') then
+    raise exception 'the result must say ok, partial or failed, and full, changes or roots' using errcode = '22023';
+  end if;
+  begin
+    v_complete := coalesce((p_result->>'complete')::boolean, false);
+    v_full := coalesce((p_result->>'full')::boolean, false);
+    v_roots := coalesce((v_counts->>'roots_read')::boolean, false);
+    v_from := (p_result->>'changes_from')::timestamptz;
+    v_key := (p_result->>'key_saved_at')::timestamptz;
+  exception when data_exception then
+    raise exception 'bad result: %', sqlerrm using errcode = '22023';
+  end;
+  if not serviceminder_proposals_run_holds(p_run) then
+    return false;
+  end if;
+  -- Only where each booking came from was read (the proposals wait after failures): that read is
+  -- recorded, and the proposals' lock freed; their own status, counts and failures stay as they are.
+  if p_result->>'mode' = 'roots' then
+    update serviceminder_proposal_sync set
+      roots_read_from = case when not v_roots then roots_read_from
+                             when run_id = p_run then coalesce(run_started_at, now())
+                             else coalesce((select s.last_attempt_at from appointment_sync_state s where s.source = 'serviceminder'), now()) end,
+      roots_failures = case when v_roots then 0 else roots_failures + 1 end,
+      run_id = case when run_id = p_run then null else run_id end,
+      run_until = case when run_id = p_run then null else run_until end,
+      run_trigger = case when run_id = p_run then null else run_trigger end,
+      run_started_at = case when run_id = p_run then null else run_started_at end,
+      updated_at = now()
+     where source = 'serviceminder';
+    -- The first whole read of the list recorded after a tap made while a link of its customer was not
+    -- known settles the tap: what Koala learned of the customer's bookings up to now is what
+    -- ServiceMinder's record says of it (serviceminder_job_overruled).
+    if v_roots then
+      update serviceminder_job_choices set settled_at = now()
+       where settled_at is null and cardinality(unknown_bookings) > 0 and made_at < now();
+    end if;
+    perform log_event('serviceminder.proposal_links_read', 'serviceminder_proposal_sync', 'serviceminder', jsonb_build_object(
+      'roots_listed', (v_counts->>'roots_listed')::int, 'roots_named', (v_counts->>'roots_named')::int, 'roots_read', v_roots));
+    return true;
+  end if;
+  update serviceminder_proposal_sync set
+    last_attempt_at = case when run_id = p_run then coalesce(run_started_at, now())
+                           else coalesce((select s.last_attempt_at from appointment_sync_state s where s.source = 'serviceminder'), now()) end,
+    last_finished_at = now(),
+    last_success_at = case when v_status in ('ok', 'partial') then now() else last_success_at end,
+    last_status = v_status,
+    last_mode = p_result->>'mode',
+    last_trigger = case when run_id = p_run then run_trigger
+                        else (select s.last_trigger from appointment_sync_state s where s.source = 'serviceminder') end,
+    last_counts = v_counts,
+    last_error_kind = p_result->>'error_kind',
+    last_error = left(p_result->>'error', 1000),
+    failures = case when v_status = 'failed' then failures + 1 else 0 end,
+    changes_from = case when v_complete and v_status <> 'failed' and v_from is not null then v_from else changes_from end,
+    full_at = case when v_complete and v_full and v_status <> 'failed' then now() else full_at end,
+    key_saved_at = case when v_complete and v_status <> 'failed' and v_key is not null then v_key else key_saved_at end,
+    -- The whole appointment list was read and kept (serviceminder_roots_apply): as of when the update
+    -- began, so a booking ServiceMinder changed while it ran is read again by the next one.
+    roots_read_from = case when not v_roots then roots_read_from
+                           when run_id = p_run then coalesce(run_started_at, now())
+                           else coalesce((select s.last_attempt_at from appointment_sync_state s where s.source = 'serviceminder'), now()) end,
+    -- An update that did not read the list whole (it failed, it stopped before it, or the read of the
+    -- proposals failed first): one more in a row (serviceminder_links_read).
+    roots_failures = case when v_roots then 0 else roots_failures + 1 end,
+    -- Recorded: the proposals' lock is free again.
+    run_id = case when run_id = p_run then null else run_id end,
+    run_until = case when run_id = p_run then null else run_until end,
+    run_trigger = case when run_id = p_run then null else run_trigger end,
+    run_started_at = case when run_id = p_run then null else run_started_at end,
+    updated_at = now()
+   where source = 'serviceminder';
+  -- The first whole read of the list recorded after a tap made while a link of its customer was not
+  -- known settles the tap: what Koala learned of the customer's bookings up to now is what
+  -- ServiceMinder's record says of it (serviceminder_job_overruled).
+  if v_roots then
+    update serviceminder_job_choices set settled_at = now()
+     where settled_at is null and cardinality(unknown_bookings) > 0 and made_at < now();
+  end if;
+  perform log_event('serviceminder.proposals_read', 'serviceminder_proposal_sync', 'serviceminder', jsonb_build_object(
+    'status', v_status, 'mode', p_result->>'mode', 'complete', v_complete,
+    'listed', (v_counts->>'listed')::int, 'added', (v_counts->>'added')::int, 'changed', (v_counts->>'changed')::int,
+    'unchanged', (v_counts->>'unchanged')::int, 'details', (v_counts->>'details')::int, 'details_left', (v_counts->>'details_left')::int,
+    'linked', (v_counts->>'linked')::int, 'possible', (v_counts->>'possible')::int,
+    'roots_listed', (v_counts->>'roots_listed')::int, 'roots_named', (v_counts->>'roots_named')::int, 'roots_read', (v_counts->>'roots_read')::boolean,
+    'error_kind', p_result->>'error_kind'));
+  return true;
+end $$;
+comment on function serviceminder_proposals_finish(uuid, jsonb) is
+  'Records a read of the ServiceMinder proposals (only the update holding the lock): status, counts, error in plain words; a complete read moves where the next read of changes starts, and a complete read of the appointment list (counts.roots_read) when a booking with no record is none named (one that did not read it whole counts toward serviceminder_links_read). Mode roots: only where each booking came from was read (the proposals wait after failures): their own status stays. A complete read of the list settles the office''s taps made before it while a link of their customer was not known (serviceminder_job_choices.settled_at). Audited with counts only. Server only.';
+revoke all on function serviceminder_proposals_finish(uuid, jsonb) from public, anon, authenticated;
+grant execute on function serviceminder_proposals_finish(uuid, jsonb) to service_role;

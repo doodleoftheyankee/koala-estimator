@@ -13,8 +13,9 @@
 --      cancels that install: the tap stays overruled (listed, not counted, nothing on the crawl space
 --      crew's card), the page says the install it was booked for is no longer booked, and the Jobs list
 --      keeps 1,200.00. Booked again from it, the new install counts it; the crawl space stays as it was.
---      With the install gone, the office's Remove makes the proposal one it can use again (offered), and
---      a new tap of it on the same job takes the place of the overruled one.
+--      With the install gone, the overruled tap holds nothing: the proposal is offered again (9f); the
+--      office's Remove leaves it offered, and a new tap of it on the same job takes the place of the
+--      overruled one.
 --   C. A change order that takes work off by copying the work's own line (part, amount and words) is a
 --      take-off whatever those words say ("formaldehyde-free", "Dust-free", "(formaldehyde free)",
 --      "at no extra charge"); words that give the work free ("free of charge", "for free", "free for this
@@ -207,9 +208,11 @@ do $$ begin
   assert pg_temp.page('PF12') = '672101:office:office choice:booked for an install no longer booked, 672102:office:office choice',
     'B: the page says the install it was booked for is no longer booked: ' || pg_temp.page('PF12');
   assert pg_temp.flags('PF12') = 'overruled 672101 on day -', 'B: the Jobs list still flags it: ' || pg_temp.flags('PF12');
-  assert pg_temp.offers('PF12') = '(none)', 'B: nothing offered while the tap is listed: ' || pg_temp.offers('PF12');
-  -- PF-221: the overruled tap alone: listed, out of scope, nothing offered until the office removes it.
-  assert pg_temp.listed('PF22') = '672201:office:listed' and pg_temp.jobs_row('PF22') = '-' and pg_temp.offers('PF22') = '(none)' and pg_temp.scope('PF22', 'B') = '(none)',
+  -- The overruled tap holds nothing (9f): with the attic install gone, its proposal is on no job and
+  -- the customer's jobs are offered it.
+  assert pg_temp.offers('PF12') = 'also:672101', 'B: the attic proposal is offered again (also): ' || pg_temp.offers('PF12');
+  -- PF-221: the overruled tap alone: listed, out of scope; the job asks, offered the proposal.
+  assert pg_temp.listed('PF22') = '672201:office:listed' and pg_temp.jobs_row('PF22') = '- asks' and pg_temp.offers('PF22') = 'possible:672201' and pg_temp.scope('PF22', 'B') = '(none)',
     'B: PF-221''s crawl space: ' || pg_temp.listed('PF22') || ' ' || pg_temp.jobs_row('PF22') || ' ' || pg_temp.scope('PF22', 'B');
   assert pg_temp.counted_once(), 'B: counted once';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'B: no quote, appointment, job or booking changed by the proposals';
