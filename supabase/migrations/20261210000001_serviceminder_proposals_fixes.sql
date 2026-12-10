@@ -59,9 +59,13 @@
 --     whose booking was booked from it), else the earliest.
 --
 -- Additive and idempotent: two new columns on the office's choices (unknown_bookings, empty for any
--- choice made before; settled_at), one new view, views and three functions made again with the same
--- columns and arguments (columns are only appended: crew_serviceminder_scope_view.changed; the tap's
--- answer gains links_unknown). Nothing here writes quotes, appointments, jobs or
+-- choice made before; settled_at), one new view (serviceminder_job_overruled, the server's only), five
+-- views made again with columns only appended (serviceminder_job_tree and serviceminder_job_listed:
+-- overruled_on, overruled_on_day, overruled; serviceminder_job_summary: overruled_proposal,
+-- overruled_on, overruled_on_day, customer_links_not_read; crew_serviceminder_scope_view: changed;
+-- serviceminder_job_offers: the same columns), and two functions made again with the same arguments
+-- (serviceminder_office_choose, whose answer gains links_unknown; serviceminder_proposals_finish).
+-- Nothing here writes quotes, appointments, jobs or
 -- job_bookings, no row of those changes, and no trigger is put anywhere, so main's code (which reads
 -- the views' first columns and calls the same functions) and the automatic updates' code work the same
 -- with this applied. Running it twice changes nothing.
