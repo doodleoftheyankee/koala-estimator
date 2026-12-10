@@ -198,7 +198,8 @@ export interface SoldEntry extends ProposalView {
    * The office chose it for this job while Koala could not read which proposal the customer's other
    * install was booked from, and ServiceMinder's own record says that install was booked from it: that
    * job and its first day (jobId null: that install is no longer booked). Its record wins, for good:
-   * listed here, not counted, not on this job's crew card (the office can Remove its choice).
+   * listed here, not counted, not on this job's crew card (the office can Remove its choice). It holds
+   * nothing: once that install is no longer booked, the customer's jobs are offered the proposal.
    */
   overruledOn: { jobId: string | null; day: string | null } | null;
 }

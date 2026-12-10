@@ -240,6 +240,28 @@ describe('SoldCard', () => {
     expect(html).toContain(`<input type="hidden" name="choice_id" value="${CHOICE}"/>`);
     expect(html).not.toContain('Not accepted');
     expect(html).toContain('1,200.00');
+    // It never sends the office to use it here: the job it was sold for is where it goes.
+    expect(html).not.toContain('then use it for this job');
+    expect(html).toContain('while it is on no other job, Koala offers it on this customer&#x27;s jobs, to use for the job it was sold for');
+  });
+
+  it("an overruled choice alone, its install cancelled: the job asks with that proposal offered (Use for this job), never 'no accepted proposal to offer'", () => {
+    // serviceminder_job_offers offers it (the overruled tap puts it on no job): 9f E.
+    const tapped = entry({ id: 690201, via: 'office', choiceId: CHOICE, inScope: false, inTotal: false, overruledOn: { jobId: null, day: null } });
+    const html = render(sold({ entries: [tapped], soldTotal: null, possible: [entry({ id: 690201 })] }));
+    expect(html).toContain('ServiceMinder says the proposal the office chose for this job was booked for another install of this customer. 1 accepted proposal of this customer could be it');
+    expect(html).toContain('<input type="hidden" name="proposal_id" value="690201"/>');
+    expect(html).toContain('No proposal for this job');
+    expect(html).not.toContain('Koala has no accepted ServiceMinder proposal');
+    expect(html).not.toContain('sold-none-to-offer');
+  });
+
+  it('an overruled choice whose proposal is on another job now, with nothing else to offer: says each accepted proposal is on a job, never that the customer has none', () => {
+    const tapped = entry({ id: 690201, via: 'office', choiceId: CHOICE, inScope: false, inTotal: false, overruledOn: { jobId: null, day: null } });
+    const html = render(sold({ entries: [tapped], soldTotal: null }));
+    expect(html).toContain('data-testid="sold-none-to-offer"');
+    expect(html).toContain('Every accepted proposal ServiceMinder has for this customer is on a job already, so Koala has none to offer here.');
+    expect(html).not.toContain('Koala has no accepted ServiceMinder proposal');
   });
 
   it("the office's choice of a proposal ServiceMinder also names on the job: ServiceMinder's, with the office's choice beside it to remove", () => {

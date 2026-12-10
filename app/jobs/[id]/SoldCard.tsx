@@ -27,8 +27,9 @@
 // (sold.customerLinksNotRead). ServiceMinder's record wins over a tap made while that link was not
 // known, once read: a proposal the office chose that ServiceMinder says the customer's other install
 // was booked from is listed with where ("ServiceMinder booked it for the job of <day>", or "for an
-// install no longer booked" once ServiceMinder cancelled it: it stays out), not counted, not on this
-// crew's card, holds nothing back (the job asks again) and the office can Remove it (e.overruledOn);
+// install no longer booked" once ServiceMinder cancelled it: it stays out, and while it is on no other
+// job it is offered on the customer's jobs, this one too), not counted, not on this crew's card, holds
+// nothing back (the job asks again) and the office can Remove it (e.overruledOn);
 // one ServiceMinder also names on this job shows as ServiceMinder's, with the office's choice beside it
 // to Remove.
 // Before the owner connects ServiceMinder, after a disconnect and while automatic updates are off, a
@@ -254,7 +255,7 @@ function ProposalBlock({ jobId, e, today, updating }: { jobId: string; e: SoldEn
           </Tag>{' '}
           <span className="[overflow-wrap:anywhere]">
             The office chose it for this job, but ServiceMinder says another install of this customer was booked from it, and that install is no longer booked. It stays out of this job&apos;s
-            price and off this crew&apos;s card. If it is this job&apos;s now, remove the office&apos;s choice here, then use it for this job.
+            price and off this crew&apos;s card, and holds nothing back: while it is on no other job, Koala offers it on this customer&apos;s jobs, to use for the job it was sold for.
           </span>
         </p>
       ) : null}
@@ -500,9 +501,14 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
         </div>
       ) : null}
 
+      {/* An overruled choice listed above is accepted and on another job now (else it is offered): never "no accepted proposal". */}
       {asking && !sold.possible.length && !sold.error ? (
-        <p className="text-[15px] font-medium text-ink-2">
-          {whyAsk(sold)} Koala has no accepted ServiceMinder proposal of this customer to offer. Proposals come in with the automatic updates.
+        <p className="text-[15px] font-medium text-ink-2" data-testid="sold-none-to-offer">
+          {whyAsk(sold)}{' '}
+          {sold.entries.some((e) => e.overruledOn)
+            ? 'Every accepted proposal ServiceMinder has for this customer is on a job already, so Koala has none to offer here.'
+            : 'Koala has no accepted ServiceMinder proposal of this customer to offer.'}{' '}
+          Proposals come in with the automatic updates.
         </p>
       ) : null}
 
