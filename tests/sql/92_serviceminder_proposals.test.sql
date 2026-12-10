@@ -459,6 +459,8 @@ end $$;
 
 -- ---------------------------------------------------------------------------
 -- 6. Running the migration again changes nothing; still no quote, appointment, job or booking changed
+--    (20261207000001 is in production and never runs again: the fixes on top of it,
+--    20261210000001_serviceminder_proposals_fixes.sql, are what a release runs, so they run again here)
 -- ---------------------------------------------------------------------------
 create function pg_temp.pr_state() returns text language sql as $$
   select concat_ws(' | ',
@@ -479,7 +481,7 @@ create function pg_temp.pr_state() returns text language sql as $$
     (select count(*)::text from audit_log))
 $$;
 select set_config('pr.before', pg_temp.pr_state(), false);
-\ir ../../supabase/migrations/20261207000001_serviceminder_proposals.sql
+\ir ../../supabase/migrations/20261210000001_serviceminder_proposals_fixes.sql
 do $$ begin
   assert pg_temp.pr_state() = current_setting('pr.before'), 'running the migration again changes nothing (columns, grants, RLS, policies, functions, rows, audit log)';
   assert pg_temp.rows_md5() = current_setting('pr.rows'), 'no quote, appointment, job or booking changed (md5 of every row)';

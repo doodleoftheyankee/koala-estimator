@@ -2,18 +2,20 @@
 # Usage: bash scripts/release-migrations.sh (Postgres 16 on socket /tmp/kpg port 5499; edit PG/url for another server).
 # Release step 3: the migrations this branch adds to origin/main (every file in supabase/migrations
 # that origin/main does not have) on a production-shaped database (the test stub, which has
-# production's default privileges since review B database-B5, plus the migrations on origin/main),
-# in order, twice; the second run must change nothing. Production's bookings came in (the CSV
-# import) before booked jobs (20261205000001_booked_jobs.sql), whose backfill makes their jobs. So
-# bookings shaped like production's (8 installs on one crew, 2 estimate visits; made-up people) go
-# in after main's migrations before booked jobs. Main's migrations from booked jobs on (when main
-# has booked jobs) run after them, with this branch's, in order, twice: the release applies them in
-# that order (skipping those an earlier release applied, which a second run shows changes nothing).
+# production's default privileges since review B database-B5, plus every migration on origin/main:
+# production has them all applied), in order, twice; the second run must change nothing. Production's
+# bookings came in (the CSV import) before booked jobs (20261205000001_booked_jobs.sql), whose
+# backfill makes their jobs. So bookings shaped like production's (8 installs on one crew, 2 estimate
+# visits; made-up people) go in after main's migrations before booked jobs, and main's migrations from
+# booked jobs on go in after them, once, as production ran them (a migration production has is never
+# run again: 20261207000001_serviceminder_proposals.sql is applied in production and the fixes on top
+# of it, 20261210000001_serviceminder_proposals_fixes.sql, append columns to its views, so running it
+# again after them is no release's step). Then this branch's migrations, in order, twice.
 # Then origin/main's code against the migrated database: crew_job_view keeps every column main
 # reads, in the same order (columns are only appended), and main's crew app queries run on it as a
 # crew member and as the office. The checks the release runs on production after the migration are
-# run here too (8 jobs, one per booked install, every appointment and quote row the same, md5 for
-# md5; with ServiceMinder not connected yet, none of them is being read, asks or is sold). Then the
+# run here too (8 jobs, one per booked install, every appointment, quote, job and booking row the
+# same, md5 for md5; with ServiceMinder not connected yet, none of them is being read, asks or is sold). Then the
 # first automatic update from ServiceMinder over those bookings, as the server runs it
 # (rolled back): the same bookings change no appointment and no job; and its first read of the
 # proposals (rolled back): the proposal ServiceMinder says the first install was booked from is on that
@@ -36,14 +38,17 @@ if [ -z "$NEW" ]; then echo "No migration here that origin/main does not have.";
 BOOKED=supabase/migrations/20261205000001_booked_jobs.sql
 MAIN_BEFORE=$(for f in $MAIN_MIGS; do if [[ "$f" < "$BOOKED" ]]; then echo "$f"; fi; done)
 MAIN_AFTER=$(for f in $MAIN_MIGS; do if [[ ! "$f" < "$BOOKED" ]]; then echo "$f"; fi; done)
-# What the release applies, in order: main's from booked jobs on, then this branch's ("<file> main"
-# or "<file> here").
-RUN=$({ for f in $MAIN_AFTER; do echo "$f main"; done; for f in $NEW; do echo "$f here"; done; } | sort)
+# What the release applies, in order: this branch's ("<file> here"); production has main's.
+RUN=$(for f in $NEW; do echo "$f here"; done | sort)
 
 apply_file() { psql "$(url "$1")" -q -v ON_ERROR_STOP=1 -f "$2" >/dev/null; }
 apply_main_file() { git show "origin/main:$2" > "$OUT/main-$(basename "$2")"; apply_file "$1" "$OUT/main-$(basename "$2")"; }
 apply_main() {
   for f in $MAIN_BEFORE; do apply_main_file "$1" "$f"; done
+}
+# Main's from booked jobs on, once, after production's bookings: production's database as it is.
+apply_main_after() {
+  for f in $MAIN_AFTER; do echo "  production has: $f (origin/main's)"; apply_main_file "$1" "$f"; done
 }
 # The release's migrations ($RUN) on $1, "$2 run" in the log. Main's crew_job_view is read once
 # main's migrations are in, before this branch's first one.
@@ -69,8 +74,8 @@ snapshot() {
 view_cols() { q "$1" "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = '$2'"; }
 
 names() { echo $1 | xargs -rn1 basename | tr '\n' ' ' | sed 's/ $//'; }
-MAIN_RUN=; if [ -n "$MAIN_AFTER" ]; then MAIN_RUN="origin/main's $(names "$MAIN_AFTER") and "; fi
-echo "== A: stub + origin/main's migrations before booked jobs ($(echo $MAIN_BEFORE | wc -w) files), production's bookings (made up), then twice, in order: $MAIN_RUN$(echo $NEW | wc -w) new: $(names "$NEW")"
+MAIN_RUN=; if [ -n "$MAIN_AFTER" ]; then MAIN_RUN=", then origin/main's $(names "$MAIN_AFTER")"; fi
+echo "== A: stub + origin/main's migrations before booked jobs ($(echo $MAIN_BEFORE | wc -w) files), production's bookings (made up)$MAIN_RUN; then twice, in order, $(echo $NEW | wc -w) new: $(names "$NEW")"
 psql "$PG" -qtc "create database $A" >/dev/null
 apply_file $A tests/sql/00_supabase_stub.sql
 apply_main $A
@@ -87,14 +92,20 @@ q $A "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-
       values ('serviceminder', '90000101', '80000101', 'Home Evaluation', 'estimate', 'scheduled', '2026-12-01 15:00:00+00', 'Release Visit 1', '555-010-0151', '51 Example Rd', 'Newark', 'DE', '19801', null, 'release-v1'),
              ('serviceminder', '90000102', null, 'Home Evaluation', 'estimate', 'scheduled', '2026-12-23 15:00:00+00', 'Release Visit 2', '555-010-0152', '52 Example Rd', 'Newark', 'DE', '19801', null, 'release-v2'),
              ('serviceminder', '90000103', '80000103', 'Attic Insulation', 'install', 'removed', '2026-12-05 14:00:00+00', 'Release Removed', '555-010-0153', '53 Example Rd', 'Newark', 'DE', '19801', '00000000-0000-0000-0000-00000000fca1', 'release-r1')" >/dev/null
-md5s() { q "$1" "select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a" && q "$1" "select md5(coalesce(string_agg(row_to_json(x)::text, ',' order by x.id), '')) from quotes x"; }
+md5s() {
+  q "$1" "select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a" && q "$1" "select md5(coalesce(string_agg(row_to_json(x)::text, ',' order by x.id), '')) from quotes x"
+  if [ -n "$(q "$1" "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
+    q "$1" "select md5(coalesce(string_agg(row_to_json(j)::text, ',' order by j.id), '')) from jobs j" && q "$1" "select md5(coalesce(string_agg(row_to_json(b)::text, ',' order by b.appointment_id), '')) from job_bookings b"
+  fi
+}
+apply_main_after $A
 MD5_MAIN=$(md5s $A)
 snapshot $A 0-main
 MAIN_VIEW=
 apply_run $A first
 snapshot $A 1-first
-if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE FIRST RUN WROTE AN APPOINTMENT OR A QUOTE"; exit 1; fi
-echo "  the first run wrote no appointment and no quote (md5 of every row of each, before and after)"
+if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE FIRST RUN WROTE AN APPOINTMENT, A QUOTE, A JOB OR A BOOKING"; exit 1; fi
+echo "  the first run wrote no appointment, quote, job or booking (md5 of every row of each, before and after)"
 if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
   echo "  the checks the release runs on production after the migration (expected: 8, 8, 8, 0, 0):"
   q $A "select 'jobs: ' || count(*) from jobs"
@@ -125,7 +136,7 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
 fi
 apply_run $A second
 snapshot $A 2-second
-if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE SECOND RUN WROTE AN APPOINTMENT OR A QUOTE"; exit 1; fi
+if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE SECOND RUN WROTE AN APPOINTMENT, A QUOTE, A JOB OR A BOOKING"; exit 1; fi
 for k in schema.sql data.txt grants.txt; do
   if cmp -s "$OUT/1-first.$k" "$OUT/2-second.$k"; then echo "  second run changes nothing: $k identical ($(wc -l < "$OUT/2-second.$k") lines)"; else echo "  SECOND RUN CHANGED $k"; diff "$OUT/1-first.$k" "$OUT/2-second.$k" | head -40 || true; exit 1; fi
 done
@@ -199,8 +210,8 @@ echo "  the ServiceMinder key: the service role only; the sync's claim, finish a
 # (the roots) and records a read; the office's one tap goes through its own functions; no trigger on
 # jobs or bookings, and nothing the earlier drafts made (Koala's own links) is left.
 if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'serviceminder_proposals'")" ]; then
-  PR_TABLES='(serviceminder_proposals|serviceminder_proposal_lines|serviceminder_proposal_urls|serviceminder_proposal_sync|serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_job_listed|serviceminder_job_offers|serviceminder_job_summary|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting|crew_serviceminder_scope_view)'
-  PR_PRIVATE='(serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting)'
+  PR_TABLES='(serviceminder_proposals|serviceminder_proposal_lines|serviceminder_proposal_urls|serviceminder_proposal_sync|serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_job_listed|serviceminder_job_offers|serviceminder_job_summary|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting|serviceminder_job_overruled|crew_serviceminder_scope_view)'
+  PR_PRIVATE='(serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting|serviceminder_job_overruled)'
   echo "  proposal tables and views grants (anon must not be listed; authenticated only reads, and never the roots, the choices or the private views):"
   grep -E " $PR_TABLES " "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
   if grep -qE "^anon $PR_TABLES " "$OUT/2-second.grants.txt"; then echo "  PROPOSALS GRANTED TO THE PUBLIC"; exit 1; fi

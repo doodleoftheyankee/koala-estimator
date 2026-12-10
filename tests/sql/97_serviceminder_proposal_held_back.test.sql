@@ -49,8 +49,11 @@ begin
   set local role authenticated;
   -- (not_read is null while updates read ServiceMinder, as here: 9a_serviceminder_proposals_before_connect.test.sql reads it;
   -- customer_links_reading is false, no link being read here: 9b_serviceminder_proposal_links_wait.test.sql reads it;
-  -- links_not_read is false, the read of the appointment list works here: 9c_serviceminder_proposal_links_fail.test.sql reads it.)
-  select to_jsonb(s) - 'job_id' - 'no_proposal' - 'title' - 'not_read' - 'customer_links_reading' - 'links_not_read' into v
+  -- links_not_read is false, the read of the appointment list works here: 9c_serviceminder_proposal_links_fail.test.sql reads it;
+  -- overruled_proposal, overruled_on, overruled_on_day and customer_links_not_read: no office choice here, and that read works:
+  -- 9d_serviceminder_proposal_record_wins.test.sql reads them.)
+  select to_jsonb(s) - 'job_id' - 'no_proposal' - 'title' - 'not_read' - 'customer_links_reading' - 'links_not_read'
+                     - 'overruled_proposal' - 'overruled_on' - 'overruled_on_day' - 'customer_links_not_read' into v
     from serviceminder_job_summary s where s.job_id = pg_temp.job_of(p_ext);
   reset role;
   return v;

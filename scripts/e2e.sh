@@ -37,7 +37,8 @@ D -f tests/sql/01_grants.sql
 # the ServiceMinder key (20261206000001_serviceminder_sync.sql); the public reads no appointment, and no
 # ServiceMinder proposal; signed-in users write no proposal or line, never read where bookings came
 # from or the office's choices themselves (only by job, owner and office) and never call the server's
-# proposals or roots apply (20261207000001_serviceminder_proposals.sql). Satellite
+# proposals or roots apply (20261207000001_serviceminder_proposals.sql), nor read which office choices
+# ServiceMinder's record overrules (20261210000001_serviceminder_proposals_fixes.sql). Satellite
 # lookups: the public has nothing, and signed-in users never insert or delete one and update only the
 # house check and the choices (20261202000001_roof_lookup_choices.sql).
 GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_number(int)', 'execute') or has_table_privilege('authenticated', 'quote_number_counters', 'select') or has_table_privilege('authenticated', 'price_approvals', 'insert')
@@ -59,7 +60,7 @@ GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_n
   or has_table_privilege('authenticated', 'serviceminder_appointment_roots', 'select') or has_table_privilege('authenticated', 'serviceminder_job_choices', 'select')
   or has_table_privilege('authenticated', 'serviceminder_root_refusals', 'select')
   or has_table_privilege('authenticated', 'serviceminder_links_unknown', 'select') or has_table_privilege('authenticated', 'serviceminder_links_unread', 'select')
-  or has_table_privilege('authenticated', 'serviceminder_jobs_waiting', 'select')
+  or has_table_privilege('authenticated', 'serviceminder_jobs_waiting', 'select') or has_table_privilege('authenticated', 'serviceminder_job_overruled', 'select')
   or has_function_privilege('authenticated', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
   or has_function_privilege('authenticated', 'serviceminder_roots_apply(uuid, jsonb)', 'execute')
   or has_function_privilege('authenticated', 'serviceminder_proposals_claim(uuid, integer)', 'execute')
