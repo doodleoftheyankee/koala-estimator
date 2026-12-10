@@ -135,6 +135,14 @@ describe('/jobs: booked jobs sold in ServiceMinder', () => {
     expect(row).toContain('ServiceMinder booked proposal #670101 for the job of Sun, Dec 13');
     expect(row).not.toContain('Sold in ServiceMinder for ');
   });
+
+  it('keeps flagging it once ServiceMinder cancelled the install it was booked for (no job to name)', async () => {
+    state.sold.set(SECOND, summary({ total: 1200, overruled: { proposal: 670101, jobId: null, day: null } }));
+    const row = rowOf(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })), SECOND);
+    expect(row).toContain('ServiceMinder booked proposal #670101 for an install no longer booked');
+    expect(row).toContain('$1,200');
+    expect(row).not.toContain('for the job of');
+  });
 });
 
 describe('/jobs while no update reads ServiceMinder (before it is connected, after a disconnect)', () => {

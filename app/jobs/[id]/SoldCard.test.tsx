@@ -226,8 +226,20 @@ describe('SoldCard', () => {
     // Not "not accepted": it is accepted, and counts on ServiceMinder's job.
     expect(html).not.toContain('Not accepted');
     // It holds nothing back: the job asks again, offering the customer's proposal on no job.
-    expect(html).toContain('ServiceMinder says the proposal the office chose for this job was booked for another job of this customer. 1 accepted proposal of this customer could be it');
+    expect(html).toContain('ServiceMinder says the proposal the office chose for this job was booked for another install of this customer. 1 accepted proposal of this customer could be it');
     expect(html).toContain('<input type="hidden" name="proposal_id" value="70102"/>');
+  });
+
+  it('an overruled choice whose install ServiceMinder cancelled stays out and says so, with Remove and no link to a job', () => {
+    const tapped = entry({ via: 'office', choiceId: CHOICE, inScope: false, inTotal: false, overruledOn: { jobId: null, day: null } });
+    const crawl = entry({ id: 70102, via: 'office', choiceId: '00000000-0000-4000-8000-0000000000c9', title: 'Crawl space', total: 1200 });
+    const html = render(sold({ entries: [tapped, crawl], soldTotal: 1200 }));
+    expect(html).toContain('ServiceMinder booked it for an install no longer booked');
+    expect(html).toContain('data-overruled-on="none"');
+    expect(html).not.toContain('href="/jobs/');
+    expect(html).toContain(`<input type="hidden" name="choice_id" value="${CHOICE}"/>`);
+    expect(html).not.toContain('Not accepted');
+    expect(html).toContain('1,200.00');
   });
 
   it("the office's choice of a proposal ServiceMinder also names on the job: ServiceMinder's, with the office's choice beside it to remove", () => {
@@ -262,7 +274,8 @@ describe('SoldCard', () => {
     const two = entry({ id: 70005, via: 'office', choiceId: CHOICE, inTotal: false, countedOn: { jobId: '00000000-0000-4000-8000-0000000000b2', day: '2026-12-14' }, title: 'Basement' });
     const three = entry({ id: 70006, via: 'office', choiceId: CHOICE, inScope: false, inTotal: false, overruledOn: { jobId: '00000000-0000-4000-8000-0000000000b3', day: '2026-12-30' }, title: 'Attic' });
     const four = entry({ id: 70007, via: 'root', choiceId: CHOICE, title: 'Crawl space' });
-    const html = render(sold({ entries: [e, co, two, three, four], soldTotal: 0 }));
+    const five = entry({ id: 70008, via: 'office', choiceId: CHOICE, inScope: false, inTotal: false, overruledOn: { jobId: null, day: null }, title: 'Garage' });
+    const html = render(sold({ entries: [e, co, two, three, four, five], soldTotal: 0 }));
     // A tag is a span holding a span with its words: one that wraps has no "truncate" inside and "whitespace-normal" on itself.
     const tag = (words: string) => new RegExp(`<span[^>]*class="([^"]*)"[^>]*><span class="([^"]*)">${words}</span></span>`).exec(html);
     for (const words of [
@@ -275,6 +288,7 @@ describe('SoldCard', () => {
       'Added by the office',
       'Counted on the job of Mon, Dec 14',
       'ServiceMinder booked it for the job of Wed, Dec 30',
+      'ServiceMinder booked it for an install no longer booked',
       'Also chosen by the office',
     ]) {
       const m = tag(words);

@@ -120,6 +120,16 @@ describe('loadJobsSold', () => {
     });
   });
 
+  it('keeps an overruled choice flagged once ServiceMinder cancelled the install it was booked for (no job, no day)', async () => {
+    const db = fakeDb({
+      serviceminder_job_summary: [
+        { job_id: B, sold_total: '1200.00', reading: false, asks: false, no_proposal: null, title: 'Crawl space', overruled_proposal: 670101, overruled_on: null, overruled_on_day: null },
+      ],
+    });
+    const out = await loadJobsSold(db as never, [B]);
+    expect(out.get(B)).toMatchObject({ total: 1200, overruled: { proposal: 670101, jobId: null, day: null } });
+  });
+
   it('a summary that cannot be read leaves the list as it is', async () => {
     const db = fakeDb({ serviceminder_job_summary: [{ job_id: A, sold_total: 'not a number', reading: false, asks: false }] });
     expect((await loadJobsSold(db as never, [A])).size).toBe(0);
@@ -184,8 +194,10 @@ describe('loadJobSold', () => {
     const db = fakeDb(
       {
         serviceminder_job_listed: [
-          listed(670101, 'office', { choice_id: choice, in_scope: false, in_total: false, overruled_on: other, overruled_on_day: '2026-12-30' }),
-          listed(670301, 'root', { choice_id: '11111111-1111-4111-8111-1111111111d2' }),
+          listed(670101, 'office', { choice_id: choice, in_scope: false, in_total: false, overruled_on: other, overruled_on_day: '2026-12-30', overruled: true }),
+          // Overruled, and the install ServiceMinder booked it for is no longer booked: no job to name.
+          listed(670201, 'office', { choice_id: '11111111-1111-4111-8111-1111111111d3', in_scope: false, in_total: false, overruled: true }),
+          listed(670301, 'root', { choice_id: '11111111-1111-4111-8111-1111111111d2', overruled: false }),
         ],
         serviceminder_job_offers: [{ job_id: JOB, proposal_id: 670102, kind: 'possible' }],
         serviceminder_job_summary: [
@@ -203,7 +215,7 @@ describe('loadJobSold', () => {
             customer_links_not_read: true,
           },
         ],
-        serviceminder_proposals: [proposal(670101), proposal(670102), proposal(670301)],
+        serviceminder_proposals: [proposal(670101), proposal(670102), proposal(670201), proposal(670301)],
       },
       { serviceminder_updates_read: true },
     );
@@ -212,6 +224,7 @@ describe('loadJobSold', () => {
     expect(sold.customerLinksNotRead).toBe(true);
     const tapped = sold.entries.find((e) => e.id === 670101);
     expect(tapped).toMatchObject({ via: 'office', choiceId: choice, inScope: false, inTotal: false, overruledOn: { jobId: other, day: '2026-12-30' } });
+    expect(sold.entries.find((e) => e.id === 670201)).toMatchObject({ via: 'office', inTotal: false, overruledOn: { jobId: null, day: null } });
     expect(sold.entries.find((e) => e.id === 670301)).toMatchObject({ via: 'root', choiceId: '11111111-1111-4111-8111-1111111111d2', overruledOn: null });
     expect(sold.possible.map((p) => p.id)).toEqual([670102]);
   });

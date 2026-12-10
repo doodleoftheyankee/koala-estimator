@@ -73,11 +73,12 @@ interface Row {
    */
   totalNotKnown: boolean;
   /**
-   * The office chose a proposal for this job that ServiceMinder's own record says was booked for the
-   * customer's other job: that proposal and that job's first day ("Wed, Dec 30"). Its record wins (the
-   * price counts there); the office settles it on the job (Remove).
+   * The office chose a proposal for this job that ServiceMinder's own record says the customer's other
+   * install was booked from: that proposal and that job's first day ("Wed, Dec 30"; null when that
+   * install is no longer booked). Its record wins (not counted here); the office settles it on the job
+   * (Remove).
    */
-  proposalElsewhere: { proposal: number; day: string } | null;
+  proposalElsewhere: { proposal: number; day: string | null } | null;
   bookingFlag: BookingFlag | null;
   /** "Tomorrow · 2.5 days", or null with no start date. */
   when: string | null;
@@ -112,7 +113,9 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
     linesRefused: !option && j.noQuote ? (sold?.linesRefused ?? null) : null,
     totalNotKnown: !option && j.noQuote && smPrice === null && !sold?.reading && sold?.notRead != null,
     proposalElsewhere:
-      j.noQuote && sold?.overruled ? { proposal: sold.overruled.proposal, day: sold.overruled.day ? formatYmd(sold.overruled.day, today) : 'another day' } : null,
+      j.noQuote && sold?.overruled
+        ? { proposal: sold.overruled.proposal, day: sold.overruled.jobId ? (sold.overruled.day ? formatYmd(sold.overruled.day, today) : 'another day') : null }
+        : null,
     bookingFlag: j.bookingFlag,
     when: j.scheduledStart
       ? `${dayLabel(j.scheduledStart, today)}${j.scheduledDays ? ` · ${num(j.scheduledDays, 1)} ${j.scheduledDays === 1 ? 'day' : 'days'}` : ''}`
@@ -444,7 +447,9 @@ function BookingTags({ row: r }: { row: Row }) {
       ) : null}
       {r.proposalElsewhere !== null ? (
         <Tag tone="warn" icon={TriangleAlert} wrap>
-          {`ServiceMinder booked proposal #${r.proposalElsewhere.proposal} for the job of ${r.proposalElsewhere.day}`}
+          {r.proposalElsewhere.day !== null
+            ? `ServiceMinder booked proposal #${r.proposalElsewhere.proposal} for the job of ${r.proposalElsewhere.day}`
+            : `ServiceMinder booked proposal #${r.proposalElsewhere.proposal} for an install no longer booked`}
         </Tag>
       ) : null}
     </span>

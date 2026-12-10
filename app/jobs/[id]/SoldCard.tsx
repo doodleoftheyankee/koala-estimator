@@ -24,11 +24,13 @@
 // (serviceminder_links_read), a link Koala does not know is not being read either: the job says
 // plainly that it could not be read and asks the office (sold.linksNotRead); when the customer's other
 // install's link could not be read, the proposals offered say they may be that install's
-// (sold.customerLinksNotRead). ServiceMinder's record wins over the office's tap once read: a proposal
-// the office chose that ServiceMinder says was booked for another job of the customer is listed with
-// where ("ServiceMinder booked it for the job of <day>"), not counted, not on this crew's card, holds
-// nothing back (the job asks again) and the office can Remove it (e.overruledOn); one ServiceMinder
-// also names on this job shows as ServiceMinder's, with the office's choice beside it to Remove.
+// (sold.customerLinksNotRead). ServiceMinder's record wins over a tap made while that link was not
+// known, once read: a proposal the office chose that ServiceMinder says the customer's other install
+// was booked from is listed with where ("ServiceMinder booked it for the job of <day>", or "for an
+// install no longer booked" once ServiceMinder cancelled it: it stays out), not counted, not on this
+// crew's card, holds nothing back (the job asks again) and the office can Remove it (e.overruledOn);
+// one ServiceMinder also names on this job shows as ServiceMinder's, with the office's choice beside it
+// to Remove.
 // Before the owner connects ServiceMinder, after a disconnect and while automatic updates are off, a
 // job Koala read nothing for shows one plain line (a job that holds no booking, nothing), as it did
 // before proposals were read; a job read before shows what was read, said plainly, and asks nothing.
@@ -234,7 +236,7 @@ function ProposalBlock({ jobId, e, today, updating }: { jobId: string; e: SoldEn
           ) : null}
         </span>
       </div>
-      {e.overruledOn ? (
+      {e.overruledOn?.jobId ? (
         <p className="mt-2 text-[15px] font-medium text-ink-2" data-overruled-on={e.overruledOn.jobId}>
           <Tag tone="warn" wrap>{`ServiceMinder booked it for the job of ${e.overruledOn.day ? formatYmd(e.overruledOn.day, today) : 'another day'}`}</Tag>{' '}
           <span className="[overflow-wrap:anywhere]">
@@ -244,6 +246,16 @@ function ProposalBlock({ jobId, e, today, updating }: { jobId: string; e: SoldEn
           <a href={`/jobs/${e.overruledOn.jobId}`} className="font-bold text-ink underline underline-offset-4">
             Open that job
           </a>
+        </p>
+      ) : e.overruledOn ? (
+        <p className="mt-2 text-[15px] font-medium text-ink-2" data-overruled-on="none">
+          <Tag tone="warn" wrap>
+            ServiceMinder booked it for an install no longer booked
+          </Tag>{' '}
+          <span className="[overflow-wrap:anywhere]">
+            The office chose it for this job, but ServiceMinder says another install of this customer was booked from it, and that install is no longer booked. It stays out of this job&apos;s
+            price and off this crew&apos;s card. If it is this job&apos;s now, remove the office&apos;s choice here, then use it for this job.
+          </span>
         </p>
       ) : null}
       {e.countedOn ? (
@@ -309,7 +321,7 @@ function Unread({ u, updating }: { u: UnreadEntry; updating: boolean }) {
 function whyAsk(sold: JobSold): string {
   const dead = sold.entries.find((e) => (e.via === 'root' || e.via === 'office') && e.gone);
   if (dead) return `ServiceMinder no longer has the proposal ${dead.via === 'root' ? 'this install was booked from' : 'the office chose for this job'}.`;
-  if (sold.entries.some((e) => e.overruledOn)) return 'ServiceMinder says the proposal the office chose for this job was booked for another job of this customer.';
+  if (sold.entries.some((e) => e.overruledOn)) return 'ServiceMinder says the proposal the office chose for this job was booked for another install of this customer.';
   if (sold.unread.some((u) => u.refused)) return 'ServiceMinder will not send the proposal this install was booked from.';
   // Never "ServiceMinder does not say": Koala could not read what it says.
   if (sold.linksNotRead) return `Koala could not read which proposal this install was booked from: ${NOT_GETTING_THROUGH}`;
