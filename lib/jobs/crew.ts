@@ -203,6 +203,8 @@ export type CrewJobBooking = z.output<typeof crewJobBookingSchema>;
  * the part, the line's quantity and what to do, never a price. Its words go through scopeWords again.
  * takenOff: what an accepted change order took off (its part reads "Taken off: <part>", so an app from
  * before this mark still says it); absent on a line of work and on a copy cached before it existed.
+ * changed: a change order's words beside the work they leave on the card (its part reads "Changed by a
+ * change order: <part>"): Koala reads them as neither removed work nor money; never an item of work.
  */
 export const soldScopeLineSchema = z.object({
   part: z.string().transform((v) => scopeWords(v)),
@@ -212,6 +214,7 @@ export const soldScopeLineSchema = z.object({
     .nullable()
     .transform((v) => (v === null ? null : scopeWords(v) || null)),
   takenOff: z.literal(true).optional().catch(undefined),
+  changed: z.literal(true).optional().catch(undefined),
 });
 export type SoldScopeLine = z.output<typeof soldScopeLineSchema>;
 

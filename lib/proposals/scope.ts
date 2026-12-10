@@ -41,9 +41,9 @@ export function scopeQuantity(l: { quantity: number | null; description: string 
   return null;
 }
 
-/** The items of work for a job card's line, each once: never what a change order took off. */
+/** The items of work for a job card's line, each once: never what a change order took off, nor its note beside the work. */
 export function scopeParts(lines: readonly SoldScopeLine[]): string[] {
-  return [...new Set(lines.filter((l) => !l.takenOff).map((l) => l.part).filter(Boolean))];
+  return [...new Set(lines.filter((l) => !l.takenOff && !l.changed).map((l) => l.part).filter(Boolean))];
 }
 
 /**

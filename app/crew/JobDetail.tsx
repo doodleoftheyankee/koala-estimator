@@ -383,7 +383,9 @@ function StatusPanel({
  * The scope sold in ServiceMinder (the customer's accepted proposal): each item, how much (from the
  * line's words, "1050SQFT", or its quantity) and what to do. No price, no rebate, no Sales line: the
  * server leaves those out, and the words go through the price rule again (lib/jobs/crew.ts). What an
- * accepted change order took off reads "Taken off: <part>", in the warning colour, with no amount.
+ * accepted change order took off reads "Taken off: <part>", in the warning colour, with no amount; a
+ * change order's words beside the work they leave on the card read "Changed by a change order: <part>",
+ * in the caution colour.
  */
 function SoldScopeCard({ lines }: { lines: readonly SoldScopeLine[] }) {
   return (
@@ -395,10 +397,11 @@ function SoldScopeCard({ lines }: { lines: readonly SoldScopeLine[] }) {
       <ul className="mt-2 divide-y divide-line" data-testid="crew-sold-scope" aria-label="Scope sold in ServiceMinder">
         {lines.map((l, i) => {
           const qty = scopeQuantity(l);
-          // What a change order took off: its words say so ("Taken off: <part>"), in the warning colour.
-          const tone = l.takenOff ? 'text-bad' : 'text-ink';
+          // What a change order took off: its words say so ("Taken off: <part>"), in the warning colour;
+          // its words beside the work it leaves ("Changed by a change order: <part>"), in the caution colour.
+          const tone = l.takenOff ? 'text-bad' : l.changed ? 'text-warn' : 'text-ink';
           return (
-            <li key={`${i}:${l.part}`} className="py-2" data-taken-off={l.takenOff ? 'true' : undefined}>
+            <li key={`${i}:${l.part}`} className="py-2" data-taken-off={l.takenOff ? 'true' : undefined} data-changed={l.changed ? 'true' : undefined}>
               <div className="flex items-baseline justify-between gap-3">
                 <span className={`min-w-0 text-[17px] leading-snug font-bold ${tone} [overflow-wrap:anywhere]`}>{l.part || 'Item'}</span>
                 {qty ? <span className={`gauge-m shrink-0 text-right text-[20px] ${tone}`}>{qty}</span> : null}

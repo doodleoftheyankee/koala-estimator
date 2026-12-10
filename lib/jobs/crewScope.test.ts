@@ -85,6 +85,28 @@ describe('withSoldScope', () => {
     expect(JSON.stringify(a)).not.toMatch(/\$|1200|\.00/);
   });
 
+  // An accepted change order taking the air sealing's whole amount off with words Koala reads as neither
+  // removed work nor money ("Covered by the utility program"): the view keeps the work and says the
+  // change order's words beside it (changed), with no amount.
+  const CHANGED = [
+    row({ line_no: 3, part: 'Home Air Sealing', description: null }),
+    row({ proposal_id: 70006, sort: 2, line_no: 0, part: 'Changed by a change order: Home Air Sealing', quantity: null, description: 'Covered by the utility program', changed: true }),
+  ];
+
+  it('marks a change order\'s words beside the work it leaves, for the app that shows the scope', () => {
+    const [a] = withSoldScope([job(JOB)], CHANGED, { readsScope: true });
+    expect(a!.soldScope).toEqual([
+      { part: 'Home Air Sealing', quantity: 1, description: null },
+      { part: 'Changed by a change order: Home Air Sealing', quantity: null, description: 'Covered by the utility program', changed: true },
+    ]);
+  });
+
+  it('says them in the notes of an app that does not show the scope, the work still there', () => {
+    const [a] = withSoldScope([job(JOB)], CHANGED, { readsScope: false });
+    expect(a!.notes?.estimator).toBe('Scope sold in ServiceMinder:\n- Home Air Sealing\n- Changed by a change order: Home Air Sealing. Covered by the utility program');
+    expect(JSON.stringify(a)).not.toMatch(/\$|1850|\.00/);
+  });
+
   it('knows the app that shows it by its header', () => {
     expect(readsSoldScope(new Headers({ 'x-koala-crew-scope': 'serviceminder' }))).toBe(true);
     expect(readsSoldScope(new Headers({ 'x-koala-crew-app': 'bookings' }))).toBe(false);
