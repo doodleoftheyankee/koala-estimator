@@ -646,7 +646,9 @@ describe('what is taken for a download id', () => {
     expect(read('12345678901234567890')).toBe('12345678901234567890');
     expect(read('42')).toBe('42');
     expect(read('{"DownloadId":42}')).toBe('42');
-    expect(read('"0042"')).toBe('42');
+    expect(read('"0042"')).toBe('0042');
+    expect(read('{"DownloadId":"000123"}')).toBe('000123');
+    expect(read('"000"')).toBeNull();
   });
 });
 
@@ -683,5 +685,42 @@ describe('a download id the API does not know', () => {
     expect(o.pending).toBeNull();
     expect(o.downloadProblem?.message).toContain('did not know the download it had just started');
     expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Status (string), Id (number) (application/json)');
+  });
+});
+
+describe('a DownloadId field is taken as ServiceMinder sent it', () => {
+  const read = (body: string) => downloadIdOf({ json: JSON.parse(body), text: body });
+  it.each([['appointments_20261210.csv'], ['dl:123'], ['XKQZPAB'], ['q8Zr+7/aB1=='], ['{3f2504e0-4f89-11d3-9a0c-0305e82c3301}'], ['000123']])('%s', (id) => {
+    expect(read(JSON.stringify({ ResultCode: 0, DownloadId: id }))).toBe(id);
+    expect(read(JSON.stringify({ ResultCode: 0, Data: { downloadId: id } }))).toBe(id);
+  });
+  it.each([['Error'], ['null'], ['OK'], [''], ['two words'], ['-5'], ['0']])('never %j', (id) => {
+    expect(read(JSON.stringify({ ResultCode: 0, DownloadId: id }))).toBeNull();
+  });
+});
+
+describe('a download just started that the status call does not know yet', () => {
+  const lagging = (misses: number): typeof fetch => {
+    let n = 0;
+    return async (url, init) => {
+      if (String(url).endsWith('/api/download/downloadstatus') && n++ < misses) {
+        return new Response(JSON.stringify({ ResultCode: 5, Message: 'Download not found.' }), { headers: { 'content-type': 'application/json' } });
+      }
+      return fetch(url, init);
+    };
+  };
+  const via = async (f: typeof fetch) => {
+    const c = clock();
+    return fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f });
+  };
+  it('"not found" on the first looks is waited out: the download is used', async () => {
+    const o = ok(await via(lagging(2)));
+    expect(o).toMatchObject({ via: 'download', complete: true, downloadProblem: null });
+  });
+  it('an id from a DownloadId field still not known after the wait: kept for the next update, as before', async () => {
+    const o = ok(await via(lagging(1000)));
+    expect(o.via).toBe('query');
+    expect(o.pending).toMatchObject({ id: 'DL-1' });
+    expect(o.downloadProblem?.message).not.toContain('did not know');
   });
 });
