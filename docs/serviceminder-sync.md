@@ -376,7 +376,8 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   visit), that is a proposal on two jobs: listed on each, its scope on each crew's card, counted once
   on the job with the earliest first day, as above. The same holds when ServiceMinder names the
   proposal on one of the very bookings the office tapped for (the job was split since, or the
-  appointment linked in ServiceMinder): the two agree, nothing is overruled. When ServiceMinder names
+  appointment linked in ServiceMinder, or a day it added to that job, cancelled since): the two agree,
+  nothing is overruled. When ServiceMinder names
   the office's proposal on a day of the same job, the job shows it as ServiceMinder's ("Booked from
   this proposal in ServiceMinder") with **Also chosen by the office** beside it and **Remove the
   office's choice**.
@@ -772,7 +773,7 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   longer booked),
   `serviceminder_job_overruled` (the office's choices ServiceMinder's record overrules: made with
   `unknown_bookings`, the proposal is the root of a booking of the customer, not one of the choice's
-  own, that Koala learned of by the first whole read after the tap: in `unknown_bookings`, or its
+  own nor of its job (held now or not), that Koala learned of by the first whole read after the tap: in `unknown_bookings`, or its
   record written after the tap (`serviceminder_appointment_roots.changed_at` after `made_at`), and
   not after `settled_at`; booked now or not; the choice's job has none booked from it, and
   ServiceMinder names it on none of the choice's own bookings),
@@ -870,7 +871,8 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   job or a job of its own, on production's shape and after two failed reads: ServiceMinder's record
   wins; a tap that whole read did not overrule stands when a second phase is booked from it later; an
   overruled tap whose install is cancelled holds nothing: offered on the customer's jobs, used for the
-  install booked again by hand, or tapped again on its own job; "Homeowner waived the removal" and "on
+  install booked again by hand, or tapped again on its own job; a day ServiceMinder adds to the tapped
+  job from the tapped proposal and cancels never overrules it; "Homeowner waived the removal" and "on
   the house side" take the work off, "Removal fee waived", "Waived the charge", "Waived per office"
   and "On the house" are money), with
   `tests/sql/proposal_links_helpers.psql`, and the end-to-end run's "proposals" steps (and the checks

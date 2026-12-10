@@ -25,6 +25,8 @@
 --      waived the removal ...", "... on the house side of the garage removed 130LNFT") takes the work off
 --      the crew's card, as on 20261207000001; words that waive the money ("Removal fee waived", "Waived
 --      the charge ...", "Waived per office", "On the house") are money: the crew keeps the work.
+--   G. A day ServiceMinder adds to the tapped job itself from the tapped proposal (they agree), then
+--      cancels, never overrules the tap: it stays counted, on its crew's card.
 -- Driven through the real paths, as an update and the office do them. No quote, appointment, job or
 -- booking row changes from the proposals (md5). Made-up customers, streets and 555 numbers. Every id
 -- here is new: bookings PGxx on a source of their own (serviceminder.pg9f), customers PG-3xx,
@@ -391,6 +393,46 @@ do $$ begin
   assert pg_temp.scope('PG67') = replace(current_setting('px.sample_scope'), 'Home Air Sealing | ', '') || ' | Taken off: Home Air Sealing Customer waived the air sealing',
     'F: "Customer waived the air sealing": taken off: ' || pg_temp.scope('PG67');
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'F: no quote, appointment, job or booking changed by the proposals';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- G. A day ServiceMinder adds to the tapped job itself, later cancelled, never overrules the tap
+-- ---------------------------------------------------------------------------
+-- PG-371: the crawl space booked by hand (PG71, day 3, Crew B); the attic ServiceMinder booked from
+-- 673701 (PG72, day 30, Crew A). Before a whole read, the office taps the crawl space proposal 673702 on
+-- the crawl space job; ServiceMinder then adds a second crawl space day from it (PG73, day 4, Crew B).
+update serviceminder_proposal_sync set roots_read_from = null, roots_failures = 0 where source = 'serviceminder';
+select pg_temp.book('PG71', 'PG-371', 3, '71 Invented Lane', 'B');
+select pg_temp.book('PG72', 'PG-371', 30, '71 Invented Lane', 'A');
+select pg_temp.sync() is not null as booked_g \gset
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(673701, 'PG-371', current_date - 10, pg_temp.sample()),
+  pg_temp.pr(673702, 'PG-371', current_date - 8, pg_temp.one('Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT')))) is not null as saved_g \gset
+select pg_temp.next_run(false);
+do $$ begin
+  assert pg_temp.tap('PG71', 673702) = 'saved', 'G: the office taps the crawl space proposal on the crawl space job';
+end $$;
+select pg_temp.book('PG73', 'PG-371', 4, '71 Invented Lane', 'B');
+select pg_temp.sync() is not null as booked_g2 \gset
+select pg_temp.roots('{"PG71": 0, "PG72": 673701, "PG73": 673702}') is not null as read_g \gset
+select pg_temp.next_run(true);
+do $$ begin
+  assert pg_temp.job_of('PG73') = pg_temp.job_of('PG71'), 'G: the second crawl space day is on the crawl space job';
+  assert pg_temp.listed('PG71') = '673702:root:counted' and pg_temp.page('PG71') = '673702:root:office choice', 'G: they agree: ' || pg_temp.page('PG71');
+end $$;
+-- The second day is not needed after all: ServiceMinder cancels it.
+select pg_temp.cancel('PG73');
+select pg_temp.sync() is not null as cancelled_g \gset
+select set_config('px.rows', pg_temp.rows_md5(), false) \gset
+select pg_temp.roots('{"PG71": 0, "PG72": 673701}') is not null as read_g2 \gset
+select pg_temp.next_run(true);
+do $$ begin
+  assert pg_temp.page('PG71') = '673702:office:office choice' and pg_temp.flags('PG71') = 'overruled - on day -',
+    'G: the office''s tap stands, never overruled by its own job''s cancelled day: ' || pg_temp.page('PG71') || ' ' || pg_temp.flags('PG71');
+  assert pg_temp.listed('PG71') = '673702:office:counted' and pg_temp.jobs_row('PG71') = '1200.00' and pg_temp.scope('PG71', 'B') = current_setting('px.crawl_scope'),
+    'G: counted, on Crew B''s card: ' || pg_temp.listed('PG71') || ' ' || pg_temp.jobs_row('PG71') || ' ' || pg_temp.scope('PG71', 'B');
+  assert pg_temp.state('PG72') = '673701:root:counted | 4510.00 | ' || current_setting('px.sample_scope'), 'G: the attic: ' || pg_temp.state('PG72');
+  assert pg_temp.rows_md5() = current_setting('px.rows'), 'G: no quote, appointment, job or booking changed by the proposals';
 end $$;
 
 -- The update finishes (frees the lock) as the server does.

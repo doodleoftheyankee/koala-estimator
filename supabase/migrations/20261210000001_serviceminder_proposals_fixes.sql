@@ -80,8 +80,9 @@ comment on column serviceminder_job_choices.settled_at is
 -- it did not know at the tap, or one whose record it wrote after the tap (a booking ServiceMinder made
 -- since: it moves an install by cancelling it and booking it again), up to that read. Whether a live job
 -- still holds that booking or not (cancelled since, moved away: the tap does not come back on its own).
--- The job the choice is on has no booking booked from it, and ServiceMinder names it on none of the
--- choice's own bookings (where they agree, nothing is overruled). A booking Koala learns of after that
+-- Never a booking of the choice's own job (held now or not), the job the choice is on has no booking
+-- booked from it, and ServiceMinder names it on none of the choice's own bookings (where they agree,
+-- nothing is overruled). A booking Koala learns of after that
 -- read (a second phase booked from it), or any for a tap made while every link was known, never
 -- overrules it (R4: listed on each job, counted once). root_job, root_day: the live job ServiceMinder
 -- booked from it (the earliest first day; a tie: the lowest id) and its first day; null when none is
@@ -105,13 +106,16 @@ select y.job_id, y.proposal_id, y.choice_id, o.job_id as root_job, o.first_day a
                  join appointments a on a.id = r.booking_id
                 where r.root_proposal_id = y.proposal_id
                   and not (r.booking_id = any (c.booking_ids))
+                  -- Never a booking of the choice's own job, held now or not (a day ServiceMinder added
+                  -- to it from the proposal and cancelled since): there the two agree.
+                  and not exists (select 1 from job_bookings jb where jb.appointment_id = r.booking_id and jb.job_id = y.job_id)
                   and split_part(a.source, '.', 1) = 'serviceminder' and btrim(a.external_contact_id) = btrim(c.contact_id)
                   and (r.booking_id = any (c.unknown_bookings) or r.changed_at > c.made_at)
                   and (c.settled_at is null or r.changed_at <= c.settled_at))
    and not exists (select 1 from serviceminder_job_mains s where s.job_id = y.job_id and s.proposal_id = y.proposal_id and s.via = 'root')
    and not exists (select 1 from serviceminder_appointment_roots a where a.booking_id = any (c.booking_ids) and a.root_proposal_id = y.proposal_id);
 comment on view serviceminder_job_overruled is
-  'The office''s choices ServiceMinder''s own record overrules: made while a link of the customer was not known (serviceminder_job_choices.unknown_bookings), the proposal is the root of a booking of the customer that Koala learned of by the first whole read after the tap (settled_at): one whose link it did not know then, or one whose record it wrote since (booked again, ...); booked now or not. The choice''s job has none booked from it, and ServiceMinder names it on none of the choice''s own bookings. root_job, root_day: the live job ServiceMinder booked from it (the earliest) and its first day; null when none is booked now. For the views below and the server only.';
+  'The office''s choices ServiceMinder''s own record overrules: made while a link of the customer was not known (serviceminder_job_choices.unknown_bookings), the proposal is the root of a booking of the customer that Koala learned of by the first whole read after the tap (settled_at): one whose link it did not know then, or one whose record it wrote since (booked again, ...); booked now or not; never one of the choice''s own job. The choice''s job has none booked from it, and ServiceMinder names it on none of the choice''s own bookings. root_job, root_day: the live job ServiceMinder booked from it (the earliest) and its first day; null when none is booked now. For the views below and the server only.';
 revoke all on table serviceminder_job_overruled from public, anon, authenticated;
 
 -- -----------------------------------------------------------------------------
