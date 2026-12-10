@@ -267,32 +267,45 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   proposal it changes or of an earlier change order of it, that line of work leaves the crew's scope.
   A take-off line written with the part alone, or with words that do not repeat the size ("Customer
   removed crawl space walls"), fits on the part and the amount. So a swap shows only R-49, and the
-  crawl space walls are no longer work. Only a line of work can be taken
-  off: a line of a part about money (Rebate, Sales, Discount and the like, even when the office shows
-  it) or whose words are about money (a rebate, a discount, a credit, a bonus, a reduction, an
-  adjustment, a percentage such as "20% Reduction"; or the work given free: "No charge", "Waived",
-  "Goodwill", "Complimentary", "N/C", "free of charge", "for free", "free for this customer", words
-  that start with "Free", "at no cost", "Removal fee waived", "Waived the charge", "Waived per
-  office", "On the house") is money and stays off the crew's scope: "Home Air Sealing -1,850.00 No
-  charge" lowers the owner's total and leaves the air sealing on the crew's card as work, never
-  "Taken off". Those words count only in their money sense. "Free" in the product's words is not about
-  money: "formaldehyde-free", "dust-free" or "(formaldehyde free)" say what the product is. Nor is a
-  customer who waived the work ("Homeowner waived the removal of the old insulation 1050SQFT",
-  "Customer waived the air sealing": the work is given up, so it is taken off), nor "on the house"
-  naming a place ("Basement rim joists on the house side of the garage removed 130LNFT"). And a take-off
-  line that copies a line of work it fits whole (the same part, the exact amount, the same words:
-  ServiceMinder fills a line's words from the part's default text) takes that work off whatever its
-  words say, so "Fiberglass -2,700.00 Install formaldehyde-free fiberglass blown-in to R-49 1050SQFT"
-  takes the attic fiberglass off the crew's card. A
-  negative line is a take-off only when it reads as scope: it fits a line of work whole, or its words
-  say how much (1050SQFT, 210SQFT). Any other negative line is money, even under the work's own part:
-  "Home Air Sealing -370.00 20% Reduction" leaves the air sealing as work and says nothing of the
-  discount. A change order is a change order even when ServiceMinder books a day from it (the extra
+  crawl space walls are no longer work. Only a line of work can be taken off: a line of a part about
+  money (Rebate, Sales, Discount and the like, even when the office shows it) never is. For a line
+  under a part of work, Koala goes by what its own words say of the work, never by a list of ways to
+  say "free" alone:
+  - **Taken off** when its words say the work is removed (removed, deleted, declined, cancelled,
+    omitted, dropped, "take off", not needed, no longer, out of scope, the customer will do it
+    themselves, a customer who waived the work: "Homeowner waived the removal of the old insulation
+    1050SQFT", "Customer waived the air sealing"), even beside words about money: "Credit - customer
+    removed the air sealing from the job", "Removed from scope (credit)", "Air sealing removed, price
+    adjusted" and "Customer declined the air sealing, refund" take the air sealing off the crew's
+    card. Words that remove money are not words that remove the work ("Removal fee waived", "Waived
+    the charge", "Waived" alone, "Waived per office"). It is taken off too when it fits a line of work
+    whole and says nothing else: no words, that line's own words (ServiceMinder fills a line's words
+    from the part's default text: "Fiberglass -2,700.00 Install formaldehyde-free fiberglass blown-in
+    to R-49 1050SQFT" takes the attic fiberglass off), or only its size.
+  - **Money**, never on the crew's card, when its words are about money (a rebate, a discount, a
+    credit, a bonus, a reduction, an adjustment, savings, a percentage such as "20% Reduction"; or
+    the work given free in its money sense: "No charge", "Waived", "Goodwill", "Complimentary",
+    "N/C", "free of charge", "for free", "at no cost", "On the house"), when it has no words of its
+    own, or when it repeats a line of work's own words at another amount (a price cut of that line):
+    "Home Air Sealing -1,850.00 No charge" lowers the owner's total and leaves the air sealing on the
+    crew's card as work, never "Taken off". Those words count only in their money sense:
+    "formaldehyde-free" says what the product is, and "on the house side of the garage" names a
+    place. "Home Air Sealing -370.00 20% Reduction" leaves the air sealing as work and says nothing
+    of the discount.
+  - **A note beside the work** otherwise: words Koala reads as neither removed work nor money ("On
+    us", "Comp", "Covered by the utility program", "Paid by the utility", "Covered under warranty",
+    "Gratis", "Zero cost to customer", "Half the attic 525SQFT"). The crew keeps the work and reads
+    **Changed by a change order: Home Air Sealing** with the change order's words under it (in the
+    caution colour on the Scope card, never an item of work on the job card, never an amount), so
+    words Koala cannot read never take work off the card silently, nor leave it there unsaid.
+
+  A change order is a change order even when ServiceMinder books a day from it (the extra
   half day for the R-49): on the same job it goes with the proposal it changes, so the swap still
   shows only R-49 and "Taken off: ... R-38". When a take-off fits two lines alike (two walls, the same part, amount and
   size), Koala does not guess which: both stay, and the crew reads what was taken off. A change
   order not accepted yet changes nothing. The owner's and the office's job page shows every line with
-  its price, as before. Phones on an older app read the same words ("Taken off: ...").
+  its price, as before. Phones on an older app read the same words ("Taken off: ...", "Changed by a
+  change order: ...").
 - **What an estimator sees.** On **All my estimates**, the proposals of the customers of the estimate
   visits assigned to them, with their totals (they wrote them). Never the customer's link, and never
   a job (estimators do not open Jobs). Any other proposal, none.
@@ -351,11 +364,22 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
 - **ServiceMinder's record wins over a tap made without it.** While the read of the links does not
   work, the office can tap a proposal that ServiceMinder in fact booked the customer's other install
   from (Koala could not read it then). The tap keeps which of the customer's other bookings Koala did
-  not know the link of at that moment, and waits for the next update that reads the list whole. What
-  Koala learns of the customer's bookings up to that read is what ServiceMinder's record says of the
-  tap: when ServiceMinder names the proposal on one of those bookings, or on a booking Koala did not
-  have at the tap (ServiceMinder moves an install by cancelling it and booking it again: the new
-  booking names the proposal, the old one is no longer on the list), its record wins. The proposal
+  not know the link of at that moment, and waits for the next update that reads the list whole with
+  its appointments saved (an update whose appointments Koala could not save, or whose download lost a
+  column, reads the list all the same but decides nothing: a move ServiceMinder made meanwhile comes in
+  with the next one). What Koala learns of the customer's bookings up to that read is what
+  ServiceMinder's record says of the tap, and only an install that could have made Koala refuse the
+  tap counts: when ServiceMinder names the proposal on one of those bookings, or on an install it
+  booked in place of one of them (ServiceMinder moves an install by cancelling it and booking it
+  again: the new booking names the proposal, Koala had it only after the tap, and the old one is no
+  longer booked and was never on the list), its record wins. An install of the customer cancelled
+  before the tap (it was on no live job then: the tap was right, as for an install booked again by
+  hand), a visit of another kind booked from the proposal (a test-out is no job), or a second visit
+  ServiceMinder books from the proposal beside the customer's other installs still booked never
+  overrules it: the last is a proposal on two jobs (below). Until then, the office's **Use for this
+  job** says so when it saves: the crew sees the scope, and ServiceMinder's record wins once an update
+  reads it, if it says the other install was booked from this proposal (never "every update keeps
+  your choice" then). The proposal
   counts on the job ServiceMinder booked from it, and that crew's card has its scope. The tapped job
   lists the office's choice with **ServiceMinder booked it for the job of Wed, Dec 30** (and a link),
   does not count it, does not put it on its crew's card, and asks again when the customer has another
@@ -372,9 +396,10 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   is booked again from it in ServiceMinder, the new install counts it. Only a tap made without knowing
   a link is ever overruled, and only by what the first whole read after it finds. A tap made while
   every link of the customer was known stands, and so does one that whole read did not overrule: when
-  ServiceMinder later books another appointment from the same proposal (a second phase, a return
-  visit), that is a proposal on two jobs: listed on each, its scope on each crew's card, counted once
-  on the job with the earliest first day, as above. The same holds when ServiceMinder names the
+  ServiceMinder books another appointment from the same proposal (a second phase, a return visit),
+  before that read beside the customer's other installs or after it, that is a proposal on two jobs:
+  listed on each, its scope on each crew's card, counted once on the job with the earliest first day,
+  as above. The same holds when ServiceMinder names the
   proposal on one of the very bookings the office tapped for (the job was split since, or the
   appointment linked in ServiceMinder, or a day it added to that job, cancelled since): the two agree,
   nothing is overruled. When ServiceMinder names
@@ -587,11 +612,19 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   finds, a booking ServiceMinder cancelled and booked again meanwhile included; a booking read later
   (a second phase) is a proposal on two jobs. An overruled tap holds nothing: once ServiceMinder no
   longer books its proposal, the customer's jobs are offered it again and the office can use it for
-  the install booked again by hand. Two columns added to the office's choices (`unknown_bookings`,
-  empty for every choice made before; `settled_at`), views and two functions made again (columns
-  only appended, the same arguments), one new view; it writes no appointment, quote, job or booking,
-  and running it twice changes nothing. Release: run it in the SQL Editor before merging the code
-  (step 1 below).
+  the install booked again by hand. Only an install that could have made Koala refuse the tap
+  overrules it (one whose link Koala did not know then, or one ServiceMinder booked in its place):
+  never an install cancelled before the tap, a visit of another kind, or a second visit booked from
+  the proposal beside the customer's other installs still booked; and only the first whole read in
+  an update that saved its appointments decides it. A change order's line under a part of work reads
+  by what its words say of the work: removed (even beside money words: "Credit - customer removed
+  the air sealing") takes it off the crew's card; money words leave the work; any other words ("On
+  us", "Covered by the utility program") leave the work with the change order's words beside it
+  ("Changed by a change order: ...", the crew view's new `changed` column); a price cut is never
+  "Taken off". Two columns added to the office's choices (`unknown_bookings`, empty for every choice
+  made before; `settled_at`), views and two functions made again (columns only appended, the same
+  arguments), one new view; it writes no appointment, quote, job or booking, and running it twice
+  changes nothing. Release: run it in the SQL Editor before merging the code (step 1 below).
 
 ## Setting it up (whoever runs Vercel and Supabase)
 
@@ -757,7 +790,9 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   the job held and the customer's contact id, with `unknown_bookings` (the customer's other bookings
   whose link Koala did not know when the office tapped), written only by `serviceminder_office_choose`
   and `serviceminder_office_remove`, and `settled_at` (for such a tap, when the first whole read of the
-  list after it was recorded), stamped only by `serviceminder_proposals_finish`; `serviceminder_root_refusals`, a root Koala does not have yet whose
+  list after it was recorded by an update whose appointments were saved, complete, before it: the
+  update records its appointments first, and `serviceminder_proposals_finish` reads that record of
+  the same run), stamped only by `serviceminder_proposals_finish`; `serviceminder_root_refusals`, a root Koala does not have yet whose
   details ServiceMinder refused. A job's proposals are views, nothing stored per job and no trigger:
   `serviceminder_held_bookings` (the bookings each live job holds: still booked, or, once started,
   a day taken off after the Start that is on or before the day of the Start),
@@ -772,10 +807,11 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `overruled_on` and `overruled_on_day` naming ServiceMinder's live job, null when that install is no
   longer booked),
   `serviceminder_job_overruled` (the office's choices ServiceMinder's record overrules: made with
-  `unknown_bookings`, the proposal is the root of a booking of the customer, not one of the choice's
-  own nor of its job (held now or not), that Koala learned of by the first whole read after the tap: in `unknown_bookings`, or its
-  record written after the tap (`serviceminder_appointment_roots.changed_at` after `made_at`), and
-  not after `settled_at`; booked now or not; the choice's job has none booked from it, and
+  `unknown_bookings`, the proposal is the root, as read by `settled_at`, of an install of the
+  customer (`kind` install, in `job_bookings`), not one of the choice's own nor of its job (held now
+  or not), that could have made Koala refuse the tap: in `unknown_bookings`, or created after the
+  tap (`appointments.created_at` after `made_at`) while one of `unknown_bookings` is no longer held
+  and its own root was never read; booked now or not; the choice's job has none booked from it, and
   ServiceMinder names it on none of the choice's own bookings),
   and over them `serviceminder_job_listed`, `serviceminder_job_offers` (possible or also: the
   customer's accepted proposals on no live job, an overruled office choice putting it on none; a gone
@@ -793,9 +829,12 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   with no crew bring (the proposal each was booked from), nothing for one whose link is not known,
   the whole job's for a crew whose own days all name no proposal, and the office's choices the tree
   shows as the office's: not one ServiceMinder also names on a day of the job, nor one it overrules;
-  words of a line's own that give the work free are money words, only in their money sense: never a
-  bare "free", someone who waived the work, or "on the house" naming a place; a take-off line copying
-  a line of work it fits whole is a take-off whatever its words);
+  an accepted change order's line that takes money off under a part of work is a take-off when its
+  words say the work is removed (beside money words too, once words that remove money are set
+  aside) or it fits a line of work whole with no words, that line's own words or only its size;
+  money when its words are about money (only in their money sense), it has none, or it repeats a
+  line's words at another amount; else a note beside the work, "Changed by a change order: ..."
+  with `changed`);
   `serviceminder_links_unknown` (a held booking with no record of where it came from that
   ServiceMinder changed after the last whole read of the list began, `serviceminder_proposal_sync.roots_read_from`,
   which `serviceminder_proposals_finish` moves when `counts.roots_read`: never "names none", on a
@@ -874,7 +913,15 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   install booked again by hand, or tapped again on its own job; a day ServiceMinder adds to the tapped
   job from the tapped proposal and cancels never overrules it; "Homeowner waived the removal" and "on
   the house side" take the work off, "Removal fee waived", "Waived the charge", "Waived per office"
-  and "On the house" are money), with
+  and "On the house" are money),
+  `tests/sql/9g_serviceminder_proposal_settle_scope.test.sql` (a tap made while the links could not
+  be read stands against an install cancelled before it and a visit of another kind booked from its
+  proposal, and against a second visit booked from it before the next whole read beside the
+  customer's other install (R4, with the control a read later); an update whose appointments were
+  not saved, or lost a column, settles nothing, the next one that saves the move does; a change
+  order's words: "On us", "Covered by the utility program" and the like leave the work with a note,
+  "Credit - customer removed ..." and "..., refund" take it off, a price cut is never "Taken off"),
+  with
   `tests/sql/proposal_links_helpers.psql`, and the end-to-end run's "proposals" steps (and the checks
   in "booked jobs: on Jobs each install is one job" before ServiceMinder is connected, and in "the
   owner disconnects").

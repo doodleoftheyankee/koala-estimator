@@ -289,6 +289,21 @@ MAIN_AP_COLS=$(git show origin/main:lib/appointments/wire.ts | node -e "
   const s = require('fs').readFileSync(0, 'utf8');
   const m = s.match(/CREW_APPOINTMENT_COLUMNS =([\s\S]*?);/);
   console.log(m ? eval(m[1]) : 'appointment_id');")
+# And the columns of crew_serviceminder_scope_view origin/main's crew app reads (lib/jobs/crewScope.ts):
+# the fixes only append one (changed).
+MAIN_SCOPE_COLS=$(git show origin/main:lib/jobs/crewScope.ts 2>/dev/null | node -e "
+  const s = require('fs').readFileSync(0, 'utf8');
+  const m = s.match(/CREW_SCOPE_VIEW_COLUMNS =([\s\S]*?);/);
+  console.log(m ? eval(m[1]) : '');")
+SCOPE_SQL=""
+if [ -n "$MAIN_SCOPE_COLS" ] && [ -n "$(q $A "select 1 from pg_views where schemaname = 'public' and viewname = 'crew_serviceminder_scope_view'")" ]; then
+  SCOPE_SQL="select $MAIN_SCOPE_COLS from crew_serviceminder_scope_view limit 200;"
+  NEW_SCOPE=$(view_cols $A crew_serviceminder_scope_view)
+  case "$NEW_SCOPE" in
+    "$(echo "$MAIN_SCOPE_COLS" | tr -d ' ')"*) echo "  crew_serviceminder_scope_view keeps the columns main's crew app reads, in order; appended: ${NEW_SCOPE#"$(echo "$MAIN_SCOPE_COLS" | tr -d ' ')"}" ;;
+    *) echo "  CREW_SERVICEMINDER_SCOPE_VIEW CHANGED A COLUMN MAIN READS"; echo "    main: $MAIN_SCOPE_COLS"; echo "    now:  $NEW_SCOPE"; exit 1 ;;
+  esac
+fi
 q $A "insert into auth.users (id) values ('00000000-0000-0000-0000-00000000f0c1'), ('00000000-0000-0000-0000-00000000f0c2');
       insert into profiles (id, role, full_name) values ('00000000-0000-0000-0000-00000000f0c1', 'crew', 'Release crew'), ('00000000-0000-0000-0000-00000000f0c2', 'office', 'Release office')" >/dev/null
 for who in 00000000-0000-0000-0000-00000000f0c1 00000000-0000-0000-0000-00000000f0c2; do
@@ -301,8 +316,9 @@ select $MAIN_COLS from crew_job_view
 select key, value from app_settings;
 select id, status, scheduled_start, scheduled_days, started_at, completed_at, revenue, crew_id from jobs limit 1;
 select $MAIN_AP_COLS from crew_appointment_view order by starts_at, appointment_id limit 200;
+$SCOPE_SQL
 SQL
-  echo "  main's crew jobs query, settings read, job read and crew bookings query run as $(q $A "select role from profiles where id = '$who'")"
+  echo "  main's crew jobs query, settings read, job read, crew bookings and sold scope queries run as $(q $A "select role from profiles where id = '$who'")"
 done
 q $A "delete from profiles where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2'); delete from auth.users where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2')" >/dev/null
 

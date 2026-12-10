@@ -150,9 +150,11 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    rebooks need no rule of their own. A proposal on two jobs is counted once (on the earlier job; the
    other says where). The owner's first Test connection says how many installs name their proposal.
    An accepted change order that takes work off changes the crew's scope too: the crew reads
-   "Taken off: ..." with no amount, and a line taken off whole leaves the scope. A discount in a
-   change order stays money (a take-off line written with the part alone fits on the part and the
-   amount). On a job of two crews, each crew reads the scope of its own bookings (a crew whose own
+   "Taken off: ..." with no amount, and a line taken off whole leaves the scope. Koala reads a change
+   order's line by what its words say of the work: removed (even beside a credit or a refund) takes
+   it off; a discount or work given free stays money; any other words leave the work with them beside
+   it ("Changed by a change order: ..."); a price cut is never "Taken off" (a take-off line written
+   with the part alone fits on the part and the amount). On a job of two crews, each crew reads the scope of its own bookings (a crew whose own
    days were all booked by hand reads the whole job's; a day by hand beside its own named day, or a
    day with no crew, adds no other crew's work; the office's choice is every crew's; a day whose link
    is not read yet brings nothing until it is). A booking whose link the update could not read yet
@@ -161,13 +163,16 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    a disconnect, or with automatic updates off) the jobs show as they did before proposals were read,
    nothing asks, and what was read before stays as it was read, said plainly. When the read of the
    links does not work (the first time, or twice in a row after it did), nothing waits: the job says
-   it could not be read and asks the office. Once ServiceMinder's record is read again it wins over a
-   tap made meanwhile: a proposal it booked the customer's other install from (that install cancelled
-   and booked again meanwhile too) counts there, and the tapped job says so (the office removes its
-   tap), even after ServiceMinder cancels that install; the overruled tap holds nothing, so the
-   proposal is offered again for the install booked again by hand. A tap made while every link was
-   known, or one the next whole read did not overrule, stands: an appointment booked later from the
-   same proposal is a proposal on two jobs, counted once on the earliest. Each update reads the links
+   it could not be read and asks the office. Once ServiceMinder's record is read again (by an update
+   that saved its appointments) it wins over a tap made meanwhile: a proposal it booked the
+   customer's other install from (that install cancelled and booked again meanwhile too) counts
+   there, and the tapped job says so (the office removes its tap), even after ServiceMinder cancels
+   that install; the overruled tap holds nothing, so the proposal is offered again for the install
+   booked again by hand. Only an install that could have made Koala refuse the tap counts: never one
+   cancelled before it, a visit of another kind, or a second visit booked beside the customer's other
+   installs. A tap made while every link was known, or one the next whole read did not overrule,
+   stands: an appointment booked later from the same proposal is a proposal on two jobs, counted once
+   on the earliest. Each update reads the links
    first, whatever the proposals do.
    A proposal whose lines ServiceMinder refuses to send is named; the job shows the part Koala knows.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
