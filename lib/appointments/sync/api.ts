@@ -250,7 +250,7 @@ async function post(deps: Required<ApiDeps>, path: string, body: Record<string, 
     }
   }
   if (res.status >= 400) {
-    const m = json && typeof json === 'object' ? cleanMessage((json as Record<string, unknown>).Message, creds) : null;
+    const m = json && typeof json === 'object' && !Array.isArray(json) ? cleanMessage(anyCase(json as Record<string, unknown>, 'Message'), creds) : null;
     const kind = classify(m, where);
     return { ok: false, error: { kind, message: errorWords(kind, m, where) } };
   }
@@ -272,59 +272,83 @@ const notJson = (what: string, shape?: string): ServiceMinderError => ({
 
 /**
  * What an answer looked like, for the status line when it could not be read: its kind and, for a JSON
- * object, its field names and their types. Never a value (no id, no name, no key).
+ * object, its field names and their types. Never a value (no id, no name, no key): a name that does
+ * not look like a field's (a long run of digits or hex, a space, the key or the user id) is shown as
+ * "a field", and the content type only when it is a plain media type.
  */
-export function answerShape(answer: { json: unknown; text: string; type: string }): string {
-  const label = answer.type.split(';')[0]!.trim().toLowerCase() || 'no content type';
+export function answerShape(answer: { json: unknown; text: string; type: string }, creds?: { apiKey: string; userId: string }): string {
+  const t = answer.type.split(';')[0]!.trim().toLowerCase();
+  const label = /^[a-z]+\/[a-z0-9.+-]{1,40}$/.test(t) ? t : t === '' ? 'no content type' : 'an unknown content type';
   const kind = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v);
+  const secret = [creds?.apiKey, creds?.userId === undefined ? undefined : String(creds.userId)].filter((x): x is string => !!x && x.length >= 3).map((x) => x.toLowerCase());
+  const name = (k: string) =>
+    /^[A-Za-z][A-Za-z0-9_]{0,23}$/.test(k) && !/\d{4,}|[0-9a-f]{12,}/i.test(k) && !secret.some((x) => k.toLowerCase().includes(x)) ? k : 'a field';
   const j = answer.json;
   if (j === undefined) return `${answer.text.trim() === '' ? 'nothing' : `text of ${answer.text.length} characters`} (${label})`;
   if (j && typeof j === 'object' && !Array.isArray(j)) {
-    const keys = Object.entries(j as Record<string, unknown>).slice(0, 12).map(([k, v]) => `${k.replace(/[^A-Za-z0-9_]/g, '').slice(0, 40)} (${kind(v)})`);
-    return `JSON with ${keys.length ? keys.join(', ') : 'no fields'} (${label})`;
+    const all = Object.entries(j as Record<string, unknown>);
+    const keys = all.slice(0, 8).map(([k, v]) => `${name(k)} (${kind(v)})`);
+    const more = all.length > 8 ? ` and ${all.length - 8} more` : '';
+    return `JSON with ${keys.length ? keys.join(', ') + more : 'no fields'} (${label})`;
   }
   return `JSON ${kind(j)} (${label})`;
 }
 
-/** A field of a JSON object by its name in any letter case (ServiceMinder documents DownloadId; an answer may say downloadId). */
+/**
+ * A field of a JSON object by its name in any letter case (ServiceMinder documents DownloadId; an
+ * answer may say downloadId): the first of the names that holds a value (null or missing: the next).
+ */
 function anyCase(o: Record<string, unknown>, ...names: string[]): unknown {
-  for (const name of names) if (name in o) return o[name];
-  const want = new Set(names.map((n) => n.toLowerCase()));
-  for (const [k, v] of Object.entries(o)) if (want.has(k.toLowerCase())) return v;
+  for (const name of names) if (o[name] !== undefined && o[name] !== null) return o[name];
+  const want = names.map((n) => n.toLowerCase());
+  for (const w of want) for (const [k, v] of Object.entries(o)) if (k.toLowerCase() === w && v !== undefined && v !== null) return v;
   return undefined;
 }
 
 /**
- * The id of the download ServiceMinder started: its DownloadId (in any letter case, at the top or one
- * level in, as some APIs wrap their answer), or the bare id it sent (a JSON string or number, or plain
- * text that is one word with a digit in it). Null when the answer holds none.
+ * An id a download may have: a word of letters, digits, _ and - with a digit in it (a GUID, DL-17),
+ * that says nothing of an error; or a whole number from 1.
+ */
+const ID_WORD = /^(?=.*\d)[A-Za-z0-9_-]{1,200}$/;
+const NOT_AN_ID = /^err|error|fail|invalid|denied|refused|unauthori[sz]ed|forbidden|exception/i;
+
+/**
+ * The id of the download ServiceMinder started: its DownloadId (in any letter case), at the top or
+ * one level in (as some APIs wrap their answer, never in a part that says it failed); else an Id at
+ * the top; else the bare id it sent (a JSON string or number, or one word of plain text). An id is a
+ * word with a digit in it that says nothing of an error, or a whole number from 1 (a long one as the
+ * answer's own digits). Null when the answer holds none: never "OK", "Success", "Error:5", an
+ * error's words, 0 or -1.
  */
 export function downloadIdOf(answer: { json: unknown; text: string }): string | null {
-  const id = (v: unknown): string | null => {
-    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  const word = (v: unknown): string | null => {
+    if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 1 ? String(v) : null;
     if (typeof v !== 'string') return null;
     const t = v.trim();
-    return t !== '' && t.length <= 200 ? t : null;
+    if (/^-?\d+$/.test(t)) return /^0*[1-9]\d*$/.test(t) ? t.replace(/^0+(?=\d)/, '') : null;
+    return ID_WORD.test(t) && !NOT_AN_ID.test(t) ? t : null;
   };
-  const pick = (o: Record<string, unknown>) => id(anyCase(o, 'DownloadId', 'DownloadID', 'Download_Id')) ?? id(anyCase(o, 'Id'));
+  const named = (o: Record<string, unknown>) => word(anyCase(o, 'DownloadId', 'DownloadID', 'Download_Id'));
   const j = answer.json;
-  if (typeof j === 'string' || typeof j === 'number') return id(j);
+  if (typeof j === 'number') {
+    // A long number loses digits as a JSON number: the answer's own text keeps them.
+    const digits = answer.text.trim();
+    return /^\d{16,}$/.test(digits) ? word(digits) : word(j);
+  }
+  if (typeof j === 'string') return word(j);
   if (j && typeof j === 'object' && !Array.isArray(j)) {
     const o = j as Record<string, unknown>;
-    const top = pick(o);
+    const top = named(o);
     if (top) return top;
     for (const v of Object.values(o)) {
-      if (v && typeof v === 'object' && !Array.isArray(v)) {
-        const inner = pick(v as Record<string, unknown>);
+      if (v && typeof v === 'object' && !Array.isArray(v) && !failedCode(anyCase(v as Record<string, unknown>, 'ResultCode'))) {
+        const inner = named(v as Record<string, unknown>);
         if (inner) return inner;
       }
     }
-    return null;
+    return word(anyCase(o, 'Id'));
   }
-  if (j === undefined) {
-    const t = answer.text.trim().replace(/^"(.*)"$/s, '$1').trim();
-    if (/^(?=.*\d)[A-Za-z0-9._:-]{1,200}$/.test(t)) return t;
-  }
+  if (j === undefined) return word(answer.text.replace(/^\s*"(.*)"\s*$/s, '$1'));
   return null;
 }
 
@@ -433,7 +457,7 @@ async function waitReady(deps: Required<ApiDeps>, creds: ServiceMinderCredential
       return { error: a.error };
     }
     const o = a.json && typeof a.json === 'object' && !Array.isArray(a.json) ? (a.json as Record<string, unknown>) : null;
-    if (!o) return { error: notJson('download status', answerShape(a)) };
+    if (!o) return { error: notJson('download status', answerShape(a, creds)) };
     const ready = anyCase(o, 'Ready', 'IsReady');
     if (ready === true || ready === 'true' || ready === 1) return { ready: true, records: count(anyCase(o, 'Records', 'RecordCount')) };
     // A little longer each time: 1 s, 2 s, ... 5 s.
@@ -488,6 +512,8 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
     let id: string;
     let queuedAt = new Date(deps.now()).toISOString();
     let askedAs = opts.asOf;
+    // What the answer that started this run's download looked like (null: a kept download from before).
+    let startedShape: string | null = null;
     if (pages.length === 0 && pending) {
       id = pending.id;
       queuedAt = pending.queuedAt;
@@ -497,9 +523,10 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
       if (!started.ok) return pages.length ? partial(`${SM} refused page ${n} of the download: ${started.error.message}`) : { ok: false, error: started.error, pending: null };
       const raw = downloadIdOf(started);
       if (raw === null) {
-        return pages.length ? partial(`${SM} gave no download for page ${n}.`) : { ok: false, error: notJson('download request', answerShape(started)), pending: null };
+        return pages.length ? partial(`${SM} gave no download for page ${n}.`) : { ok: false, error: notJson('download request', answerShape(started, creds)), pending: null };
       }
       id = raw;
+      startedShape = answerShape(started, creds);
     }
     const w = await waitReady(deps, creds, id, opts.deadline);
     if ('error' in w) return pages.length ? partial(`Page ${n} of the download failed: ${w.error.message}`) : { ok: false, error: w.error, pending: null };
@@ -509,6 +536,12 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
         pending = null;
         n -= 1;
         continue;
+      }
+      if (w.gone && startedShape !== null) {
+        // ServiceMinder does not know the download it was just asked for: what Koala took for its id
+        // was not one. Never kept (it would be asked for on every update); said, with the answer's shape.
+        const what = `${SM} did not know the download it had just started, so its answer to the download request was not read right (it sent ${startedShape}). Koala tries again later.`;
+        return pages.length ? partial(what) : { ok: false, error: { kind: 'unavailable', message: what }, pending: null };
       }
       // Kept for the next run, which waits on it instead of asking for another.
       const next: PendingDownload = { id, rowId, page: n, queuedAt, asOf: askedAs };

@@ -11,7 +11,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID } from '@/tests/mocks/serviceminder.mjs';
 import { parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
-import { addRecords, cleanMessage, fetchServiceMinderAppointments, slotToRecord, toCsv, type FetchOutcome, type PendingDownload } from './api';
+import { addRecords, answerShape, cleanMessage, downloadIdOf, fetchServiceMinderAppointments, slotToRecord, toCsv, type FetchOutcome, type PendingDownload } from './api';
 
 const NY = 'America/New_York';
 const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
@@ -603,5 +603,85 @@ describe('the answer to the download request', () => {
     const o = ok(await via(f));
     expect(o.via).toBe('query');
     expect(o.downloadProblem?.message).toMatch(/Reports/);
+  });
+});
+
+// What is not a download id is never taken for one: an id the API does not know would be kept and
+// asked for on every update, hiding what the answer looked like (review of the first version).
+describe('what is taken for a download id', () => {
+  const read = (body: string, type = 'application/json') => {
+    let json: unknown;
+    try {
+      json = JSON.parse(body);
+    } catch {
+      json = undefined;
+    }
+    return downloadIdOf({ json, text: body, type } as { json: unknown; text: string });
+  };
+  it.each([
+    ['"Success"'], ['"OK"'], ['"Queued"'], ['"The user does not have access to Reports."'], ['0'], ['-1'], ['"-1"'], ['null'], ['[]'], ['true'],
+    ['{"ResultCode":0,"Message":null,"DownloadId":null}'],
+    ['{"Data":null,"Error":{"Id":1001,"Message":"No access"}}'],
+    ['{"ResultCode":0,"DownloadId":null,"Status":{"Id":2,"Name":"Queued"}}'],
+    ['{"User":{"Id":77}}'],
+    ['{"Data":{"ResultCode":1,"DownloadId":"DL-9"}}'],
+  ])('%s: none', (body) => {
+    expect(read(body)).toBeNull();
+  });
+  it.each([['OK'], ['Error:5'], ['Error-5'], ['-1'], ['0'], ['<html>DL-1</html>'], ['ERR_401']])('plain text %s: none', (body) => {
+    expect(read(body, 'text/plain')).toBeNull();
+  });
+  it('a DownloadId one level in wins over an Id at the top', () => {
+    expect(read('{"ResultCode":0,"Id":17,"Data":{"DownloadId":"DL-9"}}')).toBe('DL-9');
+  });
+  it('a null DownloadId falls through to the next spelling', () => {
+    expect(read('{"DownloadId":null,"DownloadID":"x-1"}')).toBe('x-1');
+  });
+  it('ids as ServiceMinder may send them: a GUID, a word with digits, a number', () => {
+    expect(read('"3f2504e0-4f89-11d3-9a0c-0305e82c3301"')).toBe('3f2504e0-4f89-11d3-9a0c-0305e82c3301');
+    expect(read('DL-17', 'text/plain')).toBe('DL-17');
+    expect(read('{"downloadId":"a1b2c3"}')).toBe('a1b2c3');
+  });
+  it('a long number keeps every digit; a whole number from 1 is an id', () => {
+    expect(read('12345678901234567890')).toBe('12345678901234567890');
+    expect(read('42')).toBe('42');
+    expect(read('{"DownloadId":42}')).toBe('42');
+    expect(read('"0042"')).toBe('42');
+  });
+});
+
+describe('what the status line says an answer looked like', () => {
+  it('never a value: names that are no field names, the key and the user id are "a field"', () => {
+    const shape = answerShape(
+      { json: { [MOCK_API_KEY]: 'invalid', 'John Smith': 1, ResultCode: 0, '5550100199': true, a1b2c3d4e5f6a7b8c9d0: 'x' }, text: '', type: 'application/json; charset=utf-8' },
+      CREDS,
+    );
+    expect(shape).toBe('JSON with a field (string), a field (number), ResultCode (number), a field (boolean), a field (string) (application/json)');
+    expect(shape).not.toContain(MOCK_API_KEY);
+    expect(shape).not.toMatch(/John|Smith|5550100199/);
+  });
+  it('at most eight fields, then how many more; an odd content type is not printed', () => {
+    const json = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`Field${String.fromCharCode(65 + i)}`, i]));
+    expect(answerShape({ json, text: '', type: 'application/json' })).toMatch(/FieldH \(number\) and 3 more \(application\/json\)$/);
+    expect(answerShape({ json: undefined, text: 'abc', type: 'text/html; name="John Smith"' })).toBe('text of 3 characters (text/html)');
+    expect(answerShape({ json: undefined, text: 'abc', type: 'John Smith' })).toBe('text of 3 characters (an unknown content type)');
+  });
+});
+
+describe('a download id the API does not know', () => {
+  it('is never kept: the list is read, nothing is kept, and the status says what the answer looked like', async () => {
+    const f: typeof fetch = async (url, init) => {
+      if (String(url).endsWith('/api/download/startdownload')) {
+        await fetch(url, init);
+        return new Response(JSON.stringify({ ResultCode: 0, Status: 'Queued', Id: 17 }), { headers: { 'content-type': 'application/json' } });
+      }
+      return fetch(url, init);
+    };
+    const c = clock();
+    const o = ok(await fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f }));
+    expect(o.via).toBe('query');
+    expect(o.pending).toBeNull();
+    expect(o.downloadProblem?.message).toContain('did not know the download it had just started');
+    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Status (string), Id (number) (application/json)');
   });
 });
