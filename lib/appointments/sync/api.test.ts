@@ -11,7 +11,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID } from '@/tests/mocks/serviceminder.mjs';
 import { parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
-import { addRecords, cleanMessage, fetchServiceMinderAppointments, slotToRecord, toCsv, type FetchOutcome, type PendingDownload } from './api';
+import { addRecords, answerShape, cleanMessage, downloadIdOf, fetchServiceMinderAppointments, slotToRecord, toCsv, type FetchOutcome, type PendingDownload } from './api';
 
 const NY = 'America/New_York';
 const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
@@ -534,5 +534,193 @@ describe('cleanMessage', () => {
     expect(m).toBe('Invalid API key [key] for user [user]. Try again.');
     expect(cleanMessage('x'.repeat(500), CREDS)!.length).toBeLessThanOrEqual(200);
     expect(cleanMessage('', CREDS)).toBeNull();
+  });
+});
+
+// ServiceMinder documents the download's id as DownloadId. A live answer that Koala could not read
+// (production, Dec 10) made every update fall back to the appointment list. These are the shapes an
+// API like it sends, read the same way; an answer that holds no id says what it looked like (field
+// names and types, never a value) so the next update's status line shows what to read.
+describe('the answer to the download request', () => {
+  const reshaped = (shape: (id: string) => { body: string; type: string }): typeof fetch => async (url, init) => {
+    const res = await fetch(url, init);
+    if (!String(url).endsWith('/api/download/startdownload')) return res;
+    const o = (await res.json()) as { DownloadId?: string; ResultCode?: number };
+    if (!o.DownloadId) return new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
+    const { body, type } = shape(o.DownloadId);
+    return new Response(body, { headers: { 'content-type': type } });
+  };
+  const via = async (f: typeof fetch) => {
+    const c = clock();
+    return fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f });
+  };
+  const json = 'application/json; charset=utf-8';
+
+  it.each([
+    ['camelCase fields', (id: string) => ({ body: JSON.stringify({ resultCode: 0, message: null, downloadId: id }), type: json })],
+    ['the id wrapped one level in', (id: string) => ({ body: JSON.stringify({ ResultCode: 0, Data: { DownloadId: id } }), type: json })],
+    ['the bare id as a JSON string', (id: string) => ({ body: JSON.stringify(id), type: json })],
+    ['the bare id as plain text', (id: string) => ({ body: id, type: 'text/plain' })],
+    ['an Id field', (id: string) => ({ body: JSON.stringify({ ResultCode: 0, Id: id }), type: json })],
+  ])('%s: the download is used', async (_name, shape) => {
+    const o = ok(await via(reshaped(shape)));
+    expect(o).toMatchObject({ via: 'download', complete: true, downloadProblem: null });
+    expect(calls('/api/download/getdownload')[0]!.body.DownloadId).toBe('DL-1');
+  });
+
+  it('an answer with no id: the list is read, and the status says what the answer held (names and types only)', async () => {
+    const o = ok(await via(reshaped(() => ({ body: JSON.stringify({ ResultCode: 0, Message: 'secret words', Queued: true, Position: 3 }), type: json }))));
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Message (string), Queued (boolean), Position (number) (application/json)');
+    expect(o.downloadProblem?.message).not.toContain('secret words');
+  });
+
+  it('an answer that is no JSON and no id: says how long it was and what it was labelled, never what it said', async () => {
+    const o = ok(await via(reshaped(() => ({ body: '<html>Please sign in</html>', type: 'text/html' }))));
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem?.message).toContain('it sent text of 27 characters (text/html)');
+    expect(o.downloadProblem?.message).not.toContain('sign in');
+  });
+
+  it('a camelCase status answer: ready is read in any letter case', async () => {
+    const f: typeof fetch = async (url, init) => {
+      const res = await fetch(url, init);
+      if (!String(url).endsWith('/api/download/downloadstatus')) return res;
+      const o = (await res.json()) as Record<string, unknown>;
+      return new Response(JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k[0]!.toLowerCase() + k.slice(1), v]))), { headers: { 'content-type': json } });
+    };
+    const o = ok(await via(f));
+    expect(o).toMatchObject({ via: 'download', complete: true });
+  });
+
+  it('an error sent in camelCase is still an error', async () => {
+    const f: typeof fetch = async (url, init) => {
+      if (String(url).endsWith('/api/download/startdownload')) {
+        return new Response(JSON.stringify({ resultCode: 1, message: 'The user does not have access to Reports.' }), { headers: { 'content-type': json } });
+      }
+      return fetch(url, init);
+    };
+    const o = ok(await via(f));
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem?.message).toMatch(/Reports/);
+  });
+});
+
+// What is not a download id is never taken for one: an id the API does not know would be kept and
+// asked for on every update, hiding what the answer looked like (review of the first version).
+describe('what is taken for a download id', () => {
+  const read = (body: string, type = 'application/json') => {
+    let json: unknown;
+    try {
+      json = JSON.parse(body);
+    } catch {
+      json = undefined;
+    }
+    return downloadIdOf({ json, text: body, type } as { json: unknown; text: string });
+  };
+  it.each([
+    ['"Success"'], ['"OK"'], ['"Queued"'], ['"The user does not have access to Reports."'], ['0'], ['-1'], ['"-1"'], ['null'], ['[]'], ['true'],
+    ['{"ResultCode":0,"Message":null,"DownloadId":null}'],
+    ['{"Data":null,"Error":{"Id":1001,"Message":"No access"}}'],
+    ['{"ResultCode":0,"DownloadId":null,"Status":{"Id":2,"Name":"Queued"}}'],
+    ['{"User":{"Id":77}}'],
+    ['{"Data":{"ResultCode":1,"DownloadId":"DL-9"}}'],
+  ])('%s: none', (body) => {
+    expect(read(body)).toBeNull();
+  });
+  it.each([['OK'], ['Error:5'], ['Error-5'], ['-1'], ['0'], ['<html>DL-1</html>'], ['ERR_401']])('plain text %s: none', (body) => {
+    expect(read(body, 'text/plain')).toBeNull();
+  });
+  it('a DownloadId one level in wins over an Id at the top', () => {
+    expect(read('{"ResultCode":0,"Id":17,"Data":{"DownloadId":"DL-9"}}')).toBe('DL-9');
+  });
+  it('a null DownloadId falls through to the next spelling', () => {
+    expect(read('{"DownloadId":null,"DownloadID":"x-1"}')).toBe('x-1');
+  });
+  it('ids as ServiceMinder may send them: a GUID, a word with digits, a number', () => {
+    expect(read('"3f2504e0-4f89-11d3-9a0c-0305e82c3301"')).toBe('3f2504e0-4f89-11d3-9a0c-0305e82c3301');
+    expect(read('DL-17', 'text/plain')).toBe('DL-17');
+    expect(read('{"downloadId":"a1b2c3"}')).toBe('a1b2c3');
+  });
+  it('a long number keeps every digit; a whole number from 1 is an id', () => {
+    expect(read('12345678901234567890')).toBe('12345678901234567890');
+    expect(read('42')).toBe('42');
+    expect(read('{"DownloadId":42}')).toBe('42');
+    expect(read('"0042"')).toBe('0042');
+    expect(read('{"DownloadId":"000123"}')).toBe('000123');
+    expect(read('"000"')).toBeNull();
+  });
+});
+
+describe('what the status line says an answer looked like', () => {
+  it('never a value: names that are no field names, the key and the user id are "a field"', () => {
+    const shape = answerShape(
+      { json: { [MOCK_API_KEY]: 'invalid', 'John Smith': 1, ResultCode: 0, '5550100199': true, a1b2c3d4e5f6a7b8c9d0: 'x' }, text: '', type: 'application/json; charset=utf-8' },
+      CREDS,
+    );
+    expect(shape).toBe('JSON with a field (string), a field (number), ResultCode (number), a field (boolean), a field (string) (application/json)');
+    expect(shape).not.toContain(MOCK_API_KEY);
+    expect(shape).not.toMatch(/John|Smith|5550100199/);
+  });
+  it('at most eight fields, then how many more; an odd content type is not printed', () => {
+    const json = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`Field${String.fromCharCode(65 + i)}`, i]));
+    expect(answerShape({ json, text: '', type: 'application/json' })).toMatch(/FieldH \(number\) and 3 more \(application\/json\)$/);
+    expect(answerShape({ json: undefined, text: 'abc', type: 'text/html; name="John Smith"' })).toBe('text of 3 characters (text/html)');
+    expect(answerShape({ json: undefined, text: 'abc', type: 'John Smith' })).toBe('text of 3 characters (an unknown content type)');
+  });
+});
+
+describe('a download id the API does not know', () => {
+  it('is never kept: the list is read, nothing is kept, and the status says what the answer looked like', async () => {
+    const f: typeof fetch = async (url, init) => {
+      if (String(url).endsWith('/api/download/startdownload')) {
+        await fetch(url, init);
+        return new Response(JSON.stringify({ ResultCode: 0, Status: 'Queued', Id: 17 }), { headers: { 'content-type': 'application/json' } });
+      }
+      return fetch(url, init);
+    };
+    const c = clock();
+    const o = ok(await fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f }));
+    expect(o.via).toBe('query');
+    expect(o.pending).toBeNull();
+    expect(o.downloadProblem?.message).toContain('did not know the download it had just started');
+    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Status (string), Id (number) (application/json)');
+  });
+});
+
+describe('a DownloadId field is taken as ServiceMinder sent it', () => {
+  const read = (body: string) => downloadIdOf({ json: JSON.parse(body), text: body });
+  it.each([['appointments_20261210.csv'], ['dl:123'], ['XKQZPAB'], ['q8Zr+7/aB1=='], ['{3f2504e0-4f89-11d3-9a0c-0305e82c3301}'], ['000123']])('%s', (id) => {
+    expect(read(JSON.stringify({ ResultCode: 0, DownloadId: id }))).toBe(id);
+    expect(read(JSON.stringify({ ResultCode: 0, Data: { downloadId: id } }))).toBe(id);
+  });
+  it.each([['Error'], ['null'], ['OK'], [''], ['two words'], ['-5'], ['0']])('never %j', (id) => {
+    expect(read(JSON.stringify({ ResultCode: 0, DownloadId: id }))).toBeNull();
+  });
+});
+
+describe('a download just started that the status call does not know yet', () => {
+  const lagging = (misses: number): typeof fetch => {
+    let n = 0;
+    return async (url, init) => {
+      if (String(url).endsWith('/api/download/downloadstatus') && n++ < misses) {
+        return new Response(JSON.stringify({ ResultCode: 5, Message: 'Download not found.' }), { headers: { 'content-type': 'application/json' } });
+      }
+      return fetch(url, init);
+    };
+  };
+  const via = async (f: typeof fetch) => {
+    const c = clock();
+    return fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f });
+  };
+  it('"not found" on the first looks is waited out: the download is used', async () => {
+    const o = ok(await via(lagging(2)));
+    expect(o).toMatchObject({ via: 'download', complete: true, downloadProblem: null });
+  });
+  it('an id from a DownloadId field still not known after the wait: kept for the next update, as before', async () => {
+    const o = ok(await via(lagging(1000)));
+    expect(o.via).toBe('query');
+    expect(o.pending).toMatchObject({ id: 'DL-1' });
+    expect(o.downloadProblem?.message).not.toContain('did not know');
   });
 });
