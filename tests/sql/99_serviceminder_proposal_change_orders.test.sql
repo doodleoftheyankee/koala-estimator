@@ -285,7 +285,7 @@ begin
      and t !~* '(rebate|discount|reduction|goodwill|price|total|cost|https|link customer|px-9)',
     'no price, rebate, discount, rate, total, cost, link or customer anywhere in what a crew reads: ' || t;
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
-           where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view') = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off',
+           where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view') = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed',
     'the crew view''s columns: no money column';
   assert pg_temp.counted_once(), 'no proposal counted twice';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed by the proposals';

@@ -1073,6 +1073,24 @@ describe('in the whole update', () => {
     expect(p.finished[0]!.run).toBe('r1');
   });
 
+  it('an update whose appointments could not be saved records that first, then still reads the links whole: the database settles no tap on it (serviceminder_proposals_finish reads that record)', async () => {
+    mock.set({ csv: SAMPLE_CSV });
+    const log: string[] = [];
+    const s = syncStore(log);
+    s.store.apply = async () => {
+      log.push('appointments.apply');
+      throw new Error('statement timeout');
+    };
+    const p = fakeStore(log);
+    const out = await runServiceMinderSync('now', runDeps(s.store, p));
+    expect(out).toMatchObject({ ran: true, status: 'failed' });
+    expect(s.finished[0]).toMatchObject({ status: 'failed', error_kind: 'apply_failed' });
+    // The appointments' failure is recorded before the proposals step reads the list and records its
+    // read: the order serviceminder_proposals_finish relies on to settle nothing on this update.
+    expect(log).toEqual(['appointments.apply', 'proposals.claim', 'appointments.finish', 'proposals.roots', 'proposals.apply', 'proposals.finish']);
+    expect(p.finished[0]!.result.counts).toMatchObject({ roots_read: true });
+  });
+
   it('a slow ServiceMinder never holds back the appointments, and the proposals stay within their own time', async () => {
     mock.set({ csv: SAMPLE_CSV });
     const log: string[] = [];

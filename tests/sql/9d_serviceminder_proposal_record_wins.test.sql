@@ -45,16 +45,18 @@ select set_config('px.source', 'serviceminder.pe9d', false), set_config('px.offi
 
 select set_config('px.sample_scope', 'Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
 
--- One update ends (its proposals recorded; its read of the appointment list whole, or not) and the
--- next one takes the lock, as the server does.
+-- One update ends and the next one takes the lock, as the server does: the update takes the proposals'
+-- lock, records its appointments (saved), then its proposals (its read of the appointment list whole,
+-- or not).
 create function pg_temp.next_run(p_roots_read boolean) returns void language plpgsql as $$
 begin
   set local role service_role;
+  perform serviceminder_proposals_claim(current_setting('px.run')::uuid, 300);
+  perform appointment_sync_finish(current_setting('px.run')::uuid, '{"status": "ok", "via": "download", "complete": true, "counts": {}}');
   perform serviceminder_proposals_finish(current_setting('px.run')::uuid, jsonb_build_object(
     'status', case when p_roots_read then 'ok' else 'partial' end, 'mode', 'changes', 'complete', true,
     'error_kind', case when p_roots_read then null else 'roots_unread' end,
     'counts', jsonb_build_object('roots_read', p_roots_read)));
-  perform appointment_sync_finish(current_setting('px.run')::uuid, '{"status": "ok", "via": "download", "complete": true, "counts": {}}');
   perform set_config('px.run', appointment_sync_claim('now', 0, 0, 300)::text, false);
   reset role;
 end $$;
