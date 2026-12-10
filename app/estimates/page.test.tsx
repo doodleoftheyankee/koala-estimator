@@ -21,6 +21,7 @@ function query(rows: Row[]) {
     select: () => q,
     eq: (col: string, v: unknown) => ((out = out.filter((r) => r[col] === v)), q),
     in: (col: string, vs: unknown[]) => ((out = out.filter((r) => vs.includes(r[col]))), q),
+    or: () => q,
     order: () => q,
     limit: () => q,
     then: (resolve: (r: { data: Row[]; error: null }) => unknown) => resolve({ data: out, error: null }),

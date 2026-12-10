@@ -101,6 +101,15 @@ describe('jobKpis', () => {
     expect(k.needs_check).toEqual({ count: 1, total: 5060, unpriced: 0 });
     expect(k.in_progress).toEqual({ count: 0, total: null, unpriced: 0 });
   });
+
+  it('leaves out of "without a price" a job whose ServiceMinder proposal is counted on another job (it is sold, not missing a price)', () => {
+    const k = jobKpis([
+      { stage: 'scheduled', price: 4510 },
+      { stage: 'scheduled', price: null, pricedElsewhere: true },
+      { stage: 'scheduled', price: null },
+    ]);
+    expect(k.scheduled).toEqual({ count: 3, total: 4510, unpriced: 1 });
+  });
 });
 
 describe('actualsLine', () => {

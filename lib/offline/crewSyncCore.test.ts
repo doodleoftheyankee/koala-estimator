@@ -523,6 +523,19 @@ describe('mergeServerJobs', () => {
     const plan = mergeServerJobs({ jobs: [local(j, 'u0')], drafts: [], server: [withStatus(j, { status: 'completed', startedAt: j.startedAt, completedAt: NOW })], ownerId: 'u1', now: NOW, newId });
     expect(plan.putJobs[0]).toMatchObject({ ownerId: 'u1', job: { status: 'completed', completedAt: NOW } });
   });
+  it('keeps a status this phone just changed over an answer read before the change', () => {
+    // The crew taps Start while a pull is on its way: the answer still says scheduled.
+    const read = job({ status: 'scheduled', startedAt: null });
+    const started = withStatus(read, { status: 'in_progress', startedAt: NOW, completedAt: null });
+    const plan = mergeServerJobs({ jobs: [local(started)], drafts: [], server: [read], ownerId: 'u1', now: NOW, newId, keepStatusOf: new Set([read.jobId]) });
+    expect(plan.putJobs).toEqual([]);
+    // Without a change on the phone in that time, the server's status wins as before.
+    const back = mergeServerJobs({ jobs: [local(started)], drafts: [], server: [read], ownerId: 'u1', now: NOW, newId, keepStatusOf: new Set() });
+    expect(back.putJobs[0]).toMatchObject({ job: { status: 'scheduled', startedAt: null } });
+    // Another user's cached copy never lends its status.
+    const other = mergeServerJobs({ jobs: [local(started, 'u0')], drafts: [], server: [read], ownerId: 'u1', now: NOW, newId, keepStatusOf: new Set([read.jobId]) });
+    expect(other.putJobs[0]).toMatchObject({ ownerId: 'u1', job: { status: 'scheduled' } });
+  });
   it('drops jobs that left the list unless they hold unsynced work', () => {
     const gone = job({ jobId: OTHER });
     const synced = initialActuals(gone, 'u1', newId, NOW);

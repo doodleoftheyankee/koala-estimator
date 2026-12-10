@@ -10,6 +10,14 @@
 //                                                                                          the business's own questions only with IncludeCustomFields)
 //   POST /api/appointments/query      {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500, IncludeContact}
 //                                     -> {ResultCode, Message, Count, Appointments: [AppointmentSlot, ...] ordered by Id}
+//                                        (each slot's RootProposalId, the customer proposal it was booked from, as
+//                                        mock.set({roots: {appointmentId: id | 0 | null}}) says; an Id not there: no field)
+//   POST /api/proposal/query          {ApiKey, Scope: all|open|accepted|won|unscheduled|projects, FromDate, ThroughDate,
+//                                      FromAccepted, ThroughAccepted, UpdatedFrom, UpdatedThrough, ContactId, Skip, Take <= 500,
+//                                      IncludeContact}
+//                                     -> {ResultCode, Message, Count, Proposals: [Proposal, ...] ordered by Id} (no lines unless
+//                                        scenario.queryLines: proposal/details carries them)
+//   POST /api/proposal/details        {ApiKey, Id} -> the proposal with its ProposalLines (no Contact), or ResultCode 1
 //
 // Errors come back as HTTP 200 with a non-zero ResultCode and a Message, as ServiceMinder's do. A
 // download pages by RowId: at most `pageSize` records (25,000 in ServiceMinder) from RowId up, in Id
@@ -21,8 +29,16 @@
 // download sent as JSON, as a zip or as a file to save (application/octet-stream), an answer that is not JSON, an appointment list without
 // some fields, a file cut short (fewer records than its status said) and a status without Records.
 //
-// Control (tests and the e2e run): mock.set({csv, scenario}), mock.reset(); over HTTP,
-// POST /__e2e/serviceminder {csv?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
+// Proposals are set whole (mock.set({proposals})), each as ServiceMinder's Proposal with its Contact and
+// ProposalLines, plus Updated (when it last changed, an ISO time the stand-in filters UpdatedFrom on and
+// never sends). The scenario's proposal switches: proposalsDown (HTTP 503 on the proposal endpoints
+// only), proposalsRefused (ResultCode 1 on them), queryLines (the list carries the lines),
+// proposalPageSize (fewer than 500 a page), detailsRefused (ids whose proposal/details answers ResultCode
+// 1 though the lists carry them), detailsContactNull (proposal/details sends "Contact": null,
+// as a .NET answer sends a property it does not fill).
+//
+// Control (tests and the e2e run): mock.set({csv, proposals, roots, scenario}), mock.reset(); over HTTP,
+// POST /__e2e/serviceminder {csv?, proposals?, roots?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
 
 export const MOCK_API_KEY = 'sm-test-key-0000-1111-2222-3333';
 export const MOCK_USER_ID = '4242';
@@ -51,6 +67,14 @@ const DEFAULT_SCENARIO = {
   cutAfter: null,
   // The download's status says Ready but not how many Records the file holds.
   noRecords: false,
+  // Proposals: their endpoints down (503) or refusing (ResultCode 1), the list carrying the lines, a smaller page.
+  proposalsDown: false,
+  proposalsRefused: false,
+  queryLines: false,
+  proposalPageSize: 500,
+  detailsContactNull: false,
+  // Proposals whose details ServiceMinder refuses (ResultCode 1 "Proposal not found."), though the lists still carry them.
+  detailsRefused: [],
 };
 
 /** RFC 4180 records (enough for the made-up files the tests write). */
@@ -124,6 +148,10 @@ export function createServiceMinderMock(initial = {}) {
     apiKey: MOCK_API_KEY,
     userId: MOCK_USER_ID,
     csv: '',
+    /** ServiceMinder's proposals (each with Contact, ProposalLines and the stand-in's own Updated). */
+    proposals: [],
+    /** Each appointment's RootProposalId by its Id ("90006": 70001; 0 or null: none named; not there: the field left out). */
+    roots: {},
     scenario: { ...DEFAULT_SCENARIO },
     downloads: new Map(),
     next: 1,
@@ -135,6 +163,8 @@ export function createServiceMinderMock(initial = {}) {
 
   function set(o = {}) {
     if (o.csv !== undefined) state.csv = o.csv;
+    if (Array.isArray(o.proposals)) state.proposals = o.proposals;
+    if (o.roots && typeof o.roots === 'object' && !Array.isArray(o.roots)) state.roots = o.roots;
     if (o.scenario) state.scenario = { ...state.scenario, ...o.scenario };
     if (o.apiKey) state.apiKey = o.apiKey;
     if (o.userId) state.userId = o.userId;
@@ -144,6 +174,8 @@ export function createServiceMinderMock(initial = {}) {
     state.apiKey = MOCK_API_KEY;
     state.userId = MOCK_USER_ID;
     state.csv = '';
+    state.proposals = [];
+    state.roots = {};
     state.scenario = { ...DEFAULT_SCENARIO };
     state.downloads.clear();
     state.next = 1;
@@ -213,6 +245,8 @@ export function createServiceMinderMock(initial = {}) {
       Status: cancelled ? 3 : 1,
       CancelReasonId: cancelled ? 2 : null,
       AdditionalServiceAgents: list(get('AdditionalAgents'), /[,;]/).map((name, i) => ({ StartMinute: 0, Duration: minutes, ServiceAgent: { Id: 7000 + i, Name: name } })),
+      // The customer proposal it was booked from (documented: RootProposalId), when the test names one.
+      ...(Object.prototype.hasOwnProperty.call(state.roots, get('Id')) ? { RootProposalId: state.roots[get('Id')] } : {}),
       ...(withContact
         ? {
             Contact: {
@@ -297,7 +331,51 @@ export function createServiceMinderMock(initial = {}) {
       for (const x of slots) for (const k of s.listDrop) delete x[k];
       return { status: 200, json: ok({ Count: inRange.length, Appointments: slots }) };
     }
+    if (path === '/api/proposal/query' || path === '/api/proposal/details') return proposals(path, body);
     return { status: 404, text: 'Not Found' };
+  }
+
+  /** A day or a time as the stand-in compares them: its first 10 characters (YYYY-MM-DD), or the whole ISO time. */
+  const dayOf = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
+  const timeOf = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 19).replace(' ', 'T') : null);
+  const OPEN = (p) => !p.AcceptedDate && !/declin|reject|lost|cancel|void|expir|clos/i.test(p.Status ?? '');
+  /** A proposal as ServiceMinder sends it: never the stand-in's Updated; the Contact and the lines when asked. */
+  function sent(p, { contact, lines }) {
+    const { Contact, ProposalLines, ...rest } = p;
+    delete rest.Updated;
+    return { ...rest, ...(contact && Contact ? { Contact } : {}), ...(lines ? { ProposalLines: ProposalLines ?? [] } : {}) };
+  }
+
+  function proposals(path, body) {
+    const s = state.scenario;
+    if (s.proposalsDown) return { status: 503, text: 'Service Unavailable' };
+    if (s.proposalsRefused) return { status: 200, json: refuse(1, 'Proposals are not enabled for this organization.') };
+    const all = [...state.proposals].sort((a, b) => Number(a.Id) - Number(b.Id));
+    if (path === '/api/proposal/details') {
+      const p = all.find((x) => Number(x.Id) === Number(body.Id));
+      if (!p || (s.detailsRefused ?? []).map(Number).includes(Number(body.Id))) return { status: 200, json: refuse(1, 'Proposal not found.') };
+      return { status: 200, json: ok({ ...sent(p, { contact: false, lines: true }), ...(s.detailsContactNull ? { Contact: null } : {}) }) };
+    }
+    const scope = String(body.Scope ?? '');
+    if (!['all', 'open', 'accepted', 'won', 'unscheduled', 'projects'].includes(scope)) return { status: 200, json: refuse(1, 'Scope must be all, open, accepted, won, unscheduled or projects.') };
+    const take = Number(body.Take ?? 500);
+    if (!(take >= 1)) return { status: 200, json: refuse(1, 'Take must be at least 1.') };
+    const inDays = (v, from, through) => {
+      const d = dayOf(v);
+      return (!from || (d !== null && d >= dayOf(from))) && (!through || (d !== null && d <= dayOf(through)));
+    };
+    const matches = all.filter(
+      (p) =>
+        (scope === 'open' ? OPEN(p) : scope === 'accepted' || scope === 'won' ? !!p.AcceptedDate : true) &&
+        inDays(p.Date, body.FromDate, body.ThroughDate) &&
+        (!body.FromAccepted || (p.AcceptedDate && inDays(p.AcceptedDate, body.FromAccepted, null))) &&
+        (!body.ThroughAccepted || (p.AcceptedDate && dayOf(p.AcceptedDate) < dayOf(body.ThroughAccepted))) &&
+        (!body.UpdatedFrom || (timeOf(p.Updated ?? '2000-01-01T00:00:00') ?? '') >= timeOf(String(body.UpdatedFrom).length === 10 ? `${body.UpdatedFrom}T00:00:00` : body.UpdatedFrom)) &&
+        (!body.ContactId || String(p.ContactId) === String(body.ContactId)),
+    );
+    const skip = Number(body.Skip ?? 0) || 0;
+    const shown = matches.slice(skip, skip + Math.min(take, 500, s.proposalPageSize));
+    return { status: 200, json: ok({ Count: matches.length, Proposals: shown.map((p) => sent(p, { contact: body.IncludeContact === true, lines: s.queryLines })) }) };
   }
 
   /** Node http handler; answers false when the path is not ServiceMinder's (so a host server can go on). */

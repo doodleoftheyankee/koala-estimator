@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { crewAppointmentsResponseSchema } from '@/lib/appointments/wire';
 import { crewJobsResponseSchema, savedActualSchema, serverActualSchema, skippedActualSchema, type ActualsSyncResponse } from '@/lib/jobs/crew';
 import { CREW_APP_HEADER, CREW_APP_READS_BOOKINGS } from '@/lib/jobs/crewBooked';
+import { CREW_APP_READS_SCOPE, CREW_APP_SCOPE_HEADER } from '@/lib/jobs/crewScope';
 import { crewAppointmentsCopy, crewAppointmentsKey } from '@/lib/jobs/crewAppointments';
 import type { JobStatus } from '@/lib/jobs/status';
 import { ALWAYS_BRING_KEY, crewDb, type LocalActuals } from './crewDb';
@@ -106,11 +107,18 @@ async function pushAll(ownerId: string): Promise<boolean> {
   return again;
 }
 
+/**
+ * When this phone last had a job's status change confirmed by the server (ms). A pull asked before
+ * that may carry the old status; it keeps the new one (mergeServerJobs keepStatusOf).
+ */
+const statusConfirmedAt = new Map<string, number>();
+
 /** Refreshes the cached jobs (and their server actuals) from the server. */
 export async function pullJobs(ownerId: string): Promise<boolean> {
+  const askedAt = Date.now();
   let res: Response;
   try {
-    res = await fetch('/api/crew/jobs', { cache: 'no-store', headers: { [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS } });
+    res = await fetch('/api/crew/jobs', { cache: 'no-store', headers: { [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS, [CREW_APP_SCOPE_HEADER]: CREW_APP_READS_SCOPE } });
   } catch {
     return false; // offline or flaky signal; the next cycle retries
   }
@@ -130,6 +138,7 @@ export async function pullJobs(ownerId: string): Promise<boolean> {
       ownerId,
       now: new Date().toISOString(),
       newId: uuid,
+      keepStatusOf: new Set([...statusConfirmedAt].filter(([, at]) => at >= askedAt).map(([id]) => id)),
     });
     if (plan.putJobs.length) await db.jobs.bulkPut(plan.putJobs);
     if (plan.deleteJobIds.length) await db.jobs.bulkDelete(plan.deleteJobIds);
@@ -211,6 +220,7 @@ export async function setJobStatus(jobId: string, status: JobStatus): Promise<{ 
     const err = z.object({ error: z.string(), blockers: z.array(z.string()).optional() }).safeParse(json);
     return { ok: false, error: err.success ? err.data.error : `The server answered ${res.status}.`, blockers: err.success ? err.data.blockers : undefined };
   }
+  statusConfirmedAt.set(jobId, Date.now());
   await crewDb().transaction('rw', crewDb().jobs, async () => {
     const cached = await crewDb().jobs.get(jobId);
     if (cached) await crewDb().jobs.put({ ...cached, job: withStatus(cached.job, ok.data) });

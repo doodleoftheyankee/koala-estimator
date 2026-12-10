@@ -25,6 +25,8 @@ import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
 import type { CrewJob } from '@/lib/jobs/crew';
 import { BlowerDoorCard } from './BlowerDoorCard';
+import { SoldCard, SoldFact } from './SoldCard';
+import { loadJobSold } from '@/lib/proposals/data';
 import { SourceTag } from '../../field/measure/roof/SourceTag';
 
 export const metadata: Metadata = { title: 'Job' };
@@ -66,7 +68,12 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
     );
   }
 
-  const [possible, followsServiceMinder] = await Promise.all([loadPossibleQuotes(db, job), loadFollowsServiceMinder(db)]);
+  // What was sold in ServiceMinder for a booked job (the proposal it was booked from, or the office's choice: lib/proposals).
+  const [possible, followsServiceMinder, sold] = await Promise.all([
+    loadPossibleQuotes(db, job),
+    loadFollowsServiceMinder(db),
+    job.bookings.length ? loadJobSold(db, job.id) : Promise.resolve(null),
+  ]);
   const today = nyDate(new Date());
   // A job Koala made when its quote was signed, before installs followed ServiceMinder: the quote
   // still waits for its booked install (database: job_signed_before_bookings).
@@ -87,7 +94,9 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   // A booking ServiceMinder moved after the crew started: one button follows it (its date and crew).
   const flagAction = bookingFlagAction(job.bookingFlag, transitions);
   const badge = jobBadgeStatus({ status: job.status, scheduledStart: job.scheduledStart, actualsCount: job.actuals.length, verifiedCount });
-  const revenue = option?.price ?? job.revenue;
+  // A booked job with no quote in Koala: what was sold in ServiceMinder.
+  const soldInServiceMinder = !job.quote ? (sold?.soldTotal ?? null) : null;
+  const revenue = option?.price ?? job.revenue ?? soldInServiceMinder;
   const crewOptions = crews.filter((c) => c.active || c.id === job.crewId);
   const phoneHref = job.customer.phone ? `tel:${job.customer.phone.replace(/[^\d+]/g, '')}` : null;
   const crewName = crews.find((c) => c.id === job.crewId)?.name ?? null;
@@ -170,7 +179,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               ) : job.quote ? (
                 '—'
               ) : (
-                'No quote on this job yet'
+                <SoldFact sold={sold} today={today} />
               ),
             },
             {
@@ -204,6 +213,8 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
             },
           ]}
         />
+
+        {sold ? <SoldCard jobId={job.id} sold={sold} today={today} /> : null}
 
         <SatelliteSources areas={job.areas} />
 

@@ -198,6 +198,31 @@ export const crewJobBookingSchema = z.object({
 });
 export type CrewJobBooking = z.output<typeof crewJobBookingSchema>;
 
+/**
+ * One line of the scope sold in ServiceMinder, as the crew reads it (crew_serviceminder_scope_view):
+ * the part, the line's quantity and what to do, never a price. Its words go through scopeWords again.
+ * takenOff: what an accepted change order took off (its part reads "Taken off: <part>", so an app from
+ * before this mark still says it); absent on a line of work and on a copy cached before it existed.
+ */
+export const soldScopeLineSchema = z.object({
+  part: z.string().transform((v) => scopeWords(v)),
+  quantity: z.number().finite().nullable(),
+  description: z
+    .string()
+    .nullable()
+    .transform((v) => (v === null ? null : scopeWords(v) || null)),
+  takenOff: z.literal(true).optional().catch(undefined),
+});
+export type SoldScopeLine = z.output<typeof soldScopeLineSchema>;
+
+/** The sold scope: a line that does not read is left out, never the whole answer (a phone keeps its jobs). */
+const soldScopeSchema = z.array(z.unknown()).transform((lines) =>
+  lines.flatMap((x) => {
+    const r = soldScopeLineSchema.safeParse(x);
+    return r.success && (r.data.part || r.data.description) ? [r.data] : [];
+  }),
+);
+
 export const crewJobSchema = z.object({
   jobId: z.guid(),
   status: z.enum(JOB_STATUSES),
@@ -230,6 +255,12 @@ export const crewJobSchema = z.object({
    * cached before bookings were jobs.
    */
   booking: crewJobBookingSchema.nullable().optional(),
+  /**
+   * The scope sold in ServiceMinder for this job (its sold proposals' lines a crew may see), in order.
+   * Absent from a job a phone cached before the server sent it, or when nothing was sold there yet.
+   * An answer that does not read is left out, never the job.
+   */
+  soldScope: soldScopeSchema.optional().catch(undefined),
 });
 export type CrewJob = z.output<typeof crewJobSchema>;
 
@@ -318,6 +349,19 @@ export function withoutPrices(text: string): string {
       .trim();
   }
   return out;
+}
+
+/** An amount written with cents, not part of a word: "2700.00", "-1,100.00" (not "R-49", "5.5", "12/31"). */
+const CENTS_AMOUNT = /(^|[^0-9A-Za-z.])-?\d[\d,]*\.\d{2}(?!\d)/g;
+
+/**
+ * Words of a proposal sold in ServiceMinder as a crew reads them (lib/proposals/scope.ts): any amount
+ * written with cents taken out ("2700.00": a proposal's words may carry its prices without a $), then
+ * withoutPrices. The view does the same first (serviceminder_crew_text).
+ */
+export function scopeWords(text: string | null | undefined): string {
+  if (!text) return '';
+  return withoutPrices(text.replace(CENTS_AMOUNT, '$1'));
 }
 
 /**

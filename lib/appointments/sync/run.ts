@@ -18,9 +18,15 @@ import 'server-only';
 //      the Ids its pages hold; the next update reads on from there), and an appointment Koala
 //      changed after the data was asked for (by the office's import or another update, from newer
 //      data) is held as it is, so data kept from an earlier run never takes anything back;
-//   6. record the outcome (appointment_sync_finish): counts, the names that need a choice, any row
-//      that could not be read (kept as it was: never marked removed for it), and any error in plain
-//      words. Never the key; the audit log gets counts only.
+//   6. take the proposals' own lock while still holding the update's (serviceminder_proposals_claim:
+//      no other update reads them meanwhile), when this update has the time for them;
+//   7. record the outcome (appointment_sync_finish, which frees the update's lock): counts, the names
+//      that need a choice, any row that could not be read (kept as it was: never marked removed for
+//      it), and any error in plain words. Never the key; the audit log gets counts only;
+//   8. then read ServiceMinder's proposals (lib/proposals/sync.ts: what each booked job was sold for)
+//      and, for the same days, which proposal each booking was booked from, under their own lock,
+//      within what is left of RUN_LIMIT_MS: recorded on their own, so nothing there fails the
+//      appointments, changes what they did, or holds back their result.
 // Nothing here throws: every failure is recorded and answered.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { BUSINESS_TIME_ZONE, businessDate, plural } from '@/lib/format';
@@ -34,11 +40,21 @@ import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceM
 import { COLUMNS_USED, columnsReliedOn, downloadDays, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
 import { openApiKey } from './sealKey';
 import { WAITING_KEEPS } from './status';
+import { notChecked, previewProposals, previewRoots, PROPOSALS_BUDGET_MS, runProposalsStep, type ProposalDeps, type ProposalPreview, type ProposalStepOutcome, type RootsPreview } from '@/lib/proposals/sync';
 
 export type { SyncTrigger };
 
 /** How long a run waits for ServiceMinder to prepare the download before using what it has. */
 export const WAIT_BUDGET_MS = 45_000;
+/**
+ * A whole run (appointments, then proposals) stays within this, well inside the time a server
+ * action or the nightly run may take (Sync now, Test connection and the pages: 120 s; the nightly
+ * run: 300 s): the proposals (in a test, their previews) get what is left, at most
+ * PROPOSALS_BUDGET_MS.
+ */
+export const RUN_LIMIT_MS = 100_000;
+/** With less than this left after the appointments, the proposals wait for the next update. */
+export const PROPOSALS_MIN_MS = 10_000;
 
 export type SyncErrorKind =
   | ServiceMinderErrorKind
@@ -139,9 +155,11 @@ export interface RunDeps {
   sleep?: (ms: number) => Promise<void>;
   budgetMs?: number;
   pageRecords?: number;
+  /** ServiceMinder's proposals, read after the appointments (none: not read). */
+  proposals?: ProposalDeps;
 }
 
-export type RunOutcome = { ran: false } | { ran: true; status: SyncResult['status']; result: SyncResult };
+export type RunOutcome = { ran: false } | { ran: true; status: SyncResult['status']; result: SyncResult; proposals?: ProposalStepOutcome | null };
 
 const NOTHING: Omit<SyncResult, 'status'> = {
   via: null,
@@ -166,6 +184,13 @@ const pendingFrom = (v: unknown): PendingDownload | null => {
   if (rowId < 0 || !Number.isInteger(page) || page < 1 || (page === 1) !== (rowId === 0)) return null;
   return { id: p.id, rowId, page, queuedAt: p.queuedAt, asOf: p.asOf };
 };
+
+/**
+ * An update whose appointments failed for one of these reads no proposals either: ServiceMinder or
+ * the key cannot be had, or ServiceMinder asked Koala to slow down (the proposals would fail the same
+ * way, or add to the load: no calls for nothing).
+ */
+const PROPOSALS_WAIT_ON: ReadonlySet<SyncErrorKind> = new Set(['bad_key', 'unavailable', 'busy', 'not_set_up', 'not_connected', 'key_unreadable', 'error']);
 
 /** The saved key, opened; savedAt says which key it is (a test is recorded for that key only). */
 type Credentials = { ok: true; apiKey: string; userId: string; savedAt: string } | { ok: false; result: SyncResult; savedAt: string | null };
@@ -361,6 +386,8 @@ async function planRead(
  */
 export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, claim: readonly [number, number, number] = CLAIM[trigger]): Promise<RunOutcome> {
   const [minAge, retry, lock] = claim;
+  const clock = () => (deps.now ?? (() => new Date()))().getTime();
+  const startedAt = clock();
   let run: string | null;
   try {
     run = await deps.store.claim(trigger, minAge, retry, lock);
@@ -369,11 +396,36 @@ export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, 
   }
   if (!run) return { ran: false };
   let creds: { apiKey: string; userId: string } | null = null;
+  // What the proposals need of the update: the key (and which one) and when the lock was taken.
+  const seen: { c: { apiKey: string; userId: string; savedAt: string } | null; asOf: string | null } = { c: null, asOf: null };
   let result: SyncResult;
   try {
-    result = await update(deps, (c) => (creds = c));
+    result = await update(
+      deps,
+      (c) => {
+        creds = c;
+        seen.c = c;
+      },
+      (asOf) => (seen.asOf = asOf),
+    );
   } catch (e) {
     result = failed('error', `The update stopped: ${safeWords(e, creds)}.`);
+  }
+  // The proposals come after the appointments, under a lock of their own taken now, while this run
+  // still holds its own: the appointments' result is recorded first, whatever the proposals take.
+  let proposals: ProposalStepOutcome | null = null;
+  let proposalsBudget = 0;
+  const c = seen.c;
+  if (deps.proposals && c && seen.asOf && !(result.status === 'failed' && result.error_kind && PROPOSALS_WAIT_ON.has(result.error_kind))) {
+    proposalsBudget = Math.min(deps.proposals.budgetMs ?? PROPOSALS_BUDGET_MS, RUN_LIMIT_MS - (clock() - startedAt));
+    if (proposalsBudget < PROPOSALS_MIN_MS) proposals = { ran: false, why: 'no_time' };
+    else {
+      const claimed = await deps.proposals.store.claim(run, lock).catch((e: unknown) => {
+        console.error(`[proposals sync] the proposals' lock could not be taken: ${safeWords(e, c)}`);
+        return false;
+      });
+      if (!claimed) proposals = { ran: false, why: 'busy' };
+    }
   }
   try {
     if (!(await deps.store.finish(run, result))) console.error('[appointments sync] the result could not be recorded: the run no longer held the lock');
@@ -381,10 +433,36 @@ export async function runServiceMinderSync(trigger: SyncTrigger, deps: RunDeps, 
     // Seen in the server's log; the lock frees itself after its time and the next run records its own outcome.
     console.error(`[appointments sync] the result could not be recorded: ${safeWords(e, creds)}`);
   }
-  return { ran: true, status: result.status, result };
+  if (deps.proposals && c && seen.asOf && proposalsBudget >= PROPOSALS_MIN_MS && proposals === null) {
+    try {
+      proposals = await runProposalsStep({
+        run,
+        trigger,
+        apiKey: c.apiKey,
+        keySavedAt: c.savedAt,
+        asOf: seen.asOf,
+        now: (deps.now ?? (() => new Date()))(),
+        timeZone: deps.timeZone,
+        api: { baseUrl: deps.apiBase, fetch: deps.fetch, sleep: deps.sleep, now: deps.now ? () => deps.now!().getTime() : undefined },
+        deps: deps.proposals,
+        budgetMs: proposalsBudget,
+        // Where each booking came from is read for the days the appointments were.
+        window: syncWindow((deps.now ?? (() => new Date()))(), deps.timeZone ?? BUSINESS_TIME_ZONE),
+      });
+    } catch (e) {
+      console.error(`[proposals sync] stopped: ${safeWords(e, c)}`);
+      // Never left held: the next update reads them.
+      await deps.proposals.store.release(run).catch(() => false);
+    }
+  }
+  return { ran: true, status: result.status, result, ...(deps.proposals ? { proposals } : {}) };
 }
 
-async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string }) => void): Promise<SyncResult> {
+async function update(
+  deps: RunDeps,
+  seen: (c: { apiKey: string; userId: string; savedAt: string }) => void,
+  started: (asOf: string) => void = () => {},
+): Promise<SyncResult> {
   const now = (deps.now ?? (() => new Date()))();
   const tz = deps.timeZone ?? BUSINESS_TIME_ZONE;
   const c = await credentials(deps);
@@ -394,11 +472,12 @@ async function update(deps: RunDeps, seen: (c: { apiKey: string; userId: string 
   const window = syncWindow(now, tz);
   // When this run took the lock, by the database's clock (the same clock as appointments.updated_at):
   // nothing asked for here is older.
-  const started = state?.last_attempt_at && Number.isFinite(Date.parse(state.last_attempt_at)) ? new Date(state.last_attempt_at).toISOString() : now.toISOString();
+  const startedAt = state?.last_attempt_at && Number.isFinite(Date.parse(state.last_attempt_at)) ? new Date(state.last_attempt_at).toISOString() : now.toISOString();
+  started(startedAt);
   const deadline = now.getTime() + (deps.budgetMs ?? WAIT_BUDGET_MS);
   const got = await fetchServiceMinderAppointments(
     { apiKey: c.apiKey, userId: c.userId },
-    { window, days: downloadDays(window), deadline, pending: pendingFrom(state?.pending_download), asOf: started },
+    { window, days: downloadDays(window), deadline, pending: pendingFrom(state?.pending_download), asOf: startedAt },
     apiDeps(deps),
     tz,
   );
@@ -552,8 +631,36 @@ export type TestOutcome =
       needsChoice: NeedsChoice;
       /** ServiceMinder sent no appointment for these days while Koala has some booked: an update would change nothing (why, in words). */
       empty: string | null;
+      /** ServiceMinder's proposals the first update would bring (null or absent: not checked). */
+      proposals?: ProposalPreview | null;
+      /** How many install bookings in the window name the ServiceMinder proposal they were booked from (null or absent: not checked). */
+      proposalLinks?: RootsPreview | null;
     }
   | { ok: false; kind: SyncErrorKind; error: string };
+
+/**
+ * Test connection's previews of the proposals, after the test is recorded: whether the installs
+ * name their proposal (RootProposalId: confirmed on the owner's first test), then the proposals the
+ * first update would bring (their lists only, no details). Nothing saved. One budget for both, as an
+ * update gives the proposals: what is left of RUN_LIMIT_MS since the test began, at most
+ * PROPOSALS_BUDGET_MS (the page allows 120 s). With less than PROPOSALS_MIN_MS left, neither is
+ * checked, and each says so. Never throws.
+ */
+async function testPreviews(
+  deps: RunDeps,
+  t: { apiKey: string; now: Date; timeZone: string; window: ImportWindow; installs: ReadonlySet<string> },
+): Promise<{ proposals: ProposalPreview | null; proposalLinks: RootsPreview | null }> {
+  if (!deps.proposals) return { proposals: null, proposalLinks: null };
+  const clock = () => (deps.now ?? (() => new Date()))().getTime();
+  const left = Math.min(deps.proposals.budgetMs ?? PROPOSALS_BUDGET_MS, RUN_LIMIT_MS - (clock() - t.now.getTime()));
+  if (left < PROPOSALS_MIN_MS) return { proposals: notChecked(), proposalLinks: notChecked() };
+  const deadline = clock() + left;
+  const api = { baseUrl: deps.apiBase, fetch: deps.fetch, now: deps.now ? () => deps.now!().getTime() : undefined };
+  const common = { apiKey: t.apiKey, now: t.now, timeZone: t.timeZone, api, deps: deps.proposals, deadline };
+  const proposalLinks = await previewRoots({ ...common, window: t.window, installs: t.installs }).catch(() => notChecked());
+  const proposals = await previewProposals(common).catch(() => notChecked());
+  return { proposals, proposalLinks };
+}
 
 /**
  * The days an update covers (14 days back to 180 ahead) from ServiceMinder through the import's
@@ -625,7 +732,16 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
     // questions. Only the download's: when the appointment list answered, the download's columns are
     // not known (none recorded), and the first update that reads the download checks them.
     const columns = got.via === 'download' ? columnsReliedOn(plan.parse) : null;
+    // Recorded now, before the proposals' previews: they only inform, so whatever they take (a slow
+    // ServiceMinder) never holds back the result automatic updates turn on with.
     if (!(await deps.store.recordTest(true, columns, c.savedAt))) return { ok: false, kind: 'key_changed', error: KEY_CHANGED };
+    const { proposals, proposalLinks } = await testPreviews(deps, {
+      apiKey: c.apiKey,
+      now,
+      timeZone: tz,
+      window,
+      installs: new Set(plan.rows.filter((r) => r.kind === 'install').map((r) => r.external_id)),
+    });
     return {
       ok: true,
       window,
@@ -640,6 +756,8 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       missingQuestions: questionsNotSent(plan.parse.customColumns, existing),
       needsChoice: plan.needsChoice,
       empty,
+      proposals,
+      proposalLinks,
     };
   } catch (e) {
     return fail('error', `The test stopped: ${safeWords(e, creds)}.`);

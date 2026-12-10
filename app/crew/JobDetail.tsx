@@ -5,7 +5,8 @@ import { setJobStatus, syncActuals } from '@/lib/offline/crewSync';
 import { completionBlockers } from '@/lib/offline/crewSyncCore';
 import type { CachedProfile } from '@/lib/offline/db';
 import { dayLabel, formatNyDateTime, nyDate } from '@/lib/jobs/dates';
-import { mapsUrl, naturalKey, PRODUCT_LABELS, telUrl, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobBooking } from '@/lib/jobs/crew';
+import { mapsUrl, naturalKey, PRODUCT_LABELS, telUrl, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobBooking, type SoldScopeLine } from '@/lib/jobs/crew';
+import { scopeQuantity } from '@/lib/proposals/scope';
 import { arrivalLine, crewWhenLine } from '@/lib/jobs/crewAppointments';
 import type { ProductCode } from '@/lib/pricing';
 import { ACCESS_LABELS, JOB_TYPE_LABELS, num } from '@/lib/format';
@@ -183,7 +184,12 @@ export function JobDetail({
           </Alert>
         ) : null}
 
-        {job.booking ? <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} status={job.status} street={job.address.street} today={today} /> : null}
+        {/* What the customer bought in ServiceMinder: part, how much, what to do. Never a price. */}
+        {job.soldScope?.length ? <SoldScopeCard lines={job.soldScope} /> : null}
+
+        {job.booking ? (
+          <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} hasScope={!!job.soldScope?.length} status={job.status} street={job.address.street} today={today} />
+        ) : null}
 
         {isBookedOnly(job) ? null : (
           <>
@@ -260,12 +266,15 @@ const FLAG_TEXT: Record<NonNullable<CrewJobBooking['flag']>, string> = {
 function BookingCard({
   booking,
   bookedOnly,
+  hasScope = false,
   status,
   street,
   today,
 }: {
   booking: CrewJobBooking;
   bookedOnly: boolean;
+  /** The job has the scope sold in ServiceMinder (shown above it). */
+  hasScope?: boolean;
   status: CrewJob['status'];
   /** The job's street: a booking at another house says its own. */
   street: string;
@@ -281,7 +290,9 @@ function BookingCard({
       </h2>
       {bookedOnly ? (
         <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2">
-          Booked in ServiceMinder, no Koala quote on it yet. The parts are the job; the booking gives no amounts.
+          {hasScope
+            ? 'Booked in ServiceMinder. The scope above is what the customer bought; these are the booking’s own parts and notes.'
+            : 'Booked in ServiceMinder, no Koala quote on it yet. The parts are the job; the booking gives no amounts.'}
         </p>
       ) : null}
       <div className="mt-2 space-y-3" data-testid="crew-job-booking">
@@ -364,6 +375,39 @@ function StatusPanel({
       {!online ? (
         <p className="mt-2 text-center text-sm text-amber-800">Starting and completing a job need signal. Your actuals are saved on this phone.</p>
       ) : null}
+    </Card>
+  );
+}
+
+/**
+ * The scope sold in ServiceMinder (the customer's accepted proposal): each item, how much (from the
+ * line's words, "1050SQFT", or its quantity) and what to do. No price, no rebate, no Sales line: the
+ * server leaves those out, and the words go through the price rule again (lib/jobs/crew.ts). What an
+ * accepted change order took off reads "Taken off: <part>", in the warning colour, with no amount.
+ */
+function SoldScopeCard({ lines }: { lines: readonly SoldScopeLine[] }) {
+  return (
+    <Card aria-labelledby="sold-scope-title">
+      <h2 id="sold-scope-title" className="text-[19px] leading-snug font-extrabold text-ink">
+        Scope
+      </h2>
+      <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2">What the customer bought in ServiceMinder.</p>
+      <ul className="mt-2 divide-y divide-line" data-testid="crew-sold-scope" aria-label="Scope sold in ServiceMinder">
+        {lines.map((l, i) => {
+          const qty = scopeQuantity(l);
+          // What a change order took off: its words say so ("Taken off: <part>"), in the warning colour.
+          const tone = l.takenOff ? 'text-bad' : 'text-ink';
+          return (
+            <li key={`${i}:${l.part}`} className="py-2" data-taken-off={l.takenOff ? 'true' : undefined}>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className={`min-w-0 text-[17px] leading-snug font-bold ${tone} [overflow-wrap:anywhere]`}>{l.part || 'Item'}</span>
+                {qty ? <span className={`gauge-m shrink-0 text-right text-[20px] ${tone}`}>{qty}</span> : null}
+              </div>
+              {l.description ? <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2 [overflow-wrap:anywhere]">{l.description}</p> : null}
+            </li>
+          );
+        })}
+      </ul>
     </Card>
   );
 }

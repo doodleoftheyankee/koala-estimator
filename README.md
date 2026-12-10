@@ -138,6 +138,34 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    job no crew started (a started one is flagged).
 - Where: `lib/appointments/sync/`, `app/appointments/import/ServiceMinderConnect.tsx`,
   `app/appointments/SyncBar.tsx`, `supabase/migrations/20261206000001_serviceminder_sync.sql`.
+5. Each update also reads ServiceMinder's proposals in bulk, so nobody downloads them one by one: a
+   booked job shows **Sold in ServiceMinder** (every line, rebates as negatives, the total and the
+   customer's copy) for the owner and the office, the Jobs list its sold price, Estimates the open
+   and accepted proposals, and the crew's phone the scope with no price. Which proposal is on which
+   job comes from ServiceMinder's own record (each appointment names the proposal it was booked
+   from, read in the same update) or from the office's one tap (**Use for this job**, or **No
+   proposal for this job**). Koala never guesses: a job ServiceMinder names no proposal for asks the
+   office, and so does one whose proposal ServiceMinder no longer has or will not send. A job's
+   proposals are worked out from the bookings it holds now, so moves, merges, splits, cancels and
+   rebooks need no rule of their own. A proposal on two jobs is counted once (on the earlier job; the
+   other says where). The owner's first Test connection says how many installs name their proposal.
+   An accepted change order that takes work off changes the crew's scope too: the crew reads
+   "Taken off: ..." with no amount, and a line taken off whole leaves the scope. A discount in a
+   change order stays money (a take-off line written with the part alone fits on the part and the
+   amount). On a job of two crews, each crew reads the scope of its own bookings (a crew whose own
+   days were all booked by hand reads the whole job's; a day by hand beside its own named day, or a
+   day with no crew, adds no other crew's work; the office's choice is every crew's; a day whose link
+   is not read yet brings nothing until it is). A booking whose link the update could not read yet
+   waits ("being read"): neither its job nor the customer's other jobs ask or offer meanwhile. Koala says
+   "being read" only when an update will read it: before the owner connects ServiceMinder (and after
+   a disconnect, or with automatic updates off) the jobs show as they did before proposals were read,
+   nothing asks, and what was read before stays as it was read, said plainly. When the read of the
+   links does not work (the first time, or twice in a row after it did), nothing waits: the job says
+   it could not be read and asks the office. Each update reads the links first, whatever the
+   proposals do.
+   A proposal whose lines ServiceMinder refuses to send is named; the job shows the part Koala knows.
+   Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
+   `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql`.
 
 ### How learning works
 1. A signed quote becomes a job. The office assigns a crew and a start date on **Jobs**. (When

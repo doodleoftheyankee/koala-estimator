@@ -28,6 +28,8 @@ import { createClient } from '@/lib/supabase/server';
 import { loadAppointments, loadLastImport, loadLinkableEstimates } from './data';
 import { AppointmentRows, LastImportLine } from './parts';
 import { SyncBar } from './SyncBar';
+import { loadProposalStatus, loadUpdatesRead } from '@/lib/proposals/data';
+import { describeProposals } from '@/lib/proposals/status';
 
 export const metadata: Metadata = { title: 'Schedule' };
 // Sync now waits for ServiceMinder to prepare its download (up to 45 s).
@@ -46,10 +48,14 @@ export default async function AppointmentsPage({ searchParams }: { searchParams:
   const bounds = rangeBounds(today, range);
 
   const db = await createClient();
-  const [list, last, sync] = await Promise.all([
+  const [list, last, sync, proposalStatus, proposalUpdates] = await Promise.all([
     loadAppointments(db, bounds, kind),
     staff ? loadLastImport(db) : Promise.resolve(null),
     staff ? loadSyncStatus(db) : Promise.resolve(null),
+    // The proposals read in the same updates: when, and what went wrong (lib/proposals); nothing
+    // while no update reads ServiceMinder (disconnected, updates off).
+    staff ? loadProposalStatus(db) : Promise.resolve(null),
+    staff ? loadUpdatesRead(db) : Promise.resolve(null),
   ]);
   // Automatic updates from ServiceMinder (owner and office: estimators read no status).
   const syncWords = sync?.status && (sync.status.connected || sync.status.lastFinishedAt) ? describeSync(sync.status, new Date()) : null;
@@ -85,7 +91,7 @@ export default async function AppointmentsPage({ searchParams }: { searchParams:
       />
 
       {/* Sync now only on the live app: a preview shares its database (serverEnv.serviceMinderSyncHere). */}
-      {syncWords ? <SyncBar words={syncWords} canSync={staff && serverEnv.serviceMinderSyncHere()} /> : null}
+      {syncWords ? <SyncBar words={syncWords} canSync={staff && serverEnv.serviceMinderSyncHere()} proposals={describeProposals(proposalStatus, new Date(), { appointmentsFailed: sync?.status?.lastStatus === 'failed', updating: proposalUpdates?.updating ?? false })} /> : null}
 
       <div className="space-y-1 text-[15px] font-medium text-ink-2">
         {staff ? <LastImportLine last={last?.last ?? null} error={last?.error ?? null} /> : null}

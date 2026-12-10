@@ -27,6 +27,8 @@ import {
 import type { MoneyGroup } from '@/lib/office/figures';
 import { ApprovalQueue, loadQueue } from './ApprovalQueue';
 import { BookedVisitsStrip, loadBookedVisits } from './BookedVisits';
+import { ServiceMinderProposals } from './ServiceMinderProposals';
+import { loadEstimateProposals } from '@/lib/proposals/data';
 import { RowMenu } from './RowMenu';
 
 export const metadata: Metadata = { title: 'Estimates' };
@@ -158,7 +160,7 @@ export default async function EstimatesPage({ searchParams }: { searchParams: Pr
   if (estimatorId) query = query.eq('estimator_id', estimatorId);
 
   const today = nyDate(new Date());
-  const [res, estimatorsRes, queue, booked] = await Promise.all([
+  const [res, estimatorsRes, queue, booked, smProposals] = await Promise.all([
     query,
     // The people who can make estimates today: a deactivated person (the old demo logins among
     // them) is not offered, though their estimates stay listed under Everyone.
@@ -169,6 +171,8 @@ export default async function EstimatesPage({ searchParams }: { searchParams: Pr
     canFilterEstimator ? loadQueue(db) : Promise.resolve(null),
     // The visits booked on the Schedule with no estimate yet: the owner and the office start them here.
     canFilterEstimator ? loadBookedVisits(db, today) : Promise.resolve(null),
+    // The proposals written in ServiceMinder (RLS: an estimator reads their own visits' customers').
+    loadEstimateProposals(db),
   ]);
 
   let rows: Row[] = [];
@@ -204,6 +208,8 @@ export default async function EstimatesPage({ searchParams }: { searchParams: Pr
       {queue && queue.length ? <ApprovalQueue items={queue} role={profile.role} userId={profile.userId} /> : null}
 
       {booked ? <BookedVisitsStrip visits={booked} today={today} /> : null}
+
+      <ServiceMinderProposals list={smProposals} staff={canFilterEstimator} today={today} />
 
       {!error && items.length > 0 ? (
         <KpiStrip

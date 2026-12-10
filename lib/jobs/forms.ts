@@ -38,6 +38,24 @@ export const splitBookingForm = z.object({
   appointment_id: uuidField('Booking'),
 });
 
+/**
+ * The owner's or the office's one tap on a booked job (serviceminder_office_choose): Use for this job
+ * (a proposal), or No proposal for this job (none).
+ */
+export const proposalUseForm = z.object({
+  job_id: uuidField('Job'),
+  proposal_id: z
+    .union([z.literal(''), z.coerce.number({ error: 'Pick a proposal' }).int().positive({ error: 'Pick a proposal' })])
+    .optional()
+    .transform((v) => (v === '' || v === undefined ? null : v)),
+});
+
+/** The office takes its own choice off a booked job (serviceminder_office_remove). */
+export const proposalRemoveForm = z.object({
+  job_id: uuidField('Job'),
+  choice_id: uuidField('Choice'),
+});
+
 /** Take the quote off a booked job (unlink_job_quote): it waits for a booking again. */
 export const unlinkQuoteForm = z.object({
   job_id: uuidField('Job'),

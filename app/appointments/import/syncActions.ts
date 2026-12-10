@@ -121,6 +121,21 @@ export async function testServiceMinderConnectionNow(): Promise<TestResult> {
   return { ok: true, test, at: Date.now() };
 }
 
+/** What the proposals part of a run did, in one sentence (after the appointments'); empty when it was not due. */
+function proposalWords(out: RunOutcome): string {
+  if (!out.ran || !out.proposals) return '';
+  if (!out.proposals.ran) {
+    if (out.proposals.why === 'busy') return ' The proposals were not read this time: another update is still reading them.';
+    if (out.proposals.why === 'no_time') return ' The proposals were not read this time: the appointments took most of the time. They come with the next update.';
+    return '';
+  }
+  const r = out.proposals.result;
+  if (r.status === 'failed') return ` The proposals could not be read this time: ${r.error ?? 'no detail'} The appointments are not affected.`;
+  const c = r.counts;
+  const what = c ? `Proposals: ${c.added} new, ${c.changed} changed${c.possible ? `, ${c.possible} to choose on their jobs` : ''}.` : '';
+  return ` ${what}${r.status === 'partial' && r.error ? ` ${r.error}` : ''}`.trimEnd();
+}
+
 /** What a run did, in one sentence. */
 function runWords(out: RunOutcome): ActionResult {
   if (!out.ran) return refused(`An update is already running, one ran less than a minute ago, or automatic updates are off. Try again in a minute.`);
@@ -128,8 +143,9 @@ function runWords(out: RunOutcome): ActionResult {
   const counts = r.counts ? `${importCountsLine(r.counts)}.` : '';
   if (r.status === 'failed') return refused(r.error ?? 'The update did not work.');
   const choice = r.needs_choice && r.needs_choice.services.length + r.needs_choice.people.length > 0 ? ' Some names need a choice: see below.' : '';
-  if (r.status === 'partial') return done(`Updated from ${SOURCE_LABEL}: ${counts} ${r.error ?? ''}${choice}`.replace(/\s+/g, ' ').trim());
-  return done(`Updated from ${SOURCE_LABEL}: ${counts}${choice}`);
+  const proposals = proposalWords(out);
+  if (r.status === 'partial') return done(`Updated from ${SOURCE_LABEL}: ${counts} ${r.error ?? ''}${choice}${proposals}`.replace(/\s+/g, ' ').trim());
+  return done(`Updated from ${SOURCE_LABEL}: ${counts}${choice}${proposals}`);
 }
 
 /** Turns automatic updates on (the first update runs right away) or off. */

@@ -1,0 +1,521 @@
+import 'server-only';
+// Reads of the proposals from ServiceMinder for the pages, through the signed-in user's client (RLS:
+// owner and office everything; an estimator the proposals of their own visits' customers, never a
+// link or a job; a crew nothing), parsed at the boundary (numbers may come as strings, an embedded
+// one-to-one row as an object or a one-item array). A read that fails is said, never thrown.
+// Whether an update will read ServiceMinder (serviceminder_updates_read: connected, automatic updates
+// on, not stopped on a refused key) comes with each: only then is anything "being read"; else the
+// pages show what Koala last read, said plainly, and a job Koala read nothing for as before.
+import { z } from 'zod';
+import type { createClient } from '@/lib/supabase/server';
+import { PROPOSAL_SYNC_COLUMNS, parseProposalStatus, type ProposalStatus } from './status';
+
+type Db = Awaited<ReturnType<typeof createClient>>;
+
+const one = <T extends z.ZodType>(schema: T) => z.preprocess((v) => (Array.isArray(v) ? (v[0] ?? null) : v), schema.nullable().optional());
+const money = z
+  .union([z.number(), z.string(), z.null()])
+  .optional()
+  .transform((v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') ? null : Number(v)))
+  .pipe(z.number().finite().nullable());
+const text = z
+  .string()
+  .nullable()
+  .optional()
+  .transform((v) => (v === null || v === undefined || v.trim() === '' ? null : v.trim()));
+const bigId = z.union([z.number(), z.string()]).transform(Number).pipe(z.number().int().positive());
+
+const lineRow = z.object({
+  line_no: z.coerce.number().int(),
+  part_name: text,
+  description: text,
+  notes: text,
+  quantity: money,
+  unit_price: money,
+  line_total: money,
+  internal: z.boolean().nullable().optional(),
+  option_name: text,
+  counted: z.boolean().nullable().optional(),
+});
+
+const proposalRow = z.object({
+  id: bigId,
+  contact_id: text,
+  customer_name: text,
+  street: text,
+  street2: text,
+  city: text,
+  proposal_date: text,
+  status: text,
+  accepted_on: text,
+  is_open: z.boolean().nullable().optional(),
+  title: text,
+  service_name: text,
+  description: text,
+  service_price: money,
+  tax: money,
+  total: money,
+  change_order_for: bigId.nullable().optional(),
+  bundle_with: bigId.nullable().optional(),
+  lines_read: z.boolean().nullable().optional(),
+  details_refused_at: text,
+  gone_at: text,
+  lines: z.array(lineRow).nullable().optional(),
+  url: one(z.object({ client_url: z.string() })),
+});
+
+export interface SoldLine {
+  lineNo: number;
+  part: string | null;
+  description: string | null;
+  notes: string | null;
+  quantity: number | null;
+  unitPrice: number | null;
+  total: number | null;
+  internal: boolean;
+  /** The option the line is in (good, better, best), if any. */
+  option: string | null;
+  /** In the total: false for an option the customer did not choose. */
+  counted: boolean;
+}
+
+export interface ProposalView {
+  id: number;
+  contactId: string | null;
+  customer: string | null;
+  address: string | null;
+  proposalDate: string | null;
+  status: string | null;
+  acceptedOn: string | null;
+  open: boolean;
+  title: string | null;
+  serviceName: string | null;
+  description: string | null;
+  servicePrice: number | null;
+  tax: number | null;
+  total: number | null;
+  changeOrderFor: number | null;
+  bundleWith: number | null;
+  linesRead: boolean;
+  /**
+   * Why its lines are not read yet: ServiceMinder refused its details (Koala asks again once a day),
+   * or ServiceMinder no longer has it (they cannot be read). Null: they come with the next update.
+   */
+  linesNote: 'refused' | 'gone' | null;
+  /** ServiceMinder no longer has it (deleted there): a complete full read did not list it. */
+  gone: boolean;
+  lines: SoldLine[];
+  /** The customer's link to view and accept it (owner and office only). */
+  clientUrl: string | null;
+}
+
+/** The columns a proposal is read with (lines and the customer's link embedded). */
+const PROPOSAL_SELECT =
+  'id, contact_id, customer_name, street, street2, city, proposal_date, status, accepted_on, is_open, title, service_name, description, ' +
+  'service_price, tax, total, change_order_for, bundle_with, lines_read, details_refused_at, gone_at, ' +
+  'lines:serviceminder_proposal_lines(line_no, part_name, description, notes, quantity, unit_price, line_total, internal, option_name, counted), ' +
+  'url:serviceminder_proposal_urls(client_url)';
+
+function toView(r: z.infer<typeof proposalRow>): ProposalView {
+  return {
+    id: r.id,
+    contactId: r.contact_id,
+    customer: r.customer_name,
+    address: [r.street, r.street2, r.city].filter(Boolean).join(', ') || null,
+    proposalDate: r.proposal_date,
+    status: r.status,
+    acceptedOn: r.accepted_on,
+    open: r.is_open === true,
+    title: r.title,
+    serviceName: r.service_name,
+    description: r.description,
+    servicePrice: r.service_price,
+    tax: r.tax,
+    total: r.total,
+    changeOrderFor: r.change_order_for ?? null,
+    bundleWith: r.bundle_with ?? null,
+    linesRead: r.lines_read === true,
+    linesNote: r.lines_read === true ? null : r.gone_at ? 'gone' : r.details_refused_at ? 'refused' : null,
+    gone: !!r.gone_at,
+    lines: [...(r.lines ?? [])]
+      .sort((a, b) => a.line_no - b.line_no)
+      .map((l) => ({
+        lineNo: l.line_no,
+        part: l.part_name,
+        description: l.description,
+        notes: l.notes,
+        quantity: l.quantity,
+        unitPrice: l.unit_price,
+        total: l.line_total,
+        internal: l.internal === true,
+        option: l.option_name,
+        counted: l.counted !== false,
+      })),
+    clientUrl: r.url?.client_url && /^https:\/\/\S+$/.test(r.url.client_url) ? r.url.client_url : null,
+  };
+}
+
+/**
+ * Whether an automatic update will read ServiceMinder (serviceminder_updates_read): ServiceMinder
+ * connected, automatic updates on, and the last update not stopped on a key ServiceMinder refused.
+ * False before the owner connects it, after a disconnect and while updates are off: then nothing is
+ * "being read" and nothing is asked.
+ */
+export async function loadUpdatesRead(db: Db): Promise<{ updating: boolean; error: string | null }> {
+  try {
+    const r = await db.rpc('serviceminder_updates_read');
+    if (r.error) return { updating: false, error: r.error.message };
+    return { updating: r.data === true, error: null };
+  } catch (e) {
+    return { updating: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A job's page
+// ---------------------------------------------------------------------------
+
+/** How a proposal is on a job: booked from it in ServiceMinder, added by the office, or with one of those. */
+export type SoldVia = 'root' | 'office' | 'change_order' | 'bundled';
+
+export interface SoldEntry extends ProposalView {
+  via: SoldVia;
+  /** The proposal it goes with (its own id for a root or the office's). */
+  parentId: number;
+  /** The office's choice that put it on the job (for Remove), when the office added it. */
+  choiceId: string | null;
+  /** In the job's scope: accepted, still in ServiceMinder (and what it goes with too). */
+  inScope: boolean;
+  /** Counted in this job's sold price. */
+  inTotal: boolean;
+  /** In scope here but counted on another job (the one with the earliest first day): that job and its first day. */
+  countedOn: { jobId: string; day: string | null } | null;
+}
+
+/** A proposal on the job Koala does not have yet: ServiceMinder named it (or the office chose it) and it is being read. */
+export interface UnreadEntry {
+  id: number;
+  via: 'root' | 'office';
+  /** ServiceMinder refused to send it: Koala asks again once a day. */
+  refused: boolean;
+}
+
+export interface JobSold {
+  /** The job's proposals Koala has: ServiceMinder's and the office's, each followed by its change orders and bundled proposals. */
+  entries: SoldEntry[];
+  /** Those Koala does not have yet: "Proposal #N is being read". */
+  unread: UnreadEntry[];
+  /** No proposal on the job (and no choice): the customer's accepted proposals, for the office's one tap. */
+  possible: ProposalView[];
+  /** The job has a proposal: the customer's other accepted proposals on no job, to add (Use for this job). */
+  also: ProposalView[];
+  /** The office said there is no proposal for this job: its choice (for Remove). */
+  noProposal: string | null;
+  /**
+   * What was sold, all told: null while a proposal on it is being read, or when none counts. With
+   * linesRefused, the part Koala knows (or null when it knows none).
+   */
+  soldTotal: number | null;
+  /** A proposal on it, or which proposal a booking of it was booked from, is being read: its price is not known yet. */
+  reading: boolean;
+  /**
+   * Which proposal a booking of the job was booked from is not read yet (the update's read of
+   * ServiceMinder's appointment list did not get through): the job waits for the next update, never
+   * asks, and nothing is offered meanwhile.
+   */
+  linksReading: boolean;
+  /**
+   * Which proposal a booking of the job's customer on another job was booked from is being read: the
+   * proposals this job could be offered may be that booking's, so it does not ask and nothing is
+   * offered until the next update reads it (serviceminder_jobs_waiting). Its own sold price stays.
+   */
+  customerLinksReading: boolean;
+  /**
+   * Which proposal a booking of the job was booked from could not be read: updates run, but their read
+   * of ServiceMinder's appointment list does not work (serviceminder_links_read). Never "being read":
+   * the job says so plainly, holds nothing back and asks the office like a job booked by hand.
+   */
+  linksNotRead: boolean;
+  /** A proposal counted on it whose lines ServiceMinder refused to send (Koala asks again once a day): its price is not known. */
+  linesRefused: number | null;
+  /**
+   * While no update reads ServiceMinder: a proposal named on the job that Koala never read, or whose
+   * lines it never read. Its price is not known (never "being read": nothing reads it).
+   */
+  notRead: number | null;
+  /** Nothing counts on it because its proposals count on another job: that job and its first day (sold, never "no quote yet"). */
+  countedOn: { jobId: string; day: string | null } | null;
+  /** The job holds a booking (still booked, or once started a day whose work was begun) and is not cancelled: only then is a proposal shown on it. */
+  live: boolean;
+  /**
+   * An automatic update will read ServiceMinder (serviceminder_updates_read). False before the owner
+   * connects it, after a disconnect and while updates are off: the job shows what Koala last read,
+   * said plainly (nothing at all when Koala read nothing for it), nothing is "being read" or asked.
+   */
+  updating: boolean;
+  error: string | null;
+}
+
+const listedRow = z.object({
+  proposal_id: bigId,
+  parent_id: bigId,
+  via: z.enum(['root', 'office', 'change_order', 'bundled']),
+  choice_id: z.guid().nullable().optional(),
+  depth: z.coerce.number().int(),
+  is_read: z.boolean(),
+  gone: z.boolean(),
+  refused: z.boolean().nullable().optional(),
+  in_scope: z.boolean(),
+  in_total: z.boolean(),
+  counted_on: z.guid().nullable().optional(),
+  counted_on_day: text,
+});
+const offerRow = z.object({ proposal_id: bigId, kind: z.enum(['possible', 'also']) });
+const summaryRow = z.object({
+  job_id: z.guid(),
+  sold_total: money,
+  reading: z.boolean(),
+  asks: z.boolean(),
+  no_proposal: z.guid().nullable().optional(),
+  title: text,
+  counted_on: z.guid().nullable().optional(),
+  counted_on_day: text,
+  refused_proposal: bigId.nullable().optional(),
+  lines_refused: bigId.nullable().optional(),
+  links_reading: z.boolean().nullable().optional(),
+  not_read: bigId.nullable().optional(),
+  customer_links_reading: z.boolean().nullable().optional(),
+  links_not_read: z.boolean().nullable().optional(),
+});
+const SUMMARY_SELECT =
+  'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read, customer_links_reading, links_not_read';
+/** Where a job's proposals count when none counts on it. */
+const countedOnOf = (r: z.infer<typeof summaryRow> | null) => (r?.counted_on ? { jobId: r.counted_on, day: r.counted_on_day } : null);
+
+const VIA_ORDER: Record<SoldVia, number> = { root: 0, office: 1, bundled: 2, change_order: 3 };
+const newest = (a: ProposalView, b: ProposalView) => (b.acceptedOn ?? b.proposalDate ?? '').localeCompare(a.acceptedOn ?? a.proposalDate ?? '') || b.id - a.id;
+
+/** The proposals of a booked job, for its page (owner and office). */
+export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
+  const empty: JobSold = {
+    entries: [],
+    unread: [],
+    possible: [],
+    also: [],
+    noProposal: null,
+    soldTotal: null,
+    reading: false,
+    linksReading: false,
+    customerLinksReading: false,
+    linksNotRead: false,
+    linesRefused: null,
+    notRead: null,
+    countedOn: null,
+    live: true,
+    updating: false,
+    error: null,
+  };
+  try {
+    const [listed, offers, summary, updates] = await Promise.all([
+      db.from('serviceminder_job_listed').select('proposal_id, parent_id, via, choice_id, depth, is_read, gone, refused, in_scope, in_total, counted_on, counted_on_day').eq('job_id', jobId),
+      db.from('serviceminder_job_offers').select('proposal_id, kind').eq('job_id', jobId),
+      db.from('serviceminder_job_summary').select(SUMMARY_SELECT).eq('job_id', jobId).maybeSingle(),
+      loadUpdatesRead(db),
+    ]);
+    const bad = [listed, offers, summary].find((r) => r.error);
+    if (bad?.error) return { ...empty, error: bad.error.message };
+    if (updates.error) return { ...empty, error: updates.error };
+    const l = z.array(listedRow).safeParse(listed.data ?? []);
+    const o = z.array(offerRow).safeParse(offers.data ?? []);
+    const sm = summaryRow.nullable().safeParse(summary.data ?? null);
+    if (!l.success || !o.success || !sm.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
+    const ids = [...new Set([...l.data.filter((x) => x.is_read).map((x) => x.proposal_id), ...o.data.map((x) => x.proposal_id)])];
+    const got = ids.length ? await db.from('serviceminder_proposals').select(PROPOSAL_SELECT).in('id', ids) : { data: [], error: null };
+    if (got.error) return { ...empty, error: got.error.message };
+    const rows = z.array(proposalRow).safeParse(got.data ?? []);
+    if (!rows.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
+    const byId = new Map(rows.data.map((r) => [r.id, toView(r)]));
+    // Mains in ServiceMinder's order first, then the office's; each followed by what goes with it.
+    const mainRank = new Map(
+      l.data
+        .filter((x) => x.depth === 0)
+        .sort((a, b) => VIA_ORDER[a.via] - VIA_ORDER[b.via] || a.proposal_id - b.proposal_id)
+        .map((x, i) => [x.proposal_id, i]),
+    );
+    const entries: SoldEntry[] = l.data
+      .flatMap((x) => {
+        const p = x.is_read ? byId.get(x.proposal_id) : undefined;
+        if (!p) return [];
+        return [
+          {
+            ...p,
+            via: x.via,
+            parentId: x.parent_id,
+            choiceId: x.via === 'office' ? (x.choice_id ?? null) : null,
+            inScope: x.in_scope,
+            inTotal: x.in_total,
+            countedOn: x.counted_on ? { jobId: x.counted_on, day: x.counted_on_day } : null,
+          },
+        ];
+      })
+      .sort((a, b) => {
+        const ra = mainRank.get(a.via === 'root' || a.via === 'office' ? a.id : a.parentId) ?? 99;
+        const rb = mainRank.get(b.via === 'root' || b.via === 'office' ? b.id : b.parentId) ?? 99;
+        return ra - rb || VIA_ORDER[a.via] - VIA_ORDER[b.via] || a.id - b.id;
+      });
+    const unread: UnreadEntry[] = l.data
+      .filter((x) => !x.is_read && (x.via === 'root' || x.via === 'office'))
+      .map((x) => ({ id: x.proposal_id, via: x.via as 'root' | 'office', refused: x.refused === true }))
+      .sort((a, b) => a.id - b.id);
+    const offered = (kind: 'possible' | 'also') => o.data.filter((x) => x.kind === kind).flatMap((x) => byId.get(x.proposal_id) ?? []).sort(newest);
+    return {
+      entries,
+      unread,
+      possible: offered('possible'),
+      also: offered('also'),
+      noProposal: sm.data?.no_proposal ?? null,
+      soldTotal: sm.data?.sold_total ?? null,
+      reading: sm.data?.reading ?? false,
+      linksReading: sm.data?.links_reading ?? false,
+      customerLinksReading: sm.data?.customer_links_reading ?? false,
+      linksNotRead: sm.data?.links_not_read ?? false,
+      linesRefused: sm.data?.lines_refused ?? null,
+      notRead: sm.data?.not_read ?? null,
+      countedOn: countedOnOf(sm.data),
+      live: sm.data !== null,
+      updating: updates.updating,
+      error: null,
+    };
+  } catch (e) {
+    return { ...empty, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The Jobs list
+// ---------------------------------------------------------------------------
+
+export interface JobSoldSummary {
+  /** What was sold, all told (null while a proposal on it is being read, or none counts; with linesRefused, the part Koala knows). */
+  total: number | null;
+  /** The job's proposal's title or service, for the row. */
+  title: string | null;
+  /** No proposal on the job and the customer has accepted ones: the office chooses ("Choose the proposal"). */
+  toChoose: boolean;
+  /** A proposal on it, or which proposal a booking of it was booked from, is being read: never "no quote yet", never asks. */
+  reading: boolean;
+  /** The office said there is no proposal for this job. */
+  none: boolean;
+  /** Nothing counts on it because its proposals count on another job: that job and its first day (sold, never "no quote yet"). */
+  countedOn: { jobId: string; day: string | null } | null;
+  /** A proposal ServiceMinder says the job was booked from, that it refused to send (Koala asks again once a day). */
+  refused: number | null;
+  /** A proposal counted on the job whose lines ServiceMinder refused to send: the total is only the part Koala knows. */
+  linesRefused: number | null;
+  /** While no update reads ServiceMinder: a proposal named on the job that Koala never read (or its lines): "Total not known". */
+  notRead: number | null;
+}
+
+/** Each listed job's ServiceMinder sale (owner and office); an empty map when it cannot be read. */
+export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<Map<string, JobSoldSummary>> {
+  const out = new Map<string, JobSoldSummary>();
+  try {
+    for (let i = 0; i < jobIds.length; i += 200) {
+      const ids = jobIds.slice(i, i + 200);
+      const res = await db.from('serviceminder_job_summary').select(SUMMARY_SELECT).in('job_id', ids);
+      const rows = z.array(summaryRow).safeParse(res.data ?? []);
+      if (res.error || !rows.success) continue;
+      for (const r of rows.data) {
+        out.set(r.job_id, {
+          total: r.sold_total,
+          title: r.title,
+          toChoose: r.asks,
+          reading: r.reading,
+          none: !!r.no_proposal,
+          countedOn: countedOnOf(r),
+          refused: r.refused_proposal ?? null,
+          linesRefused: r.lines_refused ?? null,
+          notRead: r.not_read ?? null,
+        });
+      }
+    }
+  } catch {
+    // The list shows the jobs without their ServiceMinder sale.
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// The Estimates page: "From ServiceMinder"
+// ---------------------------------------------------------------------------
+
+export interface EstimateProposal extends ProposalView {
+  /** The booked job it is on (owner and office), if any. */
+  jobId: string | null;
+}
+
+export interface EstimateProposals {
+  items: EstimateProposal[];
+  /** How many open or accepted proposals there are in all. */
+  total: number;
+  /** An automatic update will read ServiceMinder: a total not read yet is "being read" (else "not known"). */
+  updating: boolean;
+  error: string | null;
+}
+
+/**
+ * The open and accepted proposals ServiceMinder still has (not gone), newest first (owner and office:
+ * every one; an estimator: their visits' customers').
+ */
+export async function loadEstimateProposals(db: Db, limit = 50): Promise<EstimateProposals> {
+  try {
+    const [res, updates] = await Promise.all([
+      db
+        .from('serviceminder_proposals')
+        .select(PROPOSAL_SELECT.replace(/, lines:[^)]*\)/, ''), { count: 'exact' })
+        .or('is_open.is.true,accepted_on.not.is.null')
+        .is('gone_at', null)
+        .order('proposal_date', { ascending: false, nullsFirst: false })
+        .order('id', { ascending: false })
+        .limit(limit),
+      loadUpdatesRead(db),
+    ]);
+    const updating = updates.updating;
+    if (res.error) return { items: [], total: 0, updating, error: res.error.message };
+    const rows = z.array(proposalRow).safeParse(res.data);
+    if (!rows.success) return { items: [], total: 0, updating, error: 'Unexpected proposal data from the server.' };
+    const views = rows.data.map(toView);
+    const jobs = new Map<number, string>();
+    if (views.length) {
+      // The job it is on (ServiceMinder's record or the office's choice): the one it is counted on first.
+      const on = await db
+        .from('serviceminder_job_listed')
+        .select('job_id, proposal_id, in_total')
+        .in(
+          'proposal_id',
+          views.map((v) => v.id),
+        )
+        .in('via', ['root', 'office']);
+      const parsed = z.array(z.object({ job_id: z.guid(), proposal_id: bigId, in_total: z.boolean() })).safeParse(on.data ?? []);
+      if (!on.error && parsed.success) {
+        for (const r of [...parsed.data].sort((a, b) => Number(b.in_total) - Number(a.in_total))) if (!jobs.has(r.proposal_id)) jobs.set(r.proposal_id, r.job_id);
+      }
+    }
+    return { items: views.map((v) => ({ ...v, jobId: jobs.get(v.id) ?? null })), total: Math.max(res.count ?? views.length, views.length), updating, error: null };
+  } catch (e) {
+    return { items: [], total: 0, updating: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The Schedule page's status line
+// ---------------------------------------------------------------------------
+
+export async function loadProposalStatus(db: Db): Promise<ProposalStatus | null> {
+  try {
+    const r = await db.from('serviceminder_proposal_sync').select(PROPOSAL_SYNC_COLUMNS).eq('source', 'serviceminder').maybeSingle();
+    return r.error ? null : parseProposalStatus(r.data);
+  } catch {
+    return null;
+  }
+}

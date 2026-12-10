@@ -13,9 +13,12 @@
 # reads, in the same order (columns are only appended), and main's crew app queries run on it as a
 # crew member and as the office. The checks the release runs on production after the migration are
 # run here too (8 jobs, one per booked install, every appointment and quote row the same, md5 for
-# md5). Then the first automatic update from ServiceMinder over those bookings, as the server runs it
-# (rolled back): the same bookings change no appointment and no job. Then every SQL test on that
-# database (the made-up bookings taken out first). Every database made here is dropped.
+# md5; with ServiceMinder not connected yet, none of them is being read, asks or is sold). Then the
+# first automatic update from ServiceMinder over those bookings, as the server runs it
+# (rolled back): the same bookings change no appointment and no job; and its first read of the
+# proposals (rolled back): the proposal ServiceMinder says the first install was booked from is on that
+# job, at its total, and no appointment, quote or job changes. Then every SQL test on that database
+# (the made-up bookings taken out first). Every database made here is dropped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${OUT:-$(mktemp -d)}"
@@ -190,6 +193,53 @@ SM_FN=$(q $A "select has_any_column_privilege('authenticated', 'serviceminder_co
                   or not has_function_privilege('service_role', 'appointments_apply_sync(jsonb, jsonb, boolean, jsonb)', 'execute')")
 if [ "$SM_FN" != f ]; then echo "  SERVICEMINDER SYNC FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
 echo "  the ServiceMinder key: the service role only; the sync's claim, finish and apply: the service role only"
+# ServiceMinder proposals (20261207000001_serviceminder_proposals.sql): the public has nothing;
+# signed-in users only read (RLS and the views decide what: never a crew, never the customer's link
+# but for the owner and the office); only the server saves proposals, where each booking came from
+# (the roots) and records a read; the office's one tap goes through its own functions; no trigger on
+# jobs or bookings, and nothing the earlier drafts made (Koala's own links) is left.
+if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'serviceminder_proposals'")" ]; then
+  PR_TABLES='(serviceminder_proposals|serviceminder_proposal_lines|serviceminder_proposal_urls|serviceminder_proposal_sync|serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_job_listed|serviceminder_job_offers|serviceminder_job_summary|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting|crew_serviceminder_scope_view)'
+  PR_PRIVATE='(serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting)'
+  echo "  proposal tables and views grants (anon must not be listed; authenticated only reads, and never the roots, the choices or the private views):"
+  grep -E " $PR_TABLES " "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
+  if grep -qE "^anon $PR_TABLES " "$OUT/2-second.grants.txt"; then echo "  PROPOSALS GRANTED TO THE PUBLIC"; exit 1; fi
+  if grep -qE "^authenticated $PR_TABLES .*(INSERT|UPDATE|DELETE|TRUNCATE)" "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS CAN WRITE PROPOSALS"; exit 1; fi
+  if grep -qE "^authenticated $PR_PRIVATE " "$OUT/2-second.grants.txt"; then echo "  SIGNED-IN USERS READ THE ROOTS, THE CHOICES OR A PRIVATE VIEW"; exit 1; fi
+  PR_FN=$(q $A "select has_function_privilege('authenticated', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_proposals_finish(uuid, jsonb)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_proposals_claim(uuid, integer)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_proposals_release(uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_proposals_run_holds(uuid)', 'execute')
+                    or has_function_privilege('authenticated', 'serviceminder_roots_apply(uuid, jsonb)', 'execute')
+                    or has_function_privilege('anon', 'serviceminder_office_choose(uuid, bigint)', 'execute')
+                    or has_function_privilege('anon', 'serviceminder_office_remove(uuid, uuid)', 'execute')
+                    or not has_function_privilege('authenticated', 'serviceminder_office_choose(uuid, bigint)', 'execute')
+                    or not has_function_privilege('authenticated', 'serviceminder_office_remove(uuid, uuid)', 'execute')
+                    or not has_function_privilege('service_role', 'serviceminder_proposals_apply(uuid, jsonb, jsonb)', 'execute')
+                    or not has_function_privilege('service_role', 'serviceminder_roots_apply(uuid, jsonb)', 'execute')
+                    or not has_function_privilege('service_role', 'serviceminder_proposals_claim(uuid, integer)', 'execute')")
+  if [ "$PR_FN" != f ]; then echo "  PROPOSAL FUNCTIONS CALLABLE BY THE WRONG ROLE"; exit 1; fi
+  echo "  serviceminder_proposals_apply, _finish, _claim, _release and serviceminder_roots_apply: the service role only; serviceminder_office_choose and _remove: signed-in users only (owner and office, checked inside)"
+  if [ "$(q $A "select count(*) from pg_trigger t join pg_proc p on p.oid = t.tgfoid where not t.tgisinternal and p.proname like 'serviceminder%'")" != 0 ]; then echo "  A PROPOSAL TRIGGER EXISTS"; exit 1; fi
+  echo "  no proposal trigger: a job's proposals are views over the bookings it holds"
+  GONE=$(q $A "select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname in ('serviceminder_proposal_links', 'serviceminder_booking_installs', 'serviceminder_job_proposals', 'serviceminder_job_sold', 'serviceminder_job_sold_base', 'serviceminder_job_links')")
+  GONE_FN=$(q $A "select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('serviceminder_relink', 'serviceminder_job_choice', 'serviceminder_link_days', 'serviceminder_link_candidates', 'serviceminder_link_pick', 'serviceminder_link_earlier', 'serviceminder_link_may_take', 'serviceminder_installs_note', 'serviceminder_customer_installs', 'serviceminder_customer_jobs', 'serviceminder_job_bookings', 'serviceminder_job_booking', 'serviceminder_job_installs', 'serviceminder_install', 'serviceminder_install_sold', 'serviceminder_job_house', 'serviceminder_sale_counts', 'serviceminder_link_at_house', 'serviceminder_proposal_links_house')")
+  if [ "$GONE" != 0 ] || [ "$GONE_FN" != 0 ]; then echo "  KOALA'S OWN LINK RULES ARE STILL THERE"; exit 1; fi
+  echo "  none of Koala's own link rules is left (no links table, no relink, no install notes)"
+  echo "  the checks the release runs on production after the migration (expected: 0, 0, 0, 0, 1 never read, f, 0 of 8):"
+  q $A "select 'serviceminder_proposals: ' || count(*) from serviceminder_proposals"
+  q $A "select 'serviceminder_proposal_lines: ' || count(*) from serviceminder_proposal_lines"
+  q $A "select 'serviceminder_appointment_roots: ' || count(*) from serviceminder_appointment_roots"
+  q $A "select 'serviceminder_job_choices: ' || count(*) from serviceminder_job_choices"
+  q $A "select 'serviceminder_proposal_sync: ' || count(*) || ' ' || coalesce(max(last_status), 'never read') from serviceminder_proposal_sync"
+  # ServiceMinder is not connected on production yet (no key saved): no update reads it, so no job is
+  # "being read", asks the office or is offered anything; the jobs show as before this release.
+  q $A "select 'an update will read ServiceMinder: ' || serviceminder_updates_read()"
+  IDLE=$(q $A "select count(*) filter (where reading or links_reading or asks or sold_total is not null or not_read is not null) || ' of ' || count(*) from serviceminder_job_summary")
+  echo "  jobs being read, asking or sold before ServiceMinder is connected: $IDLE"
+  if [ "$IDLE" != "0 of 8" ] || [ "$(q $A "select count(*) from serviceminder_job_offers")" != 0 ]; then echo "  A JOB IS BEING READ OR ASKS BEFORE SERVICEMINDER IS CONNECTED"; exit 1; fi
+fi
 # Satellite lookups (20261202000001_roof_lookup_choices.sql): the public has nothing; signed-in users
 # read (RLS decides which) and update only the house check and the choices; only the server writes the rest.
 echo "  roof_lookups grants (anon must not be listed; authenticated reads, and updates only confirmed_at, confirmed_by, choices):"
@@ -267,6 +317,50 @@ SQL
   if ! echo "$SEEN" | grep -qx "jobs after: $JOBS_BEFORE"; then echo "  THE FIRST UPDATE WOULD CHANGE A JOB (before: $JOBS_BEFORE)"; exit 1; fi
   if [ "${JOBS_BEFORE%%:*}" != 8 ]; then echo "  NOT 8 JOBS: $JOBS_BEFORE"; exit 1; fi
   echo "  the first update finds the 10 bookings as the import left them: no appointment and no job changes, still 8 jobs"
+fi
+
+# The first read of the proposals (20261207000001_serviceminder_proposals.sql), as the server makes it
+# while an update holds the lock, over the same bookings: ServiceMinder names the proposal the first
+# booked install was booked from (its RootProposalId) and none for the others; the owner's sample
+# numbers (4,510.00) for that proposal. It is on that job only, at its total; the others ask the office
+# only if their customer has an accepted proposal (none here); no appointment, quote, job or booking
+# changes. Rolled back.
+if [ -n "$(q $A "select 1 from pg_proc where proname = 'serviceminder_roots_apply'")" ] && [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
+  echo "== the first read of the proposals over production's bookings (rolled back)"
+  ROWS_MD5="select md5(coalesce((select string_agg(row_to_json(a)::text, ',' order by a.id) from appointments a), '') || coalesce((select string_agg(row_to_json(x)::text, ',' order by x.id) from quotes x), '') || coalesce((select string_agg(row_to_json(j)::text, ',' order by j.id) from jobs j), '') || coalesce((select string_agg(row_to_json(b)::text, ',' order by b.appointment_id) from job_bookings b), ''))"
+  ROWS_BEFORE=$(q $A "$ROWS_MD5")
+  PSEEN=$(psql "$(url $A)" -qAt -v ON_ERROR_STOP=1 <<SQL
+begin;
+update appointment_sync_state set connected = true, auto_sync = true, running_since = null, run_id = null, last_status = null, last_error_kind = null where source = 'serviceminder';
+set local role service_role;
+select set_config('rel.run', appointment_sync_claim('now', 0, 0, 300)::text, true) is not null;
+select 'roots: ' || serviceminder_roots_apply(current_setting('rel.run')::uuid,
+  (select jsonb_agg(jsonb_build_object('appointment_id', a.external_id, 'root_proposal_id', case when a.external_id = '90000001' then 70001 else 0 end) order by a.external_id)
+     from appointments a where split_part(a.source, '.', 1) = 'serviceminder'))::text;
+select serviceminder_proposals_apply(current_setting('rel.run')::uuid, jsonb_build_array(jsonb_build_object(
+  'id', 70001, 'contact_id', '80000001', 'customer_name', 'Release Customer 1', 'street', '1 Example Rd', 'city', 'Newark', 'state', 'DE', 'zip', '19801',
+  'proposal_date', '2026-11-15', 'status', 'Accepted', 'accepted_on', '2026-11-20', 'is_open', false, 'title', 'Release proposal',
+  'service_name', 'Residential Retrofit', 'service_price', 0, 'tax', 0, 'total', 4510.00, 'head_hash', md5('release proposal'),
+  'lines', (select jsonb_agg(jsonb_build_object('line_no', i - 1, 'part_name', p, 'line_total', t, 'quantity', 1, 'unit_price', t, 'counted', true,
+                                                'raw', jsonb_build_object('UnitPrice', t, 'UnitCost', 1)) order by i)
+              from unnest(array['Fiberglass', 'Insulation Removal and Disposal', 'Home Air Sealing', 'Sales', 'Closed Cell 2" LP', 'Closed Cell 2" LP',
+                                'Air Seal Rebate', 'R-30 Rebate', 'Rim Joist Rebate', 'Foundation Wall Rebate', 'Sales'],
+                          array[2700, 1600, 1850, 60, 600, 1200, -900, -1100, -200, -600, -700]::numeric[]) with ordinality u(p, t, i)))), '{}') - 'no_longer_open';
+reset role;
+select 'on jobs: ' || count(*) || ' ' || string_agg(l.via || ':' || l.in_total || ':' || (a.external_id), ',')
+  from serviceminder_job_listed l join job_bookings b on b.job_id = l.job_id join appointments a on a.id = b.appointment_id;
+select 'sold: ' || string_agg(s.sold_total::text, ',') || ' asking: ' || (select count(*) from serviceminder_job_summary where asks) from serviceminder_job_summary s where s.sold_total is not null;
+select 'total: ' || total || ' lines: ' || (select count(*) from serviceminder_proposal_lines) || ' with a cost: ' || (select count(*) from serviceminder_proposal_lines where raw::text ilike '%cost%') from serviceminder_proposals;
+select 'rows: ' || ($ROWS_MD5);
+rollback;
+SQL
+)
+  echo "$PSEEN" | sed 's/^/  /'
+  if ! echo "$PSEEN" | grep -qx 'on jobs: 1 root:true:90000001'; then echo "  THE FIRST READ DID NOT PUT THE PROPOSAL ON THE JOB BOOKED FROM IT"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'sold: 4510.00 asking: 0'; then echo "  THE SOLD PRICE IS WRONG, OR A JOB ASKS FOR NOTHING TO CHOOSE"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'total: 4510.00 lines: 11 with a cost: 0'; then echo "  THE PROPOSAL'S TOTAL, LINES OR COST ARE WRONG"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx "rows: $ROWS_BEFORE"; then echo "  THE FIRST READ OF THE PROPOSALS CHANGED AN APPOINTMENT, QUOTE, JOB OR BOOKING"; exit 1; fi
+  echo "  the first read puts the proposal on the job ServiceMinder says was booked from it at 4,510.00, keeps no cost, and changes no appointment, quote, job or booking"
 fi
 
 # The made-up bookings out again (the SQL tests import December bookings of their own), and the

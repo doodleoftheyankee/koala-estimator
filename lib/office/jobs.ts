@@ -100,7 +100,7 @@ export function sortByCompletion<T extends { completedAt: string | null }>(jobs:
 }
 
 /** The figures over the list: count and signed work for each open stage, from the listed jobs. */
-export function jobKpis(rows: ReadonlyArray<{ stage: JobStage; price: number | null }>): Record<OpenStage, MoneyGroup> {
+export function jobKpis(rows: ReadonlyArray<{ stage: JobStage; price: number | null; pricedElsewhere?: boolean }>): Record<OpenStage, MoneyGroup> {
   const of = (s: OpenStage) => moneyGroup(rows.filter((r) => r.stage === s));
   return { to_schedule: of('to_schedule'), needs_check: of('needs_check'), in_progress: of('in_progress'), scheduled: of('scheduled') };
 }

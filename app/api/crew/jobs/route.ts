@@ -9,6 +9,12 @@
 // Crews see a job once it has a date or has started (owner decision 6). A phone still running the
 // app from before bookings were jobs (no x-koala-crew-app header) gets a booked job's booking in
 // its notes (lib/jobs/crewBooked.ts forOlderCrewApp).
+//
+// The scope sold in ServiceMinder (crew_serviceminder_scope_view: part, quantity and description of
+// each line of the job's proposals in scope, no price, the hidden lines left out; on a job of two
+// crews, what the signed-in crew's own bookings bring, as its card has its own days) comes on each job
+// (soldScope); a phone on an app that does not show it (no x-koala-crew-scope header) gets it in the
+// notes it shows (lib/jobs/crewScope.ts). Not being able to read it never costs the crew its jobs.
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { recentCutoffIso } from '@/lib/jobs/dates';
@@ -24,6 +30,7 @@ import {
   type ActualDbRow,
   type CrewJobsResponse,
 } from '@/lib/jobs/crew';
+import { CREW_SCOPE_VIEW_COLUMNS, crewScopeRowSchema, readsSoldScope, withSoldScope, type CrewScopeRow } from '@/lib/jobs/crewScope';
 import { authorize } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 
@@ -63,8 +70,17 @@ export async function GET(request: Request) {
   const bookedRows = z.array(crewBookedViewRowSchema).safeParse(bookedView.data);
   if (!rows.success || !bookedRows.success) return NextResponse.json({ error: 'Unexpected job data from the server.' }, { status: 500 });
   // A phone still running the app from before bookings were jobs gets a booking's words in the notes.
-  const jobs = crewJobsFor(withBookedJobs(groupViewRows(rows.data), bookedRows.data), { readsBookings: readsBookings(request.headers) });
-  const ids = jobs.map((j) => j.jobId);
+  const booked = crewJobsFor(withBookedJobs(groupViewRows(rows.data), bookedRows.data), { readsBookings: readsBookings(request.headers) });
+  const ids = booked.map((j) => j.jobId);
+
+  // The scope sold in ServiceMinder (no price). Unreadable: the jobs as they are.
+  let scopeRows: CrewScopeRow[] = [];
+  if (ids.length) {
+    const sc = await supabase.from('crew_serviceminder_scope_view').select(CREW_SCOPE_VIEW_COLUMNS).in('job_id', ids).limit(5000);
+    const parsed = sc.error ? null : z.array(crewScopeRowSchema).safeParse(sc.data);
+    if (parsed?.success) scopeRows = parsed.data;
+  }
+  const jobs = withSoldScope(booked, scopeRows, { readsScope: readsSoldScope(request.headers) });
 
   // crew_actuals_view: the crew's own jobs' rows (verified ones too), never costs.
   let actuals: ActualDbRow[] = [];

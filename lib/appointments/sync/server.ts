@@ -8,12 +8,20 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { after } from 'next/server';
 import { serverEnv } from '@/lib/env';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { supabaseProposalStore } from '@/lib/proposals/sync';
 import { SOURCE } from '../serviceminder';
 import { runServiceMinderSync, supabaseSyncStore, type RunDeps } from './run';
 import { parseSyncState, SYNC_STATE_COLUMNS, type SyncStatus } from './status';
 
 export function productionSyncDeps(): RunDeps {
-  return { store: supabaseSyncStore(createAdminClient()), apiBase: serverEnv.serviceMinderApiUrl(), keySecret: serverEnv.serviceMinderKeySecret() };
+  const db = createAdminClient();
+  return {
+    store: supabaseSyncStore(db),
+    apiBase: serverEnv.serviceMinderApiUrl(),
+    keySecret: serverEnv.serviceMinderKeySecret(),
+    // ServiceMinder's proposals, read in the same update (lib/proposals/sync.ts).
+    proposals: { store: supabaseProposalStore(db) },
+  };
 }
 
 /** This server asks the database whether an update is due at most once a minute. */

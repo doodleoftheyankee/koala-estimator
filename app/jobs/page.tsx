@@ -6,7 +6,7 @@ import { FilterChips, KpiStrip, ROW_LINK, TABLE, type KpiItem } from '@/componen
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { formatDateTime, formatMoney, formatShortDateTime, num, plural } from '@/lib/format';
-import { dayLabel, nyDate } from '@/lib/jobs/dates';
+import { dayLabel, formatYmd, nyDate } from '@/lib/jobs/dates';
 import { signedOption } from '@/lib/jobs/office';
 import { BOOKED_TAG } from '@/lib/jobs/booked';
 import type { BookingFlag } from '@/lib/jobs/crew';
@@ -29,6 +29,7 @@ import {
   type OpenStage,
 } from '@/lib/office/jobs';
 import type { MoneyGroup } from '@/lib/office/figures';
+import { loadJobsSold, type JobSoldSummary } from '@/lib/proposals/data';
 import { loadJobList, loadWaiting, type JobListItem } from './data';
 import { WaitingSection } from './Waiting';
 
@@ -46,6 +47,31 @@ interface Row {
   booked: boolean;
   /** No quote signed in Koala yet. */
   noQuote: boolean;
+  /** Its price is what the customer accepted in ServiceMinder (no quote in Koala). */
+  soldInServiceMinder: boolean;
+  /** Sold in ServiceMinder, its total still being read (no quote in Koala). */
+  totalBeingRead: boolean;
+  /** ServiceMinder names no proposal for this job and the customer has accepted ones: the office chooses on the job. */
+  proposalToChoose: boolean;
+  /**
+   * Sold in ServiceMinder, its proposals counted on the customer's other job (counted once): that
+   * job's first day ("Sun, Dec 13"). Never "No quote yet", and not a job without a price.
+   */
+  countedOn: string | null;
+  /** Its price is counted on another row (countedOn): not missing from the figures. */
+  pricedElsewhere: boolean;
+  /** A proposal ServiceMinder says the job was booked from, that it refused to send. */
+  refusedProposal: number | null;
+  /**
+   * A proposal counted on the job whose lines ServiceMinder refused to send (Koala asks again once a
+   * day): the price is the part Koala knows ("Part only"), or "Total not known".
+   */
+  linesRefused: number | null;
+  /**
+   * No update reads ServiceMinder (disconnected, automatic updates off) and a proposal named on the
+   * job was never read: "Total not known", never "being read".
+   */
+  totalNotKnown: boolean;
   bookingFlag: BookingFlag | null;
   /** "Tomorrow · 2.5 days", or null with no start date. */
   when: string | null;
@@ -55,19 +81,30 @@ interface Row {
   completedAt: string | null;
 }
 
-function toRow(j: JobListItem, today: string): Row {
+function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined): Row {
   const option = signedOption({ document: { options: j.docOptions } }, j.signedTier, j.signedPrice);
   const stage = jobStage(j);
   const finished = stage === 'needs_check' || stage === 'verified';
+  // A booked job with no quote in Koala: what its ServiceMinder proposals were sold for (each counted once).
+  const smPrice = !option && j.noQuote && sold?.total != null ? sold.total : null;
+  const countedOn = !option && j.noQuote && smPrice === null && !sold?.reading && sold?.countedOn ? sold.countedOn : null;
   return {
     id: j.id,
     stage,
     customer: j.customer,
     address: j.address,
-    work: option ? option.label : j.noQuote ? (j.service ?? 'Install') : 'Signed option unknown',
-    price: option?.price ?? null,
+    work: option ? option.label : j.noQuote ? (sold?.title ?? j.service ?? 'Install') : 'Signed option unknown',
+    price: option?.price ?? smPrice,
     booked: j.booked,
     noQuote: j.noQuote,
+    soldInServiceMinder: smPrice !== null,
+    totalBeingRead: !option && j.noQuote && !!sold?.reading,
+    proposalToChoose: j.noQuote && !!sold?.toChoose,
+    countedOn: countedOn ? (countedOn.day ? formatYmd(countedOn.day, today) : 'another day') : null,
+    pricedElsewhere: countedOn !== null,
+    refusedProposal: j.noQuote ? (sold?.refused ?? null) : null,
+    linesRefused: !option && j.noQuote ? (sold?.linesRefused ?? null) : null,
+    totalNotKnown: !option && j.noQuote && smPrice === null && !sold?.reading && sold?.notRead != null,
     bookingFlag: j.bookingFlag,
     when: j.scheduledStart
       ? `${dayLabel(j.scheduledStart, today)}${j.scheduledDays ? ` · ${num(j.scheduledDays, 1)} ${j.scheduledDays === 1 ? 'day' : 'days'}` : ''}`
@@ -87,11 +124,21 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   const [{ jobs, partial, error }, waiting] = await Promise.all([loadJobList(db, showAll), loadWaiting(db)]);
   const sm = waiting.followsServiceMinder;
   const today = nyDate(new Date());
-  const rows = jobs.map((j) => toRow(j, today));
+  // What each booked job with no quote in Koala was sold for in ServiceMinder (lib/proposals).
+  const sold = await loadJobsSold(
+    db,
+    jobs.filter((j) => j.booked && j.noQuote).map((j) => j.id),
+  );
+  const rows = jobs.map((j) => toRow(j, today, sold.get(j.id)));
   const groups = byStage(rows);
   groups.needs_check = sortByCompletion(groups.needs_check);
   groups.verified = sortByCompletion(groups.verified);
   const kpis = jobKpis(rows);
+  // Any ServiceMinder sale on the list (a price, one being read, one to choose, ...): before Koala
+  // read a proposal (ServiceMinder not connected yet) the figures say what they said before.
+  const smSales = rows.some(
+    (r) => r.soldInServiceMinder || r.totalBeingRead || r.proposalToChoose || r.pricedElsewhere || r.refusedProposal !== null || r.linesRefused !== null || r.totalNotKnown,
+  );
   const shown = (stage ? [stage] : JOB_STAGES).filter((s) => groups[s].length > 0);
   const openCount = OPEN_STAGES.reduce((n, s) => n + kpis[s].count, 0);
 
@@ -115,7 +162,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         <KpiStrip
           title="Figures for open jobs"
           items={OPEN_STAGES.map((s) => kpiItem(s, kpis[s]))}
-          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? '; a job booked in ServiceMinder has none until its signed quote is on it' : ''}.`}
+          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? (smSales ? '; a job booked in ServiceMinder counts the price of its ServiceMinder proposal (counted once), until a quote signed in Koala is on it' : '; a job booked in ServiceMinder has none until its signed quote is on it') : ''}.`}
         />
       ) : null}
 
@@ -254,7 +301,7 @@ function StageSection({
                 <Schedule row={r} inline />
                 {r.actuals ? <Finished row={r} /> : null}
               </div>
-              <Price price={r.price} noQuote={r.noQuote} />
+              <Price row={r} />
             </div>
           </li>
         ))}
@@ -316,7 +363,7 @@ function StageSection({
                   ) : null}
                 </td>
                 <td className={`${TABLE.td} ${TABLE.tdNum}`}>
-                  <Price price={r.price} noQuote={r.noQuote} />
+                  <Price row={r} />
                 </td>
               </tr>
             ))}
@@ -351,7 +398,7 @@ const FLAG_TAG: Record<BookingFlag, string> = { changed_after_start: 'Booking mo
 
 /** "Booked in ServiceMinder", and what needs the office about the booking (icon + word + colour). */
 function BookingTags({ row: r }: { row: Row }) {
-  if (!r.booked && !r.bookingFlag) return null;
+  if (!r.booked && !r.bookingFlag && !r.proposalToChoose && r.refusedProposal === null && r.linesRefused === null) return null;
   return (
     <span className="mt-1 flex flex-wrap gap-1.5">
       {r.booked ? (
@@ -362,6 +409,21 @@ function BookingTags({ row: r }: { row: Row }) {
       {r.bookingFlag ? (
         <Tag tone="warn" icon={TriangleAlert} wrap>
           {FLAG_TAG[r.bookingFlag]}
+        </Tag>
+      ) : null}
+      {r.proposalToChoose ? (
+        <Tag tone="warn" icon={TriangleAlert} wrap>
+          Choose the proposal
+        </Tag>
+      ) : null}
+      {r.refusedProposal !== null ? (
+        <Tag tone="warn" icon={TriangleAlert} wrap>
+          {`ServiceMinder refused to send proposal #${r.refusedProposal}`}
+        </Tag>
+      ) : null}
+      {r.linesRefused !== null ? (
+        <Tag tone="warn" icon={TriangleAlert} wrap>
+          {`ServiceMinder refused to send proposal #${r.linesRefused}'s lines`}
         </Tag>
       ) : null}
     </span>
@@ -384,12 +446,45 @@ function Finished({ row: r }: { row: Row }) {
   );
 }
 
-function Price({ price, noQuote = false }: { price: number | null; noQuote?: boolean }) {
-  if (price === null) return <span className="text-[15px] font-semibold text-ink-3">{noQuote ? 'No quote yet' : 'No price'}</span>;
+function Price({ row: r }: { row: Row }) {
+  const price = r.price;
+  if (price === null && r.countedOn) {
+    // Sold, its price counted once on the customer's other job: said, never "No quote yet". Narrow (it
+    // wraps onto three short lines), so the row's own words and tags keep their width on a phone.
+    return (
+      <span className="inline-flex max-w-32 flex-col items-end gap-1 text-right" data-testid="sold-counted-elsewhere">
+        <span className="text-[15px] leading-snug font-semibold text-ink-2">
+          <span className="sr-only">Sold in ServiceMinder. </span>
+          Counted on the job of <span className="whitespace-nowrap">{r.countedOn}</span>
+        </span>
+        <span aria-hidden="true" className="sign-label text-ink-2 [--sign-size:11px]">
+          ServiceMinder
+        </span>
+      </span>
+    );
+  }
+  if (price === null) {
+    const why = r.totalBeingRead ? 'Total being read' : r.linesRefused !== null || r.totalNotKnown ? 'Total not known' : r.noQuote ? 'No quote yet' : 'No price';
+    return <span className="text-[15px] font-semibold text-ink-3">{why}</span>;
+  }
+  // A price signed in Koala: as before proposals were read.
+  if (!r.soldInServiceMinder) {
+    return (
+      <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
+        <span className="sr-only">Signed price </span>
+        {formatMoney(price)}
+      </span>
+    );
+  }
   return (
-    <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
-      <span className="sr-only">Signed price </span>
-      {formatMoney(price)}
+    <span className="inline-flex flex-col items-end gap-1" data-testid="sold-in-serviceminder-price">
+      <span className="gauge-m text-[22px] whitespace-nowrap text-ink">
+        <span className="sr-only">{r.linesRefused !== null ? 'Sold in ServiceMinder, the part known: ' : 'Sold in ServiceMinder for '}</span>
+        {formatMoney(price)}
+      </span>
+      <span aria-hidden="true" className="sign-label text-ink-2 [--sign-size:11px]">
+        {r.linesRefused !== null ? 'Part only' : 'ServiceMinder'}
+      </span>
     </span>
   );
 }

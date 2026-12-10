@@ -1,0 +1,92 @@
+// The scope sold in ServiceMinder on the crew's phone: each job's lines in order (the sold proposal,
+// its bundled ones, its change orders), words without any price; the app that shows it gets it on
+// the job, an app that does not gets it in the notes it shows; a job with none is left as it is.
+import { describe, expect, it } from 'vitest';
+import type { CrewJob } from './crew';
+import { readsSoldScope, scopeByJob, withSoldScope, type CrewScopeRow } from './crewScope';
+
+const JOB = '00000000-0000-4000-8000-0000000000a1';
+const OTHER = '00000000-0000-4000-8000-0000000000a2';
+const row = (over: Partial<CrewScopeRow>): CrewScopeRow => ({ job_id: JOB, proposal_id: 70001, sort: 0, line_no: 0, part: 'Fiberglass', quantity: 1, description: null, ...over });
+
+const job = (id: string, notes: CrewJob['notes'] = { estimator: null, office: null }): Omit<CrewJob, 'actuals' | 'verified'> => ({
+  jobId: id,
+  status: 'scheduled',
+  scheduledStart: '2026-12-10',
+  scheduledDays: 1,
+  startedAt: null,
+  completedAt: null,
+  address: { street: '11 Madeup Blvd', city: 'Testville', zip: '19003', lat: null, lng: null },
+  customer: { name: 'Drew Sample', phone: null },
+  signedTier: null,
+  areas: [],
+  notes,
+});
+
+const ROWS: CrewScopeRow[] = [
+  row({ proposal_id: 70002, sort: 2, line_no: 0, part: 'Closed Cell 2" LP', description: 'Extra rim joists 20LNFT' }),
+  row({ line_no: 1, part: 'Insulation Removal and Disposal', description: 'Remove the old insulation 1050SQFT for 1600.00' }),
+  row({ line_no: 0, part: 'Fiberglass', description: 'Install fiberglass blown-in to R-49 1050SQFT ($2,700)' }),
+  row({ proposal_id: 70003, sort: 1, line_no: 0, part: 'Baffles', description: null }),
+  row({ job_id: OTHER, part: 'Spray Foam Walls' }),
+  row({ line_no: 9, part: '$2,700', description: '' }),
+];
+
+describe('scopeByJob', () => {
+  it('puts each job\'s lines in order, words without any price, and drops a line with nothing left', () => {
+    expect(scopeByJob(ROWS).get(JOB)).toEqual([
+      { part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT' },
+      { part: 'Insulation Removal and Disposal', quantity: 1, description: 'Remove the old insulation 1050SQFT for' },
+      { part: 'Baffles', quantity: 1, description: null },
+      { part: 'Closed Cell 2" LP', quantity: 1, description: 'Extra rim joists 20LNFT' },
+    ]);
+  });
+});
+
+describe('withSoldScope', () => {
+  it('puts the scope on the job for the app that shows it', () => {
+    const [a, b, c] = withSoldScope([job(JOB), job(OTHER), job('00000000-0000-4000-8000-0000000000a3')], ROWS, { readsScope: true });
+    expect(a!.soldScope).toHaveLength(4);
+    expect(b!.soldScope).toEqual([{ part: 'Spray Foam Walls', quantity: 1, description: null }]);
+    expect(c).not.toHaveProperty('soldScope');
+  });
+
+  it('gives an app that does not show it the scope in the notes it shows, after what is there', () => {
+    const [a] = withSoldScope([job(JOB, { estimator: 'From the ServiceMinder booking: Residential Retrofit', office: 'Gate code at the office' })], ROWS, { readsScope: false });
+    expect(a).not.toHaveProperty('soldScope');
+    expect(a!.notes).toEqual({
+      estimator:
+        'From the ServiceMinder booking: Residential Retrofit\n\nScope sold in ServiceMinder:\n- Fiberglass: 1,050 sq ft. Install fiberglass blown-in to R-49 1050SQFT\n- Insulation Removal and Disposal: 1,050 sq ft. Remove the old insulation 1050SQFT for\n- Baffles\n- Closed Cell 2" LP: 20 linear ft. Extra rim joists 20LNFT',
+      office: 'Gate code at the office',
+    });
+    expect(JSON.stringify(a)).not.toMatch(/\$|2700|1600\.00/);
+  });
+
+  // The owner's sample with an accepted change order taking the crawl space walls off: the view leaves
+  // that line of work out and says what was taken off (taken_off), with no amount.
+  const TAKEN = [
+    row({ line_no: 5, part: 'Closed Cell 2" LP', description: 'Closed cell foam on the basement rim joists 130LNFT' }),
+    row({ proposal_id: 70004, sort: 2, line_no: 0, part: 'Taken off: Closed Cell 2" LP', description: 'Take off: closed cell foam on the crawl space walls 210SQFT', taken_off: true }),
+  ];
+
+  it('marks what a change order took off for the app that shows the scope', () => {
+    const [a] = withSoldScope([job(JOB)], TAKEN, { readsScope: true });
+    expect(a!.soldScope).toEqual([
+      { part: 'Closed Cell 2" LP', quantity: 1, description: 'Closed cell foam on the basement rim joists 130LNFT' },
+      { part: 'Taken off: Closed Cell 2" LP', quantity: 1, description: 'Take off: closed cell foam on the crawl space walls 210SQFT', takenOff: true },
+    ]);
+  });
+
+  it('says what was taken off in the notes of an app that does not show the scope, never a price', () => {
+    const [a] = withSoldScope([job(JOB)], TAKEN, { readsScope: false });
+    expect(a!.notes?.estimator).toBe(
+      'Scope sold in ServiceMinder:\n- Closed Cell 2" LP: 130 linear ft. Closed cell foam on the basement rim joists 130LNFT\n- Taken off: Closed Cell 2" LP: 210 sq ft. Take off: closed cell foam on the crawl space walls 210SQFT',
+    );
+    expect(JSON.stringify(a)).not.toMatch(/\$|1200|\.00/);
+  });
+
+  it('knows the app that shows it by its header', () => {
+    expect(readsSoldScope(new Headers({ 'x-koala-crew-scope': 'serviceminder' }))).toBe(true);
+    expect(readsSoldScope(new Headers({ 'x-koala-crew-app': 'bookings' }))).toBe(false);
+  });
+});
