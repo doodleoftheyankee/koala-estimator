@@ -536,3 +536,72 @@ describe('cleanMessage', () => {
     expect(cleanMessage('', CREDS)).toBeNull();
   });
 });
+
+// ServiceMinder documents the download's id as DownloadId. A live answer that Koala could not read
+// (production, Dec 10) made every update fall back to the appointment list. These are the shapes an
+// API like it sends, read the same way; an answer that holds no id says what it looked like (field
+// names and types, never a value) so the next update's status line shows what to read.
+describe('the answer to the download request', () => {
+  const reshaped = (shape: (id: string) => { body: string; type: string }): typeof fetch => async (url, init) => {
+    const res = await fetch(url, init);
+    if (!String(url).endsWith('/api/download/startdownload')) return res;
+    const o = (await res.json()) as { DownloadId?: string; ResultCode?: number };
+    if (!o.DownloadId) return new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
+    const { body, type } = shape(o.DownloadId);
+    return new Response(body, { headers: { 'content-type': type } });
+  };
+  const via = async (f: typeof fetch) => {
+    const c = clock();
+    return fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f });
+  };
+  const json = 'application/json; charset=utf-8';
+
+  it.each([
+    ['camelCase fields', (id: string) => ({ body: JSON.stringify({ resultCode: 0, message: null, downloadId: id }), type: json })],
+    ['the id wrapped one level in', (id: string) => ({ body: JSON.stringify({ ResultCode: 0, Data: { DownloadId: id } }), type: json })],
+    ['the bare id as a JSON string', (id: string) => ({ body: JSON.stringify(id), type: json })],
+    ['the bare id as plain text', (id: string) => ({ body: id, type: 'text/plain' })],
+    ['an Id field', (id: string) => ({ body: JSON.stringify({ ResultCode: 0, Id: id }), type: json })],
+  ])('%s: the download is used', async (_name, shape) => {
+    const o = ok(await via(reshaped(shape)));
+    expect(o).toMatchObject({ via: 'download', complete: true, downloadProblem: null });
+    expect(calls('/api/download/getdownload')[0]!.body.DownloadId).toBe('DL-1');
+  });
+
+  it('an answer with no id: the list is read, and the status says what the answer held (names and types only)', async () => {
+    const o = ok(await via(reshaped(() => ({ body: JSON.stringify({ ResultCode: 0, Message: 'secret words', Queued: true, Position: 3 }), type: json }))));
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Message (string), Queued (boolean), Position (number) (application/json)');
+    expect(o.downloadProblem?.message).not.toContain('secret words');
+  });
+
+  it('an answer that is no JSON and no id: says how long it was and what it was labelled, never what it said', async () => {
+    const o = ok(await via(reshaped(() => ({ body: '<html>Please sign in</html>', type: 'text/html' }))));
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem?.message).toContain('it sent text of 27 characters (text/html)');
+    expect(o.downloadProblem?.message).not.toContain('sign in');
+  });
+
+  it('a camelCase status answer: ready is read in any letter case', async () => {
+    const f: typeof fetch = async (url, init) => {
+      const res = await fetch(url, init);
+      if (!String(url).endsWith('/api/download/downloadstatus')) return res;
+      const o = (await res.json()) as Record<string, unknown>;
+      return new Response(JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k[0]!.toLowerCase() + k.slice(1), v]))), { headers: { 'content-type': json } });
+    };
+    const o = ok(await via(f));
+    expect(o).toMatchObject({ via: 'download', complete: true });
+  });
+
+  it('an error sent in camelCase is still an error', async () => {
+    const f: typeof fetch = async (url, init) => {
+      if (String(url).endsWith('/api/download/startdownload')) {
+        return new Response(JSON.stringify({ resultCode: 1, message: 'The user does not have access to Reports.' }), { headers: { 'content-type': json } });
+      }
+      return fetch(url, init);
+    };
+    const o = ok(await via(f));
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem?.message).toMatch(/Reports/);
+  });
+});

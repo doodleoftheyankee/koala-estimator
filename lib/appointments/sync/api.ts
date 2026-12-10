@@ -256,8 +256,8 @@ async function post(deps: Required<ApiDeps>, path: string, body: Record<string, 
   }
   if (json && typeof json === 'object' && !Array.isArray(json)) {
     const o = json as Record<string, unknown>;
-    if (failedCode(o.ResultCode)) {
-      const m = cleanMessage(o.Message, creds);
+    if (failedCode(anyCase(o, 'ResultCode'))) {
+      const m = cleanMessage(anyCase(o, 'Message'), creds);
       const kind = classify(m, where);
       return { ok: false, error: { kind, message: errorWords(kind, m, where) } };
     }
@@ -265,10 +265,68 @@ async function post(deps: Required<ApiDeps>, path: string, body: Record<string, 
   return { ok: true, json, text, type, head: bytes.subarray(0, 8) };
 }
 
-const notJson = (what: string): ServiceMinderError => ({
+const notJson = (what: string, shape?: string): ServiceMinderError => ({
   kind: 'unavailable',
-  message: `${SM}'s answer to the ${what} could not be read (not what its API sends). Koala tries again later.`,
+  message: `${SM}'s answer to the ${what} could not be read (not what its API sends${shape ? `: it sent ${shape}` : ''}). Koala tries again later.`,
 });
+
+/**
+ * What an answer looked like, for the status line when it could not be read: its kind and, for a JSON
+ * object, its field names and their types. Never a value (no id, no name, no key).
+ */
+export function answerShape(answer: { json: unknown; text: string; type: string }): string {
+  const label = answer.type.split(';')[0]!.trim().toLowerCase() || 'no content type';
+  const kind = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v);
+  const j = answer.json;
+  if (j === undefined) return `${answer.text.trim() === '' ? 'nothing' : `text of ${answer.text.length} characters`} (${label})`;
+  if (j && typeof j === 'object' && !Array.isArray(j)) {
+    const keys = Object.entries(j as Record<string, unknown>).slice(0, 12).map(([k, v]) => `${k.replace(/[^A-Za-z0-9_]/g, '').slice(0, 40)} (${kind(v)})`);
+    return `JSON with ${keys.length ? keys.join(', ') : 'no fields'} (${label})`;
+  }
+  return `JSON ${kind(j)} (${label})`;
+}
+
+/** A field of a JSON object by its name in any letter case (ServiceMinder documents DownloadId; an answer may say downloadId). */
+function anyCase(o: Record<string, unknown>, ...names: string[]): unknown {
+  for (const name of names) if (name in o) return o[name];
+  const want = new Set(names.map((n) => n.toLowerCase()));
+  for (const [k, v] of Object.entries(o)) if (want.has(k.toLowerCase())) return v;
+  return undefined;
+}
+
+/**
+ * The id of the download ServiceMinder started: its DownloadId (in any letter case, at the top or one
+ * level in, as some APIs wrap their answer), or the bare id it sent (a JSON string or number, or plain
+ * text that is one word with a digit in it). Null when the answer holds none.
+ */
+export function downloadIdOf(answer: { json: unknown; text: string }): string | null {
+  const id = (v: unknown): string | null => {
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    if (typeof v !== 'string') return null;
+    const t = v.trim();
+    return t !== '' && t.length <= 200 ? t : null;
+  };
+  const pick = (o: Record<string, unknown>) => id(anyCase(o, 'DownloadId', 'DownloadID', 'Download_Id')) ?? id(anyCase(o, 'Id'));
+  const j = answer.json;
+  if (typeof j === 'string' || typeof j === 'number') return id(j);
+  if (j && typeof j === 'object' && !Array.isArray(j)) {
+    const o = j as Record<string, unknown>;
+    const top = pick(o);
+    if (top) return top;
+    for (const v of Object.values(o)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const inner = pick(v as Record<string, unknown>);
+        if (inner) return inner;
+      }
+    }
+    return null;
+  }
+  if (j === undefined) {
+    const t = answer.text.trim().replace(/^"(.*)"$/s, '$1').trim();
+    if (/^(?=.*\d)[A-Za-z0-9._:-]{1,200}$/.test(t)) return t;
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------------------------------------
 // The download
@@ -374,9 +432,10 @@ async function waitReady(deps: Required<ApiDeps>, creds: ServiceMinderCredential
       if (/not found|no such|unknown download|expired/i.test(a.error.message) && a.error.kind === 'refused') return { ready: false, gone: true };
       return { error: a.error };
     }
-    const o = a.json && typeof a.json === 'object' ? (a.json as Record<string, unknown>) : null;
-    if (!o) return { error: notJson('download status') };
-    if (o.Ready === true || o.Ready === 'true' || o.Ready === 1) return { ready: true, records: count(o.Records ?? o.RecordCount) };
+    const o = a.json && typeof a.json === 'object' && !Array.isArray(a.json) ? (a.json as Record<string, unknown>) : null;
+    if (!o) return { error: notJson('download status', answerShape(a)) };
+    const ready = anyCase(o, 'Ready', 'IsReady');
+    if (ready === true || ready === 'true' || ready === 1) return { ready: true, records: count(anyCase(o, 'Records', 'RecordCount')) };
     // A little longer each time: 1 s, 2 s, ... 5 s.
     const wait = Math.min(1000 * (look + 1), 5000);
     if (deps.now() + wait > deadline) return { ready: false, gone: false };
@@ -436,12 +495,11 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
     } else {
       const started = await post(deps, '/api/download/startdownload', { UserId: creds.userId, Kind: 'appointments', ...(rowId > 0 ? { RowId: rowId } : {}), Appointments: scheduled }, creds, 'download');
       if (!started.ok) return pages.length ? partial(`${SM} refused page ${n} of the download: ${started.error.message}`) : { ok: false, error: started.error, pending: null };
-      const o = started.json && typeof started.json === 'object' ? (started.json as Record<string, unknown>) : null;
-      const raw = o?.DownloadId ?? o?.DownloadID ?? o?.Id;
-      if ((typeof raw !== 'string' && typeof raw !== 'number') || String(raw) === '') {
-        return pages.length ? partial(`${SM} gave no download for page ${n}.`) : { ok: false, error: notJson('download request'), pending: null };
+      const raw = downloadIdOf(started);
+      if (raw === null) {
+        return pages.length ? partial(`${SM} gave no download for page ${n}.`) : { ok: false, error: notJson('download request', answerShape(started)), pending: null };
       }
-      id = String(raw);
+      id = raw;
     }
     const w = await waitReady(deps, creds, id, opts.deadline);
     if ('error' in w) return pages.length ? partial(`Page ${n} of the download failed: ${w.error.message}`) : { ok: false, error: w.error, pending: null };
