@@ -41,7 +41,7 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [A, B, C, D]);
-    const plain = { countedOn: null, refused: null, linesRefused: null, notRead: null };
+    const plain = { countedOn: null, refused: null, linesRefused: null, notRead: null, overruled: null };
     expect(out.get(A)).toEqual({ total: 1200, title: 'Crawl space', toChoose: false, reading: false, none: false, ...plain });
     expect(out.get(B)).toEqual({ total: null, title: null, toChoose: true, reading: false, none: false, ...plain });
     expect(out.get(C)).toEqual({ total: 4510, title: 'Attic, basement and crawl space', toChoose: false, reading: false, none: false, ...plain });
@@ -53,7 +53,7 @@ describe('loadJobsSold', () => {
       serviceminder_job_summary: [{ job_id: D, sold_total: null, reading: true, asks: false, no_proposal: null, title: 'Attic, basement and crawl space' }],
     });
     const out = await loadJobsSold(db as never, [D]);
-    expect(out.get(D)).toEqual({ total: null, title: 'Attic, basement and crawl space', toChoose: false, reading: true, none: false, countedOn: null, refused: null, linesRefused: null, notRead: null });
+    expect(out.get(D)).toEqual({ total: null, title: 'Attic, basement and crawl space', toChoose: false, reading: true, none: false, countedOn: null, refused: null, linesRefused: null, notRead: null, overruled: null });
   });
 
   it("says where a job's proposal is counted when it counts on the customer's other job (sold, never 'no quote yet'), and names a root ServiceMinder refused", async () => {
@@ -64,8 +64,8 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [B, C]);
-    expect(out.get(B)).toEqual({ total: null, title: 'Attic and crawl space', toChoose: false, reading: false, none: false, countedOn: { jobId: A, day: '2026-12-13' }, refused: null, linesRefused: null, notRead: null });
-    expect(out.get(C)).toEqual({ total: 4510, title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: 81009, linesRefused: null, notRead: null });
+    expect(out.get(B)).toEqual({ total: null, title: 'Attic and crawl space', toChoose: false, reading: false, none: false, countedOn: { jobId: A, day: '2026-12-13' }, refused: null, linesRefused: null, notRead: null, overruled: null });
+    expect(out.get(C)).toEqual({ total: 4510, title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: 81009, linesRefused: null, notRead: null, overruled: null });
   });
 
   it("gives the part it knows of a job one of whose proposals' lines ServiceMinder refused, and names that proposal (never 'being read' for good)", async () => {
@@ -76,8 +76,8 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [A, B]);
-    expect(out.get(A)).toEqual({ total: 2700, title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510002, notRead: null });
-    expect(out.get(B)).toEqual({ total: null, title: 'Crawl space', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510003, notRead: null });
+    expect(out.get(A)).toEqual({ total: 2700, title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510002, notRead: null, overruled: null });
+    expect(out.get(B)).toEqual({ total: null, title: 'Crawl space', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510003, notRead: null, overruled: null });
   });
 
   it('names a proposal on a job that no update will read (ServiceMinder disconnected before Koala read it): its price not known, never being read', async () => {
@@ -85,7 +85,39 @@ describe('loadJobsSold', () => {
       serviceminder_job_summary: [{ job_id: A, sold_total: null, reading: false, asks: false, no_proposal: null, title: null, links_reading: false, not_read: '640108' }],
     });
     const out = await loadJobsSold(db as never, [A]);
-    expect(out.get(A)).toEqual({ total: null, title: null, toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: null, notRead: 640108 });
+    expect(out.get(A)).toEqual({ total: null, title: null, toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: null, notRead: 640108, overruled: null });
+  });
+
+  it("names an office choice ServiceMinder's own record puts on the customer's other job (its record wins: not counted here)", async () => {
+    const db = fakeDb({
+      serviceminder_job_summary: [
+        {
+          job_id: B,
+          sold_total: null,
+          reading: false,
+          asks: false,
+          no_proposal: null,
+          title: null,
+          overruled_proposal: '670101',
+          overruled_on: A,
+          overruled_on_day: '2026-12-30',
+          customer_links_not_read: false,
+        },
+      ],
+    });
+    const out = await loadJobsSold(db as never, [B]);
+    expect(out.get(B)).toEqual({
+      total: null,
+      title: null,
+      toChoose: false,
+      reading: false,
+      none: false,
+      countedOn: null,
+      refused: null,
+      linesRefused: null,
+      notRead: null,
+      overruled: { proposal: 670101, jobId: A, day: '2026-12-30' },
+    });
   });
 
   it('a summary that cannot be read leaves the list as it is', async () => {
@@ -125,5 +157,62 @@ describe('loadJobSold', () => {
       { serviceminder_updates_read: true },
     );
     expect(await loadJobSold(db as never, JOB)).toMatchObject({ soldTotal: 2700, reading: false, linksReading: false, customerLinksReading: true, updating: true, error: null });
+  });
+
+  it("shows ServiceMinder's record over the office's tap: an overruled choice says where (Remove kept), one ServiceMinder also names keeps the office's choice beside it", async () => {
+    const choice = '11111111-1111-4111-8111-1111111111d1';
+    const other = '00000000-0000-4000-8000-0000000000b2';
+    const proposal = (id: number) => ({ id, contact_id: 'PE-101', title: `Proposal ${id}`, accepted_on: '2026-11-30', status: 'Accepted', total: '4510.00', lines_read: true, lines: [] });
+    const listed = (id: number, via: string, extra: Record<string, unknown>) => ({
+      job_id: JOB,
+      proposal_id: id,
+      parent_id: id,
+      via,
+      choice_id: null,
+      depth: 0,
+      is_read: true,
+      gone: false,
+      refused: false,
+      in_scope: true,
+      in_total: true,
+      counted_on: null,
+      counted_on_day: null,
+      overruled_on: null,
+      overruled_on_day: null,
+      ...extra,
+    });
+    const db = fakeDb(
+      {
+        serviceminder_job_listed: [
+          listed(670101, 'office', { choice_id: choice, in_scope: false, in_total: false, overruled_on: other, overruled_on_day: '2026-12-30' }),
+          listed(670301, 'root', { choice_id: '11111111-1111-4111-8111-1111111111d2' }),
+        ],
+        serviceminder_job_offers: [{ job_id: JOB, proposal_id: 670102, kind: 'possible' }],
+        serviceminder_job_summary: [
+          {
+            job_id: JOB,
+            sold_total: '4510.00',
+            reading: false,
+            asks: true,
+            no_proposal: null,
+            title: 'Proposal 670301',
+            overruled_proposal: 670101,
+            overruled_on: other,
+            overruled_on_day: '2026-12-30',
+            links_not_read: false,
+            customer_links_not_read: true,
+          },
+        ],
+        serviceminder_proposals: [proposal(670101), proposal(670102), proposal(670301)],
+      },
+      { serviceminder_updates_read: true },
+    );
+    const sold = await loadJobSold(db as never, JOB);
+    expect(sold.error).toBeNull();
+    expect(sold.customerLinksNotRead).toBe(true);
+    const tapped = sold.entries.find((e) => e.id === 670101);
+    expect(tapped).toMatchObject({ via: 'office', choiceId: choice, inScope: false, inTotal: false, overruledOn: { jobId: other, day: '2026-12-30' } });
+    expect(sold.entries.find((e) => e.id === 670301)).toMatchObject({ via: 'root', choiceId: '11111111-1111-4111-8111-1111111111d2', overruledOn: null });
+    expect(sold.possible.map((p) => p.id)).toEqual([670102]);
   });
 });

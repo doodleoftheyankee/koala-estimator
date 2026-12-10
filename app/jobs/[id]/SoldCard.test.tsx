@@ -58,6 +58,7 @@ const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
   inScope: true,
   inTotal: true,
   countedOn: null,
+  overruledOn: null,
   ...over,
 });
 
@@ -72,6 +73,7 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   linksReading: false,
   customerLinksReading: false,
   linksNotRead: false,
+  customerLinksNotRead: false,
   linesRefused: null,
   notRead: null,
   countedOn: null,
@@ -212,6 +214,38 @@ describe('SoldCard', () => {
     expect(html).not.toContain('Not accepted');
   });
 
+  it("ServiceMinder's record over the office's tap: a choice it books for another job says where, is not counted, asks again, and the office can Remove it", () => {
+    const other = '00000000-0000-4000-8000-0000000000b2';
+    const tapped = entry({ via: 'office', choiceId: CHOICE, inScope: false, inTotal: false, overruledOn: { jobId: other, day: '2026-12-30' } });
+    const html = render(sold({ entries: [tapped], soldTotal: null, possible: [entry({ id: 70102, title: 'Crawl space' })] }));
+    expect(html).toContain('ServiceMinder booked it for the job of Wed, Dec 30');
+    expect(html).toContain(`data-overruled-on="${other}"`);
+    expect(html).toContain(`href="/jobs/${other}"`);
+    expect(html).toContain(`<input type="hidden" name="choice_id" value="${CHOICE}"/>`);
+    expect(html).toMatch(/>Remove</);
+    // Not "not accepted": it is accepted, and counts on ServiceMinder's job.
+    expect(html).not.toContain('Not accepted');
+    // It holds nothing back: the job asks again, offering the customer's proposal on no job.
+    expect(html).toContain('ServiceMinder says the proposal the office chose for this job was booked for another job of this customer. 1 accepted proposal of this customer could be it');
+    expect(html).toContain('<input type="hidden" name="proposal_id" value="70102"/>');
+  });
+
+  it("the office's choice of a proposal ServiceMinder also names on the job: ServiceMinder's, with the office's choice beside it to remove", () => {
+    const html = render(sold({ entries: [entry({ via: 'root', choiceId: CHOICE })] }));
+    expect(html).toContain('Booked from this proposal in ServiceMinder');
+    expect(html).toContain('Also chosen by the office');
+    expect(html).toContain(`<input type="hidden" name="choice_id" value="${CHOICE}"/>`);
+    expect(html).toContain('Remove the office’s choice');
+  });
+
+  it("while the customer's other install could not be read either: the proposals offered may be that install's, said plainly", () => {
+    const html = render(sold({ entries: [], soldTotal: null, linksNotRead: true, customerLinksNotRead: true, possible: [entry({ id: 70110, title: 'Attic' })] }));
+    expect(html).toContain('data-testid="sold-possible-other-install"');
+    expect(html).toContain('One of these may be that install’s. If ServiceMinder says so on a later update, its record wins');
+    const plain = render(sold({ entries: [], soldTotal: null, linksNotRead: true, possible: [entry({ id: 70110, title: 'Attic' })] }));
+    expect(plain).not.toContain('sold-possible-other-install');
+  });
+
   it('marks an option the customer did not choose, and a change order not accepted yet', () => {
     const e = entry({ lines: [{ lineNo: 0, part: 'Fiberglass', description: 'Good', notes: null, quantity: 1, unitPrice: 2000, total: 2000, internal: false, option: 'Good', counted: false }], total: 0 });
     const co = entry({ id: 70004, via: 'change_order', parentId: 70001, inScope: false, inTotal: false, acceptedOn: null, status: 'Open', title: 'More batts' });
@@ -226,7 +260,9 @@ describe('SoldCard', () => {
     const e = entry({ lines: [{ lineNo: 0, part: 'Fiberglass', description: 'Good', notes: null, quantity: 1, unitPrice: 2000, total: 2000, internal: false, option: 'Good: fiberglass blown in to R-49', counted: false }], total: 0 });
     const co = entry({ id: 70004, via: 'change_order', parentId: 70001, inScope: false, inTotal: false, acceptedOn: null, status: 'Waiting for the customer to sign', title: 'More batts' });
     const two = entry({ id: 70005, via: 'office', choiceId: CHOICE, inTotal: false, countedOn: { jobId: '00000000-0000-4000-8000-0000000000b2', day: '2026-12-14' }, title: 'Basement' });
-    const html = render(sold({ entries: [e, co, two], soldTotal: 0 }));
+    const three = entry({ id: 70006, via: 'office', choiceId: CHOICE, inScope: false, inTotal: false, overruledOn: { jobId: '00000000-0000-4000-8000-0000000000b3', day: '2026-12-30' }, title: 'Attic' });
+    const four = entry({ id: 70007, via: 'root', choiceId: CHOICE, title: 'Crawl space' });
+    const html = render(sold({ entries: [e, co, two, three, four], soldTotal: 0 }));
     // A tag is a span holding a span with its words: one that wraps has no "truncate" inside and "whitespace-normal" on itself.
     const tag = (words: string) => new RegExp(`<span[^>]*class="([^"]*)"[^>]*><span class="([^"]*)">${words}</span></span>`).exec(html);
     for (const words of [
@@ -238,6 +274,8 @@ describe('SoldCard', () => {
       'Booked from this proposal in ServiceMinder',
       'Added by the office',
       'Counted on the job of Mon, Dec 14',
+      'ServiceMinder booked it for the job of Wed, Dec 30',
+      'Also chosen by the office',
     ]) {
       const m = tag(words);
       expect(m, words).not.toBeNull();

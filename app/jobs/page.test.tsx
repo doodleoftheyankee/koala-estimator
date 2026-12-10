@@ -64,6 +64,7 @@ const summary = (over: Partial<JobSoldSummary>): JobSoldSummary => ({
   refused: null,
   linesRefused: null,
   notRead: null,
+  overruled: null,
   ...over,
 });
 
@@ -126,6 +127,13 @@ describe('/jobs: booked jobs sold in ServiceMinder', () => {
     expect(none).toContain('ServiceMinder refused to send proposal #510003&#x27;s lines');
     expect(none).not.toContain('Total being read');
     expect(none).not.toContain('No quote yet');
+  });
+
+  it("flags an office choice ServiceMinder's own record puts on the customer's other job (its record wins there)", async () => {
+    state.sold.set(SECOND, summary({ overruled: { proposal: 670101, jobId: FIRST, day: '2026-12-13' } }));
+    const row = rowOf(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })), SECOND);
+    expect(row).toContain('ServiceMinder booked proposal #670101 for the job of Sun, Dec 13');
+    expect(row).not.toContain('Sold in ServiceMinder for ');
   });
 });
 

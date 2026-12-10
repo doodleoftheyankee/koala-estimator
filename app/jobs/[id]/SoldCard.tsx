@@ -22,7 +22,13 @@
 // Nothing is "being read" unless an update will read it (sold.updating: serviceminder_updates_read).
 // While updates run but their read of ServiceMinder's appointment list does not work
 // (serviceminder_links_read), a link Koala does not know is not being read either: the job says
-// plainly that it could not be read and asks the office (sold.linksNotRead).
+// plainly that it could not be read and asks the office (sold.linksNotRead); when the customer's other
+// install's link could not be read, the proposals offered say they may be that install's
+// (sold.customerLinksNotRead). ServiceMinder's record wins over the office's tap once read: a proposal
+// the office chose that ServiceMinder says was booked for another job of the customer is listed with
+// where ("ServiceMinder booked it for the job of <day>"), not counted, not on this crew's card, holds
+// nothing back (the job asks again) and the office can Remove it (e.overruledOn); one ServiceMinder
+// also names on this job shows as ServiceMinder's, with the office's choice beside it to Remove.
 // Before the owner connects ServiceMinder, after a disconnect and while automatic updates are off, a
 // job Koala read nothing for shows one plain line (a job that holds no booking, nothing), as it did
 // before proposals were read; a job read before shows what was read, said plainly, and asks nothing.
@@ -167,7 +173,7 @@ function RemoveForm({ jobId, choiceId, label = 'Remove' }: { jobId: string; choi
   );
 }
 
-/** Where a proposal on the job came from. */
+/** Where a proposal on the job came from (the office's choice of one ServiceMinder names too: said beside it). */
 function origin(e: SoldEntry): string {
   switch (e.via) {
     case 'root':
@@ -183,7 +189,7 @@ function origin(e: SoldEntry): string {
 
 /** Why a listed proposal is not in the sold price (counted on another job: said beside it). */
 function notCounted(e: SoldEntry): string | null {
-  if (e.countedOn) return null;
+  if (e.countedOn || e.overruledOn) return null;
   if (e.gone) return 'Not in the sold price';
   if (e.via === 'root' || e.via === 'office') return 'Not accepted: not in the sold price';
   if (e.acceptedOn) return 'What it goes with is not accepted: not in the sold price';
@@ -206,6 +212,11 @@ function ProposalBlock({ jobId, e, today, updating }: { jobId: string; e: SoldEn
           <Tag tone={e.via === 'root' ? 'signed' : 'info'} wrap>
             {origin(e)}
           </Tag>
+          {e.via === 'root' && e.choiceId ? (
+            <Tag tone="info" wrap>
+              Also chosen by the office
+            </Tag>
+          ) : null}
           {e.status ? (
             <Tag tone={e.acceptedOn ? 'signed' : 'line'} wrap>
               {e.status}
@@ -223,6 +234,18 @@ function ProposalBlock({ jobId, e, today, updating }: { jobId: string; e: SoldEn
           ) : null}
         </span>
       </div>
+      {e.overruledOn ? (
+        <p className="mt-2 text-[15px] font-medium text-ink-2" data-overruled-on={e.overruledOn.jobId}>
+          <Tag tone="warn" wrap>{`ServiceMinder booked it for the job of ${e.overruledOn.day ? formatYmd(e.overruledOn.day, today) : 'another day'}`}</Tag>{' '}
+          <span className="[overflow-wrap:anywhere]">
+            The office chose it for this job, but ServiceMinder says that job was booked from it, so it counts there and its scope is on that crew&apos;s card, not this one&apos;s. Remove the
+            office&apos;s choice here.{' '}
+          </span>
+          <a href={`/jobs/${e.overruledOn.jobId}`} className="font-bold text-ink underline underline-offset-4">
+            Open that job
+          </a>
+        </p>
+      ) : null}
       {e.countedOn ? (
         <p className="mt-2 text-[15px] font-medium text-ink-2" data-counted-on={e.countedOn.jobId}>
           <Tag tone="info" wrap>{`Counted on the job of ${e.countedOn.day ? formatYmd(e.countedOn.day, today) : 'another day'}`}</Tag>{' '}
@@ -241,7 +264,7 @@ function ProposalBlock({ jobId, e, today, updating }: { jobId: string; e: SoldEn
             Open the customer&apos;s copy
           </a>
         ) : null}
-        {e.choiceId ? <RemoveForm jobId={jobId} choiceId={e.choiceId} /> : null}
+        {e.choiceId ? <RemoveForm jobId={jobId} choiceId={e.choiceId} label={e.via === 'root' ? 'Remove the office’s choice' : 'Remove'} /> : null}
       </div>
     </article>
   );
@@ -286,6 +309,7 @@ function Unread({ u, updating }: { u: UnreadEntry; updating: boolean }) {
 function whyAsk(sold: JobSold): string {
   const dead = sold.entries.find((e) => (e.via === 'root' || e.via === 'office') && e.gone);
   if (dead) return `ServiceMinder no longer has the proposal ${dead.via === 'root' ? 'this install was booked from' : 'the office chose for this job'}.`;
+  if (sold.entries.some((e) => e.overruledOn)) return 'ServiceMinder says the proposal the office chose for this job was booked for another job of this customer.';
   if (sold.unread.some((u) => u.refused)) return 'ServiceMinder will not send the proposal this install was booked from.';
   // Never "ServiceMinder does not say": Koala could not read what it says.
   if (sold.linksNotRead) return `Koala could not read which proposal this install was booked from: ${NOT_GETTING_THROUGH}`;
@@ -363,7 +387,8 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
   // send (as serviceminder_job_offers counts them). With none, and no choice of the office, it asks.
   // While which proposal a booking was booked from is being read, the job waits: it never asks; and
   // while no update reads ServiceMinder nothing asks (serviceminder_job_offers offers nothing).
-  const holding = sold.entries.some((e) => (e.via === 'root' || e.via === 'office') && !e.gone) || sold.unread.some((u) => !u.refused);
+  // An office choice ServiceMinder's record puts on another job holds nothing back either.
+  const holding = sold.entries.some((e) => (e.via === 'root' || e.via === 'office') && !e.gone && !e.overruledOn) || sold.unread.some((u) => !u.refused);
   const counted = sold.entries.filter((e) => e.inTotal);
   const waiting = sold.updating && sold.live && !holding && !sold.noProposal && !sold.linksReading;
   // Which proposal the customer's other install was booked from is being read: what this job could be
@@ -441,6 +466,11 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
           <p className="text-[16px] font-bold text-ink">
             {whyAsk(sold)} {plural(sold.possible.length, 'accepted proposal')} of this customer could be it: use the one sold here. Koala never guesses.
           </p>
+          {sold.customerLinksNotRead ? (
+            <p className="text-[15px] font-medium text-ink-2 [overflow-wrap:anywhere]" data-testid="sold-possible-other-install">
+              {`Koala could not read which proposal this customer’s other install was booked from either: ${NOT_GETTING_THROUGH} One of these may be that install’s. If ServiceMinder says so on a later update, its record wins and this job shows it.`}
+            </p>
+          ) : null}
           <ul className="divide-y divide-line">
             {sold.possible.map((p) => (
               <Offer key={p.id} jobId={jobId} p={p} today={today} kind="possible" />

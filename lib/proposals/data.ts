@@ -182,7 +182,11 @@ export interface SoldEntry extends ProposalView {
   via: SoldVia;
   /** The proposal it goes with (its own id for a root or the office's). */
   parentId: number;
-  /** The office's choice that put it on the job (for Remove), when the office added it. */
+  /**
+   * The office's choice of it on this job (for Remove): when the office added it, and also when
+   * ServiceMinder names it on a day of the job too (its record is what the job shows; the office's
+   * choice stays beside it, so the office can take it off).
+   */
   choiceId: string | null;
   /** In the job's scope: accepted, still in ServiceMinder (and what it goes with too). */
   inScope: boolean;
@@ -190,6 +194,12 @@ export interface SoldEntry extends ProposalView {
   inTotal: boolean;
   /** In scope here but counted on another job (the one with the earliest first day): that job and its first day. */
   countedOn: { jobId: string; day: string | null } | null;
+  /**
+   * The office chose it for this job, but ServiceMinder's own record says it was booked for another
+   * job of the customer: that job and its first day. Its record wins: listed here, not counted, not on
+   * this job's crew card (the office can Remove its choice).
+   */
+  overruledOn: { jobId: string; day: string | null } | null;
 }
 
 /** A proposal on the job Koala does not have yet: ServiceMinder named it (or the office chose it) and it is being read. */
@@ -236,6 +246,12 @@ export interface JobSold {
    * the job says so plainly, holds nothing back and asks the office like a job booked by hand.
    */
   linksNotRead: boolean;
+  /**
+   * While that read does not work: a booking of the job's customer on another job has a link Koala
+   * could not read. A proposal this job is offered may be that install's: ServiceMinder's record wins
+   * once an update reads it.
+   */
+  customerLinksNotRead: boolean;
   /** A proposal counted on it whose lines ServiceMinder refused to send (Koala asks again once a day): its price is not known. */
   linesRefused: number | null;
   /**
@@ -269,6 +285,8 @@ const listedRow = z.object({
   in_total: z.boolean(),
   counted_on: z.guid().nullable().optional(),
   counted_on_day: text,
+  overruled_on: z.guid().nullable().optional(),
+  overruled_on_day: text,
 });
 const offerRow = z.object({ proposal_id: bigId, kind: z.enum(['possible', 'also']) });
 const summaryRow = z.object({
@@ -286,11 +304,19 @@ const summaryRow = z.object({
   not_read: bigId.nullable().optional(),
   customer_links_reading: z.boolean().nullable().optional(),
   links_not_read: z.boolean().nullable().optional(),
+  overruled_proposal: bigId.nullable().optional(),
+  overruled_on: z.guid().nullable().optional(),
+  overruled_on_day: text,
+  customer_links_not_read: z.boolean().nullable().optional(),
 });
 const SUMMARY_SELECT =
-  'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read, customer_links_reading, links_not_read';
+  'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read, customer_links_reading, links_not_read, ' +
+  'overruled_proposal, overruled_on, overruled_on_day, customer_links_not_read';
 /** Where a job's proposals count when none counts on it. */
 const countedOnOf = (r: z.infer<typeof summaryRow> | null) => (r?.counted_on ? { jobId: r.counted_on, day: r.counted_on_day } : null);
+/** An office choice on the job ServiceMinder's own record puts on another job. */
+const overruledOf = (r: z.infer<typeof summaryRow> | null) =>
+  r?.overruled_proposal && r.overruled_on ? { proposal: r.overruled_proposal, jobId: r.overruled_on, day: r.overruled_on_day } : null;
 
 const VIA_ORDER: Record<SoldVia, number> = { root: 0, office: 1, bundled: 2, change_order: 3 };
 const newest = (a: ProposalView, b: ProposalView) => (b.acceptedOn ?? b.proposalDate ?? '').localeCompare(a.acceptedOn ?? a.proposalDate ?? '') || b.id - a.id;
@@ -308,6 +334,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     linksReading: false,
     customerLinksReading: false,
     linksNotRead: false,
+    customerLinksNotRead: false,
     linesRefused: null,
     notRead: null,
     countedOn: null,
@@ -317,7 +344,10 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
   };
   try {
     const [listed, offers, summary, updates] = await Promise.all([
-      db.from('serviceminder_job_listed').select('proposal_id, parent_id, via, choice_id, depth, is_read, gone, refused, in_scope, in_total, counted_on, counted_on_day').eq('job_id', jobId),
+      db
+        .from('serviceminder_job_listed')
+        .select('proposal_id, parent_id, via, choice_id, depth, is_read, gone, refused, in_scope, in_total, counted_on, counted_on_day, overruled_on, overruled_on_day')
+        .eq('job_id', jobId),
       db.from('serviceminder_job_offers').select('proposal_id, kind').eq('job_id', jobId),
       db.from('serviceminder_job_summary').select(SUMMARY_SELECT).eq('job_id', jobId).maybeSingle(),
       loadUpdatesRead(db),
@@ -351,10 +381,11 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
             ...p,
             via: x.via,
             parentId: x.parent_id,
-            choiceId: x.via === 'office' ? (x.choice_id ?? null) : null,
+            choiceId: x.via === 'office' || x.via === 'root' ? (x.choice_id ?? null) : null,
             inScope: x.in_scope,
             inTotal: x.in_total,
             countedOn: x.counted_on ? { jobId: x.counted_on, day: x.counted_on_day } : null,
+            overruledOn: x.via === 'office' && x.overruled_on ? { jobId: x.overruled_on, day: x.overruled_on_day } : null,
           },
         ];
       })
@@ -379,6 +410,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       linksReading: sm.data?.links_reading ?? false,
       customerLinksReading: sm.data?.customer_links_reading ?? false,
       linksNotRead: sm.data?.links_not_read ?? false,
+      customerLinksNotRead: sm.data?.customer_links_not_read ?? false,
       linesRefused: sm.data?.lines_refused ?? null,
       notRead: sm.data?.not_read ?? null,
       countedOn: countedOnOf(sm.data),
@@ -414,6 +446,11 @@ export interface JobSoldSummary {
   linesRefused: number | null;
   /** While no update reads ServiceMinder: a proposal named on the job that Koala never read (or its lines): "Total not known". */
   notRead: number | null;
+  /**
+   * An office choice on the job that ServiceMinder's own record puts on the customer's other job (its
+   * record wins: not counted here): that proposal, and that job and its first day.
+   */
+  overruled: { proposal: number; jobId: string; day: string | null } | null;
 }
 
 /** Each listed job's ServiceMinder sale (owner and office); an empty map when it cannot be read. */
@@ -436,6 +473,7 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
           refused: r.refused_proposal ?? null,
           linesRefused: r.lines_refused ?? null,
           notRead: r.not_read ?? null,
+          overruled: overruledOf(r),
         });
       }
     }
@@ -487,18 +525,23 @@ export async function loadEstimateProposals(db: Db, limit = 50): Promise<Estimat
     const views = rows.data.map(toView);
     const jobs = new Map<number, string>();
     if (views.length) {
-      // The job it is on (ServiceMinder's record or the office's choice): the one it is counted on first.
+      // The job it is on (ServiceMinder's record or the office's choice): the one it is counted on first,
+      // never an office choice ServiceMinder's record puts on another job.
       const on = await db
         .from('serviceminder_job_listed')
-        .select('job_id, proposal_id, in_total')
+        .select('job_id, proposal_id, in_total, overruled_on')
         .in(
           'proposal_id',
           views.map((v) => v.id),
         )
         .in('via', ['root', 'office']);
-      const parsed = z.array(z.object({ job_id: z.guid(), proposal_id: bigId, in_total: z.boolean() })).safeParse(on.data ?? []);
+      const parsed = z
+        .array(z.object({ job_id: z.guid(), proposal_id: bigId, in_total: z.boolean(), overruled_on: z.guid().nullable().optional() }))
+        .safeParse(on.data ?? []);
       if (!on.error && parsed.success) {
-        for (const r of [...parsed.data].sort((a, b) => Number(b.in_total) - Number(a.in_total))) if (!jobs.has(r.proposal_id)) jobs.set(r.proposal_id, r.job_id);
+        for (const r of [...parsed.data].filter((x) => !x.overruled_on).sort((a, b) => Number(b.in_total) - Number(a.in_total))) {
+          if (!jobs.has(r.proposal_id)) jobs.set(r.proposal_id, r.job_id);
+        }
       }
     }
     return { items: views.map((v) => ({ ...v, jobId: jobs.get(v.id) ?? null })), total: Math.max(res.count ?? views.length, views.length), updating, error: null };

@@ -72,6 +72,12 @@ interface Row {
    * job was never read: "Total not known", never "being read".
    */
   totalNotKnown: boolean;
+  /**
+   * The office chose a proposal for this job that ServiceMinder's own record says was booked for the
+   * customer's other job: that proposal and that job's first day ("Wed, Dec 30"). Its record wins (the
+   * price counts there); the office settles it on the job (Remove).
+   */
+  proposalElsewhere: { proposal: number; day: string } | null;
   bookingFlag: BookingFlag | null;
   /** "Tomorrow · 2.5 days", or null with no start date. */
   when: string | null;
@@ -105,6 +111,8 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
     refusedProposal: j.noQuote ? (sold?.refused ?? null) : null,
     linesRefused: !option && j.noQuote ? (sold?.linesRefused ?? null) : null,
     totalNotKnown: !option && j.noQuote && smPrice === null && !sold?.reading && sold?.notRead != null,
+    proposalElsewhere:
+      j.noQuote && sold?.overruled ? { proposal: sold.overruled.proposal, day: sold.overruled.day ? formatYmd(sold.overruled.day, today) : 'another day' } : null,
     bookingFlag: j.bookingFlag,
     when: j.scheduledStart
       ? `${dayLabel(j.scheduledStart, today)}${j.scheduledDays ? ` · ${num(j.scheduledDays, 1)} ${j.scheduledDays === 1 ? 'day' : 'days'}` : ''}`
@@ -137,7 +145,15 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   // Any ServiceMinder sale on the list (a price, one being read, one to choose, ...): before Koala
   // read a proposal (ServiceMinder not connected yet) the figures say what they said before.
   const smSales = rows.some(
-    (r) => r.soldInServiceMinder || r.totalBeingRead || r.proposalToChoose || r.pricedElsewhere || r.refusedProposal !== null || r.linesRefused !== null || r.totalNotKnown,
+    (r) =>
+      r.soldInServiceMinder ||
+      r.totalBeingRead ||
+      r.proposalToChoose ||
+      r.pricedElsewhere ||
+      r.refusedProposal !== null ||
+      r.linesRefused !== null ||
+      r.totalNotKnown ||
+      r.proposalElsewhere !== null,
   );
   const shown = (stage ? [stage] : JOB_STAGES).filter((s) => groups[s].length > 0);
   const openCount = OPEN_STAGES.reduce((n, s) => n + kpis[s].count, 0);
@@ -398,7 +414,7 @@ const FLAG_TAG: Record<BookingFlag, string> = { changed_after_start: 'Booking mo
 
 /** "Booked in ServiceMinder", and what needs the office about the booking (icon + word + colour). */
 function BookingTags({ row: r }: { row: Row }) {
-  if (!r.booked && !r.bookingFlag && !r.proposalToChoose && r.refusedProposal === null && r.linesRefused === null) return null;
+  if (!r.booked && !r.bookingFlag && !r.proposalToChoose && r.refusedProposal === null && r.linesRefused === null && r.proposalElsewhere === null) return null;
   return (
     <span className="mt-1 flex flex-wrap gap-1.5">
       {r.booked ? (
@@ -424,6 +440,11 @@ function BookingTags({ row: r }: { row: Row }) {
       {r.linesRefused !== null ? (
         <Tag tone="warn" icon={TriangleAlert} wrap>
           {`ServiceMinder refused to send proposal #${r.linesRefused}'s lines`}
+        </Tag>
+      ) : null}
+      {r.proposalElsewhere !== null ? (
+        <Tag tone="warn" icon={TriangleAlert} wrap>
+          {`ServiceMinder booked proposal #${r.proposalElsewhere.proposal} for the job of ${r.proposalElsewhere.day}`}
         </Tag>
       ) : null}
     </span>
