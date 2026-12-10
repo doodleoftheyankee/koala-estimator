@@ -162,11 +162,13 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    nothing asks, and what was read before stays as it was read, said plainly. When the read of the
    links does not work (the first time, or twice in a row after it did), nothing waits: the job says
    it could not be read and asks the office. Once ServiceMinder's record is read again it wins over a
-   tap made meanwhile: a proposal it booked the customer's other install from counts there, and the
-   tapped job says so (the office removes its tap), even after ServiceMinder cancels that install. A
-   tap made while every link was known stands: an appointment booked later from the same proposal
-   is a proposal on two jobs, counted once on the earliest. Each update reads the links first,
-   whatever the proposals do.
+   tap made meanwhile: a proposal it booked the customer's other install from (that install cancelled
+   and booked again meanwhile too) counts there, and the tapped job says so (the office removes its
+   tap), even after ServiceMinder cancels that install; the overruled tap holds nothing, so the
+   proposal is offered again for the install booked again by hand. A tap made while every link was
+   known, or one the next whole read did not overrule, stands: an appointment booked later from the
+   same proposal is a proposal on two jobs, counted once on the earliest. Each update reads the links
+   first, whatever the proposals do.
    A proposal whose lines ServiceMinder refuses to send is named; the job shows the part Koala knows.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql` and the fixes on

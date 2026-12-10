@@ -9,7 +9,7 @@
 # visits; made-up people) go in after main's migrations before booked jobs, and main's migrations from
 # booked jobs on go in after them, once, as production ran them (a migration production has is never
 # run again: 20261207000001_serviceminder_proposals.sql is applied in production and the fixes on top
-# of it, 20261210000001_serviceminder_proposals_fixes.sql, add a column to the office's choices and
+# of it, 20261210000001_serviceminder_proposals_fixes.sql, add columns to the office's choices and
 # append columns to its views, so running it
 # again after them is no release's step). Then this branch's migrations, in order, twice.
 # Then origin/main's code against the migrated database: crew_job_view keeps every column main
@@ -254,7 +254,7 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
   # The fixes on top (20261210000001): nothing overruled, no customer link "not read", no choice with
   # bookings whose link was not known (production has no choice yet).
   if [ -n "$(q $A "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'serviceminder_job_choices' and column_name = 'unknown_bookings'")" ]; then
-    FIXES=$(q $A "select (select count(*) from serviceminder_job_summary where overruled_proposal is not null or customer_links_not_read) || ' ' || (select count(*) from serviceminder_job_choices where unknown_bookings <> '{}')")
+    FIXES=$(q $A "select (select count(*) from serviceminder_job_summary where overruled_proposal is not null or customer_links_not_read) || ' ' || (select count(*) from serviceminder_job_choices where unknown_bookings <> '{}' or settled_at is not null)")
     echo "  jobs with an overruled tap or a customer link not read, choices kept with unknown bookings (expected: 0 0): $FIXES"
     if [ "$FIXES" != "0 0" ]; then echo "  A JOB IS OVERRULED OR A CHOICE HAS UNKNOWN BOOKINGS BEFORE SERVICEMINDER IS CONNECTED"; exit 1; fi
   fi
