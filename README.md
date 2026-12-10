@@ -163,8 +163,10 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    links does not work (the first time, or twice in a row after it did), nothing waits: the job says
    it could not be read and asks the office. Once ServiceMinder's record is read again it wins over a
    tap made meanwhile: a proposal it booked the customer's other install from counts there, and the
-   tapped job says so (the office removes its tap). Each update reads the links first, whatever the
-   proposals do.
+   tapped job says so (the office removes its tap), even after ServiceMinder cancels that install. A
+   tap made while every link was known stands: an appointment booked later from the same proposal
+   is a proposal on two jobs, counted once on the earliest. Each update reads the links first,
+   whatever the proposals do.
    A proposal whose lines ServiceMinder refuses to send is named; the job shows the part Koala knows.
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql` and the fixes on
