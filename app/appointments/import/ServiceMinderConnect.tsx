@@ -297,7 +297,15 @@ export function TestPreview({ test, again = null }: { test: Tested; again?: Turn
         {`${plural(p.rowCount, 'appointment')} from ${formatYmd(test.window.start)} to ${formatYmd(test.window.end)} (the days an update covers), read from its ${test.via === 'download' ? 'download (the same file as the office’s CSV)' : 'appointment list'}${p.cancelled ? `, ${p.cancelled} cancelled (left out)` : ''}. Nothing was saved: this is what the first update would do.`}
       </Banner>
       {test.downloadProblem ? (
-        <Banner tone="warn" live={false} title={`The download could not be used, so the appointment list was read`}>
+        <Banner
+          tone="warn"
+          live={false}
+          title={
+            test.downloadProblemKind === 'bad_user'
+              ? `${SOURCE_LABEL} did not accept the user id, so the appointment list was read`
+              : 'The download could not be used, so the appointment list was read'
+          }
+        >
           {test.downloadProblem}
         </Banner>
       ) : null}

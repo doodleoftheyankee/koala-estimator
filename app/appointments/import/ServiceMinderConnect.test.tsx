@@ -27,6 +27,8 @@ const ON: SyncWords = { connected: true, on: true, updated: 'Last updated 10:32 
 const OFF: SyncWords = { connected: false, on: false, updated: null, problem: null, needsChoice: null, problems: null, due: false, running: false };
 const SAVED = { last4: 'WXYZ', userId: '4242', savedAt: '2026-12-03T15:00:00Z' };
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+/** The text as it reads (quotes and apostrophes as typed). */
+const reads = (html: string) => text(html).replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
 
 describe('Connect ServiceMinder: the owner', () => {
   it('not connected: the key and the user id, with where to find them, and Save', () => {
@@ -107,6 +109,17 @@ describe('Test connection: what came, and what an update would check', () => {
     needsChoice: { services: [], people: [] },
     empty: null,
   };
+
+  // Production, Dec 11: ServiceMinder did not know the saved user id, so the list answered every test.
+  it('a user id ServiceMinder did not accept: said in the title, with what to do', () => {
+    const words = 'ServiceMinder did not accept the user id Koala sends with the download, so the download could not be used. In Connect ServiceMinder, tap Replace key, paste the API key again, type the email of a ServiceMinder user who can see Reports (the owner, for example) and Save, then Test connection. ServiceMinder said: "UserId not valid"';
+    const html = reads(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query', downloadProblem: words, downloadProblemKind: 'bad_user' }} />));
+    expect(html).toContain('ServiceMinder did not accept the user id, so the appointment list was read');
+    expect(html).toContain(words);
+    // Any other reason keeps the plain title.
+    const other = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query', downloadProblem: 'ServiceMinder has too many downloads waiting for this account.', downloadProblemKind: 'busy' }} />));
+    expect(other).toContain('The download could not be used, so the appointment list was read');
+  });
 
   it('complete: no warning about what would be marked removed', () => {
     const html = text(renderToStaticMarkup(<TestPreview test={TESTED} />));

@@ -1065,3 +1065,51 @@ describe('testServiceMinderConnection', () => {
     expect(store.tests).toEqual([{ ok: false, columns: [], savedAt: SAVED_AT }]);
   });
 });
+
+// Production, Dec 11: the saved user id was a number ServiceMinder does not know. Every download
+// request came back with the request echoed, ResultCode 0 and "UserId not valid", so every update read
+// the appointment list instead (new bookings without Notes, Parts, Timeframe or the business's own
+// questions) and the status line showed only the answer's shape. Test connection and the status say
+// it plainly, with what to do.
+describe('a user id ServiceMinder does not know', () => {
+  beforeEach(() => {
+    mock.set({ scenario: { unknownUserEcho: true } });
+    store.connection = { ...store.connection!, sm_user_id: '51515' };
+  });
+
+  it('Test connection says the user id was not accepted and what to do, never the key or the user id', async () => {
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r).toMatchObject({ via: 'query', downloadProblemKind: 'bad_user' });
+    expect(r.downloadProblem).toMatch(/^ServiceMinder did not accept the user id Koala sends with the download, so the download could not be used\./);
+    expect(r.downloadProblem).toMatch(/type the email of a ServiceMinder user who can see Reports \(the owner, for example\) and Save, then Test connection\./);
+    expect(r.downloadProblem).toMatch(/ServiceMinder said: "UserId not valid"$/);
+    expect(JSON.stringify(r)).not.toContain(MOCK_API_KEY);
+    expect(r.downloadProblem).not.toContain('51515');
+  });
+
+  it('an update reads the list, as before, and records the user id as what to fix (not only "the list was read")', async () => {
+    await runServiceMinderSync('now', deps());
+    expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true, error_kind: 'bad_user' });
+    expect(last().error).toMatch(/^ServiceMinder's download could not be used, so Koala read its appointment list instead: ServiceMinder did not accept the user id/);
+    expect(last().error).toMatch(/Save, then Test connection\./);
+    expect(last().error).toMatch(/does not carry Parts, Timeframe, Notes, Constraints, FlashMessage or the business's own questions/);
+    expect(JSON.stringify(store.finished)).not.toContain(MOCK_API_KEY);
+    expect(JSON.stringify(store.finished)).not.toContain('51515');
+  });
+
+  it('with the appointment list down as well: the update fails, said as the user id', async () => {
+    mock.set({ scenario: { queryDown: true } });
+    await runServiceMinderSync('now', deps());
+    expect(last()).toMatchObject({ status: 'failed', error_kind: 'bad_user' });
+    expect(last().error).toMatch(/type the email of a ServiceMinder user who can see Reports/);
+    const r = await testServiceMinderConnection(deps());
+    expect(r).toMatchObject({ ok: false, kind: 'bad_user' });
+  });
+
+  it('the user id saved again as the user with Reports: the download, as before', async () => {
+    store.connection = { ...store.connection!, sm_user_id: MOCK_USER_ID };
+    await runServiceMinderSync('now', deps());
+    expect(last()).toMatchObject({ status: 'ok', via: 'download', error_kind: null });
+  });
+});
