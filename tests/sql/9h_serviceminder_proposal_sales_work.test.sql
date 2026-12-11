@@ -1,30 +1,35 @@
--- The work on a proposal's "Sales" lines reaches the crew's Scope; Sales lines about money never do
+-- The work on a proposal's "Sales" lines is work on the crew's Scope; Sales lines about money are money
 -- (20261210000001_serviceminder_proposals_fixes.sql, crew_serviceminder_scope_view). Franchises put real
 -- add-on work on lines of the part named "Sales" (baffles at the eaves, a bath fan vent run, foam board
 -- over the attic hatch) beside money lines on the same part (a "Bonus Rebate", a discount, financing).
 -- A line of the Sales part is read by its own words and sign, never by the part's name: work when it
--- takes nothing off and its words name work and say nothing about money; hidden otherwise. The office's
--- saved "Sales" choice (appointment_hidden_parts, saved from the appointment import screen for the parts
--- on booked appointments) stays as it is and keeps working there; on the proposal scope it no longer
--- hides Sales work, nor shows Sales money. Every other part's office choice works as before.
+-- takes nothing off and its words name work and say nothing about money; money otherwise. Since the
+-- owner's decision of Dec 2026 a crew sees the customer's prices: every Sales line comes at its price
+-- (kind work or money, 9i_serviceminder_proposal_crew_prices.test.sql), and only the work is work on the
+-- card (the view's first columns, what this test reads). The office's saved "Sales" choice
+-- (appointment_hidden_parts, saved from the appointment import screen for the parts on booked
+-- appointments) stays as it is and keeps working there; on the proposal it neither hides Sales work nor
+-- makes Sales money work. Every other part's office choice works as before (a part of work it hides:
+-- its amount only).
 --   A. The owner's sample, with production's saved part choices ("Sales" hidden; the rebates hidden;
---      Fiberglass, Home Air Sealing, Attic-Hatch Master shown): the crew reads the baffles at the eaves
---      (part, quantity, words; never the 60.00), never the "Bonus Rebate (Valid Until 12/31)".
+--      Fiberglass, Home Air Sealing, Attic-Hatch Master shown): the baffles at the eaves are work on the
+--      card (part, quantity, words), at 60.00; the "Bonus Rebate (Valid Until 12/31)" is money, at -700.00.
 --   B. A sale with many Sales lines: work at a price, at 0.00 (included), and under "  SALES " (the part
---      name read ignoring case and spaces, as every part name is) is shown; a negative line (even with
+--      name read ignoring case and spaces, as every part name is) is work; a negative line (even with
 --      words of work), a rebate, a discount, financing ("same as cash"), an offer "valid until", tax, a
 --      deposit, "% off", a fee, a payment plan, a surcharge, a gift card, a line with no words (a
---      quantity only), a size or count only, or the part's own name only, is hidden. A part the office
---      hides (Dumpster) stays hidden, a part the office shows (even one named about money) stays shown,
---      and a part named about money that is not "Sales" (Sales Tax) stays hidden as before.
---   C. The office's "Sales" choice switched to shown: Sales money lines stay hidden all the same.
+--      quantity only), a size or count only, or the part's own name only, is money. A part the office
+--      hides (Dumpster) is an amount only, a part the office shows (even one named about money) is work,
+--      and a part named about money that is not "Sales" (Sales Tax) is money as before.
+--   C. The office's "Sales" choice switched to shown: Sales money lines stay money all the same.
 --   D. Change orders on the Sales part: a line that repeats a Sales line of work's own words at its
 --      amount takes it off; words that say the work is removed take it off; a line about money ("Holiday
 --      bonus"), one with no words, or one with words that are neither, never takes Sales work off and is
---      never shown, even at a line's exact amount; a Sales line of work the change order adds is work.
+--      money (never a note), even at a line's exact amount; a Sales line of work the change order adds is
+--      work.
 --   E. Money words on a change order under a part of work read as money too (financing): the crew keeps
 --      the work, and no note.
---   F. The owner and the office read the same lines; the view has no price, total or money column.
+--   F. The owner and the office read the same lines; the work first, the customer's prices appended.
 -- Driven through the real paths, as an update and the office do them. No quote, appointment, job or
 -- booking row changes from the proposals, and the office's saved part choices are never written (md5).
 -- Made-up customers, streets and 555 numbers. Every id here is new: bookings PIxx on a source of their
@@ -74,7 +79,8 @@ begin
   perform set_config('px.run', appointment_sync_claim('now', 0, 0, 300)::text, false);
   reset role;
 end $$;
--- Each line as the reader reads it on the view, every column: "part|quantity|description|taken_off|changed".
+-- Each line as the reader reads it on the view's first columns (the work on the card): "part|quantity|description|taken_off|changed".
+-- (A line that is no work on the card has no part or description there: "quantity|false|false".)
 create function pg_temp.rows(p_ext text, p_who text) returns text language plpgsql as $$
 declare v text;
 begin
@@ -83,6 +89,28 @@ begin
   select coalesce(string_agg(concat_ws('|', s.part, s.quantity::text, s.description, s.taken_off::text, s.changed::text), ' / '
                              order by s.sort, s.proposal_id, s.line_no), '(none)') into v
     from crew_serviceminder_scope_view s where s.job_id = pg_temp.job_of(p_ext);
+  reset role;
+  return v;
+end $$;
+-- The Sales lines at the customer's prices: "kind words line total" in order.
+create function pg_temp.sales_priced(p_ext text, p_who text) returns text language plpgsql as $$
+declare v text;
+begin
+  perform pg_temp.as_user(p_who);
+  set local role authenticated;
+  select coalesce(string_agg(concat_ws(' ', s.kind, s.words, s.line_total::text), ' | ' order by s.sort, s.proposal_id, s.line_no), '(none)') into v
+    from crew_serviceminder_scope_view s where s.job_id = pg_temp.job_of(p_ext) and s.item ~ '(^|: )Sales$';
+  reset role;
+  return v;
+end $$;
+-- How many lines of each kind the reader reads at the customer's prices: "money 3, work 5".
+create function pg_temp.kinds(p_ext text, p_who text) returns text language plpgsql as $$
+declare v text;
+begin
+  perform pg_temp.as_user(p_who);
+  set local role authenticated;
+  select coalesce(string_agg(k.kind || ' ' || k.n, ', ' order by k.kind), '(none)') into v
+    from (select s.kind, count(*) as n from crew_serviceminder_scope_view s where s.job_id = pg_temp.job_of(p_ext) group by s.kind) k;
   reset role;
   return v;
 end $$;
@@ -159,15 +187,17 @@ select pg_temp.roots('{"PI01": 675001, "PI11": 675011, "PI21": 675021, "PI31": 6
 select pg_temp.next_run();
 
 -- ---------------------------------------------------------------------------
--- A. The sample: the baffles at the eaves reach the crew; the Bonus Rebate never does
+-- A. The sample: the baffles at the eaves are work on the card; the Bonus Rebate is money
 -- ---------------------------------------------------------------------------
 do $$ begin
   assert (select hidden from appointment_hidden_parts where name = 'Sales'), 'A: the office''s saved choice hides "Sales"';
   assert pg_temp.state('PI01') = '675001:root:counted | 4510.00 | ' || current_setting('px.sample_scope'),
-    'A: the crew reads the baffles at the eaves, never the Bonus Rebate: ' || pg_temp.state('PI01');
+    'A: the baffles at the eaves are work on the crew''s card, never the Bonus Rebate: ' || pg_temp.state('PI01');
   assert pg_temp.rows('PI01', current_setting('px.crewa')) like '%Sales|1.0000|Baffle attic space at the eaves|false|false%',
-    'A: the Sales line of work: its part, its quantity and its words, no price: ' || pg_temp.rows('PI01', current_setting('px.crewa'));
-  assert pg_temp.rows('PI01', current_setting('px.crewa')) !~ '(60|700)\.00|Rebate|Valid', 'A: no price, no rebate: ' || pg_temp.rows('PI01', current_setting('px.crewa'));
+    'A: the Sales line of work: its part, its quantity and its words: ' || pg_temp.rows('PI01', current_setting('px.crewa'));
+  assert pg_temp.rows('PI01', current_setting('px.crewa')) !~ '(60|700)\.00|Rebate|Valid', 'A: the work on the card says no price and no rebate: ' || pg_temp.rows('PI01', current_setting('px.crewa'));
+  assert pg_temp.sales_priced('PI01', current_setting('px.crewa')) = 'work Baffle attic space at the eaves 60.00 | money Bonus Rebate (Valid Until 12/31) -700.00',
+    'A: the Sales lines at the customer''s prices: the work at 60.00, the Bonus Rebate as money at -700.00: ' || pg_temp.sales_priced('PI01', current_setting('px.crewa'));
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -180,7 +210,10 @@ do $$ begin
     || 'Dumpster hidden by the office, Tax Credit Paperwork shown by it, Sales Tax hidden by its name: ' || pg_temp.scope('PI11');
   assert pg_temp.rows('PI11', current_setting('px.crewa'))
          !~* '\$|\m(150|95|700|250|100|500|45|25|30|75|300|350)(\.00)?\M|rebate|discount|financ|same as cash|valid until|sales tax|deposit|% off|fee|payment|surcharge|gift|promo|dumpster|collected',
-    'B: no price and no money words on the crew''s lines: ' || pg_temp.rows('PI11', current_setting('px.crewa'));
+    'B: no price and no money words in the work on the crew''s card: ' || pg_temp.rows('PI11', current_setting('px.crewa'));
+  assert pg_temp.kinds('PI11', current_setting('px.crewa')) = 'money 20, other 1, work 6',
+    'B: every line at its price: the 6 lines of work, the 18 Sales lines about money (or naming no work), Sales Tax and the rebate as money, '
+    || 'the Dumpster the office hides as an amount only: ' || pg_temp.kinds('PI11', current_setting('px.crewa'));
   assert pg_temp.jobs_row('PI11') = (select total::text from serviceminder_proposals where id = 675011),
     'B: the owner''s total counts every line, as before: ' || pg_temp.jobs_row('PI11');
 end $$;
@@ -206,7 +239,10 @@ do $$ begin
     || 'the north eaves added; no money line shown: ' || pg_temp.scope('PI21');
   assert pg_temp.rows('PI21', current_setting('px.crewa')) like '%Taken off: Sales|1.0000|Bath fan duct and vent run to the exterior|true|false%',
     'D: a take-off is marked, with no amount: ' || pg_temp.rows('PI21', current_setting('px.crewa'));
-  assert pg_temp.rows('PI21', current_setting('px.crewa')) !~ 'bonus|utility|Changed by', 'D: never a money line, never a note: ' || pg_temp.rows('PI21', current_setting('px.crewa'));
+  assert pg_temp.rows('PI21', current_setting('px.crewa')) !~ 'bonus|utility|Changed by', 'D: never a money line or a note as work on the card: ' || pg_temp.rows('PI21', current_setting('px.crewa'));
+  assert pg_temp.sales_priced('PI21', current_setting('px.crewa')) like
+           '%taken_off Bath fan duct and vent run to the exterior -150.00 | money Holiday bonus -95.00 | money -60.00 | taken_off Customer will seal the attic hatch themselves -40.00 | money Covered by the utility program -30.00 | work Baffle the north eaves too 80.00',
+    'D: the change order''s Sales lines at their amounts: two take-offs, the rest money (never a note): ' || pg_temp.sales_priced('PI21', current_setting('px.crewa'));
   assert pg_temp.jobs_row('PI21') = '2750.00', 'D: the owner''s total with the change order: ' || pg_temp.jobs_row('PI21');
 end $$;
 
@@ -226,7 +262,10 @@ do $$ begin
     'F: the office reads the crew''s lines: ' || pg_temp.rows('PI11', current_setting('px.office'));
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
            where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view')
-         = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed', 'F: no price, total or money column';
+         = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,counted_on_day,job_counted',
+    'F: the work first, as before; the customer''s prices appended';
+  assert pg_temp.sales_priced('PI11', current_setting('px.office')) = pg_temp.sales_priced('PI11', current_setting('px.crewa')),
+    'F: the office reads the same prices';
   assert pg_temp.scope('PI11', 'B') = '(none)', 'F: another crew reads none of it';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'F: no quote, appointment, job or booking changed by the proposals';
   assert pg_temp.parts_md5() = current_setting('px.parts'), 'F: the office''s saved part choices are as they were';

@@ -1,5 +1,6 @@
 -- A change order that takes work off, or swaps one item for another (20261207000001_serviceminder_proposals.sql,
--- crew_serviceminder_scope_view): the crew's Scope follows the change, never the price. Driven through the
+-- crew_serviceminder_scope_view): the work on the crew's Scope follows the change; its words never carry a
+-- price (the customer's prices come in their own columns, 9i_serviceminder_proposal_crew_prices.test.sql). Driven through the
 -- real paths: the automatic update's appointments (appointments_apply_sync), ServiceMinder's record of
 -- where each booking came from (serviceminder_roots_apply) and the proposals (serviceminder_proposals_apply).
 -- Per job: what is listed, the Jobs list's price, the crew's scope; no appointment, quote, job or booking
@@ -64,6 +65,19 @@ begin
   return v;
 end $$;
 -- Everything a crew reads, in one text: never a price.
+-- Every proposal on Crew A's cards whose priced lines (the service line, every line, the tax) do not add up
+-- to its total ("ok": none).
+create function pg_temp.crew_adds_up() returns text language plpgsql as $$
+declare v text;
+begin
+  perform pg_temp.as_user(current_setting('px.crewa'));
+  set local role authenticated;
+  select coalesce(string_agg(job_id || ':' || proposal_id, ',') filter (where not ok), 'ok') into v
+    from (select s.job_id, s.proposal_id, max(s.total) = max(coalesce(s.service_price, 0)) + sum(s.line_total) + max(coalesce(s.tax, 0)) as ok
+            from crew_serviceminder_scope_view s group by s.job_id, s.proposal_id) x;
+  reset role;
+  return v;
+end $$;
 create function pg_temp.crew_text() returns text language plpgsql as $$
 declare v text;
 begin
@@ -276,17 +290,20 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- Never a price; the crew view's columns; nothing else changed
+-- The work on the card never says a price; the customer's prices in their own columns add up; the crew
+-- view's columns; nothing else changed
 -- ---------------------------------------------------------------------------
 do $$
 declare t text := pg_temp.crew_text();
 begin
   assert t !~ '\$' and t !~ '(2700|1600|1850|4510|3310|3100|3910|3860|3220|1200|\.00|(^|\s)-[0-9]|%)'
      and t !~* '(rebate|discount|reduction|goodwill|price|total|cost|https|link customer|px-9)',
-    'no price, rebate, discount, rate, total, cost, link or customer anywhere in what a crew reads: ' || t;
+    'the work on the crew''s card (the first columns): no price, rebate, discount, rate, total, cost, link or customer: ' || t;
+  assert pg_temp.crew_adds_up() = 'ok', 'every proposal on the crew''s cards: its priced lines add up to its total, a change order''s too: ' || pg_temp.crew_adds_up();
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
-           where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view') = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed',
-    'the crew view''s columns: no money column';
+           where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view')
+       = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,counted_on_day,job_counted',
+    'the crew view''s columns: the work first, as before; the customer''s prices appended';
   assert pg_temp.counted_once(), 'no proposal counted twice';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed by the proposals';
 end $$;

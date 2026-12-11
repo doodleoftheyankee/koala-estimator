@@ -128,13 +128,15 @@ begin
   reset role;
   return v;
 end $$;
--- What the crew reads of the 13 jobs on its phone: how many scope lines.
-create function pg_temp.crew_lines() returns bigint language plpgsql as $$
-declare v bigint;
+-- What the crew reads of the 13 jobs on its phone: how many lines of work on its cards, and how many lines
+-- at the customer's prices (every counted line: the work, the rebates, the money lines).
+create function pg_temp.crew_lines() returns text language plpgsql as $$
+declare v text;
 begin
   perform pg_temp.as_user(current_setting('px.crewa'));
   set local role authenticated;
-  select count(*) into v from crew_serviceminder_scope_view where job_id in (select job_id from pc_jobs);
+  select count(*) filter (where part is not null or description is not null) || ' of work, ' || count(*) || ' priced' into v
+    from crew_serviceminder_scope_view where job_id in (select job_id from pc_jobs);
   reset role;
   return v;
 end $$;
@@ -224,7 +226,7 @@ begin
   assert b = 'jobs 13, being read 0, links being read 0, asking 0, sold 0, not read 0, listed 0, offered 0',
     'A: with no key saved, nothing is being read and nothing asks (as origin/main shows the jobs): ' || b;
   assert pg_temp.board(current_setting('pc.owner')) = b, 'A: the owner reads the same';
-  assert pg_temp.crew_lines() = 0, 'A: no scope on the crew''s phone';
+  assert pg_temp.crew_lines() = '0 of work, 0 priced', 'A: no scope and no price on the crew''s phone';
   assert pg_temp.est_reads() = '(none)', 'A: the estimator reads no proposal';
 end $$;
 do $$
@@ -337,7 +339,9 @@ begin
   assert pg_temp.jobs_row('PC09') = '-' and pg_temp.offers('PC09') = '(none)', 'E: PC09 names none and its customer accepted nothing: nothing to ask';
   assert pg_temp.jobs_row('PC10') = '- asks' and pg_temp.offers('PC10') = 'possible:640110', 'E: PC10 names none: the office is asked';
   assert pg_temp.offers('PC11') = '(none)', 'E: an open proposal is not offered (it is on Estimates)';
-  assert pg_temp.crew_lines() = 13, 'E: the crew reads the scope of the 7 sold jobs (7 sample lines, the baffles under Sales among them, and 6 single lines), no price';
+  assert pg_temp.crew_lines() = '13 of work, 18 priced',
+    'E: the crew reads the scope of the 7 sold jobs (7 sample lines, the baffles under Sales among them, and 6 single lines), '
+    || 'and every line at its price (the sample''s 4 rebates and its Sales line about money too): ' || pg_temp.crew_lines();
   assert pg_temp.est_reads() = '640201,640202', 'E: the estimator reads their visits'' customers'' proposals only';
 end $$;
 -- The office's one tap.
@@ -367,7 +371,7 @@ begin
     'F: disconnected: the 8 sold jobs keep their price, PC08''s proposal is not read (not "being read"), nothing asks: ' || b;
   assert pg_temp.state('PC01') = '640101:root:counted | 4510.00 | ' || current_setting('px.sample_scope'), 'F: PC01 as read, its scope too';
   assert pg_temp.listed('PC08') = '640108:root:reading' and pg_temp.jobs_row('PC08') = '-', 'F: PC08 named a proposal Koala never read: its price not known, not "being read"';
-  assert pg_temp.crew_lines() = 14, 'F: the crew still reads the scope read before (and PC10''s, chosen by the office)';
+  assert pg_temp.crew_lines() = '14 of work, 19 priced', 'F: the crew still reads the scope and prices read before (and PC10''s, chosen by the office): ' || pg_temp.crew_lines();
   assert pg_temp.est_reads() = '640201,640202', 'F: the estimator still reads what was read';
   assert pg_temp.tap('PC09', null) ~ '^55000: .*not running', 'F: the office cannot choose';
 end $$;

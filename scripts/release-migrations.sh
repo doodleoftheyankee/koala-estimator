@@ -364,8 +364,11 @@ fi
 # booked install was booked from (its RootProposalId) and none for the others; the owner's sample
 # numbers (4,510.00) for that proposal. It is on that job only, at its total; the others ask the office
 # only if their customer has an accepted proposal (none here); no appointment, quote, job or booking
-# changes; the crew reads the work under Sales ("Baffle attic space at the eaves") with production's
-# saved "Sales" choice (hidden on bookings, left as it is), never the "Bonus Rebate" or a price. Rolled back.
+# changes; with production's saved "Sales" choice (hidden on bookings, left as it is) the work on the
+# crew's card (the view's first columns, what main's code reads) has the work under Sales ("Baffle attic
+# space at the eaves") and no rebate, and the crew reads every line at the customer's price (the owner's
+# decision, Dec 2026): the work, the rebates and the "Bonus Rebate" as negative lines, the total
+# 4,510.00, as the office reads it. Rolled back.
 if [ -n "$(q $A "select 1 from pg_proc where proname = 'serviceminder_roots_apply'")" ] && [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
   echo "== the first read of the proposals over production's bookings (rolled back)"
   ROWS_MD5="select md5(coalesce((select string_agg(row_to_json(a)::text, ',' order by a.id) from appointments a), '') || coalesce((select string_agg(row_to_json(x)::text, ',' order by x.id) from quotes x), '') || coalesce((select string_agg(row_to_json(j)::text, ',' order by j.id) from jobs j), '') || coalesce((select string_agg(row_to_json(b)::text, ',' order by b.appointment_id) from job_bookings b), ''))"
@@ -395,7 +398,10 @@ insert into auth.users (id) values ('00000000-0000-0000-0000-00000000f0c3');
 insert into profiles (id, role, full_name) values ('00000000-0000-0000-0000-00000000f0c3', 'office', 'Release office');
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000f0c3', true) is not null;
-select 'scope: ' || string_agg(concat_ws(' ', s.part, s.description), ' | ' order by s.sort, s.proposal_id, s.line_no) from crew_serviceminder_scope_view s;
+select 'scope: ' || string_agg(concat_ws(' ', s.part, s.description), ' | ' order by s.sort, s.proposal_id, s.line_no) from crew_serviceminder_scope_view s
+ where s.part is not null or s.description is not null;
+select 'priced: ' || string_agg(concat_ws(' ', s.kind, s.item, s.line_total::text), ' | ' order by s.sort, s.proposal_id, s.line_no) from crew_serviceminder_scope_view s;
+select 'crew total: ' || string_agg(distinct s.total::text, ',') || ' counted here: ' || bool_and(s.counted_here) from crew_serviceminder_scope_view s;
 reset role;
 select 'saved part choices: ' || string_agg(name || '=' || hidden, ',' order by name) from appointment_hidden_parts;
 select 'on jobs: ' || count(*) || ' ' || string_agg(l.via || ':' || l.in_total || ':' || (a.external_id), ',')
@@ -412,11 +418,15 @@ SQL
   if ! echo "$PSEEN" | grep -qx 'total: 4510.00 lines: 11 with a cost: 0'; then echo "  THE PROPOSAL'S TOTAL, LINES OR COST ARE WRONG"; exit 1; fi
   if ! echo "$PSEEN" | grep -qx "rows: $ROWS_BEFORE"; then echo "  THE FIRST READ OF THE PROPOSALS CHANGED AN APPOINTMENT, QUOTE, JOB OR BOOKING"; exit 1; fi
   if ! echo "$PSEEN" | grep -qx 'scope: Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal | Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP | Closed Cell 2" LP'; then
-    echo "  THE CREW'S SCOPE IS WRONG (the work under Sales shown, never a rebate, a Sales money line or a price)"; exit 1; fi
+    echo "  THE WORK ON THE CREW'S CARD IS WRONG (the work under Sales shown, never a rebate or a Sales money line as work)"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'priced: work Fiberglass 2700.00 | work Insulation Removal and Disposal 1600.00 | work Home Air Sealing 1850.00 | work Sales 60.00 | work Closed Cell 2" LP 600.00 | work Closed Cell 2" LP 1200.00 | money Air Seal Rebate -900.00 | money R-30 Rebate -1100.00 | money Rim Joist Rebate -200.00 | money Foundation Wall Rebate -600.00 | money Sales -700.00'; then
+    echo "  THE CREW'S PRICES ARE WRONG (every line at the customer's price, the rebates and the Bonus Rebate as negative lines)"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'crew total: 4510.00 counted here: true'; then echo "  THE CREW'S TOTAL IS NOT THE OFFICE'S"; exit 1; fi
   if ! echo "$PSEEN" | grep -qx 'saved part choices: Air Seal Rebate=true,Attic-Hatch Master=false,Fiberglass=false,Home Air Sealing=false,R-30 Rebate=true,Rim Joist Rebate=true,Sales=true'; then
     echo "  THE OFFICE'S SAVED PART CHOICES CHANGED"; exit 1; fi
   echo "  the first read puts the proposal on the job ServiceMinder says was booked from it at 4,510.00, keeps no cost, and changes no appointment, quote, job or booking"
-  echo "  with production's saved part choices (\"Sales\" hidden on bookings, kept as they are), the crew reads the work under Sales and never the Bonus Rebate or a price"
+  echo "  with production's saved part choices (\"Sales\" hidden on bookings, kept as they are), the work on the crew's card has the work under Sales and no rebate,"
+  echo "  and the crew reads every line at the customer's price (the rebates and the Bonus Rebate as negative lines) and the 4,510.00 total the office reads"
 fi
 
 # The made-up bookings out again (the SQL tests import December bookings of their own), and the
