@@ -42,7 +42,7 @@ select set_config('px.source', 'serviceminder.pf9e', false), set_config('px.offi
        set_config('px.crew_b_id', 'ee100000-0000-0000-0000-00000000000b', false) \gset
 \ir proposal_links_helpers.psql
 
-select set_config('px.sample_scope', 'Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
+select set_config('px.sample_scope', 'Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
 
 -- One update ends and the next one takes the lock, as the server does: the update takes the proposals'
 -- lock, records its appointments (saved), then its proposals (its read of the appointment list whole,
@@ -271,7 +271,7 @@ create function pg_temp.lines(p_fiber text, p_removal text) returns jsonb langua
     pg_temp.ln(10, 'Foundation Wall Rebate', -600.00),
     pg_temp.ln(11, 'Sales', -700.00, 'Bonus Rebate (Valid Until 12/31)'))
 $$;
-select set_config('px.rest', 'Home Air Sealing | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
+select set_config('px.rest', 'Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
 select pg_temp.book('PF41', 'PF-241', 10, '41 Invented Court', 'A');
 select pg_temp.book('PF42', 'PF-242', 11, '42 Invented Court', 'A');
 select pg_temp.book('PF43', 'PF-243', 12, '43 Invented Court', 'A');

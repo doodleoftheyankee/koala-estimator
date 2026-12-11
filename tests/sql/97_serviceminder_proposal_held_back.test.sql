@@ -111,7 +111,7 @@ select pg_temp.use('9701', 97001) is not null as used_a \gset
 do $$ begin
   assert pg_temp.state('9701') = '97001:office:counted,97009:root:refused | 4510.00 | Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT'
     || ' | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing'
-    || ' | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT',
+    || ' | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT',
     'A: the office''s proposal is the job''s sold price and the crew''s scope: ' || pg_temp.state('9701');
   assert (pg_temp.summary('9701') ->> 'sold_total') = '4510.00' and not (pg_temp.summary('9701') ->> 'reading')::boolean
      and not (pg_temp.summary('9701') ->> 'asks')::boolean, 'A: the Jobs list shows 4,510.00, never "being read": ' || pg_temp.summary('9701')::text;

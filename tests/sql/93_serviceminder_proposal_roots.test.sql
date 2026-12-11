@@ -39,8 +39,8 @@ select set_config('px.source', 'serviceminder.px93', false), set_config('px.offi
        set_config('px.crew_b_id', 'e9300000-0000-0000-0000-00000000000b', false) \gset
 \ir proposal_links_helpers.psql
 
--- The crew's sample scope, as a crew reads it (no rebate, no Sales line, no price).
-select set_config('px.sample_scope', 'Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
+-- The crew's sample scope, as a crew reads it (the baffles under Sales; no rebate, no Sales money line, no price).
+select set_config('px.sample_scope', 'Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
 
 -- ---------------------------------------------------------------------------
 -- The bookings and the proposals
@@ -82,7 +82,7 @@ do $$ begin
   assert current_setting('px.roots1')::jsonb = '{"listed": 13, "known": 12, "named": 10, "changed": 12}', 'the roots kept: ' || current_setting('px.roots1');
   assert pg_temp.listed('9301') = '93001:root:counted', 'the proposal it was booked from: ' || pg_temp.listed('9301');
   assert pg_temp.jobs_row('9301') = '4510.00', 'the Jobs list: the sample''s 4,510.00, not asked: ' || pg_temp.jobs_row('9301');
-  assert pg_temp.scope('9301') = current_setting('px.sample_scope'), 'the crew''s scope, no rebate, no Sales line, no price: ' || pg_temp.scope('9301');
+  assert pg_temp.scope('9301') = current_setting('px.sample_scope'), 'the crew''s scope: the baffles under Sales; no rebate, no Sales money line, no price: ' || pg_temp.scope('9301');
   assert pg_temp.offers('9301') = '(none)', 'nothing else offered';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed';
 end $$;

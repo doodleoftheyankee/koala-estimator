@@ -41,8 +41,8 @@ select set_config('px.source', 'serviceminder.pc9a', false), set_config('px.offi
        set_config('px.crew_b_id', 'e9a00000-0000-0000-0000-00000000000a', false),
        set_config('pc.owner', :'owner', false), set_config('pc.est', :'est', false) \gset
 \ir proposal_links_helpers.psql
--- The crew's sample scope, as a crew reads it (no rebate, no Sales line, no price).
-select set_config('px.sample_scope', 'Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
+-- The crew's sample scope, as a crew reads it (the baffles under Sales; no rebate, no Sales money line, no price).
+select set_config('px.sample_scope', 'Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
 
 -- Production as it is at the release: no key saved, automatic updates never on, the proposals never
 -- read (the helpers above took an update's lock: given back).
@@ -337,7 +337,7 @@ begin
   assert pg_temp.jobs_row('PC09') = '-' and pg_temp.offers('PC09') = '(none)', 'E: PC09 names none and its customer accepted nothing: nothing to ask';
   assert pg_temp.jobs_row('PC10') = '- asks' and pg_temp.offers('PC10') = 'possible:640110', 'E: PC10 names none: the office is asked';
   assert pg_temp.offers('PC11') = '(none)', 'E: an open proposal is not offered (it is on Estimates)';
-  assert pg_temp.crew_lines() = 12, 'E: the crew reads the scope of the 7 sold jobs (6 sample lines and 6 single lines), no price';
+  assert pg_temp.crew_lines() = 13, 'E: the crew reads the scope of the 7 sold jobs (7 sample lines, the baffles under Sales among them, and 6 single lines), no price';
   assert pg_temp.est_reads() = '640201,640202', 'E: the estimator reads their visits'' customers'' proposals only';
 end $$;
 -- The office's one tap.
@@ -367,7 +367,7 @@ begin
     'F: disconnected: the 8 sold jobs keep their price, PC08''s proposal is not read (not "being read"), nothing asks: ' || b;
   assert pg_temp.state('PC01') = '640101:root:counted | 4510.00 | ' || current_setting('px.sample_scope'), 'F: PC01 as read, its scope too';
   assert pg_temp.listed('PC08') = '640108:root:reading' and pg_temp.jobs_row('PC08') = '-', 'F: PC08 named a proposal Koala never read: its price not known, not "being read"';
-  assert pg_temp.crew_lines() = 13, 'F: the crew still reads the scope read before (and PC10''s, chosen by the office)';
+  assert pg_temp.crew_lines() = 14, 'F: the crew still reads the scope read before (and PC10''s, chosen by the office)';
   assert pg_temp.est_reads() = '640201,640202', 'F: the estimator still reads what was read';
   assert pg_temp.tap('PC09', null) ~ '^55000: .*not running', 'F: the office cannot choose';
 end $$;

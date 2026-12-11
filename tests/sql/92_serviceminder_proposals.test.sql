@@ -357,11 +357,12 @@ begin
     'a crew reads no proposal, line, link, job''s proposals, offer, sold price or status';
   begin perform 1 from serviceminder_job_tree; assert false, 'a crew read the private view';
   exception when insufficient_privilege then null; end;
-  -- Its own job's scope: part, quantity, description; the rebates and Sales lines, the open change order and other jobs left out.
+  -- Its own job's scope: part, quantity, description; the Sales line of work (its words, never its price); the rebates, the
+  -- Sales line about money, the open change order and other jobs left out.
   assert (select string_agg(part || ' | ' || coalesce(description, '-'), '; ' order by sort, proposal_id, line_no) from crew_serviceminder_scope_view
            where job_id = pg_temp.job_of('9201'))
-       = 'Fiberglass | Install fiberglass blown-in to R-49 1050SQFT; Insulation Removal and Disposal | Remove and dispose of the old attic insulation 1050SQFT; Home Air Sealing | Seal the attic bypasses and top plates; Closed Cell 2" LP | Closed cell foam on the basement rim joists 130LNFT; Closed Cell 2" LP | Closed cell foam on the crawl space walls 210SQFT; Baffles | Baffles at every rafter bay; Closed Cell 2" LP | Extra rim joists 20LNFT',
-    'crew A reads the scope sold on its job: no rebate, no Sales line, nothing not accepted';
+       = 'Fiberglass | Install fiberglass blown-in to R-49 1050SQFT; Insulation Removal and Disposal | Remove and dispose of the old attic insulation 1050SQFT; Home Air Sealing | Seal the attic bypasses and top plates; Sales | Baffle attic space at the eaves; Closed Cell 2" LP | Closed cell foam on the basement rim joists 130LNFT; Closed Cell 2" LP | Closed cell foam on the crawl space walls 210SQFT; Baffles | Baffles at every rafter bay; Closed Cell 2" LP | Extra rim joists 20LNFT',
+    'crew A reads the scope sold on its job: the baffles under Sales, no rebate, no Sales money line, nothing not accepted';
   assert (select count(*) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9203')) = 0, 'never another crew''s job';
   select string_agg(concat_ws(' ', v.part, v.description), ' ') into t from crew_serviceminder_scope_view v;
   assert t !~ '\$' and t !~ '(2700|1600|1850|4510|4930|1100|1200|\.00|(^|\s)-[0-9])' and t !~* '(price|total|cost|https|customer)',

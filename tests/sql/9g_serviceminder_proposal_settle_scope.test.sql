@@ -47,7 +47,7 @@ select set_config('px.source', 'serviceminder.ph9g', false), set_config('px.offi
        set_config('px.crew_b_id', 'f0100000-0000-0000-0000-00000000000b', false) \gset
 \ir proposal_links_helpers.psql
 
-select set_config('px.sample_scope', 'Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
+select set_config('px.sample_scope', 'Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT', false) \gset
 select set_config('px.crawl_scope', 'Closed Cell 2" LP Crawl space walls 210SQFT', false) \gset
 
 -- One update ends and the next one takes the lock, as the server does: the update takes the proposals'
