@@ -141,7 +141,9 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
 5. Each update also reads ServiceMinder's proposals in bulk, so nobody downloads them one by one: a
    booked job shows **Sold in ServiceMinder** (every line, rebates as negatives, the total and the
    customer's copy) for the owner and the office, the Jobs list its sold price, Estimates the open
-   and accepted proposals, and the crew's phone the scope with no price. Which proposal is on which
+   and accepted proposals, and the crew's phone the scope with no price. Work written on a "Sales"
+   line (baffles at the eaves, a bath fan vent run) reaches the crew; a Sales line that takes money
+   off or talks about money (a rebate, a discount, financing, a fee, tax) never does. Which proposal is on which
    job comes from ServiceMinder's own record (each appointment names the proposal it was booked
    from, read in the same update) or from the office's one tap (**Use for this job**, or **No
    proposal for this job**). Koala never guesses: a job ServiceMinder names no proposal for asks the

@@ -242,12 +242,31 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   the job one is on.
 - **What the crew sees.** On the crew's phone, the job has a **Scope** card: each item, how much
   ("1,050 sq ft", read from the line's words such as 1050SQFT, 130LNFT, 210SQFT), and what to do.
-  Never a price, a total or the customer's link. Rebates, Sales lines, discounts and any other line
-  about money are left out (the same choice as the booking's parts: **Schedule → Import** lets the
-  office show or hide each part by name), and so is any option the customer did not choose. A line
-  that takes money off (a negative amount: a rebate, a "Bonus Rebate" under Sales) never reaches a
-  crew as work, even when the office shows its part: showing a part brings back only its lines of
-  work. A phone still on the app from before gets the same scope in its notes.
+  Never a price, a total or the customer's link. Rebates, discounts and any other line about money
+  are left out (the same choice as the booking's parts: **Schedule → Import** lets the office show or
+  hide each part by name), and so is any option the customer did not choose. A line that takes money
+  off (a negative amount: a rebate, a "Bonus Rebate" under Sales) never reaches a crew as work, even
+  when the office shows its part: showing a part brings back only its lines of work. A phone still on
+  the app from before gets the same scope in its notes.
+- **Work written under "Sales".** Salespeople often put real add-on work on a line whose item is
+  **Sales**: "Baffle attic space at the eaves", a bath fan duct and vent run to the outside, foam board
+  over the attic hatch. They also put money there: "Bonus Rebate (Valid Until 12/31)", a discount,
+  financing. So Koala reads each Sales line by its own words, not by the word Sales:
+  - **The crew sees it** (item "Sales", how much, and the words; never the price) when it takes no
+    money off and its words say what to do and say nothing about money. A Sales line of work included
+    at 0.00 is shown too.
+  - **The crew never sees it** when it takes money off (any negative amount, whatever its words), or
+    its words are about money: a rebate, a discount, a credit, a bonus or promo, financing ("12 months
+    same as cash"), a fee, a deposit, tax, a payment or payment plan, a charge, "% off", "$100 off",
+    an offer "valid until" a date, "No charge", "Free", a gift card. Nor when it has no words that say
+    what to do: no words at all, only a count or size ("2 EA", "130LNFT"), or just "Sales".
+  - The office's **Sales** choice on **Schedule → Import** (hidden from crews, as it starts) stays as it
+    is and still hides the word "Sales" among a booking's parts. It no longer decides the proposal's
+    Sales lines: hidden there, the work on them still reaches the crew; shown there, their money lines
+    still never do. Every other part's choice works on the Scope card as before.
+  - Words this list does not know ("Holiday special", say) on a Sales line at a positive price read as
+    work. If one of those is really money, the office can ask the salesperson to put a word such as
+    "promo" or "discount" in it, or write it as a negative line.
 - **Two crews on one job.** When the attic is booked on Crew A and the crawl space on Crew B at the
   same house, the two days are one job, and each crew's card has the house on its own days only. The
   Scope card follows: each crew reads the proposals its own bookings were booked from, with their
@@ -277,9 +296,9 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   A take-off line written with the part alone, or with words that do not repeat the size ("Customer
   removed crawl space walls"), fits on the part and the amount. So a swap shows only R-49, and the
   crawl space walls are no longer work. Only a line of work can be taken off: a line of a part about
-  money (Rebate, Sales, Discount and the like, even when the office shows it) never is. For a line
-  under a part of work, Koala goes by what its own words say of the work, never by a list of ways to
-  say "free" alone:
+  money (Rebate, Discount and the like, even when the office shows it) never is. For a line under a
+  part of work, Koala goes by what its own words say of the work, never by a list of ways to say
+  "free" alone:
   - **Taken off** when its words say the work is removed (removed, deleted, declined, cancelled,
     omitted, dropped, "take off", not needed, no longer, out of scope, the customer will do it
     themselves, a customer who waived the work: "Homeowner waived the removal of the old insulation
@@ -292,10 +311,12 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
     from the part's default text: "Fiberglass -2,700.00 Install formaldehyde-free fiberglass blown-in
     to R-49 1050SQFT" takes the attic fiberglass off), or only its size.
   - **Money**, never on the crew's card, when its words are about money (a rebate, a discount, a
-    credit, a bonus, a reduction, an adjustment, savings, a percentage such as "20% Reduction"; or
-    the work given free in its money sense: "No charge", "Waived", "Goodwill", "Complimentary",
-    "N/C", "free of charge", "for free", "at no cost", "On the house"), when it has no words of its
-    own, or when it repeats a line of work's own words at another amount (a price cut of that line):
+    credit, a bonus, a reduction, an adjustment, savings, a percentage such as "20% Reduction";
+    financing, a fee, a deposit, tax, a payment, a charge, interest, a loan, a balance, an invoice, an
+    offer "valid until" a date, "same as cash", "cash back", "$100 off"; or the work given free in its
+    money sense: "No charge", "Waived", "Goodwill", "Complimentary", "N/C", "free of charge", "for
+    free", "at no cost", "On the house"), when it has no words of its own, or when it repeats a line of
+    work's own words at another amount (a price cut of that line):
     "Home Air Sealing -1,850.00 No charge" lowers the owner's total and leaves the air sealing on the
     crew's card as work, never "Taken off". Those words count only in their money sense:
     "formaldehyde-free" says what the product is, and "on the house side of the garage" names a
@@ -307,6 +328,13 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
     **Changed by a change order: Home Air Sealing** with the change order's words under it (in the
     caution colour on the Scope card, never an item of work on the job card, never an amount), so
     words Koala cannot read never take work off the card silently, nor leave it there unsaid.
+  - **Under Sales**, where money lines sit beside the work, a change order's line takes Sales work
+    off only when its words say so and say nothing about money: the work line's own words at its
+    amount ("Sales -150.00 Bath fan duct and vent run to the exterior"), or words that say the work is
+    removed ("Customer will seal the attic hatch themselves"). The crew reads **Taken off: Sales** and
+    the words, never the amount. Anything else under Sales is money and never shown, not even as a
+    note: "Holiday bonus", or no words at all, at exactly the foam board's price never takes the foam
+    board off the crew's card. A Sales line of work a change order adds is shown like any other.
 
   A change order is a change order even when ServiceMinder books a day from it (the extra
   half day for the R-49): on the same job it goes with the proposal it changes, so the swap still

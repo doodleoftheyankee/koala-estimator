@@ -6198,11 +6198,15 @@ step('proposals: the crew sees the scope on its phone, never a price; an older c
   ).jobs;
   const drewJob = jobs.find((j) => j.jobId === jobOf('90006'));
   check(
-    (drewJob?.soldScope ?? []).map((l) => l.part).join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Closed Cell 2" LP | Closed Cell 2" LP',
-    `the scope sold: the parts, no rebate, no Sales line (${(drewJob?.soldScope ?? []).map((l) => l.part).join(' | ')})`,
+    (drewJob?.soldScope ?? []).map((l) => l.part).join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Sales | Closed Cell 2" LP | Closed Cell 2" LP',
+    `the scope sold: the parts and the work under Sales, no rebate, no Sales money line (${(drewJob?.soldScope ?? []).map((l) => l.part).join(' | ')})`,
+  );
+  check(
+    (drewJob?.soldScope ?? []).filter((l) => l.part === 'Sales').map((l) => l.description).join(' | ') === 'Baffle attic space at the eaves',
+    'the work on the Sales line reaches the crew (its words, never its price); the "Bonus Rebate" under Sales never does',
   );
   const scopeText = JSON.stringify(jobs.map((j) => j.soldScope ?? []));
-  check(!PRICE_WORDS.test(scopeText) && !/rebate|sales/i.test(scopeText), `no $ and no digits that are prices in any job's scope: ${scopeText}`);
+  check(!PRICE_WORDS.test(scopeText) && !/rebate|bonus|valid until/i.test(scopeText), `no $, no digits that are prices and no rebate in any job's scope: ${scopeText}`);
   check(jobs.find((j) => j.jobId === jobOf('90012'))?.soldScope?.[0]?.part === 'Cellulose', "the office's choice reaches the crew too");
   const older = JSON.parse(await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings' } })).text())).jobs;
   const olderNotes = older.find((j) => j.jobId === jobOf('90006'))?.notes?.estimator ?? '';
@@ -6217,7 +6221,7 @@ step('proposals: the crew sees the scope on its phone, never a price; an older c
   const scope = cpg.getByTestId('crew-sold-scope');
   await scope.waitFor({ timeout: 20000 });
   const st = await scope.innerText();
-  check(has(st, ['Fiberglass', '1,050 sq ft', 'Insulation Removal and Disposal', 'Closed Cell 2" LP', '130 linear ft', '210 sq ft']) && !PRICE_WORDS.test(st), 'the crew phone shows the scope: item, how much, what to do');
+  check(has(st, ['Fiberglass', '1,050 sq ft', 'Insulation Removal and Disposal', 'Closed Cell 2" LP', '130 linear ft', '210 sq ft', 'Baffle attic space at the eaves']) && !PRICE_WORDS.test(st) && !/rebate/i.test(st), 'the crew phone shows the scope: item, how much, what to do, the work under Sales too, no rebate');
   check(!/\$/.test(await cpg.locator('body').innerText()), 'no $ anywhere on the job');
   check(await fitsPhone(cpg), 'and nothing runs off the side of a 390 px phone');
   await cpg.screenshot({ path: SHOTS + '61-crew-sold-scope.png', fullPage: true });
@@ -6414,7 +6418,7 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
   const jobs = JSON.parse(await fetchJobs({ 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder' })).jobs;
   const lines = jobs.find((j) => j.jobId === job)?.soldScope ?? [];
   check(
-    lines.map((l) => l.part).join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Closed Cell 2" LP | Taken off: Closed Cell 2" LP',
+    lines.map((l) => l.part).join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Sales | Closed Cell 2" LP | Taken off: Closed Cell 2" LP',
     `the scope: the rim joists stay, the crawl space walls are taken off (${lines.map((l) => l.part).join(' | ')})`,
   );
   check(lines.at(-1)?.takenOff === true && !lines.some((l) => !l.takenOff && /crawl space walls/i.test(l.description ?? '')), 'marked taken off, and never as work');

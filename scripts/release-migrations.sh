@@ -6,7 +6,8 @@
 # production has them all applied), in order, twice; the second run must change nothing. Production's
 # bookings came in (the CSV import) before booked jobs (20261205000001_booked_jobs.sql), whose
 # backfill makes their jobs. So bookings shaped like production's (8 installs on one crew, 2 estimate
-# visits; made-up people) go in after main's migrations before booked jobs, and main's migrations from
+# visits; made-up people), with the office's saved part choices as production has them ("Sales" and
+# three rebates hidden from crews, three parts shown), go in after main's migrations before booked jobs, and main's migrations from
 # booked jobs on go in after them, once, as production ran them (a migration production has is never
 # run again: 20261207000001_serviceminder_proposals.sql is applied in production and the fixes on top
 # of it, 20261210000001_serviceminder_proposals_fixes.sql, add columns to the office's choices and
@@ -92,7 +93,11 @@ q $A "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-
       insert into appointments (source, external_id, external_contact_id, service, kind, status, starts_at, customer_name, phone, street, city, state, zip, crew_id, content_hash)
       values ('serviceminder', '90000101', '80000101', 'Home Evaluation', 'estimate', 'scheduled', '2026-12-01 15:00:00+00', 'Release Visit 1', '555-010-0151', '51 Example Rd', 'Newark', 'DE', '19801', null, 'release-v1'),
              ('serviceminder', '90000102', null, 'Home Evaluation', 'estimate', 'scheduled', '2026-12-23 15:00:00+00', 'Release Visit 2', '555-010-0152', '52 Example Rd', 'Newark', 'DE', '19801', null, 'release-v2'),
-             ('serviceminder', '90000103', '80000103', 'Attic Insulation', 'install', 'removed', '2026-12-05 14:00:00+00', 'Release Removed', '555-010-0153', '53 Example Rd', 'Newark', 'DE', '19801', '00000000-0000-0000-0000-00000000fca1', 'release-r1')" >/dev/null
+             ('serviceminder', '90000103', '80000103', 'Attic Insulation', 'install', 'removed', '2026-12-05 14:00:00+00', 'Release Removed', '555-010-0153', '53 Example Rd', 'Newark', 'DE', '19801', '00000000-0000-0000-0000-00000000fca1', 'release-r1');
+      -- The office's saved part choices as production has them (part names only, from the import screen).
+      insert into appointment_hidden_parts (name, hidden) values
+        ('Sales', true), ('Air Seal Rebate', true), ('R-30 Rebate', true), ('Rim Joist Rebate', true),
+        ('Fiberglass', false), ('Home Air Sealing', false), ('Attic-Hatch Master', false)" >/dev/null
 md5s() {
   q "$1" "select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a" && q "$1" "select md5(coalesce(string_agg(row_to_json(x)::text, ',' order by x.id), '')) from quotes x"
   if [ -n "$(q "$1" "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
@@ -359,7 +364,8 @@ fi
 # booked install was booked from (its RootProposalId) and none for the others; the owner's sample
 # numbers (4,510.00) for that proposal. It is on that job only, at its total; the others ask the office
 # only if their customer has an accepted proposal (none here); no appointment, quote, job or booking
-# changes. Rolled back.
+# changes; the crew reads the work under Sales ("Baffle attic space at the eaves") with production's
+# saved "Sales" choice (hidden on bookings, left as it is), never the "Bonus Rebate" or a price. Rolled back.
 if [ -n "$(q $A "select 1 from pg_proc where proname = 'serviceminder_roots_apply'")" ] && [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
   echo "== the first read of the proposals over production's bookings (rolled back)"
   ROWS_MD5="select md5(coalesce((select string_agg(row_to_json(a)::text, ',' order by a.id) from appointments a), '') || coalesce((select string_agg(row_to_json(x)::text, ',' order by x.id) from quotes x), '') || coalesce((select string_agg(row_to_json(j)::text, ',' order by j.id) from jobs j), '') || coalesce((select string_agg(row_to_json(b)::text, ',' order by b.appointment_id) from job_bookings b), ''))"
@@ -376,12 +382,22 @@ select serviceminder_proposals_apply(current_setting('rel.run')::uuid, jsonb_bui
   'id', 70001, 'contact_id', '80000001', 'customer_name', 'Release Customer 1', 'street', '1 Example Rd', 'city', 'Newark', 'state', 'DE', 'zip', '19801',
   'proposal_date', '2026-11-15', 'status', 'Accepted', 'accepted_on', '2026-11-20', 'is_open', false, 'title', 'Release proposal',
   'service_name', 'Residential Retrofit', 'service_price', 0, 'tax', 0, 'total', 4510.00, 'head_hash', md5('release proposal'),
-  'lines', (select jsonb_agg(jsonb_build_object('line_no', i - 1, 'part_name', p, 'line_total', t, 'quantity', 1, 'unit_price', t, 'counted', true,
+  'lines', (select jsonb_agg(jsonb_build_object('line_no', i - 1, 'part_name', p, 'description', d, 'line_total', t, 'quantity', 1, 'unit_price', t, 'counted', true,
                                                 'raw', jsonb_build_object('UnitPrice', t, 'UnitCost', 1)) order by i)
               from unnest(array['Fiberglass', 'Insulation Removal and Disposal', 'Home Air Sealing', 'Sales', 'Closed Cell 2" LP', 'Closed Cell 2" LP',
                                 'Air Seal Rebate', 'R-30 Rebate', 'Rim Joist Rebate', 'Foundation Wall Rebate', 'Sales'],
-                          array[2700, 1600, 1850, 60, 600, 1200, -900, -1100, -200, -600, -700]::numeric[]) with ordinality u(p, t, i)))), '{}') - 'no_longer_open';
+                          array[2700, 1600, 1850, 60, 600, 1200, -900, -1100, -200, -600, -700]::numeric[],
+                          array['Install fiberglass blown-in to R-49 1050SQFT', null, null, 'Baffle attic space at the eaves', null, null,
+                                '20% Reduction', null, null, null, 'Bonus Rebate (Valid Until 12/31)']) with ordinality u(p, t, d, i)))), '{}') - 'no_longer_open';
 reset role;
+-- The crew's scope as the office reads it (production's saved choices: "Sales" hidden on bookings).
+insert into auth.users (id) values ('00000000-0000-0000-0000-00000000f0c3');
+insert into profiles (id, role, full_name) values ('00000000-0000-0000-0000-00000000f0c3', 'office', 'Release office');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000f0c3', true) is not null;
+select 'scope: ' || string_agg(concat_ws(' ', s.part, s.description), ' | ' order by s.sort, s.proposal_id, s.line_no) from crew_serviceminder_scope_view s;
+reset role;
+select 'saved part choices: ' || string_agg(name || '=' || hidden, ',' order by name) from appointment_hidden_parts;
 select 'on jobs: ' || count(*) || ' ' || string_agg(l.via || ':' || l.in_total || ':' || (a.external_id), ',')
   from serviceminder_job_listed l join job_bookings b on b.job_id = l.job_id join appointments a on a.id = b.appointment_id;
 select 'sold: ' || string_agg(s.sold_total::text, ',') || ' asking: ' || (select count(*) from serviceminder_job_summary where asks) from serviceminder_job_summary s where s.sold_total is not null;
@@ -395,7 +411,12 @@ SQL
   if ! echo "$PSEEN" | grep -qx 'sold: 4510.00 asking: 0'; then echo "  THE SOLD PRICE IS WRONG, OR A JOB ASKS FOR NOTHING TO CHOOSE"; exit 1; fi
   if ! echo "$PSEEN" | grep -qx 'total: 4510.00 lines: 11 with a cost: 0'; then echo "  THE PROPOSAL'S TOTAL, LINES OR COST ARE WRONG"; exit 1; fi
   if ! echo "$PSEEN" | grep -qx "rows: $ROWS_BEFORE"; then echo "  THE FIRST READ OF THE PROPOSALS CHANGED AN APPOINTMENT, QUOTE, JOB OR BOOKING"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'scope: Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal | Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP | Closed Cell 2" LP'; then
+    echo "  THE CREW'S SCOPE IS WRONG (the work under Sales shown, never a rebate, a Sales money line or a price)"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'saved part choices: Air Seal Rebate=true,Attic-Hatch Master=false,Fiberglass=false,Home Air Sealing=false,R-30 Rebate=true,Rim Joist Rebate=true,Sales=true'; then
+    echo "  THE OFFICE'S SAVED PART CHOICES CHANGED"; exit 1; fi
   echo "  the first read puts the proposal on the job ServiceMinder says was booked from it at 4,510.00, keeps no cost, and changes no appointment, quote, job or booking"
+  echo "  with production's saved part choices (\"Sales\" hidden on bookings, kept as they are), the crew reads the work under Sales and never the Bonus Rebate or a price"
 fi
 
 # The made-up bookings out again (the SQL tests import December bookings of their own), and the
@@ -405,6 +426,7 @@ q $A "begin;
       delete from jobs j where j.quote_id is null and not exists (select 1 from job_bookings b where b.job_id = j.id);
       delete from appointments where content_hash like 'release-%';
       delete from crews where id = '00000000-0000-0000-0000-00000000fca1';
+      delete from appointment_hidden_parts where name in ('Sales', 'Air Seal Rebate', 'R-30 Rebate', 'Rim Joist Rebate', 'Fiberglass', 'Home Air Sealing', 'Attic-Hatch Master');
       delete from app_settings where key = 'schedule.source';
       commit;" >/dev/null
 echo "  SQL tests on this database (after tests/sql/01_grants.sql, as npm run test:db does):"

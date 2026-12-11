@@ -381,8 +381,9 @@ function StatusPanel({
 
 /**
  * The scope sold in ServiceMinder (the customer's accepted proposal): each item, how much (from the
- * line's words, "1050SQFT", or its quantity) and what to do. No price, no rebate, no Sales line: the
- * server leaves those out, and the words go through the price rule again (lib/jobs/crew.ts). What an
+ * line's words, "1050SQFT", or its quantity) and what to do. No price, no rebate, no Sales line about
+ * money (the work on a Sales line is shown): the server leaves those out, and the words go through
+ * the price rule again (lib/jobs/crew.ts). What an
  * accepted change order took off reads "Taken off: <part>", in the warning colour, with no amount; a
  * change order's words beside the work they leave on the card read "Changed by a change order: <part>",
  * in the caution colour.
