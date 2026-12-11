@@ -257,8 +257,12 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   that takes money off or talks about money shows with its name and amount whatever its part is
   called ("Mass Save Incentive", "Instant Savings"). A part of work the office hides there keeps its
   name off the Scope card, as before prices came, and its amount shows as "Other items" so the total
-  still adds up. An option the customer did not choose is left out (it is not in the total). A phone
-  still on an older app gets the work only, as before, until it opens the new app.
+  still adds up. A line ServiceMinder marks **internal** (kept off the customer's proposal: where a
+  franchise may write its crew's labor or pay) is never named on the Scope card either: its amount
+  is in "Other items", so the total still matches the job page. An option the customer did not choose is left out (it is not in the total). A phone
+  still on an older app gets the work only, as before, until it opens the new app. On a phone or
+  tablet several people sign in on, a job someone left there (hours typed with no signal, not sent
+  yet) opens only for that person, never for the next one, even from a link to it.
 - **Work written under "Sales".** Salespeople often put real add-on work on a line whose item is
   **Sales**: "Baffle attic space at the eaves", a bath fan duct and vent run to the outside, foam board
   over the attic hatch. They also put money there: "Bonus Rebate (Valid Until 12/31)", a discount,
@@ -679,7 +683,11 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   "Taken off". The work written under "Sales" is work on the crew's card. Crews see the customer's
   prices and rebates on their own jobs (the Scope card, and Koala's own signed quote's items and
   price: the new `crew_signed_quote_view`); the crew view's first columns stay the work on the card,
-  so the app from before reads the same until the new one is deployed. Two columns added to the
+  so the app from before reads the same until the new one is deployed. A line ServiceMinder marks
+  internal is never named on a crew's card (its amount only). The crew's older views (`crew_job_view`,
+  `crew_actuals_view`) lose the write rights the database gave them by default: a crew still reads
+  them, and nobody can write actuals through them any more (they could have been written, already
+  verified, with the public key). Two columns added to the
   office's choices (`unknown_bookings`, empty for every choice made before; `settled_at`), views and
   two functions made again (columns only appended, the same arguments), two new views; it writes no
   appointment, quote, job or booking, and running it twice changes nothing. Release: run it in the
@@ -890,10 +898,24 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `lines_refused`, `overruled_proposal`, `overruled_on`, `overruled_on_day` for an office choice
   ServiceMinder's record overrules (no job when that install is no longer booked), `customer_links_not_read` while the links read fails
   and a booking of the customer on another job has a link Koala could not read), all three owner and
-  office only, and `crew_serviceminder_scope_view` (in-scope
-  lines, no money, never a negative line as work; what an accepted change order takes off as scope
-  as "Taken off: ..." with `taken_off`, and a line it takes off whole left out;
-  `serviceminder_quantity_words` reads the quantity in a line's words for that; on a job of two
+  office only, and `crew_serviceminder_scope_view` (what a crew reads, its own jobs once they have a
+  date or have started. Its first columns, `part`, `quantity`, `description`, `taken_off` and
+  `changed`, are the work on the card, as before: in-scope lines of work, never a negative line or a
+  line about money as work, what an accepted change order takes off as scope as "Taken off: ..." with
+  `taken_off`, and a line it takes off whole not as work. The columns appended after them carry the
+  customer's prices: every counted line of every proposal on the card once, with `kind` (`work`;
+  `removed`: the line a change order took off whole, listed at its price; `taken_off`; `changed`;
+  `money`: a rebate, a discount, a credit, a fee, financing or any line about money, named, whatever
+  the office hides on bookings; `other`: a line of a part of work the office hides from crews, a line
+  ServiceMinder marks internal (`IsInternal`: kept off the customer's proposal, where a franchise may
+  write its crew's labor or pay), or a line with no words, its amount only with no `item` or `words`;
+  `proposal`: a proposal with no counted line, its head columns only), `item`, `words`,
+  `unit_price` and `line_total` (a rebate is negative), and each proposal's `title`, `service_name`,
+  `service_price`, `tax`, `total`, `counted_here`, `counted_on_day` (the first day of the job it
+  counts on, when it counts on another) and `job_counted` (how many proposals count on the job; null
+  while the office reads the job's sold price as being read). A proposal's lines add up to its total,
+  as on the office's job page. Never Koala's own costs, margins or pay, never the customer's link;
+  `serviceminder_quantity_words` reads the quantity in a line's words for the take-offs; on a job of two
   crews, decided over the bookings the job holds, a crew's rows are those its own bookings and those
   with no crew bring (the proposal each was booked from), nothing for one whose link is not known,
   the whole job's for a crew whose own days all name no proposal, and the office's choices the tree
@@ -903,7 +925,12 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   aside) or it fits a line of work whole with no words, that line's own words or only its size;
   money when its words are about money (only in their money sense), it has none, or it repeats a
   line's words at another amount; else a note beside the work, "Changed by a change order: ..."
-  with `changed`);
+  with `changed`), `crew_signed_quote_view` (Koala's own signed quote on a crew's job, on the same
+  jobs: the option signed, its items from the customer's document with their prices, a price
+  adjustment as a negative item, and the price signed; never the quote's costs or margin). Signed-in
+  users only read these two views, the public nothing, and a crew never writes a price. The crew's
+  older views, `crew_job_view` and `crew_actuals_view`, are read only the same way (signed-in users
+  read them, the public nothing): a crew writes its actuals only through `sync_job_actuals()`.
   `serviceminder_links_unknown` (a held booking with no record of where it came from that
   ServiceMinder changed after the last whole read of the list began, `serviceminder_proposal_sync.roots_read_from`,
   which `serviceminder_proposals_finish` moves when `counts.roots_read`: never "names none", on a
