@@ -287,9 +287,23 @@ export function answerShape(answer: { json: unknown; text: string; type: string 
   if (j === undefined) return `${answer.text.trim() === '' ? 'nothing' : `text of ${answer.text.length} characters`} (${label})`;
   if (j && typeof j === 'object' && !Array.isArray(j)) {
     const all = Object.entries(j as Record<string, unknown>);
-    const keys = all.slice(0, 8).map(([k, v]) => `${name(k)} (${kind(v)})`);
-    const more = all.length > 8 ? ` and ${all.length - 8} more` : '';
-    return `JSON with ${keys.length ? keys.join(', ') + more : 'no fields'} (${label})`;
+    // The fields with something in them first (what the answer holds), then the empty ones that say
+    // most (an id, a result, a message, a status); the rest of the empty ones only counted.
+    const filled = all.filter(([, v]) => v !== null && v !== undefined && v !== '');
+    const telling = all.filter(([k, v]) => (v === null || v === undefined || v === '') && /id$|download|result|message|status|error|code/i.test(k));
+    const shown = filled.slice(0, 10).map(([k, v]) => `${name(k)} (${kind(v)})`);
+    const empty = telling.slice(0, 6).map(([k, v]) => `${name(k)} (${v === '' ? 'empty' : 'null'})`);
+    const left = all.length - shown.length - empty.length;
+    const parts = [...shown, ...empty];
+    // ServiceMinder's own result code and words, when it sent them (the key and the user id taken out).
+    const o = j as Record<string, unknown>;
+    const code = anyCase(o, 'ResultCode');
+    const words = creds ? cleanMessage(anyCase(o, 'Message'), creds) : null;
+    const extra = [
+      typeof code === 'number' || (typeof code === 'string' && /^\w{1,20}$/.test(code)) ? `ResultCode ${String(code)}` : null,
+      words ? `Message "${words}"` : null,
+    ].filter(Boolean);
+    return `JSON with ${parts.length ? parts.join(', ') : 'no fields'}${left > 0 ? ` and ${left} other empty field${left === 1 ? '' : 's'}` : ''}${extra.length ? `; ${extra.join(', ')}` : ''} (${label})`;
   }
   return `JSON ${kind(j)} (${label})`;
 }

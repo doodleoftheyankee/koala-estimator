@@ -571,8 +571,8 @@ describe('the answer to the download request', () => {
   it('an answer with no id: the list is read, and the status says what the answer held (names and types only)', async () => {
     const o = ok(await via(reshaped(() => ({ body: JSON.stringify({ ResultCode: 0, Message: 'secret words', Queued: true, Position: 3 }), type: json }))));
     expect(o.via).toBe('query');
-    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Message (string), Queued (boolean), Position (number) (application/json)');
-    expect(o.downloadProblem?.message).not.toContain('secret words');
+    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Message (string), Queued (boolean), Position (number); ResultCode 0, Message "secret words" (application/json)');
+    // ServiceMinder's own Message is shown (the key and the user id taken out): it says why.
   });
 
   it('an answer that is no JSON and no id: says how long it was and what it was labelled, never what it said', async () => {
@@ -658,13 +658,13 @@ describe('what the status line says an answer looked like', () => {
       { json: { [MOCK_API_KEY]: 'invalid', 'John Smith': 1, ResultCode: 0, '5550100199': true, a1b2c3d4e5f6a7b8c9d0: 'x' }, text: '', type: 'application/json; charset=utf-8' },
       CREDS,
     );
-    expect(shape).toBe('JSON with a field (string), a field (number), ResultCode (number), a field (boolean), a field (string) (application/json)');
+    expect(shape).toBe('JSON with a field (string), a field (number), ResultCode (number), a field (boolean), a field (string); ResultCode 0 (application/json)');
     expect(shape).not.toContain(MOCK_API_KEY);
     expect(shape).not.toMatch(/John|Smith|5550100199/);
   });
-  it('at most eight fields, then how many more; an odd content type is not printed', () => {
-    const json = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`Field${String.fromCharCode(65 + i)}`, i]));
-    expect(answerShape({ json, text: '', type: 'application/json' })).toMatch(/FieldH \(number\) and 3 more \(application\/json\)$/);
+  it('at most ten filled fields, then the telling empty ones, then how many other empty ones; an odd content type is not printed', () => {
+    const json = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`Field${String.fromCharCode(65 + i)}`, i]));
+    expect(answerShape({ json, text: '', type: 'application/json' })).toMatch(/FieldJ \(number\) and 2 other empty fields \(application\/json\)$/);
     expect(answerShape({ json: undefined, text: 'abc', type: 'text/html; name="John Smith"' })).toBe('text of 3 characters (text/html)');
     expect(answerShape({ json: undefined, text: 'abc', type: 'John Smith' })).toBe('text of 3 characters (an unknown content type)');
   });
@@ -684,7 +684,7 @@ describe('a download id the API does not know', () => {
     expect(o.via).toBe('query');
     expect(o.pending).toBeNull();
     expect(o.downloadProblem?.message).toContain('did not know the download it had just started');
-    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Status (string), Id (number) (application/json)');
+    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Status (string), Id (number); ResultCode 0 (application/json)');
   });
 });
 
@@ -722,5 +722,24 @@ describe('a download just started that the status call does not know yet', () =>
     expect(o.via).toBe('query');
     expect(o.pending).toMatchObject({ id: 'DL-1' });
     expect(o.downloadProblem?.message).not.toContain('did not know');
+  });
+});
+
+// Production, Dec 11: ServiceMinder answered the download request with what looks like the request
+// itself (28 fields, the first ones empty filters) and no id. The status line must show what the
+// answer holds, not the first empty filters: the filled fields, the empty ones that say most, and
+// ServiceMinder's own result code and words.
+describe('an answer that echoes the request back', () => {
+  const echo = {
+    CreatedFrom: null, CreatedThrough: null, UpdatedFrom: null, UpdatedThrough: null, DateFrom: null, DateThrough: null,
+    CompletedBefore: null, CompletedAfter: null, Contacts: null, Invoices: null, InvoiceLines: null, Proposals: null,
+    Appointments: { ScheduledFrom: '2026-11-25', ScheduledThrough: '2027-06-10', IncludeCustomFields: true },
+    Kind: 'appointments', DownloadId: null, UserId: Number(MOCK_USER_ID) || 50001, ApiKey: MOCK_API_KEY,
+    ResultCode: 0, Message: `The user ${MOCK_USER_ID} cannot download appointments with key ${MOCK_API_KEY}.`,
+  };
+  it('shows the filled fields first, the empty DownloadId, and what ServiceMinder said (no key, no user id)', () => {
+    const shape = answerShape({ json: echo, text: '', type: 'application/json' }, CREDS);
+    expect(shape).toMatch(/^JSON with Appointments \(object\), Kind \(string\), UserId \(number\), ApiKey \(string\), ResultCode \(number\), Message \(string\), DownloadId \(null\) and 12 other empty fields; ResultCode 0, Message "The user \[user\] cannot download appointments with key \[key\]\." \(application\/json\)$/);
+    expect(shape).not.toContain(MOCK_API_KEY);
   });
 });
