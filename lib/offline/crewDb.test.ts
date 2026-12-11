@@ -59,7 +59,7 @@ const roofPurged = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock('./roofLookupCopies', () => ({ purgeRoofLookupCopies: async (...args: unknown[]) => void roofPurged.calls.push(args) }));
 
 import { crewAppointmentsKey } from '@/lib/jobs/crewAppointments';
-import { crewDb, getCachedCrewAppointments, switchCrewUser } from './crewDb';
+import { crewDb, getCachedCrewAppointments, getOwnCachedJob, switchCrewUser, type LocalActuals, type LocalJob } from './crewDb';
 
 const KIT = { userId: '00000000-0000-4000-8000-0000000007a5', fullName: 'Kit Crewman', role: 'crew' as const };
 const BO = { userId: '00000000-0000-4000-8000-0000000007a6', fullName: 'Bo Helper', role: 'crew' as const };
@@ -139,5 +139,48 @@ describe("the crew phone's booked installs", () => {
     await switchCrewUser(KIT);
     expect(await getCachedCrewAppointments(BO.userId)).toBeNull();
     expect(await metaKeys()).toEqual(['profile']);
+  });
+});
+
+// A shared crew tablet: the lead of one crew types actuals with no signal, the session ends, and
+// someone from another crew signs in on the same phone. The job stays on the phone (its actuals are not
+// sent yet), with its customer and the customer's prices on its card: only its own person opens it, by a
+// link (/crew?j=...) or otherwise; for anyone else it is not on this phone.
+describe('a job another person left on a shared phone', () => {
+  const JOB = 'f7000000-0000-4000-8000-000000000001';
+  const job = (ownerId: string): LocalJob => ({
+    id: JOB,
+    ownerId,
+    job: { jobId: JOB, soldPrices: { countedOnJob: 1, proposals: [] } } as unknown as LocalJob['job'],
+    fetchedAt: '2026-12-01T12:00:00.000Z',
+  });
+  const unsent = (ownerId: string): LocalActuals => ({
+    jobId: JOB,
+    ownerId,
+    rows: [],
+    syncState: 'pending',
+    mutationId: 'm1',
+    lastError: null,
+    updatedAt: '2026-12-01T12:05:00.000Z',
+    syncedAt: null,
+  });
+
+  it('opens only for the person whose job it is', async () => {
+    await switchCrewUser(KIT);
+    await crewDb().jobs.put(job(KIT.userId));
+    await crewDb().actuals.put(unsent(KIT.userId));
+    expect((await getOwnCachedJob(JOB, KIT.userId))?.id).toBe(JOB);
+
+    await switchCrewUser(BO);
+    // Kept for Kit's actuals that are not sent yet, hidden from Bo.
+    expect((await crewDb().jobs.get(JOB))?.ownerId).toBe(KIT.userId);
+    expect(await getOwnCachedJob(JOB, BO.userId)).toBeUndefined();
+
+    await switchCrewUser(KIT);
+    expect((await getOwnCachedJob(JOB, KIT.userId))?.id).toBe(JOB);
+  });
+
+  it('is not on the phone when there is none', async () => {
+    expect(await getOwnCachedJob('f7000000-0000-4000-8000-0000000000ff', KIT.userId)).toBeUndefined();
   });
 });

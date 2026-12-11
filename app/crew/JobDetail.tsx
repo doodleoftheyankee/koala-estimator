@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { crewDb, type LocalActuals, type LocalJob } from '@/lib/offline/crewDb';
+import { crewDb, getOwnCachedJob, type LocalActuals, type LocalJob } from '@/lib/offline/crewDb';
 import { setJobStatus, syncActuals } from '@/lib/offline/crewSync';
 import { completionBlockers } from '@/lib/offline/crewSyncCore';
 import type { CachedProfile } from '@/lib/offline/db';
@@ -41,7 +41,8 @@ export function JobDetail({
   requestSync: () => void;
   onAuthError: (e: unknown) => void;
 }) {
-  const cached = useLive<LocalJob | undefined | 'loading'>(() => crewDb().jobs.get(id), [id], 'loading');
+  // Only the signed-in person's own copy: a job another person left on a shared phone is not on it for them.
+  const cached = useLive<LocalJob | undefined | 'loading'>(() => getOwnCachedJob(id, profile.userId), [id, profile.userId], 'loading');
   const editor = useActualsEditor(id, requestSync);
   const [busy, setBusy] = useState<null | 'start' | 'undo' | 'complete'>(null);
   const [message, setMessage] = useState<Message | null>(null);
