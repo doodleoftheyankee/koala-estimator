@@ -5714,7 +5714,8 @@ step("automatic updates: the owner connects ServiceMinder with the user's email:
   await conn.getByLabel("ServiceMinder user's email").fill(SM_USER_EMAIL.toUpperCase());
   await conn.getByRole('button', { name: 'Save', exact: true }).click();
   await conn.getByText(`Saved the key ending in 3333, as ServiceMinder user ${SM_USER} (the active user with that email). Now test the connection.`).waitFor({ timeout: 20000 });
-  await conn.getByText(`The key ending in 3333, as ServiceMinder user ${SM_USER}`, { exact: false }).waitFor({ timeout: 20000 });
+  // The section's status line (the Saved message above says the same words: read the status line itself).
+  await conn.getByTestId('serviceminder-status').getByText(`The key ending in 3333, as ServiceMinder user ${SM_USER}`, { exact: false }).waitFor({ timeout: 20000 });
   check(true, `Save with the user's email: "Saved the key ending in 3333, as ServiceMinder user ${SM_USER}", and the section shows only the key's last 4 characters and the user's id`);
   check(
     (await smControl({})).calls.some((c) => c.path === '/api/user/all' && c.rightKey) &&
