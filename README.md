@@ -34,7 +34,7 @@ weekly report.
 | Learning loop (pure, ~100% test coverage): weighted fits, shrinkage, guardrails, backtest, win model, deviation flags | `lib/learning/` |
 | Nightly run (Vercel Cron, 07:15 UTC) and **Run learning now** | `app/api/cron/nightly`, `lib/learning/nightly.ts` |
 | Learning dashboard: coefficients with sample size and confidence, candidate diff, approve, reject, restore, changelog, accuracy, win rates | `app/admin/learning/` |
-| Crew app: today's jobs (no prices), start/complete, actuals entry that works offline | `app/crew/`, `lib/offline/crew*`, `app/api/crew/` |
+| Crew app: today's jobs with the customer's prices (never Koala's costs or margins), start/complete, actuals entry that works offline | `app/crew/`, `lib/offline/crew*`, `app/api/crew/` |
 | Office jobs: schedule and assign crews, actuals vs estimate, costs, verify, exclude from learning | `app/jobs/`, `lib/jobs/` |
 | Estimator line changes (quantity or hours, with a reason) and deviation flags that must be explained before sending | `app/field/OptionLines.tsx`, `lib/field/` |
 | Win chance and a recommended price on each option (once there are enough decided quotes) | `app/field/OptionsStep.tsx`, `lib/field/priceAdvice.ts` |
@@ -141,9 +141,10 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
 5. Each update also reads ServiceMinder's proposals in bulk, so nobody downloads them one by one: a
    booked job shows **Sold in ServiceMinder** (every line, rebates as negatives, the total and the
    customer's copy) for the owner and the office, the Jobs list its sold price, Estimates the open
-   and accepted proposals, and the crew's phone the scope with no price. Work written on a "Sales"
-   line (baffles at the eaves, a bath fan vent run) reaches the crew; a Sales line that takes money
-   off or talks about money (a rebate, a discount, financing, a fee, tax) never does. Which proposal is on which
+   and accepted proposals, and the crew's phone the scope at the customer's prices (every line, the
+   rebates as minus amounts, each proposal's total). Work written on a "Sales" line (baffles at the
+   eaves, a bath fan vent run) is work on the crew's card; a Sales line that takes money off or talks
+   about money (a rebate, a discount, financing, a fee, tax) is a money line. Which proposal is on which
    job comes from ServiceMinder's own record (each appointment names the proposal it was booked
    from, read in the same update) or from the office's one tap (**Use for this job**, or **No
    proposal for this job**). Koala never guesses: a job ServiceMinder names no proposal for asks the
@@ -187,7 +188,8 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    goes on it: by itself through the estimate's visit, else with **Link**.)
 2. On site, the crew taps **Start job**, enters material used and person-hours per area plus
    drive time, days and crew size, then **Complete job**. This works without signal; it
-   syncs when the phone reconnects. Crews never see prices or costs.
+   syncs when the phone reconnects. Crews see the customer's prices on their own jobs (what was
+   sold, the rebates, the price signed), never Koala's own costs, margins or crew pay.
 3. The office checks the numbers on the job page, adds costs if it wants margins, and taps
    **Verify actuals**. Verified rows are locked for the crew. Rows from callbacks or rework
    can be excluded from learning.
