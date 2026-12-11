@@ -5,8 +5,7 @@ import { setJobStatus, syncActuals } from '@/lib/offline/crewSync';
 import { completionBlockers } from '@/lib/offline/crewSyncCore';
 import type { CachedProfile } from '@/lib/offline/db';
 import { dayLabel, formatNyDateTime, nyDate } from '@/lib/jobs/dates';
-import { mapsUrl, naturalKey, PRODUCT_LABELS, telUrl, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobBooking, type SoldScopeLine } from '@/lib/jobs/crew';
-import { scopeQuantity } from '@/lib/proposals/scope';
+import { mapsUrl, naturalKey, PRODUCT_LABELS, telUrl, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobBooking } from '@/lib/jobs/crew';
 import { arrivalLine, crewWhenLine } from '@/lib/jobs/crewAppointments';
 import type { ProductCode } from '@/lib/pricing';
 import { ACCESS_LABELS, JOB_TYPE_LABELS, num } from '@/lib/format';
@@ -21,6 +20,7 @@ import { bookedOnLine, isBookedOnly, jobDays, jobLoadList, notesOf, otherAddress
 import { crewCanUndoStart } from '@/lib/jobs/status';
 import { BookingWords } from './CrewAppointments';
 import { CrewNotesBlock, hasNotes } from './CrewNotes';
+import { SignedPriceCard, SoldScopeCard } from './SoldPrices';
 
 type Message = { tone: 'red' | 'green' | 'amber'; text: string; blockers?: string[] };
 
@@ -184,8 +184,9 @@ export function JobDetail({
           </Alert>
         ) : null}
 
-        {/* What the customer bought in ServiceMinder: part, how much, what to do. Never a price. */}
-        {job.soldScope?.length ? <SoldScopeCard lines={job.soldScope} /> : null}
+        {/* What the customer bought in ServiceMinder: part, how much, what to do, at the customer's prices
+            (a job cached before prices came shows no amount). */}
+        {job.soldScope?.length ? <SoldScopeCard lines={job.soldScope} prices={job.soldPrices} today={today} /> : null}
 
         {job.booking ? (
           <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} hasScope={!!job.soldScope?.length} status={job.status} street={job.address.street} today={today} />
@@ -199,6 +200,8 @@ export function JobDetail({
             {job.areas.map((a) => (
               <AreaCard key={a.areaId} area={a} />
             ))}
+            {/* Koala's own quote: what the customer signed for, item by item. */}
+            {job.signedQuote ? <SignedPriceCard quote={job.signedQuote} /> : null}
           </>
         )}
 
@@ -375,43 +378,6 @@ function StatusPanel({
       {!online ? (
         <p className="mt-2 text-center text-sm text-amber-800">Starting and completing a job need signal. Your actuals are saved on this phone.</p>
       ) : null}
-    </Card>
-  );
-}
-
-/**
- * The scope sold in ServiceMinder (the customer's accepted proposal): each item, how much (from the
- * line's words, "1050SQFT", or its quantity) and what to do. No price, no rebate, no Sales line about
- * money (the work on a Sales line is shown): the server leaves those out, and the words go through
- * the price rule again (lib/jobs/crew.ts). What an
- * accepted change order took off reads "Taken off: <part>", in the warning colour, with no amount; a
- * change order's words beside the work they leave on the card read "Changed by a change order: <part>",
- * in the caution colour.
- */
-function SoldScopeCard({ lines }: { lines: readonly SoldScopeLine[] }) {
-  return (
-    <Card aria-labelledby="sold-scope-title">
-      <h2 id="sold-scope-title" className="text-[19px] leading-snug font-extrabold text-ink">
-        Scope
-      </h2>
-      <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2">What the customer bought in ServiceMinder.</p>
-      <ul className="mt-2 divide-y divide-line" data-testid="crew-sold-scope" aria-label="Scope sold in ServiceMinder">
-        {lines.map((l, i) => {
-          const qty = scopeQuantity(l);
-          // What a change order took off: its words say so ("Taken off: <part>"), in the warning colour;
-          // its words beside the work it leaves ("Changed by a change order: <part>"), in the caution colour.
-          const tone = l.takenOff ? 'text-bad' : l.changed ? 'text-warn' : 'text-ink';
-          return (
-            <li key={`${i}:${l.part}`} className="py-2" data-taken-off={l.takenOff ? 'true' : undefined} data-changed={l.changed ? 'true' : undefined}>
-              <div className="flex items-baseline justify-between gap-3">
-                <span className={`min-w-0 text-[17px] leading-snug font-bold ${tone} [overflow-wrap:anywhere]`}>{l.part || 'Item'}</span>
-                {qty ? <span className={`gauge-m shrink-0 text-right text-[20px] ${tone}`}>{qty}</span> : null}
-              </div>
-              {l.description ? <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2 [overflow-wrap:anywhere]">{l.description}</p> : null}
-            </li>
-          );
-        })}
-      </ul>
     </Card>
   );
 }

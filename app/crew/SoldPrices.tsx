@@ -1,0 +1,184 @@
+// The crew phone's Scope card and Koala's own signed price, at the customer's prices (the owner's
+// decision, Dec 2026: crews see the customer's pricing and rebates on their own jobs, the way
+// ServiceMinder's field ticket shows them). Each proposal on the card: every line at its price (a
+// rebate or a discount as a negative line), how much and what to do, the line a change order took
+// off struck through at its price, the tax and the total, as the office's job page shows them; a
+// proposal whose price counts on another job says so ("Counted on the job of ..."); the card's total
+// ("Sold total") only when it is the office's sold price for the job. Whole dollars when an amount is
+// whole (lib/format.ts formatMoney). A job cached before prices came shows its scope as before, with
+// no amount. Never Koala's own costs, margins or crew pay: the phone never gets them.
+import { Card, Tag } from '@/components/daymark';
+import { formatMoney, num } from '@/lib/format';
+import type { SoldScopeLine } from '@/lib/jobs/crew';
+import { soldPriceBlocks, type SignedQuote, type SoldPriceBlock, type SoldPrices } from '@/lib/jobs/crewPrices';
+import { formatYmd } from '@/lib/jobs/dates';
+import { scopeQuantity } from '@/lib/proposals/scope';
+
+const money = (n: number | null | undefined) => formatMoney(n);
+
+/** The colour a line's words take: what a change order took off, its note, a line taken off. */
+function tone(l: SoldScopeLine): string {
+  if (l.kind === 'removed') return 'text-ink-3';
+  if (l.takenOff) return 'text-bad';
+  if (l.changed) return 'text-warn';
+  return 'text-ink';
+}
+
+/** One line as the scope card read before prices came: the item, how much, what to do. */
+function WorkLine({ l }: { l: SoldScopeLine }) {
+  const qty = scopeQuantity(l);
+  return (
+    <li className="py-2" data-taken-off={l.takenOff ? 'true' : undefined} data-changed={l.changed ? 'true' : undefined}>
+      <div className="flex items-baseline justify-between gap-3">
+        <span className={`min-w-0 text-[17px] leading-snug font-bold ${tone(l)} [overflow-wrap:anywhere]`}>{l.part || 'Item'}</span>
+        {qty ? <span className={`gauge-m shrink-0 text-right text-[20px] ${tone(l)}`}>{qty}</span> : null}
+      </div>
+      {l.description ? <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2 [overflow-wrap:anywhere]">{l.description}</p> : null}
+    </li>
+  );
+}
+
+/**
+ * One line at the customer's price, as ServiceMinder's ticket reads it: the item and its amount, then
+ * how much (with the unit price when more than one) and what to do.
+ */
+function PricedLine({ l }: { l: SoldScopeLine }) {
+  const qty = scopeQuantity(l);
+  const removed = l.kind === 'removed';
+  const each = l.quantity !== null && l.quantity !== 1 && l.quantity > 0 && l.unitPrice != null ? `${num(l.quantity, 2)} × ${money(l.unitPrice)}` : null;
+  // "3 × $150" already says how many when the words say no size.
+  const howMuch = [each && qty === num(l.quantity ?? 0, 2) ? null : qty, each].filter(Boolean).join(' · ');
+  return (
+    <li
+      className="py-2"
+      data-kind={l.kind ?? 'work'}
+      data-taken-off={l.takenOff ? 'true' : undefined}
+      data-changed={l.changed ? 'true' : undefined}
+    >
+      <div className="flex items-baseline justify-between gap-3">
+        <span className={`min-w-0 text-[17px] leading-snug font-bold ${tone(l)} ${removed ? 'line-through' : ''} [overflow-wrap:anywhere]`}>{l.part || 'Item'}</span>
+        <span className={`shrink-0 text-right text-[17px] font-bold whitespace-nowrap tabular-nums ${removed ? 'text-ink-3 line-through' : 'text-ink'}`}>
+          {money(l.lineTotal)}
+        </span>
+      </div>
+      {howMuch ? <p className={`mt-0.5 text-[15.5px] leading-snug font-bold ${removed ? 'text-ink-3' : 'text-ink'}`}>{howMuch}</p> : null}
+      {l.description ? <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2 [overflow-wrap:anywhere]">{l.description}</p> : null}
+      {removed ? (
+        <span className="mt-1 flex">
+          <Tag tone="bad" wrap>
+            Taken off by a change order
+          </Tag>
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
+/** A row of a proposal's sums: the service line, other items, the tax, the total. */
+function SumRow({ label, value, strong = false, testId }: { label: string; value: number | null; strong?: boolean; testId?: string }) {
+  return (
+    <div className={`flex items-baseline justify-between gap-3 py-1.5 ${strong ? 'border-t-2 border-ink' : ''}`}>
+      <dt className={strong ? 'text-[17px] font-extrabold text-ink' : 'text-[15.5px] font-bold text-ink-2'}>{label}</dt>
+      <dd className={`shrink-0 text-right whitespace-nowrap tabular-nums ${strong ? 'text-[17px] font-extrabold text-ink' : 'text-[15.5px] font-bold text-ink'}`} data-testid={testId}>
+        {value === null ? 'Not known' : money(value)}
+      </dd>
+    </div>
+  );
+}
+
+function Proposal({ b, today }: { b: SoldPriceBlock; today: string }) {
+  return (
+    <section className="border-t border-line pt-3 first:border-t-0 first:pt-0" data-proposal={b.proposalId}>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <h3 className="min-w-0 text-[16px] leading-snug font-extrabold text-ink [overflow-wrap:anywhere]">{b.title ?? `Proposal ${b.proposalId}`}</h3>
+        {b.changeOrder ? <Tag tone="info">Change order</Tag> : b.bundled ? <Tag tone="line">Bundled</Tag> : null}
+      </div>
+      <ul className="mt-1 divide-y divide-line">
+        {b.service ? (
+          <li className="flex items-baseline justify-between gap-3 py-2">
+            <span className="min-w-0 text-[17px] leading-snug font-bold text-ink [overflow-wrap:anywhere]">{b.service.name}</span>
+            <span className="shrink-0 text-right text-[17px] font-bold whitespace-nowrap tabular-nums text-ink">{money(b.service.price)}</span>
+          </li>
+        ) : null}
+        {b.lines.map((l, i) => (
+          <PricedLine key={`${i}:${l.part}`} l={l} />
+        ))}
+      </ul>
+      <dl className="mt-1">
+        {b.other !== null ? <SumRow label="Other items" value={b.other} /> : null}
+        {b.tax !== null ? <SumRow label="Tax" value={b.tax} /> : null}
+        <SumRow label="Total" value={b.total} strong testId="crew-proposal-total" />
+      </dl>
+      {b.countedHere ? null : (
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-[15px] font-medium text-ink-2" data-counted-on={b.countedOnDay ?? ''}>
+          <Tag tone="info" wrap>{`Counted on the job of ${b.countedOnDay ? formatYmd(b.countedOnDay, today) : 'another day'}`}</Tag>
+          <span className="[overflow-wrap:anywhere]">Its price counts on that job, not this one.</span>
+        </p>
+      )}
+    </section>
+  );
+}
+
+/**
+ * What was sold in ServiceMinder on this job, at the customer's prices when the phone has them (else
+ * as before: each item, how much and what to do, no amount).
+ */
+export function SoldScopeCard({ lines, prices, today }: { lines: readonly SoldScopeLine[]; prices?: SoldPrices; today: string }) {
+  const priced = soldPriceBlocks({ soldScope: [...lines], soldPrices: prices });
+  return (
+    <Card aria-labelledby="sold-scope-title">
+      <h2 id="sold-scope-title" className="text-[19px] leading-snug font-extrabold text-ink">
+        Scope
+      </h2>
+      <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2">
+        {priced ? 'What the customer bought in ServiceMinder, at the customer’s prices.' : 'What the customer bought in ServiceMinder.'}
+      </p>
+      {priced ? (
+        <div className="mt-2 space-y-3" data-testid="crew-sold-scope" aria-label="Scope sold in ServiceMinder">
+          {priced.blocks.map((b) => (
+            <Proposal key={b.proposalId} b={b} today={today} />
+          ))}
+          {priced.cardTotal !== null ? (
+            <dl className="border-t border-line pt-2">
+              <SumRow label="Sold total" value={priced.cardTotal} strong testId="crew-sold-total" />
+            </dl>
+          ) : null}
+        </div>
+      ) : (
+        <ul className="mt-2 divide-y divide-line" data-testid="crew-sold-scope" aria-label="Scope sold in ServiceMinder">
+          {lines.map((l, i) => (
+            <WorkLine key={`${i}:${l.part}`} l={l} />
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+/** Koala's own quote the customer signed: the option, each item at its price, and the price signed. */
+export function SignedPriceCard({ quote }: { quote: SignedQuote }) {
+  return (
+    <Card aria-labelledby="signed-price-title">
+      <h2 id="signed-price-title" className="text-[19px] leading-snug font-extrabold text-ink">
+        Price
+      </h2>
+      <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2 [overflow-wrap:anywhere]">
+        {quote.label ? `What the customer signed for: ${quote.label}.` : 'What the customer signed for.'}
+      </p>
+      <ul className="mt-2 divide-y divide-line" data-testid="crew-signed-price">
+        {quote.items.map((it, i) => (
+          <li key={`${i}:${it.description}`} className="py-2">
+            {it.area ? <p className="text-[13px] font-bold tracking-wide text-ink-2 uppercase [overflow-wrap:anywhere]">{it.area}</p> : null}
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="min-w-0 text-[16px] leading-snug font-bold text-ink [overflow-wrap:anywhere]">{it.description ?? 'Item'}</span>
+              <span className="shrink-0 text-right text-[16px] font-bold whitespace-nowrap tabular-nums text-ink">{money(it.price)}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <dl className="mt-1">
+        <SumRow label="Signed for" value={quote.price} strong testId="crew-signed-total" />
+      </dl>
+    </Card>
+  );
+}

@@ -2,7 +2,7 @@
  *
  * Goal: the field app (/field) and the crew app (/crew) open and work with no signal. The Roof
  * lookup page (/field/roof) is its own shell, so with no signal it opens and says it needs one.
- * The blower door tool (/field/blower-door) is its own price-free shell for every staff role,
+ * The blower door tool (/field/blower-door) is its own shell, free of Koala's costs, for every staff role,
  * crews included: it works fully offline (its data lives in IndexedDB) and reads its job or
  * estimate from the query, so one cached copy serves every ?job= and ?estimate=.
  *  - On install, precache each app shell and every /_next/static asset it references. A shell
@@ -10,7 +10,7 @@
  *  - Navigations to a shell path: network-first, fall back to that cached shell. A crew phone
  *    has no /field shell (crews are redirected away), so an offline launch at /field (the
  *    manifest start_url) falls back to the cached /crew shell. Never the other way round: the
- *    /field shell can show prices, which crews must not see.
+ *    /field shell shows Koala's own costs and margins, which crews must not see.
  *  - /_next/static/* and /icons/* : cache-first (file names are content-hashed). That includes the
  *    self-hosted Daymark fonts (/_next/static/media/*.woff2): they are preloaded from each shell's
  *    HTML and also picked out of the shell's stylesheets, so the offline app keeps its look.
@@ -18,7 +18,7 @@
  *  - The shells are per device, not per user. A shell the server refuses (redirect, 401, 403:
  *    signed out, or the role changed) is deleted, sign-out deletes them all ('clear-user-data'),
  *    and offline a /field launch opens the /crew shell when /crew was the last role shell loaded,
- *    so a crew member never gets someone else's priced /field shell. Only the role shells (/field
+ *    so a crew member never gets someone else's /field shell (Koala's costs). Only the role shells (/field
  *    and /crew) count as "last": the tools every role opens (/field/blower-door) say nothing about
  *    whose phone it is.
  *  - Koala's database or sign-in service not answering is not a sign-out (L36): the server sends a
@@ -26,13 +26,13 @@
  *    says "Can't reach Koala right now"; the cached copy is kept, never deleted for that.
  * Bump VERSION to force clients onto a new cache.
  */
-const VERSION = 'v20';
+const VERSION = 'v21';
 const LAST_SHELL = '/__last-shell';
 const SHELL_CACHE = `koala-shell-${VERSION}`;
 const STATIC_CACHE = `koala-static-${VERSION}`;
 // Most specific first: /field/roof and /field/blower-door are not part of the /field shell.
 const SHELLS = ['/field/roof', '/field/blower-door', '/field', '/crew'];
-// Offline only: which cached shell may stand in when a shell is missing (price-free shells only).
+// Offline only: which cached shell may stand in when a shell is missing (shells free of Koala's costs only).
 const FALLBACK = { '/field': '/crew' };
 // The shells that say whose phone this is (the role's own app), for LAST_SHELL.
 const ROLE_SHELLS = ['/field', '/crew'];
@@ -116,7 +116,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('message', (event) => {
   if (event.data === 'refresh-shell') event.waitUntil(precacheShells());
   if (event.data === 'clear-user-data') {
-    // Sign-out: the shells embed the signed-in user's profile (and /field shows prices).
+    // Sign-out: the shells embed the signed-in user's profile (and /field shows Koala's costs).
     const done = caches.delete(SHELL_CACHE).then(() => event.ports[0]?.postMessage('cleared'));
     event.waitUntil(done);
   }

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { crewAppointmentsResponseSchema } from '@/lib/appointments/wire';
 import { crewJobsResponseSchema, savedActualSchema, serverActualSchema, skippedActualSchema, type ActualsSyncResponse } from '@/lib/jobs/crew';
 import { CREW_APP_HEADER, CREW_APP_READS_BOOKINGS } from '@/lib/jobs/crewBooked';
+import { CREW_APP_PRICES_HEADER, CREW_APP_READS_PRICES } from '@/lib/jobs/crewPrices';
 import { CREW_APP_READS_SCOPE, CREW_APP_SCOPE_HEADER } from '@/lib/jobs/crewScope';
 import { crewAppointmentsCopy, crewAppointmentsKey } from '@/lib/jobs/crewAppointments';
 import type { JobStatus } from '@/lib/jobs/status';
@@ -118,7 +119,12 @@ export async function pullJobs(ownerId: string): Promise<boolean> {
   const askedAt = Date.now();
   let res: Response;
   try {
-    res = await fetch('/api/crew/jobs', { cache: 'no-store', headers: { [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS, [CREW_APP_SCOPE_HEADER]: CREW_APP_READS_SCOPE } });
+    // This app reads bookings as jobs, the sold scope and the customer's prices: the server shapes the
+    // answer for it (an older app, without these headers, gets what it always got).
+    res = await fetch('/api/crew/jobs', {
+      cache: 'no-store',
+      headers: { [CREW_APP_HEADER]: CREW_APP_READS_BOOKINGS, [CREW_APP_SCOPE_HEADER]: CREW_APP_READS_SCOPE, [CREW_APP_PRICES_HEADER]: CREW_APP_READS_PRICES },
+    });
   } catch {
     return false; // offline or flaky signal; the next cycle retries
   }

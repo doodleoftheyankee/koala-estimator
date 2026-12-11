@@ -45,7 +45,7 @@ describe('scopeByJob', () => {
 
 describe('withSoldScope', () => {
   it('puts the scope on the job for the app that shows it', () => {
-    const [a, b, c] = withSoldScope([job(JOB), job(OTHER), job('00000000-0000-4000-8000-0000000000a3')], ROWS, { readsScope: true });
+    const [a, b, c] = withSoldScope([job(JOB), job(OTHER), job('00000000-0000-4000-8000-0000000000a3')], ROWS, { readsScope: true, readsPrices: false });
     expect(a!.soldScope).toHaveLength(4);
     expect(b!.soldScope).toEqual([{ part: 'Spray Foam Walls', quantity: 1, description: null }]);
     expect(c).not.toHaveProperty('soldScope');
@@ -110,5 +110,66 @@ describe('withSoldScope', () => {
   it('knows the app that shows it by its header', () => {
     expect(readsSoldScope(new Headers({ 'x-koala-crew-scope': 'serviceminder' }))).toBe(true);
     expect(readsSoldScope(new Headers({ 'x-koala-crew-app': 'bookings' }))).toBe(false);
+  });
+});
+
+// The customer's prices (the owner's decision, Dec 2026): every counted line of each proposal on the
+// card once, what it is (kind), its unit price and line total, and each proposal's head (service line,
+// tax, total, where it counts). The view's first columns stay the work on the card for older apps.
+describe('withSoldScope, with the customer\'s prices', () => {
+  const priced = (over: Partial<CrewScopeRow>): CrewScopeRow =>
+    row({
+      kind: 'work', item: 'Fiberglass', words: null, unit_price: 2700, line_total: 2700, title: 'Proposal 70001', service_name: 'Residential Retrofit',
+      service_price: 0, tax: 0, total: 4510, counted_here: true, counted_on_day: null, job_counted: 2, ...over,
+    });
+  const PRICED: CrewScopeRow[] = [
+    priced({ line_no: 0, description: 'Install fiberglass blown-in to R-49 1050SQFT', words: 'Install fiberglass blown-in to R-49 1050SQFT' }),
+    priced({ line_no: 1, part: null, kind: 'removed', item: 'Closed Cell 2" LP', words: 'Closed cell foam on the crawl space walls 210SQFT', unit_price: 1200, line_total: 1200 }),
+    priced({ line_no: 2, part: null, kind: 'money', item: 'Sales', words: 'Bonus Rebate (Valid Until 12/31)', unit_price: -700, line_total: -700 }),
+    priced({ line_no: 3, part: null, kind: 'other', item: null, words: null, unit_price: 300, line_total: 300, quantity: 1 }),
+    priced({ proposal_id: 70002, sort: 2, line_no: 0, part: 'Taken off: Closed Cell 2" LP', description: 'Customer removed the crawl space walls 210SQFT', taken_off: true,
+             kind: 'taken_off', item: 'Taken off: Closed Cell 2" LP', words: 'Customer removed the crawl space walls 210SQFT', unit_price: -1200, line_total: -1200,
+             title: 'Proposal 70002', total: -1200 }),
+  ];
+
+  it('gives the app that shows prices every line at its price, what it is and its proposal, and each proposal\'s total', () => {
+    const [a] = withSoldScope([job(JOB)], PRICED, { readsScope: true, readsPrices: true });
+    expect(a!.soldScope).toEqual([
+      { part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT', kind: 'work', proposalId: 70001, unitPrice: 2700, lineTotal: 2700 },
+      { part: 'Closed Cell 2" LP', quantity: 1, description: 'Closed cell foam on the crawl space walls 210SQFT', kind: 'removed', proposalId: 70001, unitPrice: 1200, lineTotal: 1200 },
+      { part: 'Sales', quantity: 1, description: 'Bonus Rebate (Valid Until 12/31)', kind: 'money', proposalId: 70001, unitPrice: -700, lineTotal: -700 },
+      { part: '', quantity: 1, description: null, kind: 'other', proposalId: 70001, unitPrice: 300, lineTotal: 300 },
+      { part: 'Taken off: Closed Cell 2" LP', quantity: 1, description: 'Customer removed the crawl space walls 210SQFT', takenOff: true, kind: 'taken_off', proposalId: 70002, unitPrice: -1200, lineTotal: -1200 },
+    ]);
+    expect(a!.soldPrices).toEqual({
+      proposals: [
+        { proposalId: 70001, sort: 0, title: 'Proposal 70001', serviceName: 'Residential Retrofit', servicePrice: 0, tax: 0, total: 4510, countedHere: true, countedOnDay: null },
+        { proposalId: 70002, sort: 2, title: 'Proposal 70002', serviceName: 'Residential Retrofit', servicePrice: 0, tax: 0, total: -1200, countedHere: true, countedOnDay: null },
+      ],
+      countedOnJob: 2,
+    });
+  });
+
+  it('gives an app that does not show prices the work on its card only, as before: no money line, no amount', () => {
+    const [a] = withSoldScope([job(JOB)], PRICED, { readsScope: true, readsPrices: false });
+    expect(a!.soldScope).toEqual([
+      { part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT' },
+      { part: 'Taken off: Closed Cell 2" LP', quantity: 1, description: 'Customer removed the crawl space walls 210SQFT', takenOff: true },
+    ]);
+    expect(a).not.toHaveProperty('soldPrices');
+    const [b] = withSoldScope([job(JOB)], PRICED, { readsScope: false, readsPrices: false });
+    expect(b!.notes?.estimator).toBe(
+      'Scope sold in ServiceMinder:\n- Fiberglass: 1,050 sq ft. Install fiberglass blown-in to R-49 1050SQFT\n- Taken off: Closed Cell 2" LP: 210 sq ft. Customer removed the crawl space walls 210SQFT',
+    );
+    expect(JSON.stringify([a, b])).not.toMatch(/\$|2700|Bonus|-700/);
+  });
+
+  it('reads the view as it was before the prices came (no kind): every line the work on the card', () => {
+    const [a] = withSoldScope([job(JOB)], ROWS.slice(0, 3), { readsScope: true, readsPrices: true });
+    expect(a!.soldScope?.map((l) => [l.part, l.kind, l.lineTotal])).toEqual([
+      ['Fiberglass', 'work', null],
+      ['Insulation Removal and Disposal', 'work', null],
+      ['Closed Cell 2" LP', 'work', null],
+    ]);
   });
 });

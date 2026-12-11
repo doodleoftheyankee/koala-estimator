@@ -1,6 +1,8 @@
 // The crew app's wire format (GET /api/crew/jobs, POST /api/crew/actuals) and the parsing of
-// crew_job_view rows into jobs. Shared by the server and the phone. Nothing here carries a
-// price, cost or margin: crews never see money (PLAN.md §3). Pure.
+// crew_job_view rows into jobs. Shared by the server and the phone. Crews see the customer's prices
+// on their own jobs (the owner's decision, Dec 2026: what was sold in ServiceMinder, line by line with
+// rebates, and the price the customer signed on Koala's own quote); never Koala's own costs, margins or
+// crew pay, which nothing here carries. Pure.
 import { z } from 'zod';
 import { ACCESS_LEVELS, JOB_TYPES, PRODUCTS, type ProductCode, type ProductUnit } from '@/lib/pricing';
 import { JOB_STATUSES } from './status';
@@ -143,7 +145,7 @@ const bookingParts = z
 /**
  * One booking still booked of a job (crew_booked_job_view bookings): its own days and arrival, and
  * what it says, so a second day's parts and notes, or the reading crew's own booking beside a second
- * crew's, reach the crew. Never a price.
+ * crew's, reach the crew. No $ amount in its words.
  */
 export const crewJobBookingItemSchema = z.object({
   days: z.array(z.string()),
@@ -170,7 +172,7 @@ export type CrewJobBookingItem = z.output<typeof crewJobBookingItemSchema>;
  * it shows (the earliest still booked, the crew's own first, else the latest), the days still
  * booked, each booking still booked with its own words, and every booking's id, so the phone never
  * shows a booking that is a job as a second card. Every text goes through the price stripper again
- * on the phone. Never a price.
+ * on the phone. No $ amount in its words.
  */
 export const crewJobBookingSchema = z.object({
   /** Every booking of the job (the booked installs list leaves these out). */
@@ -199,12 +201,30 @@ export const crewJobBookingSchema = z.object({
 export type CrewJobBooking = z.output<typeof crewJobBookingSchema>;
 
 /**
- * One line of the scope sold in ServiceMinder, as the crew reads it (crew_serviceminder_scope_view):
- * the part, the line's quantity and what to do, never a price. Its words go through scopeWords again.
+ * What a line sold in ServiceMinder is, at the customer's price (crew_serviceminder_scope_view kind):
+ *  - work: a line of work on the card;
+ *  - removed: a line of work an accepted change order took off whole (listed at its price, struck);
+ *  - taken_off, changed: an accepted change order's line that takes money off a part of work (see
+ *    takenOff and changed);
+ *  - money: a rebate, a discount, a fee, financing, tax, a line about money under "Sales": never work;
+ *  - other: a line of a part of work the office keeps off crews' cards, or with no words: its amount only.
+ */
+export const SOLD_LINE_KINDS = ['work', 'removed', 'taken_off', 'changed', 'money', 'other'] as const;
+export type SoldLineKind = (typeof SOLD_LINE_KINDS)[number];
+
+/** An amount of money on the wire: a finite number, or null when not known. */
+const amount = z.number().finite().nullable();
+
+/**
+ * One line of what was sold in ServiceMinder, as the crew reads it (crew_serviceminder_scope_view):
+ * the part, the line's quantity and what to do. Its words go through scopeWords again (an amount in
+ * the words is the line's own price, said in its own field).
  * takenOff: what an accepted change order took off (its part reads "Taken off: <part>", so an app from
  * before this mark still says it); absent on a line of work and on a copy cached before it existed.
  * changed: a change order's words beside the work they leave on the card (its part reads "Changed by a
  * change order: <part>"): Koala reads them as neither removed work nor money; never an item of work.
+ * kind, proposalId, unitPrice, lineTotal: the customer's prices, for the app that shows them (absent
+ * on a line cached before they came, and for an older app, which gets the work on the card only).
  */
 export const soldScopeLineSchema = z.object({
   part: z.string().transform((v) => scopeWords(v)),
@@ -215,16 +235,74 @@ export const soldScopeLineSchema = z.object({
     .transform((v) => (v === null ? null : scopeWords(v) || null)),
   takenOff: z.literal(true).optional().catch(undefined),
   changed: z.literal(true).optional().catch(undefined),
+  kind: z.enum(SOLD_LINE_KINDS).optional().catch(undefined),
+  proposalId: z.number().int().optional().catch(undefined),
+  unitPrice: amount.optional().catch(undefined),
+  lineTotal: amount.optional().catch(undefined),
 });
 export type SoldScopeLine = z.output<typeof soldScopeLineSchema>;
 
-/** The sold scope: a line that does not read is left out, never the whole answer (a phone keeps its jobs). */
+/** A line that is work on the card (a line cached before kinds came is). */
+export function isScopeWork(l: Pick<SoldScopeLine, 'kind'>): boolean {
+  return l.kind === undefined || l.kind === 'work' || l.kind === 'taken_off' || l.kind === 'changed';
+}
+
+/**
+ * The sold scope: a line that does not read is left out, never the whole answer (a phone keeps its
+ * jobs). A line with no words is kept only as an amount ("other").
+ */
 const soldScopeSchema = z.array(z.unknown()).transform((lines) =>
   lines.flatMap((x) => {
     const r = soldScopeLineSchema.safeParse(x);
-    return r.success && (r.data.part || r.data.description) ? [r.data] : [];
+    return r.success && (r.data.part || r.data.description || r.data.kind === 'other') ? [r.data] : [];
   }),
 );
+
+/**
+ * Each proposal on the crew's card at the customer's prices (crew_serviceminder_scope_view), in the
+ * card's order: its title, its service line, tax and total (what the office's job page shows for it),
+ * and whether that total counts on this job (else the first day of the job it counts on). countedOnJob:
+ * how many proposals count on the job in all (the card's proposals add up to the office's sold price
+ * only when it has every one of them).
+ */
+export const soldPricesSchema = z.object({
+  proposals: z.array(
+    z.object({
+      proposalId: z.number().int(),
+      sort: z.number().int(),
+      title: z.string().nullable().transform((v) => (v === null ? null : scopeWords(v) || null)),
+      serviceName: z.string().nullable().transform((v) => (v === null ? null : scopeWords(v) || null)),
+      servicePrice: amount,
+      tax: amount,
+      total: amount,
+      countedHere: z.boolean(),
+      countedOnDay: z.string().nullable(),
+    }),
+  ),
+  countedOnJob: z.number().int().min(0),
+});
+export type SoldPrices = z.output<typeof soldPricesSchema>;
+
+/**
+ * Koala's own quote the customer signed for this job (crew_signed_quote_view): the option signed, its
+ * items as the customer's document shows them (a price adjustment is a negative item), and the price
+ * signed. Never Koala's own pricing (costs, margin). Words through the crew's price stripper (a
+ * material's name can carry its cost).
+ */
+export const signedQuoteSchema = z.object({
+  tier: z.string(),
+  label: z.string().nullable().transform((v) => (v === null ? null : withoutPrices(v) || null)),
+  items: z.array(
+    z.object({
+      kind: z.string(),
+      area: z.string().nullable().transform((v) => (v === null ? null : withoutPrices(v) || null)),
+      description: z.string().nullable().transform((v) => (v === null ? null : withoutPrices(v) || null)),
+      price: amount,
+    }),
+  ),
+  price: amount,
+});
+export type SignedQuote = z.output<typeof signedQuoteSchema>;
 
 export const crewJobSchema = z.object({
   jobId: z.guid(),
@@ -259,11 +337,18 @@ export const crewJobSchema = z.object({
    */
   booking: crewJobBookingSchema.nullable().optional(),
   /**
-   * The scope sold in ServiceMinder for this job (its sold proposals' lines a crew may see), in order.
-   * Absent from a job a phone cached before the server sent it, or when nothing was sold there yet.
-   * An answer that does not read is left out, never the job.
+   * What was sold in ServiceMinder for this job (the lines of the proposals on this crew's card), in
+   * order. Absent from a job a phone cached before the server sent it, or when nothing was sold there
+   * yet. An answer that does not read is left out, never the job.
    */
   soldScope: soldScopeSchema.optional().catch(undefined),
+  /**
+   * The proposals on the card at the customer's prices (their totals, where they count). Absent from a
+   * job cached before prices came, and for an app that does not show them.
+   */
+  soldPrices: soldPricesSchema.optional().catch(undefined),
+  /** Koala's own signed quote at the customer's prices. Absent as soldPrices is, and on a job with none. */
+  signedQuote: signedQuoteSchema.optional().catch(undefined),
 });
 export type CrewJob = z.output<typeof crewJobSchema>;
 
@@ -313,7 +398,8 @@ export const crewViewRowSchema = z.object({
   hazard_disposition: textOrNull,
   area_sort: numOrNull,
   signed_tier: textOrNull,
-  // Lines without a product cannot be matched to actuals; drop them rather than fail the job.
+  // Lines without a product cannot be matched to actuals; drop them rather than fail the job. Their
+  // words go through the price stripper: a material's name can carry its cost (Koala's own).
   scope: z
     .array(z.unknown())
     .nullable()
@@ -329,9 +415,10 @@ export const crewViewRowSchema = z.object({
 export type CrewViewRow = z.infer<typeof crewViewRowSchema>;
 
 /**
- * A scope line's words with any price taken out: crews never see prices, but a material's name can
- * carry one (the seeded "Open-cell set (~$1,800/set at full yield, per board ft)", or a name the
- * owner types), and a signed job keeps the names it was priced with (readiness walk W2). A
+ * Words with any price taken out. A material's name can carry Koala's own cost (the seeded
+ * "Open-cell set (~$1,800/set at full yield, per board ft)", or a name the owner types), and a signed
+ * job keeps the names it was priced with (readiness walk W2); a booking's or an estimator's notes can
+ * carry anything. The customer's prices reach the crew in their own fields, never through words. A
  * bracketed note with a dollar amount goes; a bare amount left elsewhere goes too.
  *
  * The rules run again until nothing more comes out: joining the spaces after a $ ("$  450", or
@@ -359,8 +446,9 @@ const CENTS_AMOUNT = /(^|[^0-9A-Za-z.])-?\d[\d,]*\.\d{2}(?!\d)/g;
 
 /**
  * Words of a proposal sold in ServiceMinder as a crew reads them (lib/proposals/scope.ts): any amount
- * written with cents taken out ("2700.00": a proposal's words may carry its prices without a $), then
- * withoutPrices. The view does the same first (serviceminder_crew_text).
+ * written with cents taken out ("2700.00": a proposal's words may carry its prices without a $; the
+ * line's own price is said in its own field), then withoutPrices. The view does the same first
+ * (serviceminder_crew_text).
  */
 export function scopeWords(text: string | null | undefined): string {
   if (!text) return '';

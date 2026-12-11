@@ -1,21 +1,26 @@
-// The scope sold in ServiceMinder on the crew's phone: each job's lines from
-// crew_serviceminder_scope_view (part, quantity, description; no price, no total; the hidden lines
-// and every line that takes money off, a rebate or a discount, already left out, whatever the office
-// shows of its part; what an accepted change order took off said as "Taken off: <part>", taken_off,
-// and the line of work it took off whole left out; a change order's words Koala reads as neither
-// removed work nor money said beside the work as "Changed by a change order: <part>", changed; on a
-// job of two crews, only what the reading crew's own bookings bring), in order, put on the crew app's
-// jobs (soldScope).
-// Every text goes through the price rule again (scopeWords). A phone still on an app that does not
-// show the sold scope (it does not send CREW_APP_SCOPE_HEADER) gets it in the notes it shows, so its
-// crew still reads it; an app that shows it but does not know the takenOff or changed mark reads the
-// words. Pure.
+// What was sold in ServiceMinder on the crew's phone: each job's lines from
+// crew_serviceminder_scope_view, in order, put on the crew app's jobs (soldScope). The view's first
+// columns are the work on the card (part, quantity, description; what an accepted change order took off
+// said as "Taken off: <part>", taken_off, and the line of work it took off whole left out; a change
+// order's words Koala reads as neither removed work nor money said beside the work as "Changed by a
+// change order: <part>", changed; on a job of two crews, only what the reading crew's own bookings
+// bring). Appended, the customer's prices (the owner's decision, Dec 2026): every counted line once with
+// what it is (kind), its unit price and line total (a rebate is negative), and each proposal's service
+// line, tax and total and where it counts (soldPrices, lib/jobs/crewPrices.ts). Never Koala's own costs,
+// margins or pay: the view has none.
+// Every text goes through the crew's word rule again (scopeWords). Three apps: the one that shows the
+// customer's prices (it sends CREW_APP_PRICES_HEADER) gets every line at its price; one that shows the
+// scope but not prices gets the work on the card as before, no amount; one that does not show the scope
+// (no CREW_APP_SCOPE_HEADER) gets the work in the notes it shows. An app that shows the scope but does
+// not know the takenOff or changed mark reads the words. Pure.
 import { z } from 'zod';
 import { scopeSummary } from '@/lib/proposals/scope';
-import { scopeWords, type CrewJob, type SoldScopeLine } from './crew';
+import { isScopeWork, scopeWords, SOLD_LINE_KINDS, type CrewJob, type SoldPrices, type SoldScopeLine } from './crew';
 
-/** Columns of crew_serviceminder_scope_view the server reads (there is no money column to read). */
-export const CREW_SCOPE_VIEW_COLUMNS = 'job_id, proposal_id, sort, line_no, part, quantity, description, taken_off, changed';
+/** Columns of crew_serviceminder_scope_view the server reads: the work first, then the customer's prices. */
+export const CREW_SCOPE_VIEW_COLUMNS =
+  'job_id, proposal_id, sort, line_no, part, quantity, description, taken_off, changed, ' +
+  'kind, item, words, unit_price, line_total, title, service_name, service_price, tax, total, counted_here, counted_on_day, job_counted';
 
 /** The header the crew app that shows the sold scope sends on its jobs request. */
 export const CREW_APP_SCOPE_HEADER = 'x-koala-crew-scope';
@@ -31,6 +36,9 @@ const num = z
   .transform((v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') ? null : Number(v)))
   .pipe(z.number().finite().nullable());
 
+const text = z.string().nullable().optional().transform((v) => v ?? null);
+const flag = z.boolean().nullable().optional().transform((v) => v ?? null);
+
 export const crewScopeRowSchema = z.object({
   job_id: z.guid(),
   proposal_id: z.union([z.number(), z.string()]).transform(Number),
@@ -41,23 +49,90 @@ export const crewScopeRowSchema = z.object({
   description: z.string().nullable().optional(),
   taken_off: z.boolean().nullable().optional(),
   changed: z.boolean().nullable().optional(),
+  // The customer's prices (absent on a view from before them: every line is then the work on the card).
+  kind: z.enum(SOLD_LINE_KINDS).nullable().optional().catch(null),
+  item: text,
+  words: text,
+  unit_price: num,
+  line_total: num,
+  title: text,
+  service_name: text,
+  service_price: num,
+  tax: num,
+  total: num,
+  counted_here: flag,
+  counted_on_day: text,
+  job_counted: num,
 });
-export type CrewScopeRow = z.output<typeof crewScopeRowSchema>;
+export type CrewScopeRow = z.input<typeof crewScopeRowSchema>;
+type Row = z.output<typeof crewScopeRowSchema>;
 
-/** Each job's sold scope, in the view's order (the sold proposal, then bundled ones, then change orders). */
-export function scopeByJob(rows: readonly CrewScopeRow[]): Map<string, SoldScopeLine[]> {
-  const sorted = [...rows].sort((a, b) => a.job_id.localeCompare(b.job_id) || a.sort - b.sort || a.proposal_id - b.proposal_id || a.line_no - b.line_no);
+const ordered = (rows: readonly CrewScopeRow[]): Row[] =>
+  rows
+    .map((r) => crewScopeRowSchema.parse(r))
+    .sort((a, b) => a.job_id.localeCompare(b.job_id) || a.sort - b.sort || a.proposal_id - b.proposal_id || a.line_no - b.line_no);
+
+/** The work on the card (a row of the view from before kinds came is), as an older app reads it. */
+function workLine(r: Row): SoldScopeLine | null {
+  const part = scopeWords(r.part);
+  const description = scopeWords(r.description) || null;
+  if (!part && !description) return null;
+  return r.taken_off
+    ? { part, quantity: r.quantity, description, takenOff: true }
+    : r.changed
+      ? { part, quantity: r.quantity, description, changed: true }
+      : { part, quantity: r.quantity, description };
+}
+
+/** Every counted line at the customer's price, for the app that shows prices. */
+function pricedLine(r: Row): SoldScopeLine | null {
+  const kind = r.kind ?? (r.taken_off ? 'taken_off' : r.changed ? 'changed' : 'work');
+  const prices = { kind, proposalId: r.proposal_id, unitPrice: r.unit_price, lineTotal: r.line_total };
+  if (kind === 'other') return { part: '', quantity: r.quantity, description: null, ...prices };
+  const part = scopeWords(r.item ?? r.part);
+  const description = scopeWords(r.words ?? r.description) || null;
+  if (!part && !description) return { part: '', quantity: r.quantity, description: null, ...prices, kind: 'other' };
+  return {
+    part,
+    quantity: r.quantity,
+    description,
+    ...(kind === 'taken_off' ? { takenOff: true as const } : kind === 'changed' ? { changed: true as const } : {}),
+    ...prices,
+  };
+}
+
+/**
+ * Each job's sold scope, in the view's order (the sold proposal, then bundled ones, then change orders):
+ * the work on the card (an app that does not show prices), or every line at its price (prices).
+ */
+export function scopeByJob(rows: readonly CrewScopeRow[], app: { prices?: boolean } = {}): Map<string, SoldScopeLine[]> {
   const out = new Map<string, SoldScopeLine[]>();
-  for (const r of sorted) {
-    const part = scopeWords(r.part);
-    const description = scopeWords(r.description) || null;
-    if (!part && !description) continue;
-    const line: SoldScopeLine = r.taken_off
-      ? { part, quantity: r.quantity, description, takenOff: true }
-      : r.changed
-        ? { part, quantity: r.quantity, description, changed: true }
-        : { part, quantity: r.quantity, description };
-    out.set(r.job_id, [...(out.get(r.job_id) ?? []), line]);
+  for (const r of ordered(rows)) {
+    const line = app.prices ? pricedLine(r) : r.kind && !isScopeWork({ kind: r.kind }) ? null : workLine(r);
+    if (line) out.set(r.job_id, [...(out.get(r.job_id) ?? []), line]);
+  }
+  return out;
+}
+
+/** Each job's proposals at the customer's prices, in the card's order. */
+export function pricesByJob(rows: readonly CrewScopeRow[]): Map<string, SoldPrices> {
+  const out = new Map<string, SoldPrices>();
+  for (const r of ordered(rows)) {
+    const p = out.get(r.job_id) ?? { proposals: [], countedOnJob: r.job_counted ?? 0 };
+    if (!p.proposals.some((x) => x.proposalId === r.proposal_id)) {
+      p.proposals.push({
+        proposalId: r.proposal_id,
+        sort: r.sort,
+        title: scopeWords(r.title) || null,
+        serviceName: scopeWords(r.service_name) || null,
+        servicePrice: r.service_price,
+        tax: r.tax,
+        total: r.total,
+        countedHere: r.counted_here ?? true,
+        countedOnDay: r.counted_on_day,
+      });
+    }
+    out.set(r.job_id, p);
   }
   return out;
 }
@@ -65,14 +140,19 @@ export function scopeByJob(rows: readonly CrewScopeRow[]): Map<string, SoldScope
 type ServerJob = Omit<CrewJob, 'actuals' | 'verified'>;
 
 /**
- * The jobs with their sold scope: on the job (soldScope) for the app that shows it; in the notes it
- * shows (the estimator's, after what is there) for an app that does not.
+ * The jobs with what was sold on them: every line at its price and each proposal's total (soldScope,
+ * soldPrices) for the app that shows prices; the work on the card (soldScope) for the app that shows
+ * the scope but not prices, as before; the work in the notes it shows (the estimator's, after what is
+ * there) for an app that does not show the scope.
  */
-export function withSoldScope<J extends ServerJob>(jobs: readonly J[], rows: readonly CrewScopeRow[], app: { readsScope: boolean }): J[] {
-  const scope = scopeByJob(rows);
+export function withSoldScope<J extends ServerJob>(jobs: readonly J[], rows: readonly CrewScopeRow[], app: { readsScope: boolean; readsPrices?: boolean }): J[] {
+  const prices = app.readsScope && app.readsPrices;
+  const scope = scopeByJob(rows, { prices });
+  const heads = prices ? pricesByJob(rows) : null;
   return jobs.map((j) => {
     const lines = scope.get(j.jobId);
     if (!lines?.length) return j;
+    if (heads) return { ...j, soldScope: lines, soldPrices: heads.get(j.jobId) };
     if (app.readsScope) return { ...j, soldScope: lines };
     const summary = scopeSummary(lines);
     const before = j.notes?.estimator ?? null;

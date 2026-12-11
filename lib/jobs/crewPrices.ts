@@ -1,0 +1,144 @@
+// The customer's prices on the crew's phone (the owner's decision, Dec 2026: crews see the
+// customer's pricing and rebates on their own jobs, the way ServiceMinder's field ticket shows them).
+//  - What was sold in ServiceMinder: each proposal on the card (crew_serviceminder_scope_view, through
+//    lib/jobs/crewScope.ts) with every line at its price, rebates as negative lines, its service line,
+//    tax and total as the office's job page shows them, and where it counts when it counts on another
+//    job; the card's total only when it is the office's sold price (every proposal the job counts is on
+//    this card, two or more).
+//  - Koala's own signed quote: the option signed, its items and the price signed (crew_signed_quote_view).
+// Never Koala's own costs, margins or crew pay: the views carry none. A phone on an app that does not
+// show prices does not send CREW_APP_PRICES_HEADER and gets what it got before. A job cached before
+// prices came has none: its scope reads as before. Pure; works on the phone.
+import { z } from 'zod';
+import { signedQuoteSchema, type CrewJob, type SignedQuote, type SoldPrices, type SoldScopeLine } from './crew';
+
+export type { SignedQuote, SoldPrices };
+
+/** The header the crew app that shows the customer's prices sends on its jobs request. */
+export const CREW_APP_PRICES_HEADER = 'x-koala-crew-prices';
+export const CREW_APP_READS_PRICES = 'customer';
+
+export function readsPrices(headers: Pick<Headers, 'get'>): boolean {
+  return headers.get(CREW_APP_PRICES_HEADER) === CREW_APP_READS_PRICES;
+}
+
+// ---------------------------------------------------------------------------
+// Koala's own signed quote (crew_signed_quote_view)
+// ---------------------------------------------------------------------------
+
+/** Columns of crew_signed_quote_view the server reads. */
+export const CREW_SIGNED_QUOTE_COLUMNS = 'job_id, signed_tier, label, items, price';
+
+const money = z
+  .union([z.number(), z.string(), z.null()])
+  .optional()
+  .transform((v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') ? null : Number(v)))
+  .pipe(z.number().finite().nullable());
+
+export const crewSignedQuoteRowSchema = z.object({
+  job_id: z.guid(),
+  signed_tier: z.string(),
+  label: z.string().nullable().optional().transform((v) => v ?? null),
+  items: z
+    .array(
+      z.object({
+        kind: z.string().nullable().optional().transform((v) => v ?? 'work'),
+        area: z.string().nullable().optional().transform((v) => v ?? null),
+        description: z.string().nullable().optional().transform((v) => v ?? null),
+        price: money,
+      }),
+    )
+    .nullable()
+    .optional()
+    .transform((v) => v ?? []),
+  price: money,
+});
+export type CrewSignedQuoteRow = z.output<typeof crewSignedQuoteRowSchema>;
+
+/** The view's row as the phone reads it (every word through the price stripper again). */
+export function signedQuoteOf(r: CrewSignedQuoteRow): SignedQuote {
+  return signedQuoteSchema.parse({ tier: r.signed_tier, label: r.label, items: r.items, price: r.price });
+}
+
+type ServerJob = Omit<CrewJob, 'actuals' | 'verified'>;
+
+/** The jobs with Koala's own signed quote on them, for the app that shows prices. */
+export function withSignedQuote<J extends ServerJob>(jobs: readonly J[], rows: readonly CrewSignedQuoteRow[], app: { readsPrices: boolean }): J[] {
+  if (!app.readsPrices) return [...jobs];
+  const byJob = new Map(rows.map((r) => [r.job_id, signedQuoteOf(r)]));
+  return jobs.map((j) => {
+    const q = byJob.get(j.jobId);
+    return q ? { ...j, signedQuote: q } : j;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The Scope card at the customer's prices
+// ---------------------------------------------------------------------------
+
+/** One proposal on the card: its lines at their prices, and what adds up to its total. */
+export interface SoldPriceBlock {
+  proposalId: number;
+  title: string | null;
+  /** A change order (it changes the proposal before it), or bundled with it. */
+  changeOrder: boolean;
+  bundled: boolean;
+  /** Every line with words, in ServiceMinder's order (work, removed, change orders' lines, money). */
+  lines: SoldScopeLine[];
+  /** The service line, when it has a price (0.00 is left off). */
+  service: { name: string; price: number } | null;
+  /** Lines the office keeps off crews' cards, or with no words: their amount, added up (null: none). */
+  other: number | null;
+  /** The tax, when there is some. */
+  tax: number | null;
+  /** The proposal's total, as the office's job page shows it (null: not known). */
+  total: number | null;
+  /** Its total counts on this job; else it counts on the job of countedOnDay (YYYY-MM-DD). */
+  countedHere: boolean;
+  countedOnDay: string | null;
+}
+
+/** Adds amounts in cents, so 0.1 + 0.2 reads 0.3. */
+const sumCents = (xs: readonly number[]) => Math.round(xs.reduce((a, x) => a + Math.round(x * 100), 0)) / 100;
+
+/**
+ * The card's total: the proposals counted on this job added up, only when the card has every proposal
+ * the job counts (countedOnJob), two or more of them, each total known. Else null: one proposal's
+ * total says it, and part of a job (another crew's proposal counts on it too) is not the job's price.
+ */
+export function cardTotal(blocks: ReadonlyArray<Pick<SoldPriceBlock, 'total' | 'countedHere'>>, countedOnJob: number): number | null {
+  const here = blocks.filter((b) => b.countedHere);
+  if (here.length < 2 || here.length !== countedOnJob || here.some((b) => b.total === null)) return null;
+  return sumCents(here.map((b) => b.total!));
+}
+
+/**
+ * The card at the customer's prices: each proposal (in the card's order) with its lines, service
+ * line, other items, tax and total, and the card's total. Null for a job cached before prices came
+ * (or an app that does not get them): its scope reads as before.
+ */
+export function soldPriceBlocks(job: Partial<Pick<CrewJob, 'soldScope' | 'soldPrices'>>): { blocks: SoldPriceBlock[]; cardTotal: number | null } | null {
+  const prices = job.soldPrices;
+  if (!prices?.proposals.length) return null;
+  const lines = job.soldScope ?? [];
+  const blocks = [...prices.proposals]
+    .sort((a, b) => a.sort - b.sort || a.proposalId - b.proposalId)
+    .map((p): SoldPriceBlock => {
+      const own = lines.filter((l) => l.proposalId === p.proposalId);
+      const other = own.filter((l) => l.kind === 'other');
+      return {
+        proposalId: p.proposalId,
+        title: p.title,
+        changeOrder: p.sort === 2,
+        bundled: p.sort === 1,
+        lines: own.filter((l) => l.kind !== 'other'),
+        service: p.servicePrice ? { name: p.serviceName ?? 'Service', price: p.servicePrice } : null,
+        other: other.length ? sumCents(other.map((l) => l.lineTotal ?? 0)) : null,
+        tax: p.tax ? p.tax : null,
+        total: p.total,
+        countedHere: p.countedHere,
+        countedOnDay: p.countedOnDay,
+      };
+    });
+  return { blocks, cardTotal: cardTotal(blocks, prices.countedOnJob) };
+}

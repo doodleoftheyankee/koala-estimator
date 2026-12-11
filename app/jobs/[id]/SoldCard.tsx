@@ -17,8 +17,8 @@
 // that cannot count (one ServiceMinder no longer has, or a root it refuses to send) is said and holds
 // nothing back: the job asks exactly when the Jobs list does (serviceminder_job_offers). A proposal
 // whose lines ServiceMinder refuses to send says so, its total "Not known", and the job's price is the
-// part Koala knows, said as such (never "being read" for good). The office can remove its own choice. The crew reads the scope from the same lines, without a price
-// (crew_serviceminder_scope_view).
+// part Koala knows, said as such (never "being read" for good). The office can remove its own choice. The crew reads the same lines at the same prices and totals
+// on its own jobs (crew_serviceminder_scope_view), never the customer's link.
 // Nothing is "being read" unless an update will read it (sold.updating: serviceminder_updates_read).
 // While updates run but their read of ServiceMinder's appointment list does not work
 // (serviceminder_links_read), a link Koala does not know is not being read either: the job says
