@@ -178,7 +178,11 @@ export function cleanMessage(message: unknown, creds: ServiceMinderCredentials):
   return m.length > 200 ? `${m.slice(0, 197)}...` : m;
 }
 
-const said = (m: string | null) => (m ? ` ${SM} said: "${m}"` : '');
+/**
+ * ServiceMinder's own words, quoted as they came, ended as a sentence: other words often follow them
+ * ("... instead: <these words> The list does not carry ...").
+ */
+const said = (m: string | null) => (m ? ` ${SM} said: "${m}"${/[.!?]$/.test(m) ? '' : '.'}` : '');
 
 /** What each call asks ServiceMinder for, as its words say it. */
 type Where = 'download' | 'query' | 'users';
@@ -213,9 +217,11 @@ function classify(message: string | null, where: Where): ServiceMinderErrorKind 
 
 /**
  * What the owner does about a user id ServiceMinder does not know (said on the Connect card's test and
- * in the status line, for the owner and the office).
+ * in the status line, for the owner and the office, after "the download could not be used, so ... the
+ * appointment list was read"). Saving turns automatic updates off until they are turned on again after
+ * a test (serviceminder_save_connection), so the steps end there: without it no update runs at all.
  */
-export const BAD_USER_WORDS = `${SM} did not accept the user id Koala sends with the download, so the download could not be used. In Connect ${SM}, tap Replace key, paste the API key again, type the email of a ${SM} user who can see Reports (the owner, for example) and Save, then Test connection.`;
+export const BAD_USER_WORDS = `${SM} did not accept the user id Koala sends with the download. In Connect ${SM}, tap Replace key, paste the API key again, type the email of a ${SM} user who can see Reports (the owner, for example), tap Save, then Test connection, then Turn on automatic updates (saving turns them off).`;
 
 function errorWords(kind: ServiceMinderErrorKind, message: string | null, where: Where): string {
   switch (kind) {

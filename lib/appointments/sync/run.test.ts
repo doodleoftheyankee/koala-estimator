@@ -1081,9 +1081,10 @@ describe('a user id ServiceMinder does not know', () => {
     const r = await testServiceMinderConnection(deps());
     if (!r.ok) throw new Error(r.error);
     expect(r).toMatchObject({ via: 'query', downloadProblemKind: 'bad_user' });
-    expect(r.downloadProblem).toMatch(/^ServiceMinder did not accept the user id Koala sends with the download, so the download could not be used\./);
-    expect(r.downloadProblem).toMatch(/type the email of a ServiceMinder user who can see Reports \(the owner, for example\) and Save, then Test connection\./);
-    expect(r.downloadProblem).toMatch(/ServiceMinder said: "UserId not valid"$/);
+    expect(r.downloadProblem).toMatch(/^ServiceMinder did not accept the user id Koala sends with the download\. In Connect ServiceMinder, tap Replace key/);
+    // Saving turns automatic updates off until a test works: the words end with turning them on again.
+    expect(r.downloadProblem).toMatch(/type the email of a ServiceMinder user who can see Reports \(the owner, for example\), tap Save, then Test connection, then Turn on automatic updates \(saving turns them off\)\./);
+    expect(r.downloadProblem).toMatch(/ServiceMinder said: "UserId not valid"\.$/);
     expect(JSON.stringify(r)).not.toContain(MOCK_API_KEY);
     expect(r.downloadProblem).not.toContain('51515');
   });
@@ -1091,8 +1092,11 @@ describe('a user id ServiceMinder does not know', () => {
   it('an update reads the list, as before, and records the user id as what to fix (not only "the list was read")', async () => {
     await runServiceMinderSync('now', deps());
     expect(last()).toMatchObject({ status: 'ok', via: 'query', complete: true, error_kind: 'bad_user' });
-    expect(last().error).toMatch(/^ServiceMinder's download could not be used, so Koala read its appointment list instead: ServiceMinder did not accept the user id/);
-    expect(last().error).toMatch(/Save, then Test connection\./);
+    expect(last().error).toMatch(/^ServiceMinder's download could not be used, so Koala read its appointment list instead: ServiceMinder did not accept the user id Koala sends with the download\. In Connect/);
+    // The owner who follows the words gets updates again: Save turns them off until they are turned on.
+    expect(last().error).toMatch(/tap Save, then Test connection, then Turn on automatic updates \(saving turns them off\)\. ServiceMinder said: "UserId not valid"\. The list does not carry /);
+    // Said once, not twice.
+    expect(last().error!.match(/could not be used/g)).toHaveLength(1);
     expect(last().error).toMatch(/does not carry Parts, Timeframe, Notes, Constraints, FlashMessage or the business's own questions/);
     expect(JSON.stringify(store.finished)).not.toContain(MOCK_API_KEY);
     expect(JSON.stringify(store.finished)).not.toContain('51515');

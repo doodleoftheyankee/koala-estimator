@@ -40,7 +40,8 @@ could not read everything never cancels a job.
    - "ServiceMinder answered … read from its download": good. If it says the **appointment list**
      was read instead, the banner under it says why. "ServiceMinder did not accept the user id"
      ("UserId not valid"): ServiceMinder does not know the saved user id; tap **Replace key**, paste
-     the key again, type the email of a user who can see Reports, **Save**, and test again. Otherwise
+     the key again, type the email of a user who can see Reports, **Save**, and test again (saving
+     turns automatic updates off: turn them on again as in step 5). Otherwise
      the user probably cannot see Reports (fix it in ServiceMinder, or use another user, and test
      again), or the download was not ready in time (testing again later may get it). A test the list answered does not know the download's columns: the first update that
      reads the download keeps its columns as the ones later updates expect. If that download lacks a
@@ -458,7 +459,7 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
 | Message | What to do |
 |---|---|
 | ServiceMinder did not accept the API key | The key was deleted or mistyped in ServiceMinder. Create a new one, **Replace key**, test, turn on. Koala does not try that key again on its own (not on an app opening, not at night); if it works again in ServiceMinder, **Sync now** tries it. |
-| ServiceMinder did not accept the user id ("UserId not valid") | ServiceMinder does not know the saved user id (on Dec 11 it answered every download request with the request itself, ResultCode 0 and "UserId not valid", and no download). Koala reads the appointment list instead meanwhile, so new bookings come without Notes, Parts, the arrival window and the business's own questions until it is fixed (appointments already in Koala keep what they have). Fix: **Connect ServiceMinder** → **Replace key**, paste the key again, type the email of a ServiceMinder user who can see Reports (the owner, for example), **Save**, then **Test connection**: it should say "read from its download". |
+| ServiceMinder did not accept the user id ("UserId not valid") | ServiceMinder does not know the saved user id (on Dec 11 it answered every download request with the request itself, ResultCode 0 and "UserId not valid", and no download). Koala reads the appointment list instead meanwhile, so new bookings come without Notes, Parts, the arrival window and the business's own questions until it is fixed (appointments already in Koala keep what they have). Fix: **Connect ServiceMinder** → **Replace key**, paste the key again, type the email of a ServiceMinder user who can see Reports (the owner, for example), **Save**, **Test connection** (it should say "read from its download"), then **Turn on automatic updates**: saving turns them off, so without this last step no update runs at all. |
 | ServiceMinder has no active user with that email | Shown when saving: no active ServiceMinder user signs in with that email (or that user is no longer active). Nothing was saved. Check the email in ServiceMinder (Control Panel → Users), or type the user's id. |
 | More than one active ServiceMinder user has that email | Shown when saving: Koala cannot tell which one the downloads should run as. Nothing was saved. Type that user's id instead. |
 | ServiceMinder has no active user with id N | Shown when saving a number: ServiceMinder's users have no active one with that id. Nothing was saved. Type the user's email instead. (If ServiceMinder cannot list its users at that moment, the number is saved as typed and **Test connection** checks it.) |

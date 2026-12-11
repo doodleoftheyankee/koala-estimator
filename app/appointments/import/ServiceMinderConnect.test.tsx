@@ -21,6 +21,7 @@ vi.mock('./syncActions', () => ({
 vi.mock('./actions', () => ({ previewAppointmentImport: async () => null, saveAppointmentImport: async () => null }));
 
 const { pickChoice, ServiceMinderConnect, SyncChoices, TestPreview } = await import('./ServiceMinderConnect');
+const { BAD_USER_WORDS } = await import('@/lib/appointments/sync/api');
 const { SyncBar } = await import('../SyncBar');
 
 const ON: SyncWords = { connected: true, on: true, updated: 'Last updated 10:32 AM', problem: null, needsChoice: null, problems: null, due: false, running: false };
@@ -117,11 +118,16 @@ describe('Test connection: what came, and what an update would check', () => {
   };
 
   // Production, Dec 11: ServiceMinder did not know the saved user id, so the list answered every test.
-  it('a user id ServiceMinder did not accept: said in the title, with what to do', () => {
-    const words = 'ServiceMinder did not accept the user id Koala sends with the download, so the download could not be used. In Connect ServiceMinder, tap Replace key, paste the API key again, type the email of a ServiceMinder user who can see Reports (the owner, for example) and Save, then Test connection. ServiceMinder said: "UserId not valid"';
+  it('a user id ServiceMinder did not accept: said in the title, with what to do, ending with turning automatic updates on again', () => {
+    const words = `${BAD_USER_WORDS} ServiceMinder said: "UserId not valid".`;
     const html = reads(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query', downloadProblem: words, downloadProblemKind: 'bad_user' }} />));
     expect(html).toContain('ServiceMinder did not accept the user id, so the appointment list was read');
     expect(html).toContain(words);
+    // Save turns automatic updates off until a test works: an owner who follows the words exactly
+    // turns them on again, by the button's own name on this card.
+    expect(html).toMatch(/tap Replace key, paste the API key again, type the email of a ServiceMinder user who can see Reports \(the owner, for example\), tap Save, then Test connection, then Turn on automatic updates \(saving turns them off\)\./);
+    const card = renderToStaticMarkup(<ServiceMinderConnect role="owner" secretSet connection={SAVED} words={{ ...ON, on: false, updated: null }} tested={false} statusError={null} />);
+    for (const b of ['Replace key', 'Test connection', 'Turn on automatic updates']) expect(card).toContain(`>${b}<`);
     // Any other reason keeps the plain title.
     const other = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query', downloadProblem: 'ServiceMinder has too many downloads waiting for this account.', downloadProblemKind: 'busy' }} />));
     expect(other).toContain('The download could not be used, so the appointment list was read');

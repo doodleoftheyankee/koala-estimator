@@ -11,7 +11,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID, MOCK_USERS } from '@/tests/mocks/serviceminder.mjs';
 import { parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
-import { addRecords, answerShape, cleanMessage, downloadIdOf, fetchServiceMinderAppointments, fetchServiceMinderUsers, slotToRecord, toCsv, type FetchOutcome, type PendingDownload } from './api';
+import { addRecords, answerShape, BAD_USER_WORDS, cleanMessage, downloadIdOf, fetchServiceMinderAppointments, fetchServiceMinderUsers, slotToRecord, toCsv, type FetchOutcome, type PendingDownload } from './api';
 
 const NY = 'America/New_York';
 const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
@@ -579,7 +579,7 @@ describe('the answer to the download request', () => {
   it('an answer with no id but a message: ServiceMinder refused, in its own words; never the answer\'s shape', async () => {
     const o = ok(await via(reshaped(() => ({ body: JSON.stringify({ ResultCode: 0, Message: `No downloads for ${MOCK_USER_ID} with ${MOCK_API_KEY}`, Queued: true }), type: json }))));
     expect(o.via).toBe('query');
-    expect(o.downloadProblem).toEqual({ kind: 'refused', message: 'ServiceMinder refused the download. ServiceMinder said: "No downloads for [user] with [key]"' });
+    expect(o.downloadProblem).toEqual({ kind: 'refused', message: 'ServiceMinder refused the download. ServiceMinder said: "No downloads for [user] with [key]".' });
     // A message with no ResultCode at all is the same; one that only says it worked is no refusal.
     const none = ok(await via(reshaped(() => ({ body: JSON.stringify({ message: 'There are already 100 downloads queued.' }), type: json }))));
     expect(none.downloadProblem?.kind).toBe('busy');
@@ -764,16 +764,22 @@ describe('a user id ServiceMinder does not know', () => {
   const echoing = () => mock.set({ scenario: { unknownUserEcho: true } });
   const UNKNOWN = { apiKey: MOCK_API_KEY, userId: '51515' };
 
-  it('the echoed answer is ServiceMinder refusing the user id: type the email of a user who can see Reports, Save, then Test connection', async () => {
+  it('the echoed answer is ServiceMinder refusing the user id: type the email of a user who can see Reports, Save, Test connection, then Turn on automatic updates', async () => {
     echoing();
     const o = ok((await run({ creds: UNKNOWN })).out);
     expect(o.via).toBe('query');
     expect(o.downloadProblem?.kind).toBe('bad_user');
     const words = o.downloadProblem!.message;
+    expect(words).toBe(`${BAD_USER_WORDS} ServiceMinder said: "UserId not valid".`);
     expect(words).toMatch(/did not accept the user id/);
     expect(words).toMatch(/type the email of a ServiceMinder user who can see Reports/);
-    expect(words).toMatch(/Save, then Test connection/);
-    expect(words).toContain('ServiceMinder said: "UserId not valid"');
+    // Saving turns automatic updates off until a test works: the words end with turning them back on,
+    // or an owner who follows them exactly gets no updates at all.
+    expect(words).toMatch(/tap Save, then Test connection, then Turn on automatic updates \(saving turns them off\)\./);
+    // The words go after "the download could not be used, so Koala read its appointment list instead:"
+    // in the status line: they do not say it again, and they end as a sentence.
+    expect(words).not.toMatch(/could not be used/);
+    expect(words).toMatch(/ServiceMinder said: "UserId not valid"\.$/);
     // Not the answer's shape, never the key (the answer echoed it) or the user id.
     expect(words).not.toMatch(/it sent JSON|ApiKey|Appointments \(object\)/);
     expect(words).not.toContain(MOCK_API_KEY);
