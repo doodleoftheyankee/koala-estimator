@@ -577,6 +577,10 @@ export function PartsCard({ preview, hidden, onChange }: { preview: ImportPrevie
       <p className="text-[16px] font-medium text-ink-2">
         Crews see the ticked parts on their installs, with how many. Lines about money (sales, rebates, fees, deposits, tax) start unticked.
       </p>
+      <p className="text-[16px] font-medium text-ink-2">
+        These are for the booking card. On a job&apos;s Scope card crews see the customer&apos;s prices and every rebate either way; a part of work unticked here shows
+        there by its amount only.
+      </p>
       <ul className="grid gap-x-6 sm:grid-cols-2">
         {preview.parts.map((p) => (
           <li key={p.name}>

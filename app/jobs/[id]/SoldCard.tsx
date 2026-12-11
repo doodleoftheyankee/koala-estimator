@@ -415,7 +415,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
           Sold in ServiceMinder
         </h2>
         <p className="mt-1 text-[15px] font-medium text-ink-2">
-          The proposal ServiceMinder says this job was booked from, or the one the office chose. Koala never guesses. The crew sees its scope on their phones, without prices or rebates.
+          The proposal ServiceMinder says this job was booked from, or the one the office chose. Koala never guesses. The crew sees it on their phones at the customer&apos;s prices, rebates included, never Koala&apos;s costs or margins.
         </p>
         {!sold.updating && !sold.error ? (
           <p className="mt-2 text-[15px] font-semibold text-ink [overflow-wrap:anywhere]" data-testid="sold-not-updated">

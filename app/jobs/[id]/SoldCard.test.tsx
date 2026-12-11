@@ -102,6 +102,12 @@ describe('SoldCard', () => {
     expect(html).not.toContain('Use for this job');
   });
 
+  it("tells the office what the crew sees: the customer's prices and rebates, never Koala's costs or margins (the owner's decision, Dec 2026)", () => {
+    const text = render(sold()).replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ');
+    expect(text).toContain("The crew sees it on their phones at the customer's prices, rebates included, never Koala's costs or margins.");
+    expect(text).not.toMatch(/without prices or rebates/);
+  });
+
   it("says a proposal the office added, with Remove (its choice's id)", () => {
     const html = render(sold({ entries: [entry({ via: 'office', choiceId: CHOICE })] }));
     expect(html).toContain('Added by the office');

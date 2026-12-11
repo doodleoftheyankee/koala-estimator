@@ -153,7 +153,8 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    rebooks need no rule of their own. A proposal on two jobs is counted once (on the earlier job; the
    other says where). The owner's first Test connection says how many installs name their proposal.
    An accepted change order that takes work off changes the crew's scope too: the crew reads
-   "Taken off: ..." with no amount, and a line taken off whole leaves the scope. Koala reads a change
+   "Taken off: ..." at its amount, and a line taken off whole is no longer work on the card (it stays
+   listed, crossed out, at its price, so the lines add up to the total). Koala reads a change
    order's line by what its words say of the work: removed (even beside a credit or a refund) takes
    it off; a discount or work given free stays money; any other words leave the work with them beside
    it ("Changed by a change order: ..."); a price cut is never "Taken off" (a take-off line written
@@ -347,13 +348,14 @@ drives a phone-sized browser through these steps:
 5. Confirm the owner can edit pricing (with an audit entry) and an estimator is kept out
    of admin.
 6. As the office, assign the job to Crew A. As the crew, on a phone, start the job, enter
-   actuals and complete it (and see no prices). As the office, verify the actuals.
+   actuals and complete it (and see the price the customer signed, never a cost or margin). As the
+   office, verify the actuals.
 7. Run the nightly learning job through its cron endpoint (and check it refuses a request
    without the secret), then open the Learning page and press **Run learning now**.
 8. Load list: notes for the crew on an estimate that is signed and scheduled for today; the
    crew's load list (summed, rounded up, always-bring, blower door kit, notes) with ticks that
    survive a reload and no signal, and a tick made at another amount shown unticked with what
-   changed; an office note the crew gets after a sync; no price on the
+   changed; an office note the crew gets after a sync; no cost or margin on the
    crew's screens and no crew note on the customer's quote page or PDF.
 
 ```bash
