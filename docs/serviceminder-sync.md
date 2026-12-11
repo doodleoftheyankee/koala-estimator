@@ -21,20 +21,28 @@ could not read everything never cancels a job.
 1. **Create an API key in ServiceMinder.** Control Panel → **API Keys** → Add. Name it (for example
    *Koala Estimator*) and leave **Branding-scoped?** unchecked, so the key covers your own
    organization. Copy the key. (The key is free.)
-2. **Find a ServiceMinder user id.** The downloads run as a ServiceMinder user who is allowed to see
-   **Reports** (the owner's own user is fine). Control Panel → **Users** → open that user: the id is
-   in the page's address (…/User/1234) or on the user's details.
+2. **Choose the ServiceMinder user the downloads run as.** A user who can see **Reports**: the
+   owner's own user is fine. You only need that user's **email** (the one they sign in to
+   ServiceMinder with). Koala asks ServiceMinder for its users with the key and keeps that user's
+   id, never the email. (Their user id, a whole number, works too, and Koala checks that it is an
+   active user's. A number read off a page's address in ServiceMinder may be some other number: that
+   is how "UserId not valid" happened on Dec 11, so type the email.)
 3. **Paste them in Koala.** Schedule → **Import from ServiceMinder** → **Connect ServiceMinder**:
-   paste the API key and the user id, tap **Save**. Koala locks the key on the server; from then on
-   it shows only its last 4 characters ("the key ending in 3333").
+   paste the API key, type the user's email in **ServiceMinder user's email (or user id)**, tap
+   **Save**. Koala says which user it found ("Saved the key ending in 3333, as ServiceMinder user
+   4242 (the active user with that email)"). If ServiceMinder has no active user with that email, or
+   two, nothing is saved and Koala says so. Koala locks the key on the server; from then on it shows
+   only its last 4 characters ("the key ending in 3333") and the user's id.
 4. **Test connection.** Koala asks ServiceMinder for the days an update covers (14 days back to 180
    days ahead) and shows the same preview the manual import shows: how many appointments the first
    update would add, change, leave as they are and mark removed, every appointment, the rows that
    have a problem, and the names that need a choice. **Nothing is saved by a test.** Check especially:
    - "ServiceMinder answered … read from its download": good. If it says the **appointment list**
-     was read instead, the user id probably cannot see Reports (fix it in ServiceMinder, or use
-     another user, and test again), or the download was not ready in time (testing again later may
-     get it). A test the list answered does not know the download's columns: the first update that
+     was read instead, the banner under it says why. "ServiceMinder did not accept the user id"
+     ("UserId not valid"): ServiceMinder does not know the saved user id; tap **Replace key**, paste
+     the key again, type the email of a user who can see Reports, **Save**, and test again. Otherwise
+     the user probably cannot see Reports (fix it in ServiceMinder, or use another user, and test
+     again), or the download was not ready in time (testing again later may get it). A test the list answered does not know the download's columns: the first update that
      reads the download keeps its columns as the ones later updates expect. If that download lacks a
      column Koala uses (for example Parts, Notes or ServiceAgentName) or one of the business's own
      questions, and the appointments it updates have something for it, nothing is cleared: each
@@ -450,7 +458,12 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
 | Message | What to do |
 |---|---|
 | ServiceMinder did not accept the API key | The key was deleted or mistyped in ServiceMinder. Create a new one, **Replace key**, test, turn on. Koala does not try that key again on its own (not on an app opening, not at night); if it works again in ServiceMinder, **Sync now** tries it. |
-| The ServiceMinder user cannot run downloads | The user id is wrong or cannot see Reports. Koala reads the appointment list instead meanwhile. The list has none of the business's own questions, and no parts, arrival window, notes, constraints or flash message: each appointment already in Koala keeps what it has for those, and a new one gets them once the download is used. It marks nothing removed unless it is complete. If automatic updates were turned on with a download that has a status column and the list has none, the list cannot tell a cancelled appointment, so one marked removed stays removed. Replace with a user who can see Reports. |
+| ServiceMinder did not accept the user id ("UserId not valid") | ServiceMinder does not know the saved user id (on Dec 11 it answered every download request with the request itself, ResultCode 0 and "UserId not valid", and no download). Koala reads the appointment list instead meanwhile, so new bookings come without Notes, Parts, the arrival window and the business's own questions until it is fixed (appointments already in Koala keep what they have). Fix: **Connect ServiceMinder** → **Replace key**, paste the key again, type the email of a ServiceMinder user who can see Reports (the owner, for example), **Save**, then **Test connection**: it should say "read from its download". |
+| ServiceMinder has no active user with that email | Shown when saving: no active ServiceMinder user signs in with that email (or that user is no longer active). Nothing was saved. Check the email in ServiceMinder (Control Panel → Users), or type the user's id. |
+| More than one active ServiceMinder user has that email | Shown when saving: Koala cannot tell which one the downloads should run as. Nothing was saved. Type that user's id instead. |
+| ServiceMinder has no active user with id N | Shown when saving a number: ServiceMinder's users have no active one with that id. Nothing was saved. Type the user's email instead. (If ServiceMinder cannot list its users at that moment, the number is saved as typed and **Test connection** checks it.) |
+| Koala could not look up that email in ServiceMinder | Shown when saving: ServiceMinder did not answer, or would not list its users with that key (the message says which). Nothing was saved. Try again in a minute, check the key, or type the user's id. |
+| The ServiceMinder user cannot run downloads | ServiceMinder knows the user but would not run the download as them: they cannot see Reports. Koala reads the appointment list instead meanwhile. The list has none of the business's own questions, and no parts, arrival window, notes, constraints or flash message: each appointment already in Koala keeps what it has for those, and a new one gets them once the download is used. It marks nothing removed unless it is complete. If automatic updates were turned on with a download that has a status column and the list has none, the list cannot tell a cancelled appointment, so one marked removed stays removed. **Replace key** and type the email of a user who can see Reports. |
 | ServiceMinder did not answer / is having trouble | ServiceMinder is down or slow. Nothing changed; Koala tries again (an app opening 5 minutes later, then longer after each failure in a row, up to 4 hours; or Sync now). |
 | An update is already running, one ran less than a minute ago, or automatic updates are off | Sync now runs at most once a minute. Try again in a minute. |
 | Part of ServiceMinder's download came in | A big download, read a part (a page) at a time: the appointments in the pages that came were all checked; the next update reads on from the page ServiceMinder was still preparing. Nothing to do. |
@@ -555,7 +568,10 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
 
 ## How the key is kept
 
-- The owner pastes the key once. The server locks it with `SERVICEMINDER_KEY_SECRET` before it is
+- The owner pastes the key once, with the email of the ServiceMinder user the downloads run as (or
+  that user's id). The server asks ServiceMinder for its users with the key (before it is locked) and
+  stores only the id of the active user with that email: the email is compared and dropped, never
+  stored, logged or audited. The server locks the key with `SERVICEMINDER_KEY_SECRET` before it is
   stored; the database never holds the key in the clear. The key is always posted to the server,
   never put in the page's address (where the browser's history and a request log would keep it), even
   when Save is tapped before the page has finished loading on a slow phone: the form then posts to its
@@ -604,7 +620,14 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   `Queued`, `Started` and `Completed` on; `Canceled` off), as the office's CSV has them. An install
   finished last week is still on the update's days: a download without it would mark it removed. The
   test lists any of the business's own questions the appointments here answer that still did not come.
-- That a ResultCode of 0 means success (any other ResultCode, with its Message, is an error).
+- That a ResultCode of 0 means success (any other ResultCode, with its Message, is an error). Not
+  always: on Dec 11 the download request came back with ResultCode 0, no download id and the Message
+  "UserId not valid". So an answer to the download request with no download id but a Message is
+  taken as ServiceMinder refusing it in those words (a Message about the user id says to type the
+  user's email); only an answer with neither says what it looked like (field names and types).
+- That `/api/user/all` lists the account's staff users with their `Id`, `Email` and `Active` (as the
+  documentation says). Koala reads only those (never a name), to find the user id for the email the
+  owner types.
 - That the appointment list names the proposal each install was booked from (`RootProposalId`,
   documented as "Customer proposal the appointment came from"). The test says how many installs in
   its days name theirs ("8 of 13 installs name their ServiceMinder proposal"). Those jobs show their
@@ -759,7 +782,16 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   (HTTP 200 errors with a ResultCode, a download not ready yet or ready only minutes after it was
   asked for, paging by RowId, the business's own questions only with `IncludeCustomFields`, a missing
   column, a status column, JSON and zip downloads, the CSV sent as a file to save (application/octet-stream),
-  the appointment list with Skip and Take and each appointment's `RootProposalId`, and the proposal
-  list and details). The unit tests
+  the appointment list with Skip and Take and each appointment's `RootProposalId`, the proposal
+  list and details, and the account's users, `/api/user/all`, made up, one no longer active). With
+  `unknownUserEcho` it answers a download asked for as a UserId none of its users has as production
+  did on Dec 11: the request echoed back, ResultCode 0, "UserId not valid", no DownloadId.
+- The user box (`syncActions.ts` `saveServiceMinderConnection`): an email is looked up with
+  `fetchServiceMinderUsers` (`api.ts`) and the id of the one active user with it (trimmed, any letter
+  case) is saved; none or several refuse, as does a look-up that does not work. A number is refused
+  only when the look-up works and it is no active user's id; when the look-up does not work it is
+  saved as typed (saving never waits on ServiceMinder's list of users). An update that read the
+  appointment list because ServiceMinder does not know the user id records `error_kind` `bad_user`
+  (status `ok`), which the status line shows as a warning. The unit tests
   start it on a free port; the end-to-end run serves it under `/serviceminder` on the Supabase
   stand-in (`SERVICEMINDER_API_URL`). The real host is used only in production.
