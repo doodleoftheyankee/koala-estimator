@@ -3491,10 +3491,21 @@ await cpg.getByRole('button', { name: /Lee/ }).first().click();
 await cpg.getByRole('button', { name: 'Start job' }).click();
 await cpg.getByRole('button', { name: 'Complete job' }).waitFor({ timeout: 15000 });
 await waitForDb(`select status from jobs where id = '${jobId}'`, 'in_progress', 'crew started the job');
-const crewText = await cpg.locator('body').innerText();
-check(!/\$\s?\d/.test(crewText), 'crew screens show no prices');
+// Crews see the customer's prices on their own jobs (the owner's decision, Dec 2026): the Price card
+// with what the customer signed for; never Koala's own costs or margin, and no $ anywhere else.
+const crewPrice = cpg.locator('section[aria-labelledby="signed-price-title"]');
+await crewPrice.waitFor({ timeout: 15000 });
+const crewPriceText = await crewPrice.innerText();
+const leeSigned = psql(`select to_char(q.signed_price, 'FM999,999') from jobs j join quotes q on q.id = j.quote_id where j.id = '${jobId}'`);
+check(crewPriceText.includes('Signed for') && crewPriceText.includes(`$${leeSigned}`) && !/cost|margin|loaded/i.test(crewPriceText),
+  `the crew sees the price the customer signed for ($${leeSigned}), item by item, never a cost or margin`);
+const crewText = (await cpg.locator('body').innerText()).replace(crewPriceText, '');
+check(!/\$\s?\d/.test(crewText) && !/cost|margin/i.test(crewText), 'no other $ amount, cost or margin on the crew screens');
 const crewApi = await cpg.evaluate(async () => (await fetch('/api/crew/jobs')).text());
-check(!/price|revenue|cost/i.test(crewApi), 'crew jobs API returns no prices or costs');
+check(!/price|revenue|cost/i.test(crewApi), 'an app from before prices: the crew jobs API returns no prices or costs');
+const crewApiPriced = await cpg.evaluate(async () =>
+  (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder', 'x-koala-crew-prices': 'customer' } })).text());
+check(/"signedQuote"/.test(crewApiPriced) && !/cost|margin|revenue|loaded/i.test(crewApiPriced), 'the app that shows prices: the price signed, never a cost, margin or revenue');
 
 step('crew enters actuals and completes the job');
 const scope = cpg.locator('fieldset:has(legend:text("Job actuals")) input[placeholder]');
@@ -3561,7 +3572,11 @@ step('blower door: the crew lead saves the test-out on the job with no signal');
   await cpg.getByText('6,952 CFM50').waitFor({ timeout: 15000 });
   await cpg.waitForTimeout(1500);
   check(psql(`select count(*) from blower_door_tests where estimate_id = '${leeEstimate}'`) === '2', 'no duplicate readings after more syncs');
-  check(!/\$\s?\d/.test(await cpg.locator('body').innerText()), 'the crew job page still shows no prices');
+  // The Price card (what the customer signed for) is the only place with a $ amount: never the air
+  // sealing price, a cost or a margin.
+  const bdPrice = await cpg.locator('section[aria-labelledby="signed-price-title"]').innerText();
+  check(!/\$\s?\d/.test((await cpg.locator('body').innerText()).replace(bdPrice, '')) && !/cost|margin|air sealing price/i.test(bdPrice),
+    'the crew job page shows no $ amount besides the price the customer signed, and never the air sealing price');
 }
 await cpg.goto(BASE + '/field');
 await cpg.getByRole('heading', { name: 'This page is for the owner, the office and estimators' }).waitFor();
@@ -4650,7 +4665,15 @@ step('load list: the office adds a note for the crew; the crew sees it after a s
   check(notesText.includes('Gate code 4411') && notesText.includes('Park on the street.'), "the crew's job page has both notes at the top");
   const bring = await cpg.getByRole('region', { name: 'What to bring' }).innerText();
   check(loadExpected.every((e) => bring.includes(e.name) && bring.includes(qtyWords(e.qty, e.unit))), "and \"What to bring\" with this job's materials above the areas");
-  check(!/\$/.test(await cpg.locator('body').innerText()), 'no $ on the crew job page');
+  // The customer's prices on Koala's own quote (the owner's decision, Dec 2026): the Price card, item by
+  // item, and the price signed; never a cost or margin, and no $ anywhere else (the notes keep theirs out).
+  const priceCard = cpg.locator('section[aria-labelledby="signed-price-title"]');
+  await priceCard.waitFor({ timeout: 20000 });
+  const priceText = await priceCard.innerText();
+  const signedFor = psql(`select to_char(q.signed_price, 'FM999,999') from jobs j join quotes q on q.id = j.quote_id where j.id = '${loadJobId}'`);
+  check(/Signed for\s*\$[\d,]+/.test(priceText) && priceText.includes(`$${signedFor}`) && !/cost|margin|loaded/i.test(priceText),
+    `the crew sees the price the customer signed for ($${signedFor}), item by item, never a cost or margin: ${priceText.replace(/\s+/g, ' ')}`);
+  check(!/\$/.test((await cpg.locator('body').innerText()).replace(priceText, '')), 'no $ anywhere else on the crew job page');
   await cpg.screenshot({ path: SHOTS + '34-crew-job-notes.png', fullPage: true });
   await cpg.goto(BASE + '/crew');
   await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
@@ -6191,8 +6214,9 @@ step('proposals: an install booked by hand: the office uses one with one tap (Re
   noConsoleErrors('choosing the proposal');
 }
 
-step('proposals: the crew sees the scope on its phone, never a price; an older crew app gets it in its notes');
+step("proposals: the crew sees the scope on its phone at the customer's prices, the rebates as negative lines; an older crew app gets the work as before");
 {
+  // The app from before prices (no x-koala-crew-prices): the work on the card, as it always got it.
   const jobs = JSON.parse(
     await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder' } })).text()),
   ).jobs;
@@ -6206,7 +6230,22 @@ step('proposals: the crew sees the scope on its phone, never a price; an older c
     'the work on the Sales line reaches the crew (its words, never its price); the "Bonus Rebate" under Sales never does',
   );
   const scopeText = JSON.stringify(jobs.map((j) => j.soldScope ?? []));
-  check(!PRICE_WORDS.test(scopeText) && !/rebate|bonus|valid until/i.test(scopeText), `no $, no digits that are prices and no rebate in any job's scope: ${scopeText}`);
+  check(!PRICE_WORDS.test(scopeText) && !/rebate|bonus|valid until/i.test(scopeText), `an app from before prices: no $, no digits that are prices and no rebate in any job's scope: ${scopeText}`);
+  // The app that shows prices: every line at the customer's price, the rebates negative, the proposal's total.
+  const priced = JSON.parse(
+    await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder', 'x-koala-crew-prices': 'customer' } })).text()),
+  ).jobs;
+  const drewPriced = priced.find((j) => j.jobId === jobOf('90006'));
+  const sum = (drewPriced?.soldScope ?? []).reduce((a, l) => a + (l.lineTotal ?? 0), 0);
+  check(
+    (drewPriced?.soldScope ?? []).filter((l) => l.kind === 'money').map((l) => `${l.part} ${l.lineTotal}`).join(' | ') === 'Air Seal Rebate -900 | R-30 Rebate -1100 | Rim Joist Rebate -200 | Foundation Wall Rebate -600 | Sales -700',
+    `the rebates and the Bonus Rebate under Sales as negative lines: ${(drewPriced?.soldScope ?? []).filter((l) => l.kind === 'money').map((l) => `${l.part} ${l.lineTotal}`).join(' | ')}`,
+  );
+  check(drewPriced?.soldPrices?.proposals?.[0]?.total === 4510 && Math.round(sum * 100) === 451000, `the proposal's total, 4,510.00 as the office reads it, and the lines add up to it (${sum})`);
+  const pricedKeys = new Set();
+  const walkKeys = (v) => (Array.isArray(v) ? v.forEach(walkKeys) : v && typeof v === 'object' ? Object.entries(v).forEach(([k, x]) => (pricedKeys.add(k), walkKeys(x))) : null);
+  walkKeys(priced);
+  check(![...pricedKeys].some((k) => /cost|margin|loaded|wage|hourly|revenue/i.test(k)), 'and never a cost, margin, pay or revenue key in what the crew app downloads');
   check(jobs.find((j) => j.jobId === jobOf('90012'))?.soldScope?.[0]?.part === 'Cellulose', "the office's choice reaches the crew too");
   const older = JSON.parse(await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings' } })).text())).jobs;
   const olderNotes = older.find((j) => j.jobId === jobOf('90006'))?.notes?.estimator ?? '';
@@ -6221,10 +6260,21 @@ step('proposals: the crew sees the scope on its phone, never a price; an older c
   const scope = cpg.getByTestId('crew-sold-scope');
   await scope.waitFor({ timeout: 20000 });
   const st = await scope.innerText();
-  check(has(st, ['Fiberglass', '1,050 sq ft', 'Insulation Removal and Disposal', 'Closed Cell 2" LP', '130 linear ft', '210 sq ft', 'Baffle attic space at the eaves']) && !PRICE_WORDS.test(st) && !/rebate/i.test(st), 'the crew phone shows the scope: item, how much, what to do, the work under Sales too, no rebate');
-  check(!/\$/.test(await cpg.locator('body').innerText()), 'no $ anywhere on the job');
+  check(has(st, ['Fiberglass', '1,050 sq ft', 'Insulation Removal and Disposal', 'Closed Cell 2" LP', '130 linear ft', '210 sq ft', 'Baffle attic space at the eaves']),
+    'the crew phone shows the scope: item, how much, what to do, the work under Sales too');
+  check(has(st, ['$2,700', '$1,600', '$1,850', '$60', '$600', '$1,200', 'Air Seal Rebate', '-$900', 'R-30 Rebate', '-$1,100', 'Bonus Rebate (Valid Until 12/31)', '-$700']),
+    `and every line at the customer's price, the rebates as negative lines, whole dollars: ${st.replace(/\s+/g, ' ')}`);
+  check((await scope.getByTestId('crew-proposal-total').innerText()) === '$4,510', 'the proposal\'s total: $4,510, as the office\'s job page reads it');
+  check((await scope.locator('li[data-kind="money"]').count()) === 5 && !/\.00\b/.test(st), 'five money lines; no cents where an amount is whole');
+  check(!/cost|margin/i.test(await cpg.locator('body').innerText()), 'never a cost or margin on the job');
   check(await fitsPhone(cpg), 'and nothing runs off the side of a 390 px phone');
   await cpg.screenshot({ path: SHOTS + '61-crew-sold-scope.png', fullPage: true });
+  for (const scheme of ['light', 'dark']) {
+    await cpg.emulateMedia({ colorScheme: scheme });
+    check(await fitsPhone(cpg), `${scheme}: the priced Scope card fits a 390 px phone`);
+    await cpg.locator('[aria-labelledby="sold-scope-title"]').screenshot({ path: SHOTS + `61a-crew-scope-prices-${scheme}.png` });
+  }
+  await cpg.emulateMedia({ colorScheme: 'light' });
   await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   const rest = (path, sub) => fetch(`http://localhost:${process.env.MOCK_PORT}/rest/v1/${path}`, { headers: { apikey: 'anon', Authorization: `Bearer ${sign({ sub, role: 'authenticated', aud: 'authenticated' })}` } });
   for (const t of ['serviceminder_proposals', 'serviceminder_proposal_lines', 'serviceminder_proposal_urls', 'serviceminder_job_listed', 'serviceminder_job_offers', 'serviceminder_job_summary']) {
@@ -6392,7 +6442,7 @@ step('proposals: ServiceMinder deletes a proposal Koala has read: the next full 
   noConsoleErrors('a proposal deleted in ServiceMinder');
 }
 
-step('proposals: an accepted change order takes the crawl space walls off: the owner sees 3,310.00; the crew reads "Taken off", never as work, never a price');
+step('proposals: an accepted change order takes the crawl space walls off: the owner sees 3,310.00; the crew reads "Taken off", never as work, and the same prices');
 {
   // Drew Sample drops the crawl space walls: the office writes a change order in ServiceMinder and the customer accepts it.
   const takeOff = {
@@ -6413,7 +6463,8 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
   const sold = ap.getByTestId('sold-total');
   await sold.waitFor();
   check((await sold.innerText()).includes('$3,310.00'), 'the owner sees the sold price, all told: $3,310.00');
-  // The crew's phone: the crawl space walls are no longer work; it reads what was taken off, with no amount.
+  // The crew's phone: the crawl space walls are no longer work; it reads what was taken off (an app from
+  // before prices: no amount).
   const fetchJobs = (headers) => cpg.evaluate(async (h) => (await fetch('/api/crew/jobs', { headers: h })).text(), headers);
   const jobs = JSON.parse(await fetchJobs({ 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder' })).jobs;
   const lines = jobs.find((j) => j.jobId === job)?.soldScope ?? [];
@@ -6438,8 +6489,14 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
   await scope.waitFor({ timeout: 20000 });
   const taken = scope.locator('li[data-taken-off="true"]');
   check((await taken.count()) === 1 && has(await taken.innerText(), ['Taken off: Closed Cell 2" LP', '210 sq ft']), 'the Scope card says what was taken off');
-  check(!/crawl space walls/i.test(await scope.locator('li:not([data-taken-off])').allInnerTexts().then((t) => t.join(' '))), 'the crawl space walls are not on it as work');
-  check(!/\$|1,?200|3,?310/.test(await cpg.locator('body').innerText()), 'no price anywhere on the job');
+  check(!/crawl space walls/i.test(await scope.locator('li[data-kind="work"]').allInnerTexts().then((t) => t.join(' '))), 'the crawl space walls are not on it as work');
+  // At the customer's prices: the walls stay listed, crossed out, at their price; the take-off at its
+  // amount; each proposal's total; the card's total is the office's sold price.
+  const removed = scope.locator('li[data-kind="removed"]');
+  check((await removed.count()) === 1 && has(await removed.innerText(), ['Closed cell foam on the crawl space walls 210SQFT', '$1,200', 'Taken off by a change order']), 'the crawl space walls listed as taken off, at their price');
+  check(has(await taken.innerText(), ['-$1,200']), 'the take-off at its amount');
+  check((await scope.getByTestId('crew-proposal-total').allInnerTexts()).join(' | ') === '$4,510 | -$1,200', 'each proposal\'s total, as the office reads it');
+  check((await scope.getByTestId('crew-sold-total').innerText()) === '$3,310', 'and the sold total, $3,310, the same as the office\'s');
   check(await fitsPhone(cpg), 'and nothing runs off the side of a 390 px phone');
   // The Scope card itself (a full-page shot puts the phone's tab bar over its last row).
   for (const scheme of ['light', 'dark']) {
