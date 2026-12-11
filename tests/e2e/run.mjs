@@ -5631,6 +5631,7 @@ step('visits: the owner starts an estimate from a visit on the Schedule, on a ph
 // ServiceMinder; the office sees the status only and an estimator nothing; the owner disconnects.
 const SM_KEY = 'sm-test-key-0000-1111-2222-3333'; // tests/mocks/serviceminder.mjs MOCK_API_KEY
 const SM_USER = '4242'; // its MOCK_USER_ID
+const SM_USER_EMAIL = 'owner@example.com'; // that user's email in its MOCK_USERS (the owner types it; Koala keeps the id)
 const smControl = async (o) => (await fetch(`http://localhost:${process.env.MOCK_PORT}/serviceminder/__e2e/serviceminder`, { method: 'POST', body: JSON.stringify(o) })).json();
 /** The bookings as ServiceMinder's download has them: the fixture's rows on this run's days, a day or a start moved, an Id copied, a status column. */
 const smCsv = (list, { status = false } = {}) => {
@@ -5688,9 +5689,9 @@ step("automatic updates: a Save before the page's JavaScript has loaded posts th
   await np.goto(BASE + '/appointments/import');
   const conn = np.getByTestId('serviceminder-connect');
   await conn.getByLabel('ServiceMinder API key').fill(SM_KEY);
-  await conn.getByLabel('ServiceMinder user id').fill('not a user id!');
+  await conn.getByLabel("ServiceMinder user's email").fill('not a user id!');
   await conn.getByRole('button', { name: 'Save', exact: true }).click();
-  await np.getByText('A user id is letters, digits and . _ @ + - only.', { exact: false }).waitFor({ timeout: 20000 });
+  await np.getByText('Type the email of the ServiceMinder user the downloads run as', { exact: false }).waitFor({ timeout: 20000 });
   check(
     new URL(np.url()).pathname === '/appointments/import' && new URL(np.url()).search === '' && !asked.some((u) => u.includes(SM_KEY) || /[?&](apiKey|userId)=/.test(u)),
     `the address never has the key or the user id (${np.url()}), nor does any request's`,
@@ -5701,7 +5702,7 @@ step("automatic updates: a Save before the page's JavaScript has loaded posts th
   await noJs.close();
 }
 
-step('automatic updates: the owner connects ServiceMinder: the key is sealed, only its last 4 characters ever show');
+step("automatic updates: the owner connects ServiceMinder with the user's email: the key is sealed, only its last 4 characters and the user's id ever show");
 {
   await smControl({ reset: true, csv: smCsv(SM_ROWS) });
   ap.on('response', keepSent);
@@ -5710,11 +5711,17 @@ step('automatic updates: the owner connects ServiceMinder: the key is sealed, on
   await conn.getByRole('heading', { name: 'Connect ServiceMinder' }).waitFor();
   check(has(await conn.getByTestId('serviceminder-status').innerText(), ['Not connected']), 'the owner sees Connect ServiceMinder, not connected yet');
   await conn.getByLabel('ServiceMinder API key').fill(SM_KEY);
-  await conn.getByLabel('ServiceMinder user id').fill(SM_USER);
+  await conn.getByLabel("ServiceMinder user's email").fill(SM_USER_EMAIL.toUpperCase());
   await conn.getByRole('button', { name: 'Save', exact: true }).click();
-  await conn.getByText('Saved the key ending in 3333. Now test the connection.').waitFor({ timeout: 20000 });
+  await conn.getByText(`Saved the key ending in 3333, as ServiceMinder user ${SM_USER} (the active user with that email). Now test the connection.`).waitFor({ timeout: 20000 });
   await conn.getByText(`The key ending in 3333, as ServiceMinder user ${SM_USER}`, { exact: false }).waitFor({ timeout: 20000 });
-  check(true, 'Save: "Saved the key ending in 3333", and the section shows only the key\'s last 4 characters and the user');
+  check(true, `Save with the user's email: "Saved the key ending in 3333, as ServiceMinder user ${SM_USER}", and the section shows only the key's last 4 characters and the user's id`);
+  check(
+    (await smControl({})).calls.some((c) => c.path === '/api/user/all' && c.rightKey) &&
+      psql(`select count(*) from serviceminder_connection where sm_user_id = '${SM_USER}'`) === '1' &&
+      psql(`select count(*) from audit_log where action = 'serviceminder.connect' and (coalesce(context::text, '') || coalesce(after::text, '') || coalesce(before::text, '')) ilike '%${SM_USER_EMAIL}%'`) === '0',
+    "Koala looked the email up in ServiceMinder's users with the key and kept only that user's id: the email is in no row and no audit",
+  );
   check(
     psql(`select api_key_sealed like 'v1.%' and position('${SM_KEY}' in api_key_sealed) = 0 and key_last4 = '3333' and sm_user_id = '${SM_USER}' and saved_by = '${OWNER.id}' from serviceminder_connection`) === 't',
     'the database holds the key sealed (never in the clear), its last 4 characters, the user id and who saved it',

@@ -545,7 +545,20 @@ async function update(
   const notes = (extra: string | null) => [extra, leftOutWords, fallback, unlookedWords, keptWords].filter(Boolean).join(' ') || null;
   // Complete data that kept columns the download lacks: not ok, until a test reads the download.
   const okStatus: SyncResult['status'] = kept.length ? 'partial' : 'ok';
-  const okKind: SyncErrorKind | null = kept.length ? 'columns_kept' : leftOut.length ? 'left_out' : fallback ? 'download_fallback' : waiting ? 'needs_choice' : null;
+  // The list read because ServiceMinder does not know the saved user id: what the owner fixes first
+  // (every new booking comes without what only the download carries until then).
+  const userRefused = got.downloadProblem?.kind === 'bad_user';
+  const okKind: SyncErrorKind | null = kept.length
+    ? 'columns_kept'
+    : userRefused
+      ? 'bad_user'
+      : leftOut.length
+        ? 'left_out'
+        : fallback
+          ? 'download_fallback'
+          : waiting
+            ? 'needs_choice'
+            : null;
   const okWords = () => notes(null) ?? waitingWords;
   const counts = (a: Omit<ApplyAnswer, 'import_id'>) => ({
     row_count: plan.rows.length,
@@ -621,6 +634,8 @@ export type TestOutcome =
       incomplete: string | null;
       /** Why the list was read instead of the download. */
       downloadProblem: string | null;
+      /** What kind of problem that was (bad_user: ServiceMinder does not know the saved user id). */
+      downloadProblemKind?: ServiceMinderErrorKind | null;
       /** Columns the office's CSV has (and Koala uses) that ServiceMinder's API did not send. */
       missingColumns: StandardColumn[];
       /**
@@ -752,6 +767,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       part: got.complete && got.ids !== null,
       incomplete: got.incomplete,
       downloadProblem: got.downloadProblem?.message ?? null,
+      downloadProblemKind: got.downloadProblem?.kind ?? null,
       missingColumns: COLUMNS_USED.filter((col) => !plan.parse.columns.includes(col)),
       missingQuestions: questionsNotSent(plan.parse.customColumns, existing),
       needsChoice: plan.needsChoice,

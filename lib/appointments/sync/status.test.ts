@@ -95,6 +95,21 @@ describe('describeSync', () => {
     expect(s.problem).toMatchObject({ tone: 'info', title: "Read ServiceMinder's appointment list instead of the download" });
   });
 
+  // Production, Dec 11: the saved user id was one ServiceMinder does not know, so every update read
+  // the appointment list. A warning that says what to fix, not only that the list was read.
+  it('says when ServiceMinder did not accept the user id (the list read instead), as a warning', () => {
+    const text = "ServiceMinder's download could not be used, so Koala read its appointment list instead: ServiceMinder did not accept the user id.";
+    expect(say({ last_via: 'query', last_error_kind: 'bad_user', last_error: text }).problem).toEqual({
+      tone: 'warn',
+      title: 'ServiceMinder did not accept the user id, so its appointment list was read instead of the download',
+      text,
+    });
+    expect(say({ last_status: 'failed', last_via: null, last_error_kind: 'bad_user', last_error: 'x', last_success_at: null }).problem).toMatchObject({
+      tone: 'bad',
+      title: 'The 10:32 AM update did not work: ServiceMinder did not accept the user id',
+    });
+  });
+
   it('says when a row ServiceMinder sent could not be read (its booking kept as it was)', () => {
     const s = say({ last_error_kind: 'left_out', last_error: '1 appointment ServiceMinder sent could not be read (90003), so it was left out and kept as it was.', last_counts: { problems: 1 } });
     expect(s.problem).toEqual({ tone: 'warn', title: 'Some appointments from ServiceMinder could not be read', text: '1 appointment ServiceMinder sent could not be read (90003), so it was left out and kept as it was.' });

@@ -1,10 +1,11 @@
 'use server';
 // Automatic updates from ServiceMinder (lib/appointments/sync), from the import page and the
 // Schedule page:
-//  - the owner's: save or replace the API key and the ServiceMinder user id (the key is sealed here
+//  - the owner's: save or replace the API key and the ServiceMinder user (the key is sealed here
 //    with SERVICEMINDER_KEY_SECRET and stored through serviceminder_save_connection with the owner's
 //    own session: the database checks the role and audits the change; the key never comes back to a
-//    browser, only its last 4 characters), disconnect, test the connection (the import's preview of
+//    browser, only its last 4 characters; the user is typed as their email, whose active user's id is
+//    saved, or as their id, checked against ServiceMinder's users), disconnect, test the connection (the import's preview of
 //    the days an update covers, nothing written), turn automatic updates on (after a test) or off;
 //  - the owner's and the office's: Sync now, and the choices for names new in ServiceMinder (saved
 //    with their own session, so the audit names them, as on the manual import).
@@ -18,6 +19,7 @@ import { failure, issuesMessage, type ActionResult } from '@/lib/admin/forms';
 import { APPOINTMENT_KINDS } from '@/lib/appointments/plan';
 import { SOURCE_LABEL } from '@/lib/appointments/serviceminder';
 import { CHOICES_SAVED, TURN_ON } from '@/lib/appointments/sync/claim';
+import { fetchServiceMinderUsers } from '@/lib/appointments/sync/api';
 import { runServiceMinderSync, testServiceMinderConnection, type RunOutcome, type TestOutcome } from '@/lib/appointments/sync/run';
 import { lastFour, sealApiKey } from '@/lib/appointments/sync/sealKey';
 import { loadSyncStatus, productionSyncDeps } from '@/lib/appointments/sync/server';
@@ -51,6 +53,8 @@ function revalidate() {
   revalidatePath('/appointments/import');
 }
 
+const TYPE_USER = `Type the email of the ${SOURCE_LABEL} user the downloads run as (a user who can see Reports, e.g. the owner), or their user id: a whole number.`;
+
 const connectionSchema = z.object({
   apiKey: z
     .string({ error: `Paste the API key from ${SOURCE_LABEL}.` })
@@ -58,15 +62,60 @@ const connectionSchema = z.object({
     .min(8, `Paste the whole API key from ${SOURCE_LABEL} (Control Panel, API Keys).`)
     .max(300, 'That is longer than an API key.')
     .regex(/^\S+$/, 'An API key has no spaces in it. Copy it again from ServiceMinder.'),
-  userId: z
-    .string({ error: `Type the ${SOURCE_LABEL} user id.` })
-    .trim()
-    .min(1, `Type the ${SOURCE_LABEL} user id.`)
-    .max(100, 'That is longer than a user id.')
-    .regex(/^[A-Za-z0-9._@+-]+$/, 'A user id is letters, digits and . _ @ + - only.'),
+  // The user's email, or their user id (typedUser).
+  userId: z.string({ error: TYPE_USER }).trim().min(1, TYPE_USER).max(254, 'That is longer than an email.'),
 });
 
-/** Saves (or replaces) the key and the user id. Automatic updates go off until a test with the new key. */
+/** The largest id ServiceMinder has (its user Id is an int32). */
+const MAX_USER_ID = 2_147_483_647;
+
+/** What was typed for the user: their id (a whole number from 1) or their email; null when it is neither. */
+function typedUser(v: string): { id: number } | { email: string } | null {
+  if (/^\d{1,10}$/.test(v)) {
+    const id = Number(v);
+    return id >= 1 && id <= MAX_USER_ID ? { id } : null;
+  }
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return { email: v.toLowerCase() };
+  return null;
+}
+
+/**
+ * The ServiceMinder user id to save, from what the owner typed, checked against ServiceMinder's users
+ * (asked with the key being saved, before it is sealed: fetchServiceMinderUsers):
+ *  - an email: the id of the one active user with that email (trimmed, any letter case); none, or
+ *    several, is refused in words, and so is a look-up that did not work (there is no id to save);
+ *  - an id: refused when the look-up works and it is no active user's id; when the look-up does not
+ *    work (ServiceMinder busy, down, refusing it, or an answer that cannot be read), saved as before,
+ *    with nothing more said: saving never waits on ServiceMinder's list of users.
+ * The email is only compared here: never stored, logged or put in an answer (the id is).
+ */
+async function userToSave(typed: { id: number } | { email: string }, apiKey: string): Promise<{ ok: true; userId: string; byEmail: boolean } | Refused> {
+  const users = await fetchServiceMinderUsers(apiKey, { baseUrl: serverEnv.serviceMinderApiUrl() });
+  if ('id' in typed) {
+    if (users.ok && !users.users.some((u) => u.active && u.id === typed.id)) {
+      return refused(`${SOURCE_LABEL} has no active user with id ${typed.id}: type the user's email instead. Nothing was saved.`);
+    }
+    return { ok: true, userId: String(typed.id), byEmail: false };
+  }
+  if (!users.ok) {
+    const again = users.error.kind === 'bad_key' ? '' : ' Try again in a minute, or type the user id (a whole number) instead.';
+    return refused(`Koala could not look up that email in ${SOURCE_LABEL}, so nothing was saved: ${users.error.message}${again}`);
+  }
+  const ids = [...new Set(users.users.filter((u) => u.active && u.email?.trim().toLowerCase() === typed.email).map((u) => u.id))];
+  if (ids.length === 0) {
+    return refused(`${SOURCE_LABEL} has no active user with that email. Check it in ${SOURCE_LABEL} (Control Panel, Users), or type the user id instead. Nothing was saved.`);
+  }
+  if (ids.length > 1) {
+    return refused(`More than one active ${SOURCE_LABEL} user has that email, so Koala cannot tell which: type the user id (a whole number) instead. Nothing was saved.`);
+  }
+  return { ok: true, userId: String(ids[0]), byEmail: true };
+}
+
+/**
+ * Saves (or replaces) the key and the ServiceMinder user (typed as their email or their id: userToSave).
+ * Automatic updates go off until a test with the new key. The key is always pasted again: the form
+ * asks for both.
+ */
 export async function saveServiceMinderConnection(fd: FormData): Promise<ActionResult> {
   const s = await as('owner');
   if (!s) return refused(await actionRefusal(NOT_OWNER));
@@ -76,14 +125,19 @@ export async function saveServiceMinderConnection(fd: FormData): Promise<ActionR
   if (!secret) return refused(NO_SECRET);
   const input = connectionSchema.safeParse({ apiKey: fd.get('apiKey') ?? undefined, userId: fd.get('userId') ?? undefined });
   if (!input.success) return refused(issuesMessage(input.error));
-  const { apiKey, userId } = input.data;
-  const r = await s.db.rpc('serviceminder_save_connection', { p_sealed: sealApiKey(apiKey, secret), p_last4: lastFour(apiKey), p_user_id: userId });
+  const { apiKey } = input.data;
+  const typed = typedUser(input.data.userId);
+  if (!typed) return refused(TYPE_USER);
+  const user = await userToSave(typed, apiKey);
+  if (!user.ok) return user;
+  const r = await s.db.rpc('serviceminder_save_connection', { p_sealed: sealApiKey(apiKey, secret), p_last4: lastFour(apiKey), p_user_id: user.userId });
   if (r.error) {
     if (r.error.code === '42501') return refused(NOT_OWNER);
     return refused(`Saving the key failed: ${r.error.message}. Nothing was saved.`);
   }
   revalidate();
-  return done(`Saved the key ending in ${lastFour(apiKey)}. Now test the connection.`);
+  const asUser = user.byEmail ? `, as ${SOURCE_LABEL} user ${user.userId} (the active user with that email)` : '';
+  return done(`Saved the key ending in ${lastFour(apiKey)}${asUser}. Now test the connection.`);
 }
 
 /**

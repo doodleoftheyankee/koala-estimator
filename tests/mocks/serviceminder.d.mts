@@ -4,6 +4,17 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 export const MOCK_API_KEY: string;
 export const MOCK_USER_ID: string;
 
+/** A staff user as /api/user/all sends one (made up). A type, so a test may set users of other shapes too. */
+export type MockUser = {
+  Id: number;
+  Email: string | null;
+  Name: string;
+  Active: boolean;
+  ServiceAgentId: number | null;
+  Role: string;
+};
+export const MOCK_USERS: MockUser[];
+
 export interface MockScenario {
   down: boolean;
   queryDown: boolean;
@@ -28,6 +39,7 @@ export interface MockScenario {
   proposalPageSize: number;
   detailsContactNull: boolean;
   detailsRefused: Array<number | string>;
+  unknownUserEcho: boolean;
 }
 
 export interface MockCall {
@@ -43,6 +55,7 @@ export interface ServiceMinderMock {
     csv: string;
     proposals: Array<Record<string, unknown>>;
     roots: Record<string, number | string | null>;
+    users: Array<Record<string, unknown>>;
     scenario: MockScenario;
     calls: MockCall[];
     downloads: Map<string, { rowId: number; polls: number; askedAt?: number }>;
@@ -52,6 +65,7 @@ export interface ServiceMinderMock {
     csv?: string;
     proposals?: Array<Record<string, unknown>>;
     roots?: Record<string, number | string | null>;
+    users?: Array<Record<string, unknown>>;
     scenario?: Partial<MockScenario>;
     apiKey?: string;
     userId?: string;
