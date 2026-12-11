@@ -245,16 +245,20 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   its price (how much, "1,050 sq ft" read from words such as 1050SQFT, and what to do), the rebates,
   discounts and other money lines as minus amounts (a "Bonus Rebate" under Sales too), the tax and the
   proposal's total, the same numbers as the job page. A line a change order took off stays listed,
-  crossed out, at its price, so the lines always add up. When a proposal's price counts on another
-  job, the card says "Counted on the job of ..."; the card's **Sold total** shows only when it is the
-  whole job's sold price. Never the customer's link, and never Koala's own costs, margins or crew pay:
-  those, the price approvals and the money on the Jobs list stay with the owner and the office, and a
-  crew can never change a price. The office's choices on **Schedule → Import** (which parts crews see
-  on a booking) still work on the booking card as before; on the Scope card they never hide a rebate,
-  a Sales line or any other money line. A part of work the office hides there keeps its name off the
-  Scope card, and its amount shows as "Other items" so the total still adds up. An option the
-  customer did not choose is left out (it is not in the total). A phone still on an older app gets the
-  work only, as before, until it opens the new app.
+  crossed out, at its price, so the lines always add up. A proposal priced on its service line alone
+  (a Blower Door Test bundled with the sale, a sale with no lines) is on the card too, with that line
+  and its total. When a proposal's price counts on another job, the card says "Counted on the job of
+  ..."; the card's **Sold total** shows only when it is the whole job's sold price, never while the
+  Jobs list says "Total being read" (a proposal or a day's link not read yet). Never the customer's
+  link, and never Koala's own costs, margins or crew pay: those, the price approvals and the money on
+  the Jobs list stay with the owner and the office, and a crew can never change a price. The office's
+  choices on **Schedule → Import** (which parts crews see on a booking) still work on the booking card
+  as before; on the Scope card they never hide a rebate, a Sales line or any other money line: a line
+  that takes money off or talks about money shows with its name and amount whatever its part is
+  called ("Mass Save Incentive", "Instant Savings"). A part of work the office hides there keeps its
+  name off the Scope card, as before prices came, and its amount shows as "Other items" so the total
+  still adds up. An option the customer did not choose is left out (it is not in the total). A phone
+  still on an older app gets the work only, as before, until it opens the new app.
 - **Work written under "Sales".** Salespeople often put real add-on work on a line whose item is
   **Sales**: "Baffle attic space at the eaves", a bath fan duct and vent run to the outside, foam board
   over the attic hatch. They also put money there: "Bonus Rebate (Valid Until 12/31)", a discount,

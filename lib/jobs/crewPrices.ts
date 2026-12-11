@@ -2,9 +2,10 @@
 // customer's pricing and rebates on their own jobs, the way ServiceMinder's field ticket shows them).
 //  - What was sold in ServiceMinder: each proposal on the card (crew_serviceminder_scope_view, through
 //    lib/jobs/crewScope.ts) with every line at its price, rebates as negative lines, its service line,
-//    tax and total as the office's job page shows them, and where it counts when it counts on another
-//    job; the card's total only when it is the office's sold price (every proposal the job counts is on
-//    this card, two or more).
+//    tax and total as the office's job page shows them (one priced on its service line alone too), and
+//    where it counts when it counts on another job; the card's total only when it is the office's sold
+//    price (every proposal the job counts is on this card, two or more, and the office does not read
+//    the job's sold price as being read).
 //  - Koala's own signed quote: the option signed, its items and the price signed (crew_signed_quote_view).
 // Never Koala's own costs, margins or crew pay: the views carry none. A phone on an app that does not
 // show prices does not send CREW_APP_PRICES_HEADER and gets what it got before. A job cached before
@@ -87,7 +88,7 @@ export interface SoldPriceBlock {
   lines: SoldScopeLine[];
   /** The service line, when it has a price (0.00 is left off). */
   service: { name: string; price: number } | null;
-  /** Lines the office keeps off crews' cards, or with no words: their amount, added up (null: none). */
+  /** Lines of a part of work the office keeps off crews' cards, or with no words: their amount, added up (null: none). */
   other: number | null;
   /** The tax, when there is some. */
   tax: number | null;
@@ -105,17 +106,25 @@ const sumCents = (xs: readonly number[]) => Math.round(xs.reduce((a, x) => a + M
  * The card's total: the proposals counted on this job added up, only when the card has every proposal
  * the job counts (countedOnJob), two or more of them, each total known. Else null: one proposal's
  * total says it, and part of a job (another crew's proposal counts on it too) is not the job's price.
+ * countedOnJob null: the office reads the job's sold price as being read (a proposal or a booking's
+ * link not read yet), so the card's proposals are not it yet.
  */
-export function cardTotal(blocks: ReadonlyArray<Pick<SoldPriceBlock, 'total' | 'countedHere'>>, countedOnJob: number): number | null {
+export function cardTotal(blocks: ReadonlyArray<Pick<SoldPriceBlock, 'total' | 'countedHere'>>, countedOnJob: number | null): number | null {
   const here = blocks.filter((b) => b.countedHere);
-  if (here.length < 2 || here.length !== countedOnJob || here.some((b) => b.total === null)) return null;
+  if (countedOnJob === null || here.length < 2 || here.length !== countedOnJob || here.some((b) => b.total === null)) return null;
   return sumCents(here.map((b) => b.total!));
+}
+
+/** The job has a Scope card: lines sold in ServiceMinder, or a proposal priced on its service line alone. */
+export function hasSoldScope(job: Partial<Pick<CrewJob, 'soldScope' | 'soldPrices'>>): boolean {
+  return !!job.soldScope?.length || !!job.soldPrices?.proposals.length;
 }
 
 /**
  * The card at the customer's prices: each proposal (in the card's order) with its lines, service
- * line, other items, tax and total, and the card's total. Null for a job cached before prices came
- * (or an app that does not get them): its scope reads as before.
+ * line, other items, tax and total (a proposal with no line: its service line and total), and the
+ * card's total. Null for a job cached before prices came (or an app that does not get them): its scope
+ * reads as before.
  */
 export function soldPriceBlocks(job: Partial<Pick<CrewJob, 'soldScope' | 'soldPrices'>>): { blocks: SoldPriceBlock[]; cardTotal: number | null } | null {
   const prices = job.soldPrices;

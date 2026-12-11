@@ -206,8 +206,10 @@ export type CrewJobBooking = z.output<typeof crewJobBookingSchema>;
  *  - removed: a line of work an accepted change order took off whole (listed at its price, struck);
  *  - taken_off, changed: an accepted change order's line that takes money off a part of work (see
  *    takenOff and changed);
- *  - money: a rebate, a discount, a fee, financing, tax, a line about money under "Sales": never work;
- *  - other: a line of a part of work the office keeps off crews' cards, or with no words: its amount only.
+ *  - money: a rebate, a discount, a fee, financing, tax, a line about money under "Sales", any line that
+ *    takes money off or talks about money under a part the office keeps off crews' cards: never work;
+ *  - other: a line of a part of work the office keeps off crews' cards (taking nothing off, saying
+ *    nothing about money), or with no words: its amount only.
  */
 export const SOLD_LINE_KINDS = ['work', 'removed', 'taken_off', 'changed', 'money', 'other'] as const;
 export type SoldLineKind = (typeof SOLD_LINE_KINDS)[number];
@@ -261,9 +263,10 @@ const soldScopeSchema = z.array(z.unknown()).transform((lines) =>
 /**
  * Each proposal on the crew's card at the customer's prices (crew_serviceminder_scope_view), in the
  * card's order: its title, its service line, tax and total (what the office's job page shows for it),
- * and whether that total counts on this job (else the first day of the job it counts on). countedOnJob:
- * how many proposals count on the job in all (the card's proposals add up to the office's sold price
- * only when it has every one of them).
+ * and whether that total counts on this job (else the first day of the job it counts on). A proposal
+ * priced on its service line alone has no line on the card, only this. countedOnJob: how many proposals
+ * count on the job in all (the card's proposals add up to the office's sold price only when it has
+ * every one of them); null while the office reads the job's sold price as being read.
  */
 export const soldPricesSchema = z.object({
   proposals: z.array(
@@ -279,7 +282,7 @@ export const soldPricesSchema = z.object({
       countedOnDay: z.string().nullable(),
     }),
   ),
-  countedOnJob: z.number().int().min(0),
+  countedOnJob: z.number().int().min(0).nullable(),
 });
 export type SoldPrices = z.output<typeof soldPricesSchema>;
 

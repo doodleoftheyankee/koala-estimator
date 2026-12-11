@@ -164,6 +164,45 @@ describe('withSoldScope, with the customer\'s prices', () => {
     expect(JSON.stringify([a, b])).not.toMatch(/\$|2700|Bonus|-700/);
   });
 
+  // A proposal priced on its service line alone (a bundled Blower Door Test, a sale with no lines): the
+  // view gives it one row of its own (kind proposal: no line, its head only).
+  const HEAD_ONLY = (over: Partial<CrewScopeRow> = {}): CrewScopeRow =>
+    priced({
+      proposal_id: 70072, sort: 1, line_no: null as unknown as number, part: null, quantity: null, description: null, kind: 'proposal' as CrewScopeRow['kind'],
+      item: null, words: null, unit_price: null, line_total: null, title: 'Blower Door Test', service_name: 'Blower Door Test', service_price: 350, total: 350, ...over,
+    });
+
+  it('puts a proposal with no lines on the card by its head, never as a line', () => {
+    const [a] = withSoldScope([job(JOB)], [PRICED[0]!, HEAD_ONLY()], { readsScope: true, readsPrices: true });
+    expect(a!.soldScope?.map((l) => [l.proposalId, l.kind, l.part])).toEqual([[70001, 'work', 'Fiberglass']]);
+    expect(a!.soldPrices?.proposals.map((p) => [p.proposalId, p.sort, p.serviceName, p.servicePrice, p.total])).toEqual([
+      [70001, 0, 'Residential Retrofit', 0, 4510],
+      [70072, 1, 'Blower Door Test', 350, 350],
+    ]);
+    // An app that does not show prices gets the work on the card only, as before.
+    const [b] = withSoldScope([job(JOB)], [PRICED[0]!, HEAD_ONLY()], { readsScope: true, readsPrices: false });
+    expect(b!.soldScope).toEqual([{ part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT' }]);
+  });
+
+  it('puts a job whose only proposal has no lines on the phone that shows prices, and leaves it as before for the others', () => {
+    const only = [HEAD_ONLY({ proposal_id: 70075, sort: 0, title: 'Proposal 70075', service_name: 'Attic Insulation', service_price: 2500, total: 2500, job_counted: 1 })];
+    const [a] = withSoldScope([job(JOB)], only, { readsScope: true, readsPrices: true });
+    expect(a!.soldScope).toEqual([]);
+    expect(a!.soldPrices).toEqual({
+      proposals: [{ proposalId: 70075, sort: 0, title: 'Proposal 70075', serviceName: 'Attic Insulation', servicePrice: 2500, tax: 0, total: 2500, countedHere: true, countedOnDay: null }],
+      countedOnJob: 1,
+    });
+    const [b] = withSoldScope([job(JOB)], only, { readsScope: true, readsPrices: false });
+    expect(b).not.toHaveProperty('soldScope');
+    const [c] = withSoldScope([job(JOB)], only, { readsScope: false });
+    expect(c!.notes).toEqual({ estimator: null, office: null });
+  });
+
+  it('gives no count while the office reads the job\'s sold price as being read', () => {
+    const [a] = withSoldScope([job(JOB)], PRICED.map((r) => ({ ...r, job_counted: null })), { readsScope: true, readsPrices: true });
+    expect(a!.soldPrices?.countedOnJob).toBeNull();
+  });
+
   it('reads the view as it was before the prices came (no kind): every line the work on the card', () => {
     const [a] = withSoldScope([job(JOB)], ROWS.slice(0, 3), { readsScope: true, readsPrices: true });
     expect(a!.soldScope?.map((l) => [l.part, l.kind, l.lineTotal])).toEqual([

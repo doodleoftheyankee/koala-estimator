@@ -102,6 +102,55 @@ describe('SoldScopeCard with the customer\'s prices', () => {
     expect(t).not.toContain('Sold total');
   });
 
+  it('shows a proposal with no lines (priced on its service line alone) with its service line and total', () => {
+    const t = html(
+      createElement(SoldScopeCard, {
+        lines: [line(70071, 'work', 'Fiberglass', 2700)],
+        prices: {
+          proposals: [head(70071, 2700), head(70072, 350, { sort: 1, title: 'Blower Door Test', serviceName: 'Blower Door Test', servicePrice: 350 })],
+          countedOnJob: 2,
+        },
+        today: TODAY,
+      }),
+    );
+    expect(t).toContain('Blower Door Test Bundled Blower Door Test $350 Total $350');
+    expect(t).toContain('Sold total $3,050');
+    // A sale with no lines at all.
+    const only = html(createElement(SoldScopeCard, { lines: [], prices: { proposals: [head(70075, 2500, { serviceName: 'Attic Insulation', servicePrice: 2500 })], countedOnJob: 1 }, today: TODAY }));
+    expect(only).toContain('Attic Insulation $2,500 Total $2,500');
+  });
+
+  it('gives no card total while the office reads the job\'s sold price as being read', () => {
+    const t = html(
+      createElement(SoldScopeCard, {
+        lines: [line(70051, 'work', 'Fiberglass', 2700), line(70052, 'work', 'Closed Cell 2" LP', 1200)],
+        prices: { proposals: [head(70051, 2700), head(70052, 1200)], countedOnJob: null },
+        today: TODAY,
+      }),
+    );
+    expect(t).toContain('Total $2,700');
+    expect(t).toContain('Total $1,200');
+    expect(t).not.toContain('Sold total');
+  });
+
+  it('a rebate under a part the office hides shows named, at its amount; only a hidden part of work is "Other items"', () => {
+    const t = html(
+      createElement(SoldScopeCard, {
+        lines: [
+          line(70022, 'work', 'Fiberglass', 2700),
+          line(70022, 'money', 'Mass Save Incentive', -900, { description: 'Utility incentive for the attic' }),
+          line(70022, 'money', 'Instant Savings', -250),
+          line(70022, 'other', '', 300, { quantity: null }),
+        ],
+        prices: { proposals: [head(70022, 1850)], countedOnJob: 1 },
+        today: TODAY,
+      }),
+    );
+    expect(t).toContain('Mass Save Incentive -$900 Utility incentive for the attic');
+    expect(t).toContain('Instant Savings -$250');
+    expect(t).toContain('Other items $300');
+  });
+
   it('a job cached before prices came: its scope as before, no amount and no total', () => {
     const t = html(createElement(SoldScopeCard, { lines: [{ part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT' }], today: TODAY }));
     expect(t).toContain('Fiberglass');

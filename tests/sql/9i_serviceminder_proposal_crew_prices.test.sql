@@ -17,13 +17,24 @@
 --      covers 100.00 of it: the walls stay listed in the proposal, marked removed, at their price; the
 --      change order's lines at their amounts (the take-off, the money line, the note); each proposal's
 --      lines add up to its total, and both count on the job (2,840.00 as the office reads it).
+--   C2. A change order with two take-offs that both fit the same line of work: that line is listed once,
+--      removed, and the proposal's lines still add up to its total (the office's job page lists it once).
 --   D. The office's saved part choices never hide a money line here ("Sales", the rebates); a part of
 --      work it hides (Dumpster) keeps its words off the card and its amount on it ("other"), with a
 --      service line and tax: the lines still add up to the office's total. The choices stay as saved.
+--   D2. A rebate under a part the office hides whose name says nothing of money ("Mass Save Incentive",
+--      "Instant Savings", "Utility Program"): a line that takes money off, or whose words are about
+--      money, is a money line with its item and words; only the hidden part's work is an amount alone.
 --   E. Two crews on one job: each crew reads the prices of the proposal its own booking brings, never
 --      the other's; once Crew A completes a job whose two days were booked from one proposal, Crew B's
 --      day is a job of its own: its card says the price counts on the other job (counted_on_day, as the
 --      office reads it), and no proposal counts there.
+--   H. While the office reads the job's sold price as being read (a proposal on it Koala has not read
+--      yet, or a booking whose link is being read), the crew's card has no proposal count (job_counted
+--      null), so it never shows a Sold total; once read, the count comes back.
+--   I. A proposal priced on its service line alone (no counted line: a bundled Blower Door Test, a sale
+--      with no lines) is on the crew's card with its service line and total (kind "proposal": no line),
+--      so the card's proposals match what the office counts; on a job of two crews, each crew its own.
 --   F. Koala's own signed quote on Crew A's job: the signed option's items at their prices (the price
 --      adjustment as a negative item) and the price signed, as the office's job page shows them; the
 --      option the customer did not sign never; Crew B none; never the quote's costs or margin.
@@ -105,7 +116,8 @@ select set_config('px.source', 'serviceminder.pi9i', false), set_config('px.offi
 create temp table pj_parts (name text primary key, hidden boolean not null);
 insert into pj_parts values
   ('Sales', true), ('Air Seal Rebate', true), ('R-30 Rebate', true), ('Rim Joist Rebate', true),
-  ('Fiberglass', false), ('Home Air Sealing', false), ('Attic-Hatch Master', false), ('Dumpster', true);
+  ('Fiberglass', false), ('Home Air Sealing', false), ('Attic-Hatch Master', false), ('Dumpster', true),
+  ('Mass Save Incentive', true), ('Instant Savings', true), ('Utility Program', true);
 insert into appointment_hidden_parts (name, hidden) select name, hidden from pj_parts
   on conflict (name) do update set hidden = excluded.hidden;
 create function pg_temp.parts_md5() returns text language sql as $$
@@ -154,8 +166,14 @@ $$;
 create function pg_temp.adds_up(p_ext text, p_who text) returns text language sql as $$
   select pg_temp.read_as(p_who, p_ext, $q$
     select coalesce(string_agg(proposal_id::text, ',' order by proposal_id) filter (where not ok), 'ok')
-      from (select s.proposal_id, max(s.total) = max(coalesce(s.service_price, 0)) + sum(s.line_total) + max(coalesce(s.tax, 0)) as ok
+      from (select s.proposal_id, max(s.total) = max(coalesce(s.service_price, 0)) + coalesce(sum(s.line_total), 0) + max(coalesce(s.tax, 0)) as ok
               from crew_serviceminder_scope_view s where s.job_id = $1 group by s.proposal_id) x $q$)
+$$;
+-- How many proposals count on the job, as the reader's card says it (every row the same; "null": the
+-- office reads the job's sold price as being read).
+create function pg_temp.on_job(p_ext text, p_who text) returns text language sql as $$
+  select pg_temp.read_as(p_who, p_ext, $q$
+    select string_agg(distinct coalesce(s.job_counted::text, 'null'), ',') from crew_serviceminder_scope_view s where s.job_id = $1 $q$)
 $$;
 -- The reader's words on the card, every column that holds words (first columns and appended).
 create function pg_temp.words_read(p_ext text, p_who text) returns text language sql as $$
@@ -179,9 +197,13 @@ select set_config('px.sample_priced',
   || ' / 676001:money|Rim Joist Rebate|-200.00|-200.00 / 676001:money|Foundation Wall Rebate|-600.00|-600.00'
   || ' / 676001:money|Sales|Bonus Rebate (Valid Until 12/31)|-700.00|-700.00', false) \gset
 
--- PJ-601: the sample (A, B). PJ-611: the sample and a change order (C). PJ-621: a sale with a part the
--- office hides, a service line and tax (D). PJ-631: two crews on one job, each booking from its own
--- proposal (E). PJ-641: two crews' days booked from one proposal, Crew A's first (E).
+-- PJ-601: the sample (A, B). PJ-611: the sample and a change order (C). PJ-612: two take-offs that fit
+-- one line (C2). PJ-621: a sale with a part the office hides, a service line and tax (D). PJ-622: rebates
+-- under parts the office hides (D2). PJ-631: two crews on one job, each booking from its own proposal
+-- (E). PJ-641: two crews' days booked from one proposal, Crew A's first (E). PJ-651: a day booked from
+-- a proposal Koala has not read yet, beside the office's choice (H). PJ-661: a day whose link is being
+-- read (H). PJ-671: a bundled proposal with no lines (I). PJ-675: a sale with no lines (I). PJ-681: two
+-- crews, each booked from a proposal with no lines (I).
 update serviceminder_proposal_sync set roots_read_from = now() - interval '1 day', roots_failures = 0 where source = 'serviceminder';
 select pg_temp.book('PJ01', 'PJ-601', 4, '601 Invented Lane', 'A');
 select pg_temp.book('PJ11', 'PJ-611', 5, '611 Invented Lane', 'A');
@@ -190,6 +212,16 @@ select pg_temp.book('PJ31', 'PJ-631', 8, '631 Invented Lane', 'A');
 select pg_temp.book('PJ32', 'PJ-631', 8, '631 Invented Lane', 'B');
 select pg_temp.book('PJ41', 'PJ-641', 0, '641 Invented Lane', 'A');
 select pg_temp.book('PJ42', 'PJ-641', 1, '641 Invented Lane', 'B');
+select pg_temp.book('PJ12', 'PJ-612', 7, '612 Invented Lane', 'A');
+select pg_temp.book('PJ22', 'PJ-622', 9, '622 Invented Lane', 'A');
+select pg_temp.book('PJ51', 'PJ-651', 10, '651 Invented Lane', 'A');
+select pg_temp.book('PJ52', 'PJ-651', 11, '651 Invented Lane', 'A');
+select pg_temp.book('PJ61', 'PJ-661', 12, '661 Invented Lane', 'A');
+select pg_temp.book('PJ62', 'PJ-661', 13, '661 Invented Lane', 'A');
+select pg_temp.book('PJ71', 'PJ-671', 14, '671 Invented Lane', 'A');
+select pg_temp.book('PJ75', 'PJ-675', 15, '675 Invented Lane', 'A');
+select pg_temp.book('PJ81', 'PJ-681', 16, '681 Invented Lane', 'A');
+select pg_temp.book('PJ82', 'PJ-681', 16, '681 Invented Lane', 'B');
 select pg_temp.sync() is not null as booked \gset
 select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(676001, 'PJ-601', current_date - 20, pg_temp.sample()),
@@ -211,10 +243,39 @@ select pg_temp.apply(jsonb_build_array(
     jsonb_build_array(1, 'Foundation Wall Rebate', -600.00, null)))),
   pg_temp.pr(676041, 'PJ-641', current_date - 20, pg_temp.lines(jsonb_build_array(
     jsonb_build_array(0, 'Fiberglass', 2700.00, 'Attic 1050SQFT'),
-    jsonb_build_array(1, 'Rim Joist Rebate', -200.00, null))))
+    jsonb_build_array(1, 'Rim Joist Rebate', -200.00, null)))),
+  pg_temp.pr(676013, 'PJ-612', current_date - 20, pg_temp.lines(jsonb_build_array(
+    jsonb_build_array(0, 'Fiberglass', 2700.00, 'Install fiberglass blown-in to R-49 1050SQFT'),
+    jsonb_build_array(1, 'Closed Cell 2" LP', 1200.00, 'Closed cell foam on the crawl space walls 210SQFT')))),
+  pg_temp.pr(676014, 'PJ-612', current_date - 2, pg_temp.lines(jsonb_build_array(
+    jsonb_build_array(0, 'Closed Cell 2" LP', -1200.00, 'Customer removed the crawl space walls'),
+    jsonb_build_array(1, 'Closed Cell 2" LP', 1200.00, 'Closed cell foam on the basement walls 210SQFT'),
+    jsonb_build_array(2, 'Closed Cell 2" LP', -1200.00, 'Crawl space walls removed'))), '{"change_order_for": 676013}'),
+  pg_temp.pr(676022, 'PJ-622', current_date - 20, pg_temp.lines(jsonb_build_array(
+    jsonb_build_array(0, 'Fiberglass', 2700.00, 'Install fiberglass blown-in to R-49 1050SQFT'),
+    jsonb_build_array(1, 'Mass Save Incentive', -900.00, 'Utility incentive for the attic'),
+    jsonb_build_array(2, 'Instant Savings', -250.00, null),
+    jsonb_build_array(3, 'Utility Program', -300.00, 'Instant rebate from the utility'),
+    jsonb_build_array(4, 'Dumpster', 300.00, 'Dumpster for the old insulation')))),
+  pg_temp.pr(676051, 'PJ-651', current_date - 20, pg_temp.lines(jsonb_build_array(jsonb_build_array(0, 'Fiberglass', 2700.00, 'Attic 1050SQFT')))),
+  pg_temp.pr(676052, 'PJ-651', current_date - 19, pg_temp.lines(jsonb_build_array(jsonb_build_array(0, 'Closed Cell 2" LP', 1200.00, 'Crawl space walls 210SQFT')))),
+  pg_temp.pr(676061, 'PJ-661', current_date - 20, pg_temp.lines(jsonb_build_array(jsonb_build_array(0, 'Fiberglass', 2700.00, 'Attic 1050SQFT')))),
+  pg_temp.pr(676062, 'PJ-661', current_date - 2, pg_temp.lines(jsonb_build_array(jsonb_build_array(0, 'Fiberglass', 600.00, 'Garage ceiling 200SQFT'))),
+             '{"change_order_for": 676061}'),
+  pg_temp.pr(676071, 'PJ-671', current_date - 20, pg_temp.lines(jsonb_build_array(jsonb_build_array(0, 'Fiberglass', 2700.00, 'Attic 1050SQFT')))),
+  pg_temp.pr(676072, 'PJ-671', current_date - 20, '[]'::jsonb,
+             '{"bundle_with": 676071, "title": "Blower Door Test", "service_name": "Blower Door Test", "service_price": 350.00, "total": 350.00}'),
+  pg_temp.pr(676075, 'PJ-675', current_date - 20, '[]'::jsonb, '{"service_name": "Attic Insulation", "service_price": 2500.00, "total": 2500.00}'),
+  pg_temp.pr(676081, 'PJ-681', current_date - 20, '[]'::jsonb, '{"service_name": "Attic Insulation", "service_price": 1000.00, "total": 1000.00}'),
+  pg_temp.pr(676082, 'PJ-681', current_date - 20, '[]'::jsonb, '{"service_name": "Crawl Space Insulation", "service_price": 800.00, "total": 800.00}')
 )) is not null as saved \gset
-select pg_temp.roots('{"PJ01": 676001, "PJ11": 676011, "PJ21": 676021, "PJ31": 676031, "PJ32": 676032, "PJ41": 676041, "PJ42": 676041}') is not null as read \gset
+-- PJ52 was booked from 676053, which Koala has not read yet; PJ62's link is not read yet (H).
+select pg_temp.roots('{"PJ01": 676001, "PJ11": 676011, "PJ21": 676021, "PJ31": 676031, "PJ32": 676032, "PJ41": 676041, "PJ42": 676041,
+                       "PJ12": 676013, "PJ22": 676022, "PJ51": 676051, "PJ52": 676053, "PJ61": 676061, "PJ71": 676071, "PJ75": 676075,
+                       "PJ81": 676081, "PJ82": 676082}') is not null as read \gset
 select pg_temp.next_run();
+-- The office adds 676052 to PJ-651 (H).
+select pg_temp.use('PJ51', 676052) is not null as chosen \gset
 select set_config('px.rows', pg_temp.rows_md5(), false) \gset
 
 -- ---------------------------------------------------------------------------
@@ -269,6 +330,23 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- C2. Two take-offs that both fit one line of work: the line is listed once, and the lines add up
+-- ---------------------------------------------------------------------------
+do $$ begin
+  assert pg_temp.listed('PJ12') = '676013:root:counted,676014:change_order:counted' and pg_temp.jobs_row('PJ12') = '2700.00',
+    'C2: the office counts both: ' || pg_temp.listed('PJ12') || ' ' || pg_temp.jobs_row('PJ12');
+  assert pg_temp.priced('PJ12', current_setting('px.crewa'))
+         = '676013:work|Fiberglass|Install fiberglass blown-in to R-49 1050SQFT|2700.00|2700.00'
+           || ' / 676013:removed|Closed Cell 2" LP|Closed cell foam on the crawl space walls 210SQFT|1200.00|1200.00'
+           || ' / 676014:taken_off|Taken off: Closed Cell 2" LP|Customer removed the crawl space walls|-1200.00|-1200.00'
+           || ' / 676014:work|Closed Cell 2" LP|Closed cell foam on the basement walls 210SQFT|1200.00|1200.00'
+           || ' / 676014:taken_off|Taken off: Closed Cell 2" LP|Crawl space walls removed|-1200.00|-1200.00',
+    'C2: the crawl space walls listed once, removed, at their price: ' || pg_temp.priced('PJ12', current_setting('px.crewa'));
+  assert pg_temp.adds_up('PJ12', current_setting('px.crewa')) = 'ok', 'C2: each proposal''s lines add up to its total: ' || pg_temp.adds_up('PJ12', current_setting('px.crewa'));
+  assert pg_temp.priced('PJ12', current_setting('px.office')) = pg_temp.priced('PJ12', current_setting('px.crewa')), 'C2: the office reads the same lines';
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- D. The office's part choices: money always shown; a part of work it hides is an amount only
 -- ---------------------------------------------------------------------------
 do $$ begin
@@ -284,6 +362,24 @@ do $$ begin
     'D: the lines, the service line and the tax add up to the office''s total';
   assert pg_temp.scope('PJ21') = 'Fiberglass Install fiberglass blown-in to R-49 1050SQFT', 'D: the work on the card as before: ' || pg_temp.scope('PJ21');
   assert pg_temp.parts_md5() = current_setting('px.parts'), 'D: the office''s saved part choices are as they were';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- D2. A rebate under a part the office hides, whose name says nothing of money: a money line, named
+-- ---------------------------------------------------------------------------
+do $$ begin
+  assert pg_temp.priced('PJ22', current_setting('px.crewa'))
+         = '676022:work|Fiberglass|Install fiberglass blown-in to R-49 1050SQFT|2700.00|2700.00'
+           || ' / 676022:money|Mass Save Incentive|Utility incentive for the attic|-900.00|-900.00'
+           || ' / 676022:money|Instant Savings|-250.00|-250.00'
+           || ' / 676022:money|Utility Program|Instant rebate from the utility|-300.00|-300.00'
+           || ' / 676022:other|300.00|300.00',
+    'D2: every rebate with its item and words at its amount, whatever the office hides on bookings; the hidden Dumpster: its amount only: '
+    || pg_temp.priced('PJ22', current_setting('px.crewa'));
+  assert pg_temp.words_read('PJ22', current_setting('px.crewa')) !~* 'dumpster', 'D2: the hidden part of work''s words never reach the crew';
+  assert pg_temp.adds_up('PJ22', current_setting('px.crewa')) = 'ok' and pg_temp.jobs_row('PJ22') = '1550.00',
+    'D2: the lines add up to the office''s total: ' || pg_temp.jobs_row('PJ22');
+  assert pg_temp.scope('PJ22') = 'Fiberglass Install fiberglass blown-in to R-49 1050SQFT', 'D2: the work on the card as before: ' || pg_temp.scope('PJ22');
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -317,6 +413,64 @@ begin
   assert pg_temp.priced('PJ42', current_setting('px.crewb')) = '676041:work|Fiberglass|Attic 1050SQFT|2700.00|2700.00 / 676041:money|Rim Joist Rebate|-200.00|-200.00',
     'E: its lines at their prices: ' || pg_temp.priced('PJ42', current_setting('px.crewb'));
 end $$;
+
+-- ---------------------------------------------------------------------------
+-- H. While the office reads the job's sold price as being read, the card has no proposal count
+-- ---------------------------------------------------------------------------
+do $$ begin
+  assert pg_temp.listed('PJ51') = '676051:root:counted,676052:office:counted,676053:root:reading' and pg_temp.jobs_row('PJ51') = 'being read',
+    'H: the office reads the job''s sold price as being read (676053 not read yet): ' || pg_temp.listed('PJ51') || ' ' || pg_temp.jobs_row('PJ51');
+  assert pg_temp.heads('PJ51', current_setting('px.crewa')) like '676051:Proposal 676051|Residential Retrofit|0.00|0.00|2700.00|true|-%'
+     and pg_temp.heads('PJ51', current_setting('px.crewa')) like '%676052:Proposal 676052|Residential Retrofit|0.00|0.00|1200.00|true|-%',
+    'H: each proposal''s own total on the card: ' || pg_temp.heads('PJ51', current_setting('px.crewa'));
+  assert pg_temp.on_job('PJ51', current_setting('px.crewa')) = 'null',
+    'H: no proposal count while the office''s sold price is being read, so no Sold total: ' || pg_temp.on_job('PJ51', current_setting('px.crewa'));
+  assert pg_temp.listed('PJ61') = '676061:root:counted,676062:change_order:counted' and pg_temp.jobs_row('PJ61') = 'being read',
+    'H: a booking whose link is being read: ' || pg_temp.listed('PJ61') || ' ' || pg_temp.jobs_row('PJ61');
+  assert pg_temp.on_job('PJ61', current_setting('px.crewa')) = 'null',
+    'H: no proposal count while a booking''s link is being read: ' || pg_temp.on_job('PJ61', current_setting('px.crewa'));
+end $$;
+-- The next update reads 676053 and PJ62's link.
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(676053, 'PJ-651', current_date - 18, pg_temp.lines(jsonb_build_array(jsonb_build_array(0, 'Closed Cell 2" LP', 600.00, 'Basement rim joists 130LNFT')))))) is not null as saved \gset
+select pg_temp.roots('{"PJ62": 676061}') is not null as read \gset
+select pg_temp.next_run();
+do $$ begin
+  assert pg_temp.jobs_row('PJ51') = '4500.00' and pg_temp.on_job('PJ51', current_setting('px.crewa')) = '3',
+    'H: once read, the count comes back with the office''s sold price: ' || pg_temp.jobs_row('PJ51') || ' ' || pg_temp.on_job('PJ51', current_setting('px.crewa'));
+  assert pg_temp.read_as(current_setting('px.crewa'), 'PJ51', $q$ select sum(distinct s.total)::text from crew_serviceminder_scope_view s where s.job_id = $1 and s.counted_here $q$)
+         = pg_temp.jobs_row('PJ51'), 'H: the proposals on the card add up to the office''s sold price';
+  assert pg_temp.jobs_row('PJ61') = '3300.00' and pg_temp.on_job('PJ61', current_setting('px.crewa')) = '2',
+    'H: once the link is read: ' || pg_temp.jobs_row('PJ61') || ' ' || pg_temp.on_job('PJ61', current_setting('px.crewa'));
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- I. A proposal priced on its service line alone is on the card with its service line and total
+-- ---------------------------------------------------------------------------
+do $$ begin
+  assert pg_temp.listed('PJ71') = '676071:root:counted,676072:bundled:counted' and pg_temp.jobs_row('PJ71') = '3050.00',
+    'I: the office counts the bundled Blower Door Test: ' || pg_temp.listed('PJ71') || ' ' || pg_temp.jobs_row('PJ71');
+  assert pg_temp.heads('PJ71', current_setting('px.crewa'))
+         = '676071:Proposal 676071|Residential Retrofit|0.00|0.00|2700.00|true|-|2 / 676072:Blower Door Test|Blower Door Test|350.00|0.00|350.00|true|-|2',
+    'I: both proposals on the card, the Blower Door Test with its service line and total: ' || pg_temp.heads('PJ71', current_setting('px.crewa'));
+  assert pg_temp.priced('PJ71', current_setting('px.crewa')) = '676071:work|Fiberglass|Attic 1050SQFT|2700.00|2700.00 / 676072:proposal',
+    'I: the proposal with no line is one row of its own, with no line on it: ' || pg_temp.priced('PJ71', current_setting('px.crewa'));
+  assert pg_temp.read_as(current_setting('px.crewa'), 'PJ71', $q$ select sum(distinct s.total)::text from crew_serviceminder_scope_view s where s.job_id = $1 and s.counted_here $q$)
+         = pg_temp.jobs_row('PJ71'), 'I: the proposals on the card add up to the office''s sold price';
+  assert pg_temp.adds_up('PJ71', current_setting('px.crewa')) = 'ok', 'I: each proposal adds up (the service line is the Blower Door Test''s price)';
+  assert pg_temp.scope('PJ71') = 'Fiberglass Attic 1050SQFT', 'I: the work on the card (the first columns) as before: ' || pg_temp.scope('PJ71');
+  assert pg_temp.jobs_row('PJ75') = '2500.00'
+     and pg_temp.heads('PJ75', current_setting('px.crewa')) = '676075:Proposal 676075|Attic Insulation|2500.00|0.00|2500.00|true|-|1',
+    'I: a sale with no lines is on the card at its service line''s price: ' || pg_temp.heads('PJ75', current_setting('px.crewa'));
+  assert pg_temp.heads('PJ75', current_setting('px.crewb')) = '(none)', 'I: never on a card of a crew not on the job';
+  assert pg_temp.job_of('PJ81') = pg_temp.job_of('PJ82') and pg_temp.jobs_row('PJ81') = '1800.00', 'I: one job of two crews: ' || pg_temp.jobs_row('PJ81');
+  assert pg_temp.heads('PJ81', current_setting('px.crewa')) = '676081:Proposal 676081|Attic Insulation|1000.00|0.00|1000.00|true|-|2'
+     and pg_temp.heads('PJ82', current_setting('px.crewb')) = '676082:Proposal 676082|Crawl Space Insulation|800.00|0.00|800.00|true|-|2',
+    'I: on a job of two crews, each crew reads its own proposal with no lines, never the other''s: '
+    || pg_temp.heads('PJ81', current_setting('px.crewa')) || ' / ' || pg_temp.heads('PJ82', current_setting('px.crewb'));
+  assert pg_temp.heads('PJ81', current_setting('px.office')) like '676081:%676082:%', 'I: the office reads both';
+end $$;
+select set_config('px.rows', pg_temp.rows_md5(), false) \gset
 
 -- ---------------------------------------------------------------------------
 -- F. Koala's own signed quote on a crew's job

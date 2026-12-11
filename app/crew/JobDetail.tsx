@@ -7,6 +7,7 @@ import type { CachedProfile } from '@/lib/offline/db';
 import { dayLabel, formatNyDateTime, nyDate } from '@/lib/jobs/dates';
 import { mapsUrl, naturalKey, PRODUCT_LABELS, telUrl, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobBooking } from '@/lib/jobs/crew';
 import { arrivalLine, crewWhenLine } from '@/lib/jobs/crewAppointments';
+import { hasSoldScope } from '@/lib/jobs/crewPrices';
 import type { ProductCode } from '@/lib/pricing';
 import { ACCESS_LABELS, JOB_TYPE_LABELS, num } from '@/lib/format';
 import { Alert, Button, Card } from '@/components/ui';
@@ -185,11 +186,12 @@ export function JobDetail({
         ) : null}
 
         {/* What the customer bought in ServiceMinder: part, how much, what to do, at the customer's prices
-            (a job cached before prices came shows no amount). */}
-        {job.soldScope?.length ? <SoldScopeCard lines={job.soldScope} prices={job.soldPrices} today={today} /> : null}
+            (a job cached before prices came shows no amount; a proposal priced on its service line alone
+            shows that line and its total). */}
+        {hasSoldScope(job) ? <SoldScopeCard lines={job.soldScope ?? []} prices={job.soldPrices} today={today} /> : null}
 
         {job.booking ? (
-          <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} hasScope={!!job.soldScope?.length} status={job.status} street={job.address.street} today={today} />
+          <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} hasScope={hasSoldScope(job)} status={job.status} street={job.address.street} today={today} />
         ) : null}
 
         {isBookedOnly(job) ? null : (

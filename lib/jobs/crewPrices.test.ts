@@ -5,7 +5,7 @@
 // A job cached before prices came has none, and reads as before.
 import { describe, expect, it } from 'vitest';
 import { crewJobSchema, type CrewJob, type SoldScopeLine } from './crew';
-import { cardTotal, crewSignedQuoteRowSchema, readsPrices, signedQuoteOf, soldPriceBlocks, withSignedQuote, type SoldPrices } from './crewPrices';
+import { cardTotal, crewSignedQuoteRowSchema, hasSoldScope, readsPrices, signedQuoteOf, soldPriceBlocks, withSignedQuote, type SoldPrices } from './crewPrices';
 
 const JOB = '00000000-0000-4000-8000-0000000000b1';
 
@@ -109,6 +109,42 @@ describe('soldPriceBlocks', () => {
     expect(b.blocks[0]).toMatchObject({ total: 2500, countedHere: false, countedOnDay: '2026-12-11' });
     expect(b.cardTotal).toBeNull();
   });
+
+  it('puts a proposal with no lines (priced on its service line alone) on the card with its service line and total', () => {
+    const b = soldPriceBlocks({
+      soldScope: [line(70071, 'work', 'Fiberglass', 2700)],
+      soldPrices: {
+        proposals: [head(70071, 2700), head(70072, 350, { sort: 1, title: 'Blower Door Test', serviceName: 'Blower Door Test', servicePrice: 350 })],
+        countedOnJob: 2,
+      },
+    })!;
+    expect(b.blocks.map((x) => [x.proposalId, x.lines.length, x.service, x.total, x.bundled])).toEqual([
+      [70071, 1, null, 2700, false],
+      [70072, 0, { name: 'Blower Door Test', price: 350 }, 350, true],
+    ]);
+    expect(b.cardTotal).toBe(3050);
+    // A sale with no lines at all: the card still has it.
+    const only = soldPriceBlocks({ soldScope: [], soldPrices: { proposals: [head(70075, 2500, { servicePrice: 2500 })], countedOnJob: 1 } })!;
+    expect(only.blocks[0]).toMatchObject({ proposalId: 70075, lines: [], service: { name: 'Residential Retrofit', price: 2500 }, total: 2500 });
+  });
+
+  it('gives no card total while the office reads the job\'s sold price as being read (no count)', () => {
+    const b = soldPriceBlocks({
+      soldScope: [line(70051, 'work', 'Fiberglass', 2700), line(70052, 'work', 'Closed Cell 2" LP', 1200)],
+      soldPrices: { proposals: [head(70051, 2700), head(70052, 1200)], countedOnJob: null },
+    })!;
+    expect(b.blocks.map((x) => x.total)).toEqual([2700, 1200]);
+    expect(b.cardTotal).toBeNull();
+  });
+});
+
+describe('hasSoldScope', () => {
+  it('is true for a job with lines, or with a proposal priced on its service line alone; false for none', () => {
+    expect(hasSoldScope({ soldScope: [line(70071, 'work', 'Fiberglass', 2700)] })).toBe(true);
+    expect(hasSoldScope({ soldScope: [], soldPrices: { proposals: [head(70075, 2500, { servicePrice: 2500 })], countedOnJob: 1 } })).toBe(true);
+    expect(hasSoldScope({ soldScope: [], soldPrices: { proposals: [], countedOnJob: 0 } })).toBe(false);
+    expect(hasSoldScope({})).toBe(false);
+  });
 });
 
 describe('cardTotal', () => {
@@ -122,6 +158,9 @@ describe('cardTotal', () => {
     expect(cardTotal(blocks([1600, 600]), 3)).toBeNull();
     expect(cardTotal(blocks([1600, null]), 2)).toBeNull();
     expect(cardTotal(blocks([1600, 600], false), 0)).toBeNull();
+  });
+  it('is none while the office reads the job\'s sold price as being read (no count)', () => {
+    expect(cardTotal(blocks([2700, 1200]), null)).toBeNull();
   });
 });
 
@@ -140,6 +179,11 @@ describe('a job cached before prices came', () => {
     expect(garbled.soldPrices).toBeUndefined();
     expect(garbled.signedQuote).toBeUndefined();
     expect(garbled.jobId).toBe(JOB);
+  });
+
+  it('keeps a count of none (being read) through the phone\'s schema', () => {
+    const j = job({ soldScope: [line(70051, 'work', 'Fiberglass', 2700)], soldPrices: { proposals: [head(70051, 2700)], countedOnJob: null } });
+    expect(j.soldPrices?.countedOnJob).toBeNull();
   });
 
   it('keeps a priced line with no words (an amount only) and its prices through the phone\'s schema', () => {
