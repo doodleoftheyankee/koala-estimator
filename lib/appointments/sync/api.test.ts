@@ -9,9 +9,9 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID } from '@/tests/mocks/serviceminder.mjs';
+import { createServiceMinderMock, MOCK_API_KEY, MOCK_USER_ID, MOCK_USERS } from '@/tests/mocks/serviceminder.mjs';
 import { parseServiceMinderExport, STANDARD_COLUMNS } from '../serviceminder';
-import { addRecords, answerShape, cleanMessage, downloadIdOf, fetchServiceMinderAppointments, slotToRecord, toCsv, type FetchOutcome, type PendingDownload } from './api';
+import { addRecords, answerShape, cleanMessage, downloadIdOf, fetchServiceMinderAppointments, fetchServiceMinderUsers, slotToRecord, toCsv, type FetchOutcome, type PendingDownload } from './api';
 
 const NY = 'America/New_York';
 const SAMPLE = fs.readFileSync(path.join(process.cwd(), 'lib', 'appointments', '__fixtures__', 'serviceminder-sample.csv'), 'utf8');
@@ -568,11 +568,23 @@ describe('the answer to the download request', () => {
     expect(calls('/api/download/getdownload')[0]!.body.DownloadId).toBe('DL-1');
   });
 
-  it('an answer with no id: the list is read, and the status says what the answer held (names and types only)', async () => {
-    const o = ok(await via(reshaped(() => ({ body: JSON.stringify({ ResultCode: 0, Message: 'secret words', Queued: true, Position: 3 }), type: json }))));
+  it('an answer with no id and no message: the list is read, and the status says what the answer held (names and types only)', async () => {
+    const o = ok(await via(reshaped(() => ({ body: JSON.stringify({ ResultCode: 0, Message: '', Queued: true, Position: 3 }), type: json }))));
     expect(o.via).toBe('query');
-    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Message (string), Queued (boolean), Position (number); ResultCode 0, Message "secret words" (application/json)');
-    // ServiceMinder's own Message is shown (the key and the user id taken out): it says why.
+    expect(o.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Queued (boolean), Position (number), Message (empty); ResultCode 0 (application/json)');
+  });
+
+  // Production, Dec 11: ResultCode 0, no DownloadId, and a Message that says why. That is ServiceMinder
+  // refusing the download in those words (the key and the user id taken out), not an answer to read.
+  it('an answer with no id but a message: ServiceMinder refused, in its own words; never the answer\'s shape', async () => {
+    const o = ok(await via(reshaped(() => ({ body: JSON.stringify({ ResultCode: 0, Message: `No downloads for ${MOCK_USER_ID} with ${MOCK_API_KEY}`, Queued: true }), type: json }))));
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem).toEqual({ kind: 'refused', message: 'ServiceMinder refused the download. ServiceMinder said: "No downloads for [user] with [key]"' });
+    // A message with no ResultCode at all is the same; one that only says it worked is no refusal.
+    const none = ok(await via(reshaped(() => ({ body: JSON.stringify({ message: 'There are already 100 downloads queued.' }), type: json }))));
+    expect(none.downloadProblem?.kind).toBe('busy');
+    const fine = ok(await via(reshaped(() => ({ body: JSON.stringify({ ResultCode: 0, Message: 'Success', DownloadId: null }), type: json }))));
+    expect(fine.downloadProblem?.message).toContain('it sent JSON with ResultCode (number), Message (string), DownloadId (null)');
   });
 
   it('an answer that is no JSON and no id: says how long it was and what it was labelled, never what it said', async () => {
@@ -741,5 +753,129 @@ describe('an answer that echoes the request back', () => {
     const shape = answerShape({ json: echo, text: '', type: 'application/json' }, CREDS);
     expect(shape).toMatch(/^JSON with Appointments \(object\), Kind \(string\), UserId \(number\), ApiKey \(string\), ResultCode \(number\), Message \(string\), DownloadId \(null\) and 12 other empty fields; ResultCode 0, Message "The user \[user\] cannot download appointments with key \[key\]\." \(application\/json\)$/);
     expect(shape).not.toContain(MOCK_API_KEY);
+  });
+});
+
+// Production, Dec 11: the owner had saved a number found somewhere in ServiceMinder as the user id.
+// Every download request came back HTTP 200 with the request echoed, ResultCode 0, Message "UserId not
+// valid" and no DownloadId, so every update read the appointment list (no Notes, Parts, Timeframe or
+// the business's own questions). That is a user id ServiceMinder does not know: said so, with what to do.
+describe('a user id ServiceMinder does not know', () => {
+  const echoing = () => mock.set({ scenario: { unknownUserEcho: true } });
+  const UNKNOWN = { apiKey: MOCK_API_KEY, userId: '51515' };
+
+  it('the echoed answer is ServiceMinder refusing the user id: type the email of a user who can see Reports, Save, then Test connection', async () => {
+    echoing();
+    const o = ok((await run({ creds: UNKNOWN })).out);
+    expect(o.via).toBe('query');
+    expect(o.downloadProblem?.kind).toBe('bad_user');
+    const words = o.downloadProblem!.message;
+    expect(words).toMatch(/did not accept the user id/);
+    expect(words).toMatch(/type the email of a ServiceMinder user who can see Reports/);
+    expect(words).toMatch(/Save, then Test connection/);
+    expect(words).toContain('ServiceMinder said: "UserId not valid"');
+    // Not the answer's shape, never the key (the answer echoed it) or the user id.
+    expect(words).not.toMatch(/it sent JSON|ApiKey|Appointments \(object\)/);
+    expect(words).not.toContain(MOCK_API_KEY);
+    expect(words).not.toContain('51515');
+    // Asked once: the download is not asked for again in the same run, nothing is kept.
+    expect(calls('/api/download/startdownload')).toHaveLength(1);
+    expect(calls('/api/download/downloadstatus')).toHaveLength(0);
+    expect(o.pending).toBeNull();
+  });
+
+  it('the same words when ServiceMinder sends them with a ResultCode that says it failed', async () => {
+    const f: typeof fetch = async (url, init) =>
+      String(url).endsWith('/api/download/startdownload')
+        ? new Response(JSON.stringify({ ResultCode: 1, Message: 'UserId not valid' }), { headers: { 'content-type': 'application/json' } })
+        : fetch(url, init);
+    const c = clock();
+    const o = ok(await fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, now: c.now, sleep: c.sleep, fetch: f }));
+    expect(o.downloadProblem?.kind).toBe('bad_user');
+  });
+
+  it('a user ServiceMinder knows who cannot see Reports is still that (not the user id)', async () => {
+    echoing();
+    const o = ok((await run({ creds: { apiKey: MOCK_API_KEY, userId: '4243' } })).out);
+    expect(o.downloadProblem?.kind).toBe('no_reports_access');
+  });
+
+  it('the known user with Reports: the download, as before', async () => {
+    echoing();
+    expect(ok((await run()).out)).toMatchObject({ via: 'download', downloadProblem: null });
+  });
+
+  it('with the appointment list down too: the user id is what is said, not the list', async () => {
+    echoing();
+    mock.set({ scenario: { queryDown: true } });
+    const o = (await run({ creds: UNKNOWN })).out;
+    expect(o).toMatchObject({ ok: false, error: { kind: 'bad_user' } });
+  });
+
+  it('a later page refused the same way: the pages before it are used', async () => {
+    mock.set({ scenario: { pageSize: 3 } });
+    let n = 0;
+    const f: typeof fetch = async (url, init) => {
+      if (String(url).endsWith('/api/download/startdownload') && n++ === 1) {
+        return new Response(JSON.stringify({ ResultCode: 0, Message: 'UserId not valid', DownloadId: null }), { headers: { 'content-type': 'application/json' } });
+      }
+      return fetch(url, init);
+    };
+    const c = clock();
+    const o = ok(await fetchServiceMinderAppointments(CREDS, { window: WINDOW, days: DAYS, deadline: c.now() + 45_000, pending: null, asOf: RUN_AS_OF }, { baseUrl, pageRecords: 3, now: c.now, sleep: c.sleep, fetch: f }));
+    expect(o).toMatchObject({ via: 'download', pages: 1, complete: true, ids: { from: 0, to: 90003 } });
+    expect(o.incomplete).toMatch(/^ServiceMinder refused page 2 of the download: ServiceMinder did not accept the user id/);
+  });
+});
+
+// /api/user/all: the account's staff users, for saving the connection with a user's email.
+describe('the users (fetchServiceMinderUsers)', () => {
+  const users = (apiKey = MOCK_API_KEY, f?: typeof fetch) => fetchServiceMinderUsers(apiKey, { baseUrl, ...(f ? { fetch: f } : {}) });
+  const answering = (body: unknown, type = 'application/json'): typeof fetch => async (url, init) =>
+    String(url).endsWith('/api/user/all') ? new Response(typeof body === 'string' ? body : JSON.stringify(body), { headers: { 'content-type': type } }) : fetch(url, init);
+
+  it('every user, active or not: the id, the email and whether active, never a name; the key sent in the body only', async () => {
+    const o = await users();
+    expect(o).toEqual({
+      ok: true,
+      users: [
+        { id: 4242, email: 'owner@example.com', active: true },
+        { id: 4243, email: 'Office.Desk@Example.com', active: true },
+        { id: 4250, email: 'former.tech@example.com', active: false },
+      ],
+    });
+    expect(JSON.stringify(o)).not.toMatch(new RegExp(MOCK_USERS.map((u) => u.Name).join('|')));
+    expect(calls('/api/user/all')).toEqual([{ path: '/api/user/all', rightKey: true, body: {} }]);
+  });
+
+  it('read in any letter case, as Matches, Users or Items; an id as digits; one with no id left out; no Active is not inactive', async () => {
+    const o = await users(MOCK_API_KEY, answering({ resultCode: 0, users: [{ id: '17', email: ' a@example.com ', active: true }, { ID: 18, EMAIL: null, ACTIVE: false }, { Email: 'no-id@example.com', Active: true }, { Id: 19, Email: 'b@example.com' }] }));
+    expect(o).toEqual({ ok: true, users: [{ id: 17, email: 'a@example.com', active: true }, { id: 18, email: null, active: false }, { id: 19, email: 'b@example.com', active: true }] });
+    expect(await users(MOCK_API_KEY, answering({ Items: [{ Id: 5, Email: 'c@example.com', Active: 'false' }] }))).toEqual({ ok: true, users: [{ id: 5, email: 'c@example.com', active: false }] });
+  });
+
+  it('a wrong key, ServiceMinder down, a ResultCode that says it failed: errors in plain words, never the key, never "tries again"', async () => {
+    const wrong = await users('sm-wrong-key-9999');
+    expect(wrong).toMatchObject({ ok: false, error: { kind: 'bad_key' } });
+    expect(JSON.stringify(wrong)).not.toContain('9999');
+    mock.set({ scenario: { down: true } });
+    const down = await users();
+    expect(down).toMatchObject({ ok: false, error: { kind: 'unavailable', message: 'ServiceMinder is having trouble right now (HTTP 503).' } });
+    mock.set({ scenario: { down: false } });
+    const refused = await users(MOCK_API_KEY, answering({ ResultCode: 1, Message: `This key (${MOCK_API_KEY}) cannot list users.` }));
+    expect(refused).toEqual({ ok: false, error: { kind: 'refused', message: 'ServiceMinder refused the list of users. ServiceMinder said: "This key ([key]) cannot list users."' } });
+    const nothing = await fetchServiceMinderUsers(MOCK_API_KEY, { baseUrl: 'http://127.0.0.1:1' });
+    expect(nothing).toMatchObject({ ok: false, error: { kind: 'unavailable', message: 'ServiceMinder could not be reached.' } });
+  });
+
+  it('an answer that holds no list of users, or a list with no user in it: not read, said with its shape', async () => {
+    const odd = await users(MOCK_API_KEY, answering({ ResultCode: 0, Matches: null, Name: 'Pat Example' }));
+    expect(odd).toMatchObject({ ok: false, error: { kind: 'unavailable' } });
+    if (!odd.ok) {
+      expect(odd.error.message).toBe("ServiceMinder's answer to the list of users could not be read (not what its API sends: it sent JSON with ResultCode (number), Name (string) and 1 other empty field; ResultCode 0 (application/json)).");
+      expect(odd.error.message).not.toContain('Pat');
+    }
+    expect(await users(MOCK_API_KEY, answering('<html>Sign in</html>', 'text/html'))).toMatchObject({ ok: false, error: { kind: 'unavailable' } });
+    expect(await users(MOCK_API_KEY, answering({ ResultCode: 0, Matches: [] }))).toMatchObject({ ok: false, error: { kind: 'refused', message: 'ServiceMinder sent no users for this key.' } });
   });
 });

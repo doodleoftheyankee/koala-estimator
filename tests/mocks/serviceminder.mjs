@@ -18,6 +18,9 @@
 //                                     -> {ResultCode, Message, Count, Proposals: [Proposal, ...] ordered by Id} (no lines unless
 //                                        scenario.queryLines: proposal/details carries them)
 //   POST /api/proposal/details        {ApiKey, Id} -> the proposal with its ProposalLines (no Contact), or ResultCode 1
+//   POST /api/user/all                {ApiKey} -> {ResultCode, Message, Matches: [User, ...]} (the account's staff users,
+//                                        active or not: Id, Email, Name, Active, ServiceAgentId, Role; made up,
+//                                        mock.set({users}) replaces them)
 //
 // Errors come back as HTTP 200 with a non-zero ResultCode and a Message, as ServiceMinder's do. A
 // download pages by RowId: at most `pageSize` records (25,000 in ServiceMinder) from RowId up, in Id
@@ -28,6 +31,10 @@
 // the query still works), a full queue, a column missing from the download, a status column, the
 // download sent as JSON, as a zip or as a file to save (application/octet-stream), an answer that is not JSON, an appointment list without
 // some fields, a file cut short (fewer records than its status said) and a status without Records.
+// With unknownUserEcho, a download asked for as a UserId that is none of the users' Ids is answered as
+// ServiceMinder answered one in production (Dec 11): HTTP 200, the request echoed back with ResultCode
+// 0, Message "UserId not valid" and no DownloadId. (Without it, a UserId other than the user with
+// Reports, MOCK_USER_ID, is refused with ResultCode 3: no access to Reports.)
 //
 // Proposals are set whole (mock.set({proposals})), each as ServiceMinder's Proposal with its Contact and
 // ProposalLines, plus Updated (when it last changed, an ISO time the stand-in filters UpdatedFrom on and
@@ -37,11 +44,21 @@
 // 1 though the lists carry them), detailsContactNull (proposal/details sends "Contact": null,
 // as a .NET answer sends a property it does not fill).
 //
-// Control (tests and the e2e run): mock.set({csv, proposals, roots, scenario}), mock.reset(); over HTTP,
-// POST /__e2e/serviceminder {csv?, proposals?, roots?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
+// Control (tests and the e2e run): mock.set({csv, proposals, roots, users, scenario}), mock.reset(); over HTTP,
+// POST /__e2e/serviceminder {csv?, proposals?, roots?, users?, scenario?, reset?} and GET /__e2e/serviceminder (what was asked).
 
 export const MOCK_API_KEY = 'sm-test-key-0000-1111-2222-3333';
 export const MOCK_USER_ID = '4242';
+
+/**
+ * The account's staff users (/api/user/all), made up: the owner (MOCK_USER_ID, who can see Reports),
+ * an office user whose email is written in capitals, and a former technician no longer active.
+ */
+export const MOCK_USERS = [
+  { Id: 4242, Email: 'owner@example.com', Name: 'Pat Example', Active: true, ServiceAgentId: null, Role: 'Owner' },
+  { Id: 4243, Email: 'Office.Desk@Example.com', Name: 'Robin Sample', Active: true, ServiceAgentId: 7101, Role: 'Office' },
+  { Id: 4250, Email: 'former.tech@example.com', Name: 'Lee Placeholder', Active: false, ServiceAgentId: 7102, Role: 'Technician' },
+];
 
 const DEFAULT_SCENARIO = {
   down: false,
@@ -75,7 +92,12 @@ const DEFAULT_SCENARIO = {
   detailsContactNull: false,
   // Proposals whose details ServiceMinder refuses (ResultCode 1 "Proposal not found."), though the lists still carry them.
   detailsRefused: [],
+  // A download asked for as a UserId none of the users has: the request echoed back, ResultCode 0, "UserId not valid".
+  unknownUserEcho: false,
 };
+
+/** Every filter of the download request ServiceMinder echoes back, empty (production, Dec 11). */
+const ECHO_FILTERS = ['CreatedFrom', 'CreatedThrough', 'UpdatedFrom', 'UpdatedThrough', 'DateFrom', 'DateThrough', 'CompletedBefore', 'CompletedAfter', 'Contacts', 'Invoices', 'InvoiceLines', 'Proposals'];
 
 /** RFC 4180 records (enough for the made-up files the tests write). */
 function parseCsv(text) {
@@ -152,6 +174,8 @@ export function createServiceMinderMock(initial = {}) {
     proposals: [],
     /** Each appointment's RootProposalId by its Id ("90006": 70001; 0 or null: none named; not there: the field left out). */
     roots: {},
+    /** The account's staff users (/api/user/all). */
+    users: MOCK_USERS.map((u) => ({ ...u })),
     scenario: { ...DEFAULT_SCENARIO },
     downloads: new Map(),
     next: 1,
@@ -165,6 +189,7 @@ export function createServiceMinderMock(initial = {}) {
     if (o.csv !== undefined) state.csv = o.csv;
     if (Array.isArray(o.proposals)) state.proposals = o.proposals;
     if (o.roots && typeof o.roots === 'object' && !Array.isArray(o.roots)) state.roots = o.roots;
+    if (Array.isArray(o.users)) state.users = o.users;
     if (o.scenario) state.scenario = { ...state.scenario, ...o.scenario };
     if (o.apiKey) state.apiKey = o.apiKey;
     if (o.userId) state.userId = o.userId;
@@ -176,6 +201,7 @@ export function createServiceMinderMock(initial = {}) {
     state.csv = '';
     state.proposals = [];
     state.roots = {};
+    state.users = MOCK_USERS.map((u) => ({ ...u }));
     state.scenario = { ...DEFAULT_SCENARIO };
     state.downloads.clear();
     state.next = 1;
@@ -277,6 +303,14 @@ export function createServiceMinderMock(initial = {}) {
 
     if (path === '/api/download/startdownload') {
       if (body.Kind !== 'appointments') return { status: 200, json: refuse(2, 'Unknown download kind.') };
+      if (s.unknownUserEcho && !state.users.some((u) => String(u.Id) === String(body.UserId ?? '').trim())) {
+        // As production answered a UserId ServiceMinder does not know: the request back, no id, and why.
+        const userId = /^\d+$/.test(String(body.UserId ?? '').trim()) ? Number(body.UserId) : 0;
+        return {
+          status: 200,
+          json: { ...Object.fromEntries(ECHO_FILTERS.map((k) => [k, null])), ...body, DownloadId: null, UserId: userId, ResultCode: 0, Message: 'UserId not valid' },
+        };
+      }
       if (s.downloadRefused || body.UserId !== state.userId) return { status: 200, json: refuse(3, 'The user does not have access to Reports.') };
       if (s.queueFull) return { status: 200, json: refuse(4, 'There are already 100 downloads queued for this organization.') };
       const id = `DL-${state.next++}`;
@@ -332,6 +366,7 @@ export function createServiceMinderMock(initial = {}) {
       return { status: 200, json: ok({ Count: inRange.length, Appointments: slots }) };
     }
     if (path === '/api/proposal/query' || path === '/api/proposal/details') return proposals(path, body);
+    if (path === '/api/user/all') return { status: 200, json: ok({ Matches: state.users }) };
     return { status: 404, text: 'Not Found' };
   }
 
