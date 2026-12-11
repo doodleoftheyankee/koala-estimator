@@ -102,6 +102,7 @@ export function parseSyncState(v: unknown): SyncStatus | null {
 /** The title of a problem, by its kind: what the owner or the office should know first. */
 const TITLES: Record<string, string> = {
   bad_key: `${SOURCE_LABEL} did not accept the API key`,
+  bad_user: `${SOURCE_LABEL} did not accept the user id`,
   no_reports_access: `The ${SOURCE_LABEL} user cannot run downloads`,
   unavailable: `${SOURCE_LABEL} did not answer`,
   not_ready: `${SOURCE_LABEL} was still preparing the download`,
@@ -158,6 +159,9 @@ export function describeSync(s: SyncStatus, now: Date, tz: string = BUSINESS_TIM
     problem = { tone: 'info', title: `Part of ${SOURCE_LABEL}'s download came in`, text };
   } else if (s.lastStatus === 'partial') {
     problem = { tone: 'warn', title: 'Only new and changed appointments came in', text };
+  } else if (s.lastErrorKind === 'bad_user') {
+    // ServiceMinder does not know the saved user id: the list was read (the words say what to do).
+    problem = { tone: 'warn', title: `${SOURCE_LABEL} did not accept the user id, so its appointment list was read instead of the download`, text };
   } else if (s.lastErrorKind === 'left_out') {
     problem = { tone: 'warn', title: `Some appointments from ${SOURCE_LABEL} could not be read`, text };
   } else if (s.lastErrorKind === 'download_fallback') {

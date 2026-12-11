@@ -17,8 +17,9 @@
 // a page not ready yet is kept, so the next update reads on from there. A page holding other than
 // its Records (cut short) is not used; a status without Records leaves the data not known complete.
 //
-// The appointment list (only when the download cannot be had: the user has no Reports access, the
-// queue is full, the download is not ready in time or cannot be read):
+// The appointment list (only when the download cannot be had: the user id is not one ServiceMinder
+// knows, the user has no Reports access, the queue is full, the download is not ready in time or
+// cannot be read):
 //   POST /api/appointments/query {ApiKey, FromDate, ThroughDate (exclusive), Skip, Take <= 500,
 //                                 IncludeContact} -> Count, Appointments (ordered by id)
 // Each slot (ServiceMinder's documented AppointmentSlot: slotToRecord) is read into the download's
@@ -28,9 +29,16 @@
 // taken for a removed one. It holds only the days asked for, so an update also asks it for the days
 // after its own (fetchServiceMinderList) for a booking it no longer has on them (moved, not gone).
 //
+// The account's staff users (only to save the connection: an email typed for the user id is looked
+// up here; fetchServiceMinderUsers):
+//   POST /api/user/all {ApiKey} -> Matches: User[] (Id, Email, Name, Active, ServiceAgentId, Role)
+//
 // Errors usually come back as HTTP 200 with a ResultCode and a Message: a ResultCode other than 0
-// (or "Success") is an error. The key is sent only in request bodies and never put in a message.
-// Nothing here writes anything. No 'server-only': the tests run it against the stand-in.
+// (or "Success") is an error. A download request answered with no download id but a Message is
+// ServiceMinder refusing it in those words, whatever its ResultCode (production, Dec 11: the request
+// echoed back with ResultCode 0 and "UserId not valid"). The key is sent only in request bodies and
+// never put in a message. Nothing here writes anything. No 'server-only': the tests run it against
+// the stand-in.
 import { BUSINESS_TIME_ZONE } from '@/lib/format';
 import { addDays } from '@/lib/jobs/dates';
 import { parseCsvRecords } from '../csv';
@@ -78,7 +86,7 @@ export interface ServiceMinderCredentials {
   userId: string;
 }
 
-export type ServiceMinderErrorKind = 'bad_key' | 'no_reports_access' | 'unavailable' | 'not_ready' | 'busy' | 'unreadable' | 'refused';
+export type ServiceMinderErrorKind = 'bad_key' | 'bad_user' | 'no_reports_access' | 'unavailable' | 'not_ready' | 'busy' | 'unreadable' | 'refused';
 
 export interface ServiceMinderError {
   kind: ServiceMinderErrorKind;
@@ -170,7 +178,15 @@ export function cleanMessage(message: unknown, creds: ServiceMinderCredentials):
   return m.length > 200 ? `${m.slice(0, 197)}...` : m;
 }
 
-const said = (m: string | null) => (m ? ` ${SM} said: "${m}"` : '');
+/**
+ * ServiceMinder's own words, quoted as they came, ended as a sentence: other words often follow them
+ * ("... instead: <these words> The list does not carry ...").
+ */
+const said = (m: string | null) => (m ? ` ${SM} said: "${m}"${/[.!?]$/.test(m) ? '' : '.'}` : '');
+
+/** What each call asks ServiceMinder for, as its words say it. */
+type Where = 'download' | 'query' | 'users';
+const ASKED: Record<Where, string> = { download: 'download', query: 'appointment list', users: 'list of users' };
 
 /** A non-zero ResultCode, or a word other than success, is an error; none at all is not. */
 function failedCode(code: unknown): boolean {
@@ -180,20 +196,39 @@ function failedCode(code: unknown): boolean {
   return true;
 }
 
-/** What an error that came back with a ResultCode means. */
-function classify(message: string | null, where: 'download' | 'query'): ServiceMinderErrorKind {
-  const m = message ?? '';
+/**
+ * A download refused for its user id: one ServiceMinder does not know ("UserId not valid", "Invalid
+ * user", "User not found"), as opposed to a user it knows who may not see Reports.
+ */
+const USER_ID_REFUSED = /user ?id|\b(invalid|unknown|no such) user\b|\buser (is )?(not valid|invalid|unknown|not found|does not exist)/i;
+
+/** What an error that came back with a ResultCode (or a Message instead of a download id) means. */
+function classify(message: string | null, where: Where): ServiceMinderErrorKind {
+  // Read without what cleanMessage put in place of the key and the user id ("[user]" is no word of ServiceMinder's).
+  const m = (message ?? '').replace(/\[(key|user)\]/g, '');
   if (/api ?key|apikey|unauthori[sz]ed|authenticat|invalid key|key (is )?(invalid|expired|revoked|disabled)/i.test(m)) return 'bad_key';
   if (/queue|too many|limit/i.test(m)) return 'busy';
   if (/not ready|in progress|processing|pending/i.test(m)) return 'not_ready';
-  if (where === 'download' && /user|report|permission|access|not allowed|forbidden/i.test(m)) return 'no_reports_access';
+  if (where === 'download' && /report|permission|access|not allowed|forbidden/i.test(m)) return 'no_reports_access';
+  if (where === 'download' && USER_ID_REFUSED.test(m)) return 'bad_user';
+  if (where === 'download' && /user/i.test(m)) return 'no_reports_access';
   return 'refused';
 }
 
-function errorWords(kind: ServiceMinderErrorKind, message: string | null, where: 'download' | 'query'): string {
+/**
+ * What the owner does about a user id ServiceMinder does not know (said on the Connect card's test and
+ * in the status line, for the owner and the office, after "the download could not be used, so ... the
+ * appointment list was read"). Saving turns automatic updates off until they are turned on again after
+ * a test (serviceminder_save_connection), so the steps end there: without it no update runs at all.
+ */
+export const BAD_USER_WORDS = `${SM} did not accept the user id Koala sends with the download. In Connect ${SM}, tap Replace key, paste the API key again, type the email of a ${SM} user who can see Reports (the owner, for example), tap Save, then Test connection, then Turn on automatic updates (saving turns them off).`;
+
+function errorWords(kind: ServiceMinderErrorKind, message: string | null, where: Where): string {
   switch (kind) {
     case 'bad_key':
       return `${SM} did not accept the API key. Check it in ${SM} (Control Panel, API Keys) and paste it again.${said(message)}`;
+    case 'bad_user':
+      return `${BAD_USER_WORDS}${said(message)}`;
     case 'no_reports_access':
       return `${SM} would not run the download for this user. The user id must be a ${SM} user with access to Reports.${said(message)}`;
     case 'busy':
@@ -201,7 +236,7 @@ function errorWords(kind: ServiceMinderErrorKind, message: string | null, where:
     case 'not_ready':
       return `${SM} had not finished preparing the download.${said(message)}`;
     default:
-      return `${SM} refused the ${where === 'download' ? 'download' : 'appointment list'}.${said(message)}`;
+      return `${SM} refused the ${ASKED[where]}.${said(message)}`;
   }
 }
 
@@ -209,7 +244,7 @@ function errorWords(kind: ServiceMinderErrorKind, message: string | null, where:
 type Answer = { ok: true; json: unknown; text: string; type: string; head: Uint8Array } | { ok: false; error: ServiceMinderError };
 
 /** One POST. Any error is an answer (never a throw). */
-async function post(deps: Required<ApiDeps>, path: string, body: Record<string, unknown>, creds: ServiceMinderCredentials, where: 'download' | 'query'): Promise<Answer> {
+async function post(deps: Required<ApiDeps>, path: string, body: Record<string, unknown>, creds: ServiceMinderCredentials, where: Where): Promise<Answer> {
   let res: Response;
   try {
     res = await deps.fetch(`${deps.baseUrl}${path}`, {
@@ -236,7 +271,7 @@ async function post(deps: Required<ApiDeps>, path: string, body: Record<string, 
   }
   if (res.status === 429) return { ok: false, error: { kind: 'busy', message: errorWords('busy', null, where) } };
   if (res.status === 404 || res.status === 405 || res.status === 501) {
-    return { ok: false, error: { kind: 'refused', message: `${SM} does not offer the ${where === 'download' ? 'download' : 'appointment list'} here (HTTP ${res.status}).` } };
+    return { ok: false, error: { kind: 'refused', message: `${SM} does not offer the ${ASKED[where]} here (HTTP ${res.status}).` } };
   }
   if (res.status >= 500) {
     return { ok: false, error: { kind: 'unavailable', message: `${SM} is having trouble right now (HTTP ${res.status}). Koala tries again later.` } };
@@ -250,14 +285,14 @@ async function post(deps: Required<ApiDeps>, path: string, body: Record<string, 
     }
   }
   if (res.status >= 400) {
-    const m = json && typeof json === 'object' ? cleanMessage((json as Record<string, unknown>).Message, creds) : null;
+    const m = json && typeof json === 'object' && !Array.isArray(json) ? cleanMessage(anyCase(json as Record<string, unknown>, 'Message'), creds) : null;
     const kind = classify(m, where);
     return { ok: false, error: { kind, message: errorWords(kind, m, where) } };
   }
   if (json && typeof json === 'object' && !Array.isArray(json)) {
     const o = json as Record<string, unknown>;
-    if (failedCode(o.ResultCode)) {
-      const m = cleanMessage(o.Message, creds);
+    if (failedCode(anyCase(o, 'ResultCode'))) {
+      const m = cleanMessage(anyCase(o, 'Message'), creds);
       const kind = classify(m, where);
       return { ok: false, error: { kind, message: errorWords(kind, m, where) } };
     }
@@ -265,10 +300,158 @@ async function post(deps: Required<ApiDeps>, path: string, body: Record<string, 
   return { ok: true, json, text, type, head: bytes.subarray(0, 8) };
 }
 
-const notJson = (what: string): ServiceMinderError => ({
+const notJson = (what: string, shape?: string): ServiceMinderError => ({
   kind: 'unavailable',
-  message: `${SM}'s answer to the ${what} could not be read (not what its API sends). Koala tries again later.`,
+  message: `${SM}'s answer to the ${what} could not be read (not what its API sends${shape ? `: it sent ${shape}` : ''}). Koala tries again later.`,
 });
+
+/** Words that only say a call worked: a Message of these with no download id is no refusal. */
+const SUCCESS_WORDS = /^(0|ok|okay|success|successful|succeeded|done|received)\.?$/i;
+
+/**
+ * A download request answered with no download id but with ServiceMinder's own words (a Message, its
+ * ResultCode 0 or missing): ServiceMinder refusing it in those words, its kind as for an error
+ * (classify). Production, Dec 11: the request echoed back with ResultCode 0 and "UserId not valid".
+ * Null when the answer says nothing (then its shape is said instead: answerShape) or only that it
+ * worked.
+ */
+function refusalIn(answer: { json: unknown }, creds: ServiceMinderCredentials): ServiceMinderError | null {
+  const j = answer.json;
+  if (!j || typeof j !== 'object' || Array.isArray(j)) return null;
+  const m = cleanMessage(anyCase(j as Record<string, unknown>, 'Message'), creds);
+  if (m === null || SUCCESS_WORDS.test(m)) return null;
+  const kind = classify(m, 'download');
+  return { kind, message: errorWords(kind, m, 'download') };
+}
+
+/**
+ * What an answer looked like, for the status line when it could not be read: its kind and, for a JSON
+ * object, its field names and their types. Never a value (no id, no name, no key): a name that does
+ * not look like a field's (a long run of digits or hex, a space, the key or the user id) is shown as
+ * "a field", and the content type only when it is a plain media type.
+ */
+export function answerShape(answer: { json: unknown; text: string; type: string }, creds?: { apiKey: string; userId: string }): string {
+  const t = answer.type.split(';')[0]!.trim().toLowerCase();
+  const label = /^[a-z]+\/[a-z0-9.+-]{1,40}$/.test(t) ? t : t === '' ? 'no content type' : 'an unknown content type';
+  const kind = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v);
+  const secret = [creds?.apiKey, creds?.userId === undefined ? undefined : String(creds.userId)].filter((x): x is string => !!x && x.length >= 3).map((x) => x.toLowerCase());
+  const name = (k: string) =>
+    /^[A-Za-z][A-Za-z0-9_]{0,23}$/.test(k) && !/\d{4,}|[0-9a-f]{12,}/i.test(k) && !secret.some((x) => k.toLowerCase().includes(x)) ? k : 'a field';
+  const j = answer.json;
+  if (j === undefined) return `${answer.text.trim() === '' ? 'nothing' : `text of ${answer.text.length} characters`} (${label})`;
+  if (j && typeof j === 'object' && !Array.isArray(j)) {
+    const all = Object.entries(j as Record<string, unknown>);
+    // The fields with something in them first (what the answer holds), then the empty ones that say
+    // most (an id, a result, a message, a status); the rest of the empty ones only counted.
+    const filled = all.filter(([, v]) => v !== null && v !== undefined && v !== '');
+    const telling = all.filter(([k, v]) => (v === null || v === undefined || v === '') && /id$|download|result|message|status|error|code/i.test(k));
+    const shown = filled.slice(0, 10).map(([k, v]) => `${name(k)} (${kind(v)})`);
+    const empty = telling.slice(0, 6).map(([k, v]) => `${name(k)} (${v === '' ? 'empty' : 'null'})`);
+    const left = all.length - shown.length - empty.length;
+    const parts = [...shown, ...empty];
+    // ServiceMinder's own result code and words, when it sent them (the key and the user id taken out).
+    const o = j as Record<string, unknown>;
+    const code = anyCase(o, 'ResultCode');
+    const words = creds ? cleanMessage(anyCase(o, 'Message'), creds) : null;
+    const extra = [
+      typeof code === 'number' || (typeof code === 'string' && /^\w{1,20}$/.test(code)) ? `ResultCode ${String(code)}` : null,
+      words ? `Message "${words}"` : null,
+    ].filter(Boolean);
+    return `JSON with ${parts.length ? parts.join(', ') : 'no fields'}${left > 0 ? ` and ${left} other empty field${left === 1 ? '' : 's'}` : ''}${extra.length ? `; ${extra.join(', ')}` : ''} (${label})`;
+  }
+  return `JSON ${kind(j)} (${label})`;
+}
+
+/**
+ * A field of a JSON object by its name in any letter case (ServiceMinder documents DownloadId; an
+ * answer may say downloadId): the first of the names that holds a value (null or missing: the next).
+ */
+function anyCase(o: Record<string, unknown>, ...names: string[]): unknown {
+  for (const name of names) if (o[name] !== undefined && o[name] !== null) return o[name];
+  const want = names.map((n) => n.toLowerCase());
+  for (const w of want) for (const [k, v] of Object.entries(o)) if (k.toLowerCase() === w && v !== undefined && v !== null) return v;
+  return undefined;
+}
+
+/**
+ * An id a download may have: a word of letters, digits, _ and - with a digit in it (a GUID, DL-17),
+ * that says nothing of an error; or a whole number from 1.
+ */
+const ID_WORD = /^(?=.*\d)[A-Za-z0-9_-]{1,200}$/;
+const NOT_AN_ID = /^err|error|fail|invalid|denied|refused|unauthori[sz]ed|forbidden|exception/i;
+
+/**
+ * The id of the download ServiceMinder started, and how surely it is one.
+ *  - From a field named DownloadId (any letter case), at the top or one level in (as some APIs wrap
+ *    their answer; never in a part that says it failed): exactly as sent, any one word of 1-200
+ *    characters (dots, colons, letters only, leading zeros all kept), or a whole number from 1; never
+ *    a bare error word. sure: true.
+ *  - Else an Id at the top, or the bare id the answer is (a JSON string or number, or one word of
+ *    plain text): only a word with a digit in it that says nothing of an error (a GUID, DL-17), or a
+ *    whole number from 1, exactly as sent. sure: false.
+ * Null when the answer holds none: never "OK", "Success", "Error:5", an error's words, 0 or -1.
+ */
+export function readDownloadId(answer: { json: unknown; text: string }): { id: string; sure: boolean } | null {
+  const number = (v: number) => (Number.isSafeInteger(v) && v >= 1 ? String(v) : null);
+  const digits = (t: string) => (/^\d+$/.test(t) ? (/[1-9]/.test(t) ? t : null) : undefined);
+  const strong = (v: unknown): string | null => {
+    if (typeof v === 'number') return number(v);
+    if (typeof v !== 'string') return null;
+    const t = v.trim();
+    const d = digits(t);
+    if (d !== undefined) return d;
+    if (t === '' || t.length > 200 || /[\s\u0000-\u001f\u007f]/.test(t) || /^-\d/.test(t)) return null;
+    return /^(error|errors|fail|failed|failure|invalid|denied|refused|unauthori[sz]ed|forbidden|null|undefined|none|ok|success|true|false)$/i.test(t) ? null : t;
+  };
+  const weak = (v: unknown): string | null => {
+    if (typeof v === 'number') return number(v);
+    if (typeof v !== 'string') return null;
+    const t = v.trim();
+    const d = digits(t);
+    if (d !== undefined) return d;
+    return ID_WORD.test(t) && !/^-/.test(t) && !NOT_AN_ID.test(t) ? t : null;
+  };
+  const named = (o: Record<string, unknown>) => strong(anyCase(o, 'DownloadId', 'DownloadID', 'Download_Id'));
+  const sure = (id: string | null) => (id === null ? null : { id, sure: true });
+  const unsure = (id: string | null) => (id === null ? null : { id, sure: false });
+  const j = answer.json;
+  if (typeof j === 'number') {
+    // A long number loses digits as a JSON number: the answer's own text keeps them.
+    const t = answer.text.trim();
+    return unsure(/^\d{16,}$/.test(t) ? weak(t) : weak(j));
+  }
+  if (typeof j === 'string') return unsure(weak(j));
+  if (j && typeof j === 'object' && !Array.isArray(j)) {
+    const o = j as Record<string, unknown>;
+    const top = named(o);
+    if (top) return sure(top);
+    for (const v of Object.values(o)) {
+      if (v && typeof v === 'object' && !Array.isArray(v) && !failedCode(anyCase(v as Record<string, unknown>, 'ResultCode'))) {
+        const inner = named(v as Record<string, unknown>);
+        if (inner) return sure(inner);
+      }
+    }
+    return unsure(weak(anyCase(o, 'Id')));
+  }
+  if (j === undefined) return unsure(weak(answer.text.replace(/^\s*"(.*)"\s*$/s, '$1')));
+  return null;
+}
+
+/** The id of the download ServiceMinder started (readDownloadId), or null. */
+export function downloadIdOf(answer: { json: unknown; text: string }): string | null {
+  return readDownloadId(answer)?.id ?? null;
+}
+
+/** The dependencies with their defaults: ServiceMinder's page size, the global fetch, real waits and clock. */
+function withDefaults(deps: ApiDeps): Required<ApiDeps> {
+  return {
+    baseUrl: deps.baseUrl.replace(/\/+$/, ''),
+    pageRecords: deps.pageRecords ?? DOWNLOAD_PAGE_RECORDS,
+    fetch: deps.fetch ?? fetch,
+    sleep: deps.sleep ?? ((ms) => new Promise((ok) => setTimeout(ok, ms))),
+    now: deps.now ?? Date.now,
+  };
+}
 
 // ---------------------------------------------------------------------------------------------
 // The download
@@ -367,16 +550,28 @@ function count(v: unknown): number | null {
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
-async function waitReady(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, id: string, deadline: number): Promise<Waited> {
+/** How many first looks at a download just started may say "not found" before it counts as gone. */
+const JUST_STARTED_GRACE_LOOKS = 3;
+
+async function waitReady(deps: Required<ApiDeps>, creds: ServiceMinderCredentials, id: string, deadline: number, graceLooks = 0): Promise<Waited> {
   for (let look = 0; ; look++) {
     const a = await post(deps, '/api/download/downloadstatus', { UserId: creds.userId, DownloadId: id }, creds, 'download');
+    const gone = !a.ok && /not found|no such|unknown download|expired/i.test(a.error.message) && a.error.kind === 'refused';
+    if (gone && look < graceLooks) {
+      // Not known yet, so soon after it was started: wait as for a download not ready.
+      const wait = Math.min(1000 * (look + 1), 5000);
+      if (deps.now() + wait > deadline) return { ready: false, gone: true };
+      await deps.sleep(wait);
+      continue;
+    }
     if (!a.ok) {
-      if (/not found|no such|unknown download|expired/i.test(a.error.message) && a.error.kind === 'refused') return { ready: false, gone: true };
+      if (gone) return { ready: false, gone: true };
       return { error: a.error };
     }
-    const o = a.json && typeof a.json === 'object' ? (a.json as Record<string, unknown>) : null;
-    if (!o) return { error: notJson('download status') };
-    if (o.Ready === true || o.Ready === 'true' || o.Ready === 1) return { ready: true, records: count(o.Records ?? o.RecordCount) };
+    const o = a.json && typeof a.json === 'object' && !Array.isArray(a.json) ? (a.json as Record<string, unknown>) : null;
+    if (!o) return { error: notJson('download status', answerShape(a, creds)) };
+    const ready = anyCase(o, 'Ready', 'IsReady');
+    if (ready === true || ready === 'true' || ready === 1) return { ready: true, records: count(anyCase(o, 'Records', 'RecordCount')) };
     // A little longer each time: 1 s, 2 s, ... 5 s.
     const wait = Math.min(1000 * (look + 1), 5000);
     if (deps.now() + wait > deadline) return { ready: false, gone: false };
@@ -429,6 +624,10 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
     let id: string;
     let queuedAt = new Date(deps.now()).toISOString();
     let askedAs = opts.asOf;
+    // What the answer that started this run's download looked like (null: a kept download from before),
+    // and whether its id came from a field named for it (sure) or was read from a looser shape.
+    let startedShape: string | null = null;
+    let startedSure = true;
     if (pages.length === 0 && pending) {
       id = pending.id;
       queuedAt = pending.queuedAt;
@@ -436,14 +635,21 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
     } else {
       const started = await post(deps, '/api/download/startdownload', { UserId: creds.userId, Kind: 'appointments', ...(rowId > 0 ? { RowId: rowId } : {}), Appointments: scheduled }, creds, 'download');
       if (!started.ok) return pages.length ? partial(`${SM} refused page ${n} of the download: ${started.error.message}`) : { ok: false, error: started.error, pending: null };
-      const o = started.json && typeof started.json === 'object' ? (started.json as Record<string, unknown>) : null;
-      const raw = o?.DownloadId ?? o?.DownloadID ?? o?.Id;
-      if ((typeof raw !== 'string' && typeof raw !== 'number') || String(raw) === '') {
-        return pages.length ? partial(`${SM} gave no download for page ${n}.`) : { ok: false, error: notJson('download request'), pending: null };
+      const read = readDownloadId(started);
+      const raw = read?.id ?? null;
+      if (raw === null || read === null) {
+        // No id, but ServiceMinder's own words: it refused, and they say why (a user id it does not know).
+        const refused = refusalIn(started, creds);
+        if (refused) return pages.length ? partial(`${SM} refused page ${n} of the download: ${refused.message}`) : { ok: false, error: refused, pending: null };
+        return pages.length ? partial(`${SM} gave no download for page ${n}.`) : { ok: false, error: notJson('download request', answerShape(started, creds)), pending: null };
       }
-      id = String(raw);
+      id = raw;
+      startedShape = answerShape(started, creds);
+      startedSure = read.sure;
     }
-    const w = await waitReady(deps, creds, id, opts.deadline);
+    // A download just started may not be known to the status call at once: "not found" on the first
+    // looks is waited out like "not ready" (JUST_STARTED_GRACE_LOOKS) before it counts as gone.
+    const w = await waitReady(deps, creds, id, opts.deadline, startedShape !== null ? JUST_STARTED_GRACE_LOOKS : 0);
     if ('error' in w) return pages.length ? partial(`Page ${n} of the download failed: ${w.error.message}`) : { ok: false, error: w.error, pending: null };
     if (!w.ready) {
       if (w.gone && pages.length === 0 && pending) {
@@ -451,6 +657,14 @@ async function download(deps: Required<ApiDeps>, creds: ServiceMinderCredentials
         pending = null;
         n -= 1;
         continue;
+      }
+      if (w.gone && startedShape !== null && !startedSure) {
+        // ServiceMinder still does not know the download it was just asked for, and its id was read
+        // from a looser shape than a field named for it: it was not one. Never kept (it would be asked
+        // for on every update); said, with the answer's shape. (An id from a DownloadId field is kept
+        // as before: the next update asks for it again, and for a new one if it is gone.)
+        const what = `${SM} did not know the download it had just started, so its answer to the download request was not read right (it sent ${startedShape}). Koala tries again later.`;
+        return pages.length ? partial(what) : { ok: false, error: { kind: 'unavailable', message: what }, pending: null };
       }
       // Kept for the next run, which waits on it instead of asking for another.
       const next: PendingDownload = { id, rowId, page: n, queuedAt, asOf: askedAs };
@@ -674,14 +888,7 @@ export async function fetchServiceMinderList(
   deps: ApiDeps,
   timeZone = BUSINESS_TIME_ZONE,
 ): Promise<ListOutcome> {
-  const d: Required<ApiDeps> = {
-    baseUrl: deps.baseUrl.replace(/\/+$/, ''),
-    pageRecords: deps.pageRecords ?? DOWNLOAD_PAGE_RECORDS,
-    fetch: deps.fetch ?? fetch,
-    sleep: deps.sleep ?? ((ms) => new Promise((ok) => setTimeout(ok, ms))),
-    now: deps.now ?? Date.now,
-  };
-  const q = await query(d, creds, opts, timeZone);
+  const q = await query(withDefaults(deps), creds, opts, timeZone);
   return q.ok ? { ok: true, csv: toCsv(q.page.header, q.page.rows), complete: q.complete, incomplete: q.incomplete } : q;
 }
 
@@ -716,13 +923,7 @@ export async function fetchServiceMinderAppointments(
   deps: ApiDeps,
   timeZone = BUSINESS_TIME_ZONE,
 ): Promise<FetchOutcome> {
-  const d: Required<ApiDeps> = {
-    baseUrl: deps.baseUrl.replace(/\/+$/, ''),
-    pageRecords: deps.pageRecords ?? DOWNLOAD_PAGE_RECORDS,
-    fetch: deps.fetch ?? fetch,
-    sleep: deps.sleep ?? ((ms) => new Promise((ok) => setTimeout(ok, ms))),
-    now: deps.now ?? Date.now,
-  };
+  const d = withDefaults(deps);
   const dl = await download(d, creds, opts);
   if (dl.ok) {
     return { ok: true, via: 'download', csv: toCsv(dl.page.header, dl.page.rows), complete: dl.complete, ids: dl.ids, incomplete: dl.incomplete, downloadProblem: null, pending: dl.pending, pages: dl.pages, asOf: dl.asOf };
@@ -735,4 +936,58 @@ export async function fetchServiceMinderAppointments(
     return { ok: false, error, pending: dl.pending };
   }
   return { ok: true, via: 'query', csv: toCsv(q.page.header, q.page.rows), complete: q.complete, ids: null, incomplete: q.incomplete, downloadProblem: dl.error, pending: dl.pending, pages: q.pages, asOf: opts.asOf };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The users
+// ---------------------------------------------------------------------------------------------
+
+/** A ServiceMinder staff user as Koala reads one: never a name. */
+export interface ServiceMinderUser {
+  id: number;
+  email: string | null;
+  /** False only when ServiceMinder says so (Active false): a user it sends without Active is not taken for inactive. */
+  active: boolean;
+}
+
+export type UsersOutcome = { ok: true; users: ServiceMinderUser[] } | { ok: false; error: ServiceMinderError };
+
+/** An Id as ServiceMinder sends one (int32): a whole number from 1, or its digits; else null. */
+function userId(v: unknown): number | null {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\s*\d{1,10}\s*$/.test(v) ? Number(v) : NaN;
+  return Number.isSafeInteger(n) && n >= 1 ? n : null;
+}
+
+/**
+ * The account's staff users, active and not (POST /api/user/all: Matches, documented as "All staff
+ * users in the API key's organization"; read as Users or Items too, every field in any letter case):
+ * each one's Id, Email and Active only, never a name. For saving the connection (an email typed for
+ * the user id is looked up here, with the key being saved). Through the same post() as every call (its
+ * timeout, its errors, the key only in the body, never in a message); asked only when the owner saves,
+ * never again on its own, so no message says Koala tries again. A list with no user in it (every
+ * account has its owner) is not taken for the account's users. Never throws.
+ */
+export async function fetchServiceMinderUsers(apiKey: string, deps: ApiDeps): Promise<UsersOutcome> {
+  const creds: ServiceMinderCredentials = { apiKey, userId: '' };
+  const once = (e: ServiceMinderError): UsersOutcome => ({ ok: false, error: { kind: e.kind, message: e.message.replace(/\s*Koala tries again later\.$/, '') } });
+  const a = await post(withDefaults(deps), '/api/user/all', {}, creds, 'users');
+  if (!a.ok) return once(a.error);
+  const o = isObj(a.json) ? a.json : null;
+  const list = o ? anyCase(o, 'Matches', 'Users', 'Items') : Array.isArray(a.json) ? a.json : undefined;
+  if (!Array.isArray(list)) return once(notJson('list of users', answerShape(a, creds)));
+  const users: ServiceMinderUser[] = [];
+  for (const u of list) {
+    if (!isObj(u)) continue;
+    const id = userId(anyCase(u, 'Id'));
+    if (id === null) continue;
+    const email = anyCase(u, 'Email');
+    const active = anyCase(u, 'Active');
+    users.push({
+      id,
+      email: typeof email === 'string' && email.trim() !== '' ? email.trim() : null,
+      active: !(active === false || active === 0 || (typeof active === 'string' && /^\s*(false|0|no)\s*$/i.test(active))),
+    });
+  }
+  if (users.length === 0) return { ok: false, error: { kind: 'refused', message: `${SM} sent no users for this key.` } };
+  return { ok: true, users };
 }

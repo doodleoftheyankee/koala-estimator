@@ -21,12 +21,15 @@ vi.mock('./syncActions', () => ({
 vi.mock('./actions', () => ({ previewAppointmentImport: async () => null, saveAppointmentImport: async () => null }));
 
 const { pickChoice, ServiceMinderConnect, SyncChoices, TestPreview } = await import('./ServiceMinderConnect');
+const { BAD_USER_WORDS } = await import('@/lib/appointments/sync/api');
 const { SyncBar } = await import('../SyncBar');
 
 const ON: SyncWords = { connected: true, on: true, updated: 'Last updated 10:32 AM', problem: null, needsChoice: null, problems: null, due: false, running: false };
 const OFF: SyncWords = { connected: false, on: false, updated: null, problem: null, needsChoice: null, problems: null, due: false, running: false };
 const SAVED = { last4: 'WXYZ', userId: '4242', savedAt: '2026-12-03T15:00:00Z' };
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+/** The text as it reads (quotes and apostrophes as typed). */
+const reads = (html: string) => text(html).replace(/&#x27;/g, "'").replace(/&quot;/g, '"');
 
 describe('Connect ServiceMinder: the owner', () => {
   it('not connected: the key and the user id, with where to find them, and Save', () => {
@@ -35,7 +38,13 @@ describe('Connect ServiceMinder: the owner', () => {
     expect(/<input[^>]*name="apiKey"[^>]*>/.exec(html)?.[0]).toMatch(/type="password"/);
     expect(html).toMatch(/<input[^>]*name="userId"/);
     expect(text(html)).toContain('Control Panel, API Keys, Add (leave Branding-scoped unchecked)');
-    expect(text(html)).toContain('must be allowed to see Reports');
+    // The user box takes the user's email (Koala finds the id) or the user's number.
+    expect(reads(html)).toContain("ServiceMinder user's email (or user id)");
+    expect(text(html)).toContain('a user who can see Reports, e.g. the owner');
+    expect(text(html)).toContain('Koala finds their user id');
+    // A box for an email or a number: never type="email" (a number would be refused before it is sent).
+    expect(/<input[^>]*name="userId"[^>]*>/.exec(html)?.[0]).not.toMatch(/type="email"/);
+    expect(text(html)).not.toMatch(/page's address|\/User\/1234/);
     expect(html).toContain('>Save<');
     expect(html).not.toContain('Turn on automatic updates');
   });
@@ -107,6 +116,22 @@ describe('Test connection: what came, and what an update would check', () => {
     needsChoice: { services: [], people: [] },
     empty: null,
   };
+
+  // Production, Dec 11: ServiceMinder did not know the saved user id, so the list answered every test.
+  it('a user id ServiceMinder did not accept: said in the title, with what to do, ending with turning automatic updates on again', () => {
+    const words = `${BAD_USER_WORDS} ServiceMinder said: "UserId not valid".`;
+    const html = reads(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query', downloadProblem: words, downloadProblemKind: 'bad_user' }} />));
+    expect(html).toContain('ServiceMinder did not accept the user id, so the appointment list was read');
+    expect(html).toContain(words);
+    // Save turns automatic updates off until a test works: an owner who follows the words exactly
+    // turns them on again, by the button's own name on this card.
+    expect(html).toMatch(/tap Replace key, paste the API key again, type the email of a ServiceMinder user who can see Reports \(the owner, for example\), tap Save, then Test connection, then Turn on automatic updates \(saving turns them off\)\./);
+    const card = renderToStaticMarkup(<ServiceMinderConnect role="owner" secretSet connection={SAVED} words={{ ...ON, on: false, updated: null }} tested={false} statusError={null} />);
+    for (const b of ['Replace key', 'Test connection', 'Turn on automatic updates']) expect(card).toContain(`>${b}<`);
+    // Any other reason keeps the plain title.
+    const other = text(renderToStaticMarkup(<TestPreview test={{ ...TESTED, via: 'query', downloadProblem: 'ServiceMinder has too many downloads waiting for this account.', downloadProblemKind: 'busy' }} />));
+    expect(other).toContain('The download could not be used, so the appointment list was read');
+  });
 
   it('complete: no warning about what would be marked removed', () => {
     const html = text(renderToStaticMarkup(<TestPreview test={TESTED} />));

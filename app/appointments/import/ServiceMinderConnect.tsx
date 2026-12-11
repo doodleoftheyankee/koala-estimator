@@ -1,7 +1,8 @@
 'use client';
 // Automatic updates from ServiceMinder, at the top of the import page.
-//  - The owner: paste the API key and the ServiceMinder user id (where to find them is written
-//    under each field), Save; then Test connection (the import's preview of the days an update
+//  - The owner: paste the API key and type the email of the ServiceMinder user the downloads run as
+//    (Koala finds the user's id; the id itself works too; where to find them is written under each
+//    field), Save; then Test connection (the import's preview of the days an update
 //    covers, 14 days back to 180 ahead, nothing written), then Turn on automatic updates. While they
 //    are on, a good test offers Turn on again with this test: updates check the download against the
 //    columns of the test they were turned on with, so after ServiceMinder's download changed, this is
@@ -152,10 +153,11 @@ export function ServiceMinderConnect({ role, secretSet, here = true, connection,
             <Input name="apiKey" type="password" autoComplete="off" spellCheck={false} required minLength={8} className="font-mono" />
           </Field>
           <Field
-            label={`${SOURCE_LABEL} user id`}
-            hint={`The downloads run as this ${SOURCE_LABEL} user, who must be allowed to see Reports. In ${SOURCE_LABEL}: Control Panel, Users, open the user: the id is in the page's address (…/User/1234) or on the user's details.`}
+            label={`${SOURCE_LABEL} user's email (or user id)`}
+            hint={`The downloads run as this ${SOURCE_LABEL} user: a user who can see Reports, e.g. the owner. Type the email they sign in to ${SOURCE_LABEL} with, and Koala finds their user id (only the id is kept). Their user id, a whole number, works too.`}
           >
-            <Input name="userId" inputMode="text" autoComplete="off" spellCheck={false} required maxLength={100} />
+            {/* Not type="email": a user id (a number) is fine too. */}
+            <Input name="userId" inputMode="email" autoComplete="off" autoCapitalize="none" spellCheck={false} required maxLength={254} />
           </Field>
           <div className="flex flex-wrap gap-2">
             <Button type="submit" variant="main" disabled={working} aria-busy={busy === 'save'}>
@@ -297,7 +299,15 @@ export function TestPreview({ test, again = null }: { test: Tested; again?: Turn
         {`${plural(p.rowCount, 'appointment')} from ${formatYmd(test.window.start)} to ${formatYmd(test.window.end)} (the days an update covers), read from its ${test.via === 'download' ? 'download (the same file as the office’s CSV)' : 'appointment list'}${p.cancelled ? `, ${p.cancelled} cancelled (left out)` : ''}. Nothing was saved: this is what the first update would do.`}
       </Banner>
       {test.downloadProblem ? (
-        <Banner tone="warn" live={false} title={`The download could not be used, so the appointment list was read`}>
+        <Banner
+          tone="warn"
+          live={false}
+          title={
+            test.downloadProblemKind === 'bad_user'
+              ? `${SOURCE_LABEL} did not accept the user id, so the appointment list was read`
+              : 'The download could not be used, so the appointment list was read'
+          }
+        >
           {test.downloadProblem}
         </Banner>
       ) : null}
