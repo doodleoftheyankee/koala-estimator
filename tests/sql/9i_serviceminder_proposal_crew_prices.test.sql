@@ -25,6 +25,8 @@
 --   D2. A rebate under a part the office hides whose name says nothing of money ("Mass Save Incentive",
 --      "Instant Savings", "Utility Program"): a line that takes money off, or whose words are about
 --      money, is a money line with its item and words; only the hidden part's work is an amount alone.
+--   J. A line ServiceMinder marks internal (kept off the customer's proposal): its amount only, never its
+--      words, never work on the card; the lines still add up to the office's total.
 --   E. Two crews on one job: each crew reads the prices of the proposal its own booking brings, never
 --      the other's; once Crew A completes a job whose two days were booked from one proposal, Crew B's
 --      day is a job of its own: its card says the price counts on the other job (counted_on_day, as the
@@ -203,7 +205,8 @@ select set_config('px.sample_priced',
 -- (E). PJ-641: two crews' days booked from one proposal, Crew A's first (E). PJ-651: a day booked from
 -- a proposal Koala has not read yet, beside the office's choice (H). PJ-661: a day whose link is being
 -- read (H). PJ-671: a bundled proposal with no lines (I). PJ-675: a sale with no lines (I). PJ-681: two
--- crews, each booked from a proposal with no lines (I).
+-- crews, each booked from a proposal with no lines (I). PJ-691: a sale with lines ServiceMinder marks
+-- internal (J).
 update serviceminder_proposal_sync set roots_read_from = now() - interval '1 day', roots_failures = 0 where source = 'serviceminder';
 select pg_temp.book('PJ01', 'PJ-601', 4, '601 Invented Lane', 'A');
 select pg_temp.book('PJ11', 'PJ-611', 5, '611 Invented Lane', 'A');
@@ -222,6 +225,7 @@ select pg_temp.book('PJ71', 'PJ-671', 14, '671 Invented Lane', 'A');
 select pg_temp.book('PJ75', 'PJ-675', 15, '675 Invented Lane', 'A');
 select pg_temp.book('PJ81', 'PJ-681', 16, '681 Invented Lane', 'A');
 select pg_temp.book('PJ82', 'PJ-681', 16, '681 Invented Lane', 'B');
+select pg_temp.book('PJ91', 'PJ-691', 17, '691 Invented Lane', 'A');
 select pg_temp.sync() is not null as booked \gset
 select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(676001, 'PJ-601', current_date - 20, pg_temp.sample()),
@@ -267,12 +271,17 @@ select pg_temp.apply(jsonb_build_array(
              '{"bundle_with": 676071, "title": "Blower Door Test", "service_name": "Blower Door Test", "service_price": 350.00, "total": 350.00}'),
   pg_temp.pr(676075, 'PJ-675', current_date - 20, '[]'::jsonb, '{"service_name": "Attic Insulation", "service_price": 2500.00, "total": 2500.00}'),
   pg_temp.pr(676081, 'PJ-681', current_date - 20, '[]'::jsonb, '{"service_name": "Attic Insulation", "service_price": 1000.00, "total": 1000.00}'),
-  pg_temp.pr(676082, 'PJ-681', current_date - 20, '[]'::jsonb, '{"service_name": "Crawl Space Insulation", "service_price": 800.00, "total": 800.00}')
+  pg_temp.pr(676082, 'PJ-681', current_date - 20, '[]'::jsonb, '{"service_name": "Crawl Space Insulation", "service_price": 800.00, "total": 800.00}'),
+  pg_temp.pr(676091, 'PJ-691', current_date - 20, jsonb_build_array(
+    pg_temp.ln(0, 'Fiberglass', 2700.00, 'Install fiberglass blown-in to R-49 1050SQFT'),
+    pg_temp.ln(1, 'Installer Labor', 640.00, 'Crew of 2, 8 hours') || '{"internal": true}',
+    pg_temp.ln(2, 'R-30 Rebate', -1100.00),
+    pg_temp.ln(3, 'Sales', 0.00, 'Crew pay 25 an hour, lead 30') || '{"internal": true}'))
 )) is not null as saved \gset
 -- PJ52 was booked from 676053, which Koala has not read yet; PJ62's link is not read yet (H).
 select pg_temp.roots('{"PJ01": 676001, "PJ11": 676011, "PJ21": 676021, "PJ31": 676031, "PJ32": 676032, "PJ41": 676041, "PJ42": 676041,
                        "PJ12": 676013, "PJ22": 676022, "PJ51": 676051, "PJ52": 676053, "PJ61": 676061, "PJ71": 676071, "PJ75": 676075,
-                       "PJ81": 676081, "PJ82": 676082}') is not null as read \gset
+                       "PJ81": 676081, "PJ82": 676082, "PJ91": 676091}') is not null as read \gset
 select pg_temp.next_run();
 -- The office adds 676052 to PJ-651 (H).
 select pg_temp.use('PJ51', 676052) is not null as chosen \gset
@@ -380,6 +389,26 @@ do $$ begin
   assert pg_temp.adds_up('PJ22', current_setting('px.crewa')) = 'ok' and pg_temp.jobs_row('PJ22') = '1550.00',
     'D2: the lines add up to the office''s total: ' || pg_temp.jobs_row('PJ22');
   assert pg_temp.scope('PJ22') = 'Fiberglass Install fiberglass blown-in to R-49 1050SQFT', 'D2: the work on the card as before: ' || pg_temp.scope('PJ22');
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- J. A line ServiceMinder marks internal (kept off the customer's proposal, where a franchise may write
+--    its crew's labor or pay): never named on the crew's card, never work there; its amount only, so
+--    the lines still add up to the office's total
+-- ---------------------------------------------------------------------------
+do $$ begin
+  assert pg_temp.priced('PJ91', current_setting('px.crewa'))
+         = '676091:work|Fiberglass|Install fiberglass blown-in to R-49 1050SQFT|2700.00|2700.00 / 676091:other|640.00|640.00'
+           || ' / 676091:money|R-30 Rebate|-1100.00|-1100.00 / 676091:other|0.00|0.00',
+    'J: the internal lines: their amount only: ' || pg_temp.priced('PJ91', current_setting('px.crewa'));
+  assert pg_temp.words_read('PJ91', current_setting('px.crewa')) !~* '(installer|labor|crew of|crew pay|lead)',
+    'J: an internal line''s words never reach the crew: ' || pg_temp.words_read('PJ91', current_setting('px.crewa'));
+  assert pg_temp.scope('PJ91') = 'Fiberglass Install fiberglass blown-in to R-49 1050SQFT', 'J: the work on the card, never an internal line: ' || pg_temp.scope('PJ91');
+  assert pg_temp.adds_up('PJ91', current_setting('px.crewa')) = 'ok' and pg_temp.jobs_row('PJ91') = '2240.00',
+    'J: the lines add up to the office''s total: ' || pg_temp.jobs_row('PJ91');
+  assert pg_temp.heads('PJ91', current_setting('px.crewa')) = '676091:Proposal 676091|Residential Retrofit|0.00|0.00|2240.00|true|-|1',
+    'J: the proposal''s total as the office reads it: ' || pg_temp.heads('PJ91', current_setting('px.crewa'));
+  assert (select count(*) from serviceminder_proposal_lines where proposal_id = 676091 and internal) = 2, 'J: (the two lines are internal)';
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -591,6 +620,74 @@ begin
         assert false, 'G: a crew asked for a price';
   exception when insufficient_privilege or check_violation then null; end;
 end $$;
+-- G2. No view writes: a crew view is read only, for a crew and for the public (the anon key every
+--     browser has). crew_actuals_view is a plain view of job_actuals, which Postgres would let write
+--     through as the view's owner (past the table's row security): actuals feed the nightly learning
+--     that changes Koala's prices, and verified ones only the owner may change. A crew writes its
+--     actuals only through sync_job_actuals().
+reset role;
+select set_config('pj.b_job', (select id::text from jobs where crew_id = current_setting('px.crew_b_id')::uuid order by id limit 1), false) is not null as b_job \gset
+set role authenticated;
+do $$
+declare
+  b_job uuid := current_setting('pj.b_job')::uuid;
+  writes text;
+begin
+  assert b_job is not null and not is_crew_job(b_job), 'G2: (Crew B''s job, not Crew A''s)';
+  select coalesce(string_agg(c.relname || ':' || p.priv, ' ' order by c.relname, p.priv), '') into writes
+    from pg_class c, unnest(array['insert', 'update', 'delete', 'truncate', 'references', 'trigger']) p(priv)
+   where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'm')
+     and (has_table_privilege('authenticated', c.oid, p.priv) or has_table_privilege('anon', c.oid, p.priv));
+  assert writes = '', 'G2: a view signed-in users or the public may write:' || writes;
+  begin
+    insert into crew_actuals_view (id, job_id, actual_hours, verified_at, entered_by)
+    values ('f1260000-0000-0000-0000-0000000000f2', b_job, 40, now(), current_setting('px.crewb')::uuid);
+    assert false, 'G2: Crew A wrote verified actuals onto Crew B''s job';
+  exception when insufficient_privilege then null; end;
+  begin
+    update crew_actuals_view set verified_at = now() where id = 'f1260000-0000-0000-0000-000000000001';
+    assert false, 'G2: Crew A marked its own actuals verified';
+  exception when insufficient_privilege then null; end;
+  begin
+    update crew_actuals_view set job_id = b_job where id = 'f1260000-0000-0000-0000-000000000001';
+    assert false, 'G2: Crew A moved its actuals onto another job';
+  exception when insufficient_privilege then null; end;
+  begin
+    delete from crew_actuals_view where id = 'f1260000-0000-0000-0000-000000000001';
+    assert false, 'G2: Crew A deleted actuals through the view';
+  exception when insufficient_privilege then null; end;
+  begin
+    update crew_job_view set scheduled_days = 9 where job_id = current_setting('pj.quote_job')::uuid;
+    assert false, 'G2: Crew A wrote through crew_job_view';
+  exception when insufficient_privilege or object_not_in_prerequisite_state or feature_not_supported then null; end;
+end $$;
+reset role;
+set role anon;
+select set_config('request.jwt.claim.sub', '', false);
+do $$ begin
+  begin
+    insert into crew_actuals_view (id, job_id, area_id, product, actual_hours, entered_by)
+    values ('f1260000-0000-0000-0000-0000000000f3', current_setting('pj.quote_job')::uuid, 'f1250000-0000-0000-0000-000000000001', 'cellulose', 41,
+            current_setting('px.crewa')::uuid);
+    assert false, 'G2: the public wrote actuals with the anon key';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform 1 from crew_actuals_view;
+    assert false, 'G2: the public reads crew_actuals_view';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform 1 from crew_job_view;
+    assert false, 'G2: the public reads crew_job_view';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+do $$ begin
+  assert (select count(*) from job_actuals where id in ('f1260000-0000-0000-0000-0000000000f2', 'f1260000-0000-0000-0000-0000000000f3')) = 0
+     and (select verified_at is null and job_id = current_setting('pj.quote_job')::uuid from job_actuals where id = 'f1260000-0000-0000-0000-000000000001'),
+    'G2: the actuals as they were';
+end $$;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'crewa', false);
 reset role;
 select set_config('request.jwt.claim.sub', '', false);
 do $$ begin

@@ -81,13 +81,20 @@
 --     (job_counted). A proposal's lines on the card add up to its total, as on the office's job page: a
 --     line of work an accepted change order took off whole stays listed (removed) at its price beside the
 --     change order's own line, and a part of work the office hides from crews keeps its words off the
---     card and its amount on it (other). The office's saved part choices never hide a line about money
+--     card and its amount on it (other), as does a line ServiceMinder marks internal (kept off the
+--     customer's proposal: where a franchise may write its crew's labor or pay; never work on the card
+--     nor a take-off). The office's saved part choices never hide a line about money
 --     here (production hides "Sales" and the rebates on booked appointments, where that stays as it is).
 --     crew_signed_quote_view gives Koala's own signed quote on a crew's job: the items the customer
 --     signed for (a price adjustment is a negative item) and the price signed, from the customer's
 --     document only. Still the owner's and the office's only, as before: Koala's own costs, margins and
 --     crew pay, the price approvals, the Jobs list's money and any job the crew is not on (no view a crew
 --     reads carries them); and a crew still writes no price.
+--   * The crew's older views are read only: crew_actuals_view and crew_job_view (20261021000001) kept
+--     the write rights the database's defaults give a new view, and crew_actuals_view writes through to
+--     job_actuals past its row security (anyone with the anon key could add verified actuals to any
+--     job: they feed the learning that changes Koala's prices). Signed-in users now only read them, the
+--     public nothing; a crew writes its actuals only through sync_job_actuals(), as before.
 --
 -- Additive and idempotent: two new columns on the office's choices (unknown_bookings, empty for any
 -- choice made before; settled_at), two new views (serviceminder_job_overruled, the server's only;
@@ -99,6 +106,8 @@
 -- its first columns as they were for every line they showed, null for a line priced only;
 -- serviceminder_job_offers: the same columns), and two functions made again with the same arguments
 -- (serviceminder_office_choose, whose answer gains links_unknown; serviceminder_proposals_finish).
+-- The public's rights and signed-in users' write rights on crew_actuals_view and crew_job_view are taken
+-- back (signed-in users read them as before; nothing in the app writes through them).
 -- Nothing here writes quotes, appointments, jobs, job_bookings or the office's saved part choices
 -- (appointment_hidden_parts), no row of those changes, and no trigger is put anywhere, so main's code (which reads
 -- the views' first columns and calls the same functions) and the automatic updates' code work the same
@@ -403,9 +412,11 @@ grant select on table serviceminder_job_summary to authenticated;
 --         rebate, a discount or any other money line here;
 --       - other: a line of a part of work the office hides from crews that takes nothing off and says
 --         nothing about money (never "Sales", never a part named about money: those are always shown
---         here; the proposal's scope before this file left such a part's lines off the crew's card), or
---         one with no words left once amounts are set aside: its amount only, never its words, so the
---         lines still add up;
+--         here; the proposal's scope before this file left such a part's lines off the crew's card), a
+--         line ServiceMinder marks internal (IsInternal: kept off the customer's proposal, where a
+--         franchise may write its crew's labor or pay; whatever it says or takes off, it is never work
+--         on the card nor a take-off), or one with no words left once amounts are set aside: its amount
+--         only, never its words, so the lines still add up;
 --       - proposal: no line: a proposal on the card with no counted line, its head columns only;
 --   * an accepted change order's line that takes money off under a part of work reads by what its own
 --     words say of the work, never by a list of ways to say "free" alone:
@@ -469,6 +480,9 @@ with tree as materialized (
          lower(regexp_replace(btrim(coalesce(l.part_name, '')), '\s+', ' ', 'g')) as part_key,
          serviceminder_quantity_words(l.description) as qty,
          coalesce(l.line_total, 0) < 0 or coalesce(l.unit_price, 0) < 0 as takes_off,
+         -- A line ServiceMinder marks internal (IsInternal: kept off the customer's proposal, where a
+         -- franchise may write its crew's labor or pay): never named on a crew's card (other).
+         coalesce(l.internal, false) as internal,
          coalesce(l.part_name, '') ~* '(rebate|sales|discount|fee|deposit|tax|credit|financ|payment)' as money_part,
          -- The part named "Sales" (its name read as every part name is: ignoring case and spaces): its
          -- lines are read by their own words and sign, never by the part's name or the office's choice.
@@ -531,14 +545,14 @@ with tree as materialized (
   -- the part, else a part about money is). The others are money (or, of a part of work the office
   -- hides, an amount only): see lines_out.
   select * from ln
-   where not ln.takes_off
+   where not ln.takes_off and not ln.internal
      and case when ln.sales_part then ln.names_work and not ln.money_words
               else not coalesce(ln.office_hides, ln.money_part) end
 ), takes as (
   -- An accepted change order's line that takes something off, of a part of work or of the Sales part
   -- (it is in scope only once accepted, as what it changes).
   select * from ln
-   where ln.via = 'change_order' and ln.takes_off and ln.part_key <> ''
+   where ln.via = 'change_order' and ln.takes_off and ln.part_key <> '' and not ln.internal
      and (ln.sales_part or (not coalesce(ln.office_hides, false) and not ln.money_part))
 ), fits as (
   -- Each line of work it fits whole, among what was there when it was written: the proposal it changes
@@ -610,6 +624,8 @@ with tree as materialized (
   select l.job_id, l.proposal_id, l.via, l.path, l.in_total, l.counted_on_day, l.line_no, l.quantity, l.unit_price, l.line_total,
          l.part, l.description,
          case
+           -- A line ServiceMinder marks internal: its amount only, whatever it says or takes off.
+           when l.internal then 'other'
            -- A part the office hides from crews: a line that takes money off or talks about money is a
            -- money line, named, whatever the part's name (a rebate under "Mass Save Incentive"); a line
            -- of its work keeps its words off the card, its amount on it.
@@ -696,7 +712,7 @@ select x.job_id, x.proposal_id,
         -- (or nothing until it is read): a day by hand then adds nothing, never another crew's proposal.
         or exists (select 1 from held h where h.job_id = x.job_id and h.own having bool_and(h.root is null and not h.unknown)));
 comment on view crew_serviceminder_scope_view is
-  'The scope sold in ServiceMinder as a crew reads it, with the customer''s prices. First columns, as before (what older app code reads): the work on the card, each line of work''s part, quantity and description; "Taken off: <part>" (taken_off) and "Changed by a change order: <part>" (changed) for an accepted change order''s line that takes money off under a part of work (a take-off when its words say the work is removed, or when it fits a line of work whole and says nothing else; money when its words are about money, it has none, or it repeats a line''s words at another amount; else a note beside the work it leaves on the card); a line of the part named "Sales" read by its own words and sign (work when it takes nothing off, its words name work and say nothing about money); never a line about money, nor the line of work a take-off takes off whole, nor a part of work the office hides. Appended: every counted line of every proposal on the card once (kind: work, removed, taken_off, changed, money, other), its words (item, words; none for other: a line of a part of work the office hides that takes nothing off and says nothing about money, or no words), its unit price and line total (a rebate is negative), and its proposal''s title, service line, tax and total, whether that total counts on this job (counted_here; else counted_on_day, the first day of the job it counts on) and how many proposals count on the job (job_counted; null while the office reads the job''s sold price as being read); a proposal with no counted line is one row of its own (kind proposal: no line, its head columns only); a proposal''s lines add up to its total. The office''s saved part choices (made for booked appointments) never hide a line about money here: a line that takes money off or talks about money is a money line, named, whatever its part. Never Koala''s own costs, margins or pay, never a link. A crew reads its own jobs (as on crew_booked_job_view); on a job of two crews (over the bookings the job holds) the proposals its own bookings and those with no crew bring (the proposal each was booked from; nothing for one whose link Koala does not know yet; the whole job''s for a crew whose own days all name none) and the office''s choices the job shows as the office''s (not one ServiceMinder also names on a day of it, nor one its record overrules); owner and office every job, whole. Read only.';
+  'The scope sold in ServiceMinder as a crew reads it, with the customer''s prices. First columns, as before (what older app code reads): the work on the card, each line of work''s part, quantity and description; "Taken off: <part>" (taken_off) and "Changed by a change order: <part>" (changed) for an accepted change order''s line that takes money off under a part of work (a take-off when its words say the work is removed, or when it fits a line of work whole and says nothing else; money when its words are about money, it has none, or it repeats a line''s words at another amount; else a note beside the work it leaves on the card); a line of the part named "Sales" read by its own words and sign (work when it takes nothing off, its words name work and say nothing about money); never a line about money, nor the line of work a take-off takes off whole, nor a part of work the office hides, nor a line ServiceMinder marks internal. Appended: every counted line of every proposal on the card once (kind: work, removed, taken_off, changed, money, other), its words (item, words; none for other: a line of a part of work the office hides that takes nothing off and says nothing about money, a line ServiceMinder marks internal (kept off the customer''s proposal), or no words), its unit price and line total (a rebate is negative), and its proposal''s title, service line, tax and total, whether that total counts on this job (counted_here; else counted_on_day, the first day of the job it counts on) and how many proposals count on the job (job_counted; null while the office reads the job''s sold price as being read); a proposal with no counted line is one row of its own (kind proposal: no line, its head columns only); a proposal''s lines add up to its total. The office''s saved part choices (made for booked appointments) never hide a line about money here: a line that takes money off or talks about money is a money line, named, whatever its part. Never Koala''s own costs, margins or pay, never a link. A crew reads its own jobs (as on crew_booked_job_view); on a job of two crews (over the bookings the job holds) the proposals its own bookings and those with no crew bring (the proposal each was booked from; nothing for one whose link Koala does not know yet; the whole job''s for a crew whose own days all name none) and the office''s choices the job shows as the office''s (not one ServiceMinder also names on a day of it, nor one its record overrules); owner and office every job, whole. Read only.';
 revoke all on table crew_serviceminder_scope_view from anon, authenticated;
 grant select on table crew_serviceminder_scope_view to authenticated;
 
@@ -736,6 +752,21 @@ comment on view crew_signed_quote_view is
   'Koala''s own signed quote on a job as a crew reads it: the option signed, its items from the customer''s document (kind, area, description, price; a price adjustment is negative) and the price signed (quotes.signed_price, else the option''s price). Never Koala''s own pricing (costs, margin). A crew reads its own jobs (is_crew_job) once they have a date or have started, as on crew_job_view; owner and office every one. Read only.';
 revoke all on table crew_signed_quote_view from public, anon, authenticated;
 grant select on table crew_signed_quote_view to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- The crew's older views read only (20261021000001_phase2.sql made them under the database's default
+-- privileges, which give the public and signed-in users every right on a new view, and nothing took
+-- the writes back). crew_actuals_view is a plain view of job_actuals, so Postgres writes through it as
+-- the view's owner, past the table's row security: anyone with the anon key could add actuals to any
+-- job, already verified, or move and delete a crew's own. Actuals feed the nightly learning that
+-- changes Koala's prices, and verified ones only the owner may change. A crew writes its actuals only
+-- through sync_job_actuals() and reads both views as before; the public reads neither (it never had a
+-- row to read: the views answer the owner, the office and a crew's own jobs).
+-- -----------------------------------------------------------------------------
+revoke all on table crew_actuals_view from public, anon, authenticated;
+grant select on table crew_actuals_view to authenticated;
+revoke all on table crew_job_view from public, anon, authenticated;
+grant select on table crew_job_view to authenticated;
 
 -- -----------------------------------------------------------------------------
 -- The owner's and the office's one tap (as in 20261207000001), and:

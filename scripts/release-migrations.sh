@@ -153,6 +153,18 @@ diff "$OUT/0-main.grants.txt" "$OUT/1-first.grants.txt" | grep '^[<>]' | sed 's/
 echo "  pin_attempts and pin_device_attempts grants (the service role only; anon and authenticated must not be listed):"
 grep -E ' pin_(device_)?attempts ' "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
 if grep -qE '^(anon|authenticated) pin_(device_)?attempts ' "$OUT/2-second.grants.txt"; then echo "  PIN TABLES GRANTED TO AN API ROLE"; exit 1; fi
+# Views are read only for the API roles: a plain view (crew_actuals_view) writes through to its table
+# as the view's owner, past the table's row security, and the database's defaults give every new view
+# every right. The crew's older views: signed-in users read them, the public nothing.
+echo "  crew_actuals_view and crew_job_view grants (anon must not be listed; authenticated only reads):"
+grep -E ' (crew_actuals_view|crew_job_view) ' "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
+if grep -qE '^anon (crew_actuals_view|crew_job_view) ' "$OUT/2-second.grants.txt"; then echo "  THE CREW'S VIEWS GRANTED TO THE PUBLIC"; exit 1; fi
+VIEW_WRITES=$(q $A "select coalesce(string_agg(c.relname || ' ' || r.role || ' ' || p.priv, ', ' order by c.relname, r.role, p.priv), '')
+                      from pg_class c, unnest(array['anon', 'authenticated']) r(role),
+                           unnest(array['insert', 'update', 'delete', 'truncate', 'references', 'trigger']) p(priv)
+                     where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'm') and has_table_privilege(r.role, c.oid, p.priv)")
+if [ -n "$VIEW_WRITES" ]; then echo "  A VIEW THE PUBLIC OR SIGNED-IN USERS CAN WRITE: $VIEW_WRITES"; exit 1; fi
+echo "  every view: no write right for the public or signed-in users"
 # Booked appointments (20261201000001_appointments.sql): the public has nothing on the tables or the
 # crew view; signed-in users only read appointments, imports and the crew view (RLS and the view
 # decide what) and write only the mappings (owner and office, by policy); only the server (service
