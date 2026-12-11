@@ -37,7 +37,13 @@ describe('Connect ServiceMinder: the owner', () => {
     expect(/<input[^>]*name="apiKey"[^>]*>/.exec(html)?.[0]).toMatch(/type="password"/);
     expect(html).toMatch(/<input[^>]*name="userId"/);
     expect(text(html)).toContain('Control Panel, API Keys, Add (leave Branding-scoped unchecked)');
-    expect(text(html)).toContain('must be allowed to see Reports');
+    // The user box takes the user's email (Koala finds the id) or the user's number.
+    expect(reads(html)).toContain("ServiceMinder user's email (or user id)");
+    expect(text(html)).toContain('a user who can see Reports, e.g. the owner');
+    expect(text(html)).toContain('Koala finds their user id');
+    // A box for an email or a number: never type="email" (a number would be refused before it is sent).
+    expect(/<input[^>]*name="userId"[^>]*>/.exec(html)?.[0]).not.toMatch(/type="email"/);
+    expect(text(html)).not.toMatch(/page's address|\/User\/1234/);
     expect(html).toContain('>Save<');
     expect(html).not.toContain('Turn on automatic updates');
   });

@@ -4,15 +4,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 export const MOCK_API_KEY: string;
 export const MOCK_USER_ID: string;
 
-/** A staff user as /api/user/all sends one (made up). */
-export interface MockUser {
+/** A staff user as /api/user/all sends one (made up). A type, so a test may set users of other shapes too. */
+export type MockUser = {
   Id: number;
   Email: string | null;
   Name: string;
   Active: boolean;
   ServiceAgentId: number | null;
   Role: string;
-}
+};
 export const MOCK_USERS: MockUser[];
 
 export interface MockScenario {

@@ -1,8 +1,13 @@
 // The automatic-update actions: only the owner saves, replaces, tests and disconnects the
 // ServiceMinder key and turns automatic updates on or off; the owner and the office run Sync now and
 // choose for new names; nobody else does anything. The key is sealed before it leaves the server for
-// the database, and no answer carries it back (only its last 4 characters).
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+// the database, and no answer carries it back (only its last 4 characters). The user box takes the
+// user's email (the id of the active ServiceMinder user with it is saved, never the email) or their id,
+// checked against ServiceMinder's users (the stand-in, tests/mocks/serviceminder.mjs, on a free port).
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServiceMinderMock, MOCK_USERS } from '@/tests/mocks/serviceminder.mjs';
 
 vi.mock('server-only', () => ({}));
 const state = vi.hoisted(() => ({
@@ -58,6 +63,23 @@ const { openApiKey, SEALED_SHAPE } = await import('@/lib/appointments/sync/sealK
 
 const SECRET = 'actions-test-secret-0123456789abcdefghijkl';
 const KEY = 'sm-live-looking-key-0000-1111-WXYZ';
+
+// ServiceMinder's users, for the user box: the stand-in, with this key.
+const mock = createServiceMinderMock();
+let server: http.Server;
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    if (!mock.handle(req, res)) res.writeHead(404).end();
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  process.env.SERVICEMINDER_API_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(async () => {
+  delete process.env.SERVICEMINDER_API_URL;
+  await new Promise<void>((ok) => server.close(() => ok()));
+});
+/** Every look at ServiceMinder's users. */
+const lookups = () => mock.state.calls.filter((c) => c.path === '/api/user/all');
 const as = (role: string) => {
   state.session = { state: 'ok', profile: { userId: '00000000-0000-0000-0000-00000000a001', email: null, role, fullName: 'Someone', pinLogin: false } };
 };
@@ -68,6 +90,8 @@ const form = (o: Record<string, string>) => {
 };
 
 beforeEach(() => {
+  mock.reset();
+  mock.set({ apiKey: KEY });
   state.rpcs = [];
   state.rpcError = null;
   state.upserts = [];
@@ -92,6 +116,8 @@ describe('saving the key', () => {
     state.session = { state: 'signed_out' };
     expect(await saveServiceMinderConnection(form({ apiKey: KEY, userId: '4242' }))).toMatchObject({ ok: false });
     expect(state.rpcs).toEqual([]);
+    // Nobody else's Save asks ServiceMinder anything with the key typed.
+    expect(lookups()).toEqual([]);
   });
 
   it('seals the key before it goes to the database, and answers only its last 4 characters', async () => {
@@ -106,6 +132,8 @@ describe('saving the key', () => {
     expect(openApiKey(String(args!.p_sealed), SECRET)).toBe(KEY);
     expect(args!.p_last4).toBe('WXYZ');
     expect(args!.p_user_id).toBe('4242');
+    // The id was checked against ServiceMinder's users, with the key being saved.
+    expect(lookups()).toEqual([{ path: '/api/user/all', rightKey: true, body: {} }]);
   });
 
   it('cannot be saved without the server\'s secret', async () => {
@@ -123,7 +151,15 @@ describe('saving the key', () => {
     expect(r2).toMatchObject({ ok: false });
     const r3 = await saveServiceMinderConnection(form({ apiKey: KEY, userId: '' }));
     expect(r3).toMatchObject({ ok: false });
+    // Neither an email nor a user id (a whole number from 1).
+    for (const userId of ['not a user id!', 'owner', 'owner@', '0', '12.5', '-4242', '99999999999']) {
+      expect(await saveServiceMinderConnection(form({ apiKey: KEY, userId }))).toMatchObject({
+        ok: false,
+        error: 'Type the email of the ServiceMinder user the downloads run as (a user who can see Reports, e.g. the owner), or their user id: a whole number.',
+      });
+    }
     expect(state.rpcs).toEqual([]);
+    expect(lookups()).toEqual([]);
   });
 
   // A Save tapped before the page's JavaScript loaded posts the form to this action (useActionState):
@@ -141,6 +177,88 @@ describe('saving the key', () => {
   it('the database refusing the role is the owner-only answer', async () => {
     state.rpcError = { message: 'only the owner connects ServiceMinder', code: '42501' };
     expect(await saveServiceMinderConnection(form({ apiKey: KEY, userId: '4242' }))).toMatchObject({ ok: false, error: 'Only the owner can connect ServiceMinder.' });
+  });
+});
+
+// Production, Dec 11: the owner saved a number found somewhere in ServiceMinder ("51515"), which
+// ServiceMinder does not know as a user, so no download could run. The user box takes the user's
+// email: Koala asks ServiceMinder for its users (with the key being saved, before it is sealed) and
+// saves the id of the active user with that email. Only the id is stored; the email is never stored,
+// logged or put in an answer.
+describe('the ServiceMinder user: an email or an id', () => {
+  const save = (userId: string) => saveServiceMinderConnection(form({ apiKey: KEY, userId }));
+  const savedUser = () => state.rpcs.map((r) => r.args!.p_user_id);
+
+  it("an email: the id of the active user with that email is saved, in any letter case, and never the email", async () => {
+    const r = await save('  OWNER@Example.com ');
+    expect(r).toMatchObject({ ok: true, message: 'Saved the key ending in WXYZ, as ServiceMinder user 4242 (the active user with that email). Now test the connection.' });
+    expect(savedUser()).toEqual(['4242']);
+    expect(await save('office.desk@example.com')).toMatchObject({ ok: true, message: expect.stringContaining('as ServiceMinder user 4243') });
+    expect(savedUser()).toEqual(['4242', '4243']);
+    const everything = JSON.stringify([r, state.rpcs]);
+    expect(everything).not.toMatch(/example\.com/i);
+    expect(everything).not.toContain(KEY);
+    expect(everything).not.toMatch(new RegExp(MOCK_USERS.map((u) => u.Name).join('|')));
+    expect(lookups().every((c) => c.rightKey)).toBe(true);
+  });
+
+  it('an email no active user has (none, or a user no longer active): refused in plain words, nothing saved', async () => {
+    for (const email of ['nobody@example.com', 'former.tech@example.com']) {
+      expect(await save(email)).toMatchObject({
+        ok: false,
+        error: 'ServiceMinder has no active user with that email. Check it in ServiceMinder (Control Panel, Users), or type the user id instead. Nothing was saved.',
+      });
+    }
+    expect(state.rpcs).toEqual([]);
+  });
+
+  it('an email two active users have: refused, the user id asked for, nothing saved', async () => {
+    mock.set({ users: [...MOCK_USERS, { Id: 4260, Email: 'owner@EXAMPLE.com', Name: 'Kim Duplicate', Active: true, ServiceAgentId: null, Role: 'Office' }] });
+    expect(await save('owner@example.com')).toMatchObject({
+      ok: false,
+      error: 'More than one active ServiceMinder user has that email, so Koala cannot tell which: type the user id (a whole number) instead. Nothing was saved.',
+    });
+    expect(state.rpcs).toEqual([]);
+  });
+
+  it("an email when ServiceMinder's users cannot be had: refused (there is no id to save), with why", async () => {
+    mock.set({ scenario: { down: true } });
+    expect(await save('owner@example.com')).toMatchObject({
+      ok: false,
+      error: "Koala could not look up that email in ServiceMinder, so nothing was saved: ServiceMinder is having trouble right now (HTTP 503). Try again in a minute, or type the user id (a whole number) instead.",
+    });
+    mock.set({ scenario: { down: false }, apiKey: 'sm-another-key-0000' });
+    const wrong = await save('owner@example.com');
+    expect(wrong).toMatchObject({
+      ok: false,
+      error: 'Koala could not look up that email in ServiceMinder, so nothing was saved: ServiceMinder did not accept the API key. Check it in ServiceMinder (Control Panel, API Keys) and paste it again. ServiceMinder said: "Invalid API key."',
+    });
+    expect(JSON.stringify(wrong)).not.toContain(KEY);
+    expect(state.rpcs).toEqual([]);
+  });
+
+  it("an id that is not an active user's: refused, the email asked for, nothing saved", async () => {
+    expect(await save('51515')).toMatchObject({ ok: false, error: 'ServiceMinder has no active user with id 51515: type the user\'s email instead. Nothing was saved.' });
+    expect(await save('4250')).toMatchObject({ ok: false, error: 'ServiceMinder has no active user with id 4250: type the user\'s email instead. Nothing was saved.' });
+    expect(state.rpcs).toEqual([]);
+  });
+
+  it("an id when ServiceMinder's users cannot be had (down, the key not accepted for it, an answer that cannot be read): saved as before, nothing more said", async () => {
+    for (const scenario of [{ down: true }, { notJson: true }]) {
+      mock.reset();
+      mock.set({ apiKey: KEY, scenario });
+      expect(await save('51515')).toEqual({ ok: true, message: 'Saved the key ending in WXYZ. Now test the connection.', at: expect.any(Number) });
+    }
+    // ServiceMinder not accepting the key for its users (a key it may still accept for the downloads):
+    // saved as before too; Test connection says what the key does.
+    mock.reset();
+    expect(await save('4242')).toMatchObject({ ok: true, message: 'Saved the key ending in WXYZ. Now test the connection.' });
+    expect(savedUser()).toEqual(['51515', '51515', '4242']);
+  });
+
+  it('an id with leading zeros is the same user', async () => {
+    expect(await save('004242')).toMatchObject({ ok: true });
+    expect(savedUser()).toEqual(['4242']);
   });
 });
 
@@ -274,6 +392,7 @@ describe('on a preview deployment', () => {
     answers.push(await syncNow());
     for (const a of answers) expect(a).toMatchObject({ ok: false, error: expect.stringMatching(/only on the live app/) });
     expect(state.rpcs).toEqual([]);
+    expect(lookups()).toEqual([]);
     expect(state.tests).toBe(0);
     expect(state.runs).toEqual([]);
   });
