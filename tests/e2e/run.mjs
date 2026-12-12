@@ -1170,7 +1170,8 @@ await roof.getByRole('button', { name: 'More actions' }).click();
 await roof.getByRole('menuitem', { name: 'Print or save PDF' }).click();
 check((await printedAs()) === 'Roof takeoff - 12 Elkton Rd, Newark, DE 19711, USA' && (await page.title()) === titleBefore, 'Print names the PDF after the house, then puts the page title back');
 check((await page.evaluate(() => window.__paperAtPrint)) === true, 'Print puts the report on the page with its photo painted before the print dialog opens (P1-G)');
-check((await report.count()) === 0, 'and takes it off after');
+// The report leaves on the page's next render after the print (React's update, not at once).
+check(await report.waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false), 'and takes it off after');
 
 await roof.getByRole('button', { name: 'More actions' }).click();
 await roof.getByRole('menuitem', { name: 'Copy summary' }).click();
