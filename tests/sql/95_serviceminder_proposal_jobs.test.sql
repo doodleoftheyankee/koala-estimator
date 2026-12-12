@@ -58,18 +58,24 @@ begin
   return v;
 end $$;
 
+-- "Today" is the business's day in New York, not the database's UTC date: from 7 PM to midnight in New
+-- York (the evening, UTC's next day) the UTC date is New York's tomorrow, a day not begun yet. The days a
+-- crew starts on (B, C, H, L, M) are booked from New York's today (ny0: 0, or -1 in a New York evening),
+-- so the suite reads the same whenever it runs.
+select (now() at time zone 'America/New_York')::date - current_date as ny0 \gset
+
 select pg_temp.book('9501', 'PX-501', 10, '10 Sample Court');          -- A: the attic
 select pg_temp.book('9502', 'PX-501', 30, '10 Sample Court');          -- A: the crawl space
-select pg_temp.book('9503', 'PX-503', 0, '12 Sample Court');           -- B: Crew A today
-select pg_temp.book('9504', 'PX-503', 1, '12 Sample Court', 'B');      -- B: Crew B tomorrow
-select pg_temp.book('9505', 'PX-505', 0, '14 Sample Court');           -- C: Crew A today
-select pg_temp.book('9506', 'PX-505', 1, '14 Sample Court', 'B');      -- C: Crew B tomorrow, from the same proposal
+select pg_temp.book('9503', 'PX-503', :ny0 + 0, '12 Sample Court');           -- B: Crew A today
+select pg_temp.book('9504', 'PX-503', :ny0 + 1, '12 Sample Court', 'B');      -- B: Crew B tomorrow
+select pg_temp.book('9505', 'PX-505', :ny0 + 0, '14 Sample Court');           -- C: Crew A today
+select pg_temp.book('9506', 'PX-505', :ny0 + 1, '14 Sample Court', 'B');      -- C: Crew B tomorrow, from the same proposal
 select pg_temp.book('9507', 'PX-507', 20, '16 Sample Court');          -- D
 select pg_temp.book('9508', 'PX-508', 21, '18 Sample Court');          -- E
 select pg_temp.book('9510', 'PX-510', 22, '20 Sample Court');          -- F
 select pg_temp.book('9512', 'PX-512', 23, '22 Sample Court');          -- G
-select pg_temp.book('9513', 'PX-513', -1, '24 Sample Court');          -- H: yesterday ...
-select pg_temp.book('9514', 'PX-513', 0, '24 Sample Court');           -- H: ... and today
+select pg_temp.book('9513', 'PX-513', :ny0 - 1, '24 Sample Court');          -- H: yesterday ...
+select pg_temp.book('9514', 'PX-513', :ny0 + 0, '24 Sample Court');           -- H: ... and today
 select pg_temp.book('9515', 'PX-515', 25, '26 Sample Court');          -- I: the attic
 select pg_temp.book('9516', 'PX-515', 45, '26 Sample Court');          -- I: the crawl space
 select pg_temp.book('9517', 'PX-517', 2, '28 Sample Court');           -- J: Crew A ...
@@ -247,8 +253,8 @@ end $$;
 --    cancelled day is still the job's (its day was begun), so the job is still one of two crews: Crew A's
 --    scope stays its own, never the cancelled day's.
 -- ---------------------------------------------------------------------------
-select pg_temp.book('9521', 'PX-521', 0, '32 Sample Court', 'A');      -- L: the attic, from 95016
-select pg_temp.book('9522', 'PX-521', 0, '32 Sample Court', 'B');      -- L: the crawl space, from 95017
+select pg_temp.book('9521', 'PX-521', :ny0 + 0, '32 Sample Court', 'A');      -- L: the attic, from 95016
+select pg_temp.book('9522', 'PX-521', :ny0 + 0, '32 Sample Court', 'B');      -- L: the crawl space, from 95017
 select pg_temp.sync() is not null as booked_l \gset
 select pg_temp.roots('{"9521": 95016, "9522": 95017}') is not null as roots_l \gset
 select pg_temp.apply(jsonb_build_array(
@@ -267,7 +273,7 @@ do $$ begin
   assert pg_temp.listed('9521') = '95016:root:counted,95017:root:counted', 'L: the day begun is still the job''s: ' || pg_temp.listed('9521');
   assert pg_temp.scope('9521', 'A') = 'Fiberglass Attic 1050SQFT', 'L: Crew A''s scope is still its own, never the cancelled crawl space: ' || pg_temp.scope('9521', 'A');
 end $$;
-select pg_temp.book('9523', 'PX-521', 7, '32 Sample Court', 'B');      -- L: the crawl space booked again next week
+select pg_temp.book('9523', 'PX-521', :ny0 + 7, '32 Sample Court', 'B');      -- L: the crawl space booked again next week
 select pg_temp.sync() is not null as rebooked_l \gset
 select pg_temp.roots('{"9523": 95017}') is not null as roots_l2 \gset
 do $$ begin
@@ -282,8 +288,8 @@ end $$;
 --    ServiceMinder cancels Crew A's day. It is still the job's (begun), so Crew B's scope tomorrow is its own,
 --    and Crew A's stays its own.
 -- ---------------------------------------------------------------------------
-select pg_temp.book('9524', 'PX-524', 0, '34 Sample Court', 'A');      -- M: the attic today, from 95018
-select pg_temp.book('9525', 'PX-524', 1, '34 Sample Court', 'B');      -- M: the crawl space tomorrow, from 95019
+select pg_temp.book('9524', 'PX-524', :ny0 + 0, '34 Sample Court', 'A');      -- M: the attic today, from 95018
+select pg_temp.book('9525', 'PX-524', :ny0 + 1, '34 Sample Court', 'B');      -- M: the crawl space tomorrow, from 95019
 select pg_temp.sync() is not null as booked_m \gset
 select pg_temp.roots('{"9524": 95018, "9525": 95019}') is not null as roots_m \gset
 select pg_temp.apply(jsonb_build_array(
