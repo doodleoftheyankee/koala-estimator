@@ -720,8 +720,11 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
    `select source, last_status from serviceminder_proposal_sync` (serviceminder, null: never read yet).
    Then `20261210000001_serviceminder_proposals_fixes.sql` (production already has every file
    before it: run only this one; two columns added to `serviceminder_job_choices`, views and two
-   functions made again with the same arguments, one new view; it writes no appointment, quote, job
-   or booking, and running it twice changes nothing), and check:
+   functions made again with the same arguments, two new views; it writes no appointment, quote, job
+   or booking, and running it twice changes nothing). It is bigger than the SQL Editor takes at once:
+   run it in five parts, between a fingerprint before and after and with the post-checks, exactly as
+   [docs/release/proposals-fixes/release-notes.txt](release/proposals-fixes/release-notes.txt) says
+   (every post-check must say ok). Then also check:
    `select count(*) from serviceminder_job_summary where overruled_proposal is not null or customer_links_not_read` (0);
    `select count(*) from serviceminder_job_choices where unknown_bookings <> '{}' or settled_at is not null` (0).
    Before that, on a local copy: `git fetch`, then `bash scripts/release-migrations.sh`. It builds a

@@ -1,0 +1,324 @@
+RELEASE NOTES: supabase/migrations/20261210000001_serviceminder_proposals_fixes.sql
+(branch claude/sm-proposals-followup; written Dec 12 2026)
+
+Production has every migration before this one (20261207000001_serviceminder_proposals.sql is the last
+one applied there). Run only this file, and only on the database, before the code is merged: the app
+that is live now works the same with it applied (it reads the same columns and calls the same
+functions), and the new app needs it.
+
+  File      supabase/migrations/20261210000001_serviceminder_proposals_fixes.sql
+  Size      91,200 bytes, 1,061 lines, 42 statements
+  md5       d77da6093dd02af0aa95572438d58bbb
+  sha256    249e858ddc6dfb72ee8f20ec1ce09228bc2b750e6637dffa1af5bad13cf39fe0
+  Check it: md5sum supabase/migrations/20261210000001_serviceminder_proposals_fixes.sql
+
+The files next to this one:
+  fingerprint.sql   read only: the before and after fingerprint (steps 1 and 4)
+  post-checks.sql   read only: the checks after the migration, every line must say ok (step 3)
+  crew-sweep.sql    local only: the crew leak sweep (section 6), never on production
+
+
+1. WHAT IT CHANGES
+------------------
+  - ServiceMinder's own record of which install a proposal was booked from wins over a tap the office
+    made while that record could not be read; the office's taps keep which bookings were unknown then
+    (two new columns on serviceminder_job_choices: unknown_bookings, empty for every tap made before,
+    and settled_at, empty).
+  - A change order's lines read by what their words say of the work; money words ("No charge",
+    "Waived", a rebate) never take work off the crew's card.
+  - The work written under the part "Sales" is work on the crew's card.
+  - Crews see the customer's prices and rebates on their own jobs (the owner's decision, Dec 2026):
+    every line of the proposals on their own card at its price, the rebates, discounts and other money
+    lines with their amounts (negative ones too, and those under "Sales"), each proposal's total, and
+    where a proposal counts on another job ("Counted on the job of ..."); and the items and price of
+    Koala's own quote the customer signed (the new crew_signed_quote_view). Never Koala's own costs,
+    margins, crew pay, the price approvals, the Jobs list's money, or a job the crew is not on. A line
+    ServiceMinder marks internal never reaches a crew, and a proposal whose total counts one shows no
+    total on the crew's card. A crew still writes no price.
+  - The crew's older views (crew_actuals_view, crew_job_view) become read only: signed-in users read
+    them as before, the public nothing (before, the database's defaults let anyone with the public key
+    write actuals through crew_actuals_view).
+
+  What it does to the database: 2 columns added, 2 new views (serviceminder_job_overruled, for the
+  server only; crew_signed_quote_view, read only), 5 views made again with columns only added at the
+  end, 2 functions made again with the same arguments, the grants above. It writes no row: no quote,
+  appointment, job, booking, office choice or saved part choice changes. No trigger. Running it again
+  changes nothing.
+
+  The office's "hide from crews" choices for parts on booked appointments (appointment_hidden_parts,
+  saved on the appointment import screen; production hides "Sales" and several "... Rebate" parts)
+  work on the appointment cards exactly as before. On the proposal scope they never hide a rebate,
+  a discount, a "Sales" line or any other money line: the owner asked for the pricing and rebates to
+  show. A real part of work the office hid keeps its words off the crew's proposal card, as it did
+  before this release (the proposal scope in production leaves a hidden part's lines off the card),
+  but its amount stays on the card, unnamed ("other"), so the proposal's lines still add up to the
+  total the office sees for it.
+
+
+2. BEFORE THE DAY: THE REHEARSAL (on a computer with the repository, never on production)
+-----------------------------------------------------------------------------------------
+  git fetch, then: bash scripts/release-migrations.sh
+  It builds a copy shaped like production (every migration production has, its saved part choices,
+  made-up bookings), applies this file whole, twice (the second run must change nothing), then, on a
+  second copy, does the release exactly as below: fingerprint, the five parts, post-checks (every line
+  ok), fingerprint again (only the lines in section 4 change; no row), the same schema as the whole
+  file, and the parts again changing nothing. Then every SQL test. It must end with "done".
+  Last run on this branch: done (section 7).
+
+
+3. THE STEPS ON PRODUCTION (Supabase, SQL Editor)
+-------------------------------------------------
+  Step 1. Before fingerprint. Open docs/release/proposals-fixes/fingerprint.sql, paste it all, Run.
+          Save the result (Export, CSV) as before.csv. It writes nothing.
+
+  Step 2. The migration, in five parts. The SQL Editor takes about 24,000 bytes at once and the file is
+          91,200, so it goes in parts cut only between statements (never inside one). Make them:
+            node scripts/split-migration.mjs supabase/migrations/20261210000001_serviceminder_proposals_fixes.sql /tmp/parts
+          It writes /tmp/parts/part_1.sql ... part_5.sql and prints each one's md5. They must be:
+            part_1.sql  lines    1-259   23,429 bytes  md5 09121fdb9e65b87e4ba31f07a93bc350
+            part_2.sql  lines  260-469   20,016 bytes  md5 15e9b0c9e5f6d926009c6565739b86eb
+            part_3.sql  lines  470-745   21,184 bytes  md5 e5bd16fe773f8e3e6049c1bc02f064d0
+            part_4.sql  lines  746-932   16,765 bytes  md5 dd704238b221b06e649c9c4aca09007e
+            part_5.sql  lines  933-1061   9,806 bytes  md5 9f987601804e7c311e638cbe52ad264a
+          (Put back together they are the file itself, byte for byte: the script checks it.)
+          Where the cuts are: after the view serviceminder_job_tree (part 1: the new columns, the new
+          view serviceminder_job_overruled and its grants, serviceminder_job_tree); after the comment
+          that comes before crew_serviceminder_scope_view (part 2: the job_tree comment and grants,
+          serviceminder_job_listed, _offers, _summary); part 3 is crew_serviceminder_scope_view alone;
+          part 4: its comment and grants, crew_signed_quote_view and its grants, the crew views made
+          read only, serviceminder_office_choose; part 5: serviceminder_proposals_finish.
+          Run part_1.sql, then part_2.sql, then 3, 4 and 5, each on its own (paste one part, Run, wait
+          for "Success", then the next). Each part runs as one whole: if it stops on an error nothing of
+          that part is kept. Then stop, do not skip ahead, and send the error to whoever runs the
+          release; every part is safe to run again, from part 1, once the cause is fixed. Between parts
+          the live app keeps working (every part only adds or makes things again).
+
+  Step 3. Post-checks. Open docs/release/proposals-fixes/post-checks.sql, paste it all, Run. 15 lines;
+          every line must say ok in the last column. It writes nothing. What they check:
+            1  the two new columns, with their types and the empty default
+            2  no office tap made before the release is marked (unknown bookings, settled): 0
+            3  no office tap is overruled yet: 0
+            4  the crew scope view's columns: the 8 the live app reads, in order, then the prices
+            5  the signed quote view's columns: job_id, signed_tier, label, items, price
+            6  both crew price views are security barrier views
+            7  crew_serviceminder_scope_view, crew_signed_quote_view, crew_job_view,
+               crew_actuals_view: signed-in users read them, the public nothing
+            8  no view the public or signed-in users can write
+            9  no column of the crew price views is named for a cost, margin, pay or revenue
+            10 the signed quote view reads the customer's document only, never Koala's pricing
+            11 the scope view reads no line's raw data, and keeps internal lines from crews
+            12 every table signed-in users may read has row security
+            13 the tables and views signed-in users may read are exactly the 68 the crew leak sweep went
+               over (section 6)
+            14 the 27 columns named for a cost, margin, pay or revenue that signed-in users may read are
+               exactly the swept ones (row security or the view keeps every one from crews)
+            15 the 32 functions signed-in users may call that run with their owner's rights are exactly
+               the swept ones
+          Any FAIL: stop, do not merge the code, send the result.
+
+  Step 4. After fingerprint. Run fingerprint.sql again; save as after.csv. Compare with before.csv:
+            - "schema | everything this release leaves as it is": the SAME count and md5;
+            - "rows | all tables": the SAME (if someone used Koala or an automatic update ran in
+              between, compare the "rows" lines table by table: only what they did may differ, never
+              because of the migration, which writes no row);
+            - the other "schema" lines change, and only them, as in section 4.
+
+  Step 5. Merge the code (the production deploy). The new crew app reads the new columns; the old one
+          keeps working until then.
+
+
+4. THE FINGERPRINT LINES THAT CHANGE (from the rehearsal on a production-shaped copy)
+-----------------------------------------------------------------------------------
+  The definition md5s below are those of the rehearsal's Postgres (16); production's Postgres may print
+  a view's definition differently, so there compare the columns and the grants, which must read as
+  here. Before -> after:
+  view crew_serviceminder_scope_view
+      columns job_id,proposal_id,sort,line_no,part,quantity,description,taken_off
+   -> columns job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,
+      words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,
+      counted_on_day,job_counted,total_office_only,discount
+  view crew_signed_quote_view            none -> columns job_id,signed_tier,label,items,price
+  view serviceminder_job_overruled       none -> columns job_id,proposal_id,choice_id,root_job,root_day
+  view serviceminder_job_tree            ... ,total,path -> the same, then overruled_on,overruled_on_day,overruled
+  view serviceminder_job_listed          ... ,counted_on,counted_on_day -> the same, then
+                                         overruled_on,overruled_on_day,overruled
+  view serviceminder_job_summary         ... ,links_not_read -> the same, then overruled_proposal,
+                                         overruled_on,overruled_on_day,customer_links_not_read
+  view serviceminder_job_offers          the same columns (job_id,proposal_id,kind), a new definition
+  function serviceminder_office_choose(uuid,bigint)        a new definition
+  function serviceminder_proposals_finish(uuid,jsonb)      a new definition
+  columns of serviceminder_job_choices   ..., made_at timestamp with time zone
+                                      -> the same, then unknown_bookings uuid[], settled_at timestamp with time zone
+  grants on crew_actuals_view            anon=arwdDxt,authenticated=arwdDxt,service_role=arwdDxt
+                                      -> authenticated=r,service_role=arwdDxt
+  grants on crew_job_view                the same change
+  grants on crew_signed_quote_view       none -> authenticated=r,service_role=arwdDxt
+  grants on serviceminder_job_overruled  none -> service_role=arwdDxt
+  (In the grants, r is read; arwdDxt is every right. Production may list its own admin roles' rights
+  beside these; the fingerprint shows only anon, authenticated and service_role.)
+
+
+5. WHY IT IS SAFE ON PRODUCTION AS IT IS
+---------------------------------------
+  - Every statement is "add column if not exists", "create or replace" (views keep their columns, in
+    order, and only gain new ones at the end; functions keep their arguments), a comment, or a grant
+    and revoke: running it again changes nothing (the rehearsal runs it twice, and the parts twice).
+  - No row is written, deleted or moved: the rehearsal compares every row of every table before and
+    after (md5), and the fingerprint does the same on production.
+  - Grants are deliberate: the two new views are revoked from the public and from signed-in users and
+    then granted (crew_signed_quote_view: read only to signed-in users; serviceminder_job_overruled:
+    the server only), inside the same part as the view, so the database's default "every right on a
+    new view" never holds between parts. The crew's older views lose the write rights and the
+    public's read; signed-in users keep reading them.
+  - The live app (origin/main) runs its crew queries on the migrated database as a crew member and as
+    the office (the rehearsal does it), and its first automatic update and first read of the proposals
+    change no appointment, quote, job or booking.
+
+
+6. CREW LEAK SWEEP (Dec 12 2026, this head)
+-------------------------------------------
+  How: a fresh local database with every migration (tests/sql/00_supabase_stub.sql gives it
+  production's default privileges), then every SQL test, which leaves made-up data everywhere: jobs on
+  many crews, quotes with Koala's costs and margins in them, actuals with costs, price approvals,
+  proposals with internal labor lines, blower door tests with the air sealing price. Then
+  docs/release/proposals-fixes/crew-sweep.sql run as each of the 63 crew members, signed in as that
+  person (Supabase's signed-in role and their id), listing every table and view they may select from
+  and every function they may call, and reading every column named for a cost, margin, pay, profit,
+  markup, overhead, revenue, commission or Koala's own model, every json column for such keys, and
+  every column named for a price, a total, an amount, a rebate, tax or items.
+
+  Result: nothing leaks. Across the 63 crew members: no value in any cost, margin, pay or revenue
+  column (0 of 27 such columns has a value a crew reads), no such key inside any json a crew reads,
+  no row of the price approvals, the Jobs list's money (serviceminder_job_summary,
+  serviceminder_job_listed) or another crew's job, and the customer's prices only through
+  crew_serviceminder_scope_view and crew_signed_quote_view, on their own jobs. The SQL test
+  tests/sql/9i_serviceminder_proposal_crew_prices.test.sql (section G) checks the same on every run,
+  and release review C SEC-1 (a crew never sets a price, e.g. the blower door air sealing price) keeps
+  its test in tests/sql/50_blower_door.test.sql.
+
+  The 68 tables and views a signed-in user may select from (row security, or the view's own rule,
+  decides which rows; "crews read" is the rows the 63 crew members read in all; the columns named for
+  a cost, margin, pay or revenue are listed, every one with no value for a crew):
+    access_levels                  table      crews read 0
+    app_settings                   table      crews read 126 (their blower door and load list settings; no cost key)
+    appointment_hidden_parts       table      crews read 0
+    appointment_imports            table      crews read 0
+    appointment_people             table      crews read 0
+    appointment_service_kinds      table      crews read 0
+    appointment_sync_state         table      crews read 0
+    appointments                   table      crews read 0
+    audit_log                      table      crews read 0
+    blower_door_tests              table      crews read 0  air_sealing_cost
+    code_requirements              table      crews read 0
+    coefficient_changes            table      crews read 0
+    coefficient_sets               table      crews read 0
+    coefficients                   table      crews read 0
+    crew_actuals_view              view       crews read 14 (their own actuals: hours and quantities, no cost)
+    crew_appointment_view          view       crews read 472 (their own bookings)
+    crew_availability              table      crews read 0
+    crew_booked_job_view           view       crews read 433 (their own booked days)
+    crew_job_view                  view       crews read 49 (their own jobs, no price)
+    crew_members                   table      crews read 59 (their own membership)
+    crew_serviceminder_scope_view  view       crews read 1,105 (their own cards, with the customer's prices)
+    crew_signed_quote_view         view       crews read 52 (their own jobs' signed quotes: items, price)
+    crews                          table      crews read 0  blended_hourly_cost
+    customers                      table      crews read 0
+    deviation_flags                table      crews read 0  model_value
+    estimate_areas                 table      crews read 0
+    estimate_lines                 table      crews read 0  cost, model_cost, model_hours, model_qty, unit_cost
+    estimate_options               table      crews read 0  direct_cost, loaded_cost, margin_pct, model_price
+    estimate_rebates               table      crews read 0
+    estimates                      table      crews read 0  model_total_price, pricing_snapshot, pricing_snapshot_hash
+    followup_enrollments           table      crews read 0
+    followup_sequences             table      crews read 0
+    followup_steps                 table      crews read 0
+    followup_variant_stats         table      crews read 0
+    job_actuals                    table      crews read 0  actual_labor_cost, actual_material_cost, actual_other_cost
+    job_bookings                   table      crews read 0
+    job_types                      table      crews read 0
+    jobs                           table      crews read 0  revenue
+    labor_roles                    table      crews read 0  hourly_cost
+    lead_score_models              table      crews read 0
+    lead_sources                   table      crews read 0  cost_per_lead
+    leads                          table      crews read 0
+    learning_runs                  table      crews read 0
+    materials                      table      crews read 0  cost_per_unit
+    messages                       table      crews read 0
+    opt_outs                       table      crews read 0
+    photo_analyses                 table      crews read 0  cost_usd
+    photo_corrections              table      crews read 0
+    photos                         table      crews read 0
+    price_approvals                table      crews read 0  loaded_cost, model_price
+    products                       table      crews read 0
+    profiles                       table      crews read 63 (their own)
+    properties                     table      crews read 0
+    quote_events                   table      crews read 0
+    quotes                         table      crews read 0  snapshot
+    rebate_programs                table      crews read 0
+    roof_lookups                   table      crews read 0
+    serviceminder_job_listed       view       crews read 0
+    serviceminder_job_offers       view       crews read 0
+    serviceminder_job_summary      view       crews read 0  sold_total
+    serviceminder_proposal_lines   table      crews read 0
+    serviceminder_proposal_sync    table      crews read 0
+    serviceminder_proposal_urls    table      crews read 0
+    serviceminder_proposals        table      crews read 0
+    sync_mutations                 table      crews read 23 (their own phone's saves: status only)
+    tier_templates                 table      crews read 0
+    weekly_reports                 table      crews read 0
+    win_models                     table      crews read 0
+  Every table has row security. No view can be written by the public or a signed-in user.
+
+  The 43 functions a signed-in user may call (trigger functions left out):
+    Run with their owner's rights (32), each checked:
+      refuse anyone but the owner or the office, or the owner alone:
+        appointment_sync_set_auto(boolean), import_appointments(jsonb,jsonb), link_job_quote(uuid,uuid),
+        unlink_job_quote(uuid), split_job_booking(uuid,uuid), serviceminder_office_choose(uuid,bigint),
+        serviceminder_office_remove(uuid,uuid), serviceminder_disconnect(),
+        serviceminder_save_connection(text,text,text), promote_coefficient_set(uuid,text),
+        reject_coefficient_set(uuid,text), rollback_coefficient_set(uuid,text)
+      a crew's own work, giving back a status only (never a price or a cost):
+        crew_set_job_status(uuid,job_status) (its own job: id, status, start and completion times),
+        sync_job_actuals(uuid,uuid,jsonb) (its own job: status and a row count),
+        sync_blower_door_test(uuid,jsonb) (status and id; a price a crew sends is not kept: SEC-1)
+      blower_door_context(uuid,uuid): the tests on a job the person may see; for a crew, no price
+      link_appointment_estimate(uuid,uuid): owner, office and estimators only; a yes or no
+      log_event(text,text,text,jsonb): writes an audit line as the person; gives back nothing
+      yes or no answers about the person or a job, no figure: auth_role(), has_role(user_role[]),
+        is_crew_job(uuid), can_edit_estimate(uuid), can_record_blower_door(uuid,uuid),
+        can_see_blower_door(uuid,uuid), estimator_can_see_customer(uuid), job_actuals_locked(uuid),
+        booking_after_work(uuid,appointments), may_manage_coefficients(),
+        schedule_follows_serviceminder(), serviceminder_estimator_contact(text),
+        serviceminder_links_read(), serviceminder_updates_read()
+    Run with the person's own rights (11: row security applies, they read nothing a crew cannot):
+      appointment_crew_notes(text), appointment_crew_text(text), booking_crew_card(appointments),
+      booking_day_list(appointments), booking_is_active(appointments), business_time_zone(),
+      crew_notes_without_prices(text), crew_text_without_prices(text), serviceminder_crew_text(text),
+      serviceminder_quantity_words(text), sync_upsert_estimate(uuid,integer,jsonb)
+  The post-checks (step 3, lines 13 to 15) check on production that these lists are exactly what a
+  signed-in user can reach there, so the sweep covers production too.
+
+  Outside the database (checked by the unit tests and the end-to-end run): the crew's jobs API
+  (app/api/crew/jobs) passes on only these two views' prices for the crew's own jobs, the phone's
+  offline copy keeps only what that API sent and opens a job only for the person it was saved for,
+  and the crew screens show the customer's prices and rebates and never a cost.
+
+
+7. THE CHECKS ON THIS HEAD (Dec 12 2026)
+----------------------------------------
+  origin/main      a0fcf51, already merged (nothing new to merge)
+  typecheck        pass
+  lint             pass (0 problems)
+  vitest           218 files, 3,814 tests passed
+  test:db          all 40 SQL test files passed
+  release-migrations.sh   done: the first run wrote no appointment, quote, job or booking; the second
+                   run changes nothing (schema, rows, grants identical); main's crew queries run as a
+                   crew member and as the office; the first update and the first read of the
+                   proposals change nothing; the release in five parts: every post-check ok, the
+                   fingerprint the same but for the lines in section 4, no row changed, the same
+                   schema and grants as the whole file, and the parts again change nothing; then
+                   every SQL test passed on that database.
+  e2e (scripts/e2e.sh)    123 steps, 1,220 checks ok, 0 failed, console errors: none
+  Privacy          the diff against origin/main holds no customer name, address, phone or email
+                   (made-up ones only: "Invented Lane", 555 numbers), no key, no ServiceMinder user id
+                   and no AI model name.
