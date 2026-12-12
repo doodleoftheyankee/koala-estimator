@@ -51,6 +51,19 @@ export const proposalUseForm = z.object({
 });
 
 /** The office takes its own choice off a booked job (serviceminder_office_remove). */
+/**
+ * What the office reads once its tap (serviceminder_office_choose) is saved. While Koala could not read
+ * which proposal one of the customer's other installs was booked from (links_unknown), ServiceMinder's
+ * record may still overrule the tap once an update reads it: never "every update keeps your choice" then.
+ */
+export function proposalSavedWords(proposalId: number | null, saved: unknown): string {
+  if (proposalId === null) return 'Saved: no proposal for this job. The Jobs list stops asking.';
+  const linksUnknown = !!saved && typeof saved === 'object' && (saved as { links_unknown?: unknown }).links_unknown === true;
+  return linksUnknown
+    ? 'Saved: this proposal is used for this job. The crew sees its scope after their next sync. Koala could not read which proposal this customer’s other install was booked from: if ServiceMinder says it was booked from this one, its record wins once an update reads it, and this job asks again.'
+    : 'Saved: this proposal is used for this job. The crew sees its scope after their next sync, and every update keeps your choice.';
+}
+
 export const proposalRemoveForm = z.object({
   job_id: uuidField('Job'),
   choice_id: uuidField('Choice'),

@@ -3,9 +3,10 @@
 -- the server), never with a cost; on booked jobs by ServiceMinder's own record (the proposal each
 -- booking was booked from, serviceminder_roots_apply) or the office's one tap (two accepted and none
 -- named: possible, the office chooses), the office's choices kept by every update; who reads what (owner and office everything; an estimator the proposals of the
--- customers of their own estimate visits, never the customer's link; a crew only the scope of its
--- own jobs, through crew_serviceminder_scope_view: part, quantity and description, no price, the
--- hidden lines left out). The owner's sample numbers (a 4,510.00 proposal: fiberglass, removal,
+-- customers of their own estimate visits, never the customer's link; a crew only what was sold on its
+-- own jobs, through crew_serviceminder_scope_view: the work on its card (part, quantity, description)
+-- and, since the owner's decision of Dec 2026, every line at the customer's price, rebates as negative
+-- lines, and each proposal's total; never a cost or the customer's link). The owner's sample numbers (a 4,510.00 proposal: fiberglass, removal,
 -- air sealing, closed cell, rebates and Sales lines) with made-up customers, streets and 555
 -- numbers. No quote, appointment or job row changes (md5 of every row before and after). Every id
 -- here is new; the bookings are on a source of their own (serviceminder.prtest), 5 to 50 days ahead.
@@ -357,18 +358,36 @@ begin
     'a crew reads no proposal, line, link, job''s proposals, offer, sold price or status';
   begin perform 1 from serviceminder_job_tree; assert false, 'a crew read the private view';
   exception when insufficient_privilege then null; end;
-  -- Its own job's scope: part, quantity, description; the rebates and Sales lines, the open change order and other jobs left out.
+  -- The work on its own job's card (the first columns): part, quantity, description; the Sales line of work; the rebates
+  -- and the Sales line about money are no work (they come with their prices, below); the open change order and other
+  -- jobs left out.
   assert (select string_agg(part || ' | ' || coalesce(description, '-'), '; ' order by sort, proposal_id, line_no) from crew_serviceminder_scope_view
            where job_id = pg_temp.job_of('9201'))
-       = 'Fiberglass | Install fiberglass blown-in to R-49 1050SQFT; Insulation Removal and Disposal | Remove and dispose of the old attic insulation 1050SQFT; Home Air Sealing | Seal the attic bypasses and top plates; Closed Cell 2" LP | Closed cell foam on the basement rim joists 130LNFT; Closed Cell 2" LP | Closed cell foam on the crawl space walls 210SQFT; Baffles | Baffles at every rafter bay; Closed Cell 2" LP | Extra rim joists 20LNFT',
-    'crew A reads the scope sold on its job: no rebate, no Sales line, nothing not accepted';
+       = 'Fiberglass | Install fiberglass blown-in to R-49 1050SQFT; Insulation Removal and Disposal | Remove and dispose of the old attic insulation 1050SQFT; Home Air Sealing | Seal the attic bypasses and top plates; Sales | Baffle attic space at the eaves; Closed Cell 2" LP | Closed cell foam on the basement rim joists 130LNFT; Closed Cell 2" LP | Closed cell foam on the crawl space walls 210SQFT; Baffles | Baffles at every rafter bay; Closed Cell 2" LP | Extra rim joists 20LNFT',
+    'crew A reads the scope sold on its job: the baffles under Sales, no rebate, no Sales money line, nothing not accepted';
   assert (select count(*) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9203')) = 0, 'never another crew''s job';
-  select string_agg(concat_ws(' ', v.part, v.description), ' ') into t from crew_serviceminder_scope_view v;
-  assert t !~ '\$' and t !~ '(2700|1600|1850|4510|4930|1100|1200|\.00|(^|\s)-[0-9])' and t !~* '(price|total|cost|https|customer)',
-    'no price, total, cost, link or customer anywhere in what a crew reads: ' || t;
+  -- The customer's prices with it (the owner's decision, Dec 2026): every counted line at its price, the rebates and the
+  -- Sales line about money as negative lines, each proposal's total; the proposals counted on the job add up to the sold
+  -- price the office reads (4,930.00). The words never carry an amount, a cost, the customer's link or the customer.
+  select string_agg(concat_ws(' ', v.part, v.description, v.item, v.words, v.title, v.service_name), ' ') into t from crew_serviceminder_scope_view v;
+  assert t !~ '\$' and t !~ '(2700|1600|1850|4510|4930|1100|1200|\.00|(^|\s)-[0-9])' and t !~* '(cost|https|customer)',
+    'no amount, cost, link or customer in the words a crew reads: ' || t;
+  assert (select string_agg(item || ' ' || line_total, '; ' order by line_no) from crew_serviceminder_scope_view
+           where job_id = pg_temp.job_of('9201') and proposal_id = 70001 and kind = 'money')
+       = 'Air Seal Rebate -900.00; R-30 Rebate -1100.00; Rim Joist Rebate -200.00; Foundation Wall Rebate -600.00; Sales -700.00',
+    'the rebates and the Sales line about money at their prices, as negative lines';
+  assert (select string_agg(item || ' ' || line_total, '; ' order by line_no) from crew_serviceminder_scope_view
+           where job_id = pg_temp.job_of('9201') and proposal_id = 70001 and kind = 'work')
+       = 'Fiberglass 2700.00; Insulation Removal and Disposal 1600.00; Home Air Sealing 1850.00; Sales 60.00; Closed Cell 2" LP 600.00; Closed Cell 2" LP 1200.00',
+    'the work at its prices';
+  assert (select sum(x.total) from (select distinct proposal_id, total from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201') and counted_here) x) = 4930.00
+     and (select min(job_counted) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201')) = 3,
+    'the three proposals counted on the job, at their totals, add up to the sold price the office reads';
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
-           where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view') = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off',
-    'the crew view''s columns: no money column';
+           where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view')
+       = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,counted_on_day,job_counted,'
+         || 'total_office_only,discount',
+    'the crew view''s columns: the work first, as older app code reads it; the customer''s prices appended; no cost, margin or link column';
   assert (select quantity from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201') and proposal_id = 70001 and line_no = 0) = 1, 'the line''s quantity';
 end $$;
 select set_config('request.jwt.claim.sub', :'crewb', false);
@@ -378,14 +397,24 @@ end $$;
 reset role;
 select set_config('request.jwt.claim.sub', '', false);
 
--- The office's choice of a part hidden from crews applies; a description's price with cents is taken out.
+-- The office's choice of a part of work hidden from crews applies (crew A reads it); a description's price with
+-- cents is taken out.
 insert into appointment_hidden_parts (name, hidden) values ('Home Air Sealing', true) on conflict (name) do update set hidden = excluded.hidden;
+set role authenticated;
+select set_config('request.jwt.claim.sub', :'crewa', false);
 do $$ begin
-  assert (select count(*) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201') and part = 'Home Air Sealing') = 0, 'a part the office hides is left out';
+  assert (select count(*) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201') and part = 'Closed Cell 2" LP') = 3, '(crew A reads its job)';
+  assert (select count(*) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201') and part = 'Home Air Sealing') = 0
+     and (select count(*) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201') and (item = 'Home Air Sealing' or words ~ 'attic bypasses')) = 0,
+    'a part of work the office hides is left out, its words too';
+  assert (select count(*) from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201') and kind = 'other' and line_total = 1850.00) = 1,
+    'its amount stays on the card (the lines still add up to the total)';
   assert serviceminder_crew_text('Fiberglass 2700.00 over 1050SQFT ($2,700), -1,100.00 off') = 'Fiberglass over 1050SQFT, off',
     'amounts with cents and $ amounts taken out, quantities kept: ' || serviceminder_crew_text('Fiberglass 2700.00 over 1050SQFT ($2,700), -1,100.00 off');
   assert serviceminder_crew_text('R-49 at 5.5 in, 12/31') = 'R-49 at 5.5 in, 12/31', 'R-values, inches and dates kept';
 end $$;
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
 delete from appointment_hidden_parts where name = 'Home Air Sealing';
 
 -- ---------------------------------------------------------------------------
@@ -459,6 +488,8 @@ end $$;
 
 -- ---------------------------------------------------------------------------
 -- 6. Running the migration again changes nothing; still no quote, appointment, job or booking changed
+--    (20261207000001 is in production and never runs again: the fixes on top of it,
+--    20261210000001_serviceminder_proposals_fixes.sql, are what a release runs, so they run again here)
 -- ---------------------------------------------------------------------------
 create function pg_temp.pr_state() returns text language sql as $$
   select concat_ws(' | ',
@@ -479,7 +510,7 @@ create function pg_temp.pr_state() returns text language sql as $$
     (select count(*)::text from audit_log))
 $$;
 select set_config('pr.before', pg_temp.pr_state(), false);
-\ir ../../supabase/migrations/20261207000001_serviceminder_proposals.sql
+\ir ../../supabase/migrations/20261210000001_serviceminder_proposals_fixes.sql
 do $$ begin
   assert pg_temp.pr_state() = current_setting('pr.before'), 'running the migration again changes nothing (columns, grants, RLS, policies, functions, rows, audit log)';
   assert pg_temp.rows_md5() = current_setting('pr.rows'), 'no quote, appointment, job or booking changed (md5 of every row)';

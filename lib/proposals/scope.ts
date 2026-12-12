@@ -1,12 +1,13 @@
 // The scope sold in ServiceMinder as a crew reads it (crew_serviceminder_scope_view, then the crew
-// app): each line's part, how much, and what to do, never a price. The view takes prices out first
-// (serviceminder_crew_text); every text goes through the same rule again here, on the server and on
-// the phone: an amount with cents ("2700.00", "-1,100.00") taken out, then the app's price stripper
-// (lib/jobs/crew.ts withoutPrices: a $ amount, a bracketed note with a $ in it). How much comes from
-// the line's words when they say it ("1050SQFT", "130 LNFT", "2 bags"), else from its quantity when
-// that is more than one. Pure; works on the phone.
+// app): each line's part, how much, and what to do. Its words never carry an amount: a line's price
+// reaches the crew in its own field (the customer's prices, lib/jobs/crewPrices.ts). The view takes
+// amounts out of the words first (serviceminder_crew_text); every text goes through the same rule
+// again here, on the server and on the phone: an amount with cents ("2700.00", "-1,100.00") taken
+// out, then the app's price stripper (lib/jobs/crew.ts withoutPrices: a $ amount, a bracketed note
+// with a $ in it). How much comes from the line's words when they say it ("1050SQFT", "130 LNFT",
+// "2 bags"), else from its quantity when that is more than one. Pure; works on the phone.
 import { num } from '@/lib/format';
-import { scopeWords, type SoldScopeLine } from '@/lib/jobs/crew';
+import { isScopeWork, scopeWords, type SoldScopeLine } from '@/lib/jobs/crew';
 
 // The crew app's wire format (lib/jobs/crew.ts) holds the rule itself, so the two never part.
 export { scopeWords, type SoldScopeLine };
@@ -41,9 +42,12 @@ export function scopeQuantity(l: { quantity: number | null; description: string 
   return null;
 }
 
-/** The items of work for a job card's line, each once: never what a change order took off. */
+/**
+ * The items of work for a job card's line, each once: never what a change order took off, nor its note
+ * beside the work, nor a line about money (a rebate, a discount) or a line of work taken off.
+ */
 export function scopeParts(lines: readonly SoldScopeLine[]): string[] {
-  return [...new Set(lines.filter((l) => !l.takenOff).map((l) => l.part).filter(Boolean))];
+  return [...new Set(lines.filter((l) => !l.takenOff && !l.changed && (l.kind === undefined || l.kind === 'work')).map((l) => l.part).filter(Boolean))];
 }
 
 /**
@@ -51,8 +55,9 @@ export function scopeParts(lines: readonly SoldScopeLine[]): string[] {
  * line per item, "Fiberglass: 1,050 sq ft. Install fiberglass blown-in ...". Null with none.
  */
 export function scopeSummary(lines: readonly SoldScopeLine[]): string | null {
-  if (!lines.length) return null;
-  const each = lines.map((l) => {
+  const work = lines.filter(isScopeWork);
+  if (!work.length) return null;
+  const each = work.map((l) => {
     const qty = scopeQuantity(l);
     return `- ${[l.part, qty].filter(Boolean).join(': ')}${l.description ? `. ${l.description}` : ''}`;
   });

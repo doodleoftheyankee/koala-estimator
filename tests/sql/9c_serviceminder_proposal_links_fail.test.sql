@@ -201,7 +201,7 @@ do $$ begin
   assert pg_temp.board() = 'being read 0, links being read 0, links not read 0, asking 0, sold 3', 'D: ServiceMinder''s record: ' || pg_temp.board();
   assert pg_temp.state('PD01') = '660101:root:counted | 4510.00 | Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | '
        || 'Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | '
-       || 'Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT',
+       || 'Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT',
     'D: PD01 the sample, 4,510.00: ' || pg_temp.state('PD01');
   assert pg_temp.state('PD02') = '660102:office:counted | 1900.00 | Fiberglass Attic 800SQFT', 'D: PD02 (booked by hand) keeps the office''s choice';
   assert pg_temp.state('PD03') = '660103:root:counted | 1200.00 | Closed Cell 2" LP Crawl space walls 210SQFT', 'D: PD03: ' || pg_temp.state('PD03');

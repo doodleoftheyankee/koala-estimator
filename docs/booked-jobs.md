@@ -193,8 +193,18 @@ afternoon). A quote the crew already entered area actuals against cannot be unli
 
 ## The crew app
 
+**Prices on the crew's phone.** Crews see the customer's prices on their own jobs: what was sold in
+ServiceMinder, line by line with the rebates as minus amounts and each proposal's total (see
+docs/serviceminder-sync.md), and, on a job with Koala's own quote, each item the customer signed
+for and the price signed (a price change the estimator made shows as its own line). Koala's own
+costs, margins, crew pay, the price approvals, the money on the Jobs list and any job the crew is
+not on stay with the owner and the office, and a crew can never change a price. A booking's own
+words (its notes, parts and answers) still show no dollar amounts, and the parts the office hides
+from crews on **Schedule → Import** stay hidden on the booking.
+
 - One card per house, with what the booking says (service, parts with how many, flash message,
-  notes, answers), never a price; the signed scope once a quote is linked. A job of several bookings
+  notes, answers; no dollar amounts in its words); the signed scope once a quote is linked, with
+  its items and the price the customer signed. A job of several bookings
   (a day booked on its own, or a second crew) shows what each one says under its day; a crew reads
   its own crew's bookings (and those with no crew) and sees its own first. The load list gives a
   booked job's parts for the day from that day's booking.

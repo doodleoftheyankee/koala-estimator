@@ -484,7 +484,7 @@ function ToolBody({ profile, context, initial }: { profile: CachedProfile; conte
 
         <TierTable e={e} />
 
-        {/* ------------------------------------------------------------ cost cap (not for crews: they never see prices) */}
+        {/* ------------------------------------------------------------ cost cap (not for crews: a crew never sets the air sealing price, SEC-1) */}
         {program?.costCapPct != null && !crew ? (
           <section aria-labelledby="bd-cost" className="plate p-4">
             <h2 id="bd-cost" className="sign-label text-ink [--sign-size:14px]">

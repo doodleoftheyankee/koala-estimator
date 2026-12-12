@@ -8,7 +8,8 @@
 //    (its scope), notes and answers the booking gives, no areas, and the office's notes.
 //
 // Every text goes through the app's price stripper again here (the view did it first), and the
-// crew never learns a crew id, a price or the revenue. Pure.
+// crew never learns a crew id or the revenue (the customer's prices come with the scope and the signed quote,
+// lib/jobs/crewPrices.ts). Pure.
 import { z } from 'zod';
 import { customFieldsInput, minutesOrNull } from '@/lib/appointments/wire';
 import { parseCrewPart } from '@/lib/appointments/plan';

@@ -3,7 +3,7 @@
 //    fieldAppointmentSchema, built from appointments rows by fieldAppointmentRowSchema;
 //  - GET /api/crew/appointments (the crew's installs, cached on the crew phone):
 //    crewAppointmentSchema, built from crew_appointment_view rows by crewAppointmentRowSchema.
-// Crews never see money: the view takes $ amounts out (crew_text_without_prices,
+// A booking's words reach crews with no $ amounts: the view takes them out (crew_text_without_prices,
 // crew_notes_without_prices), and every crew text is put through the app's copy of the stripper
 // again here, both when the server reads the view and when the phone reads the response. No key in
 // the crew format names a price, cost, revenue or margin, and custom answers travel as

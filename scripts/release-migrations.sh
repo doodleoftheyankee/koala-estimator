@@ -2,23 +2,31 @@
 # Usage: bash scripts/release-migrations.sh (Postgres 16 on socket /tmp/kpg port 5499; edit PG/url for another server).
 # Release step 3: the migrations this branch adds to origin/main (every file in supabase/migrations
 # that origin/main does not have) on a production-shaped database (the test stub, which has
-# production's default privileges since review B database-B5, plus the migrations on origin/main),
-# in order, twice; the second run must change nothing. Production's bookings came in (the CSV
-# import) before booked jobs (20261205000001_booked_jobs.sql), whose backfill makes their jobs. So
-# bookings shaped like production's (8 installs on one crew, 2 estimate visits; made-up people) go
-# in after main's migrations before booked jobs. Main's migrations from booked jobs on (when main
-# has booked jobs) run after them, with this branch's, in order, twice: the release applies them in
-# that order (skipping those an earlier release applied, which a second run shows changes nothing).
+# production's default privileges since review B database-B5, plus every migration on origin/main:
+# production has them all applied), in order, twice; the second run must change nothing. Production's
+# bookings came in (the CSV import) before booked jobs (20261205000001_booked_jobs.sql), whose
+# backfill makes their jobs. So bookings shaped like production's (8 installs on one crew, 2 estimate
+# visits; made-up people), with the office's saved part choices as production has them ("Sales" and
+# three rebates hidden from crews, three parts shown), go in after main's migrations before booked jobs, and main's migrations from
+# booked jobs on go in after them, once, as production ran them (a migration production has is never
+# run again: 20261207000001_serviceminder_proposals.sql is applied in production and the fixes on top
+# of it, 20261210000001_serviceminder_proposals_fixes.sql, add columns to the office's choices and
+# append columns to its views, so running it
+# again after them is no release's step). Then this branch's migrations, in order, twice.
 # Then origin/main's code against the migrated database: crew_job_view keeps every column main
 # reads, in the same order (columns are only appended), and main's crew app queries run on it as a
 # crew member and as the office. The checks the release runs on production after the migration are
-# run here too (8 jobs, one per booked install, every appointment and quote row the same, md5 for
-# md5; with ServiceMinder not connected yet, none of them is being read, asks or is sold). Then the
+# run here too (8 jobs, one per booked install, every appointment, quote, job and booking row the
+# same, md5 for md5; with ServiceMinder not connected yet, none of them is being read, asks or is sold). Then the
 # first automatic update from ServiceMinder over those bookings, as the server runs it
 # (rolled back): the same bookings change no appointment and no job; and its first read of the
 # proposals (rolled back): the proposal ServiceMinder says the first install was booked from is on that
-# job, at its total, and no appointment, quote or job changes. Then every SQL test on that database
-# (the made-up bookings taken out first). Every database made here is dropped.
+# job, at its total, and no appointment, quote or job changes. Then the release exactly as production
+# gets it (docs/release/proposals-fixes/release-notes.txt), on a second copy: the fingerprint, the
+# migration in parts (scripts/split-migration.mjs), the post-checks (every line ok), the fingerprint
+# again (nothing else changed, no row), the same schema as the whole file's, and the parts again
+# changing nothing. Then every SQL test on the first database (the made-up bookings taken out first).
+# Every database made here is dropped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${OUT:-$(mktemp -d)}"
@@ -26,7 +34,8 @@ mkdir -p "$OUT"
 PG="postgresql://postgres@/postgres?host=/tmp/kpg&port=5499"
 url() { echo "postgresql://postgres@/$1?host=/tmp/kpg&port=5499"; }
 A=koala_rel_mig_a
-cleanup() { psql "$PG" -qtc "drop database if exists $A" >/dev/null; }
+B=koala_rel_mig_b
+cleanup() { psql "$PG" -qtc "drop database if exists $A" >/dev/null; psql "$PG" -qtc "drop database if exists $B" >/dev/null; }
 trap cleanup EXIT
 cleanup
 MAIN_MIGS=$(git ls-tree --name-only origin/main supabase/migrations/ | sort)
@@ -36,14 +45,17 @@ if [ -z "$NEW" ]; then echo "No migration here that origin/main does not have.";
 BOOKED=supabase/migrations/20261205000001_booked_jobs.sql
 MAIN_BEFORE=$(for f in $MAIN_MIGS; do if [[ "$f" < "$BOOKED" ]]; then echo "$f"; fi; done)
 MAIN_AFTER=$(for f in $MAIN_MIGS; do if [[ ! "$f" < "$BOOKED" ]]; then echo "$f"; fi; done)
-# What the release applies, in order: main's from booked jobs on, then this branch's ("<file> main"
-# or "<file> here").
-RUN=$({ for f in $MAIN_AFTER; do echo "$f main"; done; for f in $NEW; do echo "$f here"; done; } | sort)
+# What the release applies, in order: this branch's ("<file> here"); production has main's.
+RUN=$(for f in $NEW; do echo "$f here"; done | sort)
 
 apply_file() { psql "$(url "$1")" -q -v ON_ERROR_STOP=1 -f "$2" >/dev/null; }
 apply_main_file() { git show "origin/main:$2" > "$OUT/main-$(basename "$2")"; apply_file "$1" "$OUT/main-$(basename "$2")"; }
 apply_main() {
   for f in $MAIN_BEFORE; do apply_main_file "$1" "$f"; done
+}
+# Main's from booked jobs on, once, after production's bookings: production's database as it is.
+apply_main_after() {
+  for f in $MAIN_AFTER; do echo "  production has: $f (origin/main's)"; apply_main_file "$1" "$f"; done
 }
 # The release's migrations ($RUN) on $1, "$2 run" in the log. Main's crew_job_view is read once
 # main's migrations are in, before this branch's first one.
@@ -69,14 +81,22 @@ snapshot() {
 view_cols() { q "$1" "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema = 'public' and table_name = '$2'"; }
 
 names() { echo $1 | xargs -rn1 basename | tr '\n' ' ' | sed 's/ $//'; }
-MAIN_RUN=; if [ -n "$MAIN_AFTER" ]; then MAIN_RUN="origin/main's $(names "$MAIN_AFTER") and "; fi
-echo "== A: stub + origin/main's migrations before booked jobs ($(echo $MAIN_BEFORE | wc -w) files), production's bookings (made up), then twice, in order: $MAIN_RUN$(echo $NEW | wc -w) new: $(names "$NEW")"
-psql "$PG" -qtc "create database $A" >/dev/null
-apply_file $A tests/sql/00_supabase_stub.sql
-apply_main $A
-# Production's bookings, made up: 8 installs on one crew in December, 2 estimate visits (one with no
-# contact id), a removed install (never a job). Not imported: written as origin/main's import left them.
-q $A "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-0000-0000-0000-00000000fca1', 'Release Crew A', 2, 35);
+MAIN_RUN=; if [ -n "$MAIN_AFTER" ]; then MAIN_RUN=", then origin/main's $(names "$MAIN_AFTER")"; fi
+echo "== A: stub + origin/main's migrations before booked jobs ($(echo $MAIN_BEFORE | wc -w) files), production's bookings (made up)$MAIN_RUN; then twice, in order, $(echo $NEW | wc -w) new: $(names "$NEW")"
+md5s() {
+  q "$1" "select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a" && q "$1" "select md5(coalesce(string_agg(row_to_json(x)::text, ',' order by x.id), '')) from quotes x"
+  if [ -n "$(q "$1" "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
+    q "$1" "select md5(coalesce(string_agg(row_to_json(j)::text, ',' order by j.id), '')) from jobs j" && q "$1" "select md5(coalesce(string_agg(row_to_json(b)::text, ',' order by b.appointment_id), '')) from job_bookings b"
+  fi
+}
+# A production-shaped copy in database $1 (A here; B for the release in parts, below).
+make_copy() {
+  psql "$PG" -qtc "create database $1" >/dev/null
+  apply_file $1 tests/sql/00_supabase_stub.sql
+  apply_main $1
+  # Production's bookings, made up: 8 installs on one crew in December, 2 estimate visits (one with no
+  # contact id), a removed install (never a job). Not imported: written as origin/main's import left them.
+  q $1 "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-0000-0000-0000-00000000fca1', 'Release Crew A', 2, 35);
       insert into appointments (source, external_id, external_contact_id, service, kind, status, starts_at, customer_name, phone, street, city, state, zip, crew_id, content_hash)
       select 'serviceminder', (90000000 + n)::text, (80000000 + n)::text, 'Attic Insulation', 'install', 'scheduled',
              timestamptz '2026-12-01 14:00:00+00' + (n - 1) * interval '3 days' + interval '6 days' * (n / 8),
@@ -86,15 +106,21 @@ q $A "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-
       insert into appointments (source, external_id, external_contact_id, service, kind, status, starts_at, customer_name, phone, street, city, state, zip, crew_id, content_hash)
       values ('serviceminder', '90000101', '80000101', 'Home Evaluation', 'estimate', 'scheduled', '2026-12-01 15:00:00+00', 'Release Visit 1', '555-010-0151', '51 Example Rd', 'Newark', 'DE', '19801', null, 'release-v1'),
              ('serviceminder', '90000102', null, 'Home Evaluation', 'estimate', 'scheduled', '2026-12-23 15:00:00+00', 'Release Visit 2', '555-010-0152', '52 Example Rd', 'Newark', 'DE', '19801', null, 'release-v2'),
-             ('serviceminder', '90000103', '80000103', 'Attic Insulation', 'install', 'removed', '2026-12-05 14:00:00+00', 'Release Removed', '555-010-0153', '53 Example Rd', 'Newark', 'DE', '19801', '00000000-0000-0000-0000-00000000fca1', 'release-r1')" >/dev/null
-md5s() { q "$1" "select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a" && q "$1" "select md5(coalesce(string_agg(row_to_json(x)::text, ',' order by x.id), '')) from quotes x"; }
+             ('serviceminder', '90000103', '80000103', 'Attic Insulation', 'install', 'removed', '2026-12-05 14:00:00+00', 'Release Removed', '555-010-0153', '53 Example Rd', 'Newark', 'DE', '19801', '00000000-0000-0000-0000-00000000fca1', 'release-r1');
+      -- The office's saved part choices as production has them (part names only, from the import screen).
+      insert into appointment_hidden_parts (name, hidden) values
+        ('Sales', true), ('Air Seal Rebate', true), ('R-30 Rebate', true), ('Rim Joist Rebate', true),
+        ('Fiberglass', false), ('Home Air Sealing', false), ('Attic-Hatch Master', false)" >/dev/null
+  apply_main_after $1
+}
+make_copy $A
 MD5_MAIN=$(md5s $A)
 snapshot $A 0-main
 MAIN_VIEW=
 apply_run $A first
 snapshot $A 1-first
-if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE FIRST RUN WROTE AN APPOINTMENT OR A QUOTE"; exit 1; fi
-echo "  the first run wrote no appointment and no quote (md5 of every row of each, before and after)"
+if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE FIRST RUN WROTE AN APPOINTMENT, A QUOTE, A JOB OR A BOOKING"; exit 1; fi
+echo "  the first run wrote no appointment, quote, job or booking (md5 of every row of each, before and after)"
 if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
   echo "  the checks the release runs on production after the migration (expected: 8, 8, 8, 0, 0):"
   q $A "select 'jobs: ' || count(*) from jobs"
@@ -125,7 +151,7 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
 fi
 apply_run $A second
 snapshot $A 2-second
-if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE SECOND RUN WROTE AN APPOINTMENT OR A QUOTE"; exit 1; fi
+if [ "$(md5s $A)" != "$MD5_MAIN" ]; then echo "  THE SECOND RUN WROTE AN APPOINTMENT, A QUOTE, A JOB OR A BOOKING"; exit 1; fi
 for k in schema.sql data.txt grants.txt; do
   if cmp -s "$OUT/1-first.$k" "$OUT/2-second.$k"; then echo "  second run changes nothing: $k identical ($(wc -l < "$OUT/2-second.$k") lines)"; else echo "  SECOND RUN CHANGED $k"; diff "$OUT/1-first.$k" "$OUT/2-second.$k" | head -40 || true; exit 1; fi
 done
@@ -136,6 +162,18 @@ diff "$OUT/0-main.grants.txt" "$OUT/1-first.grants.txt" | grep '^[<>]' | sed 's/
 echo "  pin_attempts and pin_device_attempts grants (the service role only; anon and authenticated must not be listed):"
 grep -E ' pin_(device_)?attempts ' "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
 if grep -qE '^(anon|authenticated) pin_(device_)?attempts ' "$OUT/2-second.grants.txt"; then echo "  PIN TABLES GRANTED TO AN API ROLE"; exit 1; fi
+# Views are read only for the API roles: a plain view (crew_actuals_view) writes through to its table
+# as the view's owner, past the table's row security, and the database's defaults give every new view
+# every right. The crew's older views: signed-in users read them, the public nothing.
+echo "  crew_actuals_view and crew_job_view grants (anon must not be listed; authenticated only reads):"
+grep -E ' (crew_actuals_view|crew_job_view) ' "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
+if grep -qE '^anon (crew_actuals_view|crew_job_view) ' "$OUT/2-second.grants.txt"; then echo "  THE CREW'S VIEWS GRANTED TO THE PUBLIC"; exit 1; fi
+VIEW_WRITES=$(q $A "select coalesce(string_agg(c.relname || ' ' || r.role || ' ' || p.priv, ', ' order by c.relname, r.role, p.priv), '')
+                      from pg_class c, unnest(array['anon', 'authenticated']) r(role),
+                           unnest(array['insert', 'update', 'delete', 'truncate', 'references', 'trigger']) p(priv)
+                     where c.relnamespace = 'public'::regnamespace and c.relkind in ('v', 'm') and has_table_privilege(r.role, c.oid, p.priv)")
+if [ -n "$VIEW_WRITES" ]; then echo "  A VIEW THE PUBLIC OR SIGNED-IN USERS CAN WRITE: $VIEW_WRITES"; exit 1; fi
+echo "  every view: no write right for the public or signed-in users"
 # Booked appointments (20261201000001_appointments.sql): the public has nothing on the tables or the
 # crew view; signed-in users only read appointments, imports and the crew view (RLS and the view
 # decide what) and write only the mappings (owner and office, by policy); only the server (service
@@ -199,8 +237,8 @@ echo "  the ServiceMinder key: the service role only; the sync's claim, finish a
 # (the roots) and records a read; the office's one tap goes through its own functions; no trigger on
 # jobs or bookings, and nothing the earlier drafts made (Koala's own links) is left.
 if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'serviceminder_proposals'")" ]; then
-  PR_TABLES='(serviceminder_proposals|serviceminder_proposal_lines|serviceminder_proposal_urls|serviceminder_proposal_sync|serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_job_listed|serviceminder_job_offers|serviceminder_job_summary|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting|crew_serviceminder_scope_view)'
-  PR_PRIVATE='(serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting)'
+  PR_TABLES='(serviceminder_proposals|serviceminder_proposal_lines|serviceminder_proposal_urls|serviceminder_proposal_sync|serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_job_listed|serviceminder_job_offers|serviceminder_job_summary|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting|serviceminder_job_overruled|crew_serviceminder_scope_view)'
+  PR_PRIVATE='(serviceminder_appointment_roots|serviceminder_root_refusals|serviceminder_job_choices|serviceminder_held_bookings|serviceminder_job_mains|serviceminder_job_tree|serviceminder_roots_to_read|serviceminder_links_unknown|serviceminder_links_unread|serviceminder_jobs_waiting|serviceminder_job_overruled)'
   echo "  proposal tables and views grants (anon must not be listed; authenticated only reads, and never the roots, the choices or the private views):"
   grep -E " $PR_TABLES " "$OUT/2-second.grants.txt" | sed 's/^/    /' || echo "    none"
   if grep -qE "^anon $PR_TABLES " "$OUT/2-second.grants.txt"; then echo "  PROPOSALS GRANTED TO THE PUBLIC"; exit 1; fi
@@ -239,6 +277,13 @@ if [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablena
   IDLE=$(q $A "select count(*) filter (where reading or links_reading or asks or sold_total is not null or not_read is not null) || ' of ' || count(*) from serviceminder_job_summary")
   echo "  jobs being read, asking or sold before ServiceMinder is connected: $IDLE"
   if [ "$IDLE" != "0 of 8" ] || [ "$(q $A "select count(*) from serviceminder_job_offers")" != 0 ]; then echo "  A JOB IS BEING READ OR ASKS BEFORE SERVICEMINDER IS CONNECTED"; exit 1; fi
+  # The fixes on top (20261210000001): nothing overruled, no customer link "not read", no choice with
+  # bookings whose link was not known (production has no choice yet).
+  if [ -n "$(q $A "select 1 from information_schema.columns where table_schema = 'public' and table_name = 'serviceminder_job_choices' and column_name = 'unknown_bookings'")" ]; then
+    FIXES=$(q $A "select (select count(*) from serviceminder_job_summary where overruled_proposal is not null or customer_links_not_read) || ' ' || (select count(*) from serviceminder_job_choices where unknown_bookings <> '{}' or settled_at is not null)")
+    echo "  jobs with an overruled tap or a customer link not read, choices kept with unknown bookings (expected: 0 0): $FIXES"
+    if [ "$FIXES" != "0 0" ]; then echo "  A JOB IS OVERRULED OR A CHOICE HAS UNKNOWN BOOKINGS BEFORE SERVICEMINDER IS CONNECTED"; exit 1; fi
+  fi
 fi
 # Satellite lookups (20261202000001_roof_lookup_choices.sql): the public has nothing; signed-in users
 # read (RLS decides which) and update only the house check and the choices; only the server writes the rest.
@@ -270,6 +315,21 @@ MAIN_AP_COLS=$(git show origin/main:lib/appointments/wire.ts | node -e "
   const s = require('fs').readFileSync(0, 'utf8');
   const m = s.match(/CREW_APPOINTMENT_COLUMNS =([\s\S]*?);/);
   console.log(m ? eval(m[1]) : 'appointment_id');")
+# And the columns of crew_serviceminder_scope_view origin/main's crew app reads (lib/jobs/crewScope.ts):
+# the fixes only append one (changed).
+MAIN_SCOPE_COLS=$(git show origin/main:lib/jobs/crewScope.ts 2>/dev/null | node -e "
+  const s = require('fs').readFileSync(0, 'utf8');
+  const m = s.match(/CREW_SCOPE_VIEW_COLUMNS =([\s\S]*?);/);
+  console.log(m ? eval(m[1]) : '');")
+SCOPE_SQL=""
+if [ -n "$MAIN_SCOPE_COLS" ] && [ -n "$(q $A "select 1 from pg_views where schemaname = 'public' and viewname = 'crew_serviceminder_scope_view'")" ]; then
+  SCOPE_SQL="select $MAIN_SCOPE_COLS from crew_serviceminder_scope_view limit 200;"
+  NEW_SCOPE=$(view_cols $A crew_serviceminder_scope_view)
+  case "$NEW_SCOPE" in
+    "$(echo "$MAIN_SCOPE_COLS" | tr -d ' ')"*) echo "  crew_serviceminder_scope_view keeps the columns main's crew app reads, in order; appended: ${NEW_SCOPE#"$(echo "$MAIN_SCOPE_COLS" | tr -d ' ')"}" ;;
+    *) echo "  CREW_SERVICEMINDER_SCOPE_VIEW CHANGED A COLUMN MAIN READS"; echo "    main: $MAIN_SCOPE_COLS"; echo "    now:  $NEW_SCOPE"; exit 1 ;;
+  esac
+fi
 q $A "insert into auth.users (id) values ('00000000-0000-0000-0000-00000000f0c1'), ('00000000-0000-0000-0000-00000000f0c2');
       insert into profiles (id, role, full_name) values ('00000000-0000-0000-0000-00000000f0c1', 'crew', 'Release crew'), ('00000000-0000-0000-0000-00000000f0c2', 'office', 'Release office')" >/dev/null
 for who in 00000000-0000-0000-0000-00000000f0c1 00000000-0000-0000-0000-00000000f0c2; do
@@ -282,8 +342,9 @@ select $MAIN_COLS from crew_job_view
 select key, value from app_settings;
 select id, status, scheduled_start, scheduled_days, started_at, completed_at, revenue, crew_id from jobs limit 1;
 select $MAIN_AP_COLS from crew_appointment_view order by starts_at, appointment_id limit 200;
+$SCOPE_SQL
 SQL
-  echo "  main's crew jobs query, settings read, job read and crew bookings query run as $(q $A "select role from profiles where id = '$who'")"
+  echo "  main's crew jobs query, settings read, job read, crew bookings and sold scope queries run as $(q $A "select role from profiles where id = '$who'")"
 done
 q $A "delete from profiles where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2'); delete from auth.users where id in ('00000000-0000-0000-0000-00000000f0c1', '00000000-0000-0000-0000-00000000f0c2')" >/dev/null
 
@@ -324,7 +385,11 @@ fi
 # booked install was booked from (its RootProposalId) and none for the others; the owner's sample
 # numbers (4,510.00) for that proposal. It is on that job only, at its total; the others ask the office
 # only if their customer has an accepted proposal (none here); no appointment, quote, job or booking
-# changes. Rolled back.
+# changes; with production's saved "Sales" choice (hidden on bookings, left as it is) the work on the
+# crew's card (the view's first columns, what main's code reads) has the work under Sales ("Baffle attic
+# space at the eaves") and no rebate, and the crew reads every line at the customer's price (the owner's
+# decision, Dec 2026): the work, the rebates and the "Bonus Rebate" as negative lines, the total
+# 4,510.00, as the office reads it. Rolled back.
 if [ -n "$(q $A "select 1 from pg_proc where proname = 'serviceminder_roots_apply'")" ] && [ -n "$(q $A "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
   echo "== the first read of the proposals over production's bookings (rolled back)"
   ROWS_MD5="select md5(coalesce((select string_agg(row_to_json(a)::text, ',' order by a.id) from appointments a), '') || coalesce((select string_agg(row_to_json(x)::text, ',' order by x.id) from quotes x), '') || coalesce((select string_agg(row_to_json(j)::text, ',' order by j.id) from jobs j), '') || coalesce((select string_agg(row_to_json(b)::text, ',' order by b.appointment_id) from job_bookings b), ''))"
@@ -341,12 +406,25 @@ select serviceminder_proposals_apply(current_setting('rel.run')::uuid, jsonb_bui
   'id', 70001, 'contact_id', '80000001', 'customer_name', 'Release Customer 1', 'street', '1 Example Rd', 'city', 'Newark', 'state', 'DE', 'zip', '19801',
   'proposal_date', '2026-11-15', 'status', 'Accepted', 'accepted_on', '2026-11-20', 'is_open', false, 'title', 'Release proposal',
   'service_name', 'Residential Retrofit', 'service_price', 0, 'tax', 0, 'total', 4510.00, 'head_hash', md5('release proposal'),
-  'lines', (select jsonb_agg(jsonb_build_object('line_no', i - 1, 'part_name', p, 'line_total', t, 'quantity', 1, 'unit_price', t, 'counted', true,
+  'lines', (select jsonb_agg(jsonb_build_object('line_no', i - 1, 'part_name', p, 'description', d, 'line_total', t, 'quantity', 1, 'unit_price', t, 'counted', true,
                                                 'raw', jsonb_build_object('UnitPrice', t, 'UnitCost', 1)) order by i)
               from unnest(array['Fiberglass', 'Insulation Removal and Disposal', 'Home Air Sealing', 'Sales', 'Closed Cell 2" LP', 'Closed Cell 2" LP',
                                 'Air Seal Rebate', 'R-30 Rebate', 'Rim Joist Rebate', 'Foundation Wall Rebate', 'Sales'],
-                          array[2700, 1600, 1850, 60, 600, 1200, -900, -1100, -200, -600, -700]::numeric[]) with ordinality u(p, t, i)))), '{}') - 'no_longer_open';
+                          array[2700, 1600, 1850, 60, 600, 1200, -900, -1100, -200, -600, -700]::numeric[],
+                          array['Install fiberglass blown-in to R-49 1050SQFT', null, null, 'Baffle attic space at the eaves', null, null,
+                                '20% Reduction', null, null, null, 'Bonus Rebate (Valid Until 12/31)']) with ordinality u(p, t, d, i)))), '{}') - 'no_longer_open';
 reset role;
+-- The crew's scope as the office reads it (production's saved choices: "Sales" hidden on bookings).
+insert into auth.users (id) values ('00000000-0000-0000-0000-00000000f0c3');
+insert into profiles (id, role, full_name) values ('00000000-0000-0000-0000-00000000f0c3', 'office', 'Release office');
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000f0c3', true) is not null;
+select 'scope: ' || string_agg(concat_ws(' ', s.part, s.description), ' | ' order by s.sort, s.proposal_id, s.line_no) from crew_serviceminder_scope_view s
+ where s.part is not null or s.description is not null;
+select 'priced: ' || string_agg(concat_ws(' ', s.kind, s.item, s.line_total::text), ' | ' order by s.sort, s.proposal_id, s.line_no) from crew_serviceminder_scope_view s;
+select 'crew total: ' || string_agg(distinct s.total::text, ',') || ' counted here: ' || bool_and(s.counted_here) from crew_serviceminder_scope_view s;
+reset role;
+select 'saved part choices: ' || string_agg(name || '=' || hidden, ',' order by name) from appointment_hidden_parts;
 select 'on jobs: ' || count(*) || ' ' || string_agg(l.via || ':' || l.in_total || ':' || (a.external_id), ',')
   from serviceminder_job_listed l join job_bookings b on b.job_id = l.job_id join appointments a on a.id = b.appointment_id;
 select 'sold: ' || string_agg(s.sold_total::text, ',') || ' asking: ' || (select count(*) from serviceminder_job_summary where asks) from serviceminder_job_summary s where s.sold_total is not null;
@@ -360,7 +438,63 @@ SQL
   if ! echo "$PSEEN" | grep -qx 'sold: 4510.00 asking: 0'; then echo "  THE SOLD PRICE IS WRONG, OR A JOB ASKS FOR NOTHING TO CHOOSE"; exit 1; fi
   if ! echo "$PSEEN" | grep -qx 'total: 4510.00 lines: 11 with a cost: 0'; then echo "  THE PROPOSAL'S TOTAL, LINES OR COST ARE WRONG"; exit 1; fi
   if ! echo "$PSEEN" | grep -qx "rows: $ROWS_BEFORE"; then echo "  THE FIRST READ OF THE PROPOSALS CHANGED AN APPOINTMENT, QUOTE, JOB OR BOOKING"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'scope: Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal | Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP | Closed Cell 2" LP'; then
+    echo "  THE WORK ON THE CREW'S CARD IS WRONG (the work under Sales shown, never a rebate or a Sales money line as work)"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'priced: work Fiberglass 2700.00 | work Insulation Removal and Disposal 1600.00 | work Home Air Sealing 1850.00 | work Sales 60.00 | work Closed Cell 2" LP 600.00 | work Closed Cell 2" LP 1200.00 | money Air Seal Rebate -900.00 | money R-30 Rebate -1100.00 | money Rim Joist Rebate -200.00 | money Foundation Wall Rebate -600.00 | money Sales -700.00'; then
+    echo "  THE CREW'S PRICES ARE WRONG (every line at the customer's price, the rebates and the Bonus Rebate as negative lines)"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'crew total: 4510.00 counted here: true'; then echo "  THE CREW'S TOTAL IS NOT THE OFFICE'S"; exit 1; fi
+  if ! echo "$PSEEN" | grep -qx 'saved part choices: Air Seal Rebate=true,Attic-Hatch Master=false,Fiberglass=false,Home Air Sealing=false,R-30 Rebate=true,Rim Joist Rebate=true,Sales=true'; then
+    echo "  THE OFFICE'S SAVED PART CHOICES CHANGED"; exit 1; fi
   echo "  the first read puts the proposal on the job ServiceMinder says was booked from it at 4,510.00, keeps no cost, and changes no appointment, quote, job or booking"
+  echo "  with production's saved part choices (\"Sales\" hidden on bookings, kept as they are), the work on the crew's card has the work under Sales and no rebate,"
+  echo "  and the crew reads every line at the customer's price (the rebates and the Bonus Rebate as negative lines) and the 4,510.00 total the office reads"
+fi
+
+# The release as production gets it (docs/release/proposals-fixes/release-notes.txt), on a second
+# production-shaped copy (B): the fingerprint; each new migration in parts of at most 24,000 bytes cut
+# only between statements (scripts/split-migration.mjs: the SQL Editor takes no more at once), each part
+# run on its own in one transaction, as the SQL Editor runs it; the post-checks (every line ok); the
+# fingerprint again: what the release leaves as it is the same, every row the same, and the schema,
+# grants and policies the same as the whole file's (A, first run). Then the parts again: nothing
+# changes. B is dropped.
+FP=docs/release/proposals-fixes/fingerprint.sql
+PC=docs/release/proposals-fixes/post-checks.sql
+if [ -f "$FP" ] && [ -f "$PC" ]; then
+  echo "== B: the release as production gets it: fingerprint, the parts in order, post-checks, fingerprint"
+  make_copy $B >/dev/null
+  fp() { psql "$(url $B)" -qAt -F ' | ' -v ON_ERROR_STOP=1 -f "$FP"; }
+  apply_parts() {
+    for f in $NEW; do
+      d="$OUT/parts/$(basename "$f" .sql)"
+      node scripts/split-migration.mjs "$f" "$d" > "$d.txt"
+      for p in $(ls "$d"/part_*.sql | sort -V); do psql "$(url $B)" -q -1 -v ON_ERROR_STOP=1 -f "$p" >/dev/null 2>"$d.err" || { cat "$d.err"; echo "  $p FAILED"; exit 1; }; done
+    done
+  }
+  fp > "$OUT/B-before.fp"
+  mkdir -p "$OUT/parts"
+  apply_parts
+  for f in $NEW; do sed 's/^/  /' "$OUT/parts/$(basename "$f" .sql).txt"; done
+  psql "$(url $B)" -qAt -F ' | ' -v ON_ERROR_STOP=1 -f "$PC" > "$OUT/B-post-checks.txt"
+  sed 's/^/  post-check /' "$OUT/B-post-checks.txt" | cut -c1-220
+  if grep -qv ' | ok$' "$OUT/B-post-checks.txt" || [ "$(wc -l < "$OUT/B-post-checks.txt")" -lt 15 ]; then echo "  A POST-CHECK DOES NOT SAY ok"; exit 1; fi
+  fp > "$OUT/B-after.fp"
+  for line in 'schema | everything this release leaves as it is' 'rows | all tables'; do
+    if [ "$(grep -F "$line |" "$OUT/B-before.fp")" != "$(grep -F "$line |" "$OUT/B-after.fp")" ]; then
+      echo "  THE FINGERPRINT CHANGED: $line"; diff "$OUT/B-before.fp" "$OUT/B-after.fp" | head -40; exit 1
+    fi
+    echo "  fingerprint before and after the same: $(grep -F "$line |" "$OUT/B-after.fp")"
+  done
+  echo "  fingerprint lines the release changes (before, then after):"
+  diff "$OUT/B-before.fp" "$OUT/B-after.fp" | grep '^[<>]' | cut -c1-240 | sed 's/^/    /' || true
+  if diff "$OUT/B-before.fp" "$OUT/B-after.fp" | grep '^[<>]' | grep -qv '^. schema | '; then echo "  A ROW CHANGED"; exit 1; fi
+  snapshot $B B-parts
+  for k in schema.sql grants.txt; do
+    if cmp -s "$OUT/1-first.$k" "$OUT/B-parts.$k"; then echo "  in parts the same as the whole file: $k identical"; else echo "  THE PARTS DIFFER FROM THE WHOLE FILE: $k"; diff "$OUT/1-first.$k" "$OUT/B-parts.$k" | head -40; exit 1; fi
+  done
+  apply_parts
+  fp > "$OUT/B-again.fp"
+  if cmp -s "$OUT/B-after.fp" "$OUT/B-again.fp"; then echo "  the parts again change nothing: the fingerprint identical ($(wc -l < "$OUT/B-again.fp") lines)"; else echo "  THE PARTS AGAIN CHANGED SOMETHING"; diff "$OUT/B-after.fp" "$OUT/B-again.fp" | head -20; exit 1; fi
+  psql "$PG" -qtc "drop database if exists $B" >/dev/null
 fi
 
 # The made-up bookings out again (the SQL tests import December bookings of their own), and the
@@ -370,6 +504,7 @@ q $A "begin;
       delete from jobs j where j.quote_id is null and not exists (select 1 from job_bookings b where b.job_id = j.id);
       delete from appointments where content_hash like 'release-%';
       delete from crews where id = '00000000-0000-0000-0000-00000000fca1';
+      delete from appointment_hidden_parts where name in ('Sales', 'Air Seal Rebate', 'R-30 Rebate', 'Rim Joist Rebate', 'Fiberglass', 'Home Air Sealing', 'Attic-Hatch Master');
       delete from app_settings where key = 'schedule.source';
       commit;" >/dev/null
 echo "  SQL tests on this database (after tests/sql/01_grants.sql, as npm run test:db does):"

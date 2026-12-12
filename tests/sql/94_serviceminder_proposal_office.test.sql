@@ -81,7 +81,7 @@ do $$ begin
 end $$;
 select pg_temp.use('9401', 94002) is not null as used_a \gset
 do $$ begin
-  assert pg_temp.state('9401') = '94002:office:counted,94013:change_order:counted | 5010.00 | Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT | Garage Ceiling Batts Garage ceiling 300SQFT',
+  assert pg_temp.state('9401') = '94002:office:counted,94013:change_order:counted | 5010.00 | Residential Retrofit | Fiberglass Install fiberglass blown-in to R-49 1050SQFT | Insulation Removal and Disposal Remove and dispose of the old attic insulation 1050SQFT | Home Air Sealing | Sales Baffle attic space at the eaves | Closed Cell 2" LP Closed cell foam on the basement rim joists 130LNFT | Closed Cell 2" LP Closed cell foam on the crawl space walls 210SQFT | Garage Ceiling Batts Garage ceiling 300SQFT',
     'the office''s proposal and its accepted change order: 4,510.00 + 500.00: ' || pg_temp.state('9401');
   assert pg_temp.offers('9401') = 'also:94001,94021', 'the others offered beside it, not asked';
   assert (select count(*) from serviceminder_job_choices c where c.booking_ids = array[pg_temp.booking('9401')] and c.contact_id = 'PX-401' and c.proposal_id = 94002) = 1,

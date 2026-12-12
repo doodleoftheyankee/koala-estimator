@@ -95,6 +95,16 @@ describe('the import screen', () => {
     expect(air).toContain('checked');
   });
 
+  it("says the ticks are for the booking card: on a job's Scope card crews see every line's price and the rebates either way", () => {
+    const html = renderToStaticMarkup(<PartsCard preview={preview} hidden={[]} onChange={() => {}} />)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&#x27;|&#39;/g, "'")
+      .replace(/\s+/g, ' ');
+    expect(html).toContain(
+      "These are for the booking card. On a job's Scope card crews see the customer's prices and every rebate either way; a part of work unticked here shows there by its amount only.",
+    );
+  });
+
   it('a preview of a newly chosen file that fails starts the picker over, so choosing the same file again works', () => {
     // Chrome fires no change for the same file in the same picker: a dropped connection would
     // leave the page stuck on "choose the file again" (finding: re-picking did nothing).

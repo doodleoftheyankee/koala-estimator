@@ -1,8 +1,9 @@
 // GET /api/crew/jobs: the signed-in crew's jobs for the offline crew app. Scheduled and in-progress
 // jobs, plus jobs completed in the last 14 days (New York dates), each with its signed scope
-// (quantities and hours, never money), its notes for the crew and the actuals entered so far (no
-// cost columns); and the owner's always-bring list for the load list (app_settings.load_list, the
-// one setting besides blower_door a crew may read).
+// (quantities and hours), its notes for the crew and the actuals entered so far (no cost columns);
+// and the owner's always-bring list for the load list (app_settings.load_list, the one setting besides
+// blower_door a crew may read). Crews see the customer's prices on their own jobs (the owner's
+// decision, Dec 2026), never Koala's own costs, margins or crew pay: no view read here has any.
 //
 // A job booked in ServiceMinder (crew_booked_job_view) is one card: a signed job carries its
 // booking, and a job with no Koala quote yet is built from its booking (its parts are its scope).
@@ -10,11 +11,16 @@
 // app from before bookings were jobs (no x-koala-crew-app header) gets a booked job's booking in
 // its notes (lib/jobs/crewBooked.ts forOlderCrewApp).
 //
-// The scope sold in ServiceMinder (crew_serviceminder_scope_view: part, quantity and description of
-// each line of the job's proposals in scope, no price, the hidden lines left out; on a job of two
-// crews, what the signed-in crew's own bookings bring, as its card has its own days) comes on each job
-// (soldScope); a phone on an app that does not show it (no x-koala-crew-scope header) gets it in the
-// notes it shows (lib/jobs/crewScope.ts). Not being able to read it never costs the crew its jobs.
+// What was sold in ServiceMinder (crew_serviceminder_scope_view: the work on the card, and every
+// counted line of the proposals on it at the customer's price with each proposal's total; on a job of
+// two crews, what the signed-in crew's own bookings bring, as its card has its own days) comes on each
+// job (soldScope, soldPrices), and Koala's own signed quote's items and price (crew_signed_quote_view,
+// signedQuote). A phone on an app that does not show prices (no x-koala-crew-prices header) gets the
+// work on the card as before, no amount; one that does not show the scope (no x-koala-crew-scope
+// header) gets it in the notes it shows (lib/jobs/crewScope.ts, lib/jobs/crewPrices.ts). The scope is
+// read in job order past Supabase's cap on rows a read (1,000), each job's lines all from one read, so
+// a busy crew's card never loses a line (a rebate) its proposal's total counts (readScopeRows). Not being
+// able to read them never costs the crew its jobs; a read that fails part way gives no scope, never part.
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { recentCutoffIso } from '@/lib/jobs/dates';
@@ -30,7 +36,8 @@ import {
   type ActualDbRow,
   type CrewJobsResponse,
 } from '@/lib/jobs/crew';
-import { CREW_SCOPE_VIEW_COLUMNS, crewScopeRowSchema, readsSoldScope, withSoldScope, type CrewScopeRow } from '@/lib/jobs/crewScope';
+import { CREW_SIGNED_QUOTE_COLUMNS, crewSignedQuoteRowSchema, readsPrices, withSignedQuote, type CrewSignedQuoteRow } from '@/lib/jobs/crewPrices';
+import { CREW_SCOPE_VIEW_COLUMNS, crewScopeRowSchema, readScopeRows, readsSoldScope, withSoldScope, type CrewScopeRow, type ScopeReadStart } from '@/lib/jobs/crewScope';
 import { authorize } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 
@@ -73,14 +80,30 @@ export async function GET(request: Request) {
   const booked = crewJobsFor(withBookedJobs(groupViewRows(rows.data), bookedRows.data), { readsBookings: readsBookings(request.headers) });
   const ids = booked.map((j) => j.jobId);
 
-  // The scope sold in ServiceMinder (no price). Unreadable: the jobs as they are.
+  // What was sold in ServiceMinder, at the customer's prices, and Koala's own signed quote (for the app
+  // that shows prices). Unreadable: the jobs as they are.
+  const prices = readsPrices(request.headers);
   let scopeRows: CrewScopeRow[] = [];
+  let signedRows: CrewSignedQuoteRow[] = [];
   if (ids.length) {
-    const sc = await supabase.from('crew_serviceminder_scope_view').select(CREW_SCOPE_VIEW_COLUMNS).in('job_id', ids).limit(5000);
-    const parsed = sc.error ? null : z.array(crewScopeRowSchema).safeParse(sc.data);
+    // The scope in job order, read on past Supabase's cap on rows a read, each job's lines from one read
+    // (readScopeRows): a busy crew's card never loses a line its proposal's total counts.
+    const scopeRead = (start: ScopeReadStart, rows: number) => {
+      let q = supabase.from('crew_serviceminder_scope_view').select(CREW_SCOPE_VIEW_COLUMNS, { count: 'exact' }).in('job_id', ids);
+      if (start && 'from' in start) q = q.gte('job_id', start.from);
+      if (start && 'after' in start) q = q.gt('job_id', start.after);
+      return q.order('job_id').order('sort').order('proposal_id').order('line_no').range(0, rows - 1);
+    };
+    const [sc, sq] = await Promise.all([
+      readScopeRows(scopeRead).catch(() => null),
+      prices ? supabase.from('crew_signed_quote_view').select(CREW_SIGNED_QUOTE_COLUMNS).in('job_id', ids).limit(1000) : null,
+    ]);
+    const parsed = sc ? z.array(crewScopeRowSchema).safeParse(sc) : null;
     if (parsed?.success) scopeRows = parsed.data;
+    const signed = !sq || sq.error ? null : z.array(crewSignedQuoteRowSchema).safeParse(sq.data);
+    if (signed?.success) signedRows = signed.data;
   }
-  const jobs = withSoldScope(booked, scopeRows, { readsScope: readsSoldScope(request.headers) });
+  const jobs = withSignedQuote(withSoldScope(booked, scopeRows, { readsScope: readsSoldScope(request.headers), readsPrices: prices }), signedRows, { readsPrices: prices });
 
   // crew_actuals_view: the crew's own jobs' rows (verified ones too), never costs.
   let actuals: ActualDbRow[] = [];

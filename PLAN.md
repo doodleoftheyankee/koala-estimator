@@ -63,8 +63,15 @@ next estimate more accurate.
 | Weekly owner report | ✅ | ❌ | ❌ | ❌ |
 
 These rules are enforced in **Postgres RLS** (see `supabase/migrations/`), not just in the UI. Crew
-users never receive price or margin columns: they read jobs through a restricted view
-(`crew_job_view`).
+users read only their own jobs, through restricted read-only views. Since December 2026 (the owner's
+decision) they see the **customer's** prices and rebates on those jobs, the way the ServiceMinder field
+ticket shows them: each line's price, the rebates and other money lines, the tax and the totals
+(`crew_serviceminder_scope_view`), and the items and price of Koala's own signed quote
+(`crew_signed_quote_view`). They never receive Koala's own costs, margins, crew pay or pay rates,
+the price approvals or the Jobs list's money across jobs (`crew_job_view` and `crew_actuals_view`
+carry none of those), never see a job they are not on, and never write a price. A ServiceMinder line
+marked internal (where a franchise may write its crew's labor or pay) never reaches a crew, and a
+proposal whose total counts one shows no total on the crew's phone, so the labor cannot be worked out.
 
 ---
 

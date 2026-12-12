@@ -33,7 +33,7 @@ const ROLE_HELP: Record<(typeof ROLES)[number], string> = {
   owner: 'Everything, including pricing and the team',
   office: 'All estimates and quotes; pricing read-only',
   estimator: 'Own estimates and quotes in the field app',
-  crew: 'Assigned jobs only; never sees prices',
+  crew: 'Assigned jobs only, with the customer’s prices; never Koala’s costs or margins',
 };
 
 function RoleSelect({ name, defaultValue }: { name: string; defaultValue: string }) {

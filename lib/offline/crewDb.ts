@@ -123,6 +123,18 @@ export async function getCachedCrewAppointments(userId: string): Promise<CachedC
 }
 
 /**
+ * The signed-in person's copy of one job on this phone, or undefined. A job another person left here
+ * (kept, hidden, for their actuals not sent yet: switchCrewUser) is not on the phone for anyone else,
+ * by a link (/crew?j=...) or otherwise: it has its customer and the customer's prices on it, and the
+ * person now signed in may be of another crew. A Dexie promise, so a live query (useLive) follows it.
+ */
+export function getOwnCachedJob(id: string, userId: string): Promise<LocalJob | undefined> {
+  return crewDb()
+    .jobs.get(id)
+    .then((j) => (j && j.ownerId === userId ? j : undefined));
+}
+
+/**
  * When a different user signs in on this device, drop the previous user's synced copies (they
  * are safe on the server). Unsynced actuals are kept, hidden, until their owner signs back in.
  * Booked installs are only ever a copy of the server's: every user's but the one signing in goes

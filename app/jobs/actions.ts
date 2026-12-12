@@ -16,6 +16,7 @@ import {
   jobIdForm,
   linkQuoteForm,
   proposalRemoveForm,
+  proposalSavedWords,
   proposalUseForm,
   scheduleForm,
   splitBookingForm,
@@ -129,9 +130,11 @@ export async function linkQuote(_prev: ActionResult | null, fd: FormData): Promi
 
 /**
  * The owner's or the office's one tap on a booked job (serviceminder_office_choose: audited, kept by
- * every update): Use for this job (a proposal of the job's customer listed as possible or as another
- * accepted one), or No proposal for this job. Kept on the bookings the job holds now; the job, its
- * quote and its bookings stay as they are.
+ * every update, unless it was made while Koala could not read where one of the customer's other
+ * installs was booked from and ServiceMinder's record then names this proposal there): Use for this
+ * job (a proposal of the job's customer listed as possible or as another accepted one), or No
+ * proposal for this job. Kept on the bookings the job holds now; the job, its quote and its bookings
+ * stay as they are.
  */
 export async function useProposal(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {
   const s = await staff();
@@ -168,11 +171,7 @@ export async function useProposal(_prev: ActionResult | null, fd: FormData): Pro
   }
   refresh(job_id);
   revalidatePath('/estimates');
-  return success(
-    proposal_id === null
-      ? 'Saved: no proposal for this job. The Jobs list stops asking.'
-      : 'Saved: this proposal is used for this job. The crew sees its scope after their next sync, and every update keeps your choice.',
-  );
+  return success(proposalSavedWords(proposal_id, res.data));
 }
 
 /** The office takes its own choice off a booked job (serviceminder_office_remove: audited). */

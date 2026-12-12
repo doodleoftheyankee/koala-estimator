@@ -98,6 +98,16 @@ describe('the crew wire format', () => {
     );
   });
 
+  it('carries a change order\'s words beside the work (changed), never as an item of work', () => {
+    const NOTE: SoldScopeLine = { part: 'Changed by a change order: Home Air Sealing', quantity: null, description: 'On us', changed: true };
+    const parsed = crewJobSchema.parse({
+      ...job,
+      soldScope: [{ part: 'Home Air Sealing', quantity: 1, description: null }, NOTE, { part: 'Baffles', quantity: 1, description: null, changed: 'garbled' }],
+    });
+    expect(parsed.soldScope).toEqual([{ part: 'Home Air Sealing', quantity: 1, description: null }, NOTE, { part: 'Baffles', quantity: 1, description: null }]);
+    expect(scopeParts(parsed.soldScope ?? [])).toEqual(['Home Air Sealing', 'Baffles']);
+  });
+
   it('names the items of work on the job card, never one taken off', () => {
     expect(scopeParts(SWAP)).toEqual(['Fiberglass']);
     expect(scopeParts([{ part: 'Taken off: Closed Cell 2" LP', quantity: 1, description: null, takenOff: true }])).toEqual([]);

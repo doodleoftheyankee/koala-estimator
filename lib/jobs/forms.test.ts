@@ -13,6 +13,7 @@ import {
   membershipChanges,
   parseCrewChoices,
   parseMembershipForm,
+  proposalSavedWords,
   scheduleForm,
   statusForm,
   unlinkQuoteForm,
@@ -189,5 +190,22 @@ describe('linking and unlinking a signed quote on a booked job', () => {
     expect(parseWith(linkQuoteForm, { job_id: JOB, quote_id: '' }).ok).toBe(false);
     expect(parseWith(unlinkQuoteForm, { job_id: JOB }).ok).toBe(true);
     expect(parseWith(unlinkQuoteForm, { job_id: 'x' }).ok).toBe(false);
+  });
+});
+
+describe('what the office reads once its tap is saved (proposalSavedWords)', () => {
+  it('every link of the customer known: every update keeps the choice', () => {
+    expect(proposalSavedWords(674001, { job_id: 'x', proposal_id: 674001, already: false, links_unknown: false })).toContain('every update keeps your choice');
+    // A database before links_unknown was returned: as before.
+    expect(proposalSavedWords(674001, { job_id: 'x', proposal_id: 674001, already: false })).toContain('every update keeps your choice');
+  });
+  it('a link of the customer Koala could not read: ServiceMinder\'s record may still win, never "every update keeps"', () => {
+    const words = proposalSavedWords(674001, { job_id: 'x', proposal_id: 674001, already: false, links_unknown: true });
+    expect(words).not.toContain('every update keeps');
+    expect(words).toContain('its record wins once an update reads it');
+    expect(words).toContain('The crew sees its scope after their next sync');
+  });
+  it('no proposal for this job', () => {
+    expect(proposalSavedWords(null, { links_unknown: true })).toBe('Saved: no proposal for this job. The Jobs list stops asking.');
   });
 });

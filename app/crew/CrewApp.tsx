@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { crewDb, switchCrewUser } from '@/lib/offline/crewDb';
+import { getOwnCachedJob, switchCrewUser } from '@/lib/offline/crewDb';
 import { CrewAuthRequiredError, crewSyncAll, isCrewSyncing, pullJobs, subscribeCrewSync } from '@/lib/offline/crewSync';
 import type { CachedProfile } from '@/lib/offline/db';
 import { Alert } from '@/components/ui';
@@ -43,9 +43,10 @@ export function CrewApp({ profile }: { profile: CachedProfile }) {
       const id = new URLSearchParams(window.location.search).get('j');
       // The service worker may serve this shell for another app path when offline.
       if (window.location.pathname !== '/crew') window.history.replaceState(null, '', id ? `/crew?j=${encodeURIComponent(id)}` : '/crew');
+      // Only the signed-in person's own job opens (one another person left on a shared phone does not).
       if (id) {
-        if (!(await crewDb().jobs.get(id)) && navigator.onLine) await pullJobs(profile.userId).catch(onSyncError);
-        if (!cancelled) setView((await crewDb().jobs.get(id)) ? { kind: 'job', id } : { kind: 'list' });
+        if (!(await getOwnCachedJob(id, profile.userId)) && navigator.onLine) await pullJobs(profile.userId).catch(onSyncError);
+        if (!cancelled) setView((await getOwnCachedJob(id, profile.userId)) ? { kind: 'job', id } : { kind: 'list' });
       }
       if (!cancelled) setReady(true);
       runSync();
