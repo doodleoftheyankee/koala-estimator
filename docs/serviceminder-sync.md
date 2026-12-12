@@ -242,7 +242,8 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   the job one is on.
 - **What the crew sees: the customer's prices.** On the crew's phone, the job has a **Scope** card
   that reads like ServiceMinder's field ticket: for each proposal on that crew's card, every line at
-  its price (how much, "1,050 sq ft" read from words such as 1050SQFT, and what to do), the rebates,
+  its price (how much, "1,050 sq ft" read from words such as 1050SQFT, and what to do; "2 × $150, less
+  $50" when a line has its own discount, shown only when those numbers make the line's price), the rebates,
   discounts and other money lines as minus amounts (a "Bonus Rebate" under Sales too), the tax and the
   proposal's total, the same numbers as the job page. A line a change order took off stays listed,
   crossed out, at its price, so the lines always add up. A proposal priced on its service line alone
@@ -258,8 +259,12 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   called ("Mass Save Incentive", "Instant Savings"). A part of work the office hides there keeps its
   name off the Scope card, as before prices came, and its amount shows as "Other items" so the total
   still adds up. A line ServiceMinder marks **internal** (kept off the customer's proposal: where a
-  franchise may write its crew's labor or pay) is never named on the Scope card either: its amount
-  is in "Other items", so the total still matches the job page. An option the customer did not choose is left out (it is not in the total). A phone
+  franchise may write its crew's labor or pay) never reaches a crew at all: not its words, hours,
+  rate or amount. Its proposal's total counts it, so when it has an amount the Scope card shows no
+  total for that proposal ("Total: Not shown. Some items on this proposal are for the office only")
+  and no Sold total: a crew can never work out the labor by taking the lines from the total, and no
+  number on the card differs from the job page. The office still sees those lines and the total on
+  the job page. An option the customer did not choose is left out (it is not in the total). A phone
   still on an older app gets the work only, as before, until it opens the new app. On a phone or
   tablet several people sign in on, a job someone left there (hours typed with no signal, not sent
   yet) opens only for that person, never for the next one, even from a link to it.
@@ -684,7 +689,9 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   prices and rebates on their own jobs (the Scope card, and Koala's own signed quote's items and
   price: the new `crew_signed_quote_view`); the crew view's first columns stay the work on the card,
   so the app from before reads the same until the new one is deployed. A line ServiceMinder marks
-  internal is never named on a crew's card (its amount only). The crew's older views (`crew_job_view`,
+  internal never reaches a crew (no row: no words, hours, rate or amount), and a proposal whose total
+  counts one with an amount shows no total on the crew's card (`total_office_only`), so the labor
+  cannot be worked out from it; a line's own discount comes with its price (`discount`). The crew's older views (`crew_job_view`,
   `crew_actuals_view`) lose the write rights the database gave them by default: a crew still reads
   them, and nobody can write actuals through them any more (they could have been written, already
   verified, with the public key). Two columns added to the
@@ -906,15 +913,19 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   customer's prices: every counted line of every proposal on the card once, with `kind` (`work`;
   `removed`: the line a change order took off whole, listed at its price; `taken_off`; `changed`;
   `money`: a rebate, a discount, a credit, a fee, financing or any line about money, named, whatever
-  the office hides on bookings; `other`: a line of a part of work the office hides from crews, a line
-  ServiceMinder marks internal (`IsInternal`: kept off the customer's proposal, where a franchise may
-  write its crew's labor or pay), or a line with no words, its amount only with no `item` or `words`;
-  `proposal`: a proposal with no counted line, its head columns only), `item`, `words`,
-  `unit_price` and `line_total` (a rebate is negative), and each proposal's `title`, `service_name`,
-  `service_price`, `tax`, `total`, `counted_here`, `counted_on_day` (the first day of the job it
-  counts on, when it counts on another) and `job_counted` (how many proposals count on the job; null
-  while the office reads the job's sold price as being read). A proposal's lines add up to its total,
-  as on the office's job page. Never Koala's own costs, margins or pay, never the customer's link;
+  the office hides on bookings; `other`: a line of a part of work the office hides from crews, for
+  the owner and the office a line ServiceMinder marks internal (`IsInternal`: kept off the customer's
+  proposal, where a franchise may write its crew's labor or pay), or a line with no words, its amount
+  only with no `item` or `words`; `proposal`: a proposal with no counted line the reader reads, its
+  head columns only), `item`, `words`, `unit_price` and `line_total` (a rebate is negative), and each
+  proposal's `title`, `service_name`, `service_price`, `tax`, `total`, `counted_here`,
+  `counted_on_day` (the first day of the job it counts on, when it counts on another) and
+  `job_counted` (how many proposals count on the job; null while the office reads the job's sold
+  price as being read), then `total_office_only` and `discount` (what ServiceMinder took off the line
+  itself; none for `other`). A proposal's lines add up to its total, as on the office's job page. A
+  crew never reads a line ServiceMinder marks internal (no row), and a proposal whose total counts one
+  that carries an amount has no `total` for a crew (`total_office_only` true), so that labor or pay
+  cannot be worked out by subtraction. Never Koala's own costs, margins or pay, never the customer's link;
   `serviceminder_quantity_words` reads the quantity in a line's words for the take-offs; on a job of two
   crews, decided over the bookings the job holds, a crew's rows are those its own bookings and those
   with no crew bring (the proposal each was booked from), nothing for one whose link is not known,

@@ -25,8 +25,11 @@
 --   D2. A rebate under a part the office hides whose name says nothing of money ("Mass Save Incentive",
 --      "Instant Savings", "Utility Program"): a line that takes money off, or whose words are about
 --      money, is a money line with its item and words; only the hidden part's work is an amount alone.
---   J. A line ServiceMinder marks internal (kept off the customer's proposal): its amount only, never its
---      words, never work on the card; the lines still add up to the office's total.
+--   J. A line ServiceMinder marks internal (kept off the customer's proposal, where a franchise may write
+--      its crew's labor or pay) never reaches a crew: no row, no words, no hours, rate or amount. Its
+--      proposal's total counts it, so on the crew's card that total is the office's only (total null,
+--      total_office_only): the labor cannot be worked out by subtraction. A proposal whose internal lines
+--      carry no amount keeps its total. The office reads them all, at their prices.
 --   E. Two crews on one job: each crew reads the prices of the proposal its own booking brings, never
 --      the other's; once Crew A completes a job whose two days were booked from one proposal, Crew B's
 --      day is a job of its own: its card says the price counts on the other job (counted_on_day, as the
@@ -206,7 +209,8 @@ select set_config('px.sample_priced',
 -- a proposal Koala has not read yet, beside the office's choice (H). PJ-661: a day whose link is being
 -- read (H). PJ-671: a bundled proposal with no lines (I). PJ-675: a sale with no lines (I). PJ-681: two
 -- crews, each booked from a proposal with no lines (I). PJ-691: a sale with lines ServiceMinder marks
--- internal (J).
+-- internal, the crew's labor at its hours and rate (J). PJ-692: a sale whose internal line has no amount,
+-- and a line with its own discount (J).
 update serviceminder_proposal_sync set roots_read_from = now() - interval '1 day', roots_failures = 0 where source = 'serviceminder';
 select pg_temp.book('PJ01', 'PJ-601', 4, '601 Invented Lane', 'A');
 select pg_temp.book('PJ11', 'PJ-611', 5, '611 Invented Lane', 'A');
@@ -226,6 +230,7 @@ select pg_temp.book('PJ75', 'PJ-675', 15, '675 Invented Lane', 'A');
 select pg_temp.book('PJ81', 'PJ-681', 16, '681 Invented Lane', 'A');
 select pg_temp.book('PJ82', 'PJ-681', 16, '681 Invented Lane', 'B');
 select pg_temp.book('PJ91', 'PJ-691', 17, '691 Invented Lane', 'A');
+select pg_temp.book('PJ92', 'PJ-692', 18, '692 Invented Lane', 'A');
 select pg_temp.sync() is not null as booked \gset
 select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(676001, 'PJ-601', current_date - 20, pg_temp.sample()),
@@ -274,14 +279,18 @@ select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(676082, 'PJ-681', current_date - 20, '[]'::jsonb, '{"service_name": "Crawl Space Insulation", "service_price": 800.00, "total": 800.00}'),
   pg_temp.pr(676091, 'PJ-691', current_date - 20, jsonb_build_array(
     pg_temp.ln(0, 'Fiberglass', 2700.00, 'Install fiberglass blown-in to R-49 1050SQFT'),
-    pg_temp.ln(1, 'Installer Labor', 640.00, 'Crew of 2, 8 hours') || '{"internal": true}',
+    pg_temp.ln(1, 'Installer Labor', 640.00, 'Crew of 2') || '{"internal": true, "quantity": 16, "unit_price": 40.00}',
     pg_temp.ln(2, 'R-30 Rebate', -1100.00),
-    pg_temp.ln(3, 'Sales', 0.00, 'Crew pay 25 an hour, lead 30') || '{"internal": true}'))
+    pg_temp.ln(3, 'Sales', 0.00, 'Crew pay 25 an hour, lead 30') || '{"internal": true, "quantity": 8, "unit_price": 25.00, "discount": 200.00}')),
+  pg_temp.pr(676092, 'PJ-692', current_date - 20, jsonb_build_array(
+    pg_temp.ln(0, 'Fiberglass', 2700.00, 'Attic 1050SQFT'),
+    pg_temp.ln(1, 'Installer Labor', 0.00, 'Lead 30 an hour') || '{"internal": true, "quantity": 8, "unit_price": 30.00, "discount": 240.00}',
+    pg_temp.ln(2, 'Bath Fan Vent', 250.00, 'Bath fan vent run to the exterior') || '{"quantity": 2, "unit_price": 150.00, "discount": 50.00}'))
 )) is not null as saved \gset
 -- PJ52 was booked from 676053, which Koala has not read yet; PJ62's link is not read yet (H).
 select pg_temp.roots('{"PJ01": 676001, "PJ11": 676011, "PJ21": 676021, "PJ31": 676031, "PJ32": 676032, "PJ41": 676041, "PJ42": 676041,
                        "PJ12": 676013, "PJ22": 676022, "PJ51": 676051, "PJ52": 676053, "PJ61": 676061, "PJ71": 676071, "PJ75": 676075,
-                       "PJ81": 676081, "PJ82": 676082, "PJ91": 676091}') is not null as read \gset
+                       "PJ81": 676081, "PJ82": 676082, "PJ91": 676091, "PJ92": 676092}') is not null as read \gset
 select pg_temp.next_run();
 -- The office adds 676052 to PJ-651 (H).
 select pg_temp.use('PJ51', 676052) is not null as chosen \gset
@@ -393,22 +402,75 @@ end $$;
 
 -- ---------------------------------------------------------------------------
 -- J. A line ServiceMinder marks internal (kept off the customer's proposal, where a franchise may write
---    its crew's labor or pay): never named on the crew's card, never work there; its amount only, so
---    the lines still add up to the office's total
+--    its crew's labor or pay) never reaches a crew: no row, no words, no hours, rate or amount. Its
+--    proposal's total counts it, so on the crew's card that total is the office's only (total null,
+--    total_office_only): the labor cannot be worked out by subtraction. A proposal whose internal lines
+--    carry no amount keeps its total. The office reads them all, at their prices. A line's own discount
+--    (ServiceMinder's Discount: its total is quantity times unit price less it) is on the crew's card.
 -- ---------------------------------------------------------------------------
+-- Every column of every row the reader reads on the job of p_ext that carries a number of a line or a
+-- total: "proposal,line_no,quantity,unit_price,line_total,total,total_office_only,discount" (null left out).
+create function pg_temp.numbers(p_ext text, p_who text) returns text language sql as $$
+  select pg_temp.read_as(p_who, p_ext, $q$
+    select string_agg(concat_ws(',', s.proposal_id, s.line_no, s.quantity::text, s.unit_price::text, s.line_total::text, s.total::text,
+                                s.total_office_only::text, s.discount::text), ' / ' order by s.proposal_id, s.line_no)
+      from crew_serviceminder_scope_view s where s.job_id = $1 $q$)
+$$;
+select set_config('pj.internal', (select string_agg(proposal_id || ':' || line_no, ',' order by proposal_id, line_no)
+                                     from serviceminder_proposal_lines where internal), false) is not null as internal \gset
 do $$ begin
+  assert current_setting('pj.internal') = '676091:1,676091:3,676092:1', 'J: (the three internal lines: ' || current_setting('pj.internal') || ')';
+  -- The crew: no internal line, nothing of it.
   assert pg_temp.priced('PJ91', current_setting('px.crewa'))
-         = '676091:work|Fiberglass|Install fiberglass blown-in to R-49 1050SQFT|2700.00|2700.00 / 676091:other|640.00|640.00'
-           || ' / 676091:money|R-30 Rebate|-1100.00|-1100.00 / 676091:other|0.00|0.00',
-    'J: the internal lines: their amount only: ' || pg_temp.priced('PJ91', current_setting('px.crewa'));
+         = '676091:work|Fiberglass|Install fiberglass blown-in to R-49 1050SQFT|2700.00|2700.00 / 676091:money|R-30 Rebate|-1100.00|-1100.00',
+    'J: the crew reads no internal line, not even as an amount: ' || pg_temp.priced('PJ91', current_setting('px.crewa'));
+  assert pg_temp.numbers('PJ91', current_setting('px.crewa')) = '676091,0,1.0000,2700.00,2700.00,true,0.00 / 676091,2,1.0000,-1100.00,-1100.00,true,0.00',
+    'J: no hours (16), rate (40.00), labor (640.00) or total that counts them (2,240.00) reaches the crew: '
+    || pg_temp.numbers('PJ91', current_setting('px.crewa'));
+  assert pg_temp.heads('PJ91', current_setting('px.crewa')) = '676091:Proposal 676091|Residential Retrofit|0.00|0.00|true|-|1',
+    'J: the proposal''s total is the office''s only: ' || pg_temp.heads('PJ91', current_setting('px.crewa'));
   assert pg_temp.words_read('PJ91', current_setting('px.crewa')) !~* '(installer|labor|crew of|crew pay|lead)',
     'J: an internal line''s words never reach the crew: ' || pg_temp.words_read('PJ91', current_setting('px.crewa'));
   assert pg_temp.scope('PJ91') = 'Fiberglass Install fiberglass blown-in to R-49 1050SQFT', 'J: the work on the card, never an internal line: ' || pg_temp.scope('PJ91');
-  assert pg_temp.adds_up('PJ91', current_setting('px.crewa')) = 'ok' and pg_temp.jobs_row('PJ91') = '2240.00',
-    'J: the lines add up to the office''s total: ' || pg_temp.jobs_row('PJ91');
-  assert pg_temp.heads('PJ91', current_setting('px.crewa')) = '676091:Proposal 676091|Residential Retrofit|0.00|0.00|2240.00|true|-|1',
-    'J: the proposal''s total as the office reads it: ' || pg_temp.heads('PJ91', current_setting('px.crewa'));
-  assert (select count(*) from serviceminder_proposal_lines where proposal_id = 676091 and internal) = 2, 'J: (the two lines are internal)';
+  -- An internal line with no amount: left off, and the proposal keeps its total (nothing to work out).
+  -- A line's own discount: on the card with its price (2 x 150.00 less 50.00 is 250.00).
+  assert pg_temp.priced('PJ92', current_setting('px.crewa'))
+         = '676092:work|Fiberglass|Attic 1050SQFT|2700.00|2700.00 / 676092:work|Bath Fan Vent|Bath fan vent run to the exterior|150.00|250.00'
+     and pg_temp.numbers('PJ92', current_setting('px.crewa'))
+         = '676092,0,1.0000,2700.00,2700.00,2950.00,false,0.00 / 676092,2,2.0000,150.00,250.00,2950.00,false,50.00',
+    'J: an internal line with no amount: left off, its rate and hours too; the total as the office reads it; the discount on its line: '
+    || pg_temp.priced('PJ92', current_setting('px.crewa')) || ' ' || pg_temp.numbers('PJ92', current_setting('px.crewa'));
+  assert pg_temp.adds_up('PJ92', current_setting('px.crewa')) = 'ok' and pg_temp.jobs_row('PJ92') = '2950.00',
+    'J: its lines add up to the office''s total: ' || pg_temp.jobs_row('PJ92');
+  -- The office reads them all, at their prices, and the total that counts them.
+  assert pg_temp.priced('PJ91', current_setting('px.office'))
+         = '676091:work|Fiberglass|Install fiberglass blown-in to R-49 1050SQFT|2700.00|2700.00 / 676091:other|40.00|640.00'
+           || ' / 676091:money|R-30 Rebate|-1100.00|-1100.00 / 676091:other|25.00|0.00',
+    'J: the office reads the internal lines at their prices: ' || pg_temp.priced('PJ91', current_setting('px.office'));
+  assert pg_temp.heads('PJ91', current_setting('px.office')) = '676091:Proposal 676091|Residential Retrofit|0.00|0.00|2240.00|true|-|1'
+     and pg_temp.adds_up('PJ91', current_setting('px.office')) = 'ok' and pg_temp.jobs_row('PJ91') = '2240.00',
+    'J: the office reads the total and the lines add up to it: ' || pg_temp.heads('PJ91', current_setting('px.office'));
+  assert pg_temp.numbers('PJ91', current_setting('px.office'))
+         = '676091,0,1.0000,2700.00,2700.00,2240.00,false,0.00 / 676091,1,16.0000,40.00,640.00,2240.00,false'
+           || ' / 676091,2,1.0000,-1100.00,-1100.00,2240.00,false,0.00 / 676091,3,8.0000,25.00,0.00,2240.00,false',
+    'J: the office reads every number, and its totals are never kept from it: ' || pg_temp.numbers('PJ91', current_setting('px.office'));
+end $$;
+-- No internal line of any proposal reaches either crew, on any job of theirs.
+create function pg_temp.internal_read(p_who text) returns text language plpgsql as $$
+declare v text;
+begin
+  perform pg_temp.as_user(p_who);
+  set local role authenticated;
+  select coalesce(string_agg(s.proposal_id || ':' || s.line_no, ',' order by s.proposal_id, s.line_no), '') into v
+    from crew_serviceminder_scope_view s
+   where (s.proposal_id || ':' || s.line_no) = any (string_to_array(current_setting('pj.internal'), ','));
+  reset role;
+  return v;
+end $$;
+do $$ begin
+  assert pg_temp.internal_read(current_setting('px.crewa')) = '' and pg_temp.internal_read(current_setting('px.crewb')) = '',
+    'J: an internal line reaches a crew: ' || pg_temp.internal_read(current_setting('px.crewa')) || ' / ' || pg_temp.internal_read(current_setting('px.crewb'));
+  assert pg_temp.internal_read(current_setting('px.office')) = current_setting('pj.internal'), 'J: (the office reads them)';
 end $$;
 
 -- ---------------------------------------------------------------------------

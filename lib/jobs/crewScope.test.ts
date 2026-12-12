@@ -138,7 +138,7 @@ describe('withSoldScope, with the customer\'s prices', () => {
       { part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT', kind: 'work', proposalId: 70001, unitPrice: 2700, lineTotal: 2700 },
       { part: 'Closed Cell 2" LP', quantity: 1, description: 'Closed cell foam on the crawl space walls 210SQFT', kind: 'removed', proposalId: 70001, unitPrice: 1200, lineTotal: 1200 },
       { part: 'Sales', quantity: 1, description: 'Bonus Rebate (Valid Until 12/31)', kind: 'money', proposalId: 70001, unitPrice: -700, lineTotal: -700 },
-      { part: '', quantity: 1, description: null, kind: 'other', proposalId: 70001, unitPrice: 300, lineTotal: 300 },
+      { part: '', quantity: null, description: null, kind: 'other', proposalId: 70001, lineTotal: 300 },
       { part: 'Taken off: Closed Cell 2" LP', quantity: 1, description: 'Customer removed the crawl space walls 210SQFT', takenOff: true, kind: 'taken_off', proposalId: 70002, unitPrice: -1200, lineTotal: -1200 },
     ]);
     expect(a!.soldPrices).toEqual({
@@ -196,6 +196,40 @@ describe('withSoldScope, with the customer\'s prices', () => {
     expect(b).not.toHaveProperty('soldScope');
     const [c] = withSoldScope([job(JOB)], only, { readsScope: false });
     expect(c!.notes).toEqual({ estimator: null, office: null });
+  });
+
+  it('sends an amount kept off the card as its amount only: never its quantity or unit price', () => {
+    const [a] = withSoldScope(
+      [job(JOB)],
+      [priced({ line_no: 3, part: null, kind: 'other', item: null, words: null, quantity: 16, unit_price: 40, discount: 5, line_total: 640 })],
+      { readsScope: true, readsPrices: true },
+    );
+    expect(a!.soldScope).toEqual([{ part: '', quantity: null, description: null, kind: 'other', proposalId: 70001, lineTotal: 640 }]);
+    expect(a!.soldScope![0]).not.toHaveProperty('unitPrice');
+    expect(a!.soldScope![0]).not.toHaveProperty('discount');
+  });
+
+  it('says a proposal\'s total is the office\'s only (lines kept for the office carry an amount): no total on the card', () => {
+    const rows = [
+      priced({ line_no: 0, total: null, total_office_only: true }),
+      priced({ line_no: 2, part: null, kind: 'money', item: 'R-30 Rebate', unit_price: -1100, line_total: -1100, total: null, total_office_only: true }),
+    ];
+    const [a] = withSoldScope([job(JOB)], rows, { readsScope: true, readsPrices: true });
+    expect(a!.soldPrices?.proposals).toEqual([
+      { proposalId: 70001, sort: 0, title: 'Proposal 70001', serviceName: 'Residential Retrofit', servicePrice: 0, tax: 0, total: null, totalOfficeOnly: true, countedHere: true, countedOnDay: null },
+    ]);
+    // A proposal with nothing kept for the office says nothing of it.
+    const [b] = withSoldScope([job(JOB)], [priced({ line_no: 0, total_office_only: false })], { readsScope: true, readsPrices: true });
+    expect(b!.soldPrices?.proposals[0]).not.toHaveProperty('totalOfficeOnly');
+  });
+
+  it('gives a line\'s own discount with its price', () => {
+    const [a] = withSoldScope(
+      [job(JOB)],
+      [priced({ line_no: 0, part: null, item: 'Bath Fan Vent', quantity: 2, unit_price: 150, discount: 50, line_total: 250 })],
+      { readsScope: true, readsPrices: true },
+    );
+    expect(a!.soldScope).toEqual([{ part: 'Bath Fan Vent', quantity: 2, description: null, kind: 'work', proposalId: 70001, unitPrice: 150, discount: 50, lineTotal: 250 }]);
   });
 
   it('gives no count while the office reads the job\'s sold price as being read', () => {

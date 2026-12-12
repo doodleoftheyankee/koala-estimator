@@ -302,7 +302,8 @@ begin
   assert pg_temp.crew_adds_up() = 'ok', 'every proposal on the crew''s cards: its priced lines add up to its total, a change order''s too: ' || pg_temp.crew_adds_up();
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
            where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view')
-       = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,counted_on_day,job_counted',
+       = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,counted_on_day,job_counted,'
+         || 'total_office_only,discount',
     'the crew view''s columns: the work first, as before; the customer''s prices appended';
   assert pg_temp.counted_once(), 'no proposal counted twice';
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed by the proposals';

@@ -262,7 +262,8 @@ do $$ begin
     'F: the office reads the crew''s lines: ' || pg_temp.rows('PI11', current_setting('px.office'));
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
            where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view')
-         = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,counted_on_day,job_counted',
+         = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,counted_on_day,job_counted,'
+         || 'total_office_only,discount',
     'F: the work first, as before; the customer''s prices appended';
   assert pg_temp.sales_priced('PI11', current_setting('px.office')) = pg_temp.sales_priced('PI11', current_setting('px.crewa')),
     'F: the office reads the same prices';

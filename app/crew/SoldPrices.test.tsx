@@ -151,6 +151,38 @@ describe('SoldScopeCard with the customer\'s prices', () => {
     expect(t).toContain('Other items $300');
   });
 
+  it('shows a line\'s own discount, and how many at what price only when it makes the amount', () => {
+    const t = html(
+      createElement(SoldScopeCard, {
+        lines: [
+          line(70031, 'work', 'Bath Fan Vent', 250, { quantity: 2, unitPrice: 150, discount: 50 }),
+          line(70031, 'work', 'Fiberglass', 2700, { quantity: 1050, unitPrice: 2.57, description: 'Attic 1050SQFT' }),
+        ],
+        prices: { proposals: [head(70031, 2950)], countedOnJob: 1 },
+        today: TODAY,
+      }),
+    );
+    expect(t).toContain('Bath Fan Vent $250 2 × $150, less $50');
+    expect(t).not.toContain('2 × $150 ');
+    expect(t).toContain('Fiberglass $2,700 1,050 sq ft Attic 1050SQFT');
+    expect(t).not.toContain('× $2.57');
+  });
+
+  it('shows no total for a proposal whose total is the office\'s only, and says why', () => {
+    const t = html(
+      createElement(SoldScopeCard, {
+        lines: [line(70091, 'work', 'Fiberglass', 2700), line(70091, 'money', 'R-30 Rebate', -1100), line(70092, 'work', 'Closed Cell 2" LP', 1200)],
+        prices: { proposals: [head(70091, null, { totalOfficeOnly: true }), head(70092, 1200)], countedOnJob: 2 },
+        today: TODAY,
+      }),
+    );
+    expect(t).toContain('Total Not shown');
+    expect(t).toContain('Some items on this proposal are for the office only, so its total is not shown here.');
+    expect(t).toContain('Total $1,200');
+    expect(t).not.toContain('Sold total');
+    expect(t).not.toContain('Not known');
+  });
+
   it('a job cached before prices came: its scope as before, no amount and no total', () => {
     const t = html(createElement(SoldScopeCard, { lines: [{ part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT' }], today: TODAY }));
     expect(t).toContain('Fiberglass');

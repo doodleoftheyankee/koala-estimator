@@ -5,7 +5,10 @@
 //    tax and total as the office's job page shows them (one priced on its service line alone too), and
 //    where it counts when it counts on another job; the card's total only when it is the office's sold
 //    price (every proposal the job counts is on this card, two or more, and the office does not read
-//    the job's sold price as being read).
+//    the job's sold price as being read). A line ServiceMinder marks internal (where a franchise may
+//    write its crew's labor or pay) never comes to the phone, and a proposal whose total counts one
+//    with an amount comes with no total (totalOfficeOnly): the card says so, so the labor cannot be
+//    worked out from it.
 //  - Koala's own signed quote: the option signed, its items and the price signed (crew_signed_quote_view).
 // Never Koala's own costs, margins or crew pay: the views carry none. A phone on an app that does not
 // show prices does not send CREW_APP_PRICES_HEADER and gets what it got before. A job cached before
@@ -92,8 +95,10 @@ export interface SoldPriceBlock {
   other: number | null;
   /** The tax, when there is some. */
   tax: number | null;
-  /** The proposal's total, as the office's job page shows it (null: not known). */
+  /** The proposal's total, as the office's job page shows it (null: not known, or the office's only). */
   total: number | null;
+  /** Its total is the owner's and the office's only (items only the office sees count in it): not shown. */
+  totalOfficeOnly: boolean;
   /** Its total counts on this job; else it counts on the job of countedOnDay (YYYY-MM-DD). */
   countedHere: boolean;
   countedOnDay: string | null;
@@ -113,6 +118,24 @@ export function cardTotal(blocks: ReadonlyArray<Pick<SoldPriceBlock, 'total' | '
   const here = blocks.filter((b) => b.countedHere);
   if (countedOnJob === null || here.length < 2 || here.length !== countedOnJob || here.some((b) => b.total === null)) return null;
   return sumCents(here.map((b) => b.total!));
+}
+
+/**
+ * How a line's amount is made, as ServiceMinder's ticket says it: how many at what unit price, less the
+ * line's own discount, only when those numbers make its amount to the cent (else none: a unit price
+ * ServiceMinder rounded, or a discount that is not dollars, would not add up beside it). None for one
+ * at its own amount with no discount ("1 × $2,700" says nothing more), and for an amount only.
+ */
+export function lineRate(
+  l: Pick<SoldScopeLine, 'kind' | 'quantity' | 'unitPrice' | 'discount' | 'lineTotal'>,
+): { quantity: number; unitPrice: number; less: number | null } | null {
+  const { quantity: q, unitPrice: u, lineTotal: t } = l;
+  if (l.kind === 'other' || q === null || q === undefined || u === null || u === undefined || t === null || t === undefined || !(q > 0)) return null;
+  const less = l.discount ? Math.round(l.discount * 100) : 0;
+  // A discount below nothing (a charge added) is not "less": none.
+  if (less < 0 || Math.round(q * u * 100) - less !== Math.round(t * 100)) return null;
+  if (q === 1 && less === 0) return null;
+  return { quantity: q, unitPrice: u, less: less ? less / 100 : null };
 }
 
 /** The job has a Scope card: lines sold in ServiceMinder, or a proposal priced on its service line alone. */
@@ -144,7 +167,8 @@ export function soldPriceBlocks(job: Partial<Pick<CrewJob, 'soldScope' | 'soldPr
         service: p.servicePrice ? { name: p.serviceName ?? 'Service', price: p.servicePrice } : null,
         other: other.length ? sumCents(other.map((l) => l.lineTotal ?? 0)) : null,
         tax: p.tax ? p.tax : null,
-        total: p.total,
+        total: p.totalOfficeOnly ? null : p.total,
+        totalOfficeOnly: p.totalOfficeOnly === true,
         countedHere: p.countedHere,
         countedOnDay: p.countedOnDay,
       };

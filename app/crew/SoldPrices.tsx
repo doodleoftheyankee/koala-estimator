@@ -4,13 +4,15 @@
 // rebate or a discount as a negative line), how much and what to do, the line a change order took
 // off struck through at its price, the tax and the total, as the office's job page shows them; a
 // proposal whose price counts on another job says so ("Counted on the job of ..."); the card's total
-// ("Sold total") only when it is the office's sold price for the job. Whole dollars when an amount is
-// whole (lib/format.ts formatMoney). A job cached before prices came shows its scope as before, with
-// no amount. Never Koala's own costs, margins or crew pay: the phone never gets them.
+// ("Sold total") only when it is the office's sold price for the job; a proposal whose total counts
+// items only the office sees (lines ServiceMinder marks internal) shows none, and says why. Whole
+// dollars when an amount is whole (lib/format.ts formatMoney). A job cached before prices came shows
+// its scope as before, with no amount. Never Koala's own costs, margins or crew pay: the phone never
+// gets them.
 import { Card, Tag } from '@/components/daymark';
 import { formatMoney, num } from '@/lib/format';
 import type { SoldScopeLine } from '@/lib/jobs/crew';
-import { soldPriceBlocks, type SignedQuote, type SoldPriceBlock, type SoldPrices } from '@/lib/jobs/crewPrices';
+import { lineRate, soldPriceBlocks, type SignedQuote, type SoldPriceBlock, type SoldPrices } from '@/lib/jobs/crewPrices';
 import { formatYmd } from '@/lib/jobs/dates';
 import { scopeQuantity } from '@/lib/proposals/scope';
 
@@ -40,14 +42,17 @@ function WorkLine({ l }: { l: SoldScopeLine }) {
 
 /**
  * One line at the customer's price, as ServiceMinder's ticket reads it: the item and its amount, then
- * how much (with the unit price when more than one) and what to do.
+ * how much (with the unit price, and the line's own discount, when they make its amount) and what to do.
  */
 function PricedLine({ l }: { l: SoldScopeLine }) {
   const qty = scopeQuantity(l);
   const removed = l.kind === 'removed';
-  const each = l.quantity !== null && l.quantity !== 1 && l.quantity > 0 && l.unitPrice != null ? `${num(l.quantity, 2)} × ${money(l.unitPrice)}` : null;
+  const rate = lineRate(l);
+  const each = rate
+    ? `${rate.quantity === 1 ? '' : `${num(rate.quantity, 2)} × `}${money(rate.unitPrice)}${rate.less !== null ? `, less ${money(rate.less)}` : ''}`
+    : null;
   // "3 × $150" already says how many when the words say no size.
-  const howMuch = [each && qty === num(l.quantity ?? 0, 2) ? null : qty, each].filter(Boolean).join(' · ');
+  const howMuch = [rate && rate.quantity !== 1 && qty === num(rate.quantity, 2) ? null : qty, each].filter(Boolean).join(' · ');
   return (
     <li
       className="py-2"
@@ -75,12 +80,25 @@ function PricedLine({ l }: { l: SoldScopeLine }) {
 }
 
 /** A row of a proposal's sums: the service line, other items, the tax, the total. */
-function SumRow({ label, value, strong = false, testId }: { label: string; value: number | null; strong?: boolean; testId?: string }) {
+function SumRow({
+  label,
+  value,
+  strong = false,
+  testId,
+  none = 'Not known',
+}: {
+  label: string;
+  value: number | null;
+  strong?: boolean;
+  testId?: string;
+  /** What it says when there is no amount. */
+  none?: string;
+}) {
   return (
     <div className={`flex items-baseline justify-between gap-3 py-1.5 ${strong ? 'border-t-2 border-ink' : ''}`}>
       <dt className={strong ? 'text-[17px] font-extrabold text-ink' : 'text-[15.5px] font-bold text-ink-2'}>{label}</dt>
       <dd className={`shrink-0 text-right whitespace-nowrap tabular-nums ${strong ? 'text-[17px] font-extrabold text-ink' : 'text-[15.5px] font-bold text-ink'}`} data-testid={testId}>
-        {value === null ? 'Not known' : money(value)}
+        {value === null ? none : money(value)}
       </dd>
     </div>
   );
@@ -107,8 +125,13 @@ function Proposal({ b, today }: { b: SoldPriceBlock; today: string }) {
       <dl className="mt-1">
         {b.other !== null ? <SumRow label="Other items" value={b.other} /> : null}
         {b.tax !== null ? <SumRow label="Tax" value={b.tax} /> : null}
-        <SumRow label="Total" value={b.total} strong testId="crew-proposal-total" />
+        <SumRow label="Total" value={b.total} strong testId="crew-proposal-total" none={b.totalOfficeOnly ? 'Not shown' : 'Not known'} />
       </dl>
+      {b.totalOfficeOnly ? (
+        <p className="mt-1 text-[15px] leading-snug font-medium text-ink-2" data-testid="crew-total-office-only">
+          Some items on this proposal are for the office only, so its total is not shown here.
+        </p>
+      ) : null}
       {b.countedHere ? null : (
         <p className="mt-1 flex flex-wrap items-center gap-2 text-[15px] font-medium text-ink-2" data-counted-on={b.countedOnDay ?? ''}>
           <Tag tone="info" wrap>{`Counted on the job of ${b.countedOnDay ? formatYmd(b.countedOnDay, today) : 'another day'}`}</Tag>

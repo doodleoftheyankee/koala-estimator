@@ -5,10 +5,14 @@
 // order's words Koala reads as neither removed work nor money said beside the work as "Changed by a
 // change order: <part>", changed; on a job of two crews, only what the reading crew's own bookings
 // bring). Appended, the customer's prices (the owner's decision, Dec 2026): every counted line once with
-// what it is (kind), its unit price and line total (a rebate is negative), and each proposal's service
-// line, tax and total and where it counts (soldPrices, lib/jobs/crewPrices.ts); a proposal with no
-// counted line (priced on its service line alone) is one row of its own (kind proposal: no line), on
-// soldPrices only. Never Koala's own costs, margins or pay: the view has none.
+// what it is (kind), its unit price, its own discount and its line total (a rebate is negative), and
+// each proposal's service line, tax and total and where it counts (soldPrices, lib/jobs/crewPrices.ts);
+// a proposal with no counted line (priced on its service line alone) is one row of its own (kind
+// proposal: no line), on soldPrices only. Never Koala's own costs, margins or pay: the view has none,
+// and never gives a crew a line ServiceMinder marks internal (where a franchise may write its crew's
+// labor or pay) nor a total that counts one with an amount (total_office_only: the card says so). A
+// line kept off the card ("other") goes to the phone as its amount only, never its quantity or unit
+// price.
 // Every text goes through the crew's word rule again (scopeWords). Three apps: the one that shows the
 // customer's prices (it sends CREW_APP_PRICES_HEADER) gets every line at its price; one that shows the
 // scope but not prices gets the work on the card as before, no amount; one that does not show the scope
@@ -21,7 +25,8 @@ import { isScopeWork, scopeWords, SOLD_LINE_KINDS, type CrewJob, type SoldPrices
 /** Columns of crew_serviceminder_scope_view the server reads: the work first, then the customer's prices. */
 export const CREW_SCOPE_VIEW_COLUMNS =
   'job_id, proposal_id, sort, line_no, part, quantity, description, taken_off, changed, ' +
-  'kind, item, words, unit_price, line_total, title, service_name, service_price, tax, total, counted_here, counted_on_day, job_counted';
+  'kind, item, words, unit_price, line_total, title, service_name, service_price, tax, total, counted_here, counted_on_day, job_counted, ' +
+  'total_office_only, discount';
 
 /** The header the crew app that shows the sold scope sends on its jobs request. */
 export const CREW_APP_SCOPE_HEADER = 'x-koala-crew-scope';
@@ -68,6 +73,8 @@ export const crewScopeRowSchema = z.object({
   counted_here: flag,
   counted_on_day: text,
   job_counted: num,
+  total_office_only: flag,
+  discount: num,
 });
 export type CrewScopeRow = z.input<typeof crewScopeRowSchema>;
 type Row = z.output<typeof crewScopeRowSchema>;
@@ -93,11 +100,13 @@ function workLine(r: Row): SoldScopeLine | null {
 function pricedLine(r: Row): SoldScopeLine | null {
   if (r.kind === PROPOSAL_ROW) return null;
   const kind = r.kind ?? (r.taken_off ? 'taken_off' : r.changed ? 'changed' : 'work');
-  const prices = { kind, proposalId: r.proposal_id, unitPrice: r.unit_price, lineTotal: r.line_total };
-  if (kind === 'other') return { part: '', quantity: r.quantity, description: null, ...prices };
+  // A line kept off the card: its amount only, never its quantity or unit price.
+  const amountOnly: SoldScopeLine = { part: '', quantity: null, description: null, kind: 'other', proposalId: r.proposal_id, lineTotal: r.line_total };
+  if (kind === 'other') return amountOnly;
   const part = scopeWords(r.item ?? r.part);
   const description = scopeWords(r.words ?? r.description) || null;
-  if (!part && !description) return { part: '', quantity: r.quantity, description: null, ...prices, kind: 'other' };
+  if (!part && !description) return amountOnly;
+  const prices = { kind, proposalId: r.proposal_id, unitPrice: r.unit_price, ...(r.discount ? { discount: r.discount } : {}), lineTotal: r.line_total };
   return {
     part,
     quantity: r.quantity,
@@ -138,6 +147,7 @@ export function pricesByJob(rows: readonly CrewScopeRow[]): Map<string, SoldPric
         servicePrice: r.service_price,
         tax: r.tax,
         total: r.total,
+        ...(r.total_office_only ? { totalOfficeOnly: true as const } : {}),
         countedHere: r.counted_here ?? true,
         countedOnDay: r.counted_on_day,
       });

@@ -6509,6 +6509,89 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
   noConsoleErrors('a change order that takes work off');
 }
 
+step("proposals: a change order with the crew's labor on a line ServiceMinder marks internal: the office sees it; the crew never reads its hours, rate or amount, nor a total it would show in");
+{
+  // The office adds a bath fan vent (2 at $150, $50 off the line) and writes the crew's labor on an
+  // internal line (16 hours at $40): the customer accepts. Made-up numbers.
+  const addOn = {
+    ...smProposal({ id: 70006, contact: 'C506', ...drew, accepted: plusDays(today, -1), date: plusDays(today, -1), title: 'Change order: bath fan vent',
+      lines: [
+        { ...smLine(0, 'Bath Fan Vent', 250, 'Bath fan vent run to the outside'), Quantity: 2, UnitPrice: 150, Discount: 50 },
+        { ...smLine(1, 'Installer Labor', 640, 'Crew of 2'), Quantity: 16, UnitPrice: 40, IsInternal: true },
+      ] }),
+    ChangeOrderForProposalId: 70001,
+  };
+  smProposalsNow = [...smProposalsNow, addOn];
+  await smControl({ proposals: smProposalsNow, reset: false });
+  letSyncNowRun();
+  await of.goto(BASE + '/appointments');
+  const bar = of.getByTestId('sync-bar');
+  await bar.getByRole('button', { name: 'Sync now' }).click();
+  await bar.getByText('Proposals: 1 new', { exact: false }).first().waitFor({ timeout: 90000 });
+  const job = jobOf('90006');
+  check(psql(`select sold_total from serviceminder_job_summary where job_id = '${job}'`) === '4200.00', 'the change order counts with its proposal, the labor too: 4,200.00');
+  await ap.goto(BASE + `/jobs/${job}`);
+  await ap.getByTestId('sold-total').waitFor();
+  check((await ap.getByTestId('sold-total').innerText()).includes('$4,200.00') && has(await ap.locator('main').innerText(), ['Installer Labor', '640.00']),
+    'the owner sees the sold price, $4,200.00, and the labor line');
+  // The crew's download: the bath fan at its price with its own discount; nothing of the labor line, and
+  // no total for the change order (the total less its lines would be the labor).
+  const priced = JSON.parse(
+    await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder', 'x-koala-crew-prices': 'customer' } })).text()),
+  ).jobs;
+  const mine = priced.find((j) => j.jobId === job);
+  const fan = (mine?.soldScope ?? []).find((l) => l.proposalId === 70006);
+  check(fan?.part === 'Bath Fan Vent' && fan.quantity === 2 && fan.unitPrice === 150 && fan.discount === 50 && fan.lineTotal === 250,
+    `the bath fan at its price, with its own discount: ${JSON.stringify(fan)}`);
+  check((mine?.soldScope ?? []).filter((l) => l.proposalId === 70006).length === 1, 'and no other line of the change order (never the labor, not even as an amount)');
+  const heads = (mine?.soldPrices?.proposals ?? []).map((p) => `${p.proposalId}:${p.total}:${p.totalOfficeOnly ?? false}`).join(' | ');
+  check(heads === '70001:4510:false | 70005:-1200:false | 70006:null:true', `each proposal's total, the change order's kept for the office: ${heads}`);
+  const sold = JSON.stringify({ scope: mine?.soldScope, prices: mine?.soldPrices });
+  check(!/installer|labor|crew of/i.test(JSON.stringify(mine)) && !/\b(640|890|4,?200)\b/.test(sold), `never the labor line's words or amount, nor a total that holds it, in the job the crew app downloads: ${sold}`);
+  check(!(mine?.soldScope ?? []).some((l) => l.quantity === 16 || l.unitPrice === 40), 'nor its hours or rate');
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.waitForTimeout(1500);
+  await cpg.locator('button', { hasText: 'Insulation Removal and Disposal' }).first().click();
+  const scope = cpg.getByTestId('crew-sold-scope');
+  await scope.waitFor({ timeout: 20000 });
+  const st = (await scope.innerText()).replace(/\s+/g, ' ');
+  check(has(st, ['Bath Fan Vent', '$250', '2 × $150, less $50']), `the bath fan: how many at what price, less its own discount, beside its amount: ${st}`);
+  check((await scope.getByTestId('crew-proposal-total').allInnerTexts()).join(' | ') === '$4,510 | -$1,200 | Not shown', 'the change order\'s total is not shown');
+  check((await scope.getByTestId('crew-total-office-only').innerText()).includes('for the office only'), 'and the card says why');
+  check((await scope.getByTestId('crew-sold-total').count()) === 0, 'no Sold total: it would hold the labor');
+  const body = await cpg.locator('body').innerText();
+  check(!/installer|labor|crew of|\$640|\$40\b|\$4,200|\$890/i.test(body), 'nothing of the labor anywhere on the phone');
+  // The phone's own copy of its jobs (for no signal): nothing of the labor either.
+  const cached = await cpg.evaluate(async (id) => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('koala-crew');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      if (!db.objectStoreNames.contains('jobs')) return '';
+      const row = await new Promise((res, rej) => {
+        const r = db.transaction('jobs').objectStore('jobs').get(id);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      return JSON.stringify(row ?? null);
+    } finally {
+      db.close();
+    }
+  }, job);
+  const cachedJob = cached ? (JSON.parse(cached)?.job ?? null) : null;
+  const cachedSold = JSON.stringify({ scope: cachedJob?.soldScope, prices: cachedJob?.soldPrices });
+  check(cachedSold.includes('Bath Fan Vent') && cachedSold.includes('"totalOfficeOnly":true') && !/installer|labor|crew of/i.test(cached) && !/\b(640|890|4,?200)\b/.test(cachedSold),
+    `the phone's copy has the bath fan and no total for the change order, never the labor: ${cachedSold}`);
+  check(await fitsPhone(cpg), 'and nothing runs off the side of a 390 px phone');
+  await cpg.locator('[aria-labelledby="sold-scope-title"]').screenshot({ path: SHOTS + '65b-crew-scope-office-only-total.png' });
+  await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
+  noConsoleErrors('a change order with an internal labor line');
+}
+
 step('automatic updates: the office sees the status only; an estimator and a crew see none of it');
 {
   await of.goto(BASE + '/appointments/import');
@@ -6552,7 +6635,7 @@ step('automatic updates: the owner disconnects: the key is gone and nothing runs
   const job = jobOf('90006');
   await ap.goto(BASE + `/jobs/${job}`);
   await ap.getByTestId('sold-in-serviceminder').waitFor();
-  check((await ap.getByTestId('sold-total').innerText()).includes('$3,310.00'), "Drew Sample's job keeps its sold price as read: $3,310.00");
+  check((await ap.getByTestId('sold-total').innerText()).includes('$4,200.00'), "Drew Sample's job keeps its sold price as read: $4,200.00");
   check(
     (await ap.getByTestId('sold-not-updated').innerText()) === 'This is what Koala last read from ServiceMinder. Automatic updates are not running, so it is not kept up to date.',
     'and says plainly that it is what Koala last read',

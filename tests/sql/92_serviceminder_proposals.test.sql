@@ -385,7 +385,8 @@ begin
     'the three proposals counted on the job, at their totals, add up to the sold price the office reads';
   assert (select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns
            where table_schema = 'public' and table_name = 'crew_serviceminder_scope_view')
-       = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,counted_on_day,job_counted',
+       = 'job_id,proposal_id,sort,line_no,part,quantity,description,taken_off,changed,kind,item,words,unit_price,line_total,title,service_name,service_price,tax,total,counted_here,counted_on_day,job_counted,'
+         || 'total_office_only,discount',
     'the crew view''s columns: the work first, as older app code reads it; the customer''s prices appended; no cost, margin or link column';
   assert (select quantity from crew_serviceminder_scope_view where job_id = pg_temp.job_of('9201') and proposal_id = 70001 and line_no = 0) = 1, 'the line''s quantity';
 end $$;

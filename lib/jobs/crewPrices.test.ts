@@ -5,7 +5,7 @@
 // A job cached before prices came has none, and reads as before.
 import { describe, expect, it } from 'vitest';
 import { crewJobSchema, type CrewJob, type SoldScopeLine } from './crew';
-import { cardTotal, crewSignedQuoteRowSchema, hasSoldScope, readsPrices, signedQuoteOf, soldPriceBlocks, withSignedQuote, type SoldPrices } from './crewPrices';
+import { cardTotal, crewSignedQuoteRowSchema, hasSoldScope, lineRate, readsPrices, signedQuoteOf, soldPriceBlocks, withSignedQuote, type SoldPrices } from './crewPrices';
 
 const JOB = '00000000-0000-4000-8000-0000000000b1';
 
@@ -135,6 +135,54 @@ describe('soldPriceBlocks', () => {
     })!;
     expect(b.blocks.map((x) => x.total)).toEqual([2700, 1200]);
     expect(b.cardTotal).toBeNull();
+  });
+});
+
+describe('soldPriceBlocks, a total kept for the office', () => {
+  it('gives no total, and no card total, for a proposal whose total is the office\'s only', () => {
+    const b = soldPriceBlocks({
+      soldScope: [line(70091, 'work', 'Fiberglass', 2700), line(70091, 'money', 'R-30 Rebate', -1100), line(70092, 'work', 'Closed Cell 2" LP', 1200)],
+      soldPrices: { proposals: [head(70091, null, { totalOfficeOnly: true }), head(70092, 1200)], countedOnJob: 2 },
+    })!;
+    expect(b.blocks.map((x) => [x.proposalId, x.total, x.totalOfficeOnly])).toEqual([
+      [70091, null, true],
+      [70092, 1200, false],
+    ]);
+    expect(b.cardTotal).toBeNull();
+  });
+
+  it('keeps it through the phone\'s schema, and a line\'s own discount', () => {
+    const j = job({
+      soldScope: [line(70091, 'work', 'Bath Fan Vent', 250, { quantity: 2, unitPrice: 150, discount: 50 })],
+      soldPrices: { proposals: [head(70091, null, { totalOfficeOnly: true })], countedOnJob: 1 },
+    });
+    expect(j.soldPrices?.proposals[0]?.totalOfficeOnly).toBe(true);
+    expect(j.soldScope?.[0]?.discount).toBe(50);
+  });
+});
+
+describe('lineRate', () => {
+  it('says how many at what unit price only when they make the line\'s amount to the cent', () => {
+    expect(lineRate(line(1, 'work', 'Closed Cell 2" LP', 450, { quantity: 3, unitPrice: 150 }))).toEqual({ quantity: 3, unitPrice: 150, less: null });
+    // ServiceMinder's unit price rounded: 1,050 x 2.57 is not 2,700.
+    expect(lineRate(line(1, 'work', 'Fiberglass', 2700, { quantity: 1050, unitPrice: 2.57 }))).toBeNull();
+    // One at its own amount says nothing the amount does not.
+    expect(lineRate(line(1, 'work', 'Fiberglass', 2700))).toBeNull();
+  });
+
+  it('says the line\'s own discount when the numbers make its amount with it', () => {
+    expect(lineRate(line(1, 'work', 'Bath Fan Vent', 250, { quantity: 2, unitPrice: 150, discount: 50 }))).toEqual({ quantity: 2, unitPrice: 150, less: 50 });
+    expect(lineRate(line(1, 'work', 'Bath Fan Vent', 250, { quantity: 1, unitPrice: 300, discount: 50 }))).toEqual({ quantity: 1, unitPrice: 300, less: 50 });
+    // A discount that does not make the amount (a percent, say): none.
+    expect(lineRate(line(1, 'work', 'Bath Fan Vent', 270, { quantity: 2, unitPrice: 150, discount: 10 }))).toBeNull();
+    // A discount below nothing (a charge added) is never "less".
+    expect(lineRate(line(1, 'work', 'Bath Fan Vent', 350, { quantity: 2, unitPrice: 150, discount: -50 }))).toBeNull();
+  });
+
+  it('says nothing for an amount only, or a line with no quantity or unit price', () => {
+    expect(lineRate(line(1, 'other', '', 640, { quantity: 16, unitPrice: 40 }))).toBeNull();
+    expect(lineRate(line(1, 'work', 'Fiberglass', 2700, { quantity: null }))).toBeNull();
+    expect(lineRate(line(1, 'work', 'Fiberglass', 2700, { quantity: 2, unitPrice: null }))).toBeNull();
   });
 });
 

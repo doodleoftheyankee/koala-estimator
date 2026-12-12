@@ -69,7 +69,9 @@ ticket shows them: each line's price, the rebates and other money lines, the tax
 (`crew_serviceminder_scope_view`), and the items and price of Koala's own signed quote
 (`crew_signed_quote_view`). They never receive Koala's own costs, margins, crew pay or pay rates,
 the price approvals or the Jobs list's money across jobs (`crew_job_view` and `crew_actuals_view`
-carry none of those), never see a job they are not on, and never write a price.
+carry none of those), never see a job they are not on, and never write a price. A ServiceMinder line
+marked internal (where a franchise may write its crew's labor or pay) never reaches a crew, and a
+proposal whose total counts one shows no total on the crew's phone, so the labor cannot be worked out.
 
 ---
 

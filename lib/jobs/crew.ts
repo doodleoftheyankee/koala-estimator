@@ -225,8 +225,10 @@ const amount = z.number().finite().nullable();
  * before this mark still says it); absent on a line of work and on a copy cached before it existed.
  * changed: a change order's words beside the work they leave on the card (its part reads "Changed by a
  * change order: <part>"): Koala reads them as neither removed work nor money; never an item of work.
- * kind, proposalId, unitPrice, lineTotal: the customer's prices, for the app that shows them (absent
- * on a line cached before they came, and for an older app, which gets the work on the card only).
+ * kind, proposalId, unitPrice, discount, lineTotal: the customer's prices, for the app that shows them
+ * (absent on a line cached before they came, and for an older app, which gets the work on the card
+ * only). discount: what ServiceMinder took off the line itself (its total is quantity times unit price
+ * less it). A line kept off the card ("other") carries its amount only: no quantity or unit price.
  */
 export const soldScopeLineSchema = z.object({
   part: z.string().transform((v) => scopeWords(v)),
@@ -240,6 +242,7 @@ export const soldScopeLineSchema = z.object({
   kind: z.enum(SOLD_LINE_KINDS).optional().catch(undefined),
   proposalId: z.number().int().optional().catch(undefined),
   unitPrice: amount.optional().catch(undefined),
+  discount: amount.optional().catch(undefined),
   lineTotal: amount.optional().catch(undefined),
 });
 export type SoldScopeLine = z.output<typeof soldScopeLineSchema>;
@@ -264,9 +267,12 @@ const soldScopeSchema = z.array(z.unknown()).transform((lines) =>
  * Each proposal on the crew's card at the customer's prices (crew_serviceminder_scope_view), in the
  * card's order: its title, its service line, tax and total (what the office's job page shows for it),
  * and whether that total counts on this job (else the first day of the job it counts on). A proposal
- * priced on its service line alone has no line on the card, only this. countedOnJob: how many proposals
- * count on the job in all (the card's proposals add up to the office's sold price only when it has
- * every one of them); null while the office reads the job's sold price as being read.
+ * priced on its service line alone has no line on the card, only this. totalOfficeOnly: its total is the
+ * owner's and the office's only (lines ServiceMinder marks internal, where a franchise may write its
+ * crew's labor or pay, carry an amount: never on a crew's card), so total is null and the card says
+ * why. countedOnJob: how many proposals count on the job in all (the card's proposals add up to the
+ * office's sold price only when it has every one of them); null while the office reads the job's sold
+ * price as being read.
  */
 export const soldPricesSchema = z.object({
   proposals: z.array(
@@ -278,6 +284,7 @@ export const soldPricesSchema = z.object({
       servicePrice: amount,
       tax: amount,
       total: amount,
+      totalOfficeOnly: z.literal(true).optional().catch(undefined),
       countedHere: z.boolean(),
       countedOnDay: z.string().nullable(),
     }),
