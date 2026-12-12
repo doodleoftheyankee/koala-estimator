@@ -2628,7 +2628,12 @@ await stubPrint();
 await page.getByRole('button', { name: 'More actions' }).click();
 await page.getByRole('menuitem', { name: 'Print or save PDF' }).click();
 check((await printedAs()) === 'Roof takeoff - 24 Many Faces Ln, Newark, DE 19711, USA', 'Print names the PDF after the house on the page too');
-check((await page.evaluate(() => window.__paperAtPrint)) === true && (await page.getByTestId('roof-report').count()) === 0, 'with the 24-face report and its photo on the page as it prints, gone after (P1-G)');
+// The report leaves on the page's next render after the print (React's update, not at once).
+check(
+  (await page.evaluate(() => window.__paperAtPrint)) === true &&
+    (await page.getByTestId('roof-report').waitFor({ state: 'detached', timeout: 5000 }).then(() => true, () => false)),
+  'with the 24-face report and its photo on the page as it prints, gone after (P1-G)',
+);
 
 step('Roof lookup page: a Cape (12/12 main roof) asks about knee walls (P1-F)');
 // The stand-in answers with Roof Takeoff's own Cape (a 12/12 main roof with a shed dormer, a lower
