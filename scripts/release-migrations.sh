@@ -21,8 +21,12 @@
 # first automatic update from ServiceMinder over those bookings, as the server runs it
 # (rolled back): the same bookings change no appointment and no job; and its first read of the
 # proposals (rolled back): the proposal ServiceMinder says the first install was booked from is on that
-# job, at its total, and no appointment, quote or job changes. Then every SQL test on that database
-# (the made-up bookings taken out first). Every database made here is dropped.
+# job, at its total, and no appointment, quote or job changes. Then the release exactly as production
+# gets it (docs/release/proposals-fixes/release-notes.txt), on a second copy: the fingerprint, the
+# migration in parts (scripts/split-migration.mjs), the post-checks (every line ok), the fingerprint
+# again (nothing else changed, no row), the same schema as the whole file's, and the parts again
+# changing nothing. Then every SQL test on the first database (the made-up bookings taken out first).
+# Every database made here is dropped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${OUT:-$(mktemp -d)}"
@@ -30,7 +34,8 @@ mkdir -p "$OUT"
 PG="postgresql://postgres@/postgres?host=/tmp/kpg&port=5499"
 url() { echo "postgresql://postgres@/$1?host=/tmp/kpg&port=5499"; }
 A=koala_rel_mig_a
-cleanup() { psql "$PG" -qtc "drop database if exists $A" >/dev/null; }
+B=koala_rel_mig_b
+cleanup() { psql "$PG" -qtc "drop database if exists $A" >/dev/null; psql "$PG" -qtc "drop database if exists $B" >/dev/null; }
 trap cleanup EXIT
 cleanup
 MAIN_MIGS=$(git ls-tree --name-only origin/main supabase/migrations/ | sort)
@@ -78,12 +83,20 @@ view_cols() { q "$1" "select string_agg(column_name, ',' order by ordinal_positi
 names() { echo $1 | xargs -rn1 basename | tr '\n' ' ' | sed 's/ $//'; }
 MAIN_RUN=; if [ -n "$MAIN_AFTER" ]; then MAIN_RUN=", then origin/main's $(names "$MAIN_AFTER")"; fi
 echo "== A: stub + origin/main's migrations before booked jobs ($(echo $MAIN_BEFORE | wc -w) files), production's bookings (made up)$MAIN_RUN; then twice, in order, $(echo $NEW | wc -w) new: $(names "$NEW")"
-psql "$PG" -qtc "create database $A" >/dev/null
-apply_file $A tests/sql/00_supabase_stub.sql
-apply_main $A
-# Production's bookings, made up: 8 installs on one crew in December, 2 estimate visits (one with no
-# contact id), a removed install (never a job). Not imported: written as origin/main's import left them.
-q $A "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-0000-0000-0000-00000000fca1', 'Release Crew A', 2, 35);
+md5s() {
+  q "$1" "select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a" && q "$1" "select md5(coalesce(string_agg(row_to_json(x)::text, ',' order by x.id), '')) from quotes x"
+  if [ -n "$(q "$1" "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
+    q "$1" "select md5(coalesce(string_agg(row_to_json(j)::text, ',' order by j.id), '')) from jobs j" && q "$1" "select md5(coalesce(string_agg(row_to_json(b)::text, ',' order by b.appointment_id), '')) from job_bookings b"
+  fi
+}
+# A production-shaped copy in database $1 (A here; B for the release in parts, below).
+make_copy() {
+  psql "$PG" -qtc "create database $1" >/dev/null
+  apply_file $1 tests/sql/00_supabase_stub.sql
+  apply_main $1
+  # Production's bookings, made up: 8 installs on one crew in December, 2 estimate visits (one with no
+  # contact id), a removed install (never a job). Not imported: written as origin/main's import left them.
+  q $1 "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-0000-0000-0000-00000000fca1', 'Release Crew A', 2, 35);
       insert into appointments (source, external_id, external_contact_id, service, kind, status, starts_at, customer_name, phone, street, city, state, zip, crew_id, content_hash)
       select 'serviceminder', (90000000 + n)::text, (80000000 + n)::text, 'Attic Insulation', 'install', 'scheduled',
              timestamptz '2026-12-01 14:00:00+00' + (n - 1) * interval '3 days' + interval '6 days' * (n / 8),
@@ -98,13 +111,9 @@ q $A "insert into crews (id, name, size, blended_hourly_cost) values ('00000000-
       insert into appointment_hidden_parts (name, hidden) values
         ('Sales', true), ('Air Seal Rebate', true), ('R-30 Rebate', true), ('Rim Joist Rebate', true),
         ('Fiberglass', false), ('Home Air Sealing', false), ('Attic-Hatch Master', false)" >/dev/null
-md5s() {
-  q "$1" "select md5(coalesce(string_agg(row_to_json(a)::text, ',' order by a.id), '')) from appointments a" && q "$1" "select md5(coalesce(string_agg(row_to_json(x)::text, ',' order by x.id), '')) from quotes x"
-  if [ -n "$(q "$1" "select 1 from pg_tables where schemaname = 'public' and tablename = 'job_bookings'")" ]; then
-    q "$1" "select md5(coalesce(string_agg(row_to_json(j)::text, ',' order by j.id), '')) from jobs j" && q "$1" "select md5(coalesce(string_agg(row_to_json(b)::text, ',' order by b.appointment_id), '')) from job_bookings b"
-  fi
+  apply_main_after $1
 }
-apply_main_after $A
+make_copy $A
 MD5_MAIN=$(md5s $A)
 snapshot $A 0-main
 MAIN_VIEW=
@@ -439,6 +448,53 @@ SQL
   echo "  the first read puts the proposal on the job ServiceMinder says was booked from it at 4,510.00, keeps no cost, and changes no appointment, quote, job or booking"
   echo "  with production's saved part choices (\"Sales\" hidden on bookings, kept as they are), the work on the crew's card has the work under Sales and no rebate,"
   echo "  and the crew reads every line at the customer's price (the rebates and the Bonus Rebate as negative lines) and the 4,510.00 total the office reads"
+fi
+
+# The release as production gets it (docs/release/proposals-fixes/release-notes.txt), on a second
+# production-shaped copy (B): the fingerprint; each new migration in parts of at most 24,000 bytes cut
+# only between statements (scripts/split-migration.mjs: the SQL Editor takes no more at once), each part
+# run on its own in one transaction, as the SQL Editor runs it; the post-checks (every line ok); the
+# fingerprint again: what the release leaves as it is the same, every row the same, and the schema,
+# grants and policies the same as the whole file's (A, first run). Then the parts again: nothing
+# changes. B is dropped.
+FP=docs/release/proposals-fixes/fingerprint.sql
+PC=docs/release/proposals-fixes/post-checks.sql
+if [ -f "$FP" ] && [ -f "$PC" ]; then
+  echo "== B: the release as production gets it: fingerprint, the parts in order, post-checks, fingerprint"
+  make_copy $B >/dev/null
+  fp() { psql "$(url $B)" -qAt -F ' | ' -v ON_ERROR_STOP=1 -f "$FP"; }
+  apply_parts() {
+    for f in $NEW; do
+      d="$OUT/parts/$(basename "$f" .sql)"
+      node scripts/split-migration.mjs "$f" "$d" > "$d.txt"
+      for p in $(ls "$d"/part_*.sql | sort -V); do psql "$(url $B)" -q -1 -v ON_ERROR_STOP=1 -f "$p" >/dev/null 2>"$d.err" || { cat "$d.err"; echo "  $p FAILED"; exit 1; }; done
+    done
+  }
+  fp > "$OUT/B-before.fp"
+  mkdir -p "$OUT/parts"
+  apply_parts
+  for f in $NEW; do sed 's/^/  /' "$OUT/parts/$(basename "$f" .sql).txt"; done
+  psql "$(url $B)" -qAt -F ' | ' -v ON_ERROR_STOP=1 -f "$PC" > "$OUT/B-post-checks.txt"
+  sed 's/^/  post-check /' "$OUT/B-post-checks.txt" | cut -c1-220
+  if grep -qv ' | ok$' "$OUT/B-post-checks.txt" || [ "$(wc -l < "$OUT/B-post-checks.txt")" -lt 15 ]; then echo "  A POST-CHECK DOES NOT SAY ok"; exit 1; fi
+  fp > "$OUT/B-after.fp"
+  for line in 'schema | everything this release leaves as it is' 'rows | all tables'; do
+    if [ "$(grep -F "$line |" "$OUT/B-before.fp")" != "$(grep -F "$line |" "$OUT/B-after.fp")" ]; then
+      echo "  THE FINGERPRINT CHANGED: $line"; diff "$OUT/B-before.fp" "$OUT/B-after.fp" | head -40; exit 1
+    fi
+    echo "  fingerprint before and after the same: $(grep -F "$line |" "$OUT/B-after.fp")"
+  done
+  echo "  fingerprint lines the release changes (before, then after):"
+  diff "$OUT/B-before.fp" "$OUT/B-after.fp" | grep '^[<>]' | cut -c1-240 | sed 's/^/    /' || true
+  if diff "$OUT/B-before.fp" "$OUT/B-after.fp" | grep '^[<>]' | grep -qv '^. schema | '; then echo "  A ROW CHANGED"; exit 1; fi
+  snapshot $B B-parts
+  for k in schema.sql grants.txt; do
+    if cmp -s "$OUT/1-first.$k" "$OUT/B-parts.$k"; then echo "  in parts the same as the whole file: $k identical"; else echo "  THE PARTS DIFFER FROM THE WHOLE FILE: $k"; diff "$OUT/1-first.$k" "$OUT/B-parts.$k" | head -40; exit 1; fi
+  done
+  apply_parts
+  fp > "$OUT/B-again.fp"
+  if cmp -s "$OUT/B-after.fp" "$OUT/B-again.fp"; then echo "  the parts again change nothing: the fingerprint identical ($(wc -l < "$OUT/B-again.fp") lines)"; else echo "  THE PARTS AGAIN CHANGED SOMETHING"; diff "$OUT/B-after.fp" "$OUT/B-again.fp" | head -20; exit 1; fi
+  psql "$PG" -qtc "drop database if exists $B" >/dev/null
 fi
 
 # The made-up bookings out again (the SQL tests import December bookings of their own), and the
