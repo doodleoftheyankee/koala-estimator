@@ -17,8 +17,10 @@
 // job (soldScope, soldPrices), and Koala's own signed quote's items and price (crew_signed_quote_view,
 // signedQuote). A phone on an app that does not show prices (no x-koala-crew-prices header) gets the
 // work on the card as before, no amount; one that does not show the scope (no x-koala-crew-scope
-// header) gets it in the notes it shows (lib/jobs/crewScope.ts, lib/jobs/crewPrices.ts). Not being
-// able to read them never costs the crew its jobs.
+// header) gets it in the notes it shows (lib/jobs/crewScope.ts, lib/jobs/crewPrices.ts). The scope is
+// read in job order past Supabase's cap on rows a read (1,000), each job's lines all from one read, so
+// a busy crew's card never loses a line (a rebate) its proposal's total counts (readScopeRows). Not being
+// able to read them never costs the crew its jobs; a read that fails part way gives no scope, never part.
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { recentCutoffIso } from '@/lib/jobs/dates';
@@ -35,7 +37,7 @@ import {
   type CrewJobsResponse,
 } from '@/lib/jobs/crew';
 import { CREW_SIGNED_QUOTE_COLUMNS, crewSignedQuoteRowSchema, readsPrices, withSignedQuote, type CrewSignedQuoteRow } from '@/lib/jobs/crewPrices';
-import { CREW_SCOPE_VIEW_COLUMNS, crewScopeRowSchema, readsSoldScope, withSoldScope, type CrewScopeRow } from '@/lib/jobs/crewScope';
+import { CREW_SCOPE_VIEW_COLUMNS, crewScopeRowSchema, readScopeRows, readsSoldScope, withSoldScope, type CrewScopeRow, type ScopeReadStart } from '@/lib/jobs/crewScope';
 import { authorize } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 
@@ -84,11 +86,19 @@ export async function GET(request: Request) {
   let scopeRows: CrewScopeRow[] = [];
   let signedRows: CrewSignedQuoteRow[] = [];
   if (ids.length) {
+    // The scope in job order, read on past Supabase's cap on rows a read, each job's lines from one read
+    // (readScopeRows): a busy crew's card never loses a line its proposal's total counts.
+    const scopeRead = (start: ScopeReadStart, rows: number) => {
+      let q = supabase.from('crew_serviceminder_scope_view').select(CREW_SCOPE_VIEW_COLUMNS, { count: 'exact' }).in('job_id', ids);
+      if (start && 'from' in start) q = q.gte('job_id', start.from);
+      if (start && 'after' in start) q = q.gt('job_id', start.after);
+      return q.order('job_id').order('sort').order('proposal_id').order('line_no').range(0, rows - 1);
+    };
     const [sc, sq] = await Promise.all([
-      supabase.from('crew_serviceminder_scope_view').select(CREW_SCOPE_VIEW_COLUMNS).in('job_id', ids).limit(5000),
+      readScopeRows(scopeRead).catch(() => null),
       prices ? supabase.from('crew_signed_quote_view').select(CREW_SIGNED_QUOTE_COLUMNS).in('job_id', ids).limit(1000) : null,
     ]);
-    const parsed = sc.error ? null : z.array(crewScopeRowSchema).safeParse(sc.data);
+    const parsed = sc ? z.array(crewScopeRowSchema).safeParse(sc) : null;
     if (parsed?.success) scopeRows = parsed.data;
     const signed = !sq || sq.error ? null : z.array(crewSignedQuoteRowSchema).safeParse(sq.data);
     if (signed?.success) signedRows = signed.data;

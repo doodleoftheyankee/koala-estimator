@@ -17,7 +17,8 @@
 // customer's prices (it sends CREW_APP_PRICES_HEADER) gets every line at its price; one that shows the
 // scope but not prices gets the work on the card as before, no amount; one that does not show the scope
 // (no CREW_APP_SCOPE_HEADER) gets the work in the notes it shows. An app that shows the scope but does
-// not know the takenOff or changed mark reads the words. Pure.
+// not know the takenOff or changed mark reads the words. Pure, but for readScopeRows, which reads the view
+// through the reader the route gives it, past Supabase's cap on rows a read.
 import { z } from 'zod';
 import { scopeSummary } from '@/lib/proposals/scope';
 import { isScopeWork, scopeWords, SOLD_LINE_KINDS, type CrewJob, type SoldPrices, type SoldScopeLine } from './crew';
@@ -34,6 +35,55 @@ export const CREW_APP_READS_SCOPE = 'serviceminder';
 
 export function readsSoldScope(headers: Pick<Headers, 'get'>): boolean {
   return headers.get(CREW_APP_SCOPE_HEADER) === CREW_APP_READS_SCOPE;
+}
+
+/** Rows asked for in one read of the view (Supabase's own cap, "Max rows", is 1,000 unless changed). */
+export const SCOPE_READ_ROWS = 1000;
+
+/** Where a read of the view starts, in job order: this job and those after it (from), or only those after it (after). */
+export type ScopeReadStart = { from: string } | { after: string } | null;
+
+/** One read's answer: its rows in job order, and how many rows it matched in all (count), when the server says. */
+export interface ScopeReadAnswer {
+  data: unknown[] | null;
+  error: { message: string } | null;
+  count?: number | null;
+}
+
+const jobOf = (row: unknown): string => {
+  const id = (row as { job_id?: unknown } | null)?.job_id;
+  if (typeof id !== 'string') throw new Error('Unexpected scope data from the server.');
+  return id;
+};
+
+/**
+ * Every row of crew_serviceminder_scope_view for the crew's jobs, read in job order, each job's rows all
+ * from one read (so a card's lines always add up to its proposals' totals, whatever a sync changes
+ * between reads). Supabase sends at most its row cap per read, with no error, so a read that comes back
+ * cut (fewer rows than it matched; or, when the server does not count, as many as were asked for) keeps
+ * the jobs it has whole and reads again from the job it cut. A job whose lines fill a whole read on their
+ * own is left out (its card shows no ServiceMinder scope, as when the view cannot be read), never shown in
+ * part. Throws when a read fails: the crew then gets no scope at all, never part of it.
+ */
+export async function readScopeRows(read: (start: ScopeReadStart, rows: number) => PromiseLike<ScopeReadAnswer>, rows = SCOPE_READ_ROWS): Promise<unknown[]> {
+  const out: unknown[] = [];
+  const asked = new Set<string>();
+  let start: ScopeReadStart = null;
+  for (;;) {
+    const key = JSON.stringify(start);
+    if (asked.has(key)) throw new Error('The scope read did not move on.');
+    asked.add(key);
+    const { data, error, count } = await read(start, rows);
+    if (error) throw new Error(error.message);
+    const got = data ?? [];
+    const cut = typeof count === 'number' ? got.length < count : got.length >= rows;
+    if (!cut || got.length === 0) return [...out, ...got];
+    const last = jobOf(got[got.length - 1]);
+    const whole = got.filter((r) => jobOf(r) !== last);
+    out.push(...whole);
+    // The job the read cut: read again from it, or (it filled the read alone) go on after it.
+    start = whole.length ? { from: last } : { after: last };
+  }
 }
 
 /** The view's row for a proposal with no counted line (priced on its service line alone): its head only. */

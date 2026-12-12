@@ -3,7 +3,7 @@
 // the job, an app that does not gets it in the notes it shows; a job with none is left as it is.
 import { describe, expect, it } from 'vitest';
 import type { CrewJob } from './crew';
-import { readsSoldScope, scopeByJob, withSoldScope, type CrewScopeRow } from './crewScope';
+import { readScopeRows, readsSoldScope, scopeByJob, withSoldScope, type CrewScopeRow, type ScopeReadStart } from './crewScope';
 
 const JOB = '00000000-0000-4000-8000-0000000000a1';
 const OTHER = '00000000-0000-4000-8000-0000000000a2';
@@ -244,5 +244,62 @@ describe('withSoldScope, with the customer\'s prices', () => {
       ['Insulation Removal and Disposal', 'work', null],
       ['Closed Cell 2" LP', 'work', null],
     ]);
+  });
+});
+
+describe('readScopeRows', () => {
+  // Rows of the view in job order: job a with 3 lines, b with 4, c with 2, d with 3.
+  const rows = [...'aaabbbbccddd'].map((j, i) => ({ job_id: j, line_no: i }));
+  /** Supabase's API: rows from the start asked for, at most `cap` a read (no error when it cuts), counting when asked. */
+  const api = (cap: number, opts: { counts?: boolean } = {}) => {
+    const starts: ScopeReadStart[] = [];
+    const read = async (start: ScopeReadStart, asked: number) => {
+      starts.push(start);
+      const left = rows.filter((r) => !start || ('from' in start ? r.job_id >= start.from : r.job_id > start.after));
+      return { data: left.slice(0, Math.min(asked, cap)), error: null, count: opts.counts === false ? null : left.length };
+    };
+    return { read, starts };
+  };
+
+  it('reads once when everything comes in one read', async () => {
+    const s = api(1000);
+    expect(await readScopeRows(s.read)).toEqual(rows);
+    expect(s.starts).toEqual([null]);
+  });
+
+  it('keeps the jobs a cut read has whole and reads again from the job it cut, however low the cap', async () => {
+    const s = api(5);
+    expect(await readScopeRows(s.read)).toEqual(rows);
+    // a (3) whole and b cut at 2: again from b; b (4) whole and c cut at 1: again from c; c and d (5): all of it.
+    expect(s.starts).toEqual([null, { from: 'b' }, { from: 'c' }]);
+  });
+
+  it('takes a read as full as was asked as cut when the server does not count', async () => {
+    const s = api(1000, { counts: false });
+    expect(await readScopeRows(s.read, 5)).toEqual(rows);
+    expect(s.starts[1]).toEqual({ from: 'b' });
+  });
+
+  it('leaves out a job whose lines fill a whole read on their own, never part of it, and goes on after it', async () => {
+    const few = [...'aabbbbcc'].map((j, i) => ({ job_id: j, line_no: i }));
+    const starts: ScopeReadStart[] = [];
+    const read = async (start: ScopeReadStart) => {
+      starts.push(start);
+      const left = few.filter((r) => !start || ('from' in start ? r.job_id >= start.from : r.job_id > start.after));
+      return { data: left.slice(0, 3), error: null, count: left.length };
+    };
+    expect(await readScopeRows(read)).toEqual(few.filter((r) => r.job_id !== 'b'));
+    expect(starts).toEqual([null, { from: 'b' }, { after: 'b' }]);
+  });
+
+  it('fails when a read fails, so a card never shows part of its lines', async () => {
+    let n = 0;
+    const read = async (start: ScopeReadStart) => (n++ ? { data: null, error: { message: 'boom' } } : { data: rows.slice(0, 5), error: null, count: start ? 0 : rows.length });
+    await expect(readScopeRows(read)).rejects.toThrow('boom');
+  });
+
+  it('stops rather than reading the same rows again when the server does not move on', async () => {
+    const read = async () => ({ data: rows.slice(0, 5), error: null, count: rows.length });
+    await expect(readScopeRows(read)).rejects.toThrow('did not move on');
   });
 });

@@ -939,7 +939,10 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
   with `changed`), `crew_signed_quote_view` (Koala's own signed quote on a crew's job, on the same
   jobs: the option signed, its items from the customer's document with their prices, a price
   adjustment as a negative item, and the price signed; never the quote's costs or margin). Signed-in
-  users only read these two views, the public nothing, and a crew never writes a price. The crew's
+  users only read these two views, the public nothing, and a crew never writes a price. The crew app
+  reads the scope view in job order, read after read past Supabase's limit of 1,000 rows a read, each
+  job's lines all from one read: a busy crew's card never loses a line (a rebate) that its total
+  counts, and a read that fails part way gives no scope rather than part of it. The crew's
   older views, `crew_job_view` and `crew_actuals_view`, are read only the same way (signed-in users
   read them, the public nothing): a crew writes its actuals only through `sync_job_actuals()`.
   `serviceminder_links_unknown` (a held booking with no record of where it came from that
