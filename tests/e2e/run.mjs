@@ -5211,6 +5211,29 @@ step('appointments: a long link in the booking notes wraps on a 390 px phone (th
   check(wide <= 0, `/appointments with every row opened stays 390 px wide on a phone (${wide} px over)`);
   await op.screenshot({ path: SHOTS + '52-appointments-long-link-390.png', fullPage: true });
   noConsoleErrors('the long link on the field card and /appointments at 390 px');
+  // The Schedule tab on the owner's phone (it "did nothing" on a phone, Dec 2026): a tap opens the
+  // Schedule in the app, and when the app's own request for the page never answers, the tab says it
+  // is working at once and the browser loads the page itself a few seconds later.
+  await op.goto(BASE + '/estimates');
+  await op.evaluate(() => (window.__samePage = true));
+  const scheduleTab = op.locator('nav[data-shell-tabbar] a', { hasText: 'Schedule' });
+  await scheduleTab.tap();
+  await op.waitForURL(BASE + '/appointments');
+  await op.getByRole('heading', { name: 'Schedule', level: 1 }).waitFor();
+  check((await op.evaluate(() => window.__samePage === true)) && (await op.locator('nav[data-shell-tabbar] a[aria-busy]').count()) === 0, 'the Schedule tab opens the Schedule in the app, and nothing stays busy');
+  await op.goto(BASE + '/estimates');
+  await op.evaluate(() => (window.__samePage = true));
+  const hang = () => {};
+  await op.route(/\/appointments\?_rsc=/, hang);
+  await scheduleTab.tap();
+  await op.locator('nav[data-shell-tabbar] a[aria-busy="true"]', { hasText: 'Schedule' }).waitFor({ timeout: 2000 });
+  await op.waitForURL(BASE + '/appointments', { timeout: 10000 });
+  await op.getByRole('heading', { name: 'Schedule', level: 1 }).waitFor();
+  check((await op.evaluate(() => window.__samePage !== true)), "when the app's request for the Schedule never answers, the tab shows it is working and the browser loads the page itself");
+  await op.unroute(/\/appointments\?_rsc=/, hang);
+  // The request held on purpose ends when the page loads: only that may be in the console.
+  const tapErrors = apptErrors.splice(0).filter((e) => !/_rsc=|Failed to fetch|aborted|ERR_/i.test(e));
+  check(tapErrors.length === 0, `no console errors from the Schedule tab${tapErrors.length ? `: ${tapErrors.join(' | ')}` : ''}`);
   await opx.close();
   psql(`update appointments set notes = left(notes, length(notes) - length(${tail})) where id = '${visitId}'`);
   check(psql(`select notes from appointments where id = '${visitId}'`) === 'Ask for "Pat Jr." at the door, ring twice', 'the notes are as imported again');

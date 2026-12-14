@@ -1,10 +1,13 @@
 'use client';
 // Pieces shared by the app shell and its account menu.
 import Link from 'next/link';
-import { useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
+import { usePathname } from 'next/navigation';
+import { useEffect, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import type { Role } from '@/lib/pricing';
 import { initials, type NavIcon, type NavItem } from '@/lib/nav';
+import { cx } from '../daymark/cx';
 import { useToast } from '../daymark/Toast';
+import { armMenuFallback, clearMenuFallback } from './menuNav';
 import { Briefcase, CalendarCheck, ChartColumn, FileText, Files, Hammer, ListChecks, Palette, Satellite, Settings, Smartphone, Users, Wind, type LucideIcon } from '../daymark/icons';
 
 export interface ShellProfile {
@@ -56,7 +59,9 @@ export function useShellOnline(): boolean {
 /**
  * A menu link. Pages that open with no signal (the field and crew app shells) are plain page
  * loads so the service worker can serve its saved copy; the rest are Next links. With no signal, a
- * page that needs one says so instead of opening a browser error.
+ * page that needs one says so instead of opening a browser error. A Next link's tap shows at once
+ * that the page is opening (aria-busy, a pulse), and if the page has not changed a few seconds later
+ * the browser loads it itself, as a typed-in address does (./menuNav.ts): a tap never does nothing.
  */
 export function ShellLink({
   item,
@@ -72,6 +77,12 @@ export function ShellLink({
   onNavigate?: () => void;
 }) {
   const toast = useToast();
+  const pathname = usePathname();
+  // The page a tap was made on, while the app opens the new one (pending until the page changes).
+  const [tappedOn, setTappedOn] = useState<string | null>(null);
+  const pending = tappedOn !== null && tappedOn === pathname;
+  // The page changed: the app opened it, so the plain load is not needed.
+  useEffect(() => clearMenuFallback(), [pathname]);
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
     if (!item.offline && typeof navigator !== 'undefined' && navigator.onLine === false) {
       e.preventDefault();
@@ -80,8 +91,17 @@ export function ShellLink({
       return;
     }
     onNavigate?.();
+    // A new tab or window (a modifier key, a middle click) leaves this page as it is.
+    if (!item.offline && !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      if (armMenuFallback(item.href)) setTappedOn(pathname);
+    }
   };
-  const shared = { className, onClick, 'aria-current': current ? ('page' as const) : undefined };
+  const shared = {
+    className: cx(className, pending && 'motion-safe:animate-pulse'),
+    onClick,
+    'aria-current': current ? ('page' as const) : undefined,
+    'aria-busy': pending || undefined,
+  };
   return item.offline ? (
     <a href={item.href} {...shared}>
       {children}
