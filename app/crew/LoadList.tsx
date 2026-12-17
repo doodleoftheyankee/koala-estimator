@@ -243,8 +243,8 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
   );
 }
 
-/** A line to tick off: a 56 px row, the whole row is the target (gloves). */
-function CheckRow({ checked, onToggle, children }: { checked: boolean; onToggle: () => void; children: ReactNode }) {
+/** A line to tick off: a 56 px row, the whole row is the target (gloves). Also the tech sheet's Load the truck. */
+export function CheckRow({ checked, onToggle, children }: { checked: boolean; onToggle: () => void; children: ReactNode }) {
   return (
     <li>
       <button

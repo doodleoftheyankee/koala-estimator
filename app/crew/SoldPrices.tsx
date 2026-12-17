@@ -1,4 +1,5 @@
-// The crew phone's Scope card and Koala's own signed price, at the customer's prices (the owner's
+// The crew phone's Price and rebates (the field tech sheet's, app/crew/TechSheet.tsx) and Koala's own
+// signed price, at the customer's prices (the owner's
 // decision, Dec 2026: crews see the customer's pricing and rebates on their own jobs, the way
 // ServiceMinder's field ticket shows them). Each proposal on the card: every line at its price (a
 // rebate or a discount as a negative line), how much and what to do, the line a change order took
@@ -7,8 +8,9 @@
 // ("Sold total") only when it is the office's sold price for the job; a proposal whose total counts
 // items only the office sees (lines ServiceMinder marks internal) shows none, and says why. Whole
 // dollars when an amount is whole (lib/format.ts formatMoney). A job cached before prices came shows
-// its scope as before, with no amount. Never Koala's own costs, margins or crew pay: the phone never
-// gets them.
+// its scope as before, with no amount (the card is "Scope" then). A rebate, a discount or a take-off (a
+// negative amount) is in the leaf green of savings (--save). Never Koala's own costs, margins or crew
+// pay: the phone never gets them.
 import { Card, Tag } from '@/components/daymark';
 import { formatMoney, num } from '@/lib/format';
 import type { SoldScopeLine } from '@/lib/jobs/crew';
@@ -25,6 +27,9 @@ function tone(l: SoldScopeLine): string {
   if (l.changed) return 'text-warn';
   return 'text-ink';
 }
+
+/** An amount's colour: what comes off the price (a rebate, a discount, a take-off) in the green of savings. */
+const amountTone = (n: number | null | undefined) => (typeof n === 'number' && n < 0 ? 'text-save' : 'text-ink');
 
 /** One line as the scope card read before prices came: the item, how much, what to do. */
 function WorkLine({ l }: { l: SoldScopeLine }) {
@@ -62,7 +67,7 @@ function PricedLine({ l }: { l: SoldScopeLine }) {
     >
       <div className="flex items-baseline justify-between gap-3">
         <span className={`min-w-0 text-[17px] leading-snug font-bold ${tone(l)} ${removed ? 'line-through' : ''} [overflow-wrap:anywhere]`}>{l.part || 'Item'}</span>
-        <span className={`shrink-0 text-right text-[17px] font-bold whitespace-nowrap tabular-nums ${removed ? 'text-ink-3 line-through' : 'text-ink'}`}>
+        <span className={`shrink-0 text-right text-[17px] font-bold whitespace-nowrap tabular-nums ${removed ? 'text-ink-3 line-through' : amountTone(l.lineTotal)}`}>
           {money(l.lineTotal)}
         </span>
       </div>
@@ -150,8 +155,8 @@ export function SoldScopeCard({ lines, prices, today }: { lines: readonly SoldSc
   const priced = soldPriceBlocks({ soldScope: [...lines], soldPrices: prices });
   return (
     <Card aria-labelledby="sold-scope-title">
-      <h2 id="sold-scope-title" className="text-[19px] leading-snug font-extrabold text-ink">
-        Scope
+      <h2 id="sold-scope-title" className="text-[22px] leading-tight font-extrabold text-ink">
+        {priced ? 'Price and rebates' : 'Scope'}
       </h2>
       <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2">
         {priced ? 'What the customer bought in ServiceMinder, at the customer’s prices.' : 'What the customer bought in ServiceMinder.'}
@@ -178,12 +183,15 @@ export function SoldScopeCard({ lines, prices, today }: { lines: readonly SoldSc
   );
 }
 
-/** Koala's own quote the customer signed: the option, each item at its price, and the price signed. */
-export function SignedPriceCard({ quote }: { quote: SignedQuote }) {
+/**
+ * Koala's own quote the customer signed: the option, each item at its price, and the price signed.
+ * "Price and rebates" on the tech sheet; "Koala quote" beside what was sold in ServiceMinder.
+ */
+export function SignedPriceCard({ quote, title = 'Price and rebates' }: { quote: SignedQuote; title?: string }) {
   return (
     <Card aria-labelledby="signed-price-title">
-      <h2 id="signed-price-title" className="text-[19px] leading-snug font-extrabold text-ink">
-        Price
+      <h2 id="signed-price-title" className="text-[22px] leading-tight font-extrabold text-ink">
+        {title}
       </h2>
       <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2 [overflow-wrap:anywhere]">
         {quote.label ? `What the customer signed for: ${quote.label}.` : 'What the customer signed for.'}
@@ -194,7 +202,7 @@ export function SignedPriceCard({ quote }: { quote: SignedQuote }) {
             {it.area ? <p className="text-[13px] font-bold tracking-wide text-ink-2 uppercase [overflow-wrap:anywhere]">{it.area}</p> : null}
             <div className="flex items-baseline justify-between gap-3">
               <span className="min-w-0 text-[16px] leading-snug font-bold text-ink [overflow-wrap:anywhere]">{it.description ?? 'Item'}</span>
-              <span className="shrink-0 text-right text-[16px] font-bold whitespace-nowrap tabular-nums text-ink">{money(it.price)}</span>
+              <span className={`shrink-0 text-right text-[16px] font-bold whitespace-nowrap tabular-nums ${amountTone(it.price)}`}>{money(it.price)}</span>
             </div>
           </li>
         ))}

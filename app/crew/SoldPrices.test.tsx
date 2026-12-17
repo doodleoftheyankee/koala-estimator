@@ -183,6 +183,14 @@ describe('SoldScopeCard with the customer\'s prices', () => {
     expect(t).not.toContain('Not known');
   });
 
+  it('is the tech sheet\'s "Price and rebates", the rebates and the take-off in the leaf green of savings', () => {
+    expect(text).toContain('Price and rebates');
+    const amount = (a: string) => new RegExp(`<span[^>]*class="([^"]*)"[^>]*>${a.replace('$', '\\$')}</span>`).exec(out)?.[1] ?? '';
+    expect(amount('-$1,100')).toContain('text-save');
+    expect(amount('-$700')).toContain('text-save');
+    expect(amount('$2,700')).not.toContain('text-save');
+  });
+
   it('a job cached before prices came: its scope as before, no amount and no total', () => {
     const t = html(createElement(SoldScopeCard, { lines: [{ part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT' }], today: TODAY }));
     expect(t).toContain('Fiberglass');
@@ -212,5 +220,11 @@ describe('SignedPriceCard', () => {
     expect(t).toContain('Price adjustment -$200');
     expect(t).toContain('Signed for $4,780');
     expect(t).not.toMatch(/cost|margin/i);
+  });
+
+  it('is the tech sheet\'s "Price and rebates" (or "Koala quote" beside what was sold in ServiceMinder), the adjustment in the green of savings', () => {
+    expect(html(createElement(SignedPriceCard, { quote }))).toContain('Price and rebates What the customer signed for');
+    expect(html(createElement(SignedPriceCard, { quote, title: 'Koala quote' }))).toContain('Koala quote What the customer signed for');
+    expect(renderToStaticMarkup(createElement(SignedPriceCard, { quote }))).toMatch(/<span[^>]*class="[^"]*text-save[^"]*"[^>]*>-\$200<\/span>/);
   });
 });

@@ -1,0 +1,285 @@
+// The field tech sheet (app/crew/TechSheet.tsx) as it first paints: the band (logo, title, service and
+// town, day and arrival), the house with a marker for each numbered line of work, the Job card, Price and
+// rebates at the customer's prices, Load the truck ticked like the Load list, the Work order with its
+// "done" boxes (never on a line a change order took off), Safety when the work calls for it; a Koala quote
+// job with no $ but its Price card; a booking's parts; a job cached by an older app. Made-up jobs only.
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import type { CrewArea, CrewJob, CrewJobBooking, SoldPrices, SoldScopeLine } from '@/lib/jobs/crew';
+import { sheetJob, workItems, type WorkTicks } from '@/lib/jobs/techSheet';
+import { alwaysBringLines, type Ticks } from '@/lib/jobs/loadList';
+import { BLOWER_DOOR_ASSISTED, BLOWER_DOOR_TEST, LOGO_SRC, SPRAY_FOAM_RULE, TechSheetView } from './TechSheet';
+
+const TODAY = '2026-12-10';
+const JOB_ID = '00000000-0000-4000-8000-000000000001';
+
+const priced = (proposalId: number, kind: NonNullable<SoldScopeLine['kind']>, part: string, lineTotal: number, description: string | null = null, over: Partial<SoldScopeLine> = {}): SoldScopeLine => ({
+  part,
+  quantity: 1,
+  description,
+  kind,
+  proposalId,
+  unitPrice: lineTotal,
+  lineTotal,
+  ...over,
+});
+
+const SOLD: SoldScopeLine[] = [
+  priced(70001, 'work', 'Fiberglass', 2700, 'Install fiberglass blown-in to R-49 1050SQFT'),
+  priced(70001, 'work', 'Home Air Sealing', 1850, 'Whole-home air sealing. Blower door assisted.'),
+  priced(70001, 'work', 'Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT'),
+  priced(70001, 'removed', 'Closed Cell 2" LP', 1200, 'Closed cell foam on the crawl space walls 210SQFT'),
+  priced(70001, 'work', 'Tax Credit Paperwork', 0, null),
+  priced(70001, 'money', 'Air Seal Rebate', -900, '20% Reduction'),
+  priced(70001, 'money', 'R-30 Rebate', -1100, null),
+];
+const PRICES: SoldPrices = {
+  proposals: [{ proposalId: 70001, sort: 0, title: 'Attic, basement and crawl space', serviceName: 'Residential Retrofit', servicePrice: 0, tax: 0, total: 4350, countedHere: true, countedOnDay: null }],
+  countedOnJob: 1,
+};
+const BOOKING: CrewJobBooking = {
+  appointmentIds: ['00000000-0000-4000-8000-0000000000a1'],
+  days: [TODAY],
+  startsAt: '2026-12-10T13:15:00Z',
+  durationMinutes: 480,
+  durationText: '8 hours',
+  timeframe: '8:00 AM - 9:00 AM',
+  service: 'Residential Retrofit',
+  parts: [{ name: 'Closed Cell 2" LP', count: 3 }, { name: 'Air Sealing', count: 1 }],
+  notes: 'Ask how many attic access points there are.',
+  flashMessage: null,
+  customFields: [],
+  flag: null,
+};
+const AREA: CrewArea = {
+  areaId: '00000000-0000-4000-8000-000000000101',
+  name: 'Main attic',
+  jobType: 'attic',
+  sqft: 1160,
+  accessLevel: 'easy',
+  removalNeeded: false,
+  prepNotes: null,
+  hazards: [],
+  hazardDisposition: null,
+  scope: [
+    { product: 'fiberglass_blown', kind: 'material', description: 'Blown fiberglass to R-49', qty: 31.4, unit: 'bag', hours: null },
+    { product: 'fiberglass_blown', kind: 'labor', description: 'Install fiberglass', qty: null, unit: null, hours: 9 },
+  ],
+};
+
+function job(over: Partial<CrewJob> = {}): CrewJob {
+  return {
+    jobId: JOB_ID,
+    status: 'scheduled',
+    scheduledStart: TODAY,
+    scheduledDays: 1,
+    startedAt: null,
+    completedAt: null,
+    address: { street: '12 Sample Ct', city: 'Sampleton', zip: '19003', lat: null, lng: null },
+    customer: { name: 'Kit Sample', phone: '(555) 010-0106' },
+    signedTier: null,
+    areas: [],
+    actuals: [],
+    verified: false,
+    ...over,
+  };
+}
+
+function render(j: CrewJob, opts: { ticks?: WorkTicks; dayTicks?: Ticks; blowerDoorTest?: boolean; equipment?: ReturnType<typeof alwaysBringLines> } = {}) {
+  return renderToStaticMarkup(
+    createElement(TechSheetView, {
+      job: j,
+      jobs: [j],
+      today: TODAY,
+      ticks: opts.ticks ?? {},
+      dayTicks: opts.dayTicks ?? {},
+      equipment: opts.equipment ?? [],
+      blowerDoorTest: opts.blowerDoorTest ?? false,
+      onToggleWork: () => {},
+      onToggleLoad: () => {},
+    }),
+  );
+}
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&quot;/g, '"').replace(/&#x27;|&rsquo;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ');
+const attrs = (html: string, name: string) => [...html.matchAll(new RegExp(`${name}="([^"]*)"`, 'g'))].map((m) => m[1]!.replace(/&quot;/g, '"'));
+/** The part of the page inside the element whose opening tag carries `marker` (to its matching close). */
+function section(html: string, marker: string): string {
+  const at = html.indexOf(marker);
+  expect(at, marker).toBeGreaterThan(-1);
+  const open = html.lastIndexOf('<', at);
+  const tag = /^<([a-z]+)/.exec(html.slice(open))![1]!;
+  let depth = 0;
+  const re = new RegExp(`<${tag}[\\s>]|</${tag}>`, 'g');
+  re.lastIndex = open;
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    depth += m[0].startsWith('</') ? -1 : 1;
+    if (depth === 0) return html.slice(open, m.index + m[0].length);
+  }
+  throw new Error('unclosed');
+}
+
+describe('the tech sheet of a job sold in ServiceMinder', () => {
+  const j = job({ soldScope: SOLD, soldPrices: PRICES, booking: BOOKING });
+  const html = render(j);
+  const t = text(html);
+
+  it('heads it with the logo, "Install sheet", the service and the town, the day and the arrival', () => {
+    const band = text(section(html, 'data-testid="sheet-band"'));
+    expect(html).toMatch(new RegExp(`<img[^>]*src="${LOGO_SRC}"[^>]*alt="Koala Insulation"|<img[^>]*alt="Koala Insulation"[^>]*src="${LOGO_SRC}"`));
+    expect(band).toContain('Install sheet');
+    expect(band).toContain('Residential Retrofit, Sampleton');
+    expect(band).toContain('Today');
+    expect(band).toContain('Arrive 8:15 AM');
+    expect(band).toContain('Window 8:00 AM - 9:00 AM');
+  });
+
+  it('puts a marker on the house for each line of work with a spot, numbered like the work order', () => {
+    const markers = attrs(section(html, 'data-testid="house-drawing"'), 'data-marker');
+    const rows = [...section(html, 'data-testid="work-order"').matchAll(/<li[^>]*data-n="(\d+)"[^>]*data-spot="([^"]*)"[^>]*>/g)].map((m) => ({ n: m[1]!, spot: m[2]!, struck: m[0].includes('data-struck') }));
+    expect(rows.map((r) => r.n)).toEqual(['1', '2', '3', '4', '5']);
+    expect(markers).toEqual(rows.filter((r) => r.spot && !r.struck).map((r) => r.n));
+    expect(markers).toEqual(['1', '2', '3']);
+    // The legend: every line still to do, the one off the drawing outlined.
+    expect(attrs(section(html, 'aria-label="Where the work is"'), 'data-legend')).toEqual(['1', '2', '3', '5']);
+    expect(text(section(html, 'aria-label="Where the work is"'))).toContain('Tax Credit Paperwork (not on the drawing)');
+  });
+
+  it('the work order: each line with its words, how much and its price; a done box on each line to do', () => {
+    const wo = section(html, 'data-testid="work-order"');
+    expect(text(wo)).toContain('1 Fiberglass Install fiberglass blown-in to R-49 1050SQFT 1,050 sq ft $2,700');
+    expect(text(wo)).toContain('0 of 4 done');
+    expect(attrs(wo, 'aria-label').filter((a) => a.startsWith('Done: '))).toEqual(['Done: 1. Fiberglass', 'Done: 2. Home Air Sealing', 'Done: 3. Closed Cell 2" LP', 'Done: 5. Tax Credit Paperwork']);
+  });
+
+  it('crosses out the line a change order took off, at its price, with no box to tick', () => {
+    const row = section(html, 'data-n="4"');
+    expect(row).toContain('data-struck="true"');
+    expect(row).toContain('line-through');
+    expect(text(row)).toContain('Taken off by a change order');
+    expect(text(row)).toContain('$1,200');
+    expect(row).not.toContain('role="checkbox"');
+  });
+
+  it('shows the ticks the phone keeps', () => {
+    const [first] = workItems(j);
+    const ticked = render(j, { ticks: { [first!.key]: true } });
+    expect(section(ticked, 'data-n="1"')).toMatch(/role="checkbox" aria-checked="true"/);
+    expect(section(ticked, 'data-n="2"')).toMatch(/role="checkbox" aria-checked="false"/);
+    expect(text(ticked)).toContain('1 of 4 done');
+  });
+
+  it('Price and rebates: the customer\'s prices as the crew saw them before, rebates as minus', () => {
+    const card = text(section(html, 'aria-labelledby="sold-scope-title"'));
+    expect(card).toContain('Price and rebates');
+    expect(card).toContain('Air Seal Rebate -$900');
+    expect(card).toContain('R-30 Rebate -$1,100');
+    expect(card).toContain('Total $4,350');
+  });
+
+  it('Job: when, the address, the service, the customer, Directions and Call, and what to ask on arrival', () => {
+    const card = text(section(html, 'data-testid="sheet-job"'));
+    expect(card).toContain('Arrive Today at 8:15 AM Arrival window 8:00 AM - 9:00 AM');
+    expect(card).toContain('Address 12 Sample Ct Sampleton 19003');
+    expect(card).toContain('Service Residential Retrofit');
+    expect(card).toContain('Directions');
+    expect(card).toContain('Call Kit');
+    expect(card).toContain('Ask on arrival Ask how many attic access points there are.');
+  });
+
+  it('Safety: spray foam, and the blower door the air sealing uses', () => {
+    const card = text(section(html, 'data-testid="safety"'));
+    expect(card).toContain(`Spray foam ${SPRAY_FOAM_RULE}`);
+    expect(card).toContain(`Blower door ${BLOWER_DOOR_ASSISTED}`);
+  });
+
+  it('Load the truck: a booking with no Koala quote lists its parts, no amounts, no ticks', () => {
+    const card = section(html, 'data-testid="load-truck"');
+    expect(text(card)).toContain('Closed Cell 2" LP');
+    expect(text(card)).toContain('Air Sealing');
+    expect(card).not.toContain('role="checkbox"');
+  });
+
+  it('never a cost or a margin', () => {
+    expect(t).not.toMatch(/cost|margin/i);
+  });
+});
+
+describe("the tech sheet of a job on Koala's own quote", () => {
+  const signedQuote = { tier: 'better', label: 'Attic to R-49', items: [{ kind: 'work', area: 'Main attic', description: 'Fiberglass to R-49, 1,160 sq ft', price: 2900 }], price: 2900 };
+  const j = job({ areas: [AREA, { ...AREA, areaId: '00000000-0000-4000-8000-000000000102', name: 'Basement rim', jobType: 'rim_joist', scope: [{ product: 'ccsf', kind: 'material', description: 'Closed-cell foam 2 in', qty: 260, unit: 'board_ft', hours: null }] }], signedQuote });
+  const html = render(j, { blowerDoorTest: true, equipment: alwaysBringLines(['Ladders']) });
+
+  it('no $ anywhere but the Price card', () => {
+    const card = section(html, 'aria-labelledby="signed-price-title"');
+    expect(text(card)).toContain('Price and rebates');
+    expect(text(card)).toContain('Signed for $2,900');
+    expect(text(html.replace(card, ''))).not.toMatch(/\$/);
+  });
+
+  it('the work order is each product of each area, under the area', () => {
+    const wo = text(section(html, 'data-testid="work-order"'));
+    expect(wo).toContain('Main attic Attic · 1,160 sq ft · Easy access 1 Blown fiberglass Blown fiberglass to R-49 31.4 bags 9 person-hrs');
+    expect(wo).toContain('Basement rim Rim joist · 1,160 sq ft · Easy access 2 Closed-cell spray foam');
+    expect(attrs(section(html, 'data-testid="house-drawing"'), 'data-marker')).toEqual(['1', '2']);
+  });
+
+  it("Load the truck: this job's materials, each a box like the Load list's, and the always-bring list", () => {
+    const card = section(html, 'data-testid="load-truck"');
+    expect(text(card)).toContain('Blown fiberglass to R-49');
+    expect(text(card)).toContain('32 bags');
+    expect(text(card)).toContain('260 board ft');
+    expect([...card.matchAll(/role="checkbox"/g)]).toHaveLength(3);
+    expect(text(card)).toContain('Always bring Ladders');
+  });
+
+  it('Safety: spray foam for the rim joists, and the blower door test on the job', () => {
+    const card = text(section(html, 'data-testid="safety"'));
+    expect(card).toContain(SPRAY_FOAM_RULE);
+    expect(card).toContain(BLOWER_DOOR_TEST);
+  });
+});
+
+describe('a job with nothing that calls for a rule', () => {
+  it('has no Safety card, and no house when no line says where', () => {
+    const html = render(job({ soldScope: [priced(1, 'work', 'Tax Credit Paperwork', 0)], soldPrices: { ...PRICES, proposals: [{ ...PRICES.proposals[0]!, proposalId: 1 }] } }));
+    expect(html).not.toContain('data-testid="safety"');
+    expect(html).not.toContain('data-testid="house-drawing"');
+    expect(html).toContain('data-testid="work-order"');
+  });
+});
+
+describe('a job cached by an older app', () => {
+  it('still opens: what it has, never failing on what it lacks', () => {
+    const old = {
+      jobId: JOB_ID,
+      status: 'in_progress',
+      scheduledStart: TODAY,
+      scheduledDays: null,
+      startedAt: '2026-12-10T13:20:00Z',
+      completedAt: null,
+      address: { street: '12 Sample Ct', city: 'Sampleton', zip: '19003', lat: null, lng: null },
+      customer: { name: 'Kit Sample', phone: null },
+      signedTier: 'better',
+      areas: [{ ...AREA, hazards: undefined }],
+      actuals: [],
+      verified: false,
+      soldScope: [{ part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT' }],
+    } as unknown as CrewJob;
+    const html = render(sheetJob(old));
+    const t = text(html);
+    expect(t).toContain('Install sheet');
+    expect(t).toContain('1 Fiberglass');
+    expect(t).toContain('2 Blown fiberglass');
+    expect(t).toContain('Not on this phone yet. They come with the next sync with signal.');
+    expect(t).toContain('Started');
+    expect(attrs(section(html, 'data-testid="house-drawing"'), 'data-marker')).toEqual(['1', '2']);
+  });
+});
+
+describe('tap targets', () => {
+  it('each done box is a 56 px button', () => {
+    const html = render(job({ soldScope: SOLD, soldPrices: PRICES }));
+    for (const tag of html.match(/<button[^>]*role="checkbox"[^>]*>/g) ?? []) expect(tag).toMatch(/\bh-14\b[^"]*\bw-14\b|\bw-14\b[^"]*\bh-14\b|min-h-14/);
+  });
+});
