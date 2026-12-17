@@ -1,0 +1,263 @@
+// The printed ServiceMinder proposal (app/jobs/[id]/proposal): its line model is the office's sold card's
+// (app/jobs/[id]/SoldCard.tsx), the same data and the same numbers, row for row: two proposals, a change
+// order's take-off, the rebates as minus, a total not known. What it leaves off the paper: a line
+// ServiceMinder marks internal (and a total that counts one), an option the customer did not choose, and
+// a proposal not sold on this job (said on the screen, never printed). Made-up customers only.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { JobSold, SoldEntry, SoldLine } from './data';
+import { printMoney, printProposal, type PrintModel } from './print';
+
+vi.mock('server-only', () => ({}));
+vi.mock('@/app/jobs/actions', () => ({ useProposal: async () => null, removeProposalChoice: async () => null }));
+const { SoldCard } = await import('@/app/jobs/[id]/SoldCard');
+
+const TODAY = '2026-12-08';
+
+const SAMPLE: Array<[string, number, string | null]> = [
+  ['Fiberglass', 2700, 'Install fiberglass blown-in to R-49 1050SQFT'],
+  ['Insulation Removal and Disposal', 1600, 'Remove and dispose of the old attic insulation 1050SQFT'],
+  ['Home Air Sealing', 1850, 'Seal the attic bypasses and top plates'],
+  ['Sales', 60, 'Baffle attic space at the eaves'],
+  ['Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT'],
+  ['Closed Cell 2" LP', 1200, 'Closed cell foam on the crawl space walls 210SQFT'],
+  ['Air Seal Rebate', -900, '20% Reduction'],
+  ['R-30 Rebate', -1100, null],
+  ['Rim Joist Rebate', -200, null],
+  ['Foundation Wall Rebate', -600, null],
+  ['Sales', -700, 'Bonus Rebate (Valid Until 12/31)'],
+];
+
+const line = (lineNo: number, part: string, total: number | null, description: string | null, over: Partial<SoldLine> = {}): SoldLine => ({
+  lineNo,
+  part,
+  description,
+  notes: null,
+  quantity: 1,
+  unitPrice: total,
+  total,
+  internal: false,
+  option: null,
+  counted: true,
+  ...over,
+});
+
+const entry = (over: Partial<SoldEntry> = {}): SoldEntry => ({
+  id: 70001,
+  contactId: '506',
+  customer: 'Drew Sample',
+  address: '11 Madeup Blvd, Sampleton',
+  proposalDate: '2026-11-20',
+  status: 'Accepted',
+  acceptedOn: '2026-11-28',
+  open: false,
+  title: 'Attic, basement and crawl space',
+  serviceName: 'Residential Retrofit',
+  description: null,
+  servicePrice: 0,
+  tax: 0,
+  total: 4510,
+  changeOrderFor: null,
+  bundleWith: null,
+  linesRead: true,
+  linesNote: null,
+  gone: false,
+  lines: SAMPLE.map(([part, total, description], i) => line(i, part, total, description)),
+  clientUrl: 'https://example.com/p/70001',
+  via: 'root',
+  parentId: over.id ?? 70001,
+  choiceId: null,
+  inScope: true,
+  inTotal: true,
+  countedOn: null,
+  overruledOn: null,
+  ...over,
+});
+
+const sold = (over: Partial<JobSold> = {}): JobSold => ({
+  entries: [entry()],
+  unread: [],
+  possible: [],
+  also: [],
+  noProposal: null,
+  soldTotal: 4510,
+  reading: false,
+  linksReading: false,
+  customerLinksReading: false,
+  linksNotRead: false,
+  customerLinksNotRead: false,
+  linesRefused: null,
+  notRead: null,
+  countedOn: null,
+  live: true,
+  updating: true,
+  error: null,
+  ...over,
+});
+
+/** The sold card's rows as the office sees them: each proposal's rows (key: its data-line), and its total. */
+function soldCard(s: JobSold) {
+  const html = renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={s} today={TODAY} />);
+  const text = (h: string) => h.replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').trim();
+  const blocks = [...html.matchAll(/<article[^>]*data-proposal="(\d+)"[\s\S]*?<\/article>/g)].map((m) => ({
+    id: Number(m[1]),
+    rows: Object.fromEntries(
+      [...m[0].matchAll(/<tr[^>]*data-line="([^"]+)"[^>]*>([\s\S]*?)<\/tr>/g)].map((r) => {
+        const cells = [...r[2]!.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((c) => text(c[1]!));
+        return [r[1]!, cells[cells.length - 1]!];
+      }),
+    ),
+    total: text(/data-testid="proposal-total"[^>]*>([\s\S]*?)<\/td>/.exec(m[0])![1]!),
+  }));
+  const all = /data-testid="sold-total"[^>]*>([\s\S]*?)<\/p>/.exec(html);
+  return { blocks, soldTotal: all ? text(all[1]!) : null };
+}
+
+/** Every number the print shows, by proposal and row, as it prints it. */
+const printed = (m: PrintModel) => m.blocks.map((b) => ({ id: b.id, rows: Object.fromEntries(b.lines.map((l) => [l.key, printMoney(l.price)])), total: b.totalText }));
+
+describe('the printed proposal: the sold card\'s numbers, row for row', () => {
+  it('two proposals (ServiceMinder\'s and one the office added): each line at the sold card\'s price, each total, the sold price all told', () => {
+    const garage = entry({ id: 70010, via: 'office', title: 'Garage attic: fiberglass', total: 1500, lines: [line(0, 'Fiberglass', 1500, 'Garage attic 600SQFT')], choiceId: '11111111-1111-4111-8111-1111111111c1' });
+    const s = sold({ entries: [entry(), garage], soldTotal: 6010 });
+    const m = printProposal(TODAY, s);
+    const card = soldCard(s);
+    expect(m.blocks.map((b) => b.id)).toEqual([70001, 70010]);
+    for (const b of printed(m)) {
+      const office = card.blocks.find((c) => c.id === b.id)!;
+      for (const [key, shown] of Object.entries(b.rows)) expect(shown, `${b.id} ${key}`).toBe(office.rows[key]);
+      expect(b.total).toBe(office.total);
+    }
+    // Every counted line of the sold card is on the paper (a $0.00 service line says nothing and is left off).
+    expect(Object.keys(printed(m)[0]!.rows)).toEqual(SAMPLE.map((_, i) => `l${i}`));
+    expect(m.totalText).toBe('$6,010.00');
+    expect(card.soldTotal).toContain(m.totalText!);
+    expect(m.showTotal).toBe(true);
+  });
+
+  it('the rebates print as minus, with no number and no marker; the work is numbered down the page, the drawing\'s numbers', () => {
+    const m = printProposal(TODAY, sold());
+    const lines = m.blocks[0]!.lines;
+    expect(lines.filter((l) => l.kind === 'money').map((l) => [l.item, printMoney(l.price), l.n])).toEqual([
+      ['Air Seal Rebate', '-$900.00', null],
+      ['R-30 Rebate', '-$1,100.00', null],
+      ['Rim Joist Rebate', '-$200.00', null],
+      ['Foundation Wall Rebate', '-$600.00', null],
+      ['Sales', '-$700.00', null],
+    ]);
+    expect(lines.filter((l) => l.kind === 'work').map((l) => [l.n, l.spot])).toEqual([
+      [1, 'attic'],
+      [2, 'attic'],
+      [3, 'air_sealing'],
+      [4, 'baffles'],
+      [5, 'rim_joist'],
+      [6, 'crawl_space'],
+    ]);
+    expect(m.markers.map((x) => x.n)).toEqual([1, 2, 3, 4, 5, 6]);
+    // How much, from the line's words, as the crew reads it.
+    expect(lines[0]!.quantity).toBe('1,050 sq ft');
+    expect(lines[4]!.quantity).toBe('130 linear ft');
+    expect(m.blocks[0]!.totalText).toBe('$4,510.00');
+    // One proposal: its own total is the total; no second "all told" line.
+    expect(m.showTotal).toBe(false);
+  });
+
+  it('a change order that takes the crawl space walls off: the walls crossed out at their price, the take-off at its amount, neither numbered nor on the house; the sold price as the card says', () => {
+    const takeOff = entry({
+      id: 70005,
+      via: 'change_order',
+      parentId: 70001,
+      changeOrderFor: 70001,
+      title: 'Change order: no crawl space walls',
+      total: -1200,
+      lines: [line(0, 'Closed Cell 2" LP', -1200, 'Take off: closed cell foam on the crawl space walls 210SQFT')],
+    });
+    const s = sold({ entries: [entry(), takeOff], soldTotal: 3310 });
+    const m = printProposal(TODAY, s);
+    const card = soldCard(s);
+    for (const b of printed(m)) {
+      const office = card.blocks.find((c) => c.id === b.id)!;
+      for (const [key, shown] of Object.entries(b.rows)) expect(shown, `${b.id} ${key}`).toBe(office.rows[key]);
+      expect(b.total).toBe(office.total);
+    }
+    const walls = m.blocks[0]!.lines.find((l) => l.key === 'l5')!;
+    expect([walls.struck, walls.n, walls.spot, printMoney(walls.price)]).toEqual([true, null, null, '$1,200.00']);
+    const off = m.blocks[1]!.lines[0]!;
+    expect([off.kind, off.n, printMoney(off.price)]).toEqual(['taken_off', null, '-$1,200.00']);
+    expect(m.blocks[1]!.changeOrder).toBe(true);
+    expect(m.markers.some((x) => x.spot === 'crawl_space')).toBe(false);
+    expect(m.blocks[0]!.lines.filter((l) => l.n !== null).map((l) => l.n)).toEqual([1, 2, 3, 4, 5]);
+    expect(m.totalText).toBe('$3,310.00');
+    expect(card.soldTotal).toContain('$3,310.00');
+  });
+
+  it('a change order that only lowers a price (a money line, no line of the same amount) takes nothing off', () => {
+    const cut = entry({ id: 70007, via: 'change_order', parentId: 70001, title: 'Change order: discount', total: -370, lines: [line(0, 'Home Air Sealing', -370, '20% Reduction')] });
+    const m = printProposal(TODAY, sold({ entries: [entry(), cut], soldTotal: 4140 }));
+    expect(m.blocks[0]!.lines.some((l) => l.struck)).toBe(false);
+    expect(m.blocks[1]!.lines[0]!.kind).toBe('money');
+  });
+
+  it('a total not known prints "Not known", the proposal\'s and the sold price\'s', () => {
+    const refused = entry({ id: 70010, via: 'office', title: 'Garage attic', total: null, lines: [], linesRead: false, linesNote: 'refused' });
+    const s = sold({ entries: [entry(), refused], soldTotal: 4510, linesRefused: 70010 });
+    const m = printProposal(TODAY, s);
+    const card = soldCard(s);
+    expect(m.blocks[1]!.totalText).toBe('Not known');
+    expect(card.blocks.find((b) => b.id === 70010)!.total).toBe('Not known');
+    expect(m.totalText).toBe('Not known');
+    expect(m.blocks[1]!.linesMissing).toBe(true);
+    // The sold price while a proposal on the job is still being read is not known either.
+    expect(printProposal(TODAY, sold({ soldTotal: null, reading: true, entries: [entry(), entry({ id: 70010, via: 'office', total: 1500, lines: [line(0, 'Fiberglass', 1500, 'Garage attic 600SQFT')] })] })).totalText).toBe('Not known');
+  });
+});
+
+describe('what never reaches the paper', () => {
+  it("a line ServiceMinder marks internal (the crew's labor): not its words, hours, rate or amount, nor a total that counts it", () => {
+    const labor = entry({
+      id: 70006,
+      via: 'change_order',
+      parentId: 70001,
+      title: 'Change order: bath fan vent',
+      total: 890,
+      lines: [
+        line(0, 'Bath Fan Vent', 250, 'Bath fan vent run to the outside', { quantity: 2, unitPrice: 150 }),
+        line(1, 'Installer Labor', 640, 'Crew of 2', { quantity: 16, unitPrice: 40, internal: true }),
+      ],
+    });
+    const m = printProposal(TODAY, sold({ entries: [entry(), labor], soldTotal: 5400 }));
+    const json = JSON.stringify(m);
+    expect(json).not.toMatch(/Installer|Labor|Crew of 2|640|890|5400|5,400/);
+    expect(m.blocks[1]!.lines.map((l) => [l.item, printMoney(l.price), l.quantity])).toEqual([['Bath Fan Vent', '$250.00', '2']]);
+    expect(m.blocks[1]!.totalText).toBe('Not shown');
+    expect(m.totalText).toBe('Not shown');
+    expect(m.officeOnly).toEqual([70006]);
+    // An internal line at $0.00 holds nothing back.
+    const zero = entry({ id: 70006, via: 'change_order', parentId: 70001, total: 250, lines: [line(0, 'Bath Fan Vent', 250, 'Vent'), line(1, 'Note', 0, 'Crew note', { internal: true })] });
+    expect(printProposal(TODAY, sold({ entries: [entry(), zero], soldTotal: 4760 })).totalText).toBe('$4,760.00');
+  });
+
+  it('an option the customer did not choose is left off (it is not in the total)', () => {
+    const withOption = entry({ lines: [...entry().lines, line(11, 'Spray Foam Upgrade', 2200, 'Open cell foam instead', { option: 'Best', counted: false })] });
+    const m = printProposal(TODAY, sold({ entries: [withOption] }));
+    expect(m.blocks[0]!.lines.some((l) => l.item === 'Spray Foam Upgrade')).toBe(false);
+  });
+
+  it('a proposal not sold on this job is never printed: the screen says why, and where it counts', () => {
+    const counted = entry({ id: 70010, via: 'office', inTotal: false, countedOn: { jobId: '00000000-0000-4000-8000-0000000000b2', day: '2026-12-20' } });
+    const open = entry({ id: 70011, via: 'change_order', parentId: 70001, acceptedOn: null, status: 'Open', inTotal: false, title: 'Change order: hatch' });
+    const m = printProposal(TODAY, sold({ entries: [entry(), counted, open], unread: [{ id: 70030, via: 'root', refused: false }] }));
+    expect(m.blocks.map((b) => b.id)).toEqual([70001]);
+    expect(m.left.map((l) => [l.id, l.why, l.jobId ?? null])).toEqual([
+      [70010, 'Counted on the job of Sun, Dec 20: print it from that job.', '00000000-0000-4000-8000-0000000000b2'],
+      [70011, 'Not accepted yet: not in the sold price.', null],
+    ]);
+    expect(m.reading).toEqual([70030]);
+    expect(m.complete).toBe(false);
+  });
+
+  it('a job with no proposal sold on it prints nothing', () => {
+    expect(printProposal(TODAY, sold({ entries: [], soldTotal: null })).blocks).toEqual([]);
+    expect(printProposal(TODAY, sold({ entries: [entry({ inTotal: false, acceptedOn: null })], soldTotal: null })).blocks).toEqual([]);
+  });
+});
