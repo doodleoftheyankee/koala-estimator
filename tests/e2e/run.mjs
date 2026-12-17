@@ -3524,6 +3524,7 @@ step("tech sheet: the crew opens today's job: the header, the house with the wor
   check(/price and rebates/i.test(price) && price.includes('Signed for'), 'Price and rebates: what the customer signed for, item by item');
   const truck = cpg.getByTestId('load-truck');
   check((await truck.getByRole('heading', { name: 'Load the truck' }).count()) === 1 && (await truck.getByRole('checkbox').count()) > 0, "Load the truck: this job's materials, each a box to tick, as on the Load list");
+  check((await truck.innerText()).includes('From the estimate. Check amounts on site.'), 'from the estimate');
   const todo = rows.filter((r) => !r.struck).length;
   const wo = cpg.getByTestId('work-order');
   check((await wo.getByTestId('work-progress').innerText()) === `0 of ${todo} done`, `the work order: ${todo} lines, none done yet`);
@@ -6169,6 +6170,11 @@ const PRICE_WORDS = /\$|2,?700|1,?600|1,?850|4,?510|-?9\d\d\.\d\d|1,?100|-200|-6
  * what the page needs, so scrollWidth - innerWidth is always 0 there: the width itself must stay 390.
  */
 const fitsPhone = (pg) => pg.evaluate(() => window.innerWidth === 390 && document.documentElement.scrollWidth <= 390);
+// The tech sheet's Price and rebates is short; every line at its price is folded under one tap: open it.
+const openPriceLines = async (pg) => {
+  const lines = pg.getByTestId('crew-sold-lines');
+  if ((await lines.count()) && !(await lines.evaluate((d) => d.open))) await lines.locator('summary').click();
+};
 
 // ServiceMinder's own record: Drew Sample's install was booked from 70001; the install at that house
 // for the other customer (90012) was booked by hand (none named).
@@ -6355,6 +6361,8 @@ step("proposals: the crew sees the scope on its phone at the customer's prices, 
   await cpg.locator('button', { hasText: 'Insulation Removal and Disposal' }).first().click();
   const scope = cpg.getByTestId('crew-sold-scope');
   await scope.waitFor({ timeout: 20000 });
+  check(!(await cpg.getByTestId('crew-sold-lines').evaluate((d) => d.open)) && (await scope.innerText()).includes('Work and add-ons'), 'Price and rebates is short: each line at its price is one tap away');
+  await openPriceLines(cpg);
   const st = await scope.innerText();
   check(has(st, ['Fiberglass', '1,050 sq ft', 'Insulation Removal and Disposal', 'Closed Cell 2" LP', '130 linear ft', '210 sq ft', 'Baffle attic space at the eaves']),
     'the crew phone shows the scope: item, how much, what to do, the work under Sales too');
@@ -6583,6 +6591,7 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
   await card.click();
   const scope = cpg.getByTestId('crew-sold-scope');
   await scope.waitFor({ timeout: 20000 });
+  await openPriceLines(cpg);
   const taken = scope.locator('li[data-taken-off="true"]');
   check((await taken.count()) === 1 && has(await taken.innerText(), ['Taken off: Closed Cell 2" LP', '210 sq ft']), 'the Scope card says what was taken off');
   check(!/crawl space walls/i.test(await scope.locator('li[data-kind="work"]').allInnerTexts().then((t) => t.join(' '))), 'the crawl space walls are not on it as work');
@@ -6652,6 +6661,7 @@ step("proposals: a change order with the crew's labor on a line ServiceMinder ma
   await cpg.locator('button', { hasText: 'Insulation Removal and Disposal' }).first().click();
   const scope = cpg.getByTestId('crew-sold-scope');
   await scope.waitFor({ timeout: 20000 });
+  await openPriceLines(cpg);
   const st = (await scope.innerText()).replace(/\s+/g, ' ');
   check(has(st, ['Bath Fan Vent', '$250', '2 × $150, less $50']), `the bath fan: how many at what price, less its own discount, beside its amount: ${st}`);
   check((await scope.getByTestId('crew-proposal-total').allInnerTexts()).join(' | ') === '$4,510 | -$1,200 | Not shown', 'the change order\'s total is not shown');
@@ -6699,19 +6709,21 @@ step("tech sheet: a job sold in ServiceMinder: its prices and rebates, the work 
   const wo = cpg.getByTestId('work-order');
   await wo.waitFor({ timeout: 20000 });
   const rows = await wo.locator('li[data-n]').evaluateAll((els) =>
-    els.map((e) => ({ n: e.dataset.n, spot: e.dataset.spot, struck: e.dataset.struck === 'true', title: e.querySelector('h4')?.textContent ?? '', boxes: e.querySelectorAll('[role=checkbox]').length, text: e.innerText })),
+    els.map((e) => ({ n: e.dataset.n, spot: e.dataset.spot, struck: e.dataset.struck === 'true', title: e.querySelector('h3, h4')?.textContent ?? '', boxes: e.querySelectorAll('[role=checkbox]').length, text: e.innerText })),
   );
   check(
     rows.map((r) => `${r.n} ${r.title}`).join(' | ') ===
-      '1 Fiberglass | 2 Insulation Removal and Disposal | 3 Home Air Sealing | 4 Sales | 5 Closed Cell 2" LP | 6 Closed Cell 2" LP | 7 Taken off: Closed Cell 2" LP | 8 Bath Fan Vent',
+      '1 Fiberglass | 2 Insulation Removal and Disposal | 3 Home Air Sealing | 4 Baffles | 5 Closed Cell 2" LP | 6 Closed Cell 2" LP | 7 Taken off: Closed Cell 2" LP | 8 Bath Fan Vent',
     `every line of work, numbered, never a rebate: ${rows.map((r) => `${r.n} ${r.title}`).join(' | ')}`,
   );
+  check(rows[3].text.includes('On the ticket as Sales') && (await wo.getByRole('checkbox', { name: 'Done: 4. Baffles', exact: true }).count()) === 1, 'the line under "Sales" titled by what it is (the baffles), saying what the ticket calls it');
+  check((await wo.locator('li[data-n] h3').count()) === rows.length && (await wo.locator('h4').count()) === 0, 'its lines headed one level under the work order');
   check(rows[0].text.includes('Install fiberglass blown-in to R-49 1050SQFT') && rows[0].text.includes('1,050 sq ft') && rows[0].text.includes('$2,700'), 'each with its words, how much and its price');
   check(rows[7].text.includes('$250'), 'the bath fan at its price');
   const struck = rows.filter((r) => r.struck);
   check(struck.map((r) => r.n).join(',') === '6,7' && struck.every((r) => r.boxes === 0 && /Taken off by a change order/i.test(r.text)), 'the crawl space walls the change order took off: crossed out, with no box to tick');
   check(rows.filter((r) => !r.struck).every((r) => r.boxes === 1), 'every other line has its box');
-  check((await wo.locator('li[data-struck] h4').first().evaluate((e) => getComputedStyle(e).textDecorationLine)) === 'line-through', 'crossed out');
+  check((await wo.locator('li[data-struck] :is(h3, h4)').first().evaluate((e) => getComputedStyle(e).textDecorationLine)) === 'line-through', 'crossed out');
   const markers = await cpg.locator('[data-testid=house-drawing] [data-marker]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-marker')}:${e.getAttribute('data-spot')}`));
   check(markers.join(',') === '1:attic,2:attic,3:air_sealing,4:baffles,5:rim_joist,8:bath_fan', `markers on the attic, the air sealing, the baffles, the rim joists and the bath fans, numbered like the work order: ${markers.join(',')}`);
   const legend = await cpg.locator('[aria-label="Where the work is"]').innerText();
@@ -6724,6 +6736,16 @@ step("tech sheet: a job sold in ServiceMinder: its prices and rebates, the work 
   check(has(price, ['Price and rebates', 'Air Seal Rebate', '-$900', 'R-30 Rebate', '-$1,100']) && (await cpg.getByTestId('crew-sold-scope').getByTestId('crew-proposal-total').allInnerTexts()).join(' | ') === '$4,510 | -$1,200 | Not shown',
     "Price and rebates: the customer's prices as before, rebates as minus, each proposal's total (\"Not shown\" for the office's only)");
   check((await cpg.locator('[aria-labelledby="sold-scope-title"] li[data-kind="money"] span.text-save').count()) === 5, 'the rebates in the green of savings');
+  const sums = (await cpg.getByTestId('crew-price-summary').innerText()).replace(/\s+/g, ' ');
+  check(has(sums, ['Work and add-ons', '$8,010', 'Air Seal Rebate', '-$900', 'Bonus Rebate (Valid Until 12/31)', '-$700', 'Total', '$4,510']) && !sums.includes('Install fiberglass'),
+    `Price and rebates is short: what the work and add-ons come to, each rebate, the total: ${sums}`);
+  check(!(await cpg.getByTestId('crew-sold-lines').evaluate((d) => d.open)), 'every line at its price folded under one tap');
+  check((await cpg.locator('[aria-labelledby="sold-scope-title"] dd.text-save').count()) >= 5, 'its rebates in the green of savings too');
+  const truckText = await cpg.getByTestId('load-truck').innerText();
+  check(
+    has(truckText, ['Fiberglass', '1,050 sq ft', 'Home Air Sealing', 'Baffles', 'Closed Cell 2" LP', '130 linear ft', 'From the ticket. Check amounts on site.']) && !/\$|From the estimate/.test(truckText) && !truckText.includes('210 sq ft'),
+    `Load the truck: no Koala quote, so the work on the ticket and how much of it, never a price: ${truckText.replace(/\s+/g, ' ')}`,
+  );
   const safety = await cpg.getByTestId('safety').innerText();
   check(safety.includes('Spray foam') && safety.includes('Everyone and pets out during the foam work and for 24 hours after.'), 'Safety: the spray foam rule (closed cell foam on the rim joists)');
   check((await cpg.locator('[data-rule="blower-door"]').count()) === 0, 'and no blower door rule: none on this job');
@@ -6742,6 +6764,34 @@ step("tech sheet: a job sold in ServiceMinder: its prices and rebates, the work 
     if (shots) await cpg.screenshot({ path: `${shots}${scheme}.png`, fullPage: true });
   }
   await cpg.emulateMedia({ colorScheme: 'light' });
+  // The keyboard and a screen reader follow the page's order: on a phone it is the screen's, top to bottom.
+  const focusWalk = async (pg) => {
+    const out = [];
+    await pg.evaluate(() => {
+      window.scrollTo(0, 0);
+      document.activeElement?.blur();
+    });
+    for (let i = 0; i < 120; i++) {
+      await pg.keyboard.press('Tab');
+      const f = await pg.evaluate(() => {
+        const e = document.activeElement;
+        if (!e || e === document.body) return { done: true };
+        if (e.dataset.tabWalk) return { done: true };
+        e.dataset.tabWalk = '1';
+        if (!e.closest('[data-testid=tech-sheet]')) return { skip: true };
+        const r = e.getBoundingClientRect();
+        const job = document.querySelector('[data-testid=sheet-job]').getBoundingClientRect();
+        return { x: r.left, y: r.top + window.scrollY, right: r.left >= job.left - 1, name: (e.getAttribute('aria-label') || e.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 30) };
+      });
+      if (f.done) break;
+      if (!f.skip) out.push(f);
+    }
+    await pg.evaluate(() => document.querySelectorAll('[data-tab-walk]').forEach((e) => delete e.dataset.tabWalk));
+    return out;
+  };
+  const phoneWalk = await focusWalk(cpg);
+  const backwards = phoneWalk.findIndex((f, i) => i > 0 && f.y < phoneWalk[i - 1].y - 4);
+  check(phoneWalk.length > 5 && backwards === -1, `on a phone the keyboard goes down the sheet as it reads${backwards > 0 ? `: back up from "${phoneWalk[backwards - 1].name}" to "${phoneWalk[backwards].name}"` : ''}`);
   // The office and the owner open the crew app on a desktop too: the work order beside the job.
   const deskx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await deskx.addCookies([sessionCookie(CREW)]);
@@ -6755,6 +6805,13 @@ step("tech sheet: a job sold in ServiceMinder: its prices and rebates, the work 
     return { beside: b.left > a.right - 1, top: Math.abs(a.top - b.top) < 200 };
   });
   check(side.beside, 'on a desktop the work order sits beside the job');
+  // The keyboard reads the screen's way: down the work order on the left, then the job on the right;
+  // never the right column first and then back to the left.
+  const deskWalk = await focusWalk(desk);
+  const sides = deskWalk.map((f) => (f.right ? 'R' : 'L')).join('');
+  const afterCall = deskWalk.findIndex((f) => /^Call\b/.test(f.name));
+  check(/^L+R+$/.test(sides) && (afterCall === -1 || afterCall === deskWalk.length - 1 || deskWalk[afterCall + 1].right),
+    `on a desktop the keyboard goes down the work order (left), then the job (right): ${deskWalk.map((f) => `${f.right ? 'R' : 'L'}:${f.name}`).join(' > ')}`);
   await desk.screenshot({ path: SHOTS + '71-crew-tech-sheet-desktop.png', fullPage: true });
   if (shots) await desk.screenshot({ path: `${shots}desktop.png`, fullPage: true });
   await deskx.close();
@@ -6800,16 +6857,49 @@ step('tech sheet: a job a phone cached with an older app (no booking, no notes, 
   await cpg.goto(BASE + `/crew?j=${job}`);
   await cpg.getByTestId('tech-sheet').waitFor({ timeout: 20000 });
   check((await cpg.getByTestId('sheet-band').getByRole('heading', { level: 1 }).innerText()) === 'Install sheet', 'the sheet opens');
-  const titles = await cpg.locator('[data-testid=work-order] li[data-n] h4').allInnerTexts();
-  check(titles.join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Sales | Closed Cell 2" LP | Taken off: Closed Cell 2" LP | Bath Fan Vent', `with the work it has: ${titles.join(' | ')}`);
+  const titles = await cpg.locator('[data-testid=work-order] li[data-n] :is(h3, h4)').allInnerTexts();
+  check(titles.join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Baffles | Closed Cell 2" LP | Taken off: Closed Cell 2" LP | Bath Fan Vent', `with the work it has: ${titles.join(' | ')}`);
   check((await cpg.getByText('Not on this phone yet. They come with the next sync with signal.').count()) === 1 && !/\$/.test(await cpg.getByTestId('work-order').innerText()), 'no price until a sync brings them, and says so');
   check(await fitsPhone(cpg), 'and it fits a 390 px phone');
   await cpg.screenshot({ path: SHOTS + '72-crew-tech-sheet-older-copy.png', fullPage: true });
+  // An area named with one long word, with hazards: the Safety card wraps it, the page never scrolls sideways.
+  const LONG_AREA = 'Bonusroomkneewallsandatticoverthegaragenorthside';
+  await cpg.evaluate(async ({ id, name }) => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('koala-crew');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      const row = await new Promise((res, rej) => {
+        const r = db.transaction('jobs').objectStore('jobs').get(id);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      row.job.areas = [
+        { areaId: '00000000-0000-4000-8000-00000000a001', name, jobType: 'attic', sqft: 400, accessLevel: 'moderate', removalNeeded: false, prepNotes: null, hazards: ['Vermiculite (possible asbestos)', 'Knob-and-tube wiring'], hazardDisposition: null, scope: [] },
+      ];
+      await new Promise((res, rej) => {
+        const t = db.transaction('jobs', 'readwrite');
+        t.objectStore('jobs').put(row);
+        t.oncomplete = () => res();
+        t.onerror = () => rej(t.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, { id: job, name: LONG_AREA });
+  await cpg.reload();
+  await cpg.getByTestId('safety').getByText(`Hazards: ${LONG_AREA}`).waitFor({ timeout: 20000 });
+  check(await fitsPhone(cpg), `an area named with one long word: the Safety card wraps it and the sheet still fits a 390 px phone (${await cpg.evaluate(() => document.documentElement.scrollWidth)} px wide)`);
+  await cpg.getByTestId('safety').screenshot({ path: SHOTS + '72a-crew-tech-sheet-long-area.png' });
   await cctx.setOffline(false);
   offlineStep = false;
   await cpg.evaluate(() => window.dispatchEvent(new Event('online')));
   await cpg.getByTestId('crew-sold-scope').waitFor({ timeout: 30000 });
   check(true, 'back online, the next sync brings its prices and rebates');
+  await cpg.getByText(LONG_AREA).first().waitFor({ state: 'detached', timeout: 30000 });
+  check(true, "and the job as the server has it (the long-named area was the phone's copy only)");
   await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   noConsoleErrors('a job cached by an older app');
 }

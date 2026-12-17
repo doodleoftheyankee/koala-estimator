@@ -5,6 +5,7 @@
 // the work-order ticks kept on the phone; and a job cached by an older app.
 import { describe, expect, it } from 'vitest';
 import type { CrewArea, CrewJob, CrewJobBooking, SoldPrices, SoldScopeLine } from './crew';
+import { dayLoadList } from './loadList';
 import {
   askOnArrival,
   isWorkDone,
@@ -122,12 +123,14 @@ describe('the work order from what was sold in ServiceMinder', () => {
       '1 Fiberglass',
       '2 Insulation Removal and Disposal',
       '3 Home Air Sealing',
-      '4 Sales',
+      '4 Baffles',
       '5 Closed Cell 2" LP',
       '6 Closed Cell 2" LP',
       '7 Taken off: Closed Cell 2" LP',
       '8 Bath Fan Vent',
     ]);
+    // The line under "Sales" says what the ticket calls it.
+    expect(items[3]).toMatchObject({ title: 'Baffles', ticketAs: 'Sales', words: 'Baffle attic space at the eaves' });
   });
 
   it('gives each line its words, how much and the customer\'s price', () => {
@@ -168,9 +171,64 @@ describe('the work order from what was sold in ServiceMinder', () => {
     ]);
   });
 
-  it('a change order\'s words beside the work are on the work order, to tick', () => {
-    const changed = workItems(job({ soldScope: [line('Changed by a change order: Fiberglass', 'R-38 instead of R-49 over the garage', { changed: true, kind: 'changed' })] }));
-    expect(changed[0]).toMatchObject({ kind: 'changed', struck: false, spot: 'garage' });
+  it("a change order's words beside the work are a note under the line they change: never numbered, ticked or on the drawing", () => {
+    const j = job({
+      soldScope: [
+        line('Fiberglass', 'Blow fiberglass in the attic to R-49 1050SQFT'),
+        line('Changed by a change order: Fiberglass', 'R-38 in the attic instead of R-49, closed cell foam over the garage', { changed: true, kind: 'changed' }),
+      ],
+    });
+    const items = workItems(j);
+    expect(items.map((i) => [i.n, i.title, i.kind])).toEqual([[1, 'Fiberglass', 'work']]);
+    expect(items[0]!.changes).toEqual([{ key: expect.any(String), title: 'Fiberglass', words: 'R-38 in the attic instead of R-49, closed cell foam over the garage' }]);
+    expect(spotMarkers(items)).toEqual([{ n: 1, spot: 'attic', slot: 0 }]);
+    expect(workProgress(items, {})).toEqual({ done: 0, total: 1 });
+    // Its words are not work: no spray foam rule from them.
+    expect(safetyRules(j, items, { blowerDoorTest: false }).sprayFoam).toBe(false);
+    // An older copy with neither kind nor mark still says it in its part.
+    expect(workItems(job({ soldScope: [line('Fiberglass', 'Attic'), line('Changed by a change order: Fiberglass', 'R-38 instead of R-49')] })).map((i) => i.title)).toEqual(['Fiberglass']);
+  });
+
+  it("a change order's words with no line on the card to go under: a note of the work order, not a line", () => {
+    const groups = workOrder(job({ soldScope: [line('Changed by a change order: Garage Batts', 'R-38 instead of R-49 over the garage', { changed: true, kind: 'changed' })] }));
+    expect(groups.flatMap((g) => g.items)).toEqual([]);
+    expect(groups.flatMap((g) => g.notes)).toEqual([{ key: expect.any(String), title: 'Garage Batts', words: 'R-38 instead of R-49 over the garage' }]);
+  });
+
+  it('a proposal priced on its service line whose only lines are a rebate or an amount: its service is the work', () => {
+    const svc = workItems(
+      job({
+        soldScope: [priced(2, 'money', 'Sales', -50, 'Bundle discount'), priced(2, 'other', '', 20, null, { quantity: null })],
+        soldPrices: { proposals: [{ ...PRICES.proposals[0]!, proposalId: 2, title: 'Blower Door Test', serviceName: 'Blower Door Test', servicePrice: 350, total: 320 }], countedOnJob: 1 },
+      }),
+    );
+    expect(svc.map((i) => [i.n, i.title, i.price])).toEqual([[1, 'Blower Door Test', 350]]);
+  });
+
+  it("a ticket's generic part (Sales) or a part on two lines is titled by what the line is, and says what the ticket calls it", () => {
+    const named = workItems(
+      job({
+        soldScope: [
+          priced(1, 'work', 'Sales', 140, 'Vent two bath fans to the back soffit through insulated duct.'),
+          priced(1, 'work', 'Sales', 120, 'Baffle the attic space at the eaves for proper airflow.'),
+          priced(1, 'work', 'Sales', 30, 'Weatherstrip the front door 2 sets'),
+          priced(1, 'work', 'Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT'),
+          priced(1, 'work', 'Closed Cell 2" LP', 1200, 'Closed cell foam on the crawl space walls 210SQFT'),
+          priced(1, 'work', 'Fiberglass', 2700, 'Attic 1050SQFT'),
+        ],
+      }),
+    );
+    expect(named.map((i) => [i.title, i.ticketAs])).toEqual([
+      ['Bath fans', 'Sales'],
+      ['Baffles', 'Sales'],
+      ['Weatherstrip the front door', 'Sales'],
+      ['Rim joists', 'Closed Cell 2" LP'],
+      ['Crawl space', 'Closed Cell 2" LP'],
+      ['Fiberglass', null],
+    ]);
+    // Two lines on one spot under a generic part: each by its own words.
+    const twins = workItems(job({ soldScope: [line('Sales', 'Baffle the north eaves'), line('Sales', 'Baffle the south eaves')] }));
+    expect(twins.map((i) => i.title)).toEqual(['Baffle the north eaves', 'Baffle the south eaves']);
   });
 
   it('a proposal sold on its service line alone is a line of work at its price', () => {
@@ -228,7 +286,42 @@ describe("the work order from Koala's own quote", () => {
   });
 });
 
+const TWO_DAY: CrewJobBooking = {
+  ...BOOKING,
+  days: [TODAY, '2026-12-11'],
+  parts: [{ name: 'Closed Cell 2" LP', count: 3 }],
+  notes: null,
+  flashMessage: null,
+  perBooking: [
+    { days: [TODAY], startsAt: '2026-12-10T13:15:00Z', durationMinutes: null, durationText: null, timeframe: null, service: 'Residential Retrofit', parts: [{ name: 'Closed Cell 2" LP', count: 3 }], notes: 'Ask about the side gate?', flashMessage: null, customFields: [] },
+    { days: ['2026-12-11'], startsAt: '2026-12-11T13:15:00Z', durationMinutes: null, durationText: null, timeframe: null, service: 'Residential Retrofit Day 2', parts: [{ name: 'Closed Cell 2" LP', count: 2 }, { name: 'Bath Fan Vent', count: 2 }], notes: null, flashMessage: null, customFields: [] },
+  ],
+};
+
 describe('the work order of a booking with no quote yet', () => {
+  it("with several bookings, a part the bookings list with different counts has none (never the first booking's)", () => {
+    const items = workItems(job({ booking: TWO_DAY }));
+    expect(items.map((i) => [i.title, i.chips])).toEqual([
+      ['Closed Cell 2" LP', []],
+      ['Bath Fan Vent', ['×2']],
+    ]);
+  });
+
+  it("with several bookings, only those bookings' words: never the shown booking's when it is not one of them (another crew's)", () => {
+    const other: CrewJobBooking = {
+      ...TWO_DAY,
+      service: 'Crew B Service',
+      parts: [{ name: 'Crew B Part', count: 2 }],
+      notes: 'Check crew B gate code 4411?',
+      flashMessage: 'Crew B: confirm the dog is out',
+    };
+    const j = job({ status: 'in_progress', scheduledDays: 2, booking: other });
+    expect(workItems(j).map((i) => i.title)).toEqual(['Closed Cell 2" LP', 'Bath Fan Vent']);
+    expect(askOnArrival(j)).toEqual(['Ask about the side gate?']);
+    expect(sheetHeader(j, TODAY)).toMatchObject({ subtitle: 'Residential Retrofit, Sampleton', service: 'Residential Retrofit' });
+    expect(sheetHeader(j, '2026-12-11').service).toBe('Residential Retrofit Day 2');
+  });
+
   it("is the booking's parts, each once with how many, every booking's", () => {
     const items = workItems(
       job({
@@ -302,11 +395,19 @@ describe('the header', () => {
     expect(sheetHeader(job({ booking: BOOKING }), TODAY)).toEqual({
       title: 'Install sheet',
       subtitle: 'Residential Retrofit, Sampleton',
-      day: 'Today',
+      service: 'Residential Retrofit',
+      day: 'Today · 1 day',
       arrive: '8:15 AM',
       arriveDay: 'Today at 8:15 AM',
       window: '8:00 AM - 9:00 AM',
     });
+  });
+
+  it('the planned days as written, as the job list says them (half days too)', () => {
+    expect(sheetHeader(job({ scheduledStart: '2026-12-11', scheduledDays: 1.5 }), TODAY).day).toBe('Tomorrow · 1.5 days');
+    expect(sheetHeader(job({ scheduledStart: '2026-12-11', scheduledDays: 0.5 }), TODAY).day).toBe('Tomorrow · 0.5 days');
+    expect(sheetHeader(job({ scheduledStart: '2026-12-11', scheduledDays: 2 }), TODAY).day).toBe('Tomorrow · 2 days');
+    expect(sheetHeader(job({ scheduledStart: '2026-12-11', scheduledDays: null }), TODAY).day).toBe('Tomorrow');
   });
 
   it("a return visit says so; a job with no booking names its areas and has no time", () => {
@@ -354,7 +455,32 @@ describe("the truck's load for the job", () => {
 
   it("a booking with no quote: the day's booking parts, never ticked or added up", () => {
     const booked = job({ booking: BOOKING });
-    expect(jobTruckLoad(booked, [booked], TODAY)).toMatchObject({ lines: [], parts: [{ name: 'Air Sealing', count: 1 }] });
+    expect(jobTruckLoad(booked, [booked], TODAY)).toMatchObject({ source: 'booking', lines: [], sold: [], parts: [{ name: 'Air Sealing', count: 1 }], partsDate: TODAY });
+  });
+
+  it("a booking of two days with no quote: the parts of the day the crew is on, as the Load list has them", () => {
+    const two = job({ status: 'in_progress', scheduledDays: 2, booking: TWO_DAY });
+    expect(jobTruckLoad(two, [two], '2026-12-11')).toMatchObject({ partsDate: '2026-12-11', parts: dayLoadList([two], '2026-12-11').continuing[0]!.parts });
+    expect(jobTruckLoad(two, [two], '2026-12-11').parts).toEqual([{ name: 'Closed Cell 2" LP', count: 2 }, { name: 'Bath Fan Vent', count: 2 }]);
+    expect(jobTruckLoad(two, [two], TODAY)).toMatchObject({ partsDate: TODAY, parts: [{ name: 'Closed Cell 2" LP', count: 3 }] });
+    // Before the job: its first day.
+    expect(jobTruckLoad(two, [two], '2026-12-08').partsDate).toBe(TODAY);
+  });
+
+  it("a job sold in ServiceMinder with no Koala quote: the ticket's work and how much of it, never a price; the booking's parts only with nothing sold", () => {
+    const sold = job({ soldScope: SOLD, soldPrices: PRICES, booking: BOOKING });
+    const load = jobTruckLoad(sold, [sold], TODAY);
+    expect(load.source).toBe('ticket');
+    expect(load.parts).toEqual([]);
+    expect(load.sold.map((l) => [l.name, l.qty])).toEqual([
+      ['Fiberglass', '1,050 sq ft'],
+      ['Insulation Removal and Disposal', '1,050 sq ft'],
+      ['Home Air Sealing', null],
+      ['Baffles', null],
+      ['Closed Cell 2" LP', '130 linear ft'],
+      ['Bath Fan Vent', '×2'],
+    ]);
+    expect(JSON.stringify(load)).not.toMatch(/2700|1850|-900/);
   });
 
   it('a completed job: its materials, no ticks', () => {

@@ -5,24 +5,31 @@
 //  - the house drawing's markers, numbered like the work order (lib/jobs/workSpots.ts says where);
 //  - "ask on arrival": the lines of the notes and the flash message that ask the crew to check
 //    something, as written (never made up);
-//  - the truck's load for the job: its materials, ticked as the day's Load list lines (one tick on the
-//    phone for both), or a booking's parts;
+//  - the truck's load for the job: its materials from Koala's estimate, ticked as the day's Load list
+//    lines (one tick on the phone for both); else the work sold in ServiceMinder as the ticket says it;
+//    else the parts of the booking for the day the crew is on;
 //  - the work order: every line of work sold in ServiceMinder (a change order's take-offs crossed out,
-//    never ticked), each product of each area of Koala's own quote, or a booking's parts when the job has
-//    neither, numbered, each with its words, how much and, where the crew already sees it, the customer's
-//    price (what was sold in ServiceMinder: Koala's own quote is priced item by item on its Price card);
+//    never ticked; its words beside the work a note under the line they change, never a line), each
+//    product of each area of Koala's own quote, or a booking's parts when the job has neither, numbered,
+//    each with its words, how much and, where the crew already sees it, the customer's price (what was
+//    sold in ServiceMinder: Koala's own quote is priced item by item on its Price card). A line under a
+//    ticket's catch-all part ("Sales") or a part two lines share is titled by what it is (its spot, else
+//    its words) and says what the ticket calls it;
 //  - the safety rules the work calls for (spray foam, the blower door) and each area's hazards.
+// A job of several bookings reads the words of its own bookings only (as the booking card does), never
+// the shown booking's when that is another crew's.
 // Each line's "done" tick is kept on the phone per person and job (crewDb meta, workTicksKey), like the
 // Load list's ticks. Its key holds no words. Only what GET /api/crew/jobs gives a crew: never Koala's own
 // costs, margins or crew pay. A job cached by an older app (fields missing, or not as they should be)
 // still builds (sheetJob). Pure.
 import { formatTime, num, ACCESS_LABELS, JOB_TYPE_LABELS, sqft } from '@/lib/format';
+import { isCatchAllPart } from './crewPrices';
 import { PRODUCT_LABELS, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobBooking, type CrewJobBookingItem, type SoldScopeLine } from './crew';
 import { dayLabel, nyDate } from './dates';
-import { bookedPartsOn, dayLoadList, isBookedOnly, jobDays, jobLoadList, siteDays, splitDaysText, type LoadLine } from './loadList';
+import { bookedPartsOn, dayLoadList, isBookedOnly, jobLoadList, siteDays, splitDaysText, type LoadLine } from './loadList';
 import { JOB_STATUSES } from './status';
-import { scopeQuantity } from '@/lib/proposals/scope';
-import { spotWords, workSpot, type WorkSpot } from './workSpots';
+import { QUANTITY_IN_WORDS, scopeQuantity } from '@/lib/proposals/scope';
+import { SPOT_LABELS, spotWords, workSpot, type WorkSpot } from './workSpots';
 
 // ---------------------------------------------------------------------------
 // A job as the phone has it, whatever app cached it
@@ -128,8 +135,16 @@ export function sheetJob(raw: CrewJob): CrewJob {
 // The work order
 // ---------------------------------------------------------------------------
 
-/** What a line of the work order is: work (to tick), a change order's words beside it, or what a change order took off. */
-export type WorkKind = 'work' | 'changed' | 'taken_off' | 'removed';
+/** What a line of the work order is: work (to tick), or what a change order took off (crossed out). */
+export type WorkKind = 'work' | 'taken_off' | 'removed';
+
+/** A change order's words beside the work ("Changed by a change order: Fiberglass"): a note, never a line to tick. */
+export interface WorkNote {
+  key: string;
+  /** The part it is about, without "Changed by a change order: ". */
+  title: string;
+  words: string | null;
+}
 
 export interface WorkItem {
   /** Its "done" tick on the phone (no words in it). */
@@ -138,6 +153,8 @@ export interface WorkItem {
   n: number;
   kind: WorkKind;
   title: string;
+  /** What the ticket calls it, when the title is not that (a line under "Sales"); else null. */
+  ticketAs: string | null;
   words: string | null;
   /** How much ("1,050 sq ft", "31.4 bags", "9 person-hrs", "×3"). */
   chips: string[];
@@ -147,6 +164,8 @@ export interface WorkItem {
   struck: boolean;
   /** Where it goes on the house drawing (null: it does not say, or it is crossed out). */
   spot: WorkSpot | null;
+  /** A change order's words about this line. */
+  changes: WorkNote[];
 }
 
 /** An area of Koala's own quote, as the work order heads its lines. */
@@ -166,6 +185,8 @@ export interface WorkGroup {
   /** The area of Koala's quote the lines are of; null for what was sold in ServiceMinder or a booking's parts. */
   area: SheetArea | null;
   items: WorkItem[];
+  /** A change order's words with no line on the card to go under. */
+  notes: WorkNote[];
 }
 
 /** FNV-1a: a short key for a line's words, so the phone keeps no words for a tick. */
@@ -178,51 +199,108 @@ function hash(s: string): string {
   return h.toString(36);
 }
 
-const WORK_KINDS: ReadonlySet<string> = new Set(['work', 'changed', 'taken_off', 'removed']);
+const TAKEN_OFF_PART = /^taken off\s*:\s*/i;
+const CHANGED_PART = /^changed by a change order\s*:\s*/i;
 
-function kindOf(l: SoldScopeLine): WorkKind | null {
-  const k = l.kind ?? (l.takenOff ? 'taken_off' : l.changed ? 'changed' : 'work');
-  return WORK_KINDS.has(k) ? (k as WorkKind) : null;
+/** What a sold line is on the work order (null: never on it, a rebate or an amount only); a copy cached before kinds came says it in its part. */
+function kindOf(l: SoldScopeLine): WorkKind | 'changed' | null {
+  if (l.kind) return l.kind === 'work' || l.kind === 'removed' || l.kind === 'taken_off' || l.kind === 'changed' ? l.kind : null;
+  if (l.takenOff || TAKEN_OFF_PART.test(l.part)) return 'taken_off';
+  if (l.changed || CHANGED_PART.test(l.part)) return 'changed';
+  return 'work';
 }
 
 /** The words a line's place is read from: its part without "Taken off: " or "Changed by a change order: ". */
-const partWords = (part: string) => part.replace(/^(taken off|changed by a change order)\s*:\s*/i, '');
+const partWords = (part: string) => part.replace(TAKEN_OFF_PART, '').replace(CHANGED_PART, '');
+
+const QUANTITY = new RegExp(`\\s*${QUANTITY_IN_WORDS.source}`, 'gi');
+
+/** A line's words as a title: its first clause, with no amount ("Weatherstrip the front door"); null with none. */
+function wordsTitle(words: string | null): string | null {
+  const first = (words ?? '').split(/[,;:]|\.(?:\s|$)/)[0]!.replace(QUANTITY, '').replace(/\s+/g, ' ').trim();
+  return first ? first[0]!.toUpperCase() + first.slice(1) : null;
+}
 
 type Draft = Omit<WorkItem, 'n'>;
 
-/** What was sold in ServiceMinder, each line of work (with the prices when the phone has them). */
-function soldItems(job: CrewJob): Draft[] {
+/**
+ * Titles the lines under a ticket's catch-all part, or under a part two lines to tick share, by what
+ * they are: the spot's name ("Bath fans"), unless another line has that title, else their words. The
+ * ticket's part is kept beside it (ticketAs).
+ */
+function titleLines(drafts: Draft[]): Draft[] {
+  const same = (t: string) => spotWords(t);
+  const todo = drafts.filter((d) => !d.struck);
+  const renames = drafts.map(
+    (d) =>
+      !d.struck &&
+      (isCatchAllPart(d.title) || todo.filter((o) => same(o.title) === same(d.title)).length > 1) &&
+      (d.spot !== null || wordsTitle(d.words) !== null),
+  );
+  const spotName = (d: Draft) => (d.spot ? SPOT_LABELS[d.spot] : null);
+  // What each line would be called by its spot's name: a line kept as it is, by its own title.
+  const called = drafts.map((d, i) => (renames[i] ? spotName(d) : d.title));
+  return drafts.map((d, i) => {
+    if (!renames[i]) return d;
+    const label = spotName(d);
+    const shared = label !== null && called.some((t, j) => j !== i && t !== null && same(t) === same(label));
+    const title = (label && !shared ? label : wordsTitle(d.words)) ?? label ?? d.title;
+    return title === d.title ? d : { ...d, title, ticketAs: d.title };
+  });
+}
+
+/** What was sold in ServiceMinder, each line of work (with the prices when the phone has them), and the change orders' notes. */
+function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {
   const priced = !!job.soldPrices?.proposals.length;
   const seen = new Map<string, number>();
-  const out: Draft[] = [];
+  const keyOf = (base: string) => {
+    const k = seen.get(base) ?? 0;
+    seen.set(base, k + 1);
+    return k ? `${base}.${k}` : base;
+  };
+  const items: Draft[] = [];
+  const changed: Array<{ part: string; note: WorkNote }> = [];
   for (const l of job.soldScope ?? []) {
     const kind = kindOf(l);
     if (!kind) continue;
-    const title = l.part || 'Item';
-    const base = `s:${hash(`${kind}|${spotWords(l.part)}|${spotWords(l.description)}`)}`;
-    const k = seen.get(base) ?? 0;
-    seen.set(base, k + 1);
+    const key = keyOf(`s:${hash(`${kind}|${spotWords(l.part)}|${spotWords(l.description)}`)}`);
+    if (kind === 'changed') {
+      const part = partWords(l.part);
+      changed.push({ part: spotWords(part), note: { key, title: part || 'Item', words: l.description } });
+      continue;
+    }
     const struck = kind === 'removed' || kind === 'taken_off';
     const qty = scopeQuantity(l);
-    out.push({
-      key: k ? `${base}.${k}` : base,
+    items.push({
+      key,
       kind,
-      title,
+      title: l.part || 'Item',
+      ticketAs: null,
       words: l.description,
       // A bare count ("2") reads as how many, as a booking's parts do ("×2"); a size keeps its unit.
       chips: qty ? [/^[\d,.]+$/.test(qty) ? `×${qty}` : qty] : [],
       price: priced && typeof l.lineTotal === 'number' ? l.lineTotal : null,
       struck,
       spot: struck ? null : workSpot(partWords(l.part), l.description),
+      changes: [],
     });
   }
-  // A proposal sold on its service line alone (no line on the card): that service is the work.
+  // A proposal sold on its service line alone (no line of work on the card, a rebate or an amount only at most): that service is the work.
   for (const p of job.soldPrices?.proposals ?? []) {
-    if (!p.servicePrice || (job.soldScope ?? []).some((l) => l.proposalId === p.proposalId)) continue;
+    if (!p.servicePrice || (job.soldScope ?? []).some((l) => l.proposalId === p.proposalId && kindOf(l) !== null && kindOf(l) !== 'changed')) continue;
     const title = p.serviceName ?? p.title ?? 'Service';
-    out.push({ key: `v:${p.proposalId}`, kind: 'work', title, words: p.title && p.title !== title ? p.title : null, chips: [], price: p.servicePrice, struck: false, spot: workSpot(title, p.title) });
+    items.push({ key: `v:${p.proposalId}`, kind: 'work', title, ticketAs: null, words: p.title && p.title !== title ? p.title : null, chips: [], price: p.servicePrice, struck: false, spot: workSpot(title, p.title), changes: [] });
   }
-  return out;
+  const titled = titleLines(items);
+  // Each change order's note under the line of its part (the first still to do, else the first), else on its own.
+  const notes: WorkNote[] = [];
+  for (const c of changed) {
+    const of = (d: Draft) => spotWords(partWords(d.ticketAs ?? d.title)) === c.part;
+    const at = titled.find((d) => of(d) && !d.struck) ?? titled.find(of);
+    if (at) at.changes = [...at.changes, c.note];
+    else notes.push(c.note);
+  }
+  return { items: titled, notes };
 }
 
 function sheetArea(a: CrewArea): SheetArea {
@@ -256,29 +334,45 @@ function areaItems(a: CrewArea): Draft[] {
       key: `a:${a.areaId}:${product}`,
       kind: 'work' as const,
       title,
+      ticketAs: null,
       words,
       chips,
       price: null,
       struck: false,
       spot: workSpot(`${title} ${a.name} ${JOB_TYPE_LABELS[a.jobType] ?? ''}`, words),
+      changes: [],
     };
   });
 }
 
-/** A booking with no quote and nothing sold: its parts (every booking's, each once) are the job. */
+/**
+ * The bookings whose words the sheet reads: with several, each of the crew's own and those with no crew
+ * (perBooking), never the shown one (it can be another crew's); else the shown one. As the booking card.
+ */
+function bookingsRead(b: CrewJobBooking | null | undefined): CrewJobBookingItem[] {
+  const each = b?.perBooking ?? [];
+  return each.length > 1 ? each : b ? [b] : [];
+}
+
+/**
+ * A booking with no quote and nothing sold: its parts (each once) are the job, with how many when its
+ * bookings agree (a day 2 booked with its own count leaves it off: the truck says each day's).
+ */
 function bookingItems(job: CrewJob): Draft[] {
-  const b = job.booking;
-  if (!b) return [];
-  const all = [...b.parts, ...(b.perBooking ?? []).flatMap((x) => x.parts)];
-  const seen = new Set<string>();
-  const out: Draft[] = [];
-  for (const p of all) {
-    const id = spotWords(p.name);
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    out.push({ key: `b:${hash(id)}`, kind: 'work', title: p.name, words: null, chips: p.count > 1 ? [`×${p.count}`] : [], price: null, struck: false, spot: workSpot(p.name) });
+  const all = new Map<string, { name: string; counts: Set<number> }>();
+  for (const b of bookingsRead(job.booking)) {
+    for (const p of b.parts) {
+      const id = spotWords(p.name);
+      if (!id) continue;
+      const at = all.get(id) ?? { name: p.name, counts: new Set<number>() };
+      at.counts.add(p.count);
+      all.set(id, at);
+    }
   }
-  return out;
+  return [...all].map(([id, p]) => {
+    const count = p.counts.size === 1 ? [...p.counts][0]! : 1;
+    return { key: `b:${hash(id)}`, kind: 'work', title: p.name, ticketAs: null, words: null, chips: count > 1 ? [`×${count}`] : [], price: null, struck: false, spot: workSpot(p.name), changes: [] };
+  });
 }
 
 /**
@@ -286,15 +380,15 @@ function bookingItems(job: CrewJob): Draft[] {
  * under its area, or, with neither, the booking's parts. Numbered from 1 down the sheet.
  */
 export function workOrder(job: CrewJob): WorkGroup[] {
-  const drafts: Array<{ area: SheetArea | null; items: Draft[] }> = [];
+  const drafts: Array<{ area: SheetArea | null; items: Draft[]; notes: WorkNote[] }> = [];
   const sold = soldItems(job);
-  if (sold.length) drafts.push({ area: null, items: sold });
-  for (const a of job.areas) drafts.push({ area: sheetArea(a), items: areaItems(a) });
-  if (!sold.length && !job.areas.length) drafts.push({ area: null, items: bookingItems(job) });
+  if (sold.items.length || sold.notes.length) drafts.push({ area: null, ...sold });
+  for (const a of job.areas) drafts.push({ area: sheetArea(a), items: areaItems(a), notes: [] });
+  if (!sold.items.length && !job.areas.length) drafts.push({ area: null, items: bookingItems(job), notes: [] });
   let n = 0;
   return drafts
-    .filter((g) => g.items.length || g.area)
-    .map((g) => ({ area: g.area, items: g.items.map((d) => ({ ...d, n: ++n })) }));
+    .filter((g) => g.items.length || g.notes.length || g.area)
+    .map((g) => ({ area: g.area, items: g.items.map((d) => ({ ...d, n: ++n })), notes: g.notes }));
 }
 
 /** Every line of the work order, in order. */
@@ -386,12 +480,11 @@ const ASKS = /\b(ask|check|confirm|verify|make sure|find out|double check)\b/i;
 /**
  * The lines of the flash message and the notes (the booking's, the estimator's, the office's) that ask
  * the crew to check something at the door: a question, or "ask", "check", "confirm" ... As written,
- * each once; none when nothing asks.
+ * each once; none when nothing asks. A job of several bookings: its own bookings' words only.
  */
 export function askOnArrival(job: CrewJob): string[] {
-  const b = job.booking;
-  const each = b?.perBooking ?? [];
-  const sources = [b?.flashMessage, ...each.map((x) => x.flashMessage), b?.notes, ...each.map((x) => x.notes), job.notes?.estimator, job.notes?.office];
+  const read = bookingsRead(job.booking);
+  const sources = [...read.map((x) => x.flashMessage), ...read.map((x) => x.notes), job.notes?.estimator, job.notes?.office];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const s of sources) {
@@ -413,7 +506,9 @@ export interface SheetHeader {
   title: string;
   /** "Residential Retrofit, Sampleton". */
   subtitle: string | null;
-  /** "Today", "Tomorrow · 2 days", "Fri, Dec 11 + Mon, Dec 14", "Completed Today". */
+  /** The service of the booking the crew comes for (today's, else the next one), as the booking says it. */
+  service: string | null;
+  /** "Today · 1 day", "Tomorrow · 1.5 days", "Fri, Dec 11 + Mon, Dec 14", "Completed Today". */
   day: string;
   /** "8:15 AM": the booking's start for today (or the next booked day). */
   arrive: string | null;
@@ -425,27 +520,33 @@ export interface SheetHeader {
 
 const RETURN_VISIT = /\b(warranty|call ?back|return|touch ?up|service call|repair)\b/i;
 
-/** The booking the crew comes for today, else the next one booked, else the one the job shows. */
-function bookingFor(booking: CrewJobBooking, today: string): Pick<CrewJobBookingItem, 'startsAt' | 'timeframe'> {
+/**
+ * The booking the crew comes for: today's, else the next one booked; else, of several, the first (never
+ * the shown one, which can be another crew's), else the one the job shows.
+ */
+function bookingFor(booking: CrewJobBooking, today: string): CrewJobBookingItem {
   const each = booking.perBooking ?? [];
-  return each.find((x) => x.days.includes(today)) ?? each.find((x) => x.days.some((d) => d >= today)) ?? booking;
+  return each.find((x) => x.days.includes(today)) ?? each.find((x) => x.days.some((d) => d >= today)) ?? (each.length > 1 ? each[0]! : booking);
 }
 
 export function sheetHeader(job: CrewJob, today: string): SheetHeader {
-  const service = job.booking?.service || job.soldPrices?.proposals.find((p) => p.serviceName)?.serviceName || job.areas.map((a) => a.name).join(' · ') || null;
+  const b = job.booking ? bookingFor(job.booking, today) : null;
+  const booked = b?.service.trim() || null;
+  const service = booked || job.soldPrices?.proposals.find((p) => p.serviceName)?.serviceName || job.areas.map((a) => a.name).join(' · ') || null;
   const town = job.address.city.trim() || null;
   let day: string;
   if (job.status === 'completed' && job.completedAt) day = `Completed ${dayLabel(nyDate(job.completedAt), today)}`;
   else if (job.scheduledStart) {
-    const n = jobDays(job);
-    day = splitDaysText(job, today) ?? `${dayLabel(job.scheduledStart, today)}${n > 1 ? ` · ${n} days` : ''}`;
+    // The planned days as written (half days too), as the job list says them.
+    const d = job.scheduledDays;
+    day = splitDaysText(job, today) ?? `${dayLabel(job.scheduledStart, today)}${d ? ` · ${num(d, 1)} day${d === 1 ? '' : 's'}` : ''}`;
   } else if (job.status === 'in_progress' && job.startedAt) day = `Started ${dayLabel(nyDate(job.startedAt), today)}`;
   else day = 'Not scheduled yet';
-  const b = job.booking ? bookingFor(job.booking, today) : null;
   const at = b?.startsAt && Number.isFinite(Date.parse(b.startsAt)) ? b.startsAt : null;
   return {
-    title: RETURN_VISIT.test(job.booking?.service ?? '') ? 'Return visit sheet' : 'Install sheet',
+    title: RETURN_VISIT.test(booked ?? '') ? 'Return visit sheet' : 'Install sheet',
     subtitle: [service, town].filter(Boolean).join(', ') || null,
+    service: booked,
     day,
     arrive: at ? formatTime(at) : null,
     arriveDay: at ? `${dayLabel(nyDate(at), today)} at ${formatTime(at)}` : null,
@@ -462,16 +563,30 @@ export interface JobTruckLoad {
   date: string | null;
   /** Its lines can be ticked: they are on the Load list of a day still to come (today or later). */
   tickable: boolean;
+  /** Where the card's list comes from: Koala's estimate, the ticket sold in ServiceMinder, the booking's parts; null: none. */
+  source: 'estimate' | 'ticket' | 'booking' | null;
   /** This job's materials, each with the day's Load list line its tick is (all of the day's jobs). */
   lines: Array<{ line: LoadLine; day: LoadLine | null }>;
-  /** A booking with no quote: the parts of its booking for that day (names only, never added up). */
+  /** No Koala quote: the work sold in ServiceMinder, as the work order titles it, and how much the ticket says (never a price). */
+  sold: Array<{ key: string; name: string; qty: string | null }>;
+  /** Nothing sold and no quote: the parts of the booking for partsDate (names only, never added up). */
   parts: Array<{ name: string; count: number }>;
+  /** The day the parts are for: the day the crew is on site (today, else the next day on site, else the first). */
+  partsDate: string | null;
+}
+
+/** The day the crew is on site for this job: today when it is a day on site, else the next one, else the first. */
+function crewDay(job: CrewJob, today: string): string | null {
+  const days = siteDays(job);
+  return days.find((d) => d === today) ?? days.find((d) => d >= today) ?? days[0] ?? null;
 }
 
 /**
  * The truck's load for this job: its materials (the estimate's amounts, rounded up), each ticked as the
- * Load list line of the day it loads (the same tick on the phone, for all the day's jobs); or a
- * booking's parts. The ticks are for a day still to come only (a day gone by keeps none).
+ * Load list line of the day it loads (the same tick on the phone, for all the day's jobs); with no Koala
+ * quote, the work sold in ServiceMinder as the ticket says it; else the parts of the booking for the day
+ * the crew is on (as that day's Load list has them). The ticks are for a day still to come only (a day
+ * gone by keeps none).
  */
 export function jobTruckLoad(job: CrewJob, jobs: readonly CrewJob[], today: string): JobTruckLoad {
   const loads = job.status === 'scheduled' || job.status === 'in_progress';
@@ -479,6 +594,9 @@ export function jobTruckLoad(job: CrewJob, jobs: readonly CrewJob[], today: stri
   const day = date ? dayLoadList(jobs.some((j) => j.jobId === job.jobId) ? jobs : [...jobs, job], date) : null;
   const inDay = !!day?.jobs.some((j) => j.jobId === job.jobId);
   const lines = jobLoadList(job).map((line) => ({ line, day: (inDay && day?.lines.find((l) => l.key === line.key)) || null }));
-  const parts = isBookedOnly(job) ? (date ? bookedPartsOn(job, date) : (job.booking?.parts ?? [])) : [];
-  return { date, tickable: inDay && date !== null && date >= today, lines, parts };
+  const sold = job.areas.length ? [] : soldItems(job).items.filter((d) => !d.struck).map((d) => ({ key: d.key, name: d.title, qty: d.chips[0] ?? null }));
+  const partsDate = !sold.length && isBookedOnly(job) ? crewDay(job, today) : null;
+  const parts = !sold.length && isBookedOnly(job) ? (partsDate ? bookedPartsOn(job, partsDate) : (job.booking?.parts ?? [])) : [];
+  const source = lines.length ? 'estimate' : sold.length ? 'ticket' : parts.length ? 'booking' : null;
+  return { date, tickable: inDay && date !== null && date >= today, source, lines, sold, parts, partsDate };
 }

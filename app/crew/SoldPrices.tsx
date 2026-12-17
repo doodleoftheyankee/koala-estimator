@@ -11,10 +11,16 @@
 // its scope as before, with no amount (the card is "Scope" then). A rebate, a discount or a take-off (a
 // negative amount) is in the leaf green of savings (--save). Never Koala's own costs, margins or crew
 // pay: the phone never gets them.
-import { Card, Tag } from '@/components/daymark';
+//
+// On the field tech sheet the card is short (summary), as the owner approved it: for each proposal what
+// the work and add-ons come to, each take-off and rebate by name, the tax and the total, with every
+// state the full card has (a change order, "Not shown" for the office's only total, "Counted on the job
+// of ...", the card's total); every line at its price folded under one tap ("Each line at its price"),
+// since the work order lists the work with its prices.
+import { Card, ChevronDown, Icon, Tag } from '@/components/daymark';
 import { formatMoney, num } from '@/lib/format';
 import type { SoldScopeLine } from '@/lib/jobs/crew';
-import { lineRate, soldPriceBlocks, type SignedQuote, type SoldPriceBlock, type SoldPrices } from '@/lib/jobs/crewPrices';
+import { lineRate, priceSumRows, soldPriceBlocks, type SignedQuote, type SoldPriceBlock, type SoldPrices } from '@/lib/jobs/crewPrices';
 import { formatYmd } from '@/lib/jobs/dates';
 import { scopeQuantity } from '@/lib/proposals/scope';
 
@@ -91,6 +97,7 @@ function SumRow({
   strong = false,
   testId,
   none = 'Not known',
+  tone = false,
 }: {
   label: string;
   value: number | null;
@@ -98,24 +105,71 @@ function SumRow({
   testId?: string;
   /** What it says when there is no amount. */
   none?: string;
+  /** What comes off (a rebate, a take-off) in the green of savings. */
+  tone?: boolean;
 }) {
   return (
     <div className={`flex items-baseline justify-between gap-3 py-1.5 ${strong ? 'border-t-2 border-ink' : ''}`}>
-      <dt className={strong ? 'text-[17px] font-extrabold text-ink' : 'text-[15.5px] font-bold text-ink-2'}>{label}</dt>
-      <dd className={`shrink-0 text-right whitespace-nowrap tabular-nums ${strong ? 'text-[17px] font-extrabold text-ink' : 'text-[15.5px] font-bold text-ink'}`} data-testid={testId}>
+      <dt className={`min-w-0 [overflow-wrap:anywhere] ${strong ? 'text-[17px] font-extrabold text-ink' : 'text-[15.5px] font-bold text-ink-2'}`}>{label}</dt>
+      <dd
+        className={`shrink-0 text-right whitespace-nowrap tabular-nums ${strong ? 'text-[17px] font-extrabold text-ink' : `text-[15.5px] font-bold ${tone ? amountTone(value) : 'text-ink'}`}`}
+        data-testid={testId}
+      >
         {value === null ? none : money(value)}
       </dd>
     </div>
   );
 }
 
-function Proposal({ b, today }: { b: SoldPriceBlock; today: string }) {
+/** A proposal's head: its title, and whether it is a change order or bundled with the one before. */
+function ProposalHead({ b }: { b: SoldPriceBlock }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <h3 className="min-w-0 text-[16px] leading-snug font-extrabold text-ink [overflow-wrap:anywhere]">{b.title ?? `Proposal ${b.proposalId}`}</h3>
+      {b.changeOrder ? <Tag tone="info">Change order</Tag> : b.bundled ? <Tag tone="line">Bundled</Tag> : null}
+    </div>
+  );
+}
+
+/** Its total is the office's only, or it counts on another job: the card says so. */
+function ProposalNotes({ b, today, ids }: { b: SoldPriceBlock; today: string; ids: boolean }) {
+  return (
+    <>
+      {b.totalOfficeOnly ? (
+        <p className="mt-1 text-[15px] leading-snug font-medium text-ink-2" data-testid={ids ? 'crew-total-office-only' : undefined}>
+          Some items on this proposal are for the office only, so its total is not shown here.
+        </p>
+      ) : null}
+      {b.countedHere ? null : (
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-[15px] font-medium text-ink-2" data-counted-on={b.countedOnDay ?? ''}>
+          <Tag tone="info" wrap>{`Counted on the job of ${b.countedOnDay ? formatYmd(b.countedOnDay, today) : 'another day'}`}</Tag>
+          <span className="[overflow-wrap:anywhere]">Its price counts on that job, not this one.</span>
+        </p>
+      )}
+    </>
+  );
+}
+
+/** A proposal in short: what the work and add-ons come to, each take-off and rebate, the tax, the total. */
+function ProposalSums({ b, today }: { b: SoldPriceBlock; today: string }) {
   return (
     <section className="border-t border-line pt-3 first:border-t-0 first:pt-0" data-proposal={b.proposalId}>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <h3 className="min-w-0 text-[16px] leading-snug font-extrabold text-ink [overflow-wrap:anywhere]">{b.title ?? `Proposal ${b.proposalId}`}</h3>
-        {b.changeOrder ? <Tag tone="info">Change order</Tag> : b.bundled ? <Tag tone="line">Bundled</Tag> : null}
-      </div>
+      <ProposalHead b={b} />
+      <dl className="mt-1">
+        {priceSumRows(b).map((r, i) => (
+          <SumRow key={`${i}:${r.kind}`} label={r.label} value={r.amount} tone={r.kind !== 'work'} />
+        ))}
+        <SumRow label="Total" value={b.total} strong testId="crew-proposal-total" none={b.totalOfficeOnly ? 'Not shown' : 'Not known'} />
+      </dl>
+      <ProposalNotes b={b} today={today} ids />
+    </section>
+  );
+}
+
+function Proposal({ b, today, ids = true }: { b: SoldPriceBlock; today: string; ids?: boolean }) {
+  return (
+    <section className="border-t border-line pt-3 first:border-t-0 first:pt-0" data-proposal={ids ? b.proposalId : undefined}>
+      <ProposalHead b={b} />
       <ul className="mt-1 divide-y divide-line">
         {b.service ? (
           <li className="flex items-baseline justify-between gap-3 py-2">
@@ -130,19 +184,9 @@ function Proposal({ b, today }: { b: SoldPriceBlock; today: string }) {
       <dl className="mt-1">
         {b.other !== null ? <SumRow label="Other items" value={b.other} /> : null}
         {b.tax !== null ? <SumRow label="Tax" value={b.tax} /> : null}
-        <SumRow label="Total" value={b.total} strong testId="crew-proposal-total" none={b.totalOfficeOnly ? 'Not shown' : 'Not known'} />
+        <SumRow label="Total" value={b.total} strong testId={ids ? 'crew-proposal-total' : undefined} none={b.totalOfficeOnly ? 'Not shown' : 'Not known'} />
       </dl>
-      {b.totalOfficeOnly ? (
-        <p className="mt-1 text-[15px] leading-snug font-medium text-ink-2" data-testid="crew-total-office-only">
-          Some items on this proposal are for the office only, so its total is not shown here.
-        </p>
-      ) : null}
-      {b.countedHere ? null : (
-        <p className="mt-1 flex flex-wrap items-center gap-2 text-[15px] font-medium text-ink-2" data-counted-on={b.countedOnDay ?? ''}>
-          <Tag tone="info" wrap>{`Counted on the job of ${b.countedOnDay ? formatYmd(b.countedOnDay, today) : 'another day'}`}</Tag>
-          <span className="[overflow-wrap:anywhere]">Its price counts on that job, not this one.</span>
-        </p>
-      )}
+      <ProposalNotes b={b} today={today} ids={ids} />
     </section>
   );
 }
@@ -151,8 +195,52 @@ function Proposal({ b, today }: { b: SoldPriceBlock; today: string }) {
  * What was sold in ServiceMinder on this job, at the customer's prices when the phone has them (else
  * as before: each item, how much and what to do, no amount).
  */
-export function SoldScopeCard({ lines, prices, today }: { lines: readonly SoldScopeLine[]; prices?: SoldPrices; today: string }) {
+export function SoldScopeCard({
+  lines,
+  prices,
+  today,
+  summary = false,
+}: {
+  lines: readonly SoldScopeLine[];
+  prices?: SoldPrices;
+  today: string;
+  /** The tech sheet's short card: each proposal's sums, every line at its price folded under one tap. */
+  summary?: boolean;
+}) {
   const priced = soldPriceBlocks({ soldScope: [...lines], soldPrices: prices });
+  if (priced && summary) {
+    return (
+      <Card aria-labelledby="sold-scope-title">
+        <h2 id="sold-scope-title" className="text-[22px] leading-tight font-extrabold text-ink">
+          Price and rebates
+        </h2>
+        <div className="mt-2 space-y-3" data-testid="crew-sold-scope" aria-label="Scope sold in ServiceMinder">
+          <div className="space-y-3" data-testid="crew-price-summary">
+            {priced.blocks.map((b) => (
+              <ProposalSums key={b.proposalId} b={b} today={today} />
+            ))}
+            {priced.cardTotal !== null ? (
+              <dl className="border-t border-line pt-2">
+                <SumRow label="Sold total" value={priced.cardTotal} strong testId="crew-sold-total" />
+              </dl>
+            ) : null}
+          </div>
+          <p className="text-[15px] leading-snug font-medium text-ink-3">The same as the customer&rsquo;s proposal in ServiceMinder.</p>
+          <details className="group rounded-control border-[length:var(--bw)] border-solid border-line" data-testid="crew-sold-lines">
+            <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-2 px-3 text-[16px] font-bold text-ink [&::-webkit-details-marker]:hidden">
+              Each line at its price
+              <Icon icon={ChevronDown} size="s" className="transition-transform group-open:rotate-180" />
+            </summary>
+            <div className="space-y-3 border-t border-line px-3 pt-2 pb-3">
+              {priced.blocks.map((b) => (
+                <Proposal key={b.proposalId} b={b} today={today} ids={false} />
+              ))}
+            </div>
+          </details>
+        </div>
+      </Card>
+    );
+  }
   return (
     <Card aria-labelledby="sold-scope-title">
       <h2 id="sold-scope-title" className="text-[22px] leading-tight font-extrabold text-ink">

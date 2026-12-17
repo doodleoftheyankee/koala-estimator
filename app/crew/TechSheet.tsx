@@ -3,14 +3,18 @@
 // phone: the band (the Koala Insulation logo, "Install sheet", the service and the town, the day and
 // the arrival time, the house drawing with a numbered marker on each spot of the work and its legend),
 // then Start or Complete (JobDetail's), the Job card (when, where, the customer, the notes for the crew,
-// "Ask on arrival"), what the booking says, Price and rebates (the customer's prices, as the crew saw
-// them before: SoldPrices.tsx), Load the truck (this job's materials, each ticked as the day's Load list
-// line), the Work order (each line numbered like the drawing, with its words, how much and, where the
-// crew sees it, its price, and a "done" box kept on the phone), Safety (spray foam, the blower door, the
-// hazards), then the blower door test and the actuals. From 1024 px the work order sits beside the job.
+// "Ask on arrival"), what the booking says, Price and rebates (short: each proposal's sums and total,
+// every line at its price under one tap: SoldPrices.tsx), Load the truck (this job's materials from the
+// estimate, each ticked as the day's Load list line; else the work on the ticket; else the booking's
+// parts for the day), the Work order (each line numbered like the drawing, with its words, how much and,
+// where the crew sees it, its price, a change order's note under the line it changes, and a "done" box
+// kept on the phone), Safety (spray foam, the blower door, the hazards), then the blower door test and
+// the actuals. From 1024 px the work order sits on the left beside the job; the page's order (what the
+// keyboard and a screen reader follow) is the order on the screen at each width: the job first on a
+// phone, the work order first beside it.
 // Everything comes from the phone's copy of the job (lib/jobs/techSheet.ts), so it opens with no signal.
 // Never Koala's own costs, margins or crew pay: the phone never has them.
-import { useState, type ReactNode } from 'react';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { CrewJob } from '@/lib/jobs/crew';
 import { mapsUrl, telUrl } from '@/lib/jobs/crew';
 import { hasSoldScope } from '@/lib/jobs/crewPrices';
@@ -31,6 +35,7 @@ import {
   type SheetHeader,
   type WorkGroup,
   type WorkItem,
+  type WorkNote,
   type WorkTicks,
 } from '@/lib/jobs/techSheet';
 import { SPOT_LABELS } from '@/lib/jobs/workSpots';
@@ -45,6 +50,22 @@ import { SignedPriceCard, SoldScopeCard } from './SoldPrices';
 /** The Koala Insulation logo (public/brand/koala-logo.png): replace that one file to change it everywhere. */
 export const LOGO_SRC = '/brand/koala-logo.png';
 
+/** The width from which the work order sits beside the job (Tailwind's lg). */
+const WIDE = '(min-width: 64rem)';
+
+/** The screen is wide enough for the work order beside the job (a phone, and the first paint, are not). */
+function useWide(): boolean {
+  return useSyncExternalStore(
+    (changed) => {
+      const q = window.matchMedia(WIDE);
+      q.addEventListener('change', changed);
+      return () => q.removeEventListener('change', changed);
+    },
+    () => window.matchMedia(WIDE).matches,
+    () => false,
+  );
+}
+
 export function TechSheetView({
   job,
   jobs,
@@ -58,6 +79,7 @@ export function TechSheetView({
   actions,
   bookingCard,
   after,
+  wide,
 }: {
   /** The job as the sheet reads it (lib/jobs/techSheet.ts sheetJob). */
   job: CrewJob;
@@ -79,8 +101,12 @@ export function TechSheetView({
   bookingCard?: ReactNode;
   /** The blower door test and the actuals (JobDetail). */
   after?: ReactNode;
+  /** The layout beside (from 1024 px) or one above the other; else the screen's. */
+  wide?: boolean;
 }) {
   const [hot, setHot] = useState<number | null>(null);
+  const screenWide = useWide();
+  const beside = wide ?? screenWide;
   const groups = workOrder(job);
   const items = groups.flatMap((g) => g.items);
   const header = sheetHeader(job, today);
@@ -88,24 +114,30 @@ export function TechSheetView({
   const load = jobTruckLoad(job, jobs, today);
   const safety = safetyRules(job, items, { blowerDoorTest });
   const priced = !!job.soldPrices?.proposals.length;
+  const side = (
+    <div key="job" className="space-y-3 lg:col-start-2 lg:row-start-1">
+      {actions}
+      <JobCard job={job} header={header} ask={askOnArrival(job)} />
+      {bookingCard}
+      {priced ? <SoldScopeCard lines={job.soldScope ?? []} prices={job.soldPrices} today={today} summary /> : null}
+      {!priced && hasSoldScope(job) ? <PricesLater /> : null}
+      {job.signedQuote ? <SignedPriceCard quote={job.signedQuote} title={priced ? 'Koala quote' : undefined} /> : null}
+      <TruckCard load={load} dayTicks={dayTicks} equipment={equipment} today={today} onToggle={onToggleLoad} />
+    </div>
+  );
+  const work = (
+    <div key="work" className="space-y-3 lg:col-start-1 lg:row-start-1">
+      <WorkOrderCard groups={groups} ticks={ticks} onToggle={onToggleWork} onHot={setHot} />
+      <SafetyCard rules={safety} />
+      {after}
+    </div>
+  );
   return (
     <div data-testid="tech-sheet">
       <SheetBand header={header} items={items} markers={markers} hot={hot} />
+      {/* The page's order is the screen's: beside, the work order (left) before the job (right); a phone, the job first. */}
       <div className="space-y-3 p-3 lg:grid lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] lg:items-start lg:gap-4 lg:space-y-0 lg:p-4">
-        <div className="space-y-3 lg:col-start-2 lg:row-start-1">
-          {actions}
-          <JobCard job={job} header={header} ask={askOnArrival(job)} />
-          {bookingCard}
-          {priced ? <SoldScopeCard lines={job.soldScope ?? []} prices={job.soldPrices} today={today} /> : null}
-          {!priced && hasSoldScope(job) ? <PricesLater /> : null}
-          {job.signedQuote ? <SignedPriceCard quote={job.signedQuote} title={priced ? 'Koala quote' : undefined} /> : null}
-          <TruckCard load={load} dayTicks={dayTicks} equipment={equipment} today={today} onToggle={onToggleLoad} />
-        </div>
-        <div className="space-y-3 lg:col-start-1 lg:row-start-1">
-          <WorkOrderCard groups={groups} ticks={ticks} onToggle={onToggleWork} onHot={setHot} />
-          <SafetyCard rules={safety} />
-          {after}
-        </div>
+        {beside ? [work, side] : [side, work]}
       </div>
     </div>
   );
@@ -235,7 +267,7 @@ export function JobCard({ job, header, ask }: { job: CrewJob; header: SheetHeade
           {job.address.street || 'No address on the booking'}
           {town ? <span className="block">{town}</span> : null}
         </Fact>
-        {job.booking?.service ? <Fact label="Service">{job.booking.service}</Fact> : null}
+        {header.service ? <Fact label="Service">{header.service}</Fact> : null}
         <Fact label="Customer">{job.customer.name || 'No name on the booking'}</Fact>
       </dl>
       <div className="mt-3 grid grid-cols-2 gap-2">
@@ -308,14 +340,19 @@ export function TruckCard({
 }) {
   const day = load.date ? dayLabel(load.date, today) : null;
   // "today" and "tomorrow" read better mid-sentence; a date stays as it is.
-  const dayWord = day && /^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day;
-  const hint = load.parts.length
-    ? 'The parts the booking lists. The booking gives no amounts.'
-    : load.tickable && load.date
-      ? `What the estimate calculated for this job, rounded up to whole units. A tick here is the Load list's tick for ${dayWord}.`
-      : load.date
-        ? `Loaded on ${dayLabel(load.date, today)}, the job's first day.`
-        : 'What the estimate calculated for this job, rounded up to whole units.';
+  const mid = (label: string) => (/^(Today|Tomorrow|Yesterday)$/.test(label) ? label.toLowerCase() : label);
+  const dayWord = day ? mid(day) : null;
+  const hint =
+    load.source === 'ticket'
+      ? 'The work the customer bought in ServiceMinder, with how much where the ticket says it.'
+      : load.source === 'booking'
+        ? `The parts the booking lists${load.partsDate ? ` for ${mid(dayLabel(load.partsDate, today))}` : ''}. The booking gives no amounts.`
+        : load.tickable && load.date
+          ? `What the estimate calculated for this job, rounded up to whole units. A tick here is the Load list's tick for ${dayWord}.`
+          : load.date
+            ? `Loaded on ${dayLabel(load.date, today)}, the job's first day.`
+            : 'What the estimate calculated for this job, rounded up to whole units.';
+  const from = { estimate: 'From the estimate', ticket: 'From the ticket', booking: 'From the booking' } as const;
   return (
     <section aria-labelledby="load-truck-title" className="plate p-4" data-testid="load-truck">
       <div className="flex items-center gap-3">
@@ -349,6 +386,15 @@ export function TruckCard({
             ))}
           </ul>
         )
+      ) : load.sold.length ? (
+        <ul className="mt-2 divide-y divide-line" aria-label="On the ticket">
+          {load.sold.map((l) => (
+            <li key={l.key} className="flex min-h-12 items-center gap-3 py-2">
+              <span className="min-w-0 flex-1 text-[17px] leading-snug font-bold text-ink [overflow-wrap:anywhere]">{l.name}</span>
+              {l.qty ? <span className="gauge-m shrink-0 text-right text-[20px] text-ink">{l.qty}</span> : null}
+            </li>
+          ))}
+        </ul>
       ) : load.parts.length ? (
         <ul className="mt-2 space-y-1" aria-label="Parts">
           {load.parts.map((p, i) => (
@@ -373,7 +419,7 @@ export function TruckCard({
           </ul>
         </div>
       ) : null}
-      <p className="mt-3 text-[15px] font-medium text-ink-3">From the estimate. Check amounts on site.</p>
+      {load.source ? <p className="mt-3 text-[15px] font-medium text-ink-3">{from[load.source]}. Check amounts on site.</p> : null}
     </section>
   );
 }
@@ -436,12 +482,21 @@ export function WorkOrderCard({
           {g.items.length ? (
             <ol className="divide-y divide-line border-t border-solid border-line" start={g.items[0]!.n} aria-label={g.area ? `Work in the ${g.area.name}` : 'Work'}>
               {g.items.map((i) => (
-                <WorkRow key={i.key} item={i} done={isWorkDone(ticks, i)} onToggle={() => onToggle(i.key)} onHot={onHot} />
+                <WorkRow key={i.key} item={i} level={g.area ? 4 : 3} done={isWorkDone(ticks, i)} onToggle={() => onToggle(i.key)} onHot={onHot} />
               ))}
             </ol>
-          ) : (
+          ) : g.area ? (
             <p className="mt-2 text-[15.5px] font-medium text-ink-2">No installed scope listed for this area.</p>
-          )}
+          ) : null}
+          {g.notes.length ? (
+            <ul className="mt-2 space-y-2" aria-label="Change order notes">
+              {g.notes.map((note) => (
+                <li key={note.key}>
+                  <ChangeNote note={note} named />
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ))}
     </section>
@@ -473,9 +528,35 @@ function AreaHead({ area }: { area: SheetArea }) {
   );
 }
 
-function WorkRow({ item, done, onToggle, onHot }: { item: WorkItem; done: boolean; onToggle: () => void; onHot?: (n: number | null) => void }) {
+/** A change order's words beside the work: a note to read, never a line to tick. */
+function ChangeNote({ note, named = false }: { note: WorkNote; named?: boolean }) {
+  return (
+    <div className="rounded-control border-l-4 border-solid border-warn bg-warn-fill px-3 py-2" role="note" data-change-note={note.key}>
+      <p className="text-[15px] leading-snug font-bold text-warn">
+        Changed by a change order{named ? <span className="text-ink">: {note.title}</span> : null}
+      </p>
+      <p className="text-[15.5px] leading-snug font-semibold text-ink [overflow-wrap:anywhere]">{note.words ?? note.title}</p>
+    </div>
+  );
+}
+
+function WorkRow({
+  item,
+  level,
+  done,
+  onToggle,
+  onHot,
+}: {
+  item: WorkItem;
+  /** Its title's heading level: 3 straight under the card's heading, 4 under an area's. */
+  level: 3 | 4;
+  done: boolean;
+  onToggle: () => void;
+  onHot?: (n: number | null) => void;
+}) {
   const hotOn = () => onHot?.(item.n);
   const hotOff = () => onHot?.(null);
+  const Title = level === 3 ? 'h3' : 'h4';
   return (
     <li
       className={cx('-mx-4 flex items-start gap-3 px-4 py-3.5 transition-colors duration-[var(--t-quick)]', done && 'bg-hivis-wash')}
@@ -491,7 +572,8 @@ function WorkRow({ item, done, onToggle, onHot }: { item: WorkItem; done: boolea
     >
       <NumberBadge n={item.n} struck={item.struck} />
       <div className="min-w-0 flex-1">
-        <h4 className={cx('text-[18px] leading-snug font-extrabold [overflow-wrap:anywhere]', item.struck ? 'text-ink-3 line-through' : 'text-ink')}>{item.title}</h4>
+        <Title className={cx('text-[18px] leading-snug font-extrabold [overflow-wrap:anywhere]', item.struck ? 'text-ink-3 line-through' : 'text-ink')}>{item.title}</Title>
+        {item.ticketAs ? <p className="text-[14.5px] leading-snug font-semibold text-ink-3 [overflow-wrap:anywhere]">On the ticket as {item.ticketAs}</p> : null}
         {item.words ? <p className={cx('mt-1 text-[15.5px] leading-snug font-medium [overflow-wrap:anywhere]', item.struck ? 'text-ink-3 line-through' : 'text-ink-2')}>{item.words}</p> : null}
         {item.chips.length || item.price !== null ? (
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -520,6 +602,11 @@ function WorkRow({ item, done, onToggle, onHot }: { item: WorkItem; done: boolea
             </Tag>
           </span>
         ) : null}
+        {item.changes.map((note) => (
+          <div key={note.key} className="mt-2">
+            <ChangeNote note={note} />
+          </div>
+        ))}
       </div>
       {item.struck ? null : (
         <button
@@ -560,7 +647,7 @@ export function SafetyCard({ rules }: { rules: SafetyRules }) {
       <h2 id="safety-title" className="text-[24px] leading-tight font-extrabold text-ink">
         Safety
       </h2>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
         {rules.sprayFoam ? (
           <Rule icon={HardHat} title="Spray foam" rule="spray-foam">
             {SPRAY_FOAM_RULE}
@@ -586,8 +673,8 @@ function Rule({ icon, title, rule, bad = false, children }: { icon: typeof Wind;
   return (
     <div className={cx('rounded-control border-[length:var(--bw)] border-solid p-3', bad ? 'border-bad bg-bad-fill' : 'border-line')} data-rule={rule}>
       <p className={cx('flex items-center gap-2 text-[17px] font-extrabold', bad ? 'text-bad' : 'text-ink')}>
-        <Icon icon={icon} size="s" />
-        {title}
+        <Icon icon={icon} size="s" className="shrink-0" />
+        <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
       </p>
       <p className="mt-1 text-[16px] leading-snug font-semibold text-ink [overflow-wrap:anywhere]">{children}</p>
     </div>

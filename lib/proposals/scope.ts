@@ -21,7 +21,7 @@ const UNITS: ReadonlyArray<[RegExp, string]> = [
   [/^sets?$/i, 'sets'],
 ];
 
-const QUANTITY_IN_WORDS =
+export const QUANTITY_IN_WORDS =
   /(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(sq\.?\s*f(?:ee|oo)?t|sqft|sf|square\s*f(?:ee|oo)t|ln\.?\s*f(?:ee|oo)?t|lnft|lin\.?\s*f(?:ee|oo)?t|linft|lf|linear\s*f(?:ee|oo)t|bd\.?\s*f(?:ee|oo)?t|bdft|board\s*f(?:ee|oo)t|bags?|rolls?|sets?)(?![a-z])/i;
 
 /** The first quantity with a unit in the words ("1050SQFT" is 1050 sq ft), or null. */

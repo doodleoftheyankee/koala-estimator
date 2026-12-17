@@ -3,7 +3,8 @@
 // the work order's (lib/jobs/techSheet.ts spotMarkers; lib/jobs/workSpots.ts says where a line goes): the
 // attic, the air sealing, the rim joists, the attic stairs, the bath fans, the baffles at the eaves, the
 // walls, the kneewalls, the crawl space, the basement walls and the garage. A second line on the same
-// spot sits beside the first. The drawing's colours are the --house-* tokens (the same in every theme,
+// spot sits on the spot's second place; more sit beside, clear of every other marker and inside the
+// drawing (placeMarkers), so every number can be read against the work order. The drawing's colours are the --house-* tokens (the same in every theme,
 // on its own light plate, like a photo); the markers take the band's (--band, --on-band) and turn hi-vis
 // while their line on the work order is pointed at (hot). The picture is decoration for a screen reader:
 // the legend and the work order say the same in words.
@@ -34,12 +35,68 @@ export const SPOT_ANCHORS: Record<WorkSpot, readonly Anchor[]> = {
   garage: [{ x: 665, y: 360 }, { x: 665, y: 312 }],
 };
 
-/** Where the marker of the slot-th line on a spot goes (past its anchors: beside the last ones). */
-export function anchorFor(spot: WorkSpot, slot: number): Anchor {
-  const list = SPOT_ANCHORS[spot];
-  const a = list[slot % list.length]!;
-  const step = Math.floor(slot / list.length);
-  return step ? { x: a.x + 30 * step, y: a.y - 30 * step } : a;
+const R = 22;
+/** Centres at least this far apart: a clear ring between two markers, so no number is covered. */
+const GAP = 2 * R + 6;
+/** Where a marker's centre may be: the whole marker inside the drawing (its viewBox 90 50 620 430). */
+const BOUNDS = { x0: 90 + R + 2, x1: 710 - R - 2, y0: 50 + R + 2, y1: 480 - R - 2 };
+/** The ways to step out from a spot for a further line: beside it first, then above and below. */
+const STEPS = [0, 180, 330, 210, 30, 150, 300, 240, 60, 120, 270, 90].map((deg) => [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)] as const);
+
+export type PlacedMarker = { n: number; spot: WorkSpot; x: number; y: number; leader: readonly [number, number, number, number] | null };
+
+/** A leader from a marker at (x, y) to a spot's point off the house (none when the marker is on it). */
+function leaderTo(x: number, y: number, to: readonly [number, number, number, number] | undefined): PlacedMarker['leader'] {
+  if (!to) return null;
+  const [tx, ty] = [to[2], to[3]];
+  const d = Math.hypot(tx - x, ty - y);
+  return d > R + 6 ? [Math.round(x + ((tx - x) / d) * R), Math.round(y + ((ty - y) / d) * R), tx, ty] : null;
+}
+
+/**
+ * Where each marker sits: the first lines of a spot on its anchors (fixed places, clear of each
+ * other); each further line on the nearest place beside its spot that is clear of every marker already
+ * placed and inside the drawing (stepping out ring by ring), with a leader to the spot when the spot is
+ * off the house. Pure, so the drawing is the same on every phone.
+ */
+export function placeMarkers(markers: ReadonlyArray<{ n: number; spot: WorkSpot; slot: number }>): PlacedMarker[] {
+  const placed = new Map<number, PlacedMarker>();
+  const all = () => [...placed.values()];
+  const inBounds = (x: number, y: number) => x >= BOUNDS.x0 && x <= BOUNDS.x1 && y >= BOUNDS.y0 && y <= BOUNDS.y1;
+  const nearest = (x: number, y: number) => all().reduce((d, p) => Math.min(d, Math.hypot(p.x - x, p.y - y)), Infinity);
+  for (const m of markers) {
+    const a = SPOT_ANCHORS[m.spot][m.slot];
+    if (a) placed.set(m.n, { n: m.n, spot: m.spot, x: a.x, y: a.y, leader: a.leader ?? null });
+  }
+  for (const m of markers) {
+    if (placed.has(m.n)) continue;
+    const anchors = SPOT_ANCHORS[m.spot];
+    let at: { x: number; y: number; from: Anchor } | null = null;
+    for (let ring = 1; ring <= 6 && !at; ring++) {
+      for (const from of anchors) {
+        const hit = STEPS.map(([dx, dy]) => ({ x: Math.round(from.x + dx * GAP * ring), y: Math.round(from.y + dy * GAP * ring) })).find(
+          (p) => inBounds(p.x, p.y) && nearest(p.x, p.y) >= GAP,
+        );
+        if (hit) {
+          at = { ...hit, from };
+          break;
+        }
+      }
+    }
+    if (!at) {
+      // A drawing full near the spot: the clearest place left anywhere on it.
+      const from = anchors[0]!;
+      let best = { x: from.x, y: from.y, score: -Infinity };
+      for (let x = BOUNDS.x0; x <= BOUNDS.x1; x += 8)
+        for (let y = BOUNDS.y0; y <= BOUNDS.y1; y += 8) {
+          const score = Math.min(nearest(x, y), GAP) * 1000 - Math.hypot(x - from.x, y - from.y);
+          if (score > best.score) best = { x, y, score };
+        }
+      at = { x: best.x, y: best.y, from };
+    }
+    placed.set(m.n, { n: m.n, spot: m.spot, x: at.x, y: at.y, leader: leaderTo(at.x, at.y, at.from.leader) });
+  }
+  return markers.map((m) => placed.get(m.n)!);
 }
 
 export function HouseDrawing({ markers, hot = null }: { markers: ReadonlyArray<{ n: number; spot: WorkSpot; slot: number }>; hot?: number | null }) {
@@ -159,13 +216,12 @@ export function HouseDrawing({ markers, hot = null }: { markers: ReadonlyArray<{
         </g>
 
         {/* The work: a numbered marker on each spot */}
-        {markers.map((m) => {
-          const a = anchorFor(m.spot, m.slot);
-          const on = hot === m.n;
+        {placeMarkers(markers).map((a) => {
+          const on = hot === a.n;
           return (
-            <g key={m.n} data-marker={m.n} data-spot={m.spot} data-hot={on ? 'true' : undefined}>
+            <g key={a.n} data-marker={a.n} data-spot={a.spot} data-hot={on ? 'true' : undefined}>
               {a.leader ? <line x1={a.leader[0]} y1={a.leader[1]} x2={a.leader[2]} y2={a.leader[3]} style={{ stroke: c('leader'), strokeWidth: 2.5 }} /> : null}
-              <circle cx={a.x} cy={a.y} r="22" style={{ fill: on ? 'var(--hivis)' : 'var(--band)', stroke: on ? 'var(--hivis-edge)' : 'var(--on-band)', strokeWidth: 3 }} />
+              <circle cx={a.x} cy={a.y} r={R} style={{ fill: on ? 'var(--hivis)' : 'var(--band)', stroke: on ? 'var(--hivis-edge)' : 'var(--on-band)', strokeWidth: 3 }} />
               <text
                 x={a.x}
                 y={a.y + 1}
@@ -173,7 +229,7 @@ export function HouseDrawing({ markers, hot = null }: { markers: ReadonlyArray<{
                 dominantBaseline="central"
                 style={{ fill: on ? 'var(--on-hivis)' : 'var(--on-band)', font: '800 24px var(--f-num)' }}
               >
-                {m.n}
+                {a.n}
               </text>
             </g>
           );

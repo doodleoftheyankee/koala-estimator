@@ -86,12 +86,13 @@ function job(over: Partial<CrewJob> = {}): CrewJob {
   };
 }
 
-function render(j: CrewJob, opts: { ticks?: WorkTicks; dayTicks?: Ticks; blowerDoorTest?: boolean; equipment?: ReturnType<typeof alwaysBringLines> } = {}) {
+function render(j: CrewJob, opts: { ticks?: WorkTicks; dayTicks?: Ticks; blowerDoorTest?: boolean; equipment?: ReturnType<typeof alwaysBringLines>; today?: string; wide?: boolean } = {}) {
   return renderToStaticMarkup(
     createElement(TechSheetView, {
       job: j,
       jobs: [j],
-      today: TODAY,
+      today: opts.today ?? TODAY,
+      wide: opts.wide,
       ticks: opts.ticks ?? {},
       dayTicks: opts.dayTicks ?? {},
       equipment: opts.equipment ?? [],
@@ -185,6 +186,24 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
     expect(card).toContain('Total $4,350');
   });
 
+  it("Price and rebates is short: what the work and add-ons come to, each rebate, the total; every line at its price behind one tap", () => {
+    const card = section(html, 'aria-labelledby="sold-scope-title"');
+    const sums = section(card, 'data-testid="crew-price-summary"');
+    expect(text(sums)).toContain('Work and add-ons $6,350');
+    expect(text(sums)).toContain('Air Seal Rebate -$900');
+    expect(text(sums)).toContain('R-30 Rebate -$1,100');
+    expect(text(sums)).toContain('Total $4,350');
+    // The lines' words are on the work order: not in the summary.
+    expect(text(sums)).not.toContain('Install fiberglass');
+    expect(sums).toMatch(/text-save[^>]*>-\$900/);
+    // Every line at its price, as before, folded away.
+    const lines = section(card, 'data-testid="crew-sold-lines"');
+    expect(lines.startsWith('<details')).toBe(true);
+    expect(lines).not.toMatch(/<details[^>]*\bopen\b/);
+    expect(text(lines)).toContain('Install fiberglass blown-in to R-49 1050SQFT');
+    expect([...card.matchAll(/data-testid="crew-proposal-total"/g)]).toHaveLength(1);
+  });
+
   it('Job: when, the address, the service, the customer, Directions and Call, and what to ask on arrival', () => {
     const card = text(section(html, 'data-testid="sheet-job"'));
     expect(card).toContain('Arrive Today at 8:15 AM Arrival window 8:00 AM - 9:00 AM');
@@ -201,11 +220,76 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
     expect(card).toContain(`Blower door ${BLOWER_DOOR_ASSISTED}`);
   });
 
-  it('Load the truck: a booking with no Koala quote lists its parts, no amounts, no ticks', () => {
+  it("Load the truck: no Koala quote, so the ticket's work and how much of it, from the ticket; no price, no ticks", () => {
     const card = section(html, 'data-testid="load-truck"');
-    expect(text(card)).toContain('Closed Cell 2" LP');
-    expect(text(card)).toContain('Air Sealing');
+    const t = text(card);
+    expect(t).toContain('Fiberglass 1,050 sq ft');
+    expect(t).toContain('Home Air Sealing');
+    expect(t).toContain('Closed Cell 2" LP 130 linear ft');
+    expect(t).toContain('Tax Credit Paperwork');
+    // Not the crawl space walls a change order took off, nor the booking's part names.
+    expect(t).not.toContain('210');
+    expect(card).not.toContain('aria-label="Parts"');
+    expect(t).not.toContain('×3');
+    expect(t).toContain('From the ticket. Check amounts on site.');
+    expect(t).not.toContain('From the estimate');
+    expect(t).not.toMatch(/\$/);
     expect(card).not.toContain('role="checkbox"');
+  });
+
+  it('Load the truck: nothing sold and no quote, the parts of the booking for the day, from the booking', () => {
+    const booked = job({ booking: BOOKING });
+    const t = text(section(render(booked), 'data-testid="load-truck"'));
+    expect(t).toContain('The parts the booking lists for today. The booking gives no amounts.');
+    expect(t).toContain('Closed Cell 2" LP');
+    expect(t).toContain('From the booking. Check amounts on site.');
+    expect(t).not.toContain('From the estimate');
+  });
+
+  it("a change order's words beside a line: a note under it, no number, no box, no marker", () => {
+    const j2 = job({
+      soldScope: [...SOLD, priced(70005, 'changed', 'Changed by a change order: Fiberglass', 0, 'R-38 in the attic instead of R-49', { changed: true })],
+      soldPrices: { ...PRICES, proposals: [...PRICES.proposals, { ...PRICES.proposals[0]!, proposalId: 70005, sort: 2, title: 'Change order', total: 0 }] },
+    });
+    const h = render(j2);
+    const row = section(h, 'data-n="1"');
+    expect(text(section(row, 'data-change-note'))).toContain('Changed by a change order R-38 in the attic instead of R-49');
+    expect([...section(h, 'data-testid="work-order"').matchAll(/role="checkbox"/g)]).toHaveLength(4);
+    expect(attrs(section(h, 'data-testid="house-drawing"'), 'data-marker')).toEqual(['1', '2', '3']);
+    expect(text(h)).toContain('0 of 4 done');
+  });
+
+  it("a line under the ticket's catch-all part is titled by what it is, says what the ticket calls it, and its box is named by it", () => {
+    const h = render(job({ soldScope: [priced(1, 'work', 'Sales', 140, 'Vent two bath fans to the back soffit through insulated duct.'), priced(1, 'work', 'Sales', 120, 'Baffle the attic space at the eaves.')], soldPrices: { ...PRICES, proposals: [{ ...PRICES.proposals[0]!, proposalId: 1 }] } }));
+    const wo = section(h, 'data-testid="work-order"');
+    expect(text(section(wo, 'data-n="1"'))).toContain('Bath fans On the ticket as Sales');
+    expect(attrs(wo, 'aria-label').filter((a) => a.startsWith('Done: '))).toEqual(['Done: 1. Bath fans', 'Done: 2. Baffles']);
+    // No area heading over them: the lines are the h2's next level.
+    expect(wo).toMatch(/<h3[^>]*>Bath fans<\/h3>/);
+    expect(wo).not.toContain('<h4');
+  });
+
+  it('desktop: the work order comes first in the page as on the screen (left), then the job; a phone has the job first', () => {
+    const at = (h: string, id: string) => h.indexOf(`data-testid="${id}"`);
+    expect(at(html, 'sheet-job')).toBeLessThan(at(html, 'work-order'));
+    const wide = render(j, { wide: true });
+    expect(at(wide, 'work-order')).toBeLessThan(at(wide, 'sheet-job'));
+    expect(at(wide, 'safety')).toBeLessThan(at(wide, 'sheet-job'));
+  });
+
+  it("the Job card's service is the crew's own booking's on a job of several bookings", () => {
+    const other: CrewJobBooking = {
+      ...BOOKING,
+      service: 'Crew B Service',
+      days: [TODAY, '2026-12-11'],
+      perBooking: [
+        { days: [TODAY], startsAt: null, durationMinutes: null, durationText: null, timeframe: null, service: 'Residential Retrofit', parts: [], notes: null, flashMessage: null, customFields: [] },
+        { days: ['2026-12-11'], startsAt: null, durationMinutes: null, durationText: null, timeframe: null, service: 'Residential Retrofit', parts: [], notes: null, flashMessage: null, customFields: [] },
+      ],
+    };
+    const t = text(render(job({ booking: other, scheduledDays: 2 })));
+    expect(t).toContain('Service Residential Retrofit');
+    expect(t).not.toContain('Crew B');
   });
 
   it('never a cost or a margin', () => {
@@ -234,6 +318,7 @@ describe("the tech sheet of a job on Koala's own quote", () => {
 
   it("Load the truck: this job's materials, each a box like the Load list's, and the always-bring list", () => {
     const card = section(html, 'data-testid="load-truck"');
+    expect(text(card)).toContain('From the estimate. Check amounts on site.');
     expect(text(card)).toContain('Blown fiberglass to R-49');
     expect(text(card)).toContain('32 bags');
     expect(text(card)).toContain('260 board ft');
@@ -251,6 +336,15 @@ describe("the tech sheet of a job on Koala's own quote", () => {
     const card = text(section(html, 'data-testid="safety"'));
     expect(card).toContain(SPRAY_FOAM_RULE);
     expect(card).toContain(BLOWER_DOOR_TEST);
+  });
+});
+
+describe('a long word in an area name', () => {
+  it("the Safety card's grid and its hazard titles wrap it, never widen the page", () => {
+    const long = { ...AREA, name: 'Bonusroomkneewallsandatticoverthegaragenorthside', hazards: ['Vermiculite (possible asbestos)'] };
+    const card = section(render(job({ areas: [long] })), 'data-testid="safety"');
+    expect(card).toMatch(/class="[^"]*\bgrid-cols-1\b[^"]*\bsm:grid-cols-2\b/);
+    expect(card).toMatch(/<span class="[^"]*\bmin-w-0\b[^"]*\[overflow-wrap:anywhere\][^"]*">Hazards: Bonusroomkneewallsandatticoverthegaragenorthside<\/span>/);
   });
 });
 

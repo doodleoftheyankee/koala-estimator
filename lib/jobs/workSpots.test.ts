@@ -87,6 +87,27 @@ describe('workSpot', () => {
     expect(workSpot('Attic', 'Air seal the bypasses')).toBe('air_sealing');
   });
 
+  it("takes the line's subject, never a word in passing: an insulation line is the place it insulates, not the hatch, the bath fans, the baffles or the air sealing it mentions", () => {
+    expect(workSpot('Fiberglass', 'Install baffles, blow fiberglass to R-49 and insulate the attic hatch 1050SQFT')).toBe('attic');
+    expect(workSpot('Fiberglass', 'Blow R-49 cellulose over the attic floor, cover the bath fan housings')).toBe('attic');
+    expect(workSpot('Fiberglass', 'Air seal top plates then blow R-49 fiberglass in the attic')).toBe('attic');
+    expect(workSpot('Attic Insulation', 'Blown in R-49; weatherstrip the hatch')).toBe('attic');
+    // Two plain places: the first named (only a compound, "garage walls", says which is particular).
+    expect(workSpot('Fiberglass', 'Attic floor 1000SQFT; do not touch the walls')).toBe('attic');
+    // Air sealing somewhere other than the attic floor is that place's.
+    expect(workSpot('Home Air Sealing', 'Air seal the basement rim joists')).toBe('rim_joist');
+    expect(workSpot('Home Air Sealing', 'Air seal the crawl space')).toBe('crawl_space');
+    expect(workSpot('Air sealing Basement rim Rim joist', 'Air seal the rim joists')).toBe('rim_joist');
+    // A place the drawing does not have stays off it (never the walls of dense pack, never the basement walls).
+    expect(workSpot('Dense pack cellulose', 'Cathedral ceiling, dense pack 400SQFT')).toBeNull();
+    expect(workSpot('Basement ceiling batts')).toBeNull();
+    // An insulation line naming no place but a feature: the feature.
+    expect(workSpot('Batts', 'Insulate the hatch cover')).toBe('attic_stairs');
+    // The line's own feature still wins when it is the subject.
+    expect(workSpot('Sales', 'Vent two bath fans to the back soffit through insulated duct.')).toBe('bath_fan');
+    expect(workSpot('Attic-Hatch Master', 'Install the zippered stair cover; foam-seal around the attic ladder and the attic floor if needed.')).toBe('attic_stairs');
+  });
+
   it('never reads a place out of part of a word', () => {
     expect(workSpot('Upstairs hallway')).toBeNull();
     expect(workSpot('Trim work')).toBeNull();

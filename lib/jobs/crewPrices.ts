@@ -175,3 +175,43 @@ export function soldPriceBlocks(job: Partial<Pick<CrewJob, 'soldScope' | 'soldPr
     });
   return { blocks, cardTotal: cardTotal(blocks, prices.countedOnJob) };
 }
+
+// ---------------------------------------------------------------------------
+// The tech sheet's short Price and rebates
+// ---------------------------------------------------------------------------
+
+/** A ticket's catch-all parts ("Sales"): they say nothing of what the line is. */
+export function isCatchAllPart(part: string | null | undefined): boolean {
+  const p = (part ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return /^(sales|items?|misc(ellaneous)?|other|add ?ons?|extras?)?$/.test(p);
+}
+
+/** One row of a proposal's sums on the tech sheet. */
+export interface PriceSumRow {
+  /** work: what the work and add-ons come to; taken_off: what a change order took off; money: a rebate, a discount, a fee. */
+  kind: 'work' | 'taken_off' | 'money' | 'other' | 'tax';
+  label: string;
+  amount: number;
+}
+
+/**
+ * A proposal's sums as the tech sheet shows them (the approved design's short Price and rebates): what
+ * the work and add-ons come to (its service line and every line of work, at the customer's prices, a
+ * line a change order took off whole too, as the proposal was sold), each take-off, each rebate or fee
+ * by name (a ticket's "Sales" line by its words), the other items, the tax. With the total, they add up
+ * as the proposal's lines do. Only the amounts the card shows line by line: nothing the crew does not see.
+ */
+export function priceSumRows(b: SoldPriceBlock): PriceSumRow[] {
+  const work = b.lines.filter((l) => l.kind === undefined || l.kind === 'work' || l.kind === 'removed' || l.kind === 'changed');
+  const amounts = [...(b.service ? [b.service.price] : []), ...work.flatMap((l) => (typeof l.lineTotal === 'number' ? [l.lineTotal] : []))];
+  const rows: PriceSumRow[] = [];
+  if (b.service || work.length) rows.push({ kind: 'work', label: 'Work and add-ons', amount: sumCents(amounts) });
+  for (const l of b.lines) {
+    if (typeof l.lineTotal !== 'number') continue;
+    if (l.kind === 'taken_off') rows.push({ kind: 'taken_off', label: l.part || 'Taken off', amount: l.lineTotal });
+    else if (l.kind === 'money') rows.push({ kind: 'money', label: (isCatchAllPart(l.part) ? l.description : null) || l.part || 'Rebate', amount: l.lineTotal });
+  }
+  if (b.other !== null) rows.push({ kind: 'other', label: 'Other items', amount: b.other });
+  if (b.tax !== null) rows.push({ kind: 'tax', label: 'Tax', amount: b.tax });
+  return rows;
+}
