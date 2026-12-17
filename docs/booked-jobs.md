@@ -202,6 +202,49 @@ not on stay with the owner and the office, and a crew can never change a price. 
 words (its notes, parts and answers) still show no dollar amounts, and the parts the office hides
 from crews on **Schedule → Import** stay hidden on the booking.
 
+**The job screen is the field tech sheet** (the owner's approved design, Dec 2026; app/crew/TechSheet.tsx,
+lib/jobs/techSheet.ts). Top to bottom on a phone:
+
+- The band: the Koala Insulation logo (public/brand/koala-logo.png: replace that one file to change
+  it; the service worker keeps it for no signal), "Install sheet" ("Return visit sheet" for a
+  warranty or return visit), the service and the town, the day, the arrival time and the arrival
+  window (on a job of several days, the booking for today). The crew members' names are not on the
+  phone (the crew app never learns who is on a crew), so the sheet does not list the team.
+- The house: a cutaway with a numbered marker on each spot of the work (the attic, the air sealing,
+  the rim joists, the attic stairs or hatch, the bath fans, the baffles at the eaves, the walls,
+  the kneewalls, the crawl space, the basement walls, the garage), and a legend. The numbers are the
+  work order's. Where a line goes is read from its part and its words (lib/jobs/workSpots.ts:
+  "Closed cell foam on the basement rim joists" is the rim joists, "Closed Cell 2" LP" alone says
+  nowhere); a line that does not say where keeps its number on the work order, with no marker.
+  Pointing at a line lights its marker.
+- Start or Complete (with Undo start, and what each said), then the Job card: when to arrive, the
+  address with Directions and Call, the service, the customer, the notes for the crew, and "Ask on
+  arrival" when the flash message or a note asks the crew to check something (its own words, a
+  question or a line with ask, check, confirm, verify, make sure; nothing is made up).
+- What the booking says, as before.
+- Price and rebates: the customer's prices exactly as the crew saw them before (each line, the
+  rebates as minus amounts in green, each proposal's total, "Not shown" for a total that is the
+  office's only, "Counted on the job of ..."); a job on Koala's own quote shows the Price card
+  (what the customer signed for). A copy from before prices came says they come with the next sync.
+- Load the truck: this job's materials (rounded up), each a box that is the Load list's own tick for
+  the day the job loads (one tick for both screens; a day already gone keeps none), the always-bring
+  list and the blower door kit that day; a booking with no quote lists its parts.
+- The work order: every line of work sold in ServiceMinder (a line a change order took off crossed
+  out, never ticked), each product of each area of Koala's quote under its area (with the area's
+  access, hazards, removal and prep), or a booking's parts; each numbered, with its words, how much
+  and, where the crew already sees it, its price (never on Koala's own quote's lines: its Price card
+  is item by item). Each line has a "done" box, kept on the phone per person and job (crewDb, like
+  the Load list's ticks): it works with no signal and stays after a reload. It is not sent anywhere.
+- Safety, only when the work calls for it: spray foam (closed or open cell, never the single
+  component foam of air sealing): "Everyone and pets out during the foam work and for 24 hours
+  after."; the blower door when the air sealing is blower door assisted or a test is on the job;
+  each area's hazards.
+- The blower door test and the actuals, as before. From 1024 px wide the work order sits beside the
+  job, the price and the truck.
+
+A job a phone cached with an older app (no booking, notes or prices) still opens: the sheet shows
+what the copy has.
+
 - One card per house, with what the booking says (service, parts with how many, flash message,
   notes, answers; no dollar amounts in its words); the signed scope once a quote is linked, with
   its items and the price the customer signed. A job of several bookings
