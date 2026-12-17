@@ -2,6 +2,7 @@
 // parser that turns a submitted form into jsonb values. Pure, so it is unit-tested.
 import { z } from 'zod';
 import { QUOTE_PREFIX_PATTERN } from '@/lib/quotes/model';
+import { parseWisetackLink, WISETACK_SETTING } from '@/lib/quotes/wisetack';
 import { alwaysBringFromText } from '@/lib/jobs/loadList';
 import {
   booleanField,
@@ -89,6 +90,7 @@ export const PROFILE_SETTINGS: ReadonlyArray<ScalarSetting> = [
   { key: 'quote_number_prefix', label: 'Quote number prefix', kind: 'text' },
   { key: 'warranty_text', label: 'Warranty', kind: 'textarea', hint: 'Printed on every quote and its PDF' },
   { key: 'quote_terms', label: 'Terms', kind: 'textarea', hint: 'Printed on every quote and its PDF' },
+  { key: WISETACK_SETTING, label: 'Wisetack link', kind: 'text', hint: 'Optional. Open quotes show a "Check your rate with Wisetack" button that opens it' },
 ];
 
 export const BRANDING_FIELDS = [
@@ -135,6 +137,13 @@ const scalarSchemas: Record<string, z.ZodType<Json>> = {
   quote_number_prefix: textField('Quote number prefix', 6)
     .transform((v) => v.toUpperCase())
     .refine((v) => QUOTE_PREFIX_PATTERN.test(v), 'Quote number prefix must be 1 to 6 letters or digits'),
+  // The franchise's Wisetack link (lib/quotes/wisetack.ts): an https:// address, or empty for none.
+  [WISETACK_SETTING]: z.string().transform((raw, ctx) => {
+    const r = parseWisetackLink(raw);
+    if (r.ok) return r.value;
+    ctx.addIssue({ code: 'custom', message: r.error });
+    return z.NEVER;
+  }),
 };
 
 const financingSchema = z.object({
