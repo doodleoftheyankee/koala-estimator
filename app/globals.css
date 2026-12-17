@@ -643,6 +643,11 @@
   border: var(--bw) solid var(--edge);
   border-radius: var(--r-l);
 }
+@utility band-bg {
+  /* The eucalyptus band at the top of the customer's proposal and the crew's tech sheet: deep green,
+     glowing toward the top right. The same in every theme (its text is --on-band). */
+  background: radial-gradient(120% 90% at 85% 25%, var(--band-glow) 0%, var(--band) 55%, var(--band-2) 100%);
+}
 @utility press {
   /* Pressable on a keel: drops onto it when tapped. Pair with shadow-keel-s / shadow-keel-go. */
   transition:

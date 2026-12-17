@@ -70,6 +70,7 @@ export {
   Delete,
   Download,
   Ellipsis,
+  ExternalLink,
   Eye,
   FilePenLine,
   FileText,
