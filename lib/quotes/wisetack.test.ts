@@ -35,6 +35,37 @@ describe('the Wisetack link the owner types', () => {
   it('refuses one too long to be a link', () => {
     expect(parseWisetackLink(`https://example.com/${'a'.repeat(600)}`).ok).toBe(false);
   });
+
+  // A public host is a name: never an IP address in any spelling the address parser turns into one (a
+  // loopback, a private range), never a local-only name, never a name whose labels start or end with a
+  // hyphen, never a top-level label of digits.
+  it.each([
+    'https://127.0.0.1/x',
+    'https://0x7f000001/x',
+    'https://2130706433/x',
+    'https://0177.0.0.1/x',
+    'https://127.1/x',
+    'https://10.0.0.1/',
+    'https://192.168.1.10/',
+    'https://169.254.169.254/latest',
+    'https://[::1]/x',
+    'https://-a.b/',
+    'https://a-.example.com/',
+    'https://example.-com/',
+    'https://app.localhost/x',
+    'https://printer.local/x',
+    'https://example.123/x',
+  ])('refuses %s: not a public host', (raw) => {
+    expect(parseWisetackLink(raw).ok).toBe(false);
+    expect(wisetackLinkOf(raw)).toBeNull();
+  });
+
+  it('still takes a public name with digits and hyphens in its labels, or an international one', () => {
+    for (const raw of ['https://my-wisetack.example.com/apply', 'https://1800insulate.example.com/x', 'https://wisetack.us/#/abc123/prequalify', 'https://bücher.example/x']) {
+      expect(parseWisetackLink(raw).ok, raw).toBe(true);
+      expect(wisetackLinkOf(raw), raw).toBe(raw);
+    }
+  });
 });
 
 describe('the link as the customer page reads it (live, from the setting)', () => {

@@ -7089,7 +7089,7 @@ const sameAsCard = (card, printed) =>
   noConsoleErrors('the printed proposal');
 }
 
-step('print proposal on Letter paper: the band with the house is page 1 on its own, a long legend and all (the drawing gives up height); with no line on a spot of the house the band is a heading and the work follows it; a long address wraps on a 390 px phone');
+step('print proposal on Letter paper: the band with the house is page 1 on its own, a long legend and all (the drawing gives up height); a legend too long for that starts page 2 whole; with no line on a spot of the house the band is a heading and the work follows it; a long address wraps on a 390 px phone');
 {
   /**
    * The paper as Chromium prints it on Letter: the band laid out at the paper's width (7.5in inside the
@@ -7160,8 +7160,54 @@ step('print proposal on Letter paper: the band with the house is page 1 on its o
       long.cover && long.rows >= 4 && long.bottom <= 960 && long.inside && tall(long) >= 192 && tall(long) < tall(asSold) && long.bandPages === 1 && long.pages === long.workPages + 1,
       `a legend of ${long.rows} rows: the band is still page 1 on its own, no taller than the page inside its margins (960 px), the drawing smaller but over 2in, the work from page 2 (${JSON.stringify(long)})`,
     );
+    // Three more long lines off the drawing, one a product code with no spaces (round 4): short chips
+    // ("Attic stairs", "Kneewalls") share their rows, and the legend still fits beside a 2in drawing, so
+    // the band is a cover, never a heading that runs its legend onto page 2.
+    const offs = [
+      [67, 'ProductCodeXJ9000-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789-SUPERLONGUNBROKENWORD'],
+      [68, 'Supply and install item number 1 of the extra equipment list for the mechanical room'],
+      [69, 'Supply and install item number 2 of the extra equipment list for the mechanical room'],
+    ];
+    psql(`insert into serviceminder_proposal_lines (proposal_id, line_no, part_name, description, quantity, unit_price, line_total) values ${offs.map(([n, d]) => `(70001, ${n}, 'Sales', '${d}', 1, 99, 99)`).join(', ')}`);
+    const longer = await onLetter(job);
+    check(
+      longer.cover && longer.rows > long.rows && longer.bottom <= 960 && longer.inside && tall(longer) >= 192 && longer.bandPages === 1 && longer.pages === longer.workPages + 1,
+      `a legend of ${longer.rows} rows that fits beside a 2in drawing is a cover: one page, the whole legend on it, the work from page 2 (${JSON.stringify(longer)})`,
+    );
+    // Ten more: no legend that long fits beside a 2in drawing. The band is a heading, its drawing full
+    // size on page 1, and the legend starts page 2 whole: never a row of it left under the drawing.
+    psql(`insert into serviceminder_proposal_lines (proposal_id, line_no, part_name, description, quantity, unit_price, line_total) values ${Array.from({ length: 10 }, (_, i) => `(70001, ${70 + i}, 'Sales', 'Supply and install item number ${3 + i} of the extra equipment list for the mechanical room', 1, 99, 99)`).join(', ')}`);
+    const hx = await browser.newContext({ viewport: { width: 720, height: 960 } });
+    await hx.addCookies([sessionCookie(OFFICE)]);
+    const hp = await hx.newPage();
+    watchErrors(hp, 'OFFICE-LETTER-HEADING');
+    await hp.goto(BASE + `/jobs/${job}/proposal`);
+    await hp.getByTestId('print-proposal').waitFor({ timeout: 20000 });
+    await hp.emulateMedia({ media: 'print' });
+    const heading = await hp.evaluate(() => {
+      const h = document.querySelector('[data-testid=print-proposal] > header');
+      const d = h.querySelector('[data-testid=house-drawing]');
+      const legend = h.querySelector('[aria-label="Where the work is"]');
+      return { cover: h.getAttribute('data-cover') === 'true', drawing: d ? Math.round(d.getBoundingClientRect().width) : 0, legend: Math.round(legend.getBoundingClientRect().height), breakBefore: getComputedStyle(legend).breakBefore };
+    });
+    // The band alone (the work taken off), then the band with only the legend's first chip: both two
+    // pages, so not even one chip is left on page 1 under the drawing; and the legend fits a page.
+    await hp.evaluate(() => {
+      const sheet = document.querySelector('[data-testid=print-proposal]');
+      for (const c of [...sheet.children]) if (c.tagName !== 'HEADER') c.remove();
+    });
+    const headingBand = PDF_PAGES(await hp.pdf({ preferCSSPageSize: true, printBackground: true }));
+    await hp.evaluate(() => {
+      for (const li of [...document.querySelectorAll('[aria-label="Where the work is"] > li')].slice(1)) li.remove();
+    });
+    const firstChip = PDF_PAGES(await hp.pdf({ preferCSSPageSize: true, printBackground: true }));
+    await hx.close();
+    check(
+      !heading.cover && heading.drawing >= 600 && heading.breakBefore === 'page' && heading.legend <= 960 - 28 && headingBand === 2 && firstChip === 2,
+      `a legend too long for a cover: the band a heading, the drawing full size on page 1, the legend starting page 2 whole (${JSON.stringify({ ...heading, headingBand, firstChip })})`,
+    );
   } finally {
-    psql('delete from serviceminder_proposal_lines where proposal_id = 70001 and line_no between 60 and 66');
+    psql('delete from serviceminder_proposal_lines where proposal_id = 70001 and line_no between 60 and 79');
   }
   check(psql('select count(*) from serviceminder_proposal_lines where proposal_id = 70001') === linesBefore, 'the lines added for the check are taken off again');
   // The hand-booked install's proposal (one line) with words that name no spot on the house: no drawing,
@@ -7210,6 +7256,37 @@ step('print proposal on Letter paper: the band with the house is page 1 on its o
   }
   check(psql("select coalesce(street2, '') from serviceminder_proposals where id = 70001") === street2, 'and the address is put back');
   noConsoleErrors('the printed proposal on Letter paper');
+}
+
+step("print proposal: ServiceMinder changed a proposal and its lines are not read again yet: the paper prints none of the lines Koala last read, and the screen says to wait");
+{
+  // What serviceminder_apply_proposals leaves when an update reads a proposal's new head (accepted, a
+  // new status, tax or service) but not its lines (over the update's budget, refused, or waiting a day
+  // after a refusal): the old lines kept, lines_read false and the total not known. Put back after.
+  const job = jobOf('90006');
+  const before = psql('select lines_read || \'|\' || coalesce(total::text, \'\') from serviceminder_proposals where id = 70001');
+  const kept = psql('select count(*) from serviceminder_proposal_lines where proposal_id = 70001');
+  psql('update serviceminder_proposals set lines_read = false, total = null where id = 70001');
+  try {
+    await of.goto(BASE + `/jobs/${job}/proposal`);
+    const sheet = of.getByTestId('print-proposal');
+    await sheet.waitFor({ timeout: 20000 });
+    const block = sheet.locator('section[data-proposal="70001"]');
+    const t = (await sheet.innerText()).replace(/\s+/g, ' ');
+    check(Number(kept) > 0 && (await block.locator('li[data-line]').count()) === 0 && (await sheet.locator('[data-testid=house-drawing]').count()) === 0, `Koala still holds its ${kept} old lines, and none prints: no row, no number, no drawing`);
+    check(!/Fiberglass|Air Seal Rebate|Bonus Rebate|\$2,700\.00|-\$900\.00/.test(t), 'nothing of the old lines anywhere on the paper (their words or prices)');
+    check((await block.innerText()).includes('The lines of this proposal are not in Koala yet.') && (await block.getByTestId('print-proposal-total').innerText()).trim() === 'Not known', 'the paper says its lines are not in Koala yet, and its total "Not known"');
+    const notes = (await of.getByTestId('print-notes').innerText()).replace(/\s+/g, ' ');
+    check(
+      has(notes, ['Proposal 70001 (Attic, basement and crawl space): ServiceMinder changed it after Koala read its lines', 'wait for them before you hand it to the customer']),
+      `the screen names the proposal and says the paper is not ready to hand over: ${notes}`,
+    );
+    noConsoleErrors('a printed proposal whose lines are not read');
+  } finally {
+    const [read, total] = before.split('|');
+    psql(`update serviceminder_proposals set lines_read = ${read === 't' || read === 'true'}, total = ${total ? total : 'null'} where id = 70001`);
+  }
+  check(psql('select lines_read || \'|\' || coalesce(total::text, \'\') from serviceminder_proposals where id = 70001') === before, `and the proposal is put back (${before})`);
 }
 
 step("proposals: a change order with the crew's labor on a line ServiceMinder marks internal: the office sees it; the crew never reads its hours, rate or amount, nor a total it would show in");

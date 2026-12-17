@@ -140,6 +140,26 @@ function unreadNote(u: UnreadEntry, updating: boolean): string {
 }
 
 /**
+ * Why a proposal sold on the job prints none of its lines, as the sold card words it (refused, no longer
+ * in ServiceMinder, being read, or waiting for updates), and that the paper is not ready to hand over:
+ * it says its lines are not in Koala yet and its total is not known. When Koala holds lines it read
+ * before ServiceMinder changed the proposal, the note says so: those may not be its lines any more.
+ */
+function linesMissingNote(b: PrintBlock, updating: boolean): string {
+  const changed = b.linesChanged ? ' ServiceMinder changed it after Koala read its lines, so the lines Koala has may not be its lines any more.' : '';
+  const why =
+    b.linesNote === 'gone'
+      ? 'ServiceMinder no longer has this proposal: its lines cannot be read.'
+      : b.linesNote === 'refused'
+        ? `ServiceMinder refused to send its lines.${updating ? ' Koala asks again once a day.' : ''}`
+        : updating
+          ? 'Its lines come with the next update from ServiceMinder.'
+          : `Its lines are read ${WHEN_UPDATES_RUN}.`;
+  const paper = b.linesNote === 'gone' ? 'The paper lists none of its lines and says its total is not known.' : 'Until then the paper lists none of its lines and says its total is not known: wait for them before you hand it to the customer.';
+  return `Proposal ${b.id} (${b.title}):${changed} ${why} ${paper}`;
+}
+
+/**
  * The office's notes above the sheet, never on the paper: what the paper leaves out and why, and only
  * what holds (the paper says "Not known" wherever the sold price is not known).
  */
@@ -160,6 +180,7 @@ function ScreenNotes({ model, jobId }: { model: PrintModel; jobId: string }) {
       </li>,
     );
   }
+  for (const b of model.blocks) if (b.linesMissing) notes.push(<li key={`lines-${b.id}`}>{linesMissingNote(b, model.updating)}</li>);
   for (const u of model.unread) notes.push(<li key={`unread-${u.id}`}>{unreadNote(u, model.updating)}</li>);
   if (model.linksReading) {
     notes.push(
@@ -176,13 +197,9 @@ function ScreenNotes({ model, jobId }: { model: PrintModel; jobId: string }) {
       </li>,
     );
   }
-  if (!model.complete && !notes.length) {
-    // What is left: a sold price not known (the paper says "Not known"), or a proposal's lines not in Koala (the paper says that).
-    const missing = model.blocks.filter((b) => b.linesMissing).map((b) => b.id);
-    notes.push(
-      <li key="unknown">{model.total === null || !missing.length ? 'The sold price is not known yet: the paper says so.' : `The lines of proposal ${missing.join(', ')} are not in Koala yet: the paper says so.`}</li>,
-    );
-  }
+  // What is left: a sold price not known (the paper says "Not known"). A proposal whose lines are not in
+  // Koala has its own note above.
+  if (!model.complete && !notes.length) notes.push(<li key="unknown">The sold price is not known yet: the paper says so.</li>);
   if (!notes.length) return null;
   return (
     <Banner tone="info" title="Before you print" className="print:hidden" live={false}>
@@ -228,10 +245,12 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
   const address = model?.customer?.address ?? job.address;
   const contact = branding ? [branding.phone ? formatPhone(branding.phone) : null, branding.email, branding.website].filter((x): x is string => !!x) : [];
   // The house is drawn when a line names a spot on it. The band with it is the paper's cover page, one
-  // page at most (./cover.ts, app/globals.css); with no house, or a legend too long for a cover, the band
-  // is a heading and the work follows it.
+  // page at most (./cover.ts, app/globals.css): worked out from the band's own words and its legend.
+  // With no house the band is a heading and the work follows it; with a legend too long for a cover,
+  // the legend starts the next page and the work follows it there.
+  const number = `ServiceMinder proposal ${first.id}${first.date ? ` · ${first.date}` : ''}`;
   const drawn = !!model && model.markers.length > 0;
-  const cover = !!model && bandIsCover(model.markers, model.legend);
+  const cover = !!model && bandIsCover(model.markers, model.legend, { company: branding?.company ?? null, contact: contact.join(' · ') || null, customer, address, number });
   return (
     <main className="mx-auto max-w-3xl space-y-5 px-4 py-6 md:px-6 print:max-w-none print:space-y-0 print:p-0">
       <div className="space-y-4 print:hidden">

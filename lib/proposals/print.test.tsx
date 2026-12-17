@@ -225,6 +225,45 @@ describe('the printed proposal: the sold card\'s numbers, row for row', () => {
   });
 });
 
+describe('a proposal whose lines are not read: none of the lines Koala last read prints', () => {
+  // ServiceMinder changed the proposal (accepted it, its status, tax or service) and the same update did
+  // not read its lines again (over the update's budget, refused, or waiting a day after a refusal):
+  // serviceminder_apply_proposals keeps the old lines but sets lines_read false and the total null.
+  const changed = (over: Partial<SoldEntry> = {}) => entry({ linesRead: false, linesNote: null, total: null, ...over });
+
+  it('its old lines are not printed: no row, no number, no marker, no legend; its total and the sold price "Not known"', () => {
+    const m = printProposal(TODAY, sold({ entries: [changed()], soldTotal: null, reading: true }));
+    const b = m.blocks[0]!;
+    expect(b.lines).toEqual([]);
+    expect([b.linesMissing, b.linesChanged, b.linesNote]).toEqual([true, true, null]);
+    expect(b.totalText).toBe('Not known');
+    expect(m.markers).toEqual([]);
+    expect(m.legend).toEqual([]);
+    expect(m.totalText).toBe('Not known');
+    expect(m.complete).toBe(false);
+    // Nothing of them anywhere in what the page prints from.
+    expect(JSON.stringify(m)).not.toMatch(/Fiberglass|Air Seal|2700|Bonus Rebate/);
+  });
+
+  it('refused by ServiceMinder, or never read: the same, and the model says why', () => {
+    const refused = printProposal(TODAY, sold({ entries: [changed({ linesNote: 'refused' })], soldTotal: null, linesRefused: 70001 })).blocks[0]!;
+    expect([refused.lines.length, refused.linesMissing, refused.linesChanged, refused.linesNote]).toEqual([0, true, true, 'refused']);
+    const never = printProposal(TODAY, sold({ entries: [changed({ lines: [] })], soldTotal: null, reading: true })).blocks[0]!;
+    expect([never.lines.length, never.linesMissing, never.linesChanged]).toEqual([0, true, false]);
+  });
+
+  it('an internal line among the old ones holds nothing back: the total is "Not known", never "Not shown"', () => {
+    const lines = [...entry().lines, line(11, 'Installer Labor', 640, 'Crew of 2', { internal: true })];
+    const m = printProposal(TODAY, sold({ entries: [changed({ lines })], soldTotal: null, reading: true }));
+    expect([m.blocks[0]!.totalText, m.officeOnly]).toEqual(['Not known', []]);
+  });
+
+  it('its service line, from the head ServiceMinder just sent, still prints at its price', () => {
+    const m = printProposal(TODAY, sold({ entries: [changed({ servicePrice: 250, description: 'Attic hatch cover' })], soldTotal: null, reading: true }));
+    expect(m.blocks[0]!.lines.map((l) => [l.key, printMoney(l.price)])).toEqual([['service', '$250.00']]);
+  });
+});
+
 describe('each row is headed by what it is, as the crew\'s tech sheet heads it, with the ticket\'s part under it', () => {
   it('a line under "Sales" takes its spot\'s name or its words; two lines of one part take their places; a rebate under "Sales" its words', () => {
     const m = printProposal(TODAY, sold());

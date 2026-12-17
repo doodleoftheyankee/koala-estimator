@@ -12,12 +12,21 @@ const MAX_LENGTH = 500;
 
 export const WISETACK_LINK_ERROR = 'The Wisetack link must be a web address that starts with https://, such as the one Wisetack gave you.';
 
-/** An https:// address on a public host (a name with a dot), with no user name or password in it. */
+/**
+ * A host name of two labels or more, each starting and ending with a letter or digit, the last one
+ * (the top-level domain) starting with a letter: never an IP address, in whatever spelling the address
+ * parser turned into one (127.0.0.1, 0x7f000001, 2130706433 are all the loopback).
+ */
+const PUBLIC_NAME = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?$/i;
+/** Names that only ever reach this computer or its own network, never the public internet. */
+const LOCAL_ONLY = /\.(?:localhost|local|internal|lan|home\.arpa)$/i;
+
+/** An https:// address on a public host (a name with a dot, never an IP address), with no user name or password in it. */
 function isHttpsLink(text: string): boolean {
   if (text.length > MAX_LENGTH || /\s/.test(text) || !/^https:\/\//i.test(text)) return false;
   try {
     const url = new URL(text);
-    return url.protocol === 'https:' && !url.username && !url.password && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(url.hostname);
+    return url.protocol === 'https:' && !url.username && !url.password && PUBLIC_NAME.test(url.hostname) && !LOCAL_ONLY.test(url.hostname);
   } catch {
     return false;
   }

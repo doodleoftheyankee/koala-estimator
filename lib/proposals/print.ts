@@ -10,12 +10,16 @@
 // franchise may write its crew's labor or pay), and, as on the crew's card, no total that counts one with
 // an amount ("Not shown"), so it cannot be worked out by taking the lines from the total; never an option
 // the customer did not choose (it is not in the total). A $0.00 service line says nothing and is left
-// off. A proposal listed on the job but not sold on it (counted on another job, not accepted, no longer
-// in ServiceMinder) is never printed: the screen says why (left), which Koala does not have (unread:
-// being read, refused by ServiceMinder, or waiting for automatic updates to run, as the sold card words
-// them), and when which proposal an install was booked from is being read or could not be read
-// (linksReading, linksNotRead): the paper may be missing a proposal. When the sold price is not known,
-// the paper says "Not known" (the job's total under a single proposal's own).
+// off. A proposal whose lines are not read (ServiceMinder changed it and the update did not read its
+// lines again, refused them, or no longer has it) prints none of the lines Koala last read: they may
+// not be its lines any more; the paper says its lines are not in Koala yet and its total "Not known",
+// and the screen names it, so the office waits before handing the paper over. A proposal listed on the
+// job but not sold on it (counted on another job, not accepted, no longer in ServiceMinder) is never
+// printed: the screen says why (left), which Koala does not have (unread: being read, refused by
+// ServiceMinder, or waiting for automatic updates to run, as the sold card words them), and when which
+// proposal an install was booked from is being read or could not be read (linksReading, linksNotRead):
+// the paper may be missing a proposal. When the sold price is not known, the paper says "Not known"
+// (the job's total under a single proposal's own).
 //
 // Numbers: each line of work from 1 down the page, the drawing's numbers (lib/house/markers.ts), on the
 // spot its item and words name (lib/jobs/workSpots.ts); a rebate or other money line has none.
@@ -84,8 +88,15 @@ export interface PrintBlock {
   /** "Accepted December 1, 2026" (else written). */
   date: string | null;
   lines: PrintLine[];
-  /** Its lines are not in Koala (ServiceMinder refused them, no longer has it, or they are being read). */
+  /**
+   * Its lines are not in Koala (ServiceMinder refused them, no longer has it, or they are being read):
+   * none of them prints, not even the ones Koala read before ServiceMinder changed the proposal.
+   */
   linesMissing: boolean;
+  /** Why, as the sold card says it: ServiceMinder refused them, or no longer has it; null: being read (or waiting for updates). */
+  linesNote: 'refused' | 'gone' | null;
+  /** Koala holds lines it read before ServiceMinder changed the proposal: out of date, never printed. */
+  linesChanged: boolean;
   tax: number | null;
   /** Its total (null: not known, or not shown). */
   total: number | null;
@@ -158,6 +169,14 @@ function draft(key: string, item: string, words: string | null, notes: string | 
 /** Each printed line's own words (its description without its notes), for its heading. */
 type Words = Map<PrintLine, string | null>;
 
+/**
+ * A proposal's lines as Koala last read them, only while they are its lines: when ServiceMinder changed
+ * the proposal and its lines were not read again in the same update (its details over the update's
+ * budget, refused, or waiting a day after a refusal), Koala keeps the old ones but they are not read
+ * (lines_read false, the total not known): none of them is the customer's, so none prints.
+ */
+const readLines = (p: SoldEntry): readonly SoldLine[] => (p.linesRead ? p.lines : []);
+
 function linesOf(p: SoldEntry, words: Words): PrintLine[] {
   const out: PrintLine[] = [];
   const add = (l: PrintLine, w: string | null) => {
@@ -165,7 +184,7 @@ function linesOf(p: SoldEntry, words: Words): PrintLine[] {
     out.push(l);
   };
   if (p.serviceName && p.servicePrice !== null && cents(p.servicePrice) !== 0) add(draft('service', p.serviceName, p.description ?? p.title, null, p.servicePrice, null), p.description ?? p.title);
-  for (const l of p.lines) {
+  for (const l of readLines(p)) {
     if (!l.counted || l.internal) continue;
     add(draft(`l${l.lineNo}`, l.part ?? '—', l.description, l.notes, l.total, scopeQuantity({ quantity: l.quantity, description: l.description })), l.description);
   }
@@ -212,7 +231,7 @@ export function printProposal(today: string, sold: JobSold, kinds: ScopeKinds = 
   const sold_ = sold.entries.filter((e) => e.inTotal);
   const words: Words = new Map();
   const blocks: PrintBlock[] = sold_.map((e) => {
-    const hidden = holdsInternal(e.lines);
+    const hidden = holdsInternal(readLines(e));
     const total = hidden ? null : e.total;
     const when = e.acceptedOn ? `Accepted ${formatDateLong(calendarDay(e.acceptedOn))}` : e.proposalDate ? `Written ${formatDateLong(calendarDay(e.proposalDate))}` : null;
     const title = titleOf(e);
@@ -225,6 +244,8 @@ export function printProposal(today: string, sold: JobSold, kinds: ScopeKinds = 
       date: when,
       lines: linesOf(e, words),
       linesMissing: !e.linesRead,
+      linesNote: e.linesRead ? null : e.linesNote,
+      linesChanged: !e.linesRead && e.lines.length > 0,
       tax: e.tax ? e.tax : null,
       total,
       totalText: hidden ? NOT_SHOWN : total === null ? NOT_KNOWN : printMoney(total),

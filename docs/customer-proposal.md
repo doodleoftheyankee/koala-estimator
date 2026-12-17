@@ -37,7 +37,9 @@ What the customer opens from the link in their email or text, on a phone or a co
   "Financing"), an open quote also shows "Check your rate with Wisetack", which opens that link in
   a new tab. It is read live from the settings (it is a link, not part of the quote) and adds no
   rate, term or figure; with no link set, there is no button and nothing else changes. Only an
-  https:// address is accepted; anything else is refused with a plain sentence and not saved.
+  https:// address on a public host name is accepted (never an IP address in any spelling, a
+  local-only name such as `printer.local`, or a user name and password in it); anything else is
+  refused with a plain sentence and not saved, and a saved one that is not is never shown.
 - **Notes, warranty and terms, the PDF, who to ask, and the signing form** (name, the quote's own
   consent sentence, signature, Sign and accept), as before.
 - **Closed quotes** (signed, a newer version, declined, expired) and a link that matches no quote
@@ -82,6 +84,14 @@ proposal**, then **Print or save as PDF**.
   franchise's contact details from the business settings.
 - The numbers are the sold card's, row for row (`lib/proposals/print.ts`, tested against the card
   in `lib/proposals/print.test.tsx`): "Not known" where the card has no total.
+- A proposal whose lines are not read prints none of them: when ServiceMinder changes a proposal
+  (accepts it, changes its status, tax or service) and the same update does not read its lines
+  again (its details over the update's budget, refused, or waiting a day after a refusal), Koala
+  keeps the lines it read before but they are not read (and its total is not known). They may not
+  be its lines any more, so none of them prints, numbered, on the drawing or in the legend: the
+  paper says "The lines of this proposal are not in Koala yet." and its total "Not known", and the
+  screen names the proposal, says why its lines are not here (as the sold card says it), and that
+  the paper is not ready to hand to the customer until they are read.
 - Never on the paper: a line ServiceMinder marks internal (where a franchise may write its crew's
   labor or pay), nor, as on the crew's card, a total that counts one with an amount ("Not shown":
   the customer's own ServiceMinder copy shows it); an option the customer did not choose; a
@@ -96,11 +106,17 @@ proposal**, then **Print or save as PDF**.
   total, drawing or legend chip split across two pages, and a proposal's heading never cut nor left
   at the foot of a page without its first line. The band with the house is a cover page of
   its own, never more than one page: whatever else it holds (a legend of several rows, a name or an
-  address on two lines), the drawing gives up height, keeping its proportions, never under 2 inches,
-  and the work starts on page 2. With no line on a spot of the house (a cathedral ceiling, a mobile
-  home's belly, a basement ceiling, Sales lines whose words name no place), or with a legend too long
-  for one page beside a 2-inch drawing (`app/jobs/[id]/proposal/cover.ts`, worked out generously from
-  its chips), the band is only a heading and the work follows it on the same page. On screen, a long
-  unbroken word (an address, an email in the contact line) wraps inside the sheet on a 390 px phone.
+  address on two lines, the franchise's details under its logo), the drawing gives up height,
+  keeping its proportions, never under 2 inches, and the work starts on page 2. Whether the band is
+  a cover is worked out from this band's own words and legend at the paper's width
+  (`app/jobs/[id]/proposal/cover.ts`: each letter at its width in the page's fonts, lines broken
+  where the browser breaks them, never less than Chromium lays them out and never a row more), so a
+  legend that fits beside a 2-inch drawing always gets its cover. With no line on a spot of the
+  house (a cathedral ceiling, a mobile home's belly, a basement ceiling, Sales lines whose words name
+  no place) the band is only a heading and the work follows it on the same page. With a legend too
+  long for one page beside a 2-inch drawing, the band is a heading too: the drawing full size on
+  page 1, and the legend starts page 2 whole (row by row only if it is longer than a page), never a
+  row or a chip of it left under the drawing; the work follows it. On screen, a long unbroken word
+  (an address, an email in the contact line) wraps inside the sheet on a 390 px phone.
 - Who: the owner and the office (the job page's roles). A crew member gets the usual "not your
   page" screen; signed out, the sign-in page.

@@ -867,8 +867,8 @@ input[type='number']::-webkit-outer-spin-button {
      on the next page. The cover is one page whatever else the band holds (a legend of several rows, a
      name or an address on two lines): it is no taller than the page inside its margins (10in), and the
      drawing gives up height to the rest, keeping its proportions, centred, never under 2in. A band with
-     no house (no line names a spot on it), or with a legend too long for a cover, is a heading: the work
-     follows it on the same page. */
+     no house (no line names a spot on it) is a heading: the work follows it on the same page; one with a
+     legend too long for a cover is a heading too, its legend starting the next page (below). */
   .proposal-print > header[data-cover] {
     break-after: page;
     display: flex;
@@ -895,6 +895,12 @@ input[type='number']::-webkit-outer-spin-button {
   }
   .proposal-print > header[data-cover] .proposal-house > ul {
     flex-shrink: 0;
+  }
+  /* A legend too long for a cover beside a 2in drawing: the band is a heading, the drawing full size
+     on page 1, and the legend starts the next page whole (row by row only when it is longer than a
+     page), never a row or two of it left under the drawing; the work follows it. */
+  .proposal-print > header:not([data-cover]) .proposal-house > ul {
+    break-before: page;
   }
 }
 
