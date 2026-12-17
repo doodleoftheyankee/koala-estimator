@@ -6,12 +6,12 @@
 // "Ask on arrival"), what the booking says, Price and rebates (short: each proposal's sums and total,
 // every line at its price under one tap: SoldPrices.tsx), Load the truck (this job's materials from the
 // estimate, each ticked as the day's Load list line; else the work on the ticket; else the booking's
-// parts for the day), the Work order (each line numbered like the drawing, with its words, how much and,
-// where the crew sees it, its price, a change order's note under the line it changes, and a "done" box
-// kept on the phone), Safety (spray foam, the blower door, the hazards), then the blower door test and
-// the actuals. From 1024 px the work order sits on the left beside the job; the page's order (what the
-// keyboard and a screen reader follow) is the order on the screen at each width: the job first on a
-// phone, the work order first beside it.
+// parts for the day), the Work order (each line to do numbered like the drawing, with its words, how much
+// and, where the crew sees it, its price, a change order's note under the line it changes, and a "done"
+// box kept on the phone; what a change order took off crossed out once, with no number), Safety (spray
+// foam, the blower door, the hazards), then the blower door test and the actuals. From 1024 px the work
+// order sits on the left beside the job; the page's order (what the keyboard and a screen reader follow)
+// is the order on the screen at each width: the job first on a phone, the work order first beside it.
 // Everything comes from the phone's copy of the job (lib/jobs/techSheet.ts), so it opens with no signal.
 // Never Koala's own costs, margins or crew pay: the phone never has them.
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -42,7 +42,7 @@ import {
 } from '@/lib/jobs/techSheet';
 import { PLACE_LABELS, SPOT_LABELS } from '@/lib/jobs/workSpots';
 import { formatMoney } from '@/lib/format';
-import { buttonClass, Check, cx, HardHat, Icon, MapPin, Phone, SignLabel, Tag, TriangleAlert, Truck, Wind } from '@/components/daymark';
+import { buttonClass, Check, cx, HardHat, Icon, MapPin, Minus, Phone, SignLabel, Tag, TriangleAlert, Truck, Wind } from '@/components/daymark';
 import { PartCount } from './CrewAppointments';
 import { CrewNotesBlock, hasNotes } from './CrewNotes';
 import { HouseDrawing } from './HouseDrawing';
@@ -151,8 +151,8 @@ export function TechSheetView({
 
 const BAND_STYLE = { background: 'radial-gradient(120% 80% at 85% 0%, var(--band-glow) 0%, var(--band) 55%, var(--band-2) 100%)' };
 
-/** A number in a hi-vis circle (crossed out: grey), as on the drawing; a run of numbers ("1–12") in a pill of the same. */
-function NumberBadge({ n, to = n, struck = false, outline = false, size = 30 }: { n: number; to?: number; struck?: boolean; outline?: boolean; size?: number }) {
+/** A number in a hi-vis circle, as on the drawing; a run of numbers ("1–12") in a pill of the same. */
+function NumberBadge({ n, to = n, outline = false, size = 30 }: { n: number; to?: number; outline?: boolean; size?: number }) {
   const run = to !== n;
   return (
     <span
@@ -160,11 +160,20 @@ function NumberBadge({ n, to = n, struck = false, outline = false, size = 30 }: 
       className={cx(
         'gauge-m inline-flex shrink-0 items-center justify-center rounded-full border-solid text-[16px]',
         run && 'px-2 whitespace-nowrap',
-        struck ? 'border-2 border-line-strong bg-draft-fill text-ink-3' : outline ? 'border-2 border-on-band-2 text-on-band' : 'border-2 border-hivis-edge bg-hivis text-on-hivis',
+        outline ? 'border-2 border-on-band-2 text-on-band' : 'border-2 border-hivis-edge bg-hivis text-on-hivis',
       )}
       style={run ? { minWidth: size, height: size } : { width: size, height: size }}
     >
       {run ? `${n}–${to}` : n}
+    </span>
+  );
+}
+
+/** A line a change order took off: no number (the lines to do run on without a gap), a grey struck mark in its place. */
+function StruckMark() {
+  return (
+    <span aria-hidden="true" className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full border-2 border-solid border-line-strong bg-draft-fill text-ink-3" data-struck-mark>
+      <Icon icon={Minus} size="s" />
     </span>
   );
 }
@@ -186,14 +195,15 @@ export function SheetBand({
   // it; else the place ("Attic": taking the old insulation out, sealing ducts there).
   const legend: Array<{ key: string; numbers: number[]; label: string; drawn: boolean }> = [];
   for (const i of items) {
-    if (i.struck) continue;
-    const drawn = onDrawing.has(i.n) && i.spot !== null;
+    const n = i.n;
+    if (i.struck || n === null) continue;
+    const drawn = onDrawing.has(n) && i.spot !== null;
     const same = drawn ? legend.find((l) => l.drawn && l.key === `spot:${i.spot}`) : undefined;
     const label = drawn && i.spot ? (i.spotName === SPOT_LABELS[i.spot] ? SPOT_LABELS[i.spot] : PLACE_LABELS[i.spot]) : i.title;
     if (same) {
-      same.numbers.push(i.n);
+      same.numbers.push(n);
       if (label !== same.label) same.label = PLACE_LABELS[i.spot!];
-    } else legend.push({ key: drawn ? `spot:${i.spot}` : i.key, numbers: [i.n], label, drawn });
+    } else legend.push({ key: drawn ? `spot:${i.spot}` : i.key, numbers: [n], label, drawn });
   }
   return (
     // A section named by its heading, not a header: the job screen's Back bar is its one banner.
@@ -434,7 +444,10 @@ export function TruckCard({
           <ul className="mt-2 divide-y divide-line overflow-hidden rounded-control border-[length:var(--bw)] border-solid border-edge">
             {equipment.map((e) => (
               <CheckRow key={e.key} checked={isTicked(dayTicks, e)} onToggle={() => onToggle(e)}>
-                <span className="block text-[17px] leading-snug font-bold text-ink">{e.text}</span>
+                {/* A long word ("Respirators/goggles/gloves/Tyvek/booties", a long street) wraps, never cut off by the list's rounded edge. */}
+                <span className="block min-w-0 text-[17px] leading-snug font-bold text-ink [overflow-wrap:anywhere]" data-equipment>
+                  {e.text}
+                </span>
               </CheckRow>
             ))}
           </ul>
@@ -501,7 +514,7 @@ export function WorkOrderCard({
         <div key={g.area?.areaId ?? `g${gi}`} className="mt-3">
           {g.area ? <AreaHead area={g.area} /> : null}
           {g.items.length ? (
-            <ol className="divide-y divide-line border-t border-solid border-line" start={g.items[0]!.n} aria-label={g.area ? `Work in the ${g.area.name}` : 'Work'}>
+            <ol className="divide-y divide-line border-t border-solid border-line" start={g.items.find((i) => i.n !== null)?.n ?? undefined} aria-label={g.area ? `Work in the ${g.area.name}` : 'Work'}>
               {g.items.map((i) => (
                 <WorkRow key={i.key} item={i} level={g.area ? 4 : 3} done={isWorkDone(ticks, i)} onToggle={() => onToggle(i.key)} onHot={onHot} />
               ))}
@@ -575,13 +588,14 @@ function WorkRow({
   onToggle: () => void;
   onHot?: (n: number | null) => void;
 }) {
-  const hotOn = () => onHot?.(item.n);
-  const hotOff = () => onHot?.(null);
+  // A line taken off is on no spot and has no number: nothing to light.
+  const hotOn = () => (item.n !== null ? onHot?.(item.n) : undefined);
+  const hotOff = () => (item.n !== null ? onHot?.(null) : undefined);
   const Title = level === 3 ? 'h3' : 'h4';
   return (
     <li
       className={cx('-mx-4 flex items-start gap-3 px-4 py-3.5 transition-colors duration-[var(--t-quick)]', done && 'bg-hivis-wash')}
-      data-n={item.n}
+      data-n={item.n ?? undefined}
       data-spot={item.spot ?? ''}
       data-kind={item.kind}
       data-struck={item.struck ? 'true' : undefined}
@@ -591,7 +605,7 @@ function WorkRow({
       onFocus={hotOn}
       onBlur={hotOff}
     >
-      <NumberBadge n={item.n} struck={item.struck} />
+      {item.n !== null ? <NumberBadge n={item.n} /> : <StruckMark />}
       <div className="min-w-0 flex-1">
         <Title className={cx('text-[18px] leading-snug font-extrabold [overflow-wrap:anywhere]', item.struck ? 'text-ink-3 line-through' : 'text-ink')}>{item.title}</Title>
         {item.ticketAs ? <p className="text-[14.5px] leading-snug font-semibold text-ink-3 [overflow-wrap:anywhere]">On the ticket as {item.ticketAs}</p> : null}

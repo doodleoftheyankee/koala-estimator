@@ -4,12 +4,14 @@
 //    arrival time and window (the booking for today on a job of several days);
 //  - the house drawing's markers, numbered like the work order (lib/jobs/workSpots.ts says where);
 //  - "ask on arrival": the lines of the notes and the flash message that ask something at the door
-//    (a question, "ask", "find out", a check with the customer), as written (never made up);
+//    (a question, "ask", "find out", a check with the customer; never "do not ask", nor the customer's
+//    own question), as written (never made up), the questions first when there are too many;
 //  - the truck's load for the job: its materials from Koala's estimate, ticked as the day's Load list
 //    lines (one tick on the phone for both); else the work sold in ServiceMinder as the ticket says it;
 //    else the parts of the booking for the day the crew is on;
-//  - the work order: every line of work sold in ServiceMinder (a change order's take-offs crossed out,
-//    never ticked; its words beside the work a note under the line they change, never a line), each
+//  - the work order: every line of work sold in ServiceMinder (what a change order took off crossed out,
+//    never ticked or numbered, said once: the line it took off, never that line and the change order's
+//    take-off line both; its words beside the work a note under the line they change, never a line), each
 //    product of each area of Koala's own quote, or a booking's parts when the job has neither, numbered,
 //    each with its words, how much and, where the crew already sees it, the customer's price (what was
 //    sold in ServiceMinder: Koala's own quote is priced item by item on its Price card). A line under a
@@ -151,8 +153,11 @@ export interface WorkNote {
 export interface WorkItem {
   /** Its "done" tick on the phone (no words in it). */
   key: string;
-  /** Its number on the sheet and on the drawing. */
-  n: number;
+  /**
+   * Its number on the sheet and on the drawing, from 1 down the lines still to do with no gap (the count
+   * "N of M done" counts them); null for a line a change order took off (crossed out, never numbered).
+   */
+  n: number | null;
   kind: WorkKind;
   title: string;
   /** What the ticket calls it, when the title is not that (a line under "Sales"); else null. */
@@ -217,6 +222,34 @@ function kindOf(l: SoldScopeLine): WorkKind | 'changed' | null {
 /** The words a line's place is read from: its part without "Taken off: " or "Changed by a change order: ". */
 const partWords = (part: string) => part.replace(TAKEN_OFF_PART, '').replace(CHANGED_PART, '');
 
+/**
+ * The change orders' take-off lines that say again a line of work the card lists as taken off whole
+ * (removed), by their place in the lines: the take-off is that line, said once (crossed out, at its own
+ * price), never a line of its own. A take-off's line is one of its part taken off whole: the only one,
+ * else the one at its amount, else the one at the place its words name. A take-off with none (part of a
+ * line taken off, the line still to do; a copy an older app keeps, with no removed lines) is its own.
+ */
+function takeOffsOfRemoved(lines: readonly SoldScopeLine[]): Set<number> {
+  const said = new Set<number>();
+  const used = new Set<number>();
+  lines.forEach((l, i) => {
+    if (kindOf(l) !== 'taken_off') return;
+    const part = spotWords(partWords(l.part));
+    const of = lines.flatMap((r, j) => (!used.has(j) && kindOf(r) === 'removed' && spotWords(r.part) === part ? [{ r, j }] : []));
+    const amount = typeof l.lineTotal === 'number' ? l.lineTotal : null;
+    const spot = workSpot(partWords(l.part), l.description);
+    const line =
+      of.length === 1
+        ? of[0]
+        : (of.find(({ r }) => amount !== null && typeof r.lineTotal === 'number' && Math.abs(r.lineTotal + amount) < 0.005) ??
+          (spot ? of.find(({ r }) => workSpot(r.part, r.description) === spot) : undefined));
+    if (!line) return;
+    used.add(line.j);
+    said.add(i);
+  });
+  return said;
+}
+
 const QUANTITY = new RegExp(`\\s*${QUANTITY_IN_WORDS.source}`, 'gi');
 
 /** A line's words as a title: its first clause, with no amount ("Weatherstrip the front door"); null with none. */
@@ -272,9 +305,11 @@ function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {
   };
   const items: Draft[] = [];
   const changed: Array<{ part: string; note: WorkNote }> = [];
-  for (const l of job.soldScope ?? []) {
+  const lines = job.soldScope ?? [];
+  const saidOnTheirLine = takeOffsOfRemoved(lines);
+  for (const [i, l] of lines.entries()) {
     const kind = kindOf(l);
-    if (!kind) continue;
+    if (!kind || saidOnTheirLine.has(i)) continue;
     const key = keyOf(l, kind);
     if (kind === 'changed') {
       const part = partWords(l.part);
@@ -394,7 +429,8 @@ function bookingItems(job: CrewJob): Draft[] {
 
 /**
  * The work order in groups: what was sold in ServiceMinder first, then each area of Koala's own quote
- * under its area, or, with neither, the booking's parts. Numbered from 1 down the sheet.
+ * under its area, or, with neither, the booking's parts. The lines still to do numbered from 1 down the
+ * sheet with no gap; a line a change order took off has no number.
  */
 export function workOrder(job: CrewJob): WorkGroup[] {
   const drafts: Array<{ area: SheetArea | null; items: Draft[]; notes: WorkNote[] }> = [];
@@ -405,7 +441,7 @@ export function workOrder(job: CrewJob): WorkGroup[] {
   let n = 0;
   return drafts
     .filter((g) => g.items.length || g.notes.length || g.area)
-    .map((g) => ({ area: g.area, items: g.items.map((d) => ({ ...d, n: ++n })), notes: g.notes }));
+    .map((g) => ({ area: g.area, items: g.items.map((d) => ({ ...d, n: d.struck ? null : ++n })), notes: g.notes }));
 }
 
 /** Every line of the work order, in order. */
@@ -417,7 +453,7 @@ export function workItems(job: CrewJob): WorkItem[] {
 export function spotMarkers(items: readonly WorkItem[]): Array<{ n: number; spot: WorkSpot; slot: number }> {
   const used = new Map<WorkSpot, number>();
   return items.flatMap((i) => {
-    if (!i.spot || i.struck) return [];
+    if (!i.spot || i.struck || i.n === null) return [];
     const slot = used.get(i.spot) ?? 0;
     used.set(i.spot, slot + 1);
     return [{ n: i.n, spot: i.spot, slot }];
@@ -550,13 +586,26 @@ const AT_DOOR =
   /\b(ask|find out)\b|\b(check|confirm|verify|make sure|double check)\b.*\bwith (the )?(customer|homeowner|home owner|owner|client|tenant|resident|them)s?\b|\b(check|confirm|verify|double check)\s+(whether|if|how|what|where|which|when|who)\b/i;
 /** Words of the office's errands, never the door's ("ask the office", "confirm the day before"). */
 const NOT_AT_DOOR = /\b(office|day before|night before|ahead of time|in advance)\b/i;
+/** A line that says not to ask ("do not ask about financing", "never ask the homeowner to move furniture", "no need to ask"). */
+const NOT_ASKED = /\b(do not|don'?t|never|no need to|not to|need not|doesn'?t need to|do not need to|don'?t need to)\s+(ask|find out|check|confirm|verify|make sure|double check)\b/i;
+/**
+ * A line where the customer is the one asking ("Customer will ask about the tax credit", "If they ask
+ * about the warranty, give them the brochure"), never one that asks what they asked ("Find out if they
+ * asked for the cover").
+ */
+const THEY_ASK =
+  /^(the |note:? )?(customer|homeowner|home owner|owner|client|tenant|resident|they|he|she)\s+((will|may|might|could|can|would|often|usually|always|probably|sometimes|likely)\s+)*(ask|asks|asked|asking)\b|\b(if|when|in case)\s+(they|he|she|the (customer|homeowner|home owner|owner|client|tenant|resident))\s+((will|does|do)\s+)?asks?\b/i;
+/** At most this many lines in the box: every question first, then the other lines that ask. */
+const ASK_LINES = 6;
 
 /**
  * The lines of the flash message and the notes (the booking's, the estimator's, the office's) that ask
  * something at the door: a question, or a line that says to ask, to find out, or to check with the
- * customer (never a step of the work, "verify the duct run before cutting", or the office's errand,
- * "confirm the arrival time the day before"). As written, each once; none when nothing asks. A job of
- * several bookings: its own bookings' words only.
+ * customer (never a step of the work, "verify the duct run before cutting", the office's errand,
+ * "confirm the arrival time the day before", a line that says not to ask, "do not ask about financing",
+ * or the customer's own question, "customer will ask about the tax credit"). As written, each once, in
+ * the notes' order; none when nothing asks. Six at most: the questions kept before the other lines. A
+ * job of several bookings: its own bookings' words only.
  */
 export function askOnArrival(job: CrewJob): string[] {
   const read = bookingsRead(job.booking);
@@ -566,12 +615,18 @@ export function askOnArrival(job: CrewJob): string[] {
   for (const s of sources) {
     for (const sentence of (s ?? '').split(/\n+|(?<=[.!?])\s+/)) {
       const t = sentence.trim();
-      if (!t || !(t.endsWith('?') || (AT_DOOR.test(t) && !NOT_AT_DOOR.test(t))) || seen.has(t.toLowerCase())) continue;
+      if (!t || seen.has(t.toLowerCase())) continue;
+      const asks = t.endsWith('?') || (AT_DOOR.test(t) && !NOT_AT_DOOR.test(t) && !NOT_ASKED.test(t) && !THEY_ASK.test(t));
+      if (!asks) continue;
       seen.add(t.toLowerCase());
       out.push(t);
     }
   }
-  return out.slice(0, 6);
+  if (out.length <= ASK_LINES) return out;
+  // Too many: every question first (the box is for what to ask), then the rest as written; in the notes' order.
+  const questions = out.filter((t) => t.endsWith('?'));
+  const keep = new Set([...questions, ...out.filter((t) => !t.endsWith('?'))].slice(0, ASK_LINES));
+  return out.filter((t) => keep.has(t));
 }
 
 // ---------------------------------------------------------------------------

@@ -191,7 +191,10 @@ export function DayBody({
         <Group title="Always bring">
           {equipment.map((e) => (
             <CheckRow key={e.key} checked={isTicked(ticks, e)} onToggle={() => onToggle(e)}>
-              <span className="block text-[17px] leading-snug font-bold text-ink">{e.text}</span>
+              {/* A long word ("Respirators/goggles/gloves/Tyvek/booties", a long street) wraps, never cut off by the list's rounded edge. */}
+              <span className="block min-w-0 text-[17px] leading-snug font-bold text-ink [overflow-wrap:anywhere]" data-equipment>
+                {e.text}
+              </span>
             </CheckRow>
           ))}
         </Group>

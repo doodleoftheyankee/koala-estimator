@@ -140,15 +140,17 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
   it('puts a marker on the house for each line of work with a spot, numbered like the work order', () => {
     const markers = attrs(section(html, 'data-testid="house-drawing"'), 'data-marker');
     const rows = [...section(html, 'data-testid="work-order"').matchAll(/<li[^>]*data-n="(\d+)"[^>]*data-spot="([^"]*)"[^>]*>/g)].map((m) => ({ n: m[1]!, spot: m[2]!, struck: m[0].includes('data-struck') }));
-    expect(rows.map((r) => r.n)).toEqual(['1', '2', '3', '4', '5']);
+    // The lines to do numbered 1 to 4 with no gap: the line a change order took off has no number.
+    expect(rows.map((r) => r.n)).toEqual(['1', '2', '3', '4']);
+    expect(rows.some((r) => r.struck)).toBe(false);
     expect(markers).toEqual(rows.filter((r) => r.spot && !r.struck).map((r) => r.n));
     expect(markers).toEqual(['1', '2', '3']);
     // The legend: every line still to do, the one off the drawing outlined.
-    expect(attrs(section(html, 'aria-label="Where the work is"'), 'data-legend')).toEqual(['1', '2', '3', '5']);
+    expect(attrs(section(html, 'aria-label="Where the work is"'), 'data-legend')).toEqual(['1', '2', '3', '4']);
     expect(text(section(html, 'aria-label="Where the work is"'))).toContain('Tax Credit Paperwork (not on the drawing)');
     // Each chip reads its numbers aloud, one number or several: the legend is what ties them to the house.
     const chips = [...section(html, 'aria-label="Where the work is"').matchAll(/<li[\s\S]*?<\/li>/g)].map((m) => spoken(m[0]));
-    expect(chips).toEqual(['1: Attic insulation', '2: Air sealing', '3: Rim joists', '5: Tax Credit Paperwork (not on the drawing)']);
+    expect(chips).toEqual(['1: Attic insulation', '2: Air sealing', '3: Rim joists', '4: Tax Credit Paperwork (not on the drawing)']);
   });
 
   it('the band is a section named by its heading, never a second banner beside the Back bar', () => {
@@ -207,20 +209,41 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
     const wo = section(html, 'data-testid="work-order"');
     expect(text(wo)).toContain('1 Fiberglass Install fiberglass blown-in to R-49 1050SQFT 1,050 sq ft $2,700');
     expect(text(wo)).toContain('0 of 4 done');
-    expect(attrs(wo, 'aria-label').filter((a) => a.startsWith('Done: '))).toEqual(['Done: 1. Fiberglass', 'Done: 2. Home Air Sealing', 'Done: 3. Closed Cell 2" LP', 'Done: 5. Tax Credit Paperwork']);
+    expect(attrs(wo, 'aria-label').filter((a) => a.startsWith('Done: '))).toEqual(['Done: 1. Fiberglass', 'Done: 2. Home Air Sealing', 'Done: 3. Closed Cell 2" LP', 'Done: 4. Tax Credit Paperwork']);
   });
 
-  it('crosses out the line a change order took off, at its price, with no box to tick', () => {
-    const row = section(html, 'data-n="4"');
-    expect(row).toContain('data-struck="true"');
+  it('crosses out the line a change order took off, at its price, with no box to tick and no number: a grey struck mark in its place', () => {
+    const row = section(html, 'data-struck="true"');
     expect(row).toContain('line-through');
     expect(text(row)).toContain('Taken off by a change order');
     expect(text(row)).toContain('$1,200');
     expect(row).not.toContain('role="checkbox"');
+    expect(row).not.toMatch(/data-n=/);
+    expect(row).toContain('data-struck-mark');
+    expect(row).not.toMatch(/<span aria-hidden="true"[^>]*>\d+<\/span>/);
+  });
+
+  it("a change order's take-off line is the line it took off, said once: never a second crossed-out line, and the numbers run on without a gap (review round 4)", () => {
+    const takeOff = priced(70005, 'taken_off', 'Taken off: Closed Cell 2" LP', -1200, 'Take off: closed cell foam on the crawl space walls 210SQFT', { takenOff: true });
+    const h = render(
+      job({
+        soldScope: [...SOLD, takeOff, priced(70006, 'work', 'Bath Fan Vent', 250, 'Bath fan vent run to the outside')],
+        soldPrices: { ...PRICES, proposals: [...PRICES.proposals, { ...PRICES.proposals[0]!, proposalId: 70005, sort: 2, title: 'Change order', total: -1200 }, { ...PRICES.proposals[0]!, proposalId: 70006, sort: 2, title: 'Change order', total: 250 }] },
+      }),
+    );
+    const wo = section(h, 'data-testid="work-order"');
+    const rows = [...wo.matchAll(/<li[^>]*data-kind="([^"]*)"[^>]*>/g)].map((m) => ({ n: /data-n="(\d+)"/.exec(m[0])?.[1] ?? '-', kind: m[1]! }));
+    expect(rows.map((r) => `${r.n} ${r.kind}`)).toEqual(['1 work', '2 work', '3 work', '- removed', '4 work', '5 work']);
+    expect(text(wo).match(/crawl space walls/g)).toHaveLength(1);
+    expect(text(wo)).not.toContain('Taken off: Closed Cell');
+    expect(text(wo)).toContain('0 of 5 done');
+    expect(attrs(section(h, 'data-testid="house-drawing"'), 'data-marker')).toEqual(['1', '2', '3', '5']);
+    // Price and rebates keeps the take-off's money.
+    expect(text(section(h, 'aria-labelledby="sold-scope-title"'))).toContain('-$1,200');
   });
 
   it("crosses out the taken-off line's amount too: never the hi-vis chip of work still to do", () => {
-    const chips = [...section(html, 'data-n="4"').matchAll(/<span class="([^"]*)"[^>]*data-chip="qty"[^>]*>([^<]*)</g)];
+    const chips = [...section(html, 'data-struck="true"').matchAll(/<span class="([^"]*)"[^>]*data-chip="qty"[^>]*>([^<]*)</g)];
     expect(chips.map((c) => c[2])).toEqual(['210 sq ft']);
     expect(chips[0]![1]).toMatch(/\bline-through\b/);
     expect(chips[0]![1]).toMatch(/\btext-ink-3\b/);
@@ -399,6 +422,15 @@ describe("the tech sheet of a job on Koala's own quote", () => {
     expect(text(card)).toContain('260 board ft');
     expect([...card.matchAll(/role="checkbox"/g)]).toHaveLength(3);
     expect(text(card)).toContain('Always bring Ladders');
+  });
+
+  it('Load the truck: an always-bring line with a long unbroken word wraps inside its row, never cut off (review round 4)', () => {
+    const slash = render(j, { equipment: alwaysBringLines(['Respirators/goggles/gloves/Tyvek/booties']) });
+    const row = section(section(slash, 'data-testid="load-truck"'), 'data-equipment');
+    expect(text(row)).toContain('Respirators/goggles/gloves/Tyvek/booties');
+    const cls = /^<span class="([^"]*)"/.exec(row)![1]!;
+    expect(cls).toMatch(/\[overflow-wrap:anywhere\]/);
+    expect(cls).toMatch(/\bmin-w-0\b/);
   });
 
   it("says which day's Load list ticks the boxes are: today's, or the day's date as written", () => {

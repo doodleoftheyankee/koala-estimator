@@ -216,6 +216,91 @@ describe('workSpot', () => {
     expect(spotTitle('Sales', null)).toBeNull();
   });
 
+  it('insulating the attic hatch, stairs or access door is the attic stairs, never "Attic insulation" (review round 4)', () => {
+    const at = (words: string) => [workSpot('Sales', words), spotTitle('Sales', words)];
+    expect(at('Insulate the attic hatch')).toEqual(['attic_stairs', null]);
+    expect(at('Insulate the attic pull down stairs')).toEqual(['attic_stairs', null]);
+    expect(at('Insulate and weatherstrip attic pull down stairs')).toEqual(['attic_stairs', null]);
+    expect(at('Insulate the attic access door')).toEqual(['attic_stairs', null]);
+    expect(at('Insulate the hatch in the attic')).toEqual(['attic_stairs', null]);
+    // Worded the other way round, as before.
+    expect(at('Attic hatch insulation')).toEqual(['attic_stairs', 'Attic stairs']);
+    expect(at('Insulated attic hatch cover')).toEqual(['attic_stairs', 'Attic stairs']);
+    // A feature named after the attic's insulation, not as what is insulated: still the attic.
+    expect(workSpot('Fiberglass', 'Install baffles, blow fiberglass to R-49 and insulate the attic hatch 1050SQFT')).toBe('attic');
+    expect(workSpot('Fiberglass', 'Blow cellulose over the attic floor around the bath fans')).toBe('attic');
+    expect(workSpot('Insulation', 'Attic hatch')).toBe('attic');
+  });
+
+  it('insulating ducts or pipes in the attic is on the attic, but is not "Attic insulation" (review round 4)', () => {
+    const at = (words: string) => [workSpot('Sales', words), spotTitle('Sales', words)];
+    expect(at('Wrap attic ducts with R-8 insulation')).toEqual(['attic', null]);
+    expect(at('Insulate the HVAC ducts in the attic')).toEqual(['attic', null]);
+    expect(at('Insulate water pipes in the attic')).toEqual(['attic', null]);
+    // Insulating the attic itself still is.
+    expect(at('Blow R-49 fiberglass in the attic')).toEqual(['attic', 'Attic insulation']);
+    expect(at('Blow R-49 in the attic, cover the bath fan housings')).toEqual(['attic', 'Attic insulation']);
+    expect(spotTitle('Attic Insulation', 'Blown in R-49; weatherstrip the hatch')).toBe('Attic insulation');
+  });
+
+  it('an attic, gable, solar or power vent fan is never the bath fans (review round 4)', () => {
+    const at = (part: string, words: string | null) => [workSpot(part, words), spotTitle(part, words)];
+    expect(at('Sales', 'Install attic exhaust fan')).toEqual(['attic', null]);
+    expect(at('Sales', 'Install solar powered attic vent fan')).toEqual(['attic', null]);
+    expect(at('Sales', 'Install power vent fan in attic')).toEqual(['attic', null]);
+    expect(at('Gable Vent Fan', null)).toEqual([null, null]);
+    expect(at('Attic Exhaust Fan', null)).toEqual(['attic', null]);
+    expect(at('Sales', 'Install a roof exhaust fan')).toEqual([null, null]);
+    // A bath fan still is, however it vents.
+    expect(at('Exhaust fan', 'Vent to the soffit')).toEqual(['bath_fan', 'Bath fans']);
+    expect(at('Sales', 'Vent the exhaust fan to a roof hood')).toEqual(['bath_fan', 'Bath fans']);
+    expect(at('Sales', 'Vent the bath fan into the attic out through the roof')).toEqual(['bath_fan', 'Bath fans']);
+    expect(at('Bath Fan Vent', 'Bath fan vent run to the outside')).toEqual(['bath_fan', 'Bath fans']);
+  });
+
+  it('a place the drawing does not have (a floor over a porch, an overhang, a bay window, a belly, a flat roof, the slopes) is on no spot, whatever the material (review round 4)', () => {
+    const at = (words: string) => [workSpot('Sales', words), spotTitle('Sales', words)];
+    expect(at('Blow cellulose into the floor over the porch')).toEqual([null, null]);
+    expect(at('Blown cellulose into enclosed overhang floor')).toEqual([null, null]);
+    expect(at('Blow fiberglass into the bay window floor')).toEqual([null, null]);
+    expect(at('Blow cellulose into the flat roof')).toEqual([null, null]);
+    expect(at('Blow insulation into mobile home belly')).toEqual([null, null]);
+    expect(at('Dense pack the floor over the porch')).toEqual([null, null]);
+    expect(at('Dense pack the slopes')).toEqual([null, null]);
+    expect(at('Dense pack the cantilevered floor')).toEqual([null, null]);
+    expect(at('Batts in the sunroom ceiling')).toEqual([null, null]);
+    // A floor of a place the drawing has is that place's.
+    expect(workSpot('Sales', 'Blow R-49 over the attic floor')).toBe('attic');
+    expect(workSpot('Sales', 'Blow R-49 on the floor of the attic')).toBe('attic');
+    expect(workSpot('Home Air Sealing', 'Seal the attic floor')).toBe('air_sealing');
+    expect(workSpot('Sales', 'Vapor barrier on the crawl space floor')).toBe('crawl_space');
+    expect(workSpot('Sales', 'Batts in the floor over the garage')).toBe('garage');
+    expect(workSpot('Sales', 'Dense pack the second floor walls')).toBe('walls');
+    expect(workSpot('Sales', 'Dense pack the first floor exterior walls')).toBe('walls');
+    expect(workSpot('Sales', 'Blow R-49 above the second floor ceiling')).toBe('attic');
+    expect(workSpot('Sales', 'Blow R-49 under the floor boards')).toBe('attic');
+    // A not-drawn place in passing, after the work's own place: the work's.
+    expect(workSpot('Sales', 'Blow R-49 in the attic, dense pack the slopes')).toBe('attic');
+  });
+
+  it("a line naming the house's attic or walls and the garage's too is the house's; kneewalls over the garage are the kneewalls (review round 4)", () => {
+    expect(workSpot('Attic Insulation', 'R-49 house attic, R-30 garage attic')).toBe('attic');
+    expect(workSpot('Attic Insulation', 'Blow R-49 in attic and garage attic')).toBe('attic');
+    expect(workSpot('Wall Insulation', 'Dense pack exterior walls; garage walls too')).toBe('walls');
+    expect(workSpot('Wall Insulation', 'Dense pack exterior walls, garage side too')).toBe('walls');
+    expect(workSpot('Sales', 'Insulate the kneewalls of the bonus room over the garage')).toBe('kneewall');
+    expect(workSpot('Batts', 'Kneewalls in the room over the garage')).toBe('kneewall');
+    expect(workSpot('Fiberglass Batts', 'R-13 batts in bonus room kneewalls above garage')).toBe('kneewall');
+    // The line's one attic or walls the garage's: the garage, as before.
+    expect(workSpot('Attic Insulation', 'Garage attic 600SQFT')).toBe('garage');
+    expect(workSpot('Cellulose', 'Garage attic 600SQFT')).toBe('garage');
+    expect(workSpot('Fiberglass', 'Attic over the garage')).toBe('garage');
+    expect(workSpot('Spray Foam Walls', 'Garage walls 300SQFT')).toBe('garage');
+    expect(workSpot('Attic Insulation', 'Blow R-49 in the attic over the garage')).toBe('garage');
+    expect(workSpot('Spray Foam Walls', 'Basement 300SQFT')).toBe('basement_walls');
+    expect(workSpot('Closed cell foam', 'Basement 400SQFT, walls 2 in')).toBe('basement_walls');
+  });
+
   it('tells an air-sealing line by what it is, not by a foam it uses', () => {
     expect(isAirSealing('Home Air Sealing', 'Seal top plates and penetrations with spray foam and caulk')).toBe(true);
     expect(isAirSealing('Sales', 'Seal the bypasses with spray foam')).toBe(true);

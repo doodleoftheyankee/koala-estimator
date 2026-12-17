@@ -121,17 +121,18 @@ const RIM: CrewArea = {
 describe('the work order from what was sold in ServiceMinder', () => {
   const items = workItems(job({ soldScope: SOLD, soldPrices: PRICES, booking: BOOKING }));
 
-  it('numbers every line of work, the taken-off ones too, never a rebate or an amount-only line', () => {
-    expect(items.map((i) => `${i.n} ${i.title}`)).toEqual([
+  it('numbers each line to do from 1 with no gap, never a rebate, an amount-only line or a line taken off; a take-off said once, on the line it took off (review round 4)', () => {
+    expect(items.map((i) => `${i.n ?? '-'} ${i.title}`)).toEqual([
       '1 Fiberglass',
       '2 Insulation Removal and Disposal',
       '3 Home Air Sealing',
       '4 Baffles',
       '5 Closed Cell 2" LP',
-      '6 Closed Cell 2" LP',
-      '7 Taken off: Closed Cell 2" LP',
-      '8 Bath Fan Vent',
+      '- Closed Cell 2" LP',
+      '6 Bath Fan Vent',
     ]);
+    // The change order's own take-off line is the crawl space walls' line, crossed out: never a line of its own.
+    expect(items.some((i) => i.kind === 'taken_off')).toBe(false);
     // The line under "Sales" says what the ticket calls it.
     expect(items[3]).toMatchObject({ title: 'Baffles', ticketAs: 'Sales', words: 'Baffle attic space at the eaves' });
   });
@@ -140,19 +141,18 @@ describe('the work order from what was sold in ServiceMinder', () => {
     expect(items[0]).toMatchObject({ words: 'Install fiberglass blown-in to R-49 1050SQFT', chips: ['1,050 sq ft'], price: 2700, struck: false });
     expect(items[4]).toMatchObject({ chips: ['130 linear ft'], price: 600 });
     // A bare count reads as how many, like a booking's parts.
-    expect(items[7]).toMatchObject({ chips: ['×2'], price: 250 });
+    expect(items[6]).toMatchObject({ chips: ['×2'], price: 250 });
   });
 
-  it('crosses out what a change order took off: never ticked, never on the drawing', () => {
-    expect(items[5]).toMatchObject({ kind: 'removed', struck: true, spot: null, price: 1200 });
-    expect(items[6]).toMatchObject({ kind: 'taken_off', struck: true, spot: null, price: -1200 });
+  it('crosses out what a change order took off: no number, never ticked, never on the drawing', () => {
+    expect(items[5]).toMatchObject({ n: null, kind: 'removed', struck: true, spot: null, price: 1200 });
     const ticks = toggleWorkTick({}, items[5]!.key);
     expect(isWorkDone(ticks, items[5]!)).toBe(false);
     expect(workProgress(items, ticks)).toEqual({ done: 0, total: 6 });
   });
 
   it('puts each line on its spot of the house', () => {
-    expect(items.map((i) => i.spot)).toEqual(['attic', 'attic', 'air_sealing', 'baffles', 'rim_joist', null, null, 'bath_fan']);
+    expect(items.map((i) => i.spot)).toEqual(['attic', 'attic', 'air_sealing', 'baffles', 'rim_joist', null, 'bath_fan']);
   });
 
   it('a marker per line on the drawing, numbered like the work order, two on one spot side by side', () => {
@@ -162,7 +162,7 @@ describe('the work order from what was sold in ServiceMinder', () => {
       { n: 3, spot: 'air_sealing', slot: 0 },
       { n: 4, spot: 'baffles', slot: 0 },
       { n: 5, spot: 'rim_joist', slot: 0 },
-      { n: 8, spot: 'bath_fan', slot: 0 },
+      { n: 6, spot: 'bath_fan', slot: 0 },
     ]);
   });
 
@@ -177,12 +177,39 @@ describe('the work order from what was sold in ServiceMinder', () => {
     expect(numberRuns([])).toEqual([]);
   });
 
-  it('a job cached before prices came: the same lines, no amount', () => {
+  it('a job cached before prices came: the same lines, no amount; a take-off with no line of its own on the card, once, crossed out, with no number', () => {
     const older = workItems(job({ soldScope: [line('Fiberglass', 'Install fiberglass blown-in to R-49 1050SQFT'), line('Taken off: Closed Cell 2" LP', 'Crawl space walls 210SQFT', { takenOff: true })] }));
     expect(older.map((i) => [i.n, i.title, i.price, i.struck])).toEqual([
       [1, 'Fiberglass', null, false],
-      [2, 'Taken off: Closed Cell 2" LP', null, true],
+      [null, 'Taken off: Closed Cell 2" LP', null, true],
     ]);
+  });
+
+  it('a take-off goes on the line it took off: of two lines of its part, the one at its amount, else the one at its place; one taking part of a line off is a crossed-out line of its own, unnumbered (review round 4)', () => {
+    const rim = priced(1, 'removed', 'Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT');
+    const crawl = priced(1, 'removed', 'Closed Cell 2" LP', 1200, 'Closed cell foam on the crawl space walls 210SQFT');
+    const off = (amount: number, words: string) => priced(2, 'taken_off', 'Taken off: Closed Cell 2" LP', amount, words, { takenOff: true });
+    const fiber = priced(1, 'work', 'Fiberglass', 2700, 'Attic 1050SQFT');
+    // At its amount: the crawl space walls.
+    const byAmount = workItems(job({ soldScope: [fiber, rim, crawl, off(-1200, 'Take off closed cell foam 210SQFT'), off(-600, 'Take off closed cell foam 130LNFT')] }));
+    expect(byAmount.map((i) => [i.n, i.kind, i.words])).toEqual([
+      [1, 'work', 'Attic 1050SQFT'],
+      [null, 'removed', 'Closed cell foam on the basement rim joists 130LNFT'],
+      [null, 'removed', 'Closed cell foam on the crawl space walls 210SQFT'],
+    ]);
+    // With no amount (an older copy), at the place it names.
+    const unpriced = (l: SoldScopeLine): SoldScopeLine => ({ part: l.part, quantity: l.quantity, description: l.description, kind: l.kind, ...(l.takenOff ? { takenOff: true as const } : {}) });
+    const byPlace = workItems(job({ soldScope: [rim, crawl, off(-1200, 'Take off: crawl space walls')].map(unpriced) }));
+    expect(byPlace.map((i) => i.kind)).toEqual(['removed', 'removed']);
+    // Part of a line taken off (the line still to do): the take-off once, crossed out, unnumbered; the numbers run on without a gap.
+    const part = workItems(job({ soldScope: [priced(1, 'work', 'Closed Cell 2" LP', 1200, 'Crawl space walls 210SQFT'), off(-400, 'Take off 70SQFT'), fiber] }));
+    expect(part.map((i) => [i.n, i.kind, i.struck])).toEqual([
+      [1, 'work', false],
+      [null, 'taken_off', true],
+      [2, 'work', false],
+    ]);
+    expect(spotMarkers(part).map((m) => m.n)).toEqual([1, 2]);
+    expect(workProgress(part, {})).toEqual({ done: 0, total: 2 });
   });
 
   it("a change order's words beside the work are a note under the line they change: never numbered, ticked or on the drawing", () => {
@@ -268,6 +295,28 @@ describe('the work order from what was sold in ServiceMinder', () => {
       ['Attic', 'Insulation Removal and Disposal'],
       ['Garage', 'Insulation Removal and Disposal'],
     ]);
+  });
+
+  it('a catch-all line insulating the attic hatch, an attic vent fan, or a floor over the porch: never titled or marked as attic insulation or the bath fans (review round 4)', () => {
+    const hatch = workItems(
+      job({
+        soldScope: [priced(7, 'work', 'Sales', 150, 'Insulate the attic hatch'), priced(7, 'work', 'Hatch Cover', 120, 'Zippered cover for the pull-down stairs')],
+        soldPrices: { proposals: [{ ...PRICES.proposals[0]!, proposalId: 7 }], countedOnJob: 1 },
+      }),
+    );
+    expect(hatch.map((i) => [i.n, i.title, i.ticketAs, i.spot, i.spotName])).toEqual([
+      [1, 'Insulate the attic hatch', 'Sales', 'attic_stairs', null],
+      [2, 'Hatch Cover', null, 'attic_stairs', 'Attic stairs'],
+    ]);
+    expect(spotMarkers(hatch)).toEqual([
+      { n: 1, spot: 'attic_stairs', slot: 0 },
+      { n: 2, spot: 'attic_stairs', slot: 1 },
+    ]);
+    const one = (words: string) => workItems(job({ soldScope: [priced(7, 'work', 'Sales', 650, words)] }))[0]!;
+    expect(one('Install solar powered attic vent fan')).toMatchObject({ title: 'Install solar powered attic vent fan', ticketAs: 'Sales', spot: 'attic', spotName: null });
+    expect(one('Wrap attic ducts with R-8 insulation')).toMatchObject({ title: 'Wrap attic ducts with R-8 insulation', ticketAs: 'Sales', spot: 'attic', spotName: null });
+    expect(one('Blow cellulose into the floor over the porch')).toMatchObject({ title: 'Blow cellulose into the floor over the porch', ticketAs: 'Sales', spot: null, spotName: null });
+    expect(spotMarkers([one('Blow cellulose into the floor over the porch')])).toEqual([]);
   });
 
   it("a change order's note about one of two lines of a part goes under the line it names; naming neither, under the work order", () => {
@@ -509,6 +558,37 @@ describe('ask on arrival', () => {
         }),
       ),
     ).toEqual(['Check with the homeowner where the attic access is.', 'Find out if the dog stays in.', 'Confirm whether the basement door is unlocked.', 'Where is the shutoff?']);
+  });
+
+  it('never a line that says not to ask, nor the customer\'s own question; the questions kept first when there are more than six (review round 4)', () => {
+    const lines = [
+      'Do not ask the customer about financing.',
+      "Don't ask about the rebate, the office handles it.",
+      'Never ask the homeowner to move furniture.',
+      'Customer will ask about the tax credit. Tell them to call the office.',
+      'If they ask about the warranty, give them the brochure.',
+      'No need to ask about parking.',
+      'Ask for Mike at the door.',
+      'Find out where the attic access is.',
+      'Gate code?',
+      'Check with the homeowner before moving boxes.',
+    ];
+    expect(askOnArrival(job({ notes: { estimator: lines.join('\n'), office: null } }))).toEqual([
+      'Ask for Mike at the door.',
+      'Find out where the attic access is.',
+      'Gate code?',
+      'Check with the homeowner before moving boxes.',
+    ]);
+    // More than six: every question kept, then the rest as written, in the notes' order.
+    const many = ['Ask about the dog.', 'Ask where to park.', 'Ask for the gate key.', 'Find out about the attic light.', 'Ask which door to use.', 'Ask about the alarm.', 'Gate code?', 'Is the water heater in the attic?'];
+    expect(askOnArrival(job({ notes: { estimator: many.join('\n'), office: null } }))).toEqual([
+      'Ask about the dog.',
+      'Ask where to park.',
+      'Ask for the gate key.',
+      'Find out about the attic light.',
+      'Gate code?',
+      'Is the water heater in the attic?',
+    ]);
   });
 
   it('says nothing when nothing asks (never made up)', () => {

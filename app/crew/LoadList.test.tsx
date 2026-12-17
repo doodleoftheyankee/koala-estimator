@@ -210,6 +210,16 @@ describe('crew Load list: booked installs', () => {
     expect(renderWith([], [booked()])).toContain('1 booked install');
   });
 
+  it('an always-bring line with a long unbroken word wraps inside its row, never cut off by the list (review round 4)', () => {
+    const html = renderToStaticMarkup(
+      createElement(DayBody, { day: dayLoadList([], TODAY), equipment: alwaysBringLines(['Respirators/goggles/gloves/Tyvek/booties']), ticks: {}, onToggle: () => {}, onOpen: () => {}, when: 'today' }),
+    );
+    const span = /<span class="([^"]*)"[^>]*data-equipment[^>]*>Respirators\/goggles\/gloves\/Tyvek\/booties<\/span>/.exec(html);
+    expect(span).not.toBeNull();
+    expect(span![1]).toMatch(/\[overflow-wrap:anywhere\]/);
+    expect(span![1]).toMatch(/\bmin-w-0\b/);
+  });
+
   it('with neither a job nor a booked install it still says there is nothing to load', () => {
     const text = words(renderWith([], []));
     expect(text).toContain('no job starts today');

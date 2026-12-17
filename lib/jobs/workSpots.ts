@@ -7,14 +7,17 @@
 // The spot is the line's subject, never a word in passing. What the line is comes from the first of its
 // part, then each clause of its words, that says: insulation (a material, or insulating), a feature
 // (the attic stairs or hatch, the bath fans, the baffles) or air sealing. Then:
-//  - insulation goes where it is put: the place the line names (the hatch, the bath fans or the air
-//    sealing it also mentions are incidental); with none, blown or loose fill is the attic's and dense
-//    pack the walls'; else the feature it insulates ("insulate the hatch cover"), never one beside it
-//    ("batts with baffles", "baffles included"); else no spot;
+//  - insulation goes where it is put: the feature it insulates at the attic or naming no place, the
+//    object of its insulating ("insulate the attic hatch", "insulate the hatch cover"), never one beside
+//    it or where it goes ("batts with baffles", "baffles included", "over the attic floor around the bath
+//    fans"); else the place the line names (the hatch, the bath fans or the air sealing it also mentions
+//    are incidental); with none, blown or loose fill is the attic's and dense pack the walls'; else no
+//    spot;
 //  - a feature is its own spot, but a hatch, a door or stairs is the attic's only at the attic: a line
 //    that names another place (the crawl space's hatch, the bulkhead) is that place's, or on no spot;
 //    stairs are the attic stairs only with the attic, a pull-down or a ladder named, and a stairway's
-//    wall is a wall; a dryer's, a range hood's or a kitchen's exhaust is never the bath fans;
+//    wall is a wall; a dryer's, a range hood's or a kitchen's exhaust is never the bath fans, nor is an
+//    attic's ventilation fan ("attic exhaust fan", "gable vent fan", "solar powered attic vent fan");
 //  - air sealing is the drawing's air sealing (at the attic floor) when it is at the attic (its floor,
 //    bypasses, top plates), else the place it names (the basement rim joists, the crawl space);
 //  - a line that is none of these is the place it names.
@@ -25,12 +28,15 @@
 // none. A particular place beats a plain one only where it says which attic or walls they are ("garage
 // walls", "crawl space walls", "attic over the garage", "garage attic" are the garage's and the crawl
 // space's, in the part or in one clause with the plain one; "attic above the kneewalls" is the attic,
-// "exterior walls, garage side too" the walls), and the walls or rim joists of a basement are those of
-// the basement the part names. Between two particular places in clauses after the work, the most
-// particular; else the first named. A place the drawing does not have (a basement ceiling, a cathedral
-// ceiling, the basement with no walls named) is on no spot, as is a line that does not say where: it
-// is still on the work order, numbered, with no marker; never guessed from the material alone
-// ("Fiberglass", "Batts"). Pure.
+// "exterior walls, garage side too" the walls; once the words name the attic or the walls themselves, a
+// later clause's garage attic or walls is more work beside them, "R-49 house attic, R-30 garage attic";
+// the kneewalls of a room over the garage are the kneewalls), and the walls or rim joists of a basement
+// are those of the basement the part names. Between two particular places in clauses after the work,
+// the most particular; else the first named. A place the drawing does not have (a basement ceiling, a
+// cathedral ceiling, the basement with no walls named, a floor over a porch or an overhang, a bay
+// window, a mobile home's belly, a flat roof, the slopes) is on no spot, as is a line that does not say
+// where: it is still on the work order, numbered, with no marker; never guessed from the material alone
+// ("Fiberglass", "Batts", "Blow cellulose into the floor over the porch"). Pure.
 
 export const WORK_SPOTS = [
   'attic',
@@ -71,6 +77,11 @@ const ATTIC_WAY = /\battics?\b|\bpull ?downs?\b|\bladders?\b/;
 /** A bathroom, and the exhausts that are not one's (a dryer's, a range hood's, a kitchen's; a roof hood is where a bath fan vents to). */
 const BATH = /\bbath(room)?s?\b/;
 const OTHER_EXHAUST = /\b(dryers?|ranges?|kitchens?|stoves?|cooktops?)\b/;
+/**
+ * Not right before an attic's ventilation fan's words ("attic exhaust fan", "gable vent fan", "solar
+ * powered attic vent fan", "power vent fan", "roof exhaust fan"): those ventilate the attic, never a bath.
+ */
+const NOT_ATTIC_FAN = String.raw`(?<!\b(?:attic|gable|roof|solar|power(?:ed)?|whole ?house) )`;
 
 /** A feature: its words, and when they are that feature (read against the whole line). */
 interface Feature {
@@ -82,10 +93,15 @@ interface Feature {
 /** The features: each is its own spot (an insulated cover for the hatch is the attic stairs'). */
 const FEATURES: ReadonlyArray<Feature> = [
   // The attic's hatch, ladder, door or stair cover (a hatch at another place is that place's: see reading).
-  { spot: 'attic_stairs', re: /\bstair ?covers?\b|\battic (stair|ladder|door|tent)s?\b(?! walls?\b)|\bhatch(es)?\b|\bhatch ?master\b|\bscuttles?\b|\bpull ?downs?\b/ },
+  { spot: 'attic_stairs', re: /\bstair ?covers?\b|\battic (stair|ladder|door|tent)s?\b(?! walls?\b)|\battic access (doors?|panels?|covers?|plugs?)\b|\bhatch(es)?\b|\bhatch ?master\b|\bscuttles?\b|\bpull ?downs?\b/ },
   // Stairs, a stairway or a staircase: the attic's with the attic, a pull-down or a ladder named; never the wall beside them.
   { spot: 'attic_stairs', re: /\bstair(s|ways?|cases?)\b(?! walls?\b)/, when: (t) => ATTIC_WAY.test(t) },
-  { spot: 'bath_fan', re: /\b(bath(room)?|exhaust|vent) ?fans?\b|\bfan vents?\b|\bexhaust (vents?|ducts?)\b/, when: (t) => BATH.test(t) || !OTHER_EXHAUST.test(t) },
+  // A bath fan, or an exhaust or vent fan with no other's named: never an attic's ventilation fan.
+  {
+    spot: 'bath_fan',
+    re: new RegExp(String.raw`\bbath(room)? ?fans?\b|${NOT_ATTIC_FAN}\b(exhaust|vent) ?fans?\b|${NOT_ATTIC_FAN}\bfan vents?\b|${NOT_ATTIC_FAN}\bexhaust (vents?|ducts?)\b`),
+    when: (t) => BATH.test(t) || !OTHER_EXHAUST.test(t),
+  },
   { spot: 'baffles', re: /\bbaffl(e|es|ed|ing)\b|\beaves\b|\bsoffit vents?\b|\brafter vents?\b/ },
 ];
 
@@ -101,6 +117,17 @@ const AIR_SEALING = /\bair ?seal(s|ed|ing)?\b|\bseal(s|ed|ing)? (the |all )?(att
 /** Air sealing that is the drawing's air sealing (at the attic floor). */
 const AT_ATTIC_FLOOR = /\battics?\b|\bby ?pass(es)?\b|\btop plates?\b|\bceiling plane\b/;
 
+/** The places the drawing does not have (see PLACES). */
+const NOT_DRAWN = new RegExp(
+  [
+    String.raw`\bbasement ceilings?\b|\b(cathedral|vaulted|sloped) ceilings?\b|\bbulkheads?\b`,
+    // A floor, but the attic's ("attic floor", "floor of the attic") and a floor's walls or ceiling ("second floor walls", "top floor ceiling").
+    String.raw`(?<!\battics?( s)? )\bfloors?\b(?! (of|in) (the )?attics?\b)(?!( [a-z0-9]+){0,2} (walls?|ceilings?|attics?|knee ?walls?)\b)(?! boards?\b)`,
+    String.raw`\boverhangs?\b|\bcantilever(ed|s)?\b|\bbay windows?\b|\bbell(y|ies)\b|\bporch (ceilings?|roofs?|floors?)\b`,
+    String.raw`\bflat roofs?\b|\bslopes?\b|\broof ?lines?\b|\bsun ?rooms?\b`,
+  ].join('|'),
+);
+
 /**
  * The particular places, the most particular first; null: a place the drawing does not have; basement: a
  * basement with nothing more said (not drawn, but its walls and rim joists are). "Crawl" alone is the
@@ -109,12 +136,16 @@ const AT_ATTIC_FLOOR = /\battics?\b|\bby ?pass(es)?\b|\btop plates?\b|\bceiling 
 const PLACES: ReadonlyArray<[WorkSpot | 'basement' | null, RegExp]> = [
   ['crawl_space', /\bcrawl ?spaces?\b|\bcrawl\b(?! (to|into|through|over|under|along|across|around|back|up|down|out|in|on|from)\b)/],
   ['rim_joist', /\brim ?joists?\b|\brims?\b|\bband joists?\b|\bsill (plates?|box(es)?)\b/],
-  ['garage', /\bgarages?\b/],
+  // The kneewalls before the garage: "the kneewalls of the room over the garage" are the kneewalls.
   ['kneewall', /\bknee ?walls?\b/],
+  ['garage', /\bgarages?\b/],
   // The basement's walls: the foundation's, or the basement with walls named (not its ceiling).
   ['basement_walls', /\b(basement|foundation) walls?\b|\bbasements?\b(?! ceilings?\b)(?=.*\bwalls?\b)|\bwalls?\b.*\bbasements?\b(?! ceilings?\b)/],
-  // A basement ceiling, a cathedral ceiling, a bulkhead: not drawn.
-  [null, /\bbasement ceilings?\b|\b(cathedral|vaulted|sloped) ceilings?\b|\bbulkheads?\b/],
+  // Not drawn: a basement ceiling, a cathedral ceiling, a bulkhead; a floor (over a porch, an overhang,
+  // a bay window's; never the attic's, nor a floor's walls or ceiling, which are the walls and the
+  // attic), an overhang, a cantilever, a bay window, a mobile home's belly, a porch's ceiling or roof, a
+  // flat roof, the slopes or the roof line, a sunroom.
+  [null, NOT_DRAWN],
   ['basement', /\bbasements?\b/],
 ];
 
@@ -198,19 +229,23 @@ const rank = (p: Place) => PLACES.findIndex(([spot]) => spot === p);
  * The place so far (cur), with what one more clause (seg) says: the attic is the garage's only with the
  * garage named in a clause with it ("garage attic", "attic over the garage"); the walls are the knee
  * walls, the basement's, or the garage's or the crawl space's walls only so named; a basement is its
- * walls or rim joists. Between two particular places in clauses after the work (among), the most
- * particular. Else the place so far.
+ * walls or rim joists. Once the words have named the attic or the walls themselves (named: "house attic",
+ * "exterior walls"), a clause after the work that names the garage's or another's is more work beside
+ * them ("R-30 garage attic", "garage walls too"), never which they are. Between two particular places in
+ * clauses after the work (among), the most particular. Else the place so far.
  */
-function merge(cur: Place, seg: string, among: boolean): Place {
+function merge(cur: Place, seg: string, among: boolean, named: boolean): Place {
   const next = placeIn(seg);
   if (next === undefined) return cur;
   if (cur === undefined) return next;
   switch (cur) {
     case 'attic':
+      if (among && named) return cur;
       return next === 'garage' && ATTIC.test(seg) ? next : cur;
     case 'walls':
-      if (next === 'kneewall' || next === 'basement_walls') return next;
       if (next === 'basement') return 'basement_walls';
+      if (among && named) return cur;
+      if (next === 'kneewall' || next === 'basement_walls') return next;
       return (next === 'garage' || next === 'crawl_space') && WALLS.test(seg) ? next : cur;
     case 'basement':
       return next === 'basement_walls' || next === 'rim_joist' ? next : next === 'walls' ? 'basement_walls' : cur;
@@ -219,15 +254,20 @@ function merge(cur: Place, seg: string, among: boolean): Place {
   }
 }
 
+/** A plain place (the attic, the walls) a clause names as it is. */
+const plain = (p: Place): boolean => p === 'attic' || p === 'walls';
+
 /** The place of a line's subject: its part's, else the clause that says its work, else its other clauses (see the top). */
 function placeOf(part: string, subject: string | null, others: readonly string[]): Place {
   let at = placeIn(part);
   if (settled(at)) return at;
-  if (subject) {
-    at = merge(at, subject, false);
-    if (settled(at)) return at;
+  // Whether a clause of the words (not the part) named the attic or the walls as they are.
+  let named = false;
+  for (const [seg, among] of [...(subject ? [[subject, false] as const] : []), ...others.map((o) => [o, true] as const)]) {
+    at = merge(at, seg, among, named);
+    if (!among && settled(at)) return at;
+    if (plain(at) && placeIn(seg) === at) named = true;
   }
-  for (const seg of others) at = merge(at, seg, true);
   return at;
 }
 
@@ -237,37 +277,45 @@ function firstOf(rules: ReadonlyArray<[WorkSpot, RegExp]>, text: string): WorkSp
   return hits.sort((a, b) => a.at - b.at)[0]?.spot ?? null;
 }
 
-/** Words that put a thing beside the insulation ("with baffles", "plus the bath fan covers"), not say what it insulates. */
-const BESIDE = /\b(with|plus|incl(udes?|uded|uding)?|also|as well as)\b/;
+/**
+ * Words between the insulation and a thing that put the thing beside it or say where the insulation goes
+ * ("batts with baffles", "plus the bath fan covers", "over the attic floor around the bath fans"): the
+ * thing is then not what is insulated.
+ */
+const NOT_OBJECT = /\b(with|plus|incl(udes?|uded|uding)?|also|as well as|in|into|on|onto|over|under|around|above|below|behind|beside|near|along|between|at|to|from|of|for|by|across|through|thru|inside|within)\b/;
 
 /**
- * The feature a piece of a line insulates: one named after its insulation in the same clause, with
- * nothing that puts it beside ("insulate the hatch cover", not "batts with baffles"); else null.
+ * The feature a line insulates: the object of its insulation, in the part or the clause that says the
+ * work ("insulate the attic hatch", "insulate the hatch cover with batts"; a bare "insulate" the next
+ * clause's, "insulate and weatherstrip the attic stairs"), with nothing between that puts it beside or
+ * says where ("batts with baffles", "blow cellulose over the attic floor around the bath fans"); else null.
  */
-function insulatedFeature(segs: readonly string[], text: string): WorkSpot | null {
-  for (const seg of segs) {
+function insulatedFeature(pieces: ReadonlyArray<{ seg: string; next?: string | null }>, text: string): WorkSpot | null {
+  for (const { seg, next } of pieces) {
     const ins = INSULATION.exec(seg);
     if (!ins) continue;
-    const after = seg.slice(ins.index + ins[0].length);
+    const after = seg.slice(ins.index + ins[0].length).trim() || (next ?? '');
     const hit = featuresOf(text)
       .map((f) => ({ spot: f.spot, at: after.search(f.re) }))
       .filter((h) => h.at >= 0)
       .sort((a, b) => a.at - b.at)[0];
-    if (hit && !BESIDE.test(after.slice(0, hit.at))) return hit.spot;
+    if (hit && !NOT_OBJECT.test(after.slice(0, hit.at))) return hit.spot;
   }
   return null;
 }
 
-/** How a line reads: its words as the rules read them, what its work is, and its spot. */
+/** How a line reads: its words as the rules read them, what its work is, the words that say it, and its spot. */
 interface Reading {
   text: string;
   what: What | null;
+  /** The part when it says the work, and the clause of the words that says it (up to how to get in). */
+  work: string;
   spot: WorkSpot | null;
 }
 
 function reading(part: string | null | undefined, words: string | null | undefined): Reading {
   const text = spotWords(`${part ?? ''} ${words ?? ''}`);
-  if (!text) return { text, what: null, spot: null };
+  if (!text) return { text, what: null, work: '', spot: null };
   const head = spotWords(part);
   const said = clauses(words);
   const segs = [head, ...said];
@@ -294,15 +342,22 @@ function reading(part: string | null | undefined, words: string | null | undefin
         // A hatch, a door or stairs is the attic's at the attic, or where the line names no other place.
         if (what.spot !== 'attic_stairs' || ATTIC.test(where)) return what.spot;
         return place === undefined || place === 'attic' || place === 'walls' ? what.spot : (drawn(place) ?? null);
-      case 'insulation':
-        return place !== undefined ? (drawn(place) ?? null) : (firstOf(IMPLIED, where) ?? insulatedFeature(segs, text));
+      case 'insulation': {
+        // Insulating a feature at the attic, or naming no place: the feature ("insulate the attic hatch").
+        if (place === undefined || place === 'attic') {
+          const object = [...(whatAt < 0 ? [{ seg: head }] : []), ...(at >= 0 ? [{ seg: upTo(said[at]!), next: said[at + 1] ?? null }] : [])];
+          const feature = insulatedFeature(object, text);
+          if (feature) return feature;
+        }
+        return place !== undefined ? (drawn(place) ?? null) : firstOf(IMPLIED, where);
+      }
       case 'air_sealing':
         return AT_ATTIC_FLOOR.test(where) || place === undefined ? 'air_sealing' : (drawn(place) ?? null);
       default:
         return drawn(place) ?? null;
     }
   })();
-  return { text, what, spot };
+  return { text, what, work: [whatAt < 0 ? head : '', subject ?? ''].join(' ').trim(), spot };
 }
 
 /**
@@ -315,13 +370,15 @@ export function workSpot(part: string | null | undefined, words?: string | null)
 
 /** Taking insulation out (or cleaning up), not putting it in. */
 const REMOVAL = /\b(remov(e|es|ed|al|ing)|dispos(e|es|ed|al|ing)|vacuum(s|ed|ing)?|tear ?outs?|clean ?(up|out)s?|abate(ment)?)\b/;
+/** A thing in the attic its insulation can be of, not the attic itself ("wrap attic ducts", "insulate water pipes in the attic", "insulate the attic hatch"). */
+const IN_THE_ATTIC = /\b(ducts?|duct ?work|pipes?|piping|hatch(es)?|doors?|stair(s|ways?|cases?)?|access|fans?|ladders?|scuttles?|pull ?downs?)\b/;
 
 /**
  * The spot's legend name when it says what the line's work is, else null: a feature's for that feature
  * itself ("Bath fans" for venting them, never for insulating over them or a hatch elsewhere), "Air
- * sealing" for the drawing's air sealing, "Attic insulation" for insulating the attic (never for taking
- * it out, sealing ducts or a fan there). The other spots' names say a place only, never what is done
- * there.
+ * sealing" for the drawing's air sealing, "Attic insulation" for insulating the attic itself (never for
+ * taking it out, sealing or wrapping ducts, pipes, a hatch or a fan there). The other spots' names say a
+ * place only, never what is done there.
  */
 export function spotTitle(part: string | null | undefined, words?: string | null): string | null {
   const r = reading(part, words);
@@ -332,7 +389,7 @@ export function spotTitle(part: string | null | undefined, words?: string | null
     case 'air_sealing':
       return r.spot === 'air_sealing' ? SPOT_LABELS.air_sealing : null;
     default:
-      return r.spot === 'attic' && !REMOVAL.test(r.text) ? SPOT_LABELS.attic : null;
+      return r.spot === 'attic' && !REMOVAL.test(r.text) && !IN_THE_ATTIC.test(r.work) ? SPOT_LABELS.attic : null;
   }
 }
 

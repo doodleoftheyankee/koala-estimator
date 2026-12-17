@@ -10,11 +10,25 @@ import { useEffect, useState } from 'react';
 import { buttonClass, buttonStyle } from '@/components/daymark';
 import type { CrewJob } from '@/lib/jobs/crew';
 
+/** The width from which the shell shows no tab bar (Tailwind's lg, as AppShell's lg:hidden). */
+const WIDE_SCREEN = '(min-width: 64rem)';
+
 export type Busy = null | 'start' | 'undo' | 'complete';
 
 /** The whole of a box (r) is between top and bottom (half a pixel of rounding either way). */
 export function fullyShown(r: { top: number; bottom: number }, top: number, bottom: number): boolean {
   return r.top >= top - 0.5 && r.bottom <= bottom + 0.5;
+}
+
+/**
+ * Where the phone's tab bar starts, from the top of the screen: the bottom of the screen when there is
+ * none, it has no box (from 1024 px its lg:hidden class hides it, display: none, while it keeps no hidden
+ * attribute: its top then reads 0, which would leave no room between the bars), or it is off the screen.
+ */
+export function tabBarTop(bar: { getClientRects(): { length: number }; getBoundingClientRect(): { top: number } } | null, viewportHeight: number): number {
+  if (!bar || bar.getClientRects().length === 0) return viewportHeight;
+  const top = bar.getBoundingClientRect().top;
+  return top > 0 && top < viewportHeight ? top : viewportHeight;
 }
 
 /** The screen less the Back bar (its height off the top) and the tab bar (from its top down), as an IntersectionObserver margin. */
@@ -24,8 +38,9 @@ export function shownMargin(headerHeight: number, barTop: number, viewportHeight
 }
 
 /**
- * Whether an element is fully on screen between the Back bar (header) and the tab bar. True until the
- * browser says, and where it cannot (no IntersectionObserver): the card's button is then the one.
+ * Whether an element is fully on screen between the Back bar (header) and the tab bar (none from 1024
+ * px). True until the browser says, and where it cannot (no IntersectionObserver): the card's button is
+ * then the one. Watched again when the screen changes size or crosses 1024 px (the tab bar comes or goes).
  */
 export function useFullyShown(el: HTMLElement | null, header: HTMLElement | null): boolean {
   const [shown, setShown] = useState(true);
@@ -35,8 +50,7 @@ export function useFullyShown(el: HTMLElement | null, header: HTMLElement | null
     const watch = () => {
       io?.disconnect();
       const top = header?.getBoundingClientRect().height ?? 0;
-      const bar = document.querySelector('[data-shell-tabbar]:not([hidden])');
-      const barTop = bar ? bar.getBoundingClientRect().top : window.innerHeight;
+      const barTop = tabBarTop(document.querySelector('[data-shell-tabbar]:not([hidden])'), window.innerHeight);
       io = new IntersectionObserver(
         (entries) => {
           const e = entries[entries.length - 1];
@@ -47,11 +61,21 @@ export function useFullyShown(el: HTMLElement | null, header: HTMLElement | null
       );
       io.observe(el);
     };
+    // After the layout settles: a resize fires before it, and the tab bar comes or goes at 1024 px.
+    let frame = 0;
+    const later = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(watch);
+    };
+    const wide = window.matchMedia?.(WIDE_SCREEN);
     watch();
-    window.addEventListener('resize', watch);
+    window.addEventListener('resize', later);
+    wide?.addEventListener('change', later);
     return () => {
+      cancelAnimationFrame(frame);
       io?.disconnect();
-      window.removeEventListener('resize', watch);
+      window.removeEventListener('resize', later);
+      wide?.removeEventListener('change', later);
     };
   }, [el, header]);
   return shown;
