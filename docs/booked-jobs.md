@@ -220,18 +220,28 @@ lib/jobs/techSheet.ts). Top to bottom on a phone:
   (lib/jobs/workSpots.ts): insulation goes to the place it names ("Blow fiberglass in the attic, cover
   the bath fan housings" is the attic, not the bath fans), a line under "Sales" is what its words are
   ("Vent two bath fans ..." is the bath fans), air sealing at the attic floor is the air sealing and
-  air sealing of the basement rim joists is the rim joists; "Closed Cell 2" LP" alone says nowhere,
-  nor does a place the drawing does not have (a basement or cathedral ceiling). A line that does not
-  say where keeps its number on the work order, with no marker. A third or later line on one spot
-  sits beside it, clear of every other marker and inside the drawing, with a leader to a spot off the
-  house. Pointing at a line lights its marker.
+  air sealing of the basement rim joists is the rim joists; insulation that names no place is the
+  feature it insulates ("insulate the hatch cover"), never one beside it ("R-38 batts with baffles",
+  "baffles included": no marker). A hatch, a door or stairs is the attic stairs only at the attic (a
+  crawl space hatch is the crawl space; a bulkhead hatch is on no spot), stairs only with the attic,
+  a pull-down or a ladder named, and a stairway wall is a wall; a dryer's, a range hood's or a
+  kitchen's exhaust is never the bath fans. "Closed Cell 2" LP" alone says nowhere, nor does a place
+  the drawing does not have (a basement or cathedral ceiling, the basement with no walls named). A
+  line that does not say where keeps its number on the work order, with no marker. A third or later
+  line on one spot sits beside it, clear of every other marker and inside the drawing, with a leader
+  to a spot off the house. Pointing at a line lights its marker. The legend names each spot once with
+  the numbers of its lines (three or more in a row as one badge, "1–12", the numbers wrapping in a
+  column of their own so the name stays whole), and reads every chip's numbers to a screen reader
+  ("3: Air sealing"). The band is a section named "Install sheet", not a second banner beside the Back
+  bar.
 - Start or Complete (with Undo start, and what each said), then the Job card: when to arrive, the
   address with Directions and Call, the service, the customer, the notes for the crew, and "Ask on
   arrival" when the flash message or a note asks the crew to check something (its own words, a
   question or a line with ask, check, confirm, verify, make sure; nothing is made up).
 - What the booking says, as before.
 - Price and rebates, short as the design has it: for each proposal what the work and add-ons come to,
-  each take-off and rebate by name (minus amounts in green), the other items, the tax and the total
+  each take-off, change order note ("Changed by a change order: Fiberglass", the money it takes off,
+  never counted as work) and rebate by name (minus amounts in green), the other items, the tax and the total
   ("Not shown" for a total that is the office's only, "Counted on the job of ...", the card's sold
   total), and every line at its price as the crew saw it before, folded under "Each line at its
   price". A job on Koala's own quote shows the Price card (what the customer signed for). A copy from
@@ -244,17 +254,22 @@ lib/jobs/techSheet.ts). Top to bottom on a phone:
   Load list has them ("From the booking").
 - The work order: every line of work sold in ServiceMinder (a line a change order took off crossed
   out, never ticked; a change order's words beside the work a note under the line it changes, never
-  numbered or ticked), each product of each area of Koala's quote under its area (with the area's
+  numbered or ticked; of two lines of its part, under the one at the place it names, and naming neither,
+  under the work order), each product of each area of Koala's quote under its area (with the area's
   access, hazards, removal and prep), or a booking's parts (with how many when its bookings agree);
   each numbered, with its words, how much and, where the crew already sees it, its price (never on
   Koala's own quote's lines: its Price card is item by item). A line under the ticket's catch-all
-  part ("Sales"), or a part two lines share, is titled by what it is ("Bath fans", else its words)
-  and says "On the ticket as Sales". Each line has a "done" box, kept on the phone per person and job
+  part ("Sales") is titled by what it is: its spot's name only when that says the work ("Bath fans"
+  for venting them, "Attic insulation" for insulating the attic), else its own words ("Remove the old
+  insulation from the attic", "Install a dehumidifier in the basement"); a line under a part two lines
+  share by its place ("Rim joists", "Crawl space"). Each says "On the ticket as Sales" (or its part).
+  Each line has a "done" box, kept on the phone per person and job
   (crewDb, like the Load list's ticks): it works with no signal and stays after a reload. It is not
   sent anywhere.
-- Safety, only when the work calls for it: spray foam (closed or open cell, never the single
-  component foam of air sealing): "Everyone and pets out during the foam work and for 24 hours
-  after."; the blower door when the air sealing is blower door assisted or a test is on the job;
+- Safety, only when the work calls for it: two-part spray foam (closed or open cell, SPF, two-part
+  foam, or "spray foam" as insulation; never the single component foam of air sealing, canned "spray
+  foam" around penetrations and top plates included): "Everyone and pets out during the foam work and
+  for 24 hours after."; the blower door when the air sealing is blower door assisted or a test is on the job;
   each area's hazards.
 - The blower door test and the actuals, as before. From 1024 px wide the work order sits on the left
   beside the job, the price and the truck; the page's order (the keyboard's and a screen reader's)

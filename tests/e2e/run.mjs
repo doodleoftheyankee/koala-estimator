@@ -3500,6 +3500,8 @@ step("tech sheet: the crew opens today's job: the header, the house with the wor
   const band = cpg.getByTestId('sheet-band');
   await band.waitFor({ timeout: 15000 });
   check((await band.getByRole('heading', { level: 1 }).innerText()) === 'Install sheet', 'the sheet is headed "Install sheet"');
+  check((await cpg.getByRole('banner').count()) === 1 && (await cpg.getByRole('region', { name: 'Install sheet', exact: true }).count()) === 1,
+    `one banner on the job screen (the Back bar); the sheet's band is a section named by its heading (${await cpg.getByRole('banner').count()} banners)`);
   check((await cpg.getByTestId('sheet-when').innerText()).includes('Today'), `with its day: ${await cpg.getByTestId('sheet-when').innerText()}`);
   const logoShown = () => cpg.evaluate(() => {
     const i = document.querySelector('[data-testid=sheet-band] img');
@@ -6893,6 +6895,59 @@ step('tech sheet: a job a phone cached with an older app (no booking, no notes, 
   await cpg.getByTestId('safety').getByText(`Hazards: ${LONG_AREA}`).waitFor({ timeout: 20000 });
   check(await fitsPhone(cpg), `an area named with one long word: the Safety card wraps it and the sheet still fits a 390 px phone (${await cpg.evaluate(() => document.documentElement.scrollWidth)} px wide)`);
   await cpg.getByTestId('safety').screenshot({ path: SHOTS + '72a-crew-tech-sheet-long-area.png' });
+  // A big attic: thirteen lines on one spot. The legend's chip keeps the place name whole beside its
+  // numbers (a run as one badge, "1–12", in a column that wraps), and the page never scrolls sideways,
+  // on a 390 px phone and on a 360 px one.
+  await cpg.evaluate(async (id) => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('koala-crew');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      const row = await new Promise((res, rej) => {
+        const r = db.transaction('jobs').objectStore('jobs').get(id);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      const zone = (n) => ({ part: `Fiberglass zone ${n}`, quantity: 1, description: `Blown fiberglass in the attic, zone ${n}` });
+      row.job.areas = [];
+      row.job.soldScope = [...Array.from({ length: 12 }, (_, k) => zone(k + 1)), { part: 'Home Air Sealing', quantity: 1, description: 'Seal the attic bypasses' }, zone(13)];
+      await new Promise((res, rej) => {
+        const t = db.transaction('jobs', 'readwrite');
+        t.objectStore('jobs').put(row);
+        t.oncomplete = () => res();
+        t.onerror = () => rej(t.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, job);
+  await cpg.reload();
+  const bigChip = cpg.locator('[aria-label="Where the work is"] li[data-legend="1,2,3,4,5,6,7,8,9,10,11,12,14"]');
+  await bigChip.waitFor({ timeout: 20000 });
+  const legendAt = () => cpg.evaluate(() => {
+    const chip = document.querySelector('[aria-label="Where the work is"] li[data-legend="1,2,3,4,5,6,7,8,9,10,11,12,14"]');
+    const label = [...chip.children].find((e) => !e.classList.contains('sr-only') && !e.hasAttribute('data-legend-numbers'));
+    const size = parseFloat(getComputedStyle(label).fontSize);
+    return {
+      inner: window.innerWidth,
+      scroll: document.documentElement.scrollWidth,
+      label: label.textContent,
+      oneLine: label.getBoundingClientRect().height < size * 2,
+      badges: [...chip.querySelectorAll('[aria-hidden=true]')].map((b) => b.textContent).join(' '),
+      chip: Math.round(chip.getBoundingClientRect().height),
+    };
+  });
+  for (const width of [390, 360]) {
+    await cpg.setViewportSize({ width, height: 844 });
+    await cpg.waitForTimeout(200);
+    const at = await legendAt();
+    check(at.inner === width && at.scroll <= width && at.label === 'Attic insulation' && at.oneLine && at.badges === '1–12 14' && at.chip < 80,
+      `${width} px, thirteen lines on the attic: the chip reads "${at.badges} ${at.label}" with the name on one line (${at.chip} px tall), and the page is ${at.scroll} px wide`);
+    await cpg.getByTestId('sheet-band').screenshot({ path: SHOTS + `72b-crew-tech-sheet-many-on-one-spot-${width}.png` });
+  }
+  await cpg.setViewportSize(phone.viewport);
   await cctx.setOffline(false);
   offlineStep = false;
   await cpg.evaluate(() => window.dispatchEvent(new Event('online')));

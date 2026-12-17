@@ -13,9 +13,11 @@
 //    product of each area of Koala's own quote, or a booking's parts when the job has neither, numbered,
 //    each with its words, how much and, where the crew already sees it, the customer's price (what was
 //    sold in ServiceMinder: Koala's own quote is priced item by item on its Price card). A line under a
-//    ticket's catch-all part ("Sales") or a part two lines share is titled by what it is (its spot, else
-//    its words) and says what the ticket calls it;
-//  - the safety rules the work calls for (spray foam, the blower door) and each area's hazards.
+//    ticket's catch-all part ("Sales") is titled by what it is (its spot's name when that says the work,
+//    "Bath fans", else its words), one under a part two lines share by its place ("Rim joists"); each
+//    says what the ticket calls it. A change order's note goes under the line of its part (of two, the
+//    one at the place it names; naming neither, under the work order);
+//  - the safety rules the work calls for (two-part spray foam, the blower door) and each area's hazards.
 // A job of several bookings reads the words of its own bookings only (as the booking card does), never
 // the shown booking's when that is another crew's.
 // Each line's "done" tick is kept on the phone per person and job (crewDb meta, workTicksKey), like the
@@ -29,7 +31,7 @@ import { dayLabel, nyDate } from './dates';
 import { bookedPartsOn, dayLoadList, isBookedOnly, jobLoadList, siteDays, splitDaysText, type LoadLine } from './loadList';
 import { JOB_STATUSES } from './status';
 import { QUANTITY_IN_WORDS, scopeQuantity } from '@/lib/proposals/scope';
-import { SPOT_LABELS, spotWords, workSpot, type WorkSpot } from './workSpots';
+import { PLACE_LABELS, isAirSealing, spotTitle, spotWords, workSpot, type WorkSpot } from './workSpots';
 
 // ---------------------------------------------------------------------------
 // A job as the phone has it, whatever app cached it
@@ -225,26 +227,27 @@ type Draft = Omit<WorkItem, 'n'>;
 
 /**
  * Titles the lines under a ticket's catch-all part, or under a part two lines to tick share, by what
- * they are: the spot's name ("Bath fans"), unless another line has that title, else their words. The
- * ticket's part is kept beside it (ticketAs).
+ * they are. Under a catch-all part (which says nothing): the spot's name only when it says what the work
+ * is ("Bath fans" for venting them, "Attic insulation" for insulating the attic; never for taking the
+ * old insulation out or a dehumidifier in the basement), else the line's words. Under a part two lines
+ * share (which says the work): the place ("Rim joists", "Crawl space"). Either way the line's words when
+ * another line has that name. The ticket's part is kept beside it (ticketAs).
  */
 function titleLines(drafts: Draft[]): Draft[] {
   const same = (t: string) => spotWords(t);
   const todo = drafts.filter((d) => !d.struck);
-  const renames = drafts.map(
-    (d) =>
-      !d.struck &&
-      (isCatchAllPart(d.title) || todo.filter((o) => same(o.title) === same(d.title)).length > 1) &&
-      (d.spot !== null || wordsTitle(d.words) !== null),
-  );
-  const spotName = (d: Draft) => (d.spot ? SPOT_LABELS[d.spot] : null);
-  // What each line would be called by its spot's name: a line kept as it is, by its own title.
-  const called = drafts.map((d, i) => (renames[i] ? spotName(d) : d.title));
+  const catchAll = drafts.map((d) => !d.struck && isCatchAllPart(d.title));
+  const shared = drafts.map((d, i) => !d.struck && !catchAll[i] && todo.filter((o) => same(o.title) === same(d.title)).length > 1);
+  // The name each line would take from its spot (null: none that says it).
+  const name = drafts.map((d, i) => (catchAll[i] ? spotTitle(d.title, d.words) : shared[i] && d.spot ? PLACE_LABELS[d.spot] : null));
+  const renames = drafts.map((d, i) => (catchAll[i] || shared[i]) && (name[i] !== null || wordsTitle(d.words) !== null));
+  // What each line would be called: a line kept as it is, by its own title.
+  const called = drafts.map((d, i) => (renames[i] ? (name[i] ?? null) : d.title));
   return drafts.map((d, i) => {
     if (!renames[i]) return d;
-    const label = spotName(d);
-    const shared = label !== null && called.some((t, j) => j !== i && t !== null && same(t) === same(label));
-    const title = (label && !shared ? label : wordsTitle(d.words)) ?? label ?? d.title;
+    const label = name[i] ?? null;
+    const taken = label !== null && called.some((t, j) => j !== i && t !== null && same(t) === same(label));
+    const title = (label && !taken ? label : wordsTitle(d.words)) ?? label ?? d.title;
     return title === d.title ? d : { ...d, title, ticketAs: d.title };
   });
 }
@@ -266,7 +269,7 @@ function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {
     const key = keyOf(`s:${hash(`${kind}|${spotWords(l.part)}|${spotWords(l.description)}`)}`);
     if (kind === 'changed') {
       const part = partWords(l.part);
-      changed.push({ part: spotWords(part), note: { key, title: part || 'Item', words: l.description } });
+      changed.push({ part, note: { key, title: part || 'Item', words: l.description } });
       continue;
     }
     const struck = kind === 'removed' || kind === 'taken_off';
@@ -292,12 +295,15 @@ function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {
     items.push({ key: `v:${p.proposalId}`, kind: 'work', title, ticketAs: null, words: p.title && p.title !== title ? p.title : null, chips: [], price: p.servicePrice, struck: false, spot: workSpot(title, p.title), changes: [] });
   }
   const titled = titleLines(items);
-  // Each change order's note under the line of its part (the first still to do, else the first), else on its own.
+  // Each change order's note under the line of its part (of those still to do, else of all); of two or
+  // more, the one at the place the note names; naming none of theirs (or no line of its part): on its own.
   const notes: WorkNote[] = [];
   for (const c of changed) {
-    const of = (d: Draft) => spotWords(partWords(d.ticketAs ?? d.title)) === c.part;
-    const at = titled.find((d) => of(d) && !d.struck) ?? titled.find(of);
-    if (at) at.changes = [...at.changes, c.note];
+    const of = titled.filter((d) => spotWords(partWords(d.ticketAs ?? d.title)) === spotWords(c.part));
+    const lines = of.some((d) => !d.struck) ? of.filter((d) => !d.struck) : of;
+    const spot = lines.length > 1 ? workSpot(c.part, c.note.words) : null;
+    const at = lines.length === 1 ? lines : spot ? lines.filter((d) => d.spot === spot) : [];
+    if (at.length === 1) at[0]!.changes = [...at[0]!.changes, c.note];
     else notes.push(c.note);
   }
   return { items: titled, notes };
@@ -407,6 +413,21 @@ export function spotMarkers(items: readonly WorkItem[]): Array<{ n: number; spot
   });
 }
 
+/** A legend chip's numbers: a run of three or more one after another as one ({ from: 1, to: 12 }), else each on its own. */
+export function numberRuns(numbers: readonly number[]): Array<{ from: number; to: number }> {
+  const runs: Array<{ from: number; to: number }> = [];
+  for (const n of numbers) {
+    const last = runs[runs.length - 1];
+    if (last && n === last.to + 1) last.to = n;
+    else runs.push({ from: n, to: n });
+  }
+  // A run of two reads better as two numbers ("1 2") than as "1–2".
+  return runs.flatMap((r) => (r.to - r.from === 1 ? [{ from: r.from, to: r.from }, { from: r.to, to: r.to }] : [r]));
+}
+
+/** The runs as a screen reader says them: "3", "1 and 2", "1 to 12 and 14". */
+export const runsInWords = (runs: ReadonlyArray<{ from: number; to: number }>) => runs.map((r) => (r.from === r.to ? `${r.from}` : `${r.from} to ${r.to}`)).join(' and ');
+
 // ---------------------------------------------------------------------------
 // Ticks on the phone
 // ---------------------------------------------------------------------------
@@ -452,13 +473,33 @@ export function staleWorkTickKeys(keys: readonly string[], ownerId: string, jobI
 // Safety, ask on arrival
 // ---------------------------------------------------------------------------
 
-/** Two-part spray foam (closed or open cell): never the single component foam of air sealing. */
-const SPRAY_FOAM = /\bspray(ed)? ?foam\b|\bclosed ?cell\b|\bopen ?cell\b|\bspf\b|\b(2|two) (part|component) foam\b/;
+/** Two-part spray foam, named so: closed or open cell, SPF, OCSF or CCSF, two-part foam. */
+const TWO_PART_FOAM = /\bclosed ?cell\b|\bopen ?cell\b|\bspf\b|\b(oc|cc)sf\b|\b(2|two) ?(part|component) (spray )?foam\b|\bspray(ed)? polyurethane\b/;
+/** "Spray foam": two-part foam as insulation, or the single component foam of a can as air sealing. */
+const SPRAY_FOAM = /\bspray(ed|ing)? ?foam(ed|ing)?\b/;
+/** The single component foam of a can. */
+const CANNED_FOAM = /\bcan(s|ned)?( of)?( spray)? foam\b|\bfoam (cans?|guns?)\b|\b(single|one|1) ?(part|component) foam\b|\bgreat stuff\b|\blow expansion\b/;
+/** What air sealing seals: where "spray foam" is the foam of a can. */
+const AIR_SEALING_WORDS = /\bair ?seal|\bseal(s|ed|ing)?\b|\bby ?pass(es)?\b|\btop plates?\b|\bpenetrations?\b|\bcaulk(s|ed|ing)?\b|\bweather ?strip/;
+
+/**
+ * A line of two-part spray foam (everyone out for 24 hours): one that names it (closed or open cell,
+ * SPF, two-part), or says "spray foam" as insulation: its part ("Spray Foam Walls"), or its words with no
+ * air sealing in them. Never an air-sealing line's foam (the single component foam of a can) unless it
+ * names closed or open cell.
+ */
+function twoPartFoam(i: WorkItem): boolean {
+  const part = i.ticketAs ?? i.title;
+  const text = spotWords(`${part} ${i.words ?? ''}`);
+  if (TWO_PART_FOAM.test(text)) return true;
+  if (!SPRAY_FOAM.test(text) || CANNED_FOAM.test(text) || isAirSealing(part, i.words) || i.spot === 'air_sealing') return false;
+  return SPRAY_FOAM.test(spotWords(part)) || !AIR_SEALING_WORDS.test(text);
+}
 const BLOWER_DOOR = /\bblower ?door\b/;
 const ASSISTED = /\bblower ?door assist(ed|s)?\b/;
 
 export interface SafetyRules {
-  /** Everyone and pets out during the foam work and for 24 hours after. */
+  /** Two-part spray foam: everyone and pets out during the foam work and for 24 hours after. */
   sprayFoam: boolean;
   /** The air sealing is blower door assisted, or a blower door test is on the job. */
   blowerDoor: 'assisted' | 'test' | null;
@@ -467,9 +508,10 @@ export interface SafetyRules {
 
 /** The safety rules the work calls for (a line taken off calls for none), and each area's hazards. */
 export function safetyRules(job: CrewJob, items: readonly WorkItem[], opts: { blowerDoorTest: boolean }): SafetyRules {
-  const text = items.filter((i) => !i.struck).map((i) => spotWords(`${i.title} ${i.words ?? ''}`));
+  const todo = items.filter((i) => !i.struck);
+  const text = todo.map((i) => spotWords(`${i.title} ${i.words ?? ''}`));
   return {
-    sprayFoam: text.some((t) => SPRAY_FOAM.test(t)),
+    sprayFoam: todo.some(twoPartFoam),
     blowerDoor: text.some((t) => ASSISTED.test(t)) ? 'assisted' : opts.blowerDoorTest || text.some((t) => BLOWER_DOOR.test(t)) ? 'test' : null,
     hazards: job.areas.filter((a) => a.hazards.length).map((a) => ({ area: a.name, hazards: a.hazards, disposition: a.hazardDisposition })),
   };

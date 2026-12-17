@@ -13,10 +13,10 @@
 // pay: the phone never gets them.
 //
 // On the field tech sheet the card is short (summary), as the owner approved it: for each proposal what
-// the work and add-ons come to, each take-off and rebate by name, the tax and the total, with every
-// state the full card has (a change order, "Not shown" for the office's only total, "Counted on the job
-// of ...", the card's total); every line at its price folded under one tap ("Each line at its price"),
-// since the work order lists the work with its prices.
+// the work and add-ons come to, each take-off, change order note and rebate by name, the tax and the
+// total, with every state the full card has (a change order, "Not shown" for the office's only total,
+// "Counted on the job of ...", the card's total); every line at its price folded under one tap ("Each
+// line at its price"), since the work order lists the work with its prices.
 import { Card, ChevronDown, Icon, Tag } from '@/components/daymark';
 import { formatMoney, num } from '@/lib/format';
 import type { SoldScopeLine } from '@/lib/jobs/crew';

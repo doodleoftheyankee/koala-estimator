@@ -2,7 +2,7 @@
 // wording of real tickets and proposals (made-up jobs), any case and spacing, and conservative: a line
 // that does not say where stays off the drawing.
 import { describe, expect, it } from 'vitest';
-import { SPOT_LABELS, WORK_SPOTS, workSpot, type WorkSpot } from './workSpots';
+import { PLACE_LABELS, SPOT_LABELS, WORK_SPOTS, isAirSealing, spotTitle, workSpot, type WorkSpot } from './workSpots';
 
 const cases: Array<[string, string | null, WorkSpot | null]> = [
   // The approved design's wording.
@@ -108,11 +108,86 @@ describe('workSpot', () => {
     expect(workSpot('Attic-Hatch Master', 'Install the zippered stair cover; foam-seal around the attic ladder and the attic floor if needed.')).toBe('attic_stairs');
   });
 
+  it('a hatch or an access is the attic stairs only at the attic: one to the crawl space, the basement or a bulkhead is that place, or off the drawing', () => {
+    expect(workSpot('Crawl Space Hatch Cover')).toBe('crawl_space');
+    expect(workSpot('Sales', 'Insulated crawl space access hatch cover')).toBe('crawl_space');
+    expect(workSpot('Basement Hatch', 'Weatherstrip the bulkhead hatch')).toBeNull();
+    expect(workSpot('Sales', 'Weatherstrip the bulkhead hatch')).toBeNull();
+    // At the attic, or naming no other place: the attic stairs, as before.
+    expect(workSpot('Garage attic hatch')).toBe('attic_stairs');
+    expect(workSpot('Sales', 'Weatherstrip the hatch')).toBe('attic_stairs');
+    expect(workSpot('Attic stairs', 'Weatherstrip the attic hatch')).toBe('attic_stairs');
+  });
+
+  it('stairs are the attic stairs only with the attic, a pull-down or a ladder; a stairway wall is a wall', () => {
+    expect(workSpot('Stairway Wall', 'Insulate the stairway wall to the attic')).toBe('walls');
+    expect(workSpot('Basement Stairs Wall Insulation')).toBe('basement_walls');
+    expect(workSpot('Sales', 'Weatherstrip the door at the top of the basement stairs')).toBeNull();
+    expect(workSpot('Stairs')).toBeNull();
+    expect(workSpot('Pull-down stairs', 'Insulated cover')).toBe('attic_stairs');
+    expect(workSpot('Sales', 'Zippered stair cover')).toBe('attic_stairs');
+    expect(workSpot('Sales', 'Weatherstrip the stairs to the attic')).toBe('attic_stairs');
+  });
+
+  it('a dryer, range hood or kitchen exhaust is never the bath fans', () => {
+    expect(workSpot('Dryer Exhaust Duct', 'Replace dryer exhaust duct to exterior')).toBeNull();
+    expect(workSpot('Kitchen Exhaust Vent', 'Extend range hood exhaust vent')).toBeNull();
+    expect(workSpot('Sales', 'Vent the range hood exhaust fan outside')).toBeNull();
+    // A line of both is still the bath fans'; an exhaust fan with nothing else said is a bath fan.
+    expect(workSpot('Sales', 'Vent the bath fan and the dryer to the outside')).toBe('bath_fan');
+    expect(workSpot('Exhaust fan', 'Vent to the soffit')).toBe('bath_fan');
+    // A roof hood is where a bath fan vents to: still the bath fans.
+    expect(workSpot('Sales', 'Vent the exhaust fan to a roof hood')).toBe('bath_fan');
+  });
+
+  it('insulation that names no place is never the feature it mentions in passing: only the one it insulates', () => {
+    expect(workSpot('Fiberglass Batts', 'R-38 batts with baffles 1050SQFT')).toBeNull();
+    expect(workSpot('Fiberglass', 'R-49 1050 sq ft, baffles included')).toBeNull();
+    expect(workSpot('Batts', 'R-30 plus the bath fan covers')).toBeNull();
+    // Insulating the feature itself: the feature.
+    expect(workSpot('Batts', 'Insulate the hatch cover')).toBe('attic_stairs');
+    expect(workSpot('Fiberglass Batts', 'Insulate the hatch cover with R-38 batts')).toBe('attic_stairs');
+  });
+
+  it('the basement with no walls named is off the drawing (never the basement walls)', () => {
+    expect(workSpot('Sales', 'Install a dehumidifier in the basement')).toBeNull();
+    expect(workSpot('Sales', 'Seal the supply and return ducts in the basement')).toBeNull();
+    expect(workSpot('Closed cell foam', 'Basement 400SQFT, walls 2 in')).toBe('basement_walls');
+    expect(workSpot('Spray Foam Walls', 'Basement 300SQFT')).toBe('basement_walls');
+  });
+
   it('never reads a place out of part of a word', () => {
     expect(workSpot('Upstairs hallway')).toBeNull();
     expect(workSpot('Trim work')).toBeNull();
     expect(workSpot('Prim and paint the walls')).toBe('walls');
     expect(workSpot('Fanfare')).toBeNull();
+  });
+
+  it("names a line by its spot only when the spot's name says what the work is", () => {
+    expect(spotTitle('Sales', 'Vent two bath fans to the back soffit')).toBe('Bath fans');
+    expect(spotTitle('Sales', 'Baffle the attic space at the eaves')).toBe('Baffles');
+    expect(spotTitle('Sales', 'Zippered stair cover')).toBe('Attic stairs');
+    expect(spotTitle('Sales', 'Air seal the attic floor')).toBe('Air sealing');
+    expect(spotTitle('Sales', 'Blow R-49 fiberglass in the attic')).toBe('Attic insulation');
+    // The attic's name says insulating it: never taking it out, ducts, a fan or a cleanup there.
+    expect(spotTitle('Sales', 'Remove the old insulation from the attic')).toBeNull();
+    expect(spotTitle('Sales', 'Seal the attic ductwork with mastic')).toBeNull();
+    expect(spotTitle('Sales', 'Install a solar attic fan')).toBeNull();
+    expect(spotTitle('Sales', 'Rodent cleanup and sanitize the attic')).toBeNull();
+    // A feature insulated, or at another place; a place's name, which says no work.
+    expect(spotTitle('Sales', 'Insulate the hatch cover')).toBeNull();
+    expect(spotTitle('Sales', 'Insulated crawl space access hatch cover')).toBeNull();
+    expect(spotTitle('Sales', 'Air seal the basement rim joists')).toBeNull();
+    expect(spotTitle('Sales', 'Closed cell foam on the basement rim joists')).toBeNull();
+    expect(spotTitle('Sales', 'Install a dehumidifier in the basement')).toBeNull();
+    expect(spotTitle('Sales', null)).toBeNull();
+  });
+
+  it('tells an air-sealing line by what it is, not by a foam it uses', () => {
+    expect(isAirSealing('Home Air Sealing', 'Seal top plates and penetrations with spray foam and caulk')).toBe(true);
+    expect(isAirSealing('Sales', 'Seal the bypasses with spray foam')).toBe(true);
+    expect(isAirSealing('Spray Foam Walls', 'Garage walls 300SQFT')).toBe(false);
+    expect(isAirSealing('Closed Cell 2" LP', 'Basement rim joists')).toBe(false);
   });
 
   it('labels every spot', () => {
@@ -123,5 +198,8 @@ describe('workSpot', () => {
     expect(SPOT_LABELS.attic_stairs).toBe('Attic stairs');
     expect(SPOT_LABELS.bath_fan).toBe('Bath fans');
     expect(SPOT_LABELS.baffles).toBe('Baffles');
+    // As a place only (two lines of one part told apart): the attic is the attic, the rest as the legend.
+    expect(PLACE_LABELS.attic).toBe('Attic');
+    for (const s of WORK_SPOTS.filter((x) => x !== 'attic')) expect(PLACE_LABELS[s]).toBe(SPOT_LABELS[s]);
   });
 });

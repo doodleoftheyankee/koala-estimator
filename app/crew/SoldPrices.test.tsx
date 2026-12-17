@@ -219,6 +219,24 @@ describe("the tech sheet's short Price and rebates (summary)", () => {
     expect(out).toMatch(/class="[^"]*text-save[^"]*"[^>]*>-\$1,100/);
   });
 
+  it("a change order's note at an amount (money it takes off) is its own row by name, in the green of savings, never in the work and add-ons", () => {
+    const note = line(70003, 'changed', 'Changed by a change order: Fiberglass', -300, { changed: true, quantity: null, unitPrice: null, description: 'R-38 in the attic instead of R-49' });
+    const prices: SoldPrices = { proposals: [head(70001, 2700), head(70003, -300, { sort: 2, title: 'Change order' })], countedOnJob: 2 };
+    const out = short([line(70001, 'work', 'Fiberglass', 2700), note], prices);
+    const t = sums(out);
+    expect(t).toContain('Change order Change order Changed by a change order: Fiberglass -$300 Total -$300');
+    expect(t).not.toMatch(/Change order Change order Work and add-ons/);
+    expect(out).toMatch(/class="[^"]*text-save[^"]*"[^>]*>-\$300/);
+    // A change order that adds work too: the work at its own figure, the note's money beside it (never netted in).
+    const both = sums(
+      short([line(70001, 'work', 'Fiberglass', 2700), note, line(70003, 'work', 'Sales', 150, { description: 'Baffle the eaves' })], {
+        ...prices,
+        proposals: [head(70001, 2700), head(70003, -150, { sort: 2, title: 'Change order' })],
+      }),
+    );
+    expect(both).toContain('Change order Change order Work and add-ons $150 Changed by a change order: Fiberglass -$300 Total -$150');
+  });
+
   it('every line at its price is still there, folded under one tap, with no second set of totals to read', () => {
     const out = short(LINES, PRICES);
     const folded = out.slice(out.indexOf('<details'));

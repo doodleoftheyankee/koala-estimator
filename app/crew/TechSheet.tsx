@@ -24,6 +24,8 @@ import {
   askOnArrival,
   isWorkDone,
   jobTruckLoad,
+  numberRuns,
+  runsInWords,
   safetyRules,
   sheetHeader,
   spotMarkers,
@@ -149,18 +151,20 @@ export function TechSheetView({
 
 const BAND_STYLE = { background: 'radial-gradient(120% 80% at 85% 0%, var(--band-glow) 0%, var(--band) 55%, var(--band-2) 100%)' };
 
-/** A number in a hi-vis circle (crossed out: grey), as on the drawing. */
-function NumberBadge({ n, struck = false, outline = false, size = 30 }: { n: number; struck?: boolean; outline?: boolean; size?: number }) {
+/** A number in a hi-vis circle (crossed out: grey), as on the drawing; a run of numbers ("1–12") in a pill of the same. */
+function NumberBadge({ n, to = n, struck = false, outline = false, size = 30 }: { n: number; to?: number; struck?: boolean; outline?: boolean; size?: number }) {
+  const run = to !== n;
   return (
     <span
       aria-hidden="true"
       className={cx(
         'gauge-m inline-flex shrink-0 items-center justify-center rounded-full border-solid text-[16px]',
+        run && 'px-2 whitespace-nowrap',
         struck ? 'border-2 border-line-strong bg-draft-fill text-ink-3' : outline ? 'border-2 border-on-band-2 text-on-band' : 'border-2 border-hivis-edge bg-hivis text-on-hivis',
       )}
-      style={{ width: size, height: size }}
+      style={run ? { minWidth: size, height: size } : { width: size, height: size }}
     >
-      {n}
+      {run ? `${n}–${to}` : n}
     </span>
   );
 }
@@ -187,14 +191,15 @@ export function SheetBand({
     else legend.push({ key: drawn ? `spot:${i.spot}` : i.key, numbers: [i.n], label: drawn && i.spot ? SPOT_LABELS[i.spot] : i.title, drawn });
   }
   return (
-    <header className="px-4 pt-5 pb-6 text-on-band lg:px-6" style={BAND_STYLE} data-testid="sheet-band">
+    // A section named by its heading, not a header: the job screen's Back bar is its one banner.
+    <section aria-labelledby="sheet-title" className="px-4 pt-5 pb-6 text-on-band lg:px-6" style={BAND_STYLE} data-testid="sheet-band">
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,540px)] lg:items-start lg:gap-8">
         <div>
           <span className="inline-flex rounded-2xl bg-logo-plate px-3.5 py-2">
             {/* eslint-disable-next-line @next/next/no-img-element -- a plain file the service worker keeps for no signal (next/image would ask the server) */}
             <img src={LOGO_SRC} alt="Koala Insulation" width={78} height={56} className="block h-14 w-auto" />
           </span>
-          <h1 className="mt-5 text-[34px] leading-[1.05] font-extrabold tracking-[-0.02em] text-on-band lg:text-[44px]">{header.title}</h1>
+          <h1 id="sheet-title" className="mt-5 text-[34px] leading-[1.05] font-extrabold tracking-[-0.02em] text-on-band lg:text-[44px]">{header.title}</h1>
           {header.subtitle ? <p className="mt-2 text-[17px] font-medium text-on-band-2 [overflow-wrap:anywhere]">{header.subtitle}</p> : null}
           <p className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1 text-[15.5px] font-medium text-on-band-2" data-testid="sheet-when">
             <span className="font-bold text-on-band">{header.day}</span>
@@ -214,23 +219,29 @@ export function SheetBand({
           <div className="mt-5 lg:mt-0">
             <HouseDrawing markers={markers} hot={hot} />
             <ul className="mt-3.5 flex flex-wrap gap-2" aria-label="Where the work is">
-              {legend.map((l) => (
-                <li key={l.key} className="flex max-w-full items-center gap-2 rounded-full bg-band-chip py-1.5 pr-3 pl-1.5 text-[15px] font-semibold text-on-band" data-legend={l.numbers.join(',')}>
-                  <span className="flex shrink-0 gap-1">
-                    {l.numbers.map((n) => (
-                      <NumberBadge key={n} n={n} outline={!l.drawn} size={26} />
-                    ))}
-                  </span>
-                  {l.numbers.length > 1 ? <span className="sr-only">{l.numbers.join(' and ')}: </span> : null}
-                  <span className="min-w-0 [overflow-wrap:anywhere]">{l.label}</span>
-                  {l.drawn ? null : <span className="sr-only">(not on the drawing)</span>}
-                </li>
-              ))}
+              {legend.map((l) => {
+                const runs = numberRuns(l.numbers);
+                return (
+                  // Soft corners, not a full round: a pill on one row, never a circle round a chip that wraps.
+                  <li key={l.key} className="flex max-w-full items-center gap-2 rounded-sheet bg-band-chip py-1.5 pr-3 pl-1.5 text-[15px] font-semibold text-on-band" data-legend={l.numbers.join(',')}>
+                    {/* The numbers in a column of their own, four badges wide at most, wrapping: the name keeps the rest of the chip. */}
+                    <span className="flex max-w-[7.25rem] shrink-0 flex-wrap gap-1" data-legend-numbers>
+                      {runs.map((r) => (
+                        <NumberBadge key={r.from} n={r.from} to={r.to} outline={!l.drawn} size={26} />
+                      ))}
+                    </span>
+                    {/* The numbers read aloud, one or several: the drawing is hidden, the legend is what ties a number to its place. */}
+                    <span className="sr-only">{runsInWords(runs)}: </span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{l.label}</span>
+                    {l.drawn ? null : <span className="sr-only">(not on the drawing)</span>}
+                  </li>
+                );
+              })}
             </ul>
           </div>
         ) : null}
       </div>
-    </header>
+    </section>
   );
 }
 

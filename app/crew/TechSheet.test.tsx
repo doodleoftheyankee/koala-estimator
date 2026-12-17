@@ -103,6 +103,8 @@ function render(j: CrewJob, opts: { ticks?: WorkTicks; dayTicks?: Ticks; blowerD
   );
 }
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&quot;/g, '"').replace(/&#x27;|&rsquo;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ');
+/** What a screen reader reads of a piece of the page: its text without what is aria-hidden (the number badges). */
+const spoken = (html: string) => text(html.replace(/<span aria-hidden="true"[^>]*>[^<]*<\/span>/g, '')).trim();
 const attrs = (html: string, name: string) => [...html.matchAll(new RegExp(`${name}="([^"]*)"`, 'g'))].map((m) => m[1]!.replace(/&quot;/g, '"'));
 /** The part of the page inside the element whose opening tag carries `marker` (to its matching close). */
 function section(html: string, marker: string): string {
@@ -144,6 +146,16 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
     // The legend: every line still to do, the one off the drawing outlined.
     expect(attrs(section(html, 'aria-label="Where the work is"'), 'data-legend')).toEqual(['1', '2', '3', '5']);
     expect(text(section(html, 'aria-label="Where the work is"'))).toContain('Tax Credit Paperwork (not on the drawing)');
+    // Each chip reads its numbers aloud, one number or several: the legend is what ties them to the house.
+    const chips = [...section(html, 'aria-label="Where the work is"').matchAll(/<li[\s\S]*?<\/li>/g)].map((m) => spoken(m[0]));
+    expect(chips).toEqual(['1: Attic insulation', '2: Air sealing', '3: Rim joists', '5: Tax Credit Paperwork (not on the drawing)']);
+  });
+
+  it('the band is a section named by its heading, never a second banner beside the Back bar', () => {
+    const band = section(html, 'data-testid="sheet-band"');
+    expect(band).toMatch(/^<section[^>]*aria-labelledby="sheet-title"/);
+    expect(band).toMatch(/<h1[^>]*id="sheet-title"[^>]*>Install sheet<\/h1>/);
+    expect(html).not.toMatch(/<header\b/);
   });
 
   it('names a spot once in the legend, with the numbers of every line on it', () => {
@@ -152,6 +164,29 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
     expect(attrs(legend, 'data-legend')).toEqual(['1,2', '3']);
     expect(text(legend)).toContain('1 2 1 and 2: Attic insulation');
     expect(text(legend).match(/Attic insulation/g)).toHaveLength(1);
+  });
+
+  it('a spot of many lines: a run of numbers as one badge, the numbers wrapping in a column of their own beside the place name', () => {
+    const attic = Array.from({ length: 12 }, (_, k) => priced(1, 'work', `Fiberglass zone ${k + 1}`, 100, `Blown fiberglass in the attic, zone ${k + 1}`));
+    const many = render(
+      job({
+        soldScope: [...attic, priced(1, 'work', 'Home Air Sealing', 100, 'Seal the attic bypasses'), priced(1, 'work', 'Fiberglass zone 13', 100, 'Blown fiberglass in the attic, zone 13')],
+        soldPrices: { ...PRICES, proposals: [{ ...PRICES.proposals[0]!, proposalId: 1 }] },
+      }),
+    );
+    const legend = section(many, 'aria-label="Where the work is"');
+    expect(attrs(legend, 'data-legend')).toEqual(['1,2,3,4,5,6,7,8,9,10,11,12,14', '13']);
+    const chip = section(legend, 'data-legend="1,2,3,4,5,6,7,8,9,10,11,12,14"');
+    // Two badges, not thirteen: 1–12, then 14.
+    expect([...chip.matchAll(/<span aria-hidden="true"[^>]*>([^<]*)<\/span>/g)].map((m) => m[1])).toEqual(['1–12', '14']);
+    expect(spoken(chip)).toBe('1 to 12 and 14: Attic insulation');
+    // The numbers wrap in a column of their own, never wider than four badges; the name has the rest of the chip.
+    const numbers = /<span class="([^"]*)"[^>]*data-legend-numbers/.exec(chip)![1]!;
+    expect(numbers).toMatch(/\bflex-wrap\b/);
+    expect(numbers).toMatch(/\bmax-w-\[/);
+    // A chip that wraps keeps soft corners (a pill on one row): never a circle around a stacked name.
+    expect(/^<li class="([^"]*)"/.exec(chip)![1]).toMatch(/\brounded-sheet\b/);
+    expect(/^<li class="([^"]*)"/.exec(chip)![1]).not.toMatch(/\brounded-full\b/);
   });
 
   it('the work order: each line with its words, how much and its price; a done box on each line to do', () => {

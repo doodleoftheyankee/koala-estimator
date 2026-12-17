@@ -10,7 +10,9 @@ import {
   askOnArrival,
   isWorkDone,
   jobTruckLoad,
+  numberRuns,
   readWorkTicks,
+  runsInWords,
   safetyRules,
   sheetHeader,
   sheetJob,
@@ -163,6 +165,17 @@ describe('the work order from what was sold in ServiceMinder', () => {
     ]);
   });
 
+  it("a legend chip's numbers: a run of three or more as one, said aloud as a run; one or two each on its own", () => {
+    const twelve = Array.from({ length: 12 }, (_, k) => k + 1);
+    expect(numberRuns([...twelve, 14])).toEqual([{ from: 1, to: 12 }, { from: 14, to: 14 }]);
+    expect(runsInWords(numberRuns([...twelve, 14]))).toBe('1 to 12 and 14');
+    expect(numberRuns([1, 2])).toEqual([{ from: 1, to: 1 }, { from: 2, to: 2 }]);
+    expect(runsInWords(numberRuns([1, 2]))).toBe('1 and 2');
+    expect(runsInWords(numberRuns([3]))).toBe('3');
+    expect(numberRuns([1, 3, 4, 5, 9])).toEqual([{ from: 1, to: 1 }, { from: 3, to: 5 }, { from: 9, to: 9 }]);
+    expect(numberRuns([])).toEqual([]);
+  });
+
   it('a job cached before prices came: the same lines, no amount', () => {
     const older = workItems(job({ soldScope: [line('Fiberglass', 'Install fiberglass blown-in to R-49 1050SQFT'), line('Taken off: Closed Cell 2" LP', 'Crawl space walls 210SQFT', { takenOff: true })] }));
     expect(older.map((i) => [i.n, i.title, i.price, i.struck])).toEqual([
@@ -229,6 +242,52 @@ describe('the work order from what was sold in ServiceMinder', () => {
     // Two lines on one spot under a generic part: each by its own words.
     const twins = workItems(job({ soldScope: [line('Sales', 'Baffle the north eaves'), line('Sales', 'Baffle the south eaves')] }));
     expect(twins.map((i) => i.title)).toEqual(['Baffle the north eaves', 'Baffle the south eaves']);
+  });
+
+  it("a catch-all line takes its spot's name only when that name says what the work is; else its own words", () => {
+    const titled = (words: string) => workItems(job({ soldScope: [line('Fiberglass', 'Install fiberglass blown-in to R-49 1050SQFT'), line('Sales', words)] })).map((i) => [i.title, i.ticketAs, i.spot]);
+    expect(titled('Remove the old insulation from the attic')).toEqual([
+      ['Fiberglass', null, 'attic'],
+      ['Remove the old insulation from the attic', 'Sales', 'attic'],
+    ]);
+    expect(titled('Seal the attic ductwork with mastic')[1]).toEqual(['Seal the attic ductwork with mastic', 'Sales', 'attic']);
+    expect(titled('Install a solar attic fan')[1]).toEqual(['Install a solar attic fan', 'Sales', 'attic']);
+    expect(titled('Rodent cleanup and sanitize the attic')[1]).toEqual(['Rodent cleanup and sanitize the attic', 'Sales', 'attic']);
+    expect(titled('Install a dehumidifier in the basement')[1]).toEqual(['Install a dehumidifier in the basement', 'Sales', null]);
+    expect(titled('Seal the supply and return ducts in the basement')[1]).toEqual(['Seal the supply and return ducts in the basement', 'Sales', null]);
+    expect(titled('Insulated crawl space access hatch cover')[1]).toEqual(['Insulated crawl space access hatch cover', 'Sales', 'crawl_space']);
+    // The spot's name when it does say what the work is.
+    expect(workItems(job({ soldScope: [line('Sales', 'Blow R-49 fiberglass in the attic 1000SQFT')] }))[0]).toMatchObject({ title: 'Attic insulation', ticketAs: 'Sales' });
+    expect(workItems(job({ soldScope: [line('Sales', 'Air seal the attic floor')] }))[0]).toMatchObject({ title: 'Air sealing', ticketAs: 'Sales' });
+    // Two lines of one part (the part says what): told apart by the place alone.
+    const removal = workItems(
+      job({ soldScope: [line('Insulation Removal and Disposal', 'Remove the old attic insulation 1050SQFT'), line('Insulation Removal and Disposal', 'Remove the old insulation over the garage 300SQFT')] }),
+    );
+    expect(removal.map((i) => [i.title, i.ticketAs])).toEqual([
+      ['Attic', 'Insulation Removal and Disposal'],
+      ['Garage', 'Insulation Removal and Disposal'],
+    ]);
+  });
+
+  it("a change order's note about one of two lines of a part goes under the line it names; naming neither, under the work order", () => {
+    const two = [
+      priced(1, 'work', 'Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT', { quantity: 130 }),
+      priced(1, 'work', 'Closed Cell 2" LP', 1200, 'Closed cell foam on the crawl space walls 210SQFT', { quantity: 210 }),
+    ];
+    const note = priced(2, 'changed', 'Changed by a change order: Closed Cell 2" LP', -400, 'Crawl space walls 1 in instead of 2 in', { quantity: null, changed: true });
+    const named = workOrder(job({ soldScope: [...two, note] }));
+    expect(named.flatMap((g) => g.items).map((i) => [i.n, i.title, i.changes.map((c) => c.words)])).toEqual([
+      [1, 'Rim joists', []],
+      [2, 'Crawl space', ['Crawl space walls 1 in instead of 2 in']],
+    ]);
+    expect(named.flatMap((g) => g.notes)).toEqual([]);
+    // A note that names neither line's place: the work order's note, never under the first line.
+    const vague = workOrder(job({ soldScope: [...two, { ...note, description: '1 in instead of 2 in' }] }));
+    expect(vague.flatMap((g) => g.items).map((i) => i.changes.length)).toEqual([0, 0]);
+    expect(vague.flatMap((g) => g.notes).map((n) => n.words)).toEqual(['1 in instead of 2 in']);
+    // One line of the part still to do (the other taken off): under it, as before.
+    const one = workItems(job({ soldScope: [two[0]!, { ...two[1]!, kind: 'removed' }, { ...note, description: '1 in instead of 2 in' }] }));
+    expect(one.map((i) => i.changes.length)).toEqual([1, 0]);
   });
 
   it('a proposal sold on its service line alone is a line of work at its price', () => {
@@ -355,6 +414,24 @@ describe('safety', () => {
     expect(safetyRules(can, workItems(can), { blowerDoorTest: false }).sprayFoam).toBe(false);
     const koala = job({ areas: [RIM] });
     expect(safetyRules(koala, workItems(koala), { blowerDoorTest: false }).sprayFoam).toBe(true);
+  });
+
+  it('never for air sealing with canned spray foam; for two-part foam on any line, and a spray foam line that is insulation', () => {
+    const foam = (...lines: SoldScopeLine[]) => {
+      const j = job({ soldScope: lines });
+      return safetyRules(j, workItems(j), { blowerDoorTest: false }).sprayFoam;
+    };
+    const blown = line('Fiberglass', 'Install fiberglass blown-in to R-49 1050SQFT');
+    expect(foam(line('Home Air Sealing', 'Seal top plates and penetrations with spray foam and caulk'), blown)).toBe(false);
+    expect(foam(line('Sales', 'Spray foam around the attic penetrations (canned foam)'), blown)).toBe(false);
+    expect(foam(line('Sales', 'Spray foam around the attic penetrations'), blown)).toBe(false);
+    expect(foam(line('Sales', 'Seal the bypasses with spray foam'))).toBe(false);
+    // Two-part foam, however the line says it.
+    expect(foam(line('Spray Foam Walls', 'Garage walls 300SQFT'))).toBe(true);
+    expect(foam(line('Sales', 'Spray foam the garage ceiling 3 in'))).toBe(true);
+    expect(foam(line('Home Air Sealing', 'Closed cell foam at the rim joists'))).toBe(true);
+    expect(foam(line('Sales', 'Two-part foam on the rim joists'))).toBe(true);
+    expect(foam(line('OCSF', 'Roof deck 5.5 in'))).toBe(true);
   });
 
   it('no spray foam rule once the foam is taken off', () => {
