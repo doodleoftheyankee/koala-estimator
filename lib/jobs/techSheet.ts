@@ -1,7 +1,8 @@
 // The field tech sheet: the crew's job screen (app/crew/JobDetail.tsx), worked out from the crew's own
 // copy of the job, so it opens with no signal. What it shows, top to bottom:
-//  - the header: "Install sheet" (a return visit says so), the service and the town, the day, the
-//    arrival time and window (the booking for today on a job of several days);
+//  - the header: "Install sheet" (a return visit says so), the service and the town, the day (and the
+//    day planned, apart from a completed or started job's), the arrival time and window (the booking for
+//    today on a job of several days);
 //  - the house drawing's markers, numbered like the work order (lib/jobs/workSpots.ts says where);
 //  - "ask on arrival": the lines of the notes and the flash message that ask something at the door
 //    (a question, "ask", "find out", a check with the customer; never "do not ask", nor the customer's
@@ -19,7 +20,8 @@
 //    "Bath fans", else its words), one under a part two lines share by its place ("Rim joists"); each
 //    says what the ticket calls it. A change order's note goes under the line of its part (of two, the
 //    one at the place it names; naming neither, under the work order);
-//  - the safety rules the work calls for (two-part spray foam, the blower door) and each area's hazards.
+//  - the safety rules the work calls for (two-part spray foam, the blower door; never what a line rules
+//    out, "no spray foam", "blower door test not included") and each area's hazards.
 // A job of several bookings reads the words of its own bookings only (as the booking card does), never
 // the shown booking's when that is another crew's.
 // Each line's "done" tick is kept on the phone per person and job (crewDb meta, workTicksKey), like the
@@ -33,7 +35,7 @@ import { dayLabel, nyDate } from './dates';
 import { blowerDoorKitLine, bookedPartsOn, dayLoadList, isBookedOnly, jobLoadList, needsBlowerDoorKit, siteDays, splitDaysText, type EquipmentLine, type LoadLine } from './loadList';
 import { JOB_STATUSES } from './status';
 import { QUANTITY_IN_WORDS, scopeQuantity } from '@/lib/proposals/scope';
-import { PLACE_LABELS, isAirSealing, spotTitle, spotWords, workSpot, type WorkSpot } from './workSpots';
+import { PLACE_LABELS, clauses, isAirSealing, spotTitle, spotWords, workSpot, type WorkSpot } from './workSpots';
 
 // ---------------------------------------------------------------------------
 // A job as the phone has it, whatever app cached it
@@ -225,28 +227,38 @@ const partWords = (part: string) => part.replace(TAKEN_OFF_PART, '').replace(CHA
 /**
  * The change orders' take-off lines that say again a line of work the card lists as taken off whole
  * (removed), by their place in the lines: the take-off is that line, said once (crossed out, at its own
- * price), never a line of its own. A take-off's line is one of its part taken off whole: the only one,
- * else the one at its amount, else the one at the place its words name. A take-off with none (part of a
- * line taken off, the line still to do; a copy an older app keeps, with no removed lines) is its own.
+ * price), never a line of its own. A take-off's line is one of its part taken off whole, at its amount
+ * to the cent (the server lists a line as taken off whole only when a take-off fits it so): first every
+ * take-off at its amount, whatever order the lines come in, then the rest, those with no amount to tell
+ * (a copy cached before prices), each the only line of its part left, else the one at the place its words
+ * name. A take-off with none (part of a line taken off, the line still to do; a copy an older app keeps,
+ * with no removed lines) is its own, never hidden on a line another take-off took off whole.
  */
 function takeOffsOfRemoved(lines: readonly SoldScopeLine[]): Set<number> {
   const said = new Set<number>();
   const used = new Set<number>();
-  lines.forEach((l, i) => {
-    if (kindOf(l) !== 'taken_off') return;
-    const part = spotWords(partWords(l.part));
-    const of = lines.flatMap((r, j) => (!used.has(j) && kindOf(r) === 'removed' && spotWords(r.part) === part ? [{ r, j }] : []));
-    const amount = typeof l.lineTotal === 'number' ? l.lineTotal : null;
-    const spot = workSpot(partWords(l.part), l.description);
-    const line =
-      of.length === 1
-        ? of[0]
-        : (of.find(({ r }) => amount !== null && typeof r.lineTotal === 'number' && Math.abs(r.lineTotal + amount) < 0.005) ??
-          (spot ? of.find(({ r }) => workSpot(r.part, r.description) === spot) : undefined));
+  const amountOf = (l: SoldScopeLine) => (typeof l.lineTotal === 'number' && Number.isFinite(l.lineTotal) ? l.lineTotal : null);
+  const offs = lines.flatMap((l, i) => (kindOf(l) === 'taken_off' ? [{ l, i, part: spotWords(partWords(l.part)), amount: amountOf(l) }] : []));
+  const removedOf = (part: string) => lines.flatMap((r, j) => (!used.has(j) && kindOf(r) === 'removed' && spotWords(r.part) === part ? [{ r, j }] : []));
+  const take = (i: number, line: { j: number } | undefined) => {
     if (!line) return;
     used.add(line.j);
     said.add(i);
-  });
+  };
+  // At its amount: the line it fits whole (of two alike, the one at the place it names).
+  for (const { l, i, part, amount } of offs) {
+    if (amount === null) continue;
+    const fit = removedOf(part).filter(({ r }) => amountOf(r) !== null && Math.abs(amountOf(r)! + amount) < 0.005);
+    const spot = fit.length > 1 ? workSpot(partWords(l.part), l.description) : null;
+    take(i, (spot ? fit.find(({ r }) => workSpot(r.part, r.description) === spot) : undefined) ?? fit[0]);
+  }
+  // No amount to tell by, on the take-off or on its part's lines: the only one left, else the one at its place.
+  for (const { l, i, part, amount } of offs) {
+    if (said.has(i)) continue;
+    const of = removedOf(part).filter(({ r }) => amount === null || amountOf(r) === null);
+    const spot = workSpot(partWords(l.part), l.description);
+    take(i, of.length === 1 ? of[0] : spot ? of.find(({ r }) => workSpot(r.part, r.description) === spot) : undefined);
+  }
   return said;
 }
 
@@ -530,16 +542,47 @@ const CANNED_FOAM = /\bcan(s|ned)?( of)?( spray)? foam\b|\bfoam (cans?|guns?)\b|
 const AIR_SEALING_WORDS = /\bair ?seal|\bseal(s|ed|ing)?\b|\bby ?pass(es)?\b|\btop plates?\b|\bpenetrations?\b|\bcaulk(s|ed|ing)?\b|\bweather ?strip/;
 
 /**
+ * Words right before a thing that rule it out: "no spray foam", "customer declined the blower door test",
+ * "batts instead of closed cell", "do not run a blower door test" (only small words between).
+ */
+const RULES_OUT_NEXT = new RegExp(
+  String.raw`\b(no|not|never|without|except|excluding|exclude[sd]?|declined?|declines|refused|instead of|rather than|in lieu of|in place of|don t|doesn t|won t|didn t)` +
+    String.raw`( (the|a|an|any|more|additional|extra|optional|need|needs|needed|for|of|to|use|using|install|installing|do|doing|run|running|include|including|perform|performing|add|adding|want|wants|wanted))*$`,
+);
+/** Words right after a thing that rule it out: "blower door test not included", "spray foam by others", "blower door test: not included". */
+const RULED_OUT_AFTER =
+  /^((test|tests|testing|foam|work|insulation|is|are|was|will|be|to|has|been|being|done|quoted|priced|handled|provided|installed) )*(not included|not part|not needed|not required|not in (the )?(scope|price|contract|quote)|by others|excluded|declined|separately|n a)\b/;
+
+/**
+ * Whether a line says a thing (re) as work it does: its part or a clause of its words names it, and not
+ * only to rule it out ("no spray foam", "instead of closed cell", "customer declined the blower door
+ * test", "blower door test not included", "spray foam by others"). A "no" about something else beside it
+ * ("closed cell foam with no gaps", "closed cell foam, fiberglass not included") leaves it said.
+ */
+function saysWork(part: string, words: string | null, re: RegExp): boolean {
+  const said = [spotWords(part), ...clauses(words)];
+  const every = new RegExp(re.source, 'g');
+  return said.some((c, k) =>
+    [...c.matchAll(every)].some((m) => {
+      const before = c.slice(0, m.index).trim();
+      // What follows it in its clause, then the next clause ("Blower door test: not included").
+      const after = `${c.slice(m.index + m[0].length).trim()} ${said[k + 1] ?? ''}`.trim();
+      return !RULES_OUT_NEXT.test(before) && !RULED_OUT_AFTER.test(after);
+    }),
+  );
+}
+
+/**
  * A line of two-part spray foam (everyone out for 24 hours): one that names it (closed or open cell,
  * SPF, two-part), or says "spray foam" as insulation: its part ("Spray Foam Walls"), or its words with no
  * air sealing in them. Never an air-sealing line's foam (the single component foam of a can) unless it
- * names closed or open cell.
+ * names closed or open cell, nor foam the line rules out ("no spray foam", "batts instead of closed cell").
  */
 function twoPartFoam(i: WorkItem): boolean {
   const part = i.ticketAs ?? i.title;
   const text = spotWords(`${part} ${i.words ?? ''}`);
-  if (TWO_PART_FOAM.test(text)) return true;
-  if (!SPRAY_FOAM.test(text) || CANNED_FOAM.test(text) || isAirSealing(part, i.words) || i.spot === 'air_sealing') return false;
+  if (saysWork(part, i.words, TWO_PART_FOAM)) return true;
+  if (!saysWork(part, i.words, SPRAY_FOAM) || CANNED_FOAM.test(text) || isAirSealing(part, i.words) || i.spot === 'air_sealing') return false;
   return SPRAY_FOAM.test(spotWords(part)) || !AIR_SEALING_WORDS.test(text);
 }
 const BLOWER_DOOR = /\bblower ?door\b/;
@@ -553,13 +596,13 @@ export interface SafetyRules {
   hazards: Array<{ area: string; hazards: string[]; disposition: string | null }>;
 }
 
-/** The safety rules the work calls for (a line taken off calls for none), and each area's hazards. */
+/** The safety rules the work calls for (a line taken off, or words that rule the thing out, call for none), and each area's hazards. */
 export function safetyRules(job: CrewJob, items: readonly WorkItem[], opts: { blowerDoorTest: boolean }): SafetyRules {
   const todo = items.filter((i) => !i.struck);
-  const text = todo.map((i) => spotWords(`${i.title} ${i.words ?? ''}`));
+  const says = (re: RegExp) => todo.some((i) => saysWork(i.title, i.words, re));
   return {
     sprayFoam: todo.some(twoPartFoam),
-    blowerDoor: text.some((t) => ASSISTED.test(t)) ? 'assisted' : opts.blowerDoorTest || text.some((t) => BLOWER_DOOR.test(t)) ? 'test' : null,
+    blowerDoor: says(ASSISTED) ? 'assisted' : opts.blowerDoorTest || says(BLOWER_DOOR) ? 'test' : null,
     hazards: job.areas.filter((a) => a.hazards.length).map((a) => ({ area: a.name, hazards: a.hazards, disposition: a.hazardDisposition })),
   };
 }
@@ -641,6 +684,8 @@ export interface SheetHeader {
   service: string | null;
   /** "Today · 1 day", "Tomorrow · 1.5 days", "Fri, Dec 11 + Mon, Dec 14", "Completed Today". */
   day: string;
+  /** The days the job was planned for ("Today · 1 day"), whatever it says now (started, completed); null: no date. */
+  planned: string | null;
   /** "8:15 AM": the booking's start for today (or the next booked day). */
   arrive: string | null;
   /** "Today at 8:15 AM". */
@@ -665,13 +710,13 @@ export function sheetHeader(job: CrewJob, today: string): SheetHeader {
   const booked = b?.service.trim() || null;
   const service = booked || job.soldPrices?.proposals.find((p) => p.serviceName)?.serviceName || job.areas.map((a) => a.name).join(' · ') || null;
   const town = job.address.city.trim() || null;
+  // The planned days as written (half days too), as the job list says them.
+  const d = job.scheduledDays;
+  const planned = job.scheduledStart ? (splitDaysText(job, today) ?? `${dayLabel(job.scheduledStart, today)}${d ? ` · ${num(d, 1)} day${d === 1 ? '' : 's'}` : ''}`) : null;
   let day: string;
   if (job.status === 'completed' && job.completedAt) day = `Completed ${dayLabel(nyDate(job.completedAt), today)}`;
-  else if (job.scheduledStart) {
-    // The planned days as written (half days too), as the job list says them.
-    const d = job.scheduledDays;
-    day = splitDaysText(job, today) ?? `${dayLabel(job.scheduledStart, today)}${d ? ` · ${num(d, 1)} day${d === 1 ? '' : 's'}` : ''}`;
-  } else if (job.status === 'in_progress' && job.startedAt) day = `Started ${dayLabel(nyDate(job.startedAt), today)}`;
+  else if (planned) day = planned;
+  else if (job.status === 'in_progress' && job.startedAt) day = `Started ${dayLabel(nyDate(job.startedAt), today)}`;
   else day = 'Not scheduled yet';
   const at = b?.startsAt && Number.isFinite(Date.parse(b.startsAt)) ? b.startsAt : null;
   return {
@@ -679,6 +724,7 @@ export function sheetHeader(job: CrewJob, today: string): SheetHeader {
     subtitle: [service, town].filter(Boolean).join(', ') || null,
     service: booked,
     day,
+    planned,
     arrive: at ? formatTime(at) : null,
     arriveDay: at ? `${dayLabel(nyDate(at), today)} at ${formatTime(at)}` : null,
     window: b?.timeframe?.trim() || null,

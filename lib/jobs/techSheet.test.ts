@@ -212,6 +212,45 @@ describe('the work order from what was sold in ServiceMinder', () => {
     expect(workProgress(part, {})).toEqual({ done: 0, total: 2 });
   });
 
+  it('a take-off of part of a line listed before the whole take-off of another: each said, the partial one never hidden on the line taken off whole (review round 5)', () => {
+    const rim = priced(1, 'work', 'Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT');
+    const crawl = priced(1, 'removed', 'Closed Cell 2" LP', 1200, 'Closed cell foam on the crawl space walls 210SQFT');
+    const off = (amount: number, words: string) => priced(2, 'taken_off', 'Taken off: Closed Cell 2" LP', amount, words, { takenOff: true });
+    const partial = off(-200, 'Take off 40LNFT of the rim joists');
+    const whole = off(-1200, 'Take off: closed cell foam on the crawl space walls 210SQFT');
+    const prices: SoldPrices = {
+      proposals: [
+        { proposalId: 1, sort: 0, title: 'Basement', serviceName: null, servicePrice: 0, tax: 0, total: 600, countedHere: true, countedOnDay: null },
+        { proposalId: 2, sort: 2, title: 'Change order', serviceName: null, servicePrice: 0, tax: 0, total: -1400, countedHere: true, countedOnDay: null },
+      ],
+      countedOnJob: 2,
+    };
+    const expected = [
+      [1, 'work', 600, 'Closed cell foam on the basement rim joists 130LNFT'],
+      [null, 'removed', 1200, 'Closed cell foam on the crawl space walls 210SQFT'],
+      [null, 'taken_off', -200, 'Take off 40LNFT of the rim joists'],
+    ];
+    // Either order: the whole take-off is the crawl space walls' line, the partial one its own crossed-out line.
+    for (const order of [[rim, crawl, partial, whole], [rim, crawl, whole, partial]]) {
+      expect(workItems(job({ soldScope: order, soldPrices: prices })).map((i) => [i.n, i.kind, i.price, i.words])).toEqual(expected);
+    }
+    // The same on lines of one part with no place words: the take-off at its amount, never the lone removed line at another.
+    const attic = [
+      priced(1, 'removed', 'Attic', 1000, 'Blow R-49 fiberglass over the attic floor'),
+      priced(1, 'work', 'Attic', 600, 'Air seal attic top plates'),
+      priced(2, 'taken_off', 'Attic', -300, 'Reduce air sealing by half', { takenOff: true }),
+      priced(2, 'taken_off', 'Attic', -1000, 'Remove the blown fiberglass', { takenOff: true }),
+    ];
+    expect(workItems(job({ soldScope: attic, soldPrices: prices })).map((i) => [i.n, i.kind, i.price])).toEqual([
+      [null, 'removed', 1000],
+      [1, 'work', 600],
+      [null, 'taken_off', -300],
+    ]);
+    // A copy cached before prices (no amounts): the lone removed line of its part, as before.
+    const bare = (l: SoldScopeLine): SoldScopeLine => ({ part: l.part, quantity: l.quantity, description: l.description, kind: l.kind, ...(l.takenOff ? { takenOff: true as const } : {}) });
+    expect(workItems(job({ soldScope: [rim, crawl, whole].map(bare) })).map((i) => i.kind)).toEqual(['work', 'removed']);
+  });
+
   it("a change order's words beside the work are a note under the line they change: never numbered, ticked or on the drawing", () => {
     const j = job({
       soldScope: [
@@ -531,6 +570,36 @@ describe('safety', () => {
     expect(safetyRules(plain, workItems(plain), { blowerDoorTest: false }).blowerDoor).toBeNull();
   });
 
+  it('never for what a line rules out: "no spray foam", "instead of closed cell", "declined", "not included", "by others" (review round 5)', () => {
+    const rules = (part: string, words: string) => {
+      const j = job({ soldScope: [line(part, words)] });
+      return safetyRules(j, workItems(j), { blowerDoorTest: false });
+    };
+    expect(rules('Fiberglass', 'Blow fiberglass to R-49 in attic, no spray foam').sprayFoam).toBe(false);
+    expect(rules('Rim Joist', 'Fiberglass batts at rim joists instead of closed cell').sprayFoam).toBe(false);
+    expect(rules('Attic Insulation', 'Customer declined spray foam; blow cellulose R-49').sprayFoam).toBe(false);
+    expect(rules('Sales', 'Batts rather than open cell foam').sprayFoam).toBe(false);
+    expect(rules('Wall Insulation', 'Dense pack cellulose. Spray foam by others.').sprayFoam).toBe(false);
+    for (const words of [
+      'Seal the attic bypasses and top plates. Blower door test not included.',
+      'Seal the attic bypasses and top plates (no blower door test)',
+      'Seal the attic bypasses. Blower door test by others.',
+      'Seal the attic bypasses; customer declined blower door test',
+      'Seal the attic bypasses. Blower door test: not included',
+      'Seal the attic bypasses. Do not run a blower door test.',
+    ]) {
+      expect(rules('Home Air Sealing', words).blowerDoor, words).toBeNull();
+    }
+    // What the line does say still calls for its rule, a "no" about something else beside it or not.
+    expect(rules('Rim Joist', 'Closed cell foam instead of fiberglass batts').sprayFoam).toBe(true);
+    expect(rules('Rim Joist', 'Closed cell foam on the rim joists with no gaps').sprayFoam).toBe(true);
+    expect(rules('Sales', 'Closed cell foam, fiberglass not included').sprayFoam).toBe(true);
+    expect(rules('Sales', 'No batts; open cell foam 5.5 in').sprayFoam).toBe(true);
+    expect(rules('Spray Foam Walls', 'Garage walls 300SQFT, no access issues').sprayFoam).toBe(true);
+    expect(rules('Home Air Sealing', 'Blower door assisted air sealing, no ladder needed').blowerDoor).toBe('assisted');
+    expect(rules('Home Air Sealing', 'Seal the bypasses, blower door test in and out').blowerDoor).toBe('test');
+  });
+
   it("lists each area's hazards", () => {
     const j = job({ areas: [AREA, RIM] });
     expect(safetyRules(j, workItems(j), { blowerDoorTest: false }).hazards).toEqual([{ area: 'Main attic', hazards: ['Knob and tube wiring'], disposition: 'Electrician cleared it.' }]);
@@ -604,10 +673,19 @@ describe('the header', () => {
       subtitle: 'Residential Retrofit, Sampleton',
       service: 'Residential Retrofit',
       day: 'Today · 1 day',
+      planned: 'Today · 1 day',
       arrive: '8:15 AM',
       arriveDay: 'Today at 8:15 AM',
       window: '8:00 AM - 9:00 AM',
     });
+  });
+
+  it('the planned day apart from what the job says now: a completed or started job keeps the day it was planned for, or none (review round 5)', () => {
+    const done = job({ areas: [AREA], status: 'completed', startedAt: '2026-12-10T13:00:00Z', completedAt: '2026-12-10T20:30:00Z' });
+    expect(sheetHeader(done, TODAY)).toMatchObject({ day: 'Completed Today', planned: 'Today · 1 day', arriveDay: null });
+    const started = job({ areas: [AREA], status: 'in_progress', scheduledStart: null, scheduledDays: null, startedAt: '2026-12-10T13:00:00Z' });
+    expect(sheetHeader(started, TODAY)).toMatchObject({ day: 'Started Today', planned: null, arriveDay: null });
+    expect(sheetHeader(job({ scheduledStart: null, scheduledDays: null }), TODAY)).toMatchObject({ day: 'Not scheduled yet', planned: null });
   });
 
   it('the planned days as written, as the job list says them (half days too)', () => {
@@ -723,6 +801,9 @@ describe("the truck's load for the job", () => {
     expect(blowerDoorKit(assisted, [{ kind: 'test_out' }], '12 Sample Ct')).toBeNull();
     expect(blowerDoorKit(job({ soldScope: [line('Fiberglass', 'Attic')] }), [], '12 Sample Ct')).toBeNull();
     expect(blowerDoorKit(job({ soldScope: [line('Blower Door Test', null, { kind: 'removed' })] }), [], '12 Sample Ct')).toBeNull();
+    // A line that rules the test out puts no kit on the truck, nor on the day's Load list, which asks the same (review round 5).
+    expect(blowerDoorKit(job({ soldScope: [line('Home Air Sealing', 'Seal the attic bypasses and top plates. Blower door test not included.')] }), [], '12 Sample Ct')).toBeNull();
+    expect(blowerDoorKit(job({ soldScope: [line('Home Air Sealing', 'Seal the attic bypasses (customer declined blower door test)')] }), [], '12 Sample Ct')).toBeNull();
   });
 
   it('a completed job: its materials, no ticks', () => {

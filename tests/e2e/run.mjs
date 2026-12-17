@@ -6988,9 +6988,10 @@ step('tech sheet: a job a phone cached with an older app (no booking, no notes, 
   check(await fitsPhone(cpg), 'and it fits a 390 px phone');
   await cpg.screenshot({ path: SHOTS + '72-crew-tech-sheet-older-copy.png', fullPage: true });
   // A customer whose first name is one long word (a company's), and air sealing the ticket says is blower
-  // door assisted, with no reading on the job: Directions and Call each keep to their half of the row, the
-  // name wrapping inside its button, on a phone and beside the work order at 1024 px; and the blower door
-  // kit goes on the truck (Safety asks for readings).
+  // door assisted, with no reading on the job: Directions and Call side by side where each has room, else
+  // one above the other; a long first name is cut short inside its button (the button's name reads it in
+  // full), on a phone and beside the work order at 1024 px; and the blower door kit goes on the truck
+  // (Safety asks for readings).
   const callFits = () => cpg.evaluate(() => {
     const links = [...document.querySelectorAll('[data-testid=sheet-job] a[href]')];
     const call = links.find((a) => /^tel:/.test(a.getAttribute('href')));
@@ -7044,6 +7045,81 @@ step('tech sheet: a job a phone cached with an older app (no booking, no notes, 
   check((await cpg.locator('[data-rule="blower-door"]').innerText()).includes('blower door assisted'), 'Safety: the air sealing is blower door assisted, take readings');
   const kit = cpg.getByTestId('load-truck').getByRole('checkbox', { name: /^Blower door kit \(for the air sealing at / });
   check((await kit.count()) === 1, `and Load the truck lists the blower door kit for it, with no reading on the job (${(await cpg.getByTestId('load-truck').innerText()).replace(/\s+/g, ' ')})`);
+  // Review round 5: the phone's copy changed in place (job fields set, the rest kept), then the sheet reloaded.
+  const setCached = (fields) =>
+    cpg.evaluate(async ({ id, fields }) => {
+      const db = await new Promise((res, rej) => {
+        const r = indexedDB.open('koala-crew');
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      try {
+        const row = await new Promise((res, rej) => {
+          const r = db.transaction('jobs').objectStore('jobs').get(id);
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+        const was = Object.fromEntries(Object.keys(fields).map((k) => [k, row.job[k] ?? null]));
+        Object.assign(row.job, fields);
+        await new Promise((res, rej) => {
+          const t = db.transaction('jobs', 'readwrite');
+          t.objectStore('jobs').put(row);
+          t.oncomplete = () => res();
+          t.onerror = () => rej(t.error);
+        });
+        return was;
+      } finally {
+        db.close();
+      }
+    }, { id: job, fields });
+  // Lines that land on no spot of the house, and words that rule out spray foam and the blower door test:
+  // no drawing, so the work order never says its numbers match one; no spray foam or blower door rule; no kit.
+  const keptScope = (await setCached({
+    soldScope: [
+      { part: 'Sales', quantity: 1, description: 'Install a dehumidifier' },
+      { part: 'Batts', quantity: 1, description: 'R-30 batts, no spray foam' },
+      { part: 'Sales', quantity: 1, description: 'Weatherstrip the front door. Blower door test not included.' },
+    ],
+  })).soldScope;
+  await cpg.reload();
+  await cpg.getByTestId('work-order').getByText('Install a dehumidifier').first().waitFor({ timeout: 20000 });
+  const lede = (await cpg.locator('[data-testid=work-order] > p').first().innerText()).trim();
+  check((await cpg.getByTestId('house-drawing').count()) === 0 && lede === 'Tick each item as it is done.', `lines on no spot: no drawing, and the work order says "${lede}", never that its numbers match one`);
+  check(
+    (await cpg.locator('[data-rule="spray-foam"], [data-rule="blower-door"]').count()) === 0 && (await cpg.getByTestId('load-truck').getByRole('checkbox', { name: /^Blower door kit/ }).count()) === 0,
+    '"no spray foam" and "Blower door test not included": no spray foam or blower door rule, and no blower door kit on the truck',
+  );
+  // A change order takes part of a line off (listed first) and another line off whole: the partial
+  // take-off is its own crossed-out line, the whole one said once on the line it took off. The job is done,
+  // and has no booked start: the Job card's Arrive is the day it was planned for, never "Completed ...".
+  const keptStatus = await setCached({
+    status: 'completed',
+    startedAt: new Date(Date.now() - 6 * 3600e3).toISOString(),
+    completedAt: new Date(Date.now() - 3600e3).toISOString(),
+    soldScope: [
+      { part: 'Closed Cell 2" LP', quantity: 130, description: 'Closed cell foam on the basement rim joists 130LNFT', kind: 'work', proposalId: 1, lineTotal: 600 },
+      { part: 'Closed Cell 2" LP', quantity: 210, description: 'Closed cell foam on the crawl space walls 210SQFT', kind: 'removed', proposalId: 1, lineTotal: 1200 },
+      { part: 'Taken off: Closed Cell 2" LP', quantity: 40, description: 'Take off 40LNFT of the rim joists', kind: 'taken_off', takenOff: true, proposalId: 2, lineTotal: -200 },
+      { part: 'Taken off: Closed Cell 2" LP', quantity: 210, description: 'Take off: closed cell foam on the crawl space walls 210SQFT', kind: 'taken_off', takenOff: true, proposalId: 2, lineTotal: -1200 },
+    ],
+  });
+  await cpg.reload();
+  await cpg.getByTestId('work-order').getByText('Take off 40LNFT of the rim joists').waitFor({ timeout: 20000 });
+  const rows = await cpg.locator('[data-testid=work-order] li[data-kind]').evaluateAll((els) => els.map((e) => `${e.dataset.n ?? '-'} ${e.dataset.kind}`));
+  check(rows.join(' | ') === '1 work | - removed | - taken_off' && (await cpg.getByTestId('work-order').getByText('Take off: closed cell foam on the crawl space walls 210SQFT').count()) === 0,
+    `a partial take-off listed before the whole one stays on the work order, the whole one said once on its line: ${rows.join(' | ')}`);
+  const fact = (label) => cpg.getByTestId('sheet-job').locator('dl > div').filter({ has: cpg.locator('dt', { hasText: new RegExp(`^${label}$`) }) }).locator('dd');
+  const arrive = (await fact('Arrive').innerText()).trim();
+  check(!/^(Completed|Started)\b/.test(arrive) && arrive.length > 0 && (await fact('Completed').count()) === 1, `a completed job with no booked start: Arrive reads "${arrive}" (the day planned), above its Completed row`);
+  // Started, with no date at all: no Arrive row; the Started row says when.
+  const keptDate = await setCached({ status: 'in_progress', completedAt: null, scheduledStart: null, scheduledDays: null });
+  await cpg.reload();
+  await cpg.getByTestId('sheet-job').waitFor({ timeout: 20000 });
+  await fact('Started').waitFor({ timeout: 20000 });
+  check((await fact('Arrive').count()) === 0, 'a job started with no date: no Arrive row, the Started row says when');
+  await setCached({ ...keptStatus, scheduledStart: keptDate.scheduledStart, scheduledDays: keptDate.scheduledDays, soldScope: keptScope });
+  await cpg.reload();
+  await cpg.getByTestId('load-truck').waitFor({ timeout: 20000 });
   // An area named with one long word, with hazards: the Safety card wraps it, the page never scrolls sideways.
   const LONG_AREA = 'Bonusroomkneewallsandatticoverthegaragenorthside';
   await cpg.evaluate(async ({ id, name }) => {

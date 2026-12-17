@@ -464,6 +464,45 @@ describe('a job with nothing that calls for a rule', () => {
   });
 });
 
+describe('a job whose lines land on no spot of the house (review round 5)', () => {
+  it('has no drawing, so the work order never says its numbers match one', () => {
+    const html = render(
+      job({
+        soldScope: [priced(1, 'work', 'Closed Cell 2" LP', 800, 'Closed cell foam 2 in average'), priced(1, 'work', 'Sales', 650, 'Install a dehumidifier')],
+        soldPrices: { ...PRICES, proposals: [{ ...PRICES.proposals[0]!, proposalId: 1, total: 1450 }] },
+      }),
+    );
+    expect(html).not.toContain('data-testid="house-drawing"');
+    expect(html).not.toContain('Where the work is');
+    const wo = section(html, 'data-testid="work-order"');
+    expect(attrs(wo, 'data-n')).toEqual(['1', '2']);
+    expect(text(wo)).toContain('Tick each item as it is done.');
+    expect(text(wo)).not.toMatch(/drawing/i);
+    // With a drawing, as before.
+    expect(text(section(render(job({ soldScope: SOLD, soldPrices: PRICES })), 'data-testid="work-order"'))).toContain('Tick each item as it is done. The numbers match the drawing.');
+  });
+});
+
+describe('the Job card of a job with no booked start (review round 5)', () => {
+  const fact = (html: string, label: string) => {
+    const m = new RegExp(`<dt[^>]*>${label}</dt><dd[^>]*>([\\s\\S]*?)</dd>`).exec(section(html, 'data-testid="sheet-job"'));
+    return m ? text(m[1]!).trim() : null;
+  };
+  it('a completed job on Koala\'s quote: Arrive is the day it was planned for, never "Completed Today" above the Completed row', () => {
+    const html = render(job({ areas: [AREA], status: 'completed', startedAt: '2026-12-10T13:00:00Z', completedAt: '2026-12-10T20:30:00Z' }));
+    expect(fact(html, 'Arrive')).toBe('Today · 1 day');
+    expect(fact(html, 'Completed')).toBe('Dec 10, 3:30 PM');
+  });
+  it('a job started with no date: no Arrive row, the Started row says when', () => {
+    const html = render(job({ areas: [AREA], status: 'in_progress', scheduledStart: null, scheduledDays: null, startedAt: '2026-12-10T13:00:00Z' }));
+    expect(fact(html, 'Arrive')).toBeNull();
+    expect(fact(html, 'Started')).toBe('Dec 10, 8:00 AM');
+  });
+  it('a job with no date and not started: Arrive says it is not scheduled yet', () => {
+    expect(fact(render(job({ areas: [AREA], scheduledStart: null, scheduledDays: null })), 'Arrive')).toBe('Not scheduled yet');
+  });
+});
+
 describe('a job cached by an older app', () => {
   it('still opens: what it has, never failing on what it lacks', () => {
     const old = {

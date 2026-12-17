@@ -129,7 +129,7 @@ export function TechSheetView({
   );
   const work = (
     <div key="work" className="space-y-3 lg:col-start-1 lg:row-start-1">
-      <WorkOrderCard groups={groups} ticks={ticks} onToggle={onToggleWork} onHot={setHot} />
+      <WorkOrderCard groups={groups} ticks={ticks} onToggle={onToggleWork} onHot={setHot} drawn={markers.length > 0} />
       <SafetyCard rules={safety} />
       {after}
     </div>
@@ -277,18 +277,25 @@ export function JobCard({ job, header, ask }: { job: CrewJob; header: SheetHeade
   const tel = telUrl(job.customer.phone);
   const notes = notesOf(job);
   const town = [job.address.city, job.address.zip].filter((s) => s.trim()).join(' ');
+  const started = job.status === 'in_progress' && !!job.startedAt;
+  const completed = job.status === 'completed' && !!job.completedAt;
+  // When to arrive: the booked start, else the day planned; never "Completed Today" or "Started Today"
+  // (the rows below say when). With neither and nothing begun, that it is not scheduled yet.
+  const arrive = header.arriveDay ?? header.planned ?? (started || completed ? null : header.day);
   return (
     <section aria-labelledby="sheet-job-title" className="plate p-4" data-testid="sheet-job">
       <h2 id="sheet-job-title" className="text-[22px] leading-tight font-extrabold text-ink">
         Job
       </h2>
       <dl className="mt-2 divide-y divide-line border-t border-solid border-line">
-        <Fact label="Arrive">
-          {header.arriveDay ?? header.day}
-          {header.window ? <span className="block text-[15.5px] font-semibold text-ink-2">Arrival window {header.window}</span> : null}
-        </Fact>
-        {job.status === 'in_progress' && job.startedAt ? <Fact label="Started">{formatNyDateTime(job.startedAt)}</Fact> : null}
-        {job.status === 'completed' && job.completedAt ? <Fact label="Completed">{formatNyDateTime(job.completedAt)}</Fact> : null}
+        {arrive || header.window ? (
+          <Fact label="Arrive">
+            {arrive}
+            {header.window ? <span className="block text-[15.5px] font-semibold text-ink-2">Arrival window {header.window}</span> : null}
+          </Fact>
+        ) : null}
+        {started ? <Fact label="Started">{formatNyDateTime(job.startedAt!)}</Fact> : null}
+        {completed ? <Fact label="Completed">{formatNyDateTime(job.completedAt!)}</Fact> : null}
         <Fact label="Address">
           {job.address.street || 'No address on the booking'}
           {town ? <span className="block">{town}</span> : null}
@@ -487,11 +494,14 @@ export function WorkOrderCard({
   ticks,
   onToggle,
   onHot,
+  drawn = true,
 }: {
   groups: readonly WorkGroup[];
   ticks: WorkTicks;
   onToggle: (key: string) => void;
   onHot?: (n: number | null) => void;
+  /** The band shows the house drawing (a line of the job lands on one of its spots): the numbers match it. */
+  drawn?: boolean;
 }) {
   const items = groups.flatMap((g) => g.items);
   const { done, total } = workProgress(items, ticks);
@@ -508,7 +518,7 @@ export function WorkOrderCard({
         ) : null}
       </div>
       <p className="mt-1 text-[15.5px] leading-snug font-medium text-ink-2">
-        {items.length ? 'Tick each item as it is done. The numbers match the drawing.' : 'No work listed for this job yet.'}
+        {items.length ? `Tick each item as it is done.${drawn ? ' The numbers match the drawing.' : ''}` : 'No work listed for this job yet.'}
       </p>
       {groups.map((g, gi) => (
         <div key={g.area?.areaId ?? `g${gi}`} className="mt-3">
