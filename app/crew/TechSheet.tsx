@@ -145,7 +145,15 @@ export function SheetBand({
   hot?: number | null;
 }) {
   const onDrawing = new Set(markers.map((m) => m.n));
-  const legend = items.filter((i) => !i.struck);
+  // A spot once, with the numbers of every line on it ("1 2 Attic insulation"); a line off the drawing on its own.
+  const legend: Array<{ key: string; numbers: number[]; label: string; drawn: boolean }> = [];
+  for (const i of items) {
+    if (i.struck) continue;
+    const drawn = onDrawing.has(i.n) && i.spot !== null;
+    const same = drawn ? legend.find((l) => l.drawn && l.key === `spot:${i.spot}`) : undefined;
+    if (same) same.numbers.push(i.n);
+    else legend.push({ key: drawn ? `spot:${i.spot}` : i.key, numbers: [i.n], label: drawn && i.spot ? SPOT_LABELS[i.spot] : i.title, drawn });
+  }
   return (
     <header className="px-4 pt-5 pb-6 text-on-band lg:px-6" style={BAND_STYLE} data-testid="sheet-band">
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,540px)] lg:items-start lg:gap-8">
@@ -174,11 +182,16 @@ export function SheetBand({
           <div className="mt-5 lg:mt-0">
             <HouseDrawing markers={markers} hot={hot} />
             <ul className="mt-3.5 flex flex-wrap gap-2" aria-label="Where the work is">
-              {legend.map((i) => (
-                <li key={i.key} className="flex max-w-full items-center gap-2 rounded-full bg-band-chip py-1.5 pr-3 pl-1.5 text-[15px] font-semibold text-on-band" data-legend={i.n}>
-                  <NumberBadge n={i.n} outline={!onDrawing.has(i.n)} size={26} />
-                  <span className="min-w-0 [overflow-wrap:anywhere]">{i.spot ? SPOT_LABELS[i.spot] : i.title}</span>
-                  {onDrawing.has(i.n) ? null : <span className="sr-only">(not on the drawing)</span>}
+              {legend.map((l) => (
+                <li key={l.key} className="flex max-w-full items-center gap-2 rounded-full bg-band-chip py-1.5 pr-3 pl-1.5 text-[15px] font-semibold text-on-band" data-legend={l.numbers.join(',')}>
+                  <span className="flex shrink-0 gap-1">
+                    {l.numbers.map((n) => (
+                      <NumberBadge key={n} n={n} outline={!l.drawn} size={26} />
+                    ))}
+                  </span>
+                  {l.numbers.length > 1 ? <span className="sr-only">{l.numbers.join(' and ')}: </span> : null}
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{l.label}</span>
+                  {l.drawn ? null : <span className="sr-only">(not on the drawing)</span>}
                 </li>
               ))}
             </ul>
@@ -293,10 +306,13 @@ export function TruckCard({
   today: string;
   onToggle: (line: LoadLine | EquipmentLine) => void;
 }) {
+  const day = load.date ? dayLabel(load.date, today) : null;
+  // "today" and "tomorrow" read better mid-sentence; a date stays as it is.
+  const dayWord = day && /^(Today|Tomorrow|Yesterday)$/.test(day) ? day.toLowerCase() : day;
   const hint = load.parts.length
     ? 'The parts the booking lists. The booking gives no amounts.'
     : load.tickable && load.date
-      ? `What the estimate calculated for this job, rounded up to whole units. A tick here is the Load list's tick for ${dayLabel(load.date, today).toLowerCase().replace(/^(?=[a-z]{3}, )/, '')}.`
+      ? `What the estimate calculated for this job, rounded up to whole units. A tick here is the Load list's tick for ${dayWord}.`
       : load.date
         ? `Loaded on ${dayLabel(load.date, today)}, the job's first day.`
         : 'What the estimate calculated for this job, rounded up to whole units.';

@@ -145,6 +145,14 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
     expect(text(section(html, 'aria-label="Where the work is"'))).toContain('Tax Credit Paperwork (not on the drawing)');
   });
 
+  it('names a spot once in the legend, with the numbers of every line on it', () => {
+    const two = render(job({ soldScope: [priced(1, 'work', 'Fiberglass', 2700, 'Blown-in fiberglass in the attic'), priced(1, 'work', 'Insulation Removal and Disposal', 1600, 'Remove the old attic insulation'), priced(1, 'work', 'Home Air Sealing', 1850, null)], soldPrices: { ...PRICES, proposals: [{ ...PRICES.proposals[0]!, proposalId: 1 }] } }));
+    const legend = section(two, 'aria-label="Where the work is"');
+    expect(attrs(legend, 'data-legend')).toEqual(['1,2', '3']);
+    expect(text(legend)).toContain('1 2 1 and 2: Attic insulation');
+    expect(text(legend).match(/Attic insulation/g)).toHaveLength(1);
+  });
+
   it('the work order: each line with its words, how much and its price; a done box on each line to do', () => {
     const wo = section(html, 'data-testid="work-order"');
     expect(text(wo)).toContain('1 Fiberglass Install fiberglass blown-in to R-49 1050SQFT 1,050 sq ft $2,700');
@@ -231,6 +239,12 @@ describe("the tech sheet of a job on Koala's own quote", () => {
     expect(text(card)).toContain('260 board ft');
     expect([...card.matchAll(/role="checkbox"/g)]).toHaveLength(3);
     expect(text(card)).toContain('Always bring Ladders');
+  });
+
+  it("says which day's Load list ticks the boxes are: today's, or the day's date as written", () => {
+    expect(text(section(html, 'data-testid="load-truck"'))).toContain("A tick here is the Load list's tick for today.");
+    const later = render(job({ areas: [AREA], scheduledStart: '2026-12-12' }));
+    expect(text(section(later, 'data-testid="load-truck"'))).toContain("A tick here is the Load list's tick for Sat, Dec 12.");
   });
 
   it('Safety: spray foam for the rim joists, and the blower door test on the job', () => {

@@ -133,7 +133,8 @@ describe('the work order from what was sold in ServiceMinder', () => {
   it('gives each line its words, how much and the customer\'s price', () => {
     expect(items[0]).toMatchObject({ words: 'Install fiberglass blown-in to R-49 1050SQFT', chips: ['1,050 sq ft'], price: 2700, struck: false });
     expect(items[4]).toMatchObject({ chips: ['130 linear ft'], price: 600 });
-    expect(items[7]).toMatchObject({ chips: ['2'], price: 250 });
+    // A bare count reads as how many, like a booking's parts.
+    expect(items[7]).toMatchObject({ chips: ['×2'], price: 250 });
   });
 
   it('crosses out what a change order took off: never ticked, never on the drawing', () => {

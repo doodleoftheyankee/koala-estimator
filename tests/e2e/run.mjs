@@ -3518,7 +3518,7 @@ step("tech sheet: the crew opens today's job: the header, the house with the wor
     rows.length > 0 && markers.length > 0 && JSON.stringify(markers) === JSON.stringify(rows.filter((r) => r.spot && !r.struck).map((r) => r.n)),
     `a numbered marker on the house for each line of the work order that says where, the same numbers (markers ${markers.join(', ')}; lines ${rows.map((r) => `${r.n}:${r.spot || '-'}`).join(', ')})`,
   );
-  const legend = await cpg.locator('[aria-label="Where the work is"] li').evaluateAll((els) => els.map((e) => e.getAttribute('data-legend')));
+  const legend = await cpg.locator('[aria-label="Where the work is"] li').evaluateAll((els) => els.flatMap((e) => e.getAttribute('data-legend').split(',')));
   check(JSON.stringify(legend) === JSON.stringify(rows.filter((r) => !r.struck).map((r) => r.n)), 'and a legend of the numbered lines under it');
   const price = await cpg.locator('section[aria-labelledby="signed-price-title"]').innerText();
   check(/price and rebates/i.test(price) && price.includes('Signed for'), 'Price and rebates: what the customer signed for, item by item');
@@ -6716,6 +6716,10 @@ step("tech sheet: a job sold in ServiceMinder: its prices and rebates, the work 
   check(markers.join(',') === '1:attic,2:attic,3:air_sealing,4:baffles,5:rim_joist,8:bath_fan', `markers on the attic, the air sealing, the baffles, the rim joists and the bath fans, numbered like the work order: ${markers.join(',')}`);
   const legend = await cpg.locator('[aria-label="Where the work is"]').innerText();
   check(has(legend, ['Attic insulation', 'Air sealing', 'Baffles', 'Rim joists', 'Bath fans']), `the legend names the spots: ${legend.replace(/\s+/g, ' ')}`);
+  check(
+    (await cpg.locator('[aria-label="Where the work is"] li').evaluateAll((els) => els.map((e) => e.getAttribute('data-legend')))).join(' ') === '1,2 3 4 5 8',
+    'each spot once, with the numbers of every line on it (the fiberglass and the removal both in the attic)',
+  );
   const price = await cpg.locator('[aria-labelledby="sold-scope-title"]').innerText();
   check(has(price, ['Price and rebates', 'Air Seal Rebate', '-$900', 'R-30 Rebate', '-$1,100']) && (await cpg.getByTestId('crew-sold-scope').getByTestId('crew-proposal-total').allInnerTexts()).join(' | ') === '$4,510 | -$1,200 | Not shown',
     "Price and rebates: the customer's prices as before, rebates as minus, each proposal's total (\"Not shown\" for the office's only)");
@@ -6728,6 +6732,8 @@ step("tech sheet: a job sold in ServiceMinder: its prices and rebates, the work 
   await wo.locator('li[data-n="5"]').hover();
   check((await cpg.locator('[data-marker="5"]').getAttribute('data-hot')) === 'true', 'pointing at a line lights its marker on the house');
   await cpg.mouse.move(0, 0);
+  // From the top, so the phone's bar sits where it does on the phone.
+  await cpg.evaluate(() => window.scrollTo(0, 0));
   const shots = process.env.TECHSHEET_SHOTS ? `${process.env.TECHSHEET_SHOTS.replace(/\/?$/, '/')}` : null;
   for (const scheme of ['light', 'dark']) {
     await cpg.emulateMedia({ colorScheme: scheme });

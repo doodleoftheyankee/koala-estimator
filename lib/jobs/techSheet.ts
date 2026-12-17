@@ -209,7 +209,8 @@ function soldItems(job: CrewJob): Draft[] {
       kind,
       title,
       words: l.description,
-      chips: qty ? [qty] : [],
+      // A bare count ("2") reads as how many, as a booking's parts do ("×2"); a size keeps its unit.
+      chips: qty ? [/^[\d,.]+$/.test(qty) ? `×${qty}` : qty] : [],
       price: priced && typeof l.lineTotal === 'number' ? l.lineTotal : null,
       struck,
       spot: struck ? null : workSpot(partWords(l.part), l.description),
