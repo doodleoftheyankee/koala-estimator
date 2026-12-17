@@ -16,11 +16,16 @@ What the customer opens from the link in their email or text, on a phone or a co
 - **The house.** A numbered marker on each spot of the chosen option's work (the attic, the air
   sealing, the rim joists, the crawl space, the walls, the garage, ...), read from each line's area
   and words as Koala's pricing writes them (`lib/quotes/workLines.ts`, the rules of
-  `lib/jobs/workSpots.ts`), with its legend. A line whose words name no spot on the drawing keeps
-  its number and has no marker; travel and setup, a minimum job charge or a price change has no
-  number. On a computer the options sit beside the house.
+  `lib/jobs/workSpots.ts`), with its legend. A line's area says where it is: a line whose area and
+  words name no spot on the drawing (a commercial area, a shop office, a warehouse mezzanine) keeps
+  its number and has no marker, in every option (its material never puts it on one: a commercial
+  area's blown fiberglass is not the attic's); travel and setup, a minimum job charge or a price
+  change has no number. On a computer the options sit beside the house.
 - **The options.** Each option as a card: its name, what it includes, its price; the recommended
   one marked. Choosing another moves the markers, the legend and the list with it.
+- **The numbers** in the legend and down the list are Koala lime with a dark number
+  (`--brand-lime`), as the approved design draws them: the brand's green, not the hi-vis action
+  colour, which stays the sign button's alone. The markers on the house keep the band's colours.
 - **What we'll do in your home.** The chosen option's lines, numbered like the markers, in the
   quote's own words and amounts, and the option's total (its price). "Each number matches a spot on
   the drawing" only when every numbered line has its marker; when one has none, "Each number on the
@@ -39,8 +44,9 @@ What the customer opens from the link in their email or text, on a phone or a co
   or does not load say what they always said, under the same band; the thank-you shows the house.
 - **On the band:** the keyboard's focus ring takes the band's light colour (`--focus-on-band`), and
   the band prints as on screen even with the browser's "background graphics" off (`band-bg`,
-  `band-zone`). A long unbroken word (an area name, the name typed on the thank-you) wraps on a
-  390 px phone.
+  `band-zone`; the lime badges `print-exact`). A long unbroken word (an area name, an option's
+  bullet such as a long link or product code, the name typed on the thank-you) wraps on a 390 px
+  phone.
 
 A quote is a snapshot (hard rule 1): the page only changes how a sent quote looks, never what it
 says. Every word, date, figure and the consent sentence are the quote's own, a quote sent before
@@ -60,15 +66,20 @@ proposal**, then **Print or save as PDF**.
   numbered marker on each spot of the work.
 - Each proposal sold on the job, in the order the card lists them: every line at its price (a
   rebate as minus), how much where the line says it, a change order's lines, the tax and the
-  total. What a change order took off is what the crew's field tech sheet reads (the crew's scope
+  total. Each row is headed by what it is, as the crew's field tech sheet heads it
+  (`lib/jobs/lineTitles.ts`): a line under "Sales" by its spot's name when that says the work
+  ("Baffles") or its words ("Bonus Rebate (Valid Until 12/31)"), two lines of one part by their
+  places ("Rim joists", "Crawl space"), each with "On the ticket as <part>" under it, as the
+  approved design shows it. Only the heading changes: the words, prices and order are the card's. What a change order took off is what the crew's field tech sheet reads (the crew's scope
   view, `crew_serviceminder_scope_view`, read by the page as the owner or the office), never a
   rule of the print's own: the line of work it took off whole is crossed out at its price, with no
   number and no marker, and the take-off prints at its amount; a credit, a rebate or a wordless
   "Sales" line at a line's exact amount is money and takes nothing off, and when two lines fit a
   take-off alike neither is crossed out (`tests/sql/9j_serviceminder_proposal_print_kinds.test.sql`).
   If that reading fails, the page prints nothing and says it could not load. Then the sold price
-  all told when more than one proposal counts, and the franchise's contact details from the
-  business settings.
+  all told when more than one proposal counts, or when one prints and the sold price is not known
+  (another install's proposal is still being read: "Total for this job: Not known"), and the
+  franchise's contact details from the business settings.
 - The numbers are the sold card's, row for row (`lib/proposals/print.ts`, tested against the card
   in `lib/proposals/print.test.tsx`): "Not known" where the card has no total.
 - Never on the paper: a line ServiceMinder marks internal (where a franchise may write its crew's
@@ -76,7 +87,11 @@ proposal**, then **Print or save as PDF**.
   the customer's own ServiceMinder copy shows it); an option the customer did not choose; a
   proposal listed on the job but not sold on it (counted on another job, not accepted yet, no
   longer in ServiceMinder); Koala's own costs or margins. The screen says above the sheet what is
-  left off and why. A job with no proposal sold on it says so and links back.
+  left off and why, as the sold card says it: a proposal ServiceMinder refused to send, one being
+  read, or one waiting for automatic updates to run; and when which proposal an install was booked
+  from is being read, or could not be read, that the paper may be missing a proposal. It says "the
+  paper says so" only where the paper does. A job with no proposal sold on it says so and links
+  back; every link there is a full 48 px tap target.
 - On paper: US Letter, half-inch margins, the band as a cover page, colours as on screen, no menu
   or buttons, and no line or total split across two pages.
 - Who: the owner and the office (the job page's roles). A crew member gets the usual "not your

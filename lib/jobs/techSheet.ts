@@ -18,7 +18,7 @@
 //    sold in ServiceMinder: Koala's own quote is priced item by item on its Price card). A line under a
 //    ticket's catch-all part ("Sales") is titled by what it is (its spot's name when that says the work,
 //    "Bath fans", else its words), one under a part two lines share by its place ("Rim joists"); each
-//    says what the ticket calls it. A change order's note goes under the line of its part (of two, the
+//    says what the ticket calls it (lib/jobs/lineTitles.ts, as the printed proposal heads its rows). A change order's note goes under the line of its part (of two, the
 //    one at the place it names; naming neither, under the work order);
 //  - the safety rules the work calls for (two-part spray foam, the blower door; never what a line rules
 //    out, "no spray foam", "blower door test not included") and each area's hazards.
@@ -34,8 +34,9 @@ import { PRODUCT_LABELS, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobB
 import { dayLabel, nyDate } from './dates';
 import { blowerDoorKitLine, bookedPartsOn, dayLoadList, isBookedOnly, jobLoadList, needsBlowerDoorKit, siteDays, splitDaysText, type EquipmentLine, type LoadLine } from './loadList';
 import { JOB_STATUSES } from './status';
-import { QUANTITY_IN_WORDS, scopeQuantity } from '@/lib/proposals/scope';
-import { PLACE_LABELS, clauses, isAirSealing, spotTitle, spotWords, workSpot, type WorkSpot } from './workSpots';
+import { scopeQuantity } from '@/lib/proposals/scope';
+import { titleLines, wordsTitle } from './lineTitles';
+import { clauses, isAirSealing, spotTitle, spotWords, workSpot, type WorkSpot } from './workSpots';
 
 // ---------------------------------------------------------------------------
 // A job as the phone has it, whatever app cached it
@@ -262,42 +263,7 @@ function takeOffsOfRemoved(lines: readonly SoldScopeLine[]): Set<number> {
   return said;
 }
 
-const QUANTITY = new RegExp(`\\s*${QUANTITY_IN_WORDS.source}`, 'gi');
-
-/** A line's words as a title: its first clause, with no amount ("Weatherstrip the front door"); null with none. */
-function wordsTitle(words: string | null): string | null {
-  const first = (words ?? '').split(/[,;:]|\.(?:\s|$)/)[0]!.replace(QUANTITY, '').replace(/\s+/g, ' ').trim();
-  return first ? first[0]!.toUpperCase() + first.slice(1) : null;
-}
-
 type Draft = Omit<WorkItem, 'n'>;
-
-/**
- * Titles the lines under a ticket's catch-all part, or under a part two lines to tick share, by what
- * they are. Under a catch-all part (which says nothing): the spot's name only when it says what the work
- * is ("Bath fans" for venting them, "Attic insulation" for insulating the attic; never for taking the
- * old insulation out or a dehumidifier in the basement), else the line's words. Under a part two lines
- * share (which says the work): the place ("Rim joists", "Crawl space"). Either way the line's words when
- * another line has that name. The ticket's part is kept beside it (ticketAs).
- */
-function titleLines(drafts: Draft[]): Draft[] {
-  const same = (t: string) => spotWords(t);
-  const todo = drafts.filter((d) => !d.struck);
-  const catchAll = drafts.map((d) => !d.struck && isCatchAllPart(d.title));
-  const shared = drafts.map((d, i) => !d.struck && !catchAll[i] && todo.filter((o) => same(o.title) === same(d.title)).length > 1);
-  // The name each line would take from its spot (null: none that says it).
-  const name = drafts.map((d, i) => (catchAll[i] ? spotTitle(d.title, d.words) : shared[i] && d.spot ? PLACE_LABELS[d.spot] : null));
-  const renames = drafts.map((d, i) => (catchAll[i] || shared[i]) && (name[i] !== null || wordsTitle(d.words) !== null));
-  // What each line would be called: a line kept as it is, by its own title.
-  const called = drafts.map((d, i) => (renames[i] ? (name[i] ?? null) : d.title));
-  return drafts.map((d, i) => {
-    if (!renames[i]) return d;
-    const label = name[i] ?? null;
-    const taken = label !== null && called.some((t, j) => j !== i && t !== null && same(t) === same(label));
-    const title = (label && !taken ? label : wordsTitle(d.words)) ?? label ?? d.title;
-    return title === d.title ? d : { ...d, title, ticketAs: d.title };
-  });
-}
 
 /** What was sold in ServiceMinder, each line of work (with the prices when the phone has them), and the change orders' notes. */
 function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {

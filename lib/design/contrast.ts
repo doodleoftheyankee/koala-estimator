@@ -146,6 +146,14 @@ export const CONTRAST_PAIRS: readonly ContrastPair[] = [
   { name: 'Focus ring on the band', fg: 'focus-on-band', bg: 'band', min: 3 },
   { name: 'Focus ring on the band at its darkest', fg: 'focus-on-band', bg: 'band-2', min: 3 },
   { name: 'Focus ring on the band where it glows', fg: 'focus-on-band', bg: 'band-glow', min: 3 },
+  // Koala lime: the customer pages' number badges (the legend's chips on the band, the list's rows on the
+  // paper), with a dark number. On white paper in Day the number carries it (its fill is the brand's light
+  // green); Sun+ draws an ink edge.
+  { name: 'Numbers on Koala lime badges', fg: 'on-brand-lime', bg: 'brand-lime', min: 4.5 },
+  { name: 'Koala lime badges on the band', fg: 'brand-lime', bg: 'band', min: 3 },
+  { name: 'Koala lime badges on the legend chips', fg: 'brand-lime', bg: 'band-chip', min: 3 },
+  { name: 'Koala lime badges on dark paper', fg: 'brand-lime', bg: 'surface', min: 3, themes: ['night'] },
+  { name: 'Koala lime badge edge on plates', fg: 'brand-lime-edge', bg: 'surface', min: 3, themes: ['sun'] },
   { name: 'Text on photo frames', fg: 'on-frame', bg: 'frame', min: 4.5 },
 ];
 

@@ -225,6 +225,40 @@ describe('the printed proposal: the sold card\'s numbers, row for row', () => {
   });
 });
 
+describe('each row is headed by what it is, as the crew\'s tech sheet heads it, with the ticket\'s part under it', () => {
+  it('a line under "Sales" takes its spot\'s name or its words; two lines of one part take their places; a rebate under "Sales" its words', () => {
+    const m = printProposal(TODAY, sold());
+    const lines = m.blocks[0]!.lines;
+    expect(lines.map((l) => [l.heading, l.ticketAs])).toEqual([
+      ['Fiberglass', null],
+      ['Insulation Removal and Disposal', null],
+      ['Home Air Sealing', null],
+      ['Baffles', 'Sales'],
+      ['Rim joists', 'Closed Cell 2" LP'],
+      ['Crawl space', 'Closed Cell 2" LP'],
+      ['Air Seal Rebate', null],
+      ['R-30 Rebate', null],
+      ['Rim Joist Rebate', null],
+      ['Foundation Wall Rebate', null],
+      ['Bonus Rebate (Valid Until 12/31)', 'Sales'],
+    ]);
+    // Only the heading: the ticket's part, the words, the prices, the numbers and the order are as they were.
+    expect(lines.map((l) => l.item)).toEqual(SAMPLE.map(([part]) => part));
+    expect(lines.map((l) => printMoney(l.price))).toEqual(SAMPLE.map(([, total]) => printMoney(total)));
+    expect(lines.filter((l) => l.n !== null).map((l) => l.n)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(lines[3]!.description).toBe('Baffle attic space at the eaves');
+    // A heading that is the line's words says them once.
+    expect(lines[10]!.description).toBeNull();
+  });
+
+  it('as the tech sheet: a line crossed out keeps its part, and a line left alone once its twin is crossed out keeps it too', () => {
+    const m = printProposal(TODAY, sold({ entries: [entry(), takeOff()], soldTotal: 3310 }), kinds([70001, 5, 'removed'], [70005, 0, 'taken_off']));
+    const lines = m.blocks[0]!.lines;
+    expect([lines[4]!.heading, lines[4]!.ticketAs]).toEqual(['Closed Cell 2" LP', null]);
+    expect([lines[5]!.heading, lines[5]!.struck]).toEqual(['Closed Cell 2" LP', true]);
+  });
+});
+
 /** The crew's scope view's reading of some lines (crew_serviceminder_scope_view kind), as the print page reads it. */
 const kinds = (...rows: Array<[number, number, ScopeKind]>) => new Map(rows.map(([id, lineNo, kind]) => [scopeKey(id, lineNo), kind]));
 /** Which lines the paper crosses out, and how each change order's line prints. */
@@ -335,7 +369,7 @@ describe('what never reaches the paper', () => {
       [70010, 'Counted on the job of Sun, Dec 20: print it from that job.', '00000000-0000-4000-8000-0000000000b2'],
       [70011, 'Not accepted yet: not in the sold price.', null],
     ]);
-    expect(m.reading).toEqual([70030]);
+    expect(m.unread.map((u) => u.id)).toEqual([70030]);
     expect(m.complete).toBe(false);
   });
 

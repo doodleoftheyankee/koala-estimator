@@ -377,6 +377,26 @@ describe('workSpot', () => {
     expect(isAirSealing('Closed Cell 2" LP', 'Basement rim joists')).toBe(false);
   });
 
+  it('a line whose part is the place it is for (a quote\'s area) is on a spot only where its part or words name one: never by its material (fromMaterial: false)', () => {
+    const area = { fromMaterial: false };
+    // A ticket's part says nothing of where: blown is the attic's, dense pack the walls', plain air sealing the attic floor's.
+    expect(workSpot('Blown Cellulose', 'Blow R-49, 1,000 sq ft')).toBe('attic');
+    expect(workSpot('Warehouse mezzanine', 'Blown Fiberglass to R-30')).toBe('attic');
+    expect(workSpot('Commercial area', 'Air sealing, 500 sq ft')).toBe('air_sealing');
+    // A quote's area says where: a commercial area, a shop office, a warehouse mezzanine are on no spot.
+    expect(workSpot('Warehouse mezzanine', 'Blown Fiberglass to R-30', area)).toBeNull();
+    expect(spotTitle('Commercial area', 'Blown Fiberglass to R-30 (~12" added), 500 sq ft', area)).toBeNull();
+    expect(workSpot('Shop office', 'Dense pack cellulose, 400 sq ft', area)).toBeNull();
+    expect(workSpot('Commercial area', 'Air sealing, 500 sq ft', area)).toBeNull();
+    // A place the area or the words name is still that place.
+    expect(workSpot('Attic', 'Blown Fiberglass to R-30', area)).toBe('attic');
+    expect(spotTitle('Attic', 'Blown Fiberglass to R-30', area)).toBe('Attic insulation');
+    expect(workSpot('Exterior walls', 'Dense pack cellulose, 400 sq ft', area)).toBe('walls');
+    expect(workSpot('Shop office', 'Blow R-38 in the attic over the office', area)).toBe('attic');
+    expect(workSpot('Upstairs', 'Air sealing of top plates, penetrations and bypasses', area)).toBe('air_sealing');
+    expect(workSpot('Upstairs', 'Vent the bath fans to the soffit', area)).toBe('bath_fan');
+  });
+
   it('labels every spot', () => {
     for (const s of WORK_SPOTS) expect(SPOT_LABELS[s]).toMatch(/^[A-Z][a-z ]+$/);
     expect(SPOT_LABELS.attic).toBe('Attic insulation');

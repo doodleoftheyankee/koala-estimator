@@ -19,6 +19,7 @@ import { PageHeader } from '@/components/shell';
 import { KOALA_LOGO_SRC } from '@/lib/brand';
 import { formatPhone } from '@/lib/format';
 import { drawingSentence } from '@/lib/house/markers';
+import type { UnreadEntry } from '@/lib/proposals/data';
 import { NOT_SHOWN, printMoney, type PrintBlock, type PrintLine, type PrintModel } from '@/lib/proposals/print';
 import type { Branding } from '@/lib/quotes/model';
 import { PrintButton } from './PrintButton';
@@ -35,7 +36,11 @@ export interface PrintPageProps {
   error: string | null;
 }
 
-/** A line on the paper: its number (or a struck mark), its item and words, how much, and its price. */
+/**
+ * A line on the paper: its number (or a struck mark), its heading (what it is) and words, how much,
+ * what the ticket calls it when the heading is not that ("On the ticket as Sales", as the approved
+ * design and the crew's tech sheet say it), and its price.
+ */
 function Row({ l }: { l: PrintLine }) {
   return (
     <li
@@ -47,7 +52,7 @@ function Row({ l }: { l: PrintLine }) {
       data-struck={l.struck ? 'true' : undefined}
     >
       {l.n !== null ? (
-        <NumberBadge n={l.n} tone="band" size={28} />
+        <NumberBadge n={l.n} tone="lime" size={28} />
       ) : l.struck ? (
         <span aria-hidden="true" className="inline-flex h-7 w-7 items-center justify-center rounded-full border-2 border-solid border-line-strong text-ink-3">
           <Icon icon={Minus} size="xs" />
@@ -57,7 +62,7 @@ function Row({ l }: { l: PrintLine }) {
       )}
       <span className="min-w-0">
         {l.n !== null ? <span className="sr-only">{l.n}. </span> : null}
-        <span className={cx('block text-[16px] leading-snug font-extrabold [overflow-wrap:anywhere]', l.struck ? 'text-ink-3 line-through' : 'text-ink')}>{l.item}</span>
+        <span className={cx('block text-[16px] leading-snug font-extrabold [overflow-wrap:anywhere]', l.struck ? 'text-ink-3 line-through' : 'text-ink')}>{l.heading}</span>
         {l.description ? <span className={cx('mt-0.5 block text-[15px] leading-snug font-medium [overflow-wrap:anywhere]', l.struck ? 'text-ink-3 line-through' : 'text-ink-2')}>{l.description}</span> : null}
         {l.quantity || l.struck || l.kind === 'taken_off' ? (
           <span className="mt-1.5 flex flex-wrap gap-1.5">
@@ -66,6 +71,7 @@ function Row({ l }: { l: PrintLine }) {
             {l.kind === 'taken_off' ? <Tag tone="draft">Taken off</Tag> : null}
           </span>
         ) : null}
+        {l.ticketAs ? <span className="mt-1 block text-[13.5px] leading-snug font-semibold [overflow-wrap:anywhere] text-ink-3">On the ticket as {l.ticketAs}</span> : null}
       </span>
       <span
         className={cx('gauge-m pt-0.5 text-right text-[19px] whitespace-nowrap', l.struck ? 'text-ink-3 line-through' : l.price !== null && l.price < 0 ? 'text-save' : 'text-ink')}
@@ -119,7 +125,23 @@ function Block({ b }: { b: PrintBlock }) {
   );
 }
 
-/** The office's notes above the sheet, never on the paper. */
+/** While no update reads ServiceMinder, what is not read yet waits for this (the sold card's words). */
+const WHEN_UPDATES_RUN = 'once automatic updates from ServiceMinder run';
+/** Why a link could not be read while updates run (the sold card's words). */
+const NOT_GETTING_THROUGH = 'the automatic updates do not get through ServiceMinder’s appointment list right now.';
+/** A link in the notes: a full 48 px tap target, in its sentence. */
+const NOTE_LINK = 'inline-flex min-h-12 items-center font-bold underline underline-offset-4';
+
+/** Why a proposal Koala does not have is not printed, as the sold card words it (refused, being read, or waiting for updates). */
+function unreadNote(u: UnreadEntry, updating: boolean): string {
+  if (u.refused) return `Proposal #${u.id} is not printed: ServiceMinder ${u.via === 'root' ? 'says this job was booked from it' : 'has it'}, but refused to send it.${updating ? ' Koala asks again once a day.' : ''}`;
+  return `Proposal #${u.id} is not in Koala yet, so it is not printed. ${updating ? 'It comes with the next update from ServiceMinder.' : `Koala reads it ${WHEN_UPDATES_RUN}.`}`;
+}
+
+/**
+ * The office's notes above the sheet, never on the paper: what the paper leaves out and why, and only
+ * what holds (the paper says "Not known" wherever the sold price is not known).
+ */
 function ScreenNotes({ model, jobId }: { model: PrintModel; jobId: string }) {
   const notes: ReactNode[] = [];
   for (const l of model.left) {
@@ -129,7 +151,7 @@ function ScreenNotes({ model, jobId }: { model: PrintModel; jobId: string }) {
         {l.jobId ? (
           <>
             {' '}
-            <Link href={`/jobs/${l.jobId}`} className="font-bold underline underline-offset-4">
+            <Link href={`/jobs/${l.jobId}`} className={NOTE_LINK}>
               Open that job
             </Link>
           </>
@@ -137,7 +159,15 @@ function ScreenNotes({ model, jobId }: { model: PrintModel; jobId: string }) {
       </li>,
     );
   }
-  for (const id of model.reading) notes.push(<li key={`reading-${id}`}>{`Proposal #${id} is not in Koala yet, so it is not printed. It comes with the next update from ServiceMinder.`}</li>);
+  for (const u of model.unread) notes.push(<li key={`unread-${u.id}`}>{unreadNote(u, model.updating)}</li>);
+  if (model.linksReading) {
+    notes.push(
+      <li key="links-reading">Which proposal one install of this job was booked from is being read, so this paper may be missing a proposal. It shows on the job page after the next update.</li>,
+    );
+  }
+  if (model.linksNotRead) {
+    notes.push(<li key="links-not-read">{`Koala could not read which proposal one install of this job was booked from: ${NOT_GETTING_THROUGH} This paper may be missing a proposal: check the job page.`}</li>);
+  }
   if (model.officeOnly.length) {
     notes.push(
       <li key="office-only">
@@ -145,7 +175,13 @@ function ScreenNotes({ model, jobId }: { model: PrintModel; jobId: string }) {
       </li>,
     );
   }
-  if (!model.complete && !notes.length) notes.push(<li key="unknown">The sold price is not known yet: the paper says so.</li>);
+  if (!model.complete && !notes.length) {
+    // What is left: a sold price not known (the paper says "Not known"), or a proposal's lines not in Koala (the paper says that).
+    const missing = model.blocks.filter((b) => b.linesMissing).map((b) => b.id);
+    notes.push(
+      <li key="unknown">{model.total === null || !missing.length ? 'The sold price is not known yet: the paper says so.' : `The lines of proposal ${missing.join(', ')} are not in Koala yet: the paper says so.`}</li>,
+    );
+  }
   if (!notes.length) return null;
   return (
     <Banner tone="info" title="Before you print" className="print:hidden" live={false}>
@@ -154,7 +190,7 @@ function ScreenNotes({ model, jobId }: { model: PrintModel; jobId: string }) {
       </ul>
       <p className="mt-2">
         The job page has every proposal on this job:{' '}
-        <Link href={`/jobs/${jobId}`} className="font-bold underline underline-offset-4">
+        <Link href={`/jobs/${jobId}`} className={NOTE_LINK}>
           back to the job
         </Link>
         .
@@ -177,7 +213,7 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
         ) : (
           <p className="text-[17px] font-medium text-ink-2" data-testid="print-none">
             This job has no ServiceMinder proposal sold on it, so there is nothing to print.{' '}
-            <Link href={back.href} className="font-bold text-ink underline underline-offset-4">
+            <Link href={back.href} className={cx(NOTE_LINK, 'text-ink')}>
               Back to the job
             </Link>
           </p>
@@ -228,7 +264,7 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
           {model && model.markers.length ? (
             <div className="proposal-house mt-6">
               <HouseDrawing markers={model.markers} />
-              <HouseLegend legend={model.legend} tone="band" />
+              <HouseLegend legend={model.legend} tone="lime" />
             </div>
           ) : null}
         </header>

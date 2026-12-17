@@ -84,6 +84,9 @@
   /* the focus ring on the band (band-bg, band-zone): the band's light text colour, so the ring shows on
      the dark green where the ink ring would not */
   --focus-on-band: #eef5ef;
+  /* the edge of a Koala lime number badge (--brand-lime): the fill itself (no edge) but in Sun+, where
+     it is ink */
+  --brand-lime-edge: #94c83d;
   --save: #22715f;
   /* shape */
   --bw: 2px;
@@ -143,6 +146,7 @@
     --on-band-2: #bcd2c4;
     --band-chip: #1f4039;
     --focus-on-band: #d4f53c;
+    --brand-lime-edge: #94c83d;
     --save: #8fd4c2;
     --bw: 2px;
     --bw-x: 3px;
@@ -200,6 +204,7 @@
     --on-band-2: #bcd2c4;
     --band-chip: #1f4039;
     --focus-on-band: #d4f53c;
+    --brand-lime-edge: #94c83d;
     --save: #8fd4c2;
     --bw: 2px;
     --bw-x: 3px;
@@ -237,6 +242,7 @@
     --on-band-2: #ffffff;
     --band-chip: #000000;
     --focus-on-band: #ffffff;
+    --brand-lime-edge: #000000;
     --save: #0d4d3f;
     --bw: 3px;
     --bw-x: 3px;
@@ -294,6 +300,7 @@
     --on-band-2: #ffffff;
     --band-chip: #000000;
     --focus-on-band: #ffffff;
+    --brand-lime-edge: #000000;
     --save: #0d4d3f;
     --bw: 3px;
     --bw-x: 3px;
@@ -326,6 +333,11 @@
   --on-frame: #ffffff;
   /* The field tech sheet's logo sits on white in every theme (the logo is drawn for white paper). */
   --logo-plate: #ffffff;
+  /* Koala lime: the number badges of the customer's proposal (the legend's chips and the list's rows,
+     on the quote page and the printed proposal), as the approved design draws them, with a dark number.
+     The brand's green, never the hi-vis action colour (--hivis), which stays the sign button's alone. */
+  --brand-lime: #94c83d;
+  --on-brand-lime: #14230b;
   /* The house drawing (components/house/HouseDrawing.tsx: the tech sheet and the customer's proposal): an illustration, the same in every
      theme, on its own light plate. Its markers take the band's colours (--band, --on-band, --hivis). */
   --house-sky-1: #e2f0e6;
@@ -496,6 +508,9 @@
   --color-band-chip: var(--band-chip);
   --color-save: var(--save);
   --color-logo-plate: var(--logo-plate);
+  --color-brand-lime: var(--brand-lime);
+  --color-on-brand-lime: var(--on-brand-lime);
+  --color-brand-lime-edge: var(--brand-lime-edge);
 
   --font-sans: var(--f-text);
   --font-text: var(--f-text);
@@ -660,11 +675,17 @@
   print-color-adjust: exact;
 }
 @utility band-zone {
-  /* Anything on the band's green (bg-band: the quote pages' masthead; the customer pages' number badges
-     and initials): the focus ring in the band's light colour (the ink ring vanishes on the green), and
-     its colours printed as on screen even with the browser's "background graphics" off, so the band's
-     light text never prints light grey on white paper. */
+  /* Anything on the band's green (bg-band: the quote pages' masthead and the estimator's initials):
+     the focus ring in the band's light colour (the ink ring vanishes on the green), and its colours
+     printed as on screen even with the browser's "background graphics" off, so the band's light text
+     never prints light grey on white paper. */
   --focus: var(--focus-on-band);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+@utility print-exact {
+  /* Printed as on screen even with the browser's "background graphics" off: the Koala lime number
+     badges of the customer's proposal, so their numbers never print dark on white with no badge. */
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }

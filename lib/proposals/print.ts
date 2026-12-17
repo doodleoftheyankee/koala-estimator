@@ -11,11 +11,19 @@
 // an amount ("Not shown"), so it cannot be worked out by taking the lines from the total; never an option
 // the customer did not choose (it is not in the total). A $0.00 service line says nothing and is left
 // off. A proposal listed on the job but not sold on it (counted on another job, not accepted, no longer
-// in ServiceMinder) is never printed: the screen says why (left), and which are still being read
-// (reading).
+// in ServiceMinder) is never printed: the screen says why (left), which Koala does not have (unread:
+// being read, refused by ServiceMinder, or waiting for automatic updates to run, as the sold card words
+// them), and when which proposal an install was booked from is being read or could not be read
+// (linksReading, linksNotRead): the paper may be missing a proposal. When the sold price is not known,
+// the paper says "Not known" (the job's total under a single proposal's own).
 //
 // Numbers: each line of work from 1 down the page, the drawing's numbers (lib/house/markers.ts), on the
-// spot its item and words name (lib/jobs/workSpots.ts); a rebate or other money line has none. What an
+// spot its item and words name (lib/jobs/workSpots.ts); a rebate or other money line has none.
+// Headings: each row is headed by what it is, as the crew's field tech sheet heads it
+// (lib/jobs/lineTitles.ts): a line under a catch-all part ("Sales") by its spot's name when that says
+// the work ("Baffles"), else its words; two lines of one part by their places ("Rim joists", "Crawl
+// space"); a rebate under "Sales" by its words. A renamed row says what the ticket calls it (ticketAs:
+// "On the ticket as Sales"). Only the heading: the part, the words, the prices and the order stay. What an
 // accepted change order took off is the crew's scope view's reading (crew_serviceminder_scope_view kind,
 // read by the page as the owner or the office), never a rule of the print's own, so the customer's paper
 // and the crew's field tech sheet say the same work: a line the view reads as removed stays at its price,
@@ -27,8 +35,9 @@ import { calendarDay, formatDateLong, formatMoney } from '@/lib/format';
 import { houseLegend, spotMarkers, type LegendChip, type LegendLine, type SpotMarker } from '@/lib/house/markers';
 import { isCatchAllPart } from '@/lib/jobs/crewPrices';
 import { formatYmd } from '@/lib/jobs/dates';
-import { spotTitle, workSpot } from '@/lib/jobs/workSpots';
-import type { JobSold, SoldEntry, SoldLine } from './data';
+import { titleLines, wordsTitle } from '@/lib/jobs/lineTitles';
+import { spotTitle, spotWords, workSpot } from '@/lib/jobs/workSpots';
+import type { JobSold, SoldEntry, SoldLine, UnreadEntry } from './data';
 import { scopeQuantity } from './scope';
 
 /**
@@ -52,8 +61,13 @@ export interface PrintLine extends LegendLine {
   key: string;
   /** Work (numbered); money (a rebate, a discount: no number); taken_off (a change order's take-off of a line). */
   kind: 'work' | 'money' | 'taken_off';
+  /** The ticket's part, as the sold card's Item column says it. */
   item: string;
-  /** Its words, and its notes, as the sold card shows them. */
+  /** The row's heading: what the line is (the tech sheet's title), else its part. */
+  heading: string;
+  /** What the ticket calls it, when the heading is not that ("Sales"); else null. */
+  ticketAs: string | null;
+  /** Its words, and its notes, as the sold card shows them (null: none, or just what the heading says). */
   description: string | null;
   /** How much, from its words ("1,050 sq ft") or its quantity when more than one. */
   quantity: string | null;
@@ -82,7 +96,10 @@ export interface PrintModel {
   blocks: PrintBlock[];
   markers: SpotMarker[];
   legend: LegendChip[];
-  /** The sold price all told, when more than one proposal prints (one prints its own total). */
+  /**
+   * The sold price all told: when more than one proposal prints, or one prints and the sold price is not
+   * what its own total says (not known while another install's proposal is being read).
+   */
   showTotal: boolean;
   total: number | null;
   totalText: string;
@@ -90,8 +107,14 @@ export interface PrintModel {
   officeOnly: number[];
   /** Listed on the job but not printed, and why (the screen says so; the paper does not). */
   left: Array<{ id: number; title: string; why: string; jobId?: string }>;
-  /** Proposals on the job Koala does not have yet. */
-  reading: number[];
+  /** Proposals on the job Koala does not have yet (refused: ServiceMinder will not send it). */
+  unread: UnreadEntry[];
+  /** An automatic update will read ServiceMinder (what is not read yet comes with it). */
+  updating: boolean;
+  /** Which proposal an install of the job was booked from is being read: the paper may be missing it. */
+  linksReading: boolean;
+  /** Which proposal an install of the job was booked from could not be read (updates run, the read fails). */
+  linksNotRead: boolean;
   /** Everything sold on the job is on the paper, with every line and total known. */
   complete: boolean;
   /** The customer and the house, as ServiceMinder's proposal names them (the first printed). */
@@ -100,9 +123,6 @@ export interface PrintModel {
 
 const titleOf = (p: SoldEntry) => p.title ?? p.serviceName ?? `Proposal ${p.id}`;
 const cents = (n: number) => Math.round(n * 100);
-
-/** A line's words as a legend title for a catch-all item ("Sales"): its first clause. */
-const firstClause = (words: string | null) => (words ?? '').split(/[,;:]|\.(?:\s|$)/)[0]!.trim() || null;
 
 /** Why a listed proposal is not printed (the sold card's words for why it is not counted). */
 function whyLeft(e: SoldEntry, today: string): { why: string; jobId?: string } {
@@ -114,7 +134,7 @@ function whyLeft(e: SoldEntry, today: string): { why: string; jobId?: string } {
   return { why: 'Not accepted yet: not in the sold price.' };
 }
 
-/** A line of a printed proposal (its number comes later, down the page). */
+/** A line of a printed proposal (its number and heading come later, down the page). */
 function draft(key: string, item: string, words: string | null, notes: string | null, price: number | null, quantity: string | null): PrintLine {
   const money = price !== null && price < 0;
   const description = [words, notes].filter(Boolean).join(' · ') || null;
@@ -123,24 +143,59 @@ function draft(key: string, item: string, words: string | null, notes: string | 
     n: null,
     kind: money ? 'money' : 'work',
     item,
+    heading: item,
+    ticketAs: null,
     description,
     quantity: money ? null : quantity,
     price,
     struck: false,
     spot: money ? null : workSpot(item, words),
     spotName: money ? null : spotTitle(item, words),
-    title: isCatchAllPart(item) ? (firstClause(words) ?? item) : item,
+    title: item,
   };
 }
 
-function linesOf(p: SoldEntry): PrintLine[] {
+/** Each printed line's own words (its description without its notes), for its heading. */
+type Words = Map<PrintLine, string | null>;
+
+function linesOf(p: SoldEntry, words: Words): PrintLine[] {
   const out: PrintLine[] = [];
-  if (p.serviceName && p.servicePrice !== null && cents(p.servicePrice) !== 0) out.push(draft('service', p.serviceName, p.description ?? p.title, null, p.servicePrice, null));
+  const add = (l: PrintLine, w: string | null) => {
+    words.set(l, w);
+    out.push(l);
+  };
+  if (p.serviceName && p.servicePrice !== null && cents(p.servicePrice) !== 0) add(draft('service', p.serviceName, p.description ?? p.title, null, p.servicePrice, null), p.description ?? p.title);
   for (const l of p.lines) {
     if (!l.counted || l.internal) continue;
-    out.push(draft(`l${l.lineNo}`, l.part ?? '—', l.description, l.notes, l.total, scopeQuantity({ quantity: l.quantity, description: l.description })));
+    add(draft(`l${l.lineNo}`, l.part ?? '—', l.description, l.notes, l.total, scopeQuantity({ quantity: l.quantity, description: l.description })), l.description);
   }
   return out;
+}
+
+/**
+ * Heads each line by what it is, as the crew's tech sheet does (lib/jobs/lineTitles.ts): the work
+ * still to do by titleLines (a crossed-out line keeps its part), a money line under a catch-all part by
+ * its words. A renamed line keeps its part as ticketAs, and its words are printed once (never again
+ * under a heading that says just them). The legend names a line off the drawing by its heading.
+ */
+function headLines(lines: readonly PrintLine[], words: Words): void {
+  const work = lines.filter((l) => l.kind === 'work');
+  const titled = titleLines(work.map((l) => ({ line: l, title: l.item, ticketAs: null as string | null, words: words.get(l) ?? null, spot: l.spot, struck: !!l.struck })));
+  for (const t of titled) {
+    t.line.heading = t.title;
+    t.line.ticketAs = t.ticketAs;
+  }
+  for (const l of lines) {
+    if (l.kind !== 'work' && isCatchAllPart(l.item)) {
+      const heading = wordsTitle(words.get(l) ?? null);
+      if (heading && heading !== l.item) {
+        l.heading = heading;
+        l.ticketAs = l.item;
+      }
+    }
+    if (l.description && spotWords(l.description) === spotWords(l.heading)) l.description = null;
+    l.title = l.heading;
+  }
 }
 
 /** A counted line ServiceMinder marks internal that carries an amount (or none known): the total counts it. */
@@ -155,6 +210,7 @@ const NO_KINDS: ScopeKinds = new Map();
  */
 export function printProposal(today: string, sold: JobSold, kinds: ScopeKinds = NO_KINDS): PrintModel {
   const sold_ = sold.entries.filter((e) => e.inTotal);
+  const words: Words = new Map();
   const blocks: PrintBlock[] = sold_.map((e) => {
     const hidden = holdsInternal(e.lines);
     const total = hidden ? null : e.total;
@@ -167,7 +223,7 @@ export function printProposal(today: string, sold: JobSold, kinds: ScopeKinds = 
       changeOrder: e.via === 'change_order',
       bundled: e.via === 'bundled',
       date: when,
-      lines: linesOf(e),
+      lines: linesOf(e, words),
       linesMissing: !e.linesRead,
       tax: e.tax ? e.tax : null,
       total,
@@ -193,25 +249,30 @@ export function printProposal(today: string, sold: JobSold, kinds: ScopeKinds = 
   let n = 0;
   for (const b of blocks) for (const l of b.lines) if (l.kind === 'work' && !l.struck) l.n = ++n;
   const lines = blocks.flatMap((b) => b.lines);
+  headLines(lines, words);
   const markers = spotMarkers(lines);
 
   const officeOnly = blocks.filter((b) => b.totalText === NOT_SHOWN).map((b) => b.id);
   const known = sold.soldTotal !== null && sold.linesRefused === null && !sold.reading;
   const total = officeOnly.length || !known ? null : sold.soldTotal;
   const left = sold.entries.filter((e) => !e.inTotal).map((e) => ({ id: e.id, title: titleOf(e), ...whyLeft(e, today) }));
-  const reading = sold.unread.map((u) => u.id);
   const first = sold_[0];
+  const totalText = officeOnly.length ? NOT_SHOWN : total === null ? NOT_KNOWN : printMoney(total);
   return {
     blocks,
     markers,
     legend: houseLegend(lines, markers),
-    showTotal: blocks.length > 1,
+    // One proposal prints its own total; the job's under it only when that is not the sold price (not known).
+    showTotal: blocks.length > 1 || (blocks.length === 1 && blocks[0]!.totalText !== totalText),
     total,
-    totalText: officeOnly.length ? NOT_SHOWN : total === null ? NOT_KNOWN : printMoney(total),
+    totalText,
     officeOnly,
     left,
-    reading,
-    complete: !left.length && !reading.length && known && blocks.every((b) => !b.linesMissing),
+    unread: sold.unread,
+    updating: sold.updating,
+    linksReading: sold.linksReading,
+    linksNotRead: sold.linksNotRead,
+    complete: !left.length && !sold.unread.length && known && blocks.every((b) => !b.linesMissing) && !sold.linksReading && !sold.linksNotRead,
     customer: first ? { name: first.customer, address: first.address } : null,
   };
 }

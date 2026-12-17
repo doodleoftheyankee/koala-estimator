@@ -3,13 +3,15 @@
 // run of numbers ("1–12") a pill of the same. Its look (tone):
 //  - hivis: the tech sheet's (a hi-vis circle with its ink edge; outlined on the band for a line off the
 //    drawing);
-//  - band: the customer's pages, which keep hi-vis for their one action: the drawing's own marker colours,
-//    a band circle with a light number (outlined for a line off the drawing).
+//  - lime: the customer's pages (the quote and the printed proposal), which keep hi-vis for their one
+//    action: Koala lime with a dark number, as the approved design draws the legend and the list
+//    (--brand-lime; an ink edge in Sun+; printed as on screen), outlined on the band for a line off the
+//    drawing. The drawing's markers stay the band's own colours.
 // No hooks: the server's pages and the phone's screens both draw it.
 import { cx } from '@/components/daymark/cx';
 import { numberRuns, runsInWords, type LegendChip } from '@/lib/house/markers';
 
-export type BadgeTone = 'hivis' | 'band';
+export type BadgeTone = 'hivis' | 'lime';
 
 /** A number in a circle, as on the drawing; a run of numbers ("1–12") in a pill of the same. */
 export function NumberBadge({
@@ -28,10 +30,10 @@ export function NumberBadge({
 }) {
   const run = to !== n;
   const look =
-    tone === 'band'
+    tone === 'lime'
       ? outline
         ? 'border-2 border-on-band-2 text-on-band'
-        : 'band-zone border-2 border-on-band bg-band text-on-band'
+        : 'print-exact border-2 border-brand-lime-edge bg-brand-lime text-on-brand-lime'
       : outline
         ? 'border-2 border-on-band-2 text-on-band'
         : 'border-2 border-hivis-edge bg-hivis text-on-hivis';

@@ -3,16 +3,21 @@
 // its area and words name (lib/jobs/workSpots.ts reads "Attic" + "Blown Cellulose to R-49 ..." as the
 // attic, "Basement rim joist" + "Closed-Cell Spray Foam ..." as the rim joists); a job line (travel and
 // setup, a minimum job charge, a price change: the pricing writes them with no area) has no number and
-// no spot. A line of work whose words name no place the drawing has (a commercial area) keeps its
-// number, with no marker.
+// no spot. A line of work whose area and words name no place the drawing has (a commercial area, a
+// shop office, a warehouse mezzanine) keeps its number, with no marker: the area says where, so the
+// material never does (workSpot's { fromMaterial: false }: a commercial area's "Blown Fiberglass to R-30"
+// is not the attic's, in any option).
 //
 // It only reads the quote's items (hard rule 1): the same words, the same amounts, the same order.
 // Nothing is renamed, added up or left out. Pure; the page runs it in the customer's browser too.
 import { houseLegend, spotMarkers, type LegendChip, type LegendLine, type SpotMarker } from '@/lib/house/markers';
-import { spotTitle, workSpot } from '@/lib/jobs/workSpots';
+import { spotTitle, workSpot, type SpotRules } from '@/lib/jobs/workSpots';
 import type { QuoteOptionDoc } from './model';
 
 type Item = QuoteOptionDoc['items'][number];
+
+/** A quote line's part is its area, which says where: the material alone never puts it on a spot. */
+const AREA_SAYS_WHERE: SpotRules = { fromMaterial: false };
 
 export interface QuoteWorkLine extends LegendLine {
   /** Work (numbered, on a spot when its words say one), or a job line (travel, minimum, a price change). */
@@ -44,8 +49,8 @@ export function quoteWorkLines(items: readonly Item[]): QuoteWorkLine[] {
       area,
       description: i.description,
       price: i.price,
-      spot: workSpot(area, i.description),
-      spotName: spotTitle(area, i.description),
+      spot: workSpot(area, i.description, AREA_SAYS_WHERE),
+      spotName: spotTitle(area, i.description, AREA_SAYS_WHERE),
       // A line off the drawing is named in the legend by its area ("Commercial area"), its words being long.
       title: area ?? i.description,
     };

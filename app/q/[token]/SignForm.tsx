@@ -9,8 +9,10 @@
 //
 // Quiet register (the layout sets it). The chosen option gets the pale hi-vis wash with an ink edge;
 // the ONE hi-vis element on the page is "Review and sign" in the sign bar (a fixed bar on phones, a
-// sticky card beside the quote on desktops): the drawing's markers and the list's numbers take the
-// band's colours, and a line pointed at (or reached with Tab) lights its marker in them turned over.
+// sticky card beside the quote on desktops): the drawing's markers take the band's colours, the
+// legend's and the list's numbers Koala lime with a dark number (--brand-lime, as the approved design
+// draws them: the brand's green, not hi-vis), and a line pointed at (or reached with Tab) lights its
+// marker in the band's colours turned over.
 // The signing form itself is unchanged in law: the same fields, the same consent text and the same
 // submission. Every word and figure is the quote's own (hard rule 1); the Wisetack button
 // is a link only, shown on an open quote when the franchise has set one, and adds no figure.
@@ -196,7 +198,7 @@ function OptionCards({ options, value, recommendedTier, onChange }: { options: Q
             style={on ? CHOSEN_CARD_STYLE : undefined}
             data-tier={o.tier}
             className={cx(
-              'relative flex w-full flex-col rounded-[18px] border-[length:var(--bw)] border-solid px-4 pb-4 text-left text-ink transition-colors duration-[var(--t-quick)] sm:px-5',
+              'relative flex w-full min-w-0 flex-col rounded-[18px] border-[length:var(--bw)] border-solid px-4 pb-4 text-left text-ink transition-colors duration-[var(--t-quick)] sm:px-5',
               rec ? 'pt-6' : 'pt-4',
               !on && 'border-line bg-surface hover:bg-sunken',
             )}
@@ -222,7 +224,7 @@ function OptionCards({ options, value, recommendedTier, onChange }: { options: Q
                 {o.bullets.map((b, k) => (
                   <span key={k} className="flex gap-2 text-[15px] leading-snug font-semibold text-ink-2">
                     <Icon icon={Check} size="xs" className="mt-0.5 text-ok" />
-                    <span className="min-w-0">{b}</span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{b}</span>
                   </span>
                 ))}
               </span>
@@ -285,7 +287,7 @@ function WorkList({
                 onFocus={on}
                 onBlur={off}
               >
-                {l.n !== null ? <NumberBadge n={l.n} tone="band" size={30} /> : <span aria-hidden />}
+                {l.n !== null ? <NumberBadge n={l.n} tone="lime" size={30} /> : <span aria-hidden />}
                 <span className="min-w-0">
                   {l.n !== null ? <span className="sr-only">{l.n}. </span> : null}
                   {l.area ? (
@@ -578,7 +580,7 @@ export function SignForm({
             <div className="mx-auto max-w-2xl lg:col-span-2 lg:mx-0 lg:max-w-none">{intro}</div>
             <div className="mx-auto mt-6 max-w-2xl lg:col-start-1 lg:row-start-2 lg:mx-0 lg:mt-9 lg:max-w-none" data-testid="proposal-house">
               <HouseDrawing markers={house.markers} hot={hot} hotLook="band" />
-              {house.legend.length ? <HouseLegend legend={house.legend} tone="band" /> : null}
+              {house.legend.length ? <HouseLegend legend={house.legend} tone="lime" /> : null}
             </div>
           </div>
           <section

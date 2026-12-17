@@ -146,6 +146,32 @@ describe('the printed proposal', () => {
     expect(sheet).toContain('src="/brand/koala-logo.png"');
   });
 
+  it('heads each row by what it is (the tech sheet\'s titles), with "On the ticket as <part>" under a renamed one; never a row headed "Sales"', () => {
+    const html = render(sold());
+    const sheet = /<article[^>]*data-testid="print-proposal"[\s\S]*<\/article>/.exec(html)![0];
+    const row = (key: string) => text(new RegExp(`<li[^>]*data-line="${key}"[\\s\\S]*?</li>`).exec(sheet)![0]).trim();
+    // The badge's number, the number read aloud, the heading, the words, how much, the ticket's part, the price.
+    expect(row('l2')).toBe('3 3. Rim joists Closed cell foam on the basement rim joists 130LNFT 130 linear ft On the ticket as Closed Cell 2" LP $600.00');
+    expect(row('l3')).toBe('4 4. Crawl space Closed cell foam on the crawl space walls 210SQFT 210 sq ft On the ticket as Closed Cell 2" LP $1,200.00');
+    expect(row('l5')).toBe('Bonus Rebate (Valid Until 12/31) On the ticket as Sales -$940.00');
+    expect(row('l0')).not.toContain('On the ticket as');
+    const headings = [...sheet.matchAll(/<li[^>]*data-line[^>]*>[\s\S]*?<span class="[^"]*font-extrabold[^"]*">([^<]*)<\/span>/g)].map((m) => m[1]);
+    expect(headings).not.toContain('Sales');
+    expect(headings.filter((h) => h === 'Closed Cell 2&quot; LP')).toEqual([]);
+  });
+
+  it('numbers its rows and its legend in Koala lime with dark numbers (the approved design), printed as on screen; never hi-vis', () => {
+    const sheet = /<article[^>]*data-testid="print-proposal"[\s\S]*<\/article>/.exec(render(sold()))![0];
+    const rowBadges = [...sheet.matchAll(/<li[^>]*data-n="\d+"[^>]*>\s*<span aria-hidden="true" class="([^"]*)"/g)].map((m) => m[1]!);
+    expect(rowBadges.length).toBe(4);
+    for (const c of rowBadges) expect(c.split(/\s+/)).toEqual(expect.arrayContaining(['bg-brand-lime', 'text-on-brand-lime', 'print-exact']));
+    const legend = /<ul[^>]*aria-label="Where the work is"[\s\S]*?<\/ul>/.exec(sheet)![0];
+    const chipBadges = [...legend.matchAll(/<span aria-hidden="true" class="([^"]*)"/g)].map((m) => m[1]!);
+    expect(chipBadges.length).toBeGreaterThan(0);
+    for (const c of chipBadges) expect(c.split(/\s+/)).toContain('bg-brand-lime');
+    expect(sheet).not.toMatch(/(?<![\w-])bg-hivis(?![\w-])/);
+  });
+
   it('says "Each number matches a spot on the drawing" only when every numbered line has its marker; else what holds', () => {
     const drawn = text(render(sold()));
     expect(drawn).toContain('Each number matches a spot on the drawing.');
@@ -198,6 +224,63 @@ describe('the printed proposal', () => {
       expect(html).toContain(`href="/jobs/${JOB}"`);
     }
     expect(text(render(null, { error: 'permission denied' }))).toContain('Could not load the proposals permission denied');
+  });
+});
+
+/** The office's notes above the sheet ("Before you print"), each as its text; null with none. */
+const notesOf = (html: string) => {
+  const list = /<ul[^>]*data-testid="print-notes"[^>]*>([\s\S]*?)<\/ul>/.exec(html);
+  return list ? [...list[1]!.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map((m) => text(m[1]!).trim()) : null;
+};
+const sheetOf = (html: string) => text(/<article[^>]*data-testid="print-proposal"[\s\S]*<\/article>/.exec(html)![0]);
+
+describe('the office\'s notes before printing say what the paper leaves out, and only what holds', () => {
+  it('which proposal another install was booked from is being read: the paper says the job\'s total is not known, and the notes say a proposal may be missing', () => {
+    const s = sold({ soldTotal: null, reading: true, linksReading: true });
+    const html = render(s);
+    // One proposal prints, at its own total; the job's total is not known, and the paper says so.
+    expect(sheetOf(html)).toContain('Total $4,510.00');
+    expect(/data-testid="print-total"[^>]*>([^<]*)</.exec(html)?.[1]).toBe('Not known');
+    expect(sheetOf(html)).toContain('Total for this job Not known');
+    const notes = notesOf(html)!;
+    expect(notes.join(' ')).toContain('Which proposal one install of this job was booked from is being read, so this paper may be missing a proposal.');
+    expect(printProposal(TODAY, s).complete).toBe(false);
+  });
+
+  it('which proposal an install was booked from could not be read: the notes say so plainly (the sold card\'s words), and the paper may be missing a proposal', () => {
+    const s = sold({ linksNotRead: true });
+    const html = render(s);
+    const notes = notesOf(html);
+    expect(notes, 'a note before printing').not.toBeNull();
+    expect(notes!.join(' ')).toContain('Koala could not read which proposal one install of this job was booked from: the automatic updates do not get through ServiceMinder’s appointment list right now.');
+    expect(notes!.join(' ')).toContain('This paper may be missing a proposal: check the job page.');
+    expect(printProposal(TODAY, s).complete).toBe(false);
+    // The sold price the card keeps is the paper's.
+    expect(sheetOf(html)).toContain('Total $4,510.00');
+  });
+
+  it('a proposal not in Koala yet: worded as the sold card words it (refused, being read, or waiting for updates to run)', () => {
+    const refused = notesOf(render(sold({ unread: [{ id: 70009, via: 'root', refused: true }] })))!.join(' ');
+    expect(refused).toContain('Proposal #70009 is not printed: ServiceMinder says this job was booked from it, but refused to send it. Koala asks again once a day.');
+    expect(refused).not.toContain('next update');
+    const refusedOff = notesOf(render(sold({ updating: false, unread: [{ id: 70009, via: 'office', refused: true }] })))!.join(' ');
+    expect(refusedOff).toContain('Proposal #70009 is not printed: ServiceMinder has it, but refused to send it.');
+    expect(refusedOff).not.toContain('Koala asks again');
+    const reading = notesOf(render(sold({ unread: [{ id: 70009, via: 'root', refused: false }] })))!.join(' ');
+    expect(reading).toContain('Proposal #70009 is not in Koala yet, so it is not printed. It comes with the next update from ServiceMinder.');
+    const off = notesOf(render(sold({ updating: false, unread: [{ id: 70009, via: 'office', refused: false }] })))!.join(' ');
+    expect(off).toContain('Proposal #70009 is not in Koala yet, so it is not printed. Koala reads it once automatic updates from ServiceMinder run.');
+    expect(off).not.toContain('next update');
+  });
+
+  it('"the paper says so" only where it does: a sold price not known prints "Not known" on the sheet', () => {
+    // A proposal's lines being read: its total and the sold price not known, on the paper too.
+    const s = sold({ soldTotal: null, reading: true, entries: [entry({ total: null, lines: [], linesRead: false })] });
+    const html = render(s);
+    expect(notesOf(html)).toEqual(['The sold price is not known yet: the paper says so.']);
+    expect(sheetOf(html)).toContain('Not known');
+    // Everything known: no notes at all.
+    expect(notesOf(render(sold()))).toBeNull();
   });
 });
 

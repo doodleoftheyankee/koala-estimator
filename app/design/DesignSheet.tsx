@@ -153,13 +153,16 @@ const TOKEN_GROUPS: { title: string; tokens: [string, string][] }[] = [
   {
     title: 'Tech sheet and customer proposal',
     tokens: [
-      ['band', 'The header band (crew job sheet, customer quote, printed proposal); the customer pages\' number badges'],
+      ['band', 'The header band (crew job sheet, customer quote, printed proposal); the house\'s markers'],
       ['band-2', 'Band, its darkest'],
       ['band-glow', 'Band, where it glows'],
       ['on-band', 'Text and marker numbers on the band'],
       ['on-band-2', 'Secondary text on the band'],
       ['band-chip', 'Legend chips on the band'],
       ['focus-on-band', 'The focus ring on the band (band-bg, band-zone): the masthead, the options on the desktop band'],
+      ['brand-lime', 'Koala lime: the customer pages\' number badges (legend and list), never the hi-vis action colour'],
+      ['on-brand-lime', 'The number on a Koala lime badge'],
+      ['brand-lime-edge', 'A Koala lime badge\'s edge: none (the fill) but ink in Sun+'],
       ['save', 'Rebates and savings'],
     ],
   },
@@ -798,7 +801,8 @@ export function DesignSheet({ samples }: { samples: DesignSamples }) {
             The drawing (components/house: --house-* tokens, the same in every theme, on its own light plate) with a marker on every spot a line of work can have. Each marker
             takes the band&rsquo;s colours and stands out while its line is pointed at: hi-vis on the crew&rsquo;s tech sheet (3 below), the band&rsquo;s colours turned over
             on the customer&rsquo;s quote (hotLook band, 5 below). The band behind it is the band-bg utility; what sits on the band&rsquo;s green elsewhere (the quote
-            pages&rsquo; masthead, the band-tone badges) is a band-zone: the focus ring there is --focus-on-band, and both print as on screen. The legend&rsquo;s badges come in two tones: hi-vis on the crew&rsquo;s sheet, the band&rsquo;s own on the customer&rsquo;s quote and the printed proposal,
+            pages&rsquo; masthead) is a band-zone: the focus ring there is --focus-on-band, and both print as on screen. The number badges come in two tones: hi-vis on the crew&rsquo;s sheet,
+            Koala lime with a dark number (--brand-lime, tone lime: the approved design&rsquo;s brand green, printed as on screen) on the customer&rsquo;s quote and the printed proposal,
             whose one hi-vis element is the sign button.
           </p>
           <div className="band-bg max-w-2xl rounded-plate p-4">
@@ -807,7 +811,7 @@ export function DesignSheet({ samples }: { samples: DesignSamples }) {
               <HouseDrawing markers={HOUSE_SAMPLE} hot={5} hotLook="band" />
             </div>
             <HouseLegend legend={HOUSE_LEGEND} />
-            <HouseLegend legend={HOUSE_LEGEND} tone="band" />
+            <HouseLegend legend={HOUSE_LEGEND} tone="lime" />
           </div>
         </section>
 

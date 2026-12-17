@@ -44,7 +44,11 @@
 // cathedral ceiling, the basement with no walls named, a floor over a porch or an overhang, a bay
 // window, a mobile home's belly, a flat roof, the slopes) is on no spot, as is a line that does not say
 // where: it is still on the work order, numbered, with no marker; never guessed from the material alone
-// ("Fiberglass", "Batts", "Blow cellulose into the floor over the porch"). Pure.
+// ("Fiberglass", "Batts", "Blow cellulose into the floor over the porch"). A line whose part is the place
+// it is for (a Koala quote's area: "Attic", "Exterior walls", "Commercial area") is read with
+// { fromMaterial: false }: its area says where, so neither its material (blown is the attic's, dense
+// pack the walls') nor plain air sealing puts it on a spot its area and words do not name; a commercial
+// area's blown fiberglass is on no spot. Pure.
 
 export const WORK_SPOTS = [
   'attic',
@@ -352,6 +356,16 @@ function insulatedFeature(pieces: ReadonlyArray<{ seg: string; next?: string | n
   return null;
 }
 
+/**
+ * How a line's part is read. fromMaterial (default true): with no place named, the material says one
+ * (blown or loose fill: the attic; dense pack: the walls) and plain air sealing is the attic floor's, as
+ * a ticket's "Blown Cellulose" says nothing of where. False for a line whose part is the place it is for
+ * (a quote's area): there a line is on a spot only where its area or its words name one.
+ */
+export interface SpotRules {
+  fromMaterial?: boolean;
+}
+
 /** How a line reads: its words as the rules read them, what its work is, the words that say it, and its spot. */
 interface Reading {
   text: string;
@@ -361,7 +375,8 @@ interface Reading {
   spot: WorkSpot | null;
 }
 
-function reading(part: string | null | undefined, words: string | null | undefined): Reading {
+function reading(part: string | null | undefined, words: string | null | undefined, rules: SpotRules = {}): Reading {
+  const byMaterial = rules.fromMaterial !== false;
   const text = spotWords(`${part ?? ''} ${words ?? ''}`);
   if (!text) return { text, what: null, work: '', spot: null };
   const head = spotWords(part);
@@ -382,7 +397,7 @@ function reading(part: string | null | undefined, words: string | null | undefin
   // The other clauses, but for those that leave a place out or say how to get in (each with whether it comes after the work's).
   const others = said.flatMap((s, i) => (i !== at && !LEAVES_OUT.test(s) && !GETTING_IN.test(s) ? [{ seg: s, after: at >= 0 && i > at }] : []));
   // The attic or the walls the work's material puts it in, read from the clause that says the work.
-  const implied = what?.kind === 'insulation' && subject ? firstOf(IMPLIED, subject) : null;
+  const implied = byMaterial && what?.kind === 'insulation' && subject ? firstOf(IMPLIED, subject) : null;
   const place = placeOf(head, subject, others, implied);
   // The words the rules read the line's place from: its part, its subject and its other clauses.
   const where = [head, subject ?? '', ...others.map((o) => o.seg)].join(' ');
@@ -401,10 +416,10 @@ function reading(part: string | null | undefined, words: string | null | undefin
           const feature = insulatedFeature(object, text);
           if (feature) return feature;
         }
-        return place !== undefined ? (drawn(place) ?? null) : firstOf(IMPLIED, where);
+        return place !== undefined ? (drawn(place) ?? null) : byMaterial ? firstOf(IMPLIED, where) : null;
       }
       case 'air_sealing':
-        return AT_ATTIC_FLOOR.test(where) || place === undefined ? 'air_sealing' : (drawn(place) ?? null);
+        return AT_ATTIC_FLOOR.test(where) || (place === undefined && byMaterial) ? 'air_sealing' : (drawn(place) ?? null);
       default:
         return drawn(place) ?? null;
     }
@@ -414,10 +429,10 @@ function reading(part: string | null | undefined, words: string | null | undefin
 
 /**
  * The spot of a line of work on the house drawing, from its part ("Home Air Sealing") and its words
- * ("Seal the attic bypasses and top plates"), or null when it does not say where.
+ * ("Seal the attic bypasses and top plates"), or null when it does not say where (rules: SpotRules).
  */
-export function workSpot(part: string | null | undefined, words?: string | null): WorkSpot | null {
-  return reading(part, words).spot;
+export function workSpot(part: string | null | undefined, words?: string | null, rules?: SpotRules): WorkSpot | null {
+  return reading(part, words, rules).spot;
 }
 
 /** Taking insulation out (or cleaning up), not putting it in. */
@@ -432,8 +447,8 @@ const IN_THE_ATTIC = /\b(ducts?|duct ?work|pipes?|piping|hatch(es)?|doors?|stair
  * taking it out, sealing or wrapping ducts, pipes, a hatch or a fan there). The other spots' names say a
  * place only, never what is done there.
  */
-export function spotTitle(part: string | null | undefined, words?: string | null): string | null {
-  const r = reading(part, words);
+export function spotTitle(part: string | null | undefined, words?: string | null, rules?: SpotRules): string | null {
+  const r = reading(part, words, rules);
   if (!r.spot || !r.what) return null;
   switch (r.what.kind) {
     case 'feature':

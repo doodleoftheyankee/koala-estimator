@@ -205,6 +205,24 @@ describe('the open quote: the document\'s own words and figures, in the new desi
     expect(text(all)).not.toContain('Each number on the drawing matches a line below.');
   });
 
+  it('the Good option of a quote with a commercial area: its blown fiberglass is numbered on no spot, never on the attic as "Attic insulation"', async () => {
+    const doc = { ...makeDoc(), recommendedTier: 'good' as const };
+    const good = doc.options.find((o) => o.tier === 'good')!;
+    const shop = good.items.findIndex((i) => i.areaName === 'Shop office');
+    expect(good.items[shop]!.description).toMatch(/^Blown Fiberglass/);
+    const html = await page(doc);
+    expect(/data-testid="work-list" data-tier="([a-z]+)"/.exec(html)![1]).toBe('good');
+    const li = new RegExp(`<li[^>]*data-line="i${shop}"[^>]*data-n="(\\d+)"[^>]*data-spot="([a-z_]*)"`).exec(html)!;
+    expect(li[2]).toBe('');
+    expect(html).not.toContain(`data-marker="${li[1]}"`);
+    // The legend names it by its area, off the drawing; the attic's chip has only the attic's own lines.
+    const chips = [...html.matchAll(/<li[^>]*data-legend="([\d,]+)"[^>]*>([\s\S]*?)<\/li>/g)].map((m) => ({ numbers: m[1]!.split(','), label: text(m[2]!) }));
+    expect(chips.find((c) => c.numbers.includes(li[1]!))!.label).toContain('Shop office');
+    expect(chips.filter((c) => /Attic/.test(c.label)).flatMap((c) => c.numbers)).not.toContain(li[1]);
+    expect(text(html)).not.toContain('Each number matches a spot on the drawing.');
+    expect(text(html)).toContain('Each number on the drawing matches a line below.');
+  });
+
   it('a long unbroken word wraps instead of running off a 390 px phone: the area over the line\'s price, the title on the band, the notes', async () => {
     const doc = makeDoc();
     const html = await page(doc);
@@ -214,9 +232,28 @@ describe('the open quote: the document\'s own words and figures, in the new desi
     expect(label[1]).toContain('[overflow-wrap:anywhere]');
     expect(/<h1[^>]*class="([^"]*)"/.exec(html)![1]).toContain('[overflow-wrap:anywhere]');
     expect(/<section aria-labelledby="notes-heading"[\s\S]*?<p class="([^"]*)"/.exec(html)![1]).toContain('[overflow-wrap:anywhere]');
+    // An option's bullet (the owner's own words, a long link or product code among them) wraps inside its
+    // card, and the card (a grid item) can shrink to the column: the page never widens past the phone.
+    const bullet = doc.options.find((o) => o.bullets.length)!.bullets[0]!;
+    const bulletTag = new RegExp(`<span class="([^"]*)">${bullet.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</span>`).exec(html)!;
+    expect(bulletTag[1]).toContain('[overflow-wrap:anywhere]');
+    for (const card of html.matchAll(/<button[^>]*role="radio"[^>]*class="([^"]*)"/g)) expect(card[1]!.split(/\s+/)).toContain('min-w-0');
     // The thank-you title says the name the customer typed.
     const signed = await page(doc, { over: { status: 'signed', signed_at: '2026-12-12T16:00:00Z', signed_tier: 'better', signer_name: 'Kit Samplesamplesamplesamplesampleson' } });
     expect(/<h1[^>]*class="([^"]*)"/.exec(signed)![1]).toContain('[overflow-wrap:anywhere]');
+  });
+
+  it('the legend\'s and the list\'s numbers are Koala lime with dark numbers, as the approved design draws them; the markers stay the band\'s; hi-vis is the sign button\'s alone', async () => {
+    const html = await page(makeDoc());
+    const list = /<section[^>]*data-testid="work-list"[\s\S]*?<\/section>/.exec(html)![0];
+    const listBadges = [...list.matchAll(/<li[^>]*data-n="\d+"[^>]*>\s*<span aria-hidden="true" class="([^"]*)"/g)].map((m) => m[1]!);
+    expect(listBadges.length).toBeGreaterThan(0);
+    for (const c of listBadges) expect(c.split(/\s+/)).toEqual(expect.arrayContaining(['bg-brand-lime', 'text-on-brand-lime', 'print-exact']));
+    const legend = /<ul[^>]*aria-label="Where the work is"[\s\S]*?<\/ul>/.exec(html)![0];
+    const drawnChips = [...legend.matchAll(/<li[^>]*data-legend="[^"]*"[^>]*>([\s\S]*?)<\/li>/g)].filter((m) => !m[1]!.includes('(not on the drawing)'));
+    expect(drawnChips.length).toBeGreaterThan(0);
+    for (const m of drawnChips) expect(/<span aria-hidden="true" class="([^"]*)"/.exec(m[1]!)![1]!.split(/\s+/)).toContain('bg-brand-lime');
+    expect(`${list}${legend}`).not.toMatch(/(?<![\w-])bg-(hivis|band)(?![\w-])/);
   });
 
   it('a line with a marker on the house can be pointed at or reached with Tab (its marker lights up on the drawing); a line with none is not a stop', async () => {

@@ -836,10 +836,11 @@ check((await cp.getByTestId('wisetack-link').count()) === 0, 'the thank-you show
   check(/You accepted .* for \$[\d,]+\. /.test(thanks) && !/\$[\d,]+\.\d\d/.test(thanks), 'and reads the price in whole dollars');
 }
 
-step('customer proposal: a long unbroken word wraps on a 390 px phone: an area name over its price, the notes, the name typed on the thank-you');
+step('customer proposal: a long unbroken word wraps on a 390 px phone: an area name over its price, an option\'s bullet, the notes, the name typed on the thank-you');
 {
   // Two quotes of a made-up customer, copies of the signed quote's document with one long word for every
-  // area and the notes: one open, one signed by a name with a long word. Removed again after, so nothing
+  // area, every option's bullets (the owner's own words: a long link or product code) and the notes: one
+  // open, one signed by a name with a long word. Removed again after, so nothing
   // below counts them.
   const { createHash } = await import('node:crypto');
   const LC = '7d000000-0000-4000-8000-0000000000c1';
@@ -848,7 +849,8 @@ step('customer proposal: a long unbroken word wraps on a 390 px phone: an area n
   const hash = (t) => createHash('sha256').update(t, 'utf8').digest('hex');
   const AREA = 'Thermalenvelopeoptimizationworkshop';
   const NAME = 'Kit Samplesamplesamplesamplesampleson-Sample';
-  const doc = `jsonb_set(regexp_replace(snapshot::text, '"areaName": "[^"]+"', '"areaName": "${AREA}"', 'g')::jsonb, '{document,notes}', '"Pleasekeepthegaragedoorunlockedforthecrewonthemorningoftheinstall"')`;
+  const BULLET = 'energystar.gov/campaign/seal_insulate/superlongunbrokenproductcode';
+  const doc = `jsonb_set(regexp_replace(regexp_replace(snapshot::text, '"areaName": "[^"]+"', '"areaName": "${AREA}"', 'g'), '"bullets": \\[[^\\]]*\\]', '"bullets": ["${BULLET}"]', 'g')::jsonb, '{document,notes}', '"Pleasekeepthegaragedoorunlockedforthecrewonthemorningoftheinstall"')`;
   const lq = (id, v, token, status, signed) =>
     `insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_at, sent_by, sent_to_email, signed_at, signed_tier, signed_price, signer_name) ` +
     `select '${id}', '${LE}', ${v}, '${status}', '${LE}/v${v}.pdf', pdf_sha256, ${doc}, '${hash(token)}', now() + interval '20 days', now() - interval '1 day', '${OWNER.id}', 'long.sample@example.com', ` +
@@ -876,6 +878,12 @@ step('customer proposal: a long unbroken word wraps on a 390 px phone: an area n
     return label.right <= priceBox.left + 0.5 ? 'clear' : `label ends at ${label.right}, price starts at ${priceBox.left}`;
   });
   check((await fits390(lp)) && overlap === 'clear', `the long area name wraps: the page stays 390 px wide and the name stays clear of its price (${overlap})`);
+  const cards = await lp.locator('[role=radio]').evaluateAll((els) => els.map((e) => ({ text: e.innerText, right: e.getBoundingClientRect().right })));
+  const wide = await lp.evaluate(() => ({ inner: window.innerWidth, scroll: document.documentElement.scrollWidth }));
+  check(
+    cards.length > 0 && cards.every((c) => c.text.includes(BULLET) && c.right <= 390) && (await fits390(lp)),
+    `a long word in an option's bullet wraps inside its card: every card ends within the 390 px phone and the page stays 390 wide (${JSON.stringify(wide)}, cards end at ${cards.map((c) => Math.round(c.right)).join(', ')})`,
+  );
   await lp.screenshot({ path: SHOTS + 'custsheet-long-words-open-390.png', fullPage: true });
   await lp.goto(BASE + '/q/' + tokens[1]);
   await lp.getByRole('heading', { name: /thank you/i }).waitFor();
@@ -7001,6 +7009,13 @@ const sameAsCard = (card, printed) =>
   const t = await sheet.innerText();
   check(has(t, ['Your home comfort proposal', 'Drew Sample', 'ServiceMinder proposal 70001', 'Air Seal Rebate', '-$900.00', 'Bonus Rebate (Valid Until 12/31)', '-$700.00', 'Taken off by a change order']), 'the rebates print as minus, and the crawl space walls the change order took off are crossed out');
   check((await sheet.locator('li[data-struck=true]').count()) === 1 && (await sheet.locator('li[data-kind=money]').count()) >= 5, 'one line crossed out, the rebates as money lines');
+  // Each row headed by what it is, as the crew's tech sheet heads it; a renamed row says what the ticket calls it.
+  const sales = await sheet.locator('li[data-line]').filter({ hasText: 'On the ticket as Sales' }).allInnerTexts();
+  const heads = await sheet.locator('li[data-line] > span.min-w-0 > span.font-extrabold').allInnerTexts();
+  check(
+    !heads.includes('Sales') && sales.length === 2 && sales.some((r) => r.includes('Baffles') && r.includes('Baffle attic space at the eaves')) && sales.some((r) => r.includes('Bonus Rebate (Valid Until 12/31)')),
+    `no row is headed "Sales": the baffles and the bonus rebate are headed by what they are, "On the ticket as Sales" under each (${heads.join(' | ')})`,
+  );
   const markers = await sheet.locator('[data-testid=house-drawing] [data-marker]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-marker')}:${e.getAttribute('data-spot')}`));
   const numbered = await sheet.locator('li[data-line][data-n]').evaluateAll((els) => els.filter((e) => e.getAttribute('data-spot')).map((e) => `${e.getAttribute('data-n')}:${e.getAttribute('data-spot')}`));
   check(markers.length > 0 && markers.join(' ') === numbered.join(' ') && !markers.some((m) => m.endsWith(':crawl_space')), `the house's markers are the numbered lines' (${markers.join(' ')}), none on the crawl space taken off`);
@@ -7145,6 +7160,18 @@ step("print proposal: the crew's labor on an internal line never prints, nor a t
   const totals = await of.locator('[data-testid=print-proposal] [data-testid=print-proposal-total]').allInnerTexts();
   check(totals.join(' | ') === '$4,510.00 | -$1,200.00 | Not shown' && (await of.getByTestId('print-total').innerText()).trim() === 'Not shown', `each total as the card has it, the change order's and the job's not shown: ${totals.join(' | ')}`);
   check((await of.getByTestId('print-notes').innerText()).includes('marks internal'), 'the office is told why, on the screen only');
+  // On a 390 px phone the links in the notes ("back to the job") are full 48 px tap targets.
+  const nctx = await browser.newContext(phone);
+  await nctx.addCookies([sessionCookie(OFFICE)]);
+  const np = await nctx.newPage();
+  watchErrors(np, 'OFFICE-PRINT-NOTES');
+  await np.goto(BASE + `/jobs/${job}/proposal`);
+  await np.getByTestId('print-notes').waitFor({ timeout: 20000 });
+  const noteLinks = await np.evaluate(() =>
+    [...document.querySelector('[data-testid=print-notes]').parentElement.querySelectorAll('a[href]')].map((a) => `${a.textContent.trim()} ${Math.round(a.getBoundingClientRect().height)}`),
+  );
+  check(noteLinks.length > 0 && noteLinks.every((l) => Number(l.split(' ').pop()) >= 48), `the links in the notes are at least 48 px tall on a 390 px phone (${noteLinks.join(', ')})`);
+  await nctx.close();
   noConsoleErrors('the printed proposal with an internal line');
 }
 

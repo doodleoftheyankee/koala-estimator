@@ -47,6 +47,45 @@ describe('where a line of a Koala quote goes on the house (areaName + descriptio
   });
 });
 
+describe('a quote line is on the drawing only where its area or its words name a place: never guessed from the material alone', () => {
+  it.each([
+    ['Commercial area', 'Blown Fiberglass to R-30 (~12" added), 500 sq ft'],
+    ['Shop office', 'Blown Fiberglass to R-30 (~4.4" added), 300 sq ft'],
+    ['Warehouse mezzanine', 'Blown Fiberglass to R-30'],
+    ['Commercial area', 'Loose fill cellulose, 800 sq ft'],
+    ['Shop office', 'Dense pack cellulose, 400 sq ft'],
+    ['Commercial area', 'Air sealing, 500 sq ft'],
+  ])('%s: "%s" keeps its number, with no marker and no "Attic insulation"', (area, description) => {
+    const { lines, markers, legend } = quoteHouse([work(area, description)]);
+    expect([lines[0]!.n, lines[0]!.spot, lines[0]!.spotName]).toEqual([1, null, null]);
+    expect(markers).toEqual([]);
+    expect(legend.map((c) => [c.label, c.drawn])).toEqual([[area, false]]);
+  });
+
+  it('a commercial area is on no spot in any option: Good\'s blown fiberglass no more than Better\'s open cell or Best\'s closed cell', () => {
+    const d = newDraft(new Date('2026-10-20T12:00:00Z'));
+    d.areas = [{ ...newArea('commercial'), sqft: 500 }];
+    const priced = priceEstimate(toEstimateInput(d), snapshot, coefficients);
+    const good = priced.options.find((o) => o.tier === 'good')!;
+    expect(good.customerItems.some((i) => /blown/i.test(i.description) && i.areaName === 'Commercial area')).toBe(true);
+    for (const o of priced.options) {
+      const { lines, markers, legend } = quoteHouse(o.customerItems);
+      const work = lines.filter((l) => l.kind === 'work');
+      expect(work.length, o.tier).toBeGreaterThan(0);
+      expect(work.map((l) => [o.tier, l.spot, l.spotName]), o.tier).toEqual(work.map(() => [o.tier, null, null]));
+      expect(markers, o.tier).toEqual([]);
+      expect(legend.some((c) => c.drawn || c.label === 'Attic insulation'), o.tier).toBe(false);
+    }
+  });
+
+  it('the area names the place, so the same words are on the drawing at a place the drawing has', () => {
+    expect(quoteWorkLines([work('Attic', 'Blown Fiberglass to R-30 (~12" added), 500 sq ft')])[0]!.spot).toBe('attic');
+    expect(quoteWorkLines([work('Exterior walls', 'Dense pack cellulose, 400 sq ft')])[0]!.spot).toBe('walls');
+    expect(quoteWorkLines([work('Garage', 'Blown Fiberglass to R-30 (~12" added), 500 sq ft')])[0]!.spot).toBe('garage');
+    expect(quoteWorkLines([work('Main house', 'Air sealing of top plates, penetrations and bypasses (1,000 sq ft)')])[0]!.spot).toBe('air_sealing');
+  });
+});
+
 describe('the numbers: each line of work from 1, in the quote\'s order; job lines none', () => {
   it('travel and setup, a minimum job charge and a price change are job lines: no number, no spot', () => {
     const items: Item[] = [
