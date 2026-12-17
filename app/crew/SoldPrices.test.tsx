@@ -183,11 +183,88 @@ describe('SoldScopeCard with the customer\'s prices', () => {
     expect(t).not.toContain('Not known');
   });
 
+  it('is the tech sheet\'s "Price and rebates", the rebates and the take-off in the leaf green of savings', () => {
+    expect(text).toContain('Price and rebates');
+    const amount = (a: string) => new RegExp(`<span[^>]*class="([^"]*)"[^>]*>${a.replace('$', '\\$')}</span>`).exec(out)?.[1] ?? '';
+    expect(amount('-$1,100')).toContain('text-save');
+    expect(amount('-$700')).toContain('text-save');
+    expect(amount('$2,700')).not.toContain('text-save');
+  });
+
   it('a job cached before prices came: its scope as before, no amount and no total', () => {
     const t = html(createElement(SoldScopeCard, { lines: [{ part: 'Fiberglass', quantity: 1, description: 'Install fiberglass blown-in to R-49 1050SQFT' }], today: TODAY }));
     expect(t).toContain('Fiberglass');
     expect(t).toContain('1,050 sq ft');
     expect(t).not.toMatch(/\$|Total/);
+  });
+});
+
+describe("the tech sheet's short Price and rebates (summary)", () => {
+  const short = (lines: SoldScopeLine[], prices: SoldPrices) => renderToStaticMarkup(createElement(SoldScopeCard, { lines, prices, today: TODAY, summary: true }));
+  const txt = (markup: string) => markup.replace(/<[^>]+>/g, ' ').replace(/&quot;/g, '"').replace(/&#x27;|&rsquo;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ');
+  /** The short part only (the lines folded under "Each line at its price" left out). */
+  const sums = (out: string) => txt(out.slice(out.indexOf('data-testid="crew-price-summary"'), out.indexOf('data-testid="crew-sold-lines"')));
+
+  it('each proposal: what the work and add-ons come to, each take-off and rebate by name, other items, tax, total; the card total', () => {
+    const out = short(LINES, PRICES);
+    const t = sums(out);
+    // 2,700 + 60 + 450 + 1,200 (the walls the change order took off, as the proposal was sold).
+    expect(t).toContain('Attic and crawl space Work and add-ons $4,410 R-30 Rebate -$1,100 Bonus Rebate (Valid Until 12/31) -$700 Other items $300 Tax $45 Total $2,955');
+    expect(t).toContain('Change order Change order Taken off: Closed Cell 2" LP -$1,200 Total -$1,200');
+    expect(t).toContain('Sold total $1,755');
+    // They add up as the lines do: 4,410 - 1,100 - 700 + 300 + 45 = 2,955.
+    expect(4410 - 1100 - 700 + 300 + 45).toBe(2955);
+    // Short: never a line's words or how much.
+    expect(t).not.toMatch(/Install fiberglass|Rim joist bays|3 × \$150/);
+    expect(out).toMatch(/class="[^"]*text-save[^"]*"[^>]*>-\$1,100/);
+  });
+
+  it("a change order's note at an amount (money it takes off) is its own row by name, in the green of savings, never in the work and add-ons", () => {
+    const note = line(70003, 'changed', 'Changed by a change order: Fiberglass', -300, { changed: true, quantity: null, unitPrice: null, description: 'R-38 in the attic instead of R-49' });
+    const prices: SoldPrices = { proposals: [head(70001, 2700), head(70003, -300, { sort: 2, title: 'Change order' })], countedOnJob: 2 };
+    const out = short([line(70001, 'work', 'Fiberglass', 2700), note], prices);
+    const t = sums(out);
+    expect(t).toContain('Change order Change order Changed by a change order: Fiberglass -$300 Total -$300');
+    expect(t).not.toMatch(/Change order Change order Work and add-ons/);
+    expect(out).toMatch(/class="[^"]*text-save[^"]*"[^>]*>-\$300/);
+    // A change order that adds work too: the work at its own figure, the note's money beside it (never netted in).
+    const both = sums(
+      short([line(70001, 'work', 'Fiberglass', 2700), note, line(70003, 'work', 'Sales', 150, { description: 'Baffle the eaves' })], {
+        ...prices,
+        proposals: [head(70001, 2700), head(70003, -150, { sort: 2, title: 'Change order' })],
+      }),
+    );
+    expect(both).toContain('Change order Change order Work and add-ons $150 Changed by a change order: Fiberglass -$300 Total -$150');
+  });
+
+  it('every line at its price is still there, folded under one tap, with no second set of totals to read', () => {
+    const out = short(LINES, PRICES);
+    const folded = out.slice(out.indexOf('<details'));
+    expect(folded).not.toMatch(/^<details[^>]*\bopen\b/);
+    expect(txt(folded)).toContain('Each line at its price');
+    expect(txt(folded)).toContain('3 × $150');
+    expect(txt(folded)).toContain('Install fiberglass blown-in to R-49 1050SQFT');
+    expect(out.match(/data-testid="crew-proposal-total"/g)).toHaveLength(2);
+    expect(out.match(/data-testid="crew-sold-total"/g)).toHaveLength(1);
+    expect(folded.slice(folded.indexOf('</summary>'))).not.toContain('data-testid=');
+  });
+
+  it('a line with no amount: its sums say "Not known", never the sum of the rest', () => {
+    const unknown: SoldScopeLine = { ...line(70051, 'work', 'Baffles', 0, { description: 'eaves' }), unitPrice: null, lineTotal: null };
+    const t = sums(short([line(70051, 'work', 'Fiberglass', 1000, { description: 'Blow attic' }), unknown], { proposals: [head(70051, null)], countedOnJob: 1 }));
+    expect(t).toContain('Work and add-ons Not known Total Not known');
+    expect(t).not.toContain('$1,000');
+  });
+
+  it("keeps every state the full card has: a total for the office only, a proposal counted on another job's, a proposal priced on its service line", () => {
+    const office = sums(short([line(70091, 'work', 'Fiberglass', 2700), line(70091, 'money', 'R-30 Rebate', -1100)], { proposals: [head(70091, null, { totalOfficeOnly: true })], countedOnJob: 1 }));
+    expect(office).toContain('Work and add-ons $2,700 R-30 Rebate -$1,100 Total Not shown');
+    expect(office).toContain('Some items on this proposal are for the office only, so its total is not shown here.');
+    const elsewhere = sums(short([line(70041, 'work', 'Fiberglass', 2700)], { proposals: [head(70041, 2700, { countedHere: false, countedOnDay: '2026-12-14' })], countedOnJob: 0 }));
+    expect(elsewhere).toContain('Counted on the job of Mon, Dec 14');
+    expect(elsewhere).not.toContain('Sold total');
+    const service = sums(short([], { proposals: [head(70075, 2500, { serviceName: 'Attic Insulation', servicePrice: 2500 })], countedOnJob: 1 }));
+    expect(service).toContain('Work and add-ons $2,500 Total $2,500');
   });
 });
 
@@ -212,5 +289,11 @@ describe('SignedPriceCard', () => {
     expect(t).toContain('Price adjustment -$200');
     expect(t).toContain('Signed for $4,780');
     expect(t).not.toMatch(/cost|margin/i);
+  });
+
+  it('is the tech sheet\'s "Price and rebates" (or "Koala quote" beside what was sold in ServiceMinder), the adjustment in the green of savings', () => {
+    expect(html(createElement(SignedPriceCard, { quote }))).toContain('Price and rebates What the customer signed for');
+    expect(html(createElement(SignedPriceCard, { quote, title: 'Koala quote' }))).toContain('Koala quote What the customer signed for');
+    expect(renderToStaticMarkup(createElement(SignedPriceCard, { quote }))).toMatch(/<span[^>]*class="[^"]*text-save[^"]*"[^>]*>-\$200<\/span>/);
   });
 });

@@ -128,6 +128,19 @@ export const CONTRAST_PAIRS: readonly ContrastPair[] = [
   { name: 'Rake line on its casing', fg: 'e-rake', bg: 'e-casing', min: 3 },
   { name: 'Pitch-break line on its casing', fg: 'e-break', bg: 'e-casing', min: 3 },
   { name: 'Face numbers', fg: 'on-face-badge', bg: 'face-badge', min: 4.5 },
+  // The field tech sheet (app/crew): its header band (the title, the day and time, the drawing's legend
+  // and markers), and the leaf green of the rebates and savings.
+  { name: 'Text on the tech sheet band', fg: 'on-band', bg: 'band', min: 4.5 },
+  { name: 'Secondary text on the tech sheet band', fg: 'on-band-2', bg: 'band', min: 4.5 },
+  { name: 'Text on the band at its darkest', fg: 'on-band', bg: 'band-2', min: 4.5 },
+  { name: 'Secondary text on the band where it glows', fg: 'on-band-2', bg: 'band-glow', min: 4.5 },
+  { name: 'Legend chips on the band', fg: 'on-band', bg: 'band-chip', min: 4.5 },
+  { name: 'Hi-vis number badges on the band', fg: 'hivis', bg: 'band', min: 3 },
+  { name: 'House markers against the drawing', fg: 'band', bg: 'house-sky-1', min: 3 },
+  { name: 'Marker numbers', fg: 'on-band', bg: 'band', min: 4.5 },
+  { name: 'Savings on plates', fg: 'save', bg: 'surface', min: 4.5 },
+  { name: 'Savings on wells', fg: 'save', bg: 'sunken', min: 4.5 },
+  { name: 'The logo plate on the band', fg: 'logo-plate', bg: 'band', min: 3 },
   { name: 'Text on photo frames', fg: 'on-frame', bg: 'frame', min: 4.5 },
 ];
 

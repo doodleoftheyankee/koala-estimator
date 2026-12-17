@@ -14,6 +14,9 @@
  *  - /_next/static/* and /icons/* : cache-first (file names are content-hashed). That includes the
  *    self-hosted Daymark fonts (/_next/static/media/*.woff2): they are preloaded from each shell's
  *    HTML and also picked out of the shell's stylesheets, so the offline app keeps its look.
+ *  - /brand/* (the Koala Insulation logo on the crew's tech sheet): precached with each shell and
+ *    served from the cache, then refreshed from the network, so the sheet has its logo with no
+ *    signal and a new logo file (same name) shows from the next load.
  *  - /api/* and everything else: network only. Offline data lives in IndexedDB, not here.
  *  - The shells are per device, not per user. A shell the server refuses (redirect, 401, 403:
  *    signed out, or the role changed) is deleted, sign-out deletes them all ('clear-user-data'),
@@ -26,7 +29,7 @@
  *    says "Can't reach Koala right now"; the cached copy is kept, never deleted for that.
  * Bump VERSION to force clients onto a new cache.
  */
-const VERSION = 'v21';
+const VERSION = 'v22';
 const LAST_SHELL = '/__last-shell';
 const SHELL_CACHE = `koala-shell-${VERSION}`;
 const STATIC_CACHE = `koala-static-${VERSION}`;
@@ -36,6 +39,8 @@ const SHELLS = ['/field/roof', '/field/blower-door', '/field', '/crew'];
 const FALLBACK = { '/field': '/crew' };
 // The shells that say whose phone this is (the role's own app), for LAST_SHELL.
 const ROLE_SHELLS = ['/field', '/crew'];
+// Files the crew's tech sheet shows that live outside /_next/static (kept for no signal).
+const BRAND = ['/brand/koala-logo.png'];
 
 /** The shell a path belongs to ("/crew", "/field/x"), or null. */
 function shellFor(pathname) {
@@ -80,7 +85,7 @@ async function precacheShell(shellUrl) {
   if (refused(res)) return cache.delete(shellUrl);
   if (!res.ok) return;
   await cache.put(shellUrl, res.clone());
-  await cacheAssets([...assetsIn(await res.text()), '/manifest.webmanifest', '/icons/icon-192.png'], true);
+  await cacheAssets([...assetsIn(await res.text()), '/manifest.webmanifest', '/icons/icon-192.png', ...BRAND], true);
 }
 
 /** Koala's database or sign-in service did not answer: the server sent the page to /unreachable, or a 503. */
@@ -135,7 +140,9 @@ self.addEventListener('fetch', (event) => {
   }
   if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/icons/')) {
     event.respondWith(cacheFirst(req));
+    return;
   }
+  if (url.pathname.startsWith('/brand/')) event.respondWith(cachedThenRefreshed(req, event));
 });
 
 /** The cached copy of a shell for this device (see FALLBACK), or undefined. */
@@ -182,6 +189,23 @@ async function shellNavigation(req, shell) {
       { headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 503 },
     );
   }
+}
+
+/** The cached copy at once (no signal: still there), and a fresh one from the network for next time. */
+async function cachedThenRefreshed(req, event) {
+  const cache = await caches.open(STATIC_CACHE);
+  const hit = await cache.match(req);
+  const fresh = fetch(req)
+    .then((res) => {
+      if (res.ok) cache.put(req, res.clone());
+      return res;
+    })
+    .catch(() => undefined);
+  if (hit) {
+    event.waitUntil(fresh);
+    return hit;
+  }
+  return (await fresh) || new Response('', { status: 504 });
 }
 
 async function cacheFirst(req) {

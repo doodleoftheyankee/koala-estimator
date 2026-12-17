@@ -73,6 +73,15 @@
   --track: #d6d8d1;
   --track-edge: transparent;
   --focus: #0c0e10;
+  /* the field tech sheet (app/crew): its header band (eucalyptus), the chips on it, and the leaf
+     green of rebates and savings */
+  --band: #10332c;
+  --band-2: #0b2721;
+  --band-glow: #1d5246;
+  --on-band: #eef5ef;
+  --on-band-2: #bcd2c4;
+  --band-chip: #1f4039;
+  --save: #22715f;
   /* shape */
   --bw: 2px;
   --bw-x: 3px;
@@ -124,6 +133,13 @@
     --track: #2b2f34;
     --track-edge: transparent;
     --focus: #d4f53c;
+    --band: #10332c;
+    --band-2: #0b2721;
+    --band-glow: #1d5246;
+    --on-band: #eef5ef;
+    --on-band-2: #bcd2c4;
+    --band-chip: #1f4039;
+    --save: #8fd4c2;
     --bw: 2px;
     --bw-x: 3px;
     --bw-go: 2px;
@@ -173,6 +189,13 @@
     --track: #2b2f34;
     --track-edge: transparent;
     --focus: #d4f53c;
+    --band: #10332c;
+    --band-2: #0b2721;
+    --band-glow: #1d5246;
+    --on-band: #eef5ef;
+    --on-band-2: #bcd2c4;
+    --band-chip: #1f4039;
+    --save: #8fd4c2;
     --bw: 2px;
     --bw-x: 3px;
     --bw-go: 2px;
@@ -202,6 +225,13 @@
     --focus: #000000;
     --track: #ffffff;
     --track-edge: #000000;
+    --band: #000000;
+    --band-2: #000000;
+    --band-glow: #000000;
+    --on-band: #ffffff;
+    --on-band-2: #ffffff;
+    --band-chip: #000000;
+    --save: #0d4d3f;
     --bw: 3px;
     --bw-x: 3px;
     --bw-go: 3px;
@@ -251,6 +281,13 @@
     --track: #ffffff;
     --track-edge: #000000;
     --focus: #000000;
+    --band: #000000;
+    --band-2: #000000;
+    --band-glow: #000000;
+    --on-band: #ffffff;
+    --on-band-2: #ffffff;
+    --band-chip: #000000;
+    --save: #0d4d3f;
     --bw: 3px;
     --bw-x: 3px;
     --bw-go: 3px;
@@ -280,6 +317,45 @@
   /* Photo frames, lightboxes and the map key stay dark in every theme. */
   --frame: #0c0e10;
   --on-frame: #ffffff;
+  /* The field tech sheet's logo sits on white in every theme (the logo is drawn for white paper). */
+  --logo-plate: #ffffff;
+  /* The tech sheet's house drawing (app/crew/HouseDrawing.tsx): an illustration, the same in every
+     theme, on its own light plate. Its markers take the band's colours (--band, --on-band, --hivis). */
+  --house-sky-1: #e2f0e6;
+  --house-sky-2: #f7fbf5;
+  --house-branch: #4f7f56;
+  --house-leaf-1: #94c83d;
+  --house-leaf-2: #4fa9a0;
+  --house-ground: #d9ceb7;
+  --house-grass: #9cc96a;
+  --house-footing: #bfc4bf;
+  --house-basement: #eceeea;
+  --house-foam: #8fd0c0;
+  --house-foam-dot: #56a894;
+  --house-foam-edge: #3f8f7d;
+  --house-siding: #e8e0d2;
+  --house-room: #fbf8f2;
+  --house-floor: #cbb89c;
+  --house-glass: #cfe6ee;
+  --house-wood: #a77c52;
+  --house-sofa: #6b968a;
+  --house-sofa-2: #7fa79c;
+  --house-attic: #f3ece0;
+  --house-fiber: #f2cf78;
+  --house-fiber-dot: #d6a443;
+  --house-duct: #b9c4c0;
+  --house-steel: #8a9792;
+  --house-hatch: #6f8f86;
+  --house-hatch-line: #e2ebe7;
+  --house-roof: #2c3b36;
+  --house-stair: #8a6a4a;
+  --house-light: #f6d98a;
+  --house-seal-edge: #4b7a12;
+  --house-koala: #8c9896;
+  --house-koala-face: #97a3a1;
+  --house-koala-light: #c9d1cf;
+  --house-koala-dark: #7a8684;
+  --house-leader: #10332c;
   /* radii */
   --r-s: 8px;
   --r-tag: 7px;
@@ -405,6 +481,14 @@
   --color-e-headwall: var(--e-headwall);
   --color-face-badge: var(--face-badge);
   --color-on-face-badge: var(--on-face-badge);
+  --color-band: var(--band);
+  --color-band-2: var(--band-2);
+  --color-band-glow: var(--band-glow);
+  --color-on-band: var(--on-band);
+  --color-on-band-2: var(--on-band-2);
+  --color-band-chip: var(--band-chip);
+  --color-save: var(--save);
+  --color-logo-plate: var(--logo-plate);
 
   --font-sans: var(--f-text);
   --font-text: var(--f-text);

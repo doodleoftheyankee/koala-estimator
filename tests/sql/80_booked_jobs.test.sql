@@ -92,6 +92,20 @@ create function pg_temp.job(p_ext text) returns jobs language sql as $$
   select j from jobs j where j.id = pg_temp.job_of(p_ext)
 $$;
 grant execute on function pg_temp.job_of(text), pg_temp.appt(text) to authenticated;
+-- Whether a row a crew reads shows an amount: the amount anywhere in its words, but not inside an
+-- id (job and booking ids are random here, and a random id holds any four digits now and then).
+create function pg_temp.shows(p_row text, p_amount text) returns boolean language sql as $$
+  select regexp_replace(p_row, '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '', 'g') ~ p_amount
+$$;
+grant execute on function pg_temp.shows(text, text) to authenticated;
+do $$ begin
+  assert pg_temp.shows('{"price": 6100}', '6100') and pg_temp.shows('{"notes": "Paid $6100.00"}', '6100')
+     and pg_temp.shows('{"total": "6100", "job_id": "0b6100aa-1111-4222-8333-444455556666"}', '6100'),
+    'an amount shows wherever it is in the row';
+  assert not pg_temp.shows('{"job_id": "0b6100aa-1111-4222-8333-444455556666", '
+                           '"appointment_ids": ["1c2d3e4f-6100-4abc-8def-016100aabbcc"]}', '6100'),
+    'an id that happens to hold the digits is not an amount';
+end $$;
 
 -- ---------------------------------------------------------------------------
 -- Structure and grants
@@ -601,7 +615,7 @@ set role authenticated;
 select set_config('request.jwt.claim.sub', :'crewa', false);
 do $$ begin
   assert (select signed from crew_booked_job_view where job_id = current_setting('bj.alex')::uuid), 'the booked view says it is signed';
-  assert not exists (select 1 from crew_booked_job_view x where row_to_json(x)::text ~ '6100'), 'and never shows its price';
+  assert not exists (select 1 from crew_booked_job_view x where pg_temp.shows(row_to_json(x)::text, '6100')), 'and never shows its price';
 end $$;
 reset role;
 select set_config('request.jwt.claim.sub', '', false);

@@ -91,7 +91,9 @@ export interface SoldPriceBlock {
   lines: SoldScopeLine[];
   /** The service line, when it has a price (0.00 is left off). */
   service: { name: string; price: number } | null;
-  /** Lines of a part of work the office keeps off crews' cards, or with no words: their amount, added up (null: none). */
+  /** The proposal has lines of a part of work the office keeps off crews' cards, or with no words. */
+  hasOther: boolean;
+  /** Their amount, added up (null: none, or one of them has no amount: not known). */
   other: number | null;
   /** The tax, when there is some. */
   tax: number | null;
@@ -106,6 +108,9 @@ export interface SoldPriceBlock {
 
 /** Adds amounts in cents, so 0.1 + 0.2 reads 0.3. */
 const sumCents = (xs: readonly number[]) => Math.round(xs.reduce((a, x) => a + Math.round(x * 100), 0)) / 100;
+
+/** Adds amounts in cents; null (not known) when one of them is not known, never the sum of the rest. */
+const knownSum = (xs: ReadonlyArray<number | null | undefined>): number | null => (xs.every((x): x is number => typeof x === 'number') ? sumCents(xs) : null);
 
 /**
  * The card's total: the proposals counted on this job added up, only when the card has every proposal
@@ -165,7 +170,8 @@ export function soldPriceBlocks(job: Partial<Pick<CrewJob, 'soldScope' | 'soldPr
         bundled: p.sort === 1,
         lines: own.filter((l) => l.kind !== 'other'),
         service: p.servicePrice ? { name: p.serviceName ?? 'Service', price: p.servicePrice } : null,
-        other: other.length ? sumCents(other.map((l) => l.lineTotal ?? 0)) : null,
+        hasOther: other.length > 0,
+        other: other.length ? knownSum(other.map((l) => l.lineTotal)) : null,
         tax: p.tax ? p.tax : null,
         total: p.totalOfficeOnly ? null : p.total,
         totalOfficeOnly: p.totalOfficeOnly === true,
@@ -174,4 +180,53 @@ export function soldPriceBlocks(job: Partial<Pick<CrewJob, 'soldScope' | 'soldPr
       };
     });
   return { blocks, cardTotal: cardTotal(blocks, prices.countedOnJob) };
+}
+
+// ---------------------------------------------------------------------------
+// The tech sheet's short Price and rebates
+// ---------------------------------------------------------------------------
+
+/** A ticket's catch-all parts ("Sales"): they say nothing of what the line is. */
+export function isCatchAllPart(part: string | null | undefined): boolean {
+  const p = (part ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return /^(sales|items?|misc(ellaneous)?|other|add ?ons?|extras?)?$/.test(p);
+}
+
+/** One row of a proposal's sums on the tech sheet. */
+export interface PriceSumRow {
+  /**
+   * work: what the work and add-ons come to; taken_off: what a change order took off; changed: the money
+   * a change order's note takes off ("Changed by a change order: Fiberglass"); money: a rebate, a
+   * discount, a fee.
+   */
+  kind: 'work' | 'taken_off' | 'changed' | 'money' | 'other' | 'tax';
+  label: string;
+  /** Null: not known (a line in it has no amount), never the sum of the lines that have one. */
+  amount: number | null;
+}
+
+/**
+ * A proposal's sums as the tech sheet shows them (the approved design's short Price and rebates): what
+ * the work and add-ons come to (its service line and every line of work, at the customer's prices, a
+ * line a change order took off whole too, as the proposal was sold), each take-off and each change
+ * order's note by name at the money it takes off (crew_serviceminder_scope_view makes both only of a
+ * change order's line that takes money off: never work), each rebate or fee by name (a ticket's "Sales"
+ * line by its words), the other items, the tax. With the total, they add up as the proposal's lines do.
+ * A sum with a line whose amount is not known (a ServiceMinder line with no total) is not known, as the
+ * total then is: never the sum of the lines that have one. Only the amounts the card shows line by line:
+ * nothing the crew does not see.
+ */
+export function priceSumRows(b: SoldPriceBlock): PriceSumRow[] {
+  const work = b.lines.filter((l) => l.kind === undefined || l.kind === 'work' || l.kind === 'removed');
+  const rows: PriceSumRow[] = [];
+  if (b.service || work.length) rows.push({ kind: 'work', label: 'Work and add-ons', amount: knownSum([...(b.service ? [b.service.price] : []), ...work.map((l) => l.lineTotal)]) });
+  for (const l of b.lines) {
+    const amount = typeof l.lineTotal === 'number' ? l.lineTotal : null;
+    if (l.kind === 'taken_off') rows.push({ kind: 'taken_off', label: l.part || 'Taken off', amount });
+    else if (l.kind === 'changed') rows.push({ kind: 'changed', label: l.part || 'Changed by a change order', amount });
+    else if (l.kind === 'money') rows.push({ kind: 'money', label: (isCatchAllPart(l.part) ? l.description : null) || l.part || 'Rebate', amount });
+  }
+  if (b.hasOther) rows.push({ kind: 'other', label: 'Other items', amount: b.other });
+  if (b.tax !== null) rows.push({ kind: 'tax', label: 'Tax', amount: b.tax });
+  return rows;
 }

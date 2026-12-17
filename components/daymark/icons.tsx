@@ -76,6 +76,7 @@ export {
   Files,
   Globe,
   Hammer,
+  HardHat,
   House,
   HousePlus,
   Image,

@@ -74,7 +74,8 @@ export function CrewApp({ profile }: { profile: CachedProfile }) {
   if (!ready) return <div className="p-6 text-center text-slate-500">Loading…</div>;
 
   return (
-    <div className="mx-auto min-h-dvh max-w-2xl">
+    // The job screen (the tech sheet) widens on a desktop: its work order beside the job.
+    <div className={view.kind === 'job' ? 'mx-auto min-h-dvh max-w-2xl lg:max-w-6xl' : 'mx-auto min-h-dvh max-w-2xl'}>
       {signedOut ? (
         <div className="p-3">
           <Alert tone="red">

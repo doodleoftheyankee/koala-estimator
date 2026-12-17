@@ -1,30 +1,50 @@
 'use client';
+// The crew's job screen: the field tech sheet (app/crew/TechSheet.tsx, the owner's approved design) with
+// what the crew does on it: Start and Complete (with the actuals they need, and signal; while that card
+// is not fully on screen, the Back bar carries a short Start or Complete: QuickAction.tsx), Undo start,
+// what the booking says, the blower door test and the actuals. Everything reads from the phone's own
+// copy of the job, the person's other jobs (the day's Load list lines), the Load list's and the work
+// order's ticks (crewDb meta) and the blower door readings on the phone, so it opens with no signal.
 import { useState } from 'react';
-import { crewDb, getOwnCachedJob, type LocalActuals, type LocalJob } from '@/lib/offline/crewDb';
+import { ALWAYS_BRING_KEY, crewDb, getOwnCachedJob, type CachedAlwaysBring, type LocalActuals, type LocalJob } from '@/lib/offline/crewDb';
 import { setJobStatus, syncActuals } from '@/lib/offline/crewSync';
 import { completionBlockers } from '@/lib/offline/crewSyncCore';
+import { toggleLoaded } from '@/lib/offline/crewLoad';
+import { getWorkTicks, toggleWorkDone } from '@/lib/offline/crewWork';
+import { blowerDoorDb, formKey, type LocalContext } from '@/lib/offline/blowerDoor';
+import { contextKey, mergeReadings, type LocalTest } from '@/lib/offline/blowerDoorCore';
 import type { CachedProfile } from '@/lib/offline/db';
-import { dayLabel, formatNyDateTime, nyDate } from '@/lib/jobs/dates';
-import { mapsUrl, naturalKey, PRODUCT_LABELS, telUrl, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobBooking } from '@/lib/jobs/crew';
+import { dayLabel, nyDate } from '@/lib/jobs/dates';
+import { naturalKey, PRODUCT_LABELS, type CrewJob, type CrewJobBooking } from '@/lib/jobs/crew';
 import { arrivalLine, crewWhenLine } from '@/lib/jobs/crewAppointments';
 import { hasSoldScope } from '@/lib/jobs/crewPrices';
 import type { ProductCode } from '@/lib/pricing';
-import { ACCESS_LABELS, JOB_TYPE_LABELS, num } from '@/lib/format';
-import { Alert, Button, Card } from '@/components/ui';
-import { jobBadgeStatus, RefreshCw, Smartphone, StatusBadge, Tag } from '@/components/daymark';
+import { Alert, Button } from '@/components/ui';
+import { Card, jobBadgeStatus, RefreshCw, Smartphone, StatusBadge, Tag } from '@/components/daymark';
 import { useLive } from '@/app/field/hooks';
 import { ActualsForm } from './ActualsForm';
 import { ActualsTag } from './JobList';
 import { useActualsEditor } from './useActualsEditor';
 import { BlowerDoorLink } from '@/app/field/blower-door/BlowerDoorLink';
-import { bookedOnLine, isBookedOnly, jobDays, jobLoadList, notesOf, otherAddress, PLUS_UNKNOWN, qtyText, splitDaysText } from '@/lib/jobs/loadList';
+import {
+  alwaysBringLines,
+  bookedOnLine,
+  isBookedOnly,
+  otherAddress,
+  siteDays,
+  streetOn,
+  ticksKey,
+  type EquipmentLine,
+  type LoadLine,
+  type Ticks,
+} from '@/lib/jobs/loadList';
+import { blowerDoorKit, jobTruckLoad, sheetJob, type WorkTicks } from '@/lib/jobs/techSheet';
 import { crewCanUndoStart } from '@/lib/jobs/status';
 import { BookingWords } from './CrewAppointments';
-import { CrewNotesBlock, hasNotes } from './CrewNotes';
-import { SignedPriceCard, SoldScopeCard } from './SoldPrices';
+import { TechSheetView } from './TechSheet';
+import { QuickAction, useFullyShown, type Busy } from './QuickAction';
 
 type Message = { tone: 'red' | 'green' | 'amber'; text: string; blockers?: string[] };
-
 
 export function JobDetail({
   id,
@@ -44,16 +64,49 @@ export function JobDetail({
   // Only the signed-in person's own copy: a job another person left on a shared phone is not on it for them.
   const cached = useLive<LocalJob | undefined | 'loading'>(() => getOwnCachedJob(id, profile.userId), [id, profile.userId], 'loading');
   const editor = useActualsEditor(id, requestSync);
-  const [busy, setBusy] = useState<null | 'start' | 'undo' | 'complete'>(null);
+  const [busy, setBusy] = useState<Busy>(null);
   const [message, setMessage] = useState<Message | null>(null);
+  // Start or Complete on the first screen: the Back bar carries it while the card's button is not fully shown.
+  const [mainEl, setMainEl] = useState<HTMLDivElement | null>(null);
+  const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
+  const mainShown = useFullyShown(mainEl, headerEl);
+  const owner = profile.userId;
+  // The person's jobs on the phone (a day's Load list line adds them up), the sheet's ticks, the owner's
+  // always-bring list and this job's blower door readings: all from the phone.
+  const mine = useLive<LocalJob[]>(() => crewDb().jobs.where('ownerId').equals(owner).toArray(), [owner], []);
+  const ticks = useLive<WorkTicks>(() => getWorkTicks(owner, id), [owner, id], {});
+  const always = useLive<CachedAlwaysBring | undefined>(() => crewDb().meta.get(ALWAYS_BRING_KEY).then((r) => r?.value as CachedAlwaysBring | undefined), [], undefined);
+  const bdContext = { kind: 'job' as const, id, label: null };
+  const bdSaved = useLive<LocalContext | undefined>(() => blowerDoorDb().contexts.get(formKey(owner, bdContext)), [owner, id], undefined);
+  const bdLocal = useLive<LocalTest[]>(
+    () =>
+      blowerDoorDb()
+        .tests.where('contextKey')
+        .equals(contextKey(bdContext))
+        .and((t) => t.ownerId === owner)
+        .toArray(),
+    [owner, id],
+    [],
+  );
+  const job0 = cached && cached !== 'loading' ? sheetJob(cached.job) : null;
+  const loads = job0 !== null && (job0.status === 'scheduled' || job0.status === 'in_progress');
+  const loadDate = loads ? (siteDays(job0)[0] ?? null) : null;
+  const dayKey = loadDate ? ticksKey(owner, loadDate) : '';
+  const stored = useLive<{ key: string; ticks: Ticks }>(
+    () => (dayKey ? crewDb().meta.get(dayKey).then((r) => ({ key: dayKey, ticks: (r?.value as Ticks | undefined) ?? {} })) : Promise.resolve({ key: '', ticks: {} })),
+    [dayKey],
+    { key: dayKey, ticks: {} },
+  );
+  // Another day's ticks never show for a moment.
+  const dayTicks = stored.key === dayKey ? stored.ticks : {};
 
   const back = async () => {
     await editor.flush();
     onBack();
   };
 
-  if (cached === 'loading') return <div className="p-6 text-center text-slate-500">Loading job…</div>;
-  if (!cached) {
+  if (cached === 'loading') return <div className="p-6 text-center text-ink-2">Loading job…</div>;
+  if (!cached || !job0) {
     return (
       <div className="space-y-3 p-4">
         <Alert tone="amber">This job is no longer on this phone. It may have been reassigned or finished more than two weeks ago.</Alert>
@@ -64,9 +117,16 @@ export function JobDetail({
     );
   }
 
-  const job = cached.job;
+  const job = job0;
   const draft = editor.record;
   const today = nyDate(new Date());
+  const jobs = mine.map((j) => (j.id === job.jobId ? job : sheetJob(j.job)));
+  const readings = mergeReadings(bdSaved?.tests ?? [], bdLocal);
+  const load = jobTruckLoad(job, jobs, today);
+  // The blower door kit while its work is still to do (a test-out after a test-in, or work that calls
+  // for one: blower door assisted air sealing), as the day's Load list has it; then the always-bring list.
+  const kit = load.tickable && load.date ? blowerDoorKit(job, readings.map((r) => r.test), streetOn(job, load.date)) : null;
+  const equipment: EquipmentLine[] = load.tickable && load.date ? [...(kit ? [kit] : []), ...alwaysBringLines(always?.items ?? [])] : [];
 
   async function changeStatus(kind: 'start' | 'undo') {
     setBusy(kind);
@@ -114,126 +174,120 @@ export function JobDetail({
   const merged = draft && values ? draft.rows.map((r) => ({ ...r, ...(values[naturalKey(r.areaId, r.product)] ?? {}) })) : [];
   const remaining = draft && values ? completionBlockers(job, merged).length : null;
 
+  // The Back bar's Start or Complete: to the card (where the answer, or why not, shows), then do it.
+  const quick = () => {
+    const still = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    mainEl?.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' });
+    if (!online || busy !== null) return;
+    if (job.status === 'scheduled') void changeStatus('start');
+    else if (job.status === 'in_progress') void complete();
+  };
+
+  const toggleWork = (key: string) => {
+    toggleWorkDone(owner, id, key).catch((e) => console.error('[tech sheet] could not keep the tick on this phone', e));
+  };
+  const toggleLoad = (line: LoadLine | EquipmentLine) => {
+    if (!load.date) return;
+    toggleLoaded(owner, load.date, line, today).catch((e) => console.error('[load list] could not keep the tick on this phone', e));
+  };
+
   return (
     <div className="pb-16">
-      <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur">
+      <header ref={setHeaderEl} className="sticky top-0 z-10 border-b border-solid border-line bg-surface/95 backdrop-blur">
         <div className="flex items-center gap-2 px-2 py-2">
           <Button variant="ghost" size="sm" onClick={back} aria-label="Back to jobs">
             ‹ Back
           </Button>
           <div className="min-w-0 flex-1">
-            <p className="truncate font-semibold">{job.customer.name || 'No name on the booking'}</p>
-            <p className="truncate text-xs text-slate-500">{job.address.street}</p>
+            <p className="truncate font-semibold text-ink">{job.customer.name || 'No name on the booking'}</p>
+            <p className="truncate text-[15px] text-ink-2">{job.address.street}</p>
           </div>
-          {/* Verified once the office has locked this job's actuals, as on the office's job page. */}
-          <StatusBadge
-            status={job.status === 'completed' && draft?.syncState === 'locked' ? 'job.verified' : jobBadgeStatus({ status: job.status, scheduledStart: job.scheduledStart })}
-          />
+          {(job.status === 'scheduled' || job.status === 'in_progress') && !mainShown ? (
+            <QuickAction status={job.status} online={online} busy={busy} onAct={quick} />
+          ) : (
+            // Verified once the office has locked this job's actuals, as on the office's job page.
+            <StatusBadge
+              status={job.status === 'completed' && draft?.syncState === 'locked' ? 'job.verified' : jobBadgeStatus({ status: job.status, scheduledStart: job.scheduledStart })}
+            />
+          )}
         </div>
       </header>
 
-      <div className="space-y-3 p-3">
-        {/* Clear direction first: what the estimator and the office want the crew to know. */}
-        {hasNotes(notesOf(job)) ? (
-          <Card aria-labelledby="crew-notes-title">
-            <h2 id="crew-notes-title" className="mb-2 text-[19px] leading-snug font-extrabold text-ink">
-              Notes for the crew
-            </h2>
-            <CrewNotesBlock notes={notesOf(job)} />
-          </Card>
-        ) : null}
-
-        <Card>
-          <p className="text-lg font-semibold text-slate-900">{job.address.street}</p>
-          <p className="text-slate-700">
-            {job.address.city} {job.address.zip}
-          </p>
-          <p className="mt-1 text-sm text-slate-600">{scheduleLine(job, today)}</p>
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            <a
-              href={mapsUrl(job.address)}
-              target="_blank"
-              rel="noopener"
-              className="inline-flex min-h-12 items-center justify-center rounded-xl bg-white px-4 font-semibold text-slate-900 ring-1 ring-slate-300 hover:bg-slate-50"
-            >
-              Directions
-            </a>
-            {telUrl(job.customer.phone) ? (
-              <a
-                href={telUrl(job.customer.phone)!}
-                className="inline-flex min-h-12 items-center justify-center rounded-xl bg-white px-4 font-semibold text-slate-900 ring-1 ring-slate-300 hover:bg-slate-50"
-              >
-                Call {job.customer.name.split(' ')[0] || 'customer'}
-              </a>
-            ) : (
-              <span className="inline-flex min-h-12 items-center justify-center rounded-xl px-4 text-sm text-slate-500 ring-1 ring-slate-200">No phone on file</span>
-            )}
-          </div>
-        </Card>
-
-        <StatusPanel job={job} online={online} busy={busy} remaining={remaining} onStart={() => changeStatus('start')} onUndo={() => changeStatus('undo')} onComplete={complete} />
-
-        {message ? (
-          <Alert tone={message.tone}>
-            <p>{message.text}</p>
-            {message.blockers?.length ? (
-              <ul className="mt-1 list-disc pl-5">
-                {message.blockers.map((b) => (
-                  <li key={b}>{b}</li>
-                ))}
-              </ul>
-            ) : null}
-          </Alert>
-        ) : null}
-
-        {/* What the customer bought in ServiceMinder: part, how much, what to do, at the customer's prices
-            (a job cached before prices came shows no amount; a proposal priced on its service line alone
-            shows that line and its total). */}
-        {hasSoldScope(job) ? <SoldScopeCard lines={job.soldScope ?? []} prices={job.soldPrices} today={today} /> : null}
-
-        {job.booking ? (
-          <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} hasScope={hasSoldScope(job)} status={job.status} street={job.address.street} today={today} />
-        ) : null}
-
-        {isBookedOnly(job) ? null : (
+      <TechSheetView
+        job={job}
+        jobs={jobs}
+        today={today}
+        ticks={ticks}
+        dayTicks={dayTicks}
+        equipment={equipment}
+        blowerDoorTest={readings.length > 0}
+        onToggleWork={toggleWork}
+        onToggleLoad={toggleLoad}
+        actions={
           <>
-            <WhatToBring job={job} />
-
-            <h2 className="px-1 pt-2 text-sm font-semibold uppercase tracking-wide text-slate-500">Scope</h2>
-            {job.areas.map((a) => (
-              <AreaCard key={a.areaId} area={a} />
-            ))}
-            {/* Koala's own quote: what the customer signed for, item by item. */}
-            {job.signedQuote ? <SignedPriceCard quote={job.signedQuote} /> : null}
+            <StatusPanel
+              job={job}
+              online={online}
+              busy={busy}
+              remaining={remaining}
+              mainRef={setMainEl}
+              onStart={() => changeStatus('start')}
+              onUndo={() => changeStatus('undo')}
+              onComplete={complete}
+            />
+            {message ? (
+              <Alert tone={message.tone}>
+                <p>{message.text}</p>
+                {message.blockers?.length ? (
+                  <ul className="mt-1 list-disc pl-5">
+                    {message.blockers.map((b) => (
+                      <li key={b}>{b}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </Alert>
+            ) : null}
           </>
-        )}
+        }
+        bookingCard={
+          job.booking ? (
+            <BookingCard booking={job.booking} bookedOnly={isBookedOnly(job)} hasScope={hasSoldScope(job)} status={job.status} street={job.address.street} today={today} />
+          ) : null
+        }
+        after={
+          <>
+            <BlowerDoorLink
+              context={{ kind: 'job', id, label: [job.customer.name, job.address.street].filter(Boolean).join(', ') || null }}
+              ownerId={profile.userId}
+              hint="Test-out after the air sealing, saved to this job. Works with no signal."
+            />
 
-        <BlowerDoorLink
-          context={{ kind: 'job', id, label: [job.customer.name, job.address.street].filter(Boolean).join(', ') || null }}
-          ownerId={profile.userId}
-          hint="Test-out after the air sealing, saved to this job. Works with no signal."
-        />
-
-        <div className="flex items-center justify-between gap-2 px-1 pt-2">
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Actuals</h2>
-          {draft ? <SyncState draft={draft} online={online} /> : null}
-        </div>
-        {draft?.syncState === 'locked' ? <Alert tone="blue">{draft.lastError ?? 'The office verified this job. Actuals are read-only.'}</Alert> : null}
-        {draft?.syncState === 'invalid' && draft.lastError ? <Alert tone="red">Fix before it can sync: {draft.lastError}</Alert> : null}
-        {draft?.rows
-          .filter((r) => r.changedElsewhere)
-          .map((r) => (
-            <Alert key={r.id} tone="amber">
-              <span className="font-semibold">{rowTitle(job, r)}:</span> {r.changedElsewhere}
-            </Alert>
-          ))}
-        {draft && values ? (
-          <ActualsForm job={job} draft={draft} values={values} setRow={editor.setRow} />
-        ) : (
-          <p className="px-1 text-sm text-slate-500">Loading actuals…</p>
-        )}
-        {profile.role !== 'crew' ? <p className="px-1 text-xs text-slate-500">Costs and verification are on the office jobs page.</p> : null}
-      </div>
+            <section aria-labelledby="actuals-title" className="space-y-3">
+              <div className="flex items-center justify-between gap-2 px-1 pt-2">
+                <h2 id="actuals-title" className="text-[24px] leading-tight font-extrabold text-ink">
+                  Actuals
+                </h2>
+                {draft ? <SyncState draft={draft} online={online} /> : null}
+              </div>
+              {draft?.syncState === 'locked' ? <Alert tone="blue">{draft.lastError ?? 'The office verified this job. Actuals are read-only.'}</Alert> : null}
+              {draft?.syncState === 'invalid' && draft.lastError ? <Alert tone="red">Fix before it can sync: {draft.lastError}</Alert> : null}
+              {draft?.rows
+                .filter((r) => r.changedElsewhere)
+                .map((r) => (
+                  <Alert key={r.id} tone="amber">
+                    <span className="font-semibold">{rowTitle(job, r)}:</span> {r.changedElsewhere}
+                  </Alert>
+                ))}
+              {draft && values ? (
+                <ActualsForm job={job} draft={draft} values={values} setRow={editor.setRow} />
+              ) : (
+                <p className="px-1 text-[15px] text-ink-2">Loading actuals…</p>
+              )}
+              {profile.role !== 'crew' ? <p className="px-1 text-[15px] text-ink-2">Costs and verification are on the office jobs page.</p> : null}
+            </section>
+          </>
+        }
+      />
     </div>
   );
 }
@@ -243,16 +297,6 @@ function rowTitle(job: CrewJob, r: { areaId: string | null; product: ProductCode
   if (r.areaId === null || r.product === null) return 'Whole job';
   const area = job.areas.find((a) => a.areaId === r.areaId)?.name;
   return `${area ? `${area} · ` : ''}${PRODUCT_LABELS[r.product]}`;
-}
-
-function scheduleLine(job: CrewJob, today: string): string {
-  if (job.status === 'completed' && job.completedAt) return `Completed ${formatNyDateTime(job.completedAt)}`;
-  if (job.status === 'in_progress' && job.startedAt) return `Started ${formatNyDateTime(job.startedAt)}`;
-  if (!job.scheduledStart) return 'Not scheduled yet';
-  const split = splitDaysText(job, today);
-  if (split) return split;
-  const days = job.scheduledDays ? ` · planned ${num(job.scheduledDays, 1)} day${job.scheduledDays === 1 ? '' : 's'}` : '';
-  return `${dayLabel(job.scheduledStart, today)}${days}`;
 }
 
 /** A completed job's booking ServiceMinder changed after Complete: the days after the work are their own card. */
@@ -291,13 +335,13 @@ function BookingCard({
   const bookedOn = bookedOnLine({ status, booking }, today);
   return (
     <Card aria-labelledby="booking-title">
-      <h2 id="booking-title" className="text-[19px] leading-snug font-extrabold text-ink">
+      <h2 id="booking-title" className="text-[22px] leading-tight font-extrabold text-ink">
         {bookedOnly ? 'What the booking says' : 'Booked in ServiceMinder'}
       </h2>
       {bookedOnly ? (
         <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2">
           {hasScope
-            ? 'Booked in ServiceMinder. The scope above is what the customer bought; these are the booking’s own parts and notes.'
+            ? 'Booked in ServiceMinder. The work order is what the customer bought; these are the booking’s own parts and notes.'
             : 'Booked in ServiceMinder, no Koala quote on it yet. The parts are the job; the booking gives no amounts.'}
         </p>
       ) : null}
@@ -345,31 +389,38 @@ function StatusPanel({
   online,
   busy,
   remaining,
+  mainRef,
   onStart,
   onUndo,
   onComplete,
 }: {
   job: CrewJob;
   online: boolean;
-  busy: null | 'start' | 'undo' | 'complete';
+  busy: Busy;
   remaining: number | null;
+  /** The main button's box: the Back bar carries a short one while it is not fully on screen. */
+  mainRef: (el: HTMLDivElement | null) => void;
   onStart: () => void;
   onUndo: () => void;
   onComplete: () => void;
 }) {
   if (job.status !== 'scheduled' && job.status !== 'in_progress') return null;
   return (
-    <Card>
+    <Card aria-label="Start or complete the job">
       {job.status === 'scheduled' ? (
-        <Button size="lg" className="w-full" onClick={onStart} disabled={!online || busy !== null} aria-busy={busy === 'start'}>
-          {busy === 'start' ? 'Starting…' : 'Start job'}
-        </Button>
+        <div ref={mainRef}>
+          <Button size="lg" className="w-full" onClick={onStart} disabled={!online || busy !== null} aria-busy={busy === 'start'}>
+            {busy === 'start' ? 'Starting…' : 'Start job'}
+          </Button>
+        </div>
       ) : (
         <div className="space-y-2">
-          <Button size="lg" className="w-full" onClick={onComplete} disabled={!online || busy !== null} aria-busy={busy === 'complete'}>
-            {busy === 'complete' ? 'Syncing and completing…' : 'Complete job'}
-          </Button>
-          {remaining ? <p className="text-center text-sm text-slate-600">{remaining} item{remaining === 1 ? '' : 's'} of actuals still to fill in.</p> : null}
+          <div ref={mainRef}>
+            <Button size="lg" className="w-full" onClick={onComplete} disabled={!online || busy !== null} aria-busy={busy === 'complete'}>
+              {busy === 'complete' ? 'Syncing and completing…' : 'Complete job'}
+            </Button>
+          </div>
+          {remaining ? <p className="text-center text-[15px] font-semibold text-ink-2">{remaining} item{remaining === 1 ? '' : 's'} of actuals still to fill in.</p> : null}
           {/* Not once ServiceMinder no longer books it: the office decides what becomes of it. */}
           {crewCanUndoStart(job) ? (
             <Button variant="ghost" size="sm" className="w-full" onClick={onUndo} disabled={!online || busy !== null}>
@@ -379,88 +430,8 @@ function StatusPanel({
         </div>
       )}
       {!online ? (
-        <p className="mt-2 text-center text-sm text-amber-800">Starting and completing a job need signal. Your actuals are saved on this phone.</p>
+        <p className="mt-2 text-center text-[15px] font-semibold text-warn">Starting and completing a job need signal. Your actuals are saved on this phone.</p>
       ) : null}
-    </Card>
-  );
-}
-
-/** This job's load list: every material of its scope, summed over the areas and rounded up. */
-function WhatToBring({ job }: { job: CrewJob }) {
-  const lines = jobLoadList(job);
-  const days = jobDays(job);
-  return (
-    <Card aria-labelledby="what-to-bring-title">
-      <h2 id="what-to-bring-title" className="text-[19px] leading-snug font-extrabold text-ink">
-        What to bring
-      </h2>
-      <p className="mt-0.5 text-[15px] leading-snug font-medium text-ink-2">
-        What the estimate calculated for this job, added up over its areas and rounded up to whole units
-        {days > 1 ? `. A ${days}-day job: it all loads on day 1.` : '.'}
-      </p>
-      {lines.length ? (
-        <ul className="mt-2 divide-y divide-line">
-          {lines.map((l) => (
-            <li key={l.key} className="flex min-h-12 items-center justify-between gap-3 py-2">
-              <span className="min-w-0">
-                <span className="block text-[17px] leading-snug font-bold text-ink [overflow-wrap:anywhere]">{l.name}</span>
-                {l.plusUnknown ? <span className="block text-[15px] leading-snug font-semibold text-ink-2">{PLUS_UNKNOWN}</span> : null}
-              </span>
-              <span className={l.qty === null ? 'shrink-0 text-right text-[15px] font-semibold text-ink-2' : 'gauge-m shrink-0 text-right text-[22px] text-ink'}>
-                {qtyText({ qty: l.qty, unit: l.unit })}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-2 text-[15px] font-medium text-ink-2">No materials in the signed scope.</p>
-      )}
-    </Card>
-  );
-}
-
-function AreaCard({ area }: { area: CrewArea }) {
-  return (
-    <Card>
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="font-semibold text-slate-900">{area.name}</h3>
-        <span className="text-sm text-slate-600">
-          {JOB_TYPE_LABELS[area.jobType]} · {num(area.sqft)} sq ft · {ACCESS_LABELS[area.accessLevel]} access
-        </span>
-      </div>
-      {area.hazards.length ? (
-        <div className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm text-red-900 ring-1 ring-red-200" role="note">
-          <p className="font-semibold text-red-800">Hazards: {area.hazards.join(', ')}</p>
-          {area.hazardDisposition ? <p className="mt-1">{area.hazardDisposition}</p> : null}
-        </div>
-      ) : null}
-      {area.removalNeeded ? <p className="mt-2 text-sm font-medium text-slate-800">Remove the existing insulation first.</p> : null}
-      {area.prepNotes ? (
-        <p className="mt-2 whitespace-pre-line text-sm text-slate-700">
-          <span className="font-medium">Prep: </span>
-          {area.prepNotes}
-        </p>
-      ) : null}
-      {area.scope.length ? (
-        <ul className="mt-3 divide-y divide-slate-100 text-sm">
-          {area.scope.map((l, i) => (
-            <li key={`${l.product}-${l.kind}-${i}`} className="flex items-baseline justify-between gap-3 py-2">
-              <span className="text-slate-800">{l.description}</span>
-              <span className="shrink-0 tabular-nums text-slate-600">
-                {l.kind === 'material'
-                  ? l.qty !== null
-                    ? `${num(l.qty, 1)} ${l.unit ? UNIT_LABELS[l.unit] : ''}`.trim()
-                    : '—'
-                  : l.hours !== null
-                    ? `${num(l.hours, 1)} person-hrs`
-                    : '—'}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="mt-2 text-sm text-slate-500">No installed scope listed for this area.</p>
-      )}
     </Card>
   );
 }

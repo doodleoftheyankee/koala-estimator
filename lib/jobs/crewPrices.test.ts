@@ -5,7 +5,7 @@
 // A job cached before prices came has none, and reads as before.
 import { describe, expect, it } from 'vitest';
 import { crewJobSchema, type CrewJob, type SoldScopeLine } from './crew';
-import { cardTotal, crewSignedQuoteRowSchema, hasSoldScope, lineRate, readsPrices, signedQuoteOf, soldPriceBlocks, withSignedQuote, type SoldPrices } from './crewPrices';
+import { cardTotal, crewSignedQuoteRowSchema, hasSoldScope, lineRate, priceSumRows, readsPrices, signedQuoteOf, soldPriceBlocks, withSignedQuote, type SoldPrices } from './crewPrices';
 
 const JOB = '00000000-0000-4000-8000-0000000000b1';
 
@@ -158,6 +158,44 @@ describe('soldPriceBlocks, a total kept for the office', () => {
     });
     expect(j.soldPrices?.proposals[0]?.totalOfficeOnly).toBe(true);
     expect(j.soldScope?.[0]?.discount).toBe(50);
+  });
+});
+
+describe("priceSumRows (the tech sheet's short Price and rebates)", () => {
+  it('says a sum is not known when a line in it has no amount, never a sum of the lines it has', () => {
+    const b = soldPriceBlocks({
+      soldScope: [
+        line(9, 'work', 'Fiberglass', 1000, { description: 'Blow attic' }),
+        line(9, 'work', 'Baffles', null, { description: 'eaves' }),
+        line(9, 'money', 'R-30 Rebate', null),
+        line(9, 'taken_off', 'Taken off: Baffles', null, { takenOff: true }),
+        line(9, 'other', '', 300, { quantity: null }),
+        line(9, 'other', '', null, { quantity: null }),
+      ],
+      soldPrices: { proposals: [head(9, null)], countedOnJob: 1 },
+    })!.blocks[0]!;
+    expect(priceSumRows(b)).toEqual([
+      { kind: 'work', label: 'Work and add-ons', amount: null },
+      { kind: 'money', label: 'R-30 Rebate', amount: null },
+      { kind: 'taken_off', label: 'Taken off: Baffles', amount: null },
+      { kind: 'other', label: 'Other items', amount: null },
+    ]);
+    // The full card's "Other items" too.
+    expect(b.hasOther).toBe(true);
+    expect(b.other).toBeNull();
+  });
+
+  it('adds them up when every amount is known', () => {
+    const b = soldPriceBlocks({
+      soldScope: [line(9, 'work', 'Fiberglass', 1000), line(9, 'removed', 'Baffles', 120), line(9, 'money', 'R-30 Rebate', -300), line(9, 'other', '', 50, { quantity: null })],
+      soldPrices: { proposals: [head(9, 870, { servicePrice: 0 })], countedOnJob: 1 },
+    })!.blocks[0]!;
+    expect(priceSumRows(b)).toEqual([
+      { kind: 'work', label: 'Work and add-ons', amount: 1120 },
+      { kind: 'money', label: 'R-30 Rebate', amount: -300 },
+      { kind: 'other', label: 'Other items', amount: 50 },
+    ]);
+    expect(b.hasOther).toBe(true);
   });
 });
 

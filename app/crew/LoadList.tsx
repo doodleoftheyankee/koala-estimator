@@ -3,7 +3,8 @@
 // tomorrow, built on the phone from its own copy of the crew's jobs (lib/jobs/loadList.ts), so it
 // opens with no signal. Each material is the estimate's quantity summed over areas and jobs and
 // rounded up to a whole unit (owner decision: exactly what the estimate calculated, no extra). Then
-// the owner's always-bring list and a blower door kit for each job whose test-out is still to do,
+// the owner's always-bring list and a blower door kit for each job whose blower door work is still to
+// do (its test-out after a test-in, or blower door assisted air sealing or a test sold, no reading needed),
 // each a box to tick while loading (ticks stay on this phone, per day; a material's tick holds the
 // amount it was ticked at, so it shows unticked, with what changed, once the day's amount differs).
 // Then each job's short header with the estimator's and the office's notes (a job booked in
@@ -18,14 +19,12 @@ import { contextKey, mergeReadings, type LocalTest } from '@/lib/offline/blowerD
 import { refreshBlowerDoorReadings, toggleLoaded } from '@/lib/offline/crewLoad';
 import {
   alwaysBringLines,
-  blowerDoorKitLine,
   changedText,
   dayLoadList,
   dayText,
   isTicked,
   loadDates,
   loadProgress,
-  needsBlowerDoorKit,
   PLUS_UNKNOWN,
   qtyText,
   tickedBefore,
@@ -37,6 +36,7 @@ import {
   type Ticks,
 } from '@/lib/jobs/loadList';
 import { formatYmd } from '@/lib/jobs/dates';
+import { blowerDoorKit, sheetJob } from '@/lib/jobs/techSheet';
 import { bookedInstallsText, crewAddressLine, crewAppointmentsOn, crewWhenLine } from '@/lib/jobs/crewAppointments';
 import { plural } from '@/lib/format';
 import { Check, ChevronRight, cx, Icon, SignLabel, Tabs, Truck } from '@/components/daymark';
@@ -93,13 +93,16 @@ export function LoadList({
   }, [online, idsKey, ownerId]);
   const contexts = useLive<LocalContext[]>(() => blowerDoorDb().contexts.where('ownerId').equals(ownerId).toArray(), [ownerId], []);
   const localTests = useLive<LocalTest[]>(() => blowerDoorDb().tests.where('ownerId').equals(ownerId).toArray(), [ownerId], []);
-  const kitLines = day.jobs
-    .filter((j) => {
-      const ck = contextKey({ kind: 'job', id: j.jobId, label: null });
-      const saved = contexts.find((c) => c.contextKey === ck)?.tests ?? [];
-      return needsBlowerDoorKit(mergeReadings(saved, localTests.filter((t) => t.contextKey === ck)).map((r) => r.test));
-    })
-    .map(blowerDoorKitLine);
+  // A blower door kit for each job whose blower door work is still to do: its test-out after a test-in,
+  // or work that calls for one (blower door assisted air sealing, a blower door test sold), as its sheet.
+  const kitLines = day.jobs.flatMap((j) => {
+    const ck = contextKey({ kind: 'job', id: j.jobId, label: null });
+    const saved = contexts.find((c) => c.contextKey === ck)?.tests ?? [];
+    const readings = mergeReadings(saved, localTests.filter((t) => t.contextKey === ck)).map((r) => r.test);
+    const job = crewJobs.find((c) => c.jobId === j.jobId);
+    const kit = job ? blowerDoorKit(sheetJob(job), readings, j.street) : null;
+    return kit ? [kit] : [];
+  });
   // The truck is loaded for a booked install too: the always-bring list counts for its day.
   const equipment: EquipmentLine[] = day.jobs.length || booked.length ? [...kitLines, ...alwaysBringLines(always?.items ?? [])] : [];
 
@@ -188,7 +191,10 @@ export function DayBody({
         <Group title="Always bring">
           {equipment.map((e) => (
             <CheckRow key={e.key} checked={isTicked(ticks, e)} onToggle={() => onToggle(e)}>
-              <span className="block text-[17px] leading-snug font-bold text-ink">{e.text}</span>
+              {/* A long word ("Respirators/goggles/gloves/Tyvek/booties", a long street) wraps, never cut off by the list's rounded edge. */}
+              <span className="block min-w-0 text-[17px] leading-snug font-bold text-ink [overflow-wrap:anywhere]" data-equipment>
+                {e.text}
+              </span>
             </CheckRow>
           ))}
         </Group>
@@ -243,8 +249,8 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
   );
 }
 
-/** A line to tick off: a 56 px row, the whole row is the target (gloves). */
-function CheckRow({ checked, onToggle, children }: { checked: boolean; onToggle: () => void; children: ReactNode }) {
+/** A line to tick off: a 56 px row, the whole row is the target (gloves). Also the tech sheet's Load the truck. */
+export function CheckRow({ checked, onToggle, children }: { checked: boolean; onToggle: () => void; children: ReactNode }) {
   return (
     <li>
       <button

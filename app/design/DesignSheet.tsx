@@ -79,6 +79,8 @@ import {
 } from '@/components/daymark';
 import { ACCESS_LABELS, num } from '@/lib/format';
 import { CONTRAST_PAIRS, contrastRatio, pairApplies, parseColor, type RegisterName, type ThemeName } from '@/lib/design/contrast';
+import { WORK_SPOTS } from '@/lib/jobs/workSpots';
+import { HouseDrawing } from '@/app/crew/HouseDrawing';
 
 export interface DesignSamples {
   floor: string;
@@ -146,7 +148,22 @@ const TOKEN_GROUPS: { title: string; tokens: [string, string][] }[] = [
       ['track', 'Upcoming step bars'],
     ],
   },
+  {
+    title: 'Tech sheet',
+    tokens: [
+      ['band', 'Crew job sheet header band'],
+      ['band-2', 'Band, its darkest'],
+      ['band-glow', 'Band, where it glows'],
+      ['on-band', 'Text and marker numbers on the band'],
+      ['on-band-2', 'Secondary text on the band'],
+      ['band-chip', 'Legend chips on the band'],
+      ['save', 'Rebates and savings'],
+    ],
+  },
 ];
+
+/** One marker on every spot of the tech sheet's house (lib/jobs/workSpots.ts), numbered in order. */
+const HOUSE_SAMPLE = WORK_SPOTS.map((spot, i) => ({ n: i + 1, spot, slot: 0 }));
 
 const ROOF_LINES: [string, string, boolean?][] = [
   ['e-ridge', 'Ridge'],
@@ -703,6 +720,7 @@ export function DesignSheet({ samples }: { samples: DesignSamples }) {
             ['#contrast', 'Contrast'],
             ['#type', 'Type'],
             ['#roof-map', 'Roof map'],
+            ['#tech-sheet', 'Tech sheet'],
             ['#components-day', 'Day'],
             ['#components-night', 'Night'],
             ['#components-sun', 'Sun+'],
@@ -763,6 +781,17 @@ export function DesignSheet({ samples }: { samples: DesignSamples }) {
         <section id="roof-map" className="space-y-4">
           <SectionHead>Roof map colours</SectionHead>
           <RoofLines />
+        </section>
+
+        <section id="tech-sheet" className="space-y-4">
+          <SectionHead>Tech sheet house</SectionHead>
+          <p className="text-ink-2">
+            The crew job screen&rsquo;s drawing (--house-* tokens, the same in every theme, on its own light plate) with a marker on every spot a line of work can have. Each marker
+            takes the band&rsquo;s colours, and turns hi-vis while its line on the work order is pointed at.
+          </p>
+          <div className="max-w-2xl rounded-plate p-4" style={{ background: 'var(--band)' }}>
+            <HouseDrawing markers={HOUSE_SAMPLE} hot={3} />
+          </div>
         </section>
 
         <section id="components" className="space-y-10">

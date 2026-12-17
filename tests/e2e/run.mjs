@@ -3494,9 +3494,123 @@ await cpg.goto(BASE + '/crew');
 await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
 await cpg.screenshot({ path: SHOTS + '15-crew-jobs.png', fullPage: true });
 await cpg.getByRole('button', { name: /Lee/ }).first().click();
-await cpg.getByRole('button', { name: 'Start job' }).click();
+/**
+ * The job screen's Start or Complete buttons (the card's, and the Back bar's short one while the card's
+ * is not fully on screen): where each is, and whether it is fully on screen above the tab bar and
+ * tappable there. Waits a moment for the browser to say whether the card's button is on screen.
+ */
+const mainActionShown = async (pg, name) => {
+  await pg.waitForFunction((src) => {
+    const re = new RegExp(src);
+    if (document.querySelector('[data-testid=quick-action]')) return true;
+    const bar = document.querySelector('[data-shell-tabbar]:not([hidden])');
+    const floor = bar ? bar.getBoundingClientRect().top : window.innerHeight;
+    return [...document.querySelectorAll('button')].some((b) => re.test(b.textContent.trim()) && b.getBoundingClientRect().top >= 0 && b.getBoundingClientRect().bottom <= floor);
+  }, name.source, { timeout: 10000 }).catch(() => {});
+  return pg.evaluate((src) => {
+    const re = new RegExp(src);
+    const bar = document.querySelector('[data-shell-tabbar]:not([hidden])');
+    const floor = bar ? bar.getBoundingClientRect().top : window.innerHeight;
+    return [...document.querySelectorAll('button')]
+      .filter((b) => re.test(b.textContent.trim()))
+      .map((b) => {
+        const r = b.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { name: b.textContent.trim(), top: Math.round(r.top), bottom: Math.round(r.bottom), floor: Math.round(floor), shown: r.width > 0 && r.top >= 0 && r.bottom <= floor + 0.5 && !!hit && b.contains(hit) };
+      });
+  }, name.source);
+};
+step("tech sheet: the crew opens today's job: the header, the house with the work order's numbers, the price, the truck, the work order, safety; a tick stays after a reload and with no signal");
+{
+  // The field tech sheet (the owner's approved design): the job's own copy on the phone, drawn as the crew lead reads it.
+  const band = cpg.getByTestId('sheet-band');
+  await band.waitFor({ timeout: 15000 });
+  check((await band.getByRole('heading', { level: 1 }).innerText()) === 'Install sheet', 'the sheet is headed "Install sheet"');
+  // The crew's main action on the first screen: the band fills most of a 390x844 phone, so while the
+  // card's Start job is not fully on screen the Back bar carries a short Start, above the tab bar.
+  const atOpen = await mainActionShown(cpg, /^(Start|Start job)$/);
+  check(atOpen.some((b) => b.shown) && (await cpg.getByRole('button', { name: 'Start job' }).count()) === 1,
+    `390x844, the job just opened: a Start button fully on screen above the tab bar, tappable (${atOpen.map((b) => `${b.name} ${b.top}-${b.bottom}, tab bar at ${b.floor}`).join('; ')})`);
+  check((await cpg.getByRole('banner').count()) === 1 && (await cpg.getByRole('region', { name: 'Install sheet', exact: true }).count()) === 1,
+    `one banner on the job screen (the Back bar); the sheet's band is a section named by its heading (${await cpg.getByRole('banner').count()} banners)`);
+  check((await cpg.getByTestId('sheet-when').innerText()).includes('Today'), `with its day: ${await cpg.getByTestId('sheet-when').innerText()}`);
+  const logoShown = () => cpg.evaluate(() => {
+    const i = document.querySelector('[data-testid=sheet-band] img');
+    return !!i && i.complete && i.naturalWidth > 0;
+  });
+  await cpg.waitForFunction(() => {
+    const i = document.querySelector('[data-testid=sheet-band] img');
+    return !!i && i.complete && i.naturalWidth > 0;
+  }, null, { timeout: 10000 });
+  check((await band.getByRole('img', { name: 'Koala Insulation' }).getAttribute('src')) === '/brand/koala-logo.png', 'the Koala Insulation logo, from the one file to replace (public/brand/koala-logo.png)');
+  const rowsOf = (p) => p.locator('[data-testid=work-order] li[data-n]').evaluateAll((els) => els.map((e) => ({ n: e.dataset.n, spot: e.dataset.spot, struck: e.dataset.struck === 'true' })));
+  const markersOf = (p) => p.locator('[data-testid=house-drawing] [data-marker]').evaluateAll((els) => els.map((e) => e.getAttribute('data-marker')));
+  const rows = await rowsOf(cpg);
+  const markers = await markersOf(cpg);
+  check(
+    rows.length > 0 && markers.length > 0 && JSON.stringify(markers) === JSON.stringify(rows.filter((r) => r.spot && !r.struck).map((r) => r.n)),
+    `a numbered marker on the house for each line of the work order that says where, the same numbers (markers ${markers.join(', ')}; lines ${rows.map((r) => `${r.n}:${r.spot || '-'}`).join(', ')})`,
+  );
+  const legend = await cpg.locator('[aria-label="Where the work is"] li').evaluateAll((els) => els.flatMap((e) => e.getAttribute('data-legend').split(',')));
+  check(JSON.stringify(legend) === JSON.stringify(rows.filter((r) => !r.struck).map((r) => r.n)), 'and a legend of the numbered lines under it');
+  const price = await cpg.locator('section[aria-labelledby="signed-price-title"]').innerText();
+  check(/price and rebates/i.test(price) && price.includes('Signed for'), 'Price and rebates: what the customer signed for, item by item');
+  const truck = cpg.getByTestId('load-truck');
+  check((await truck.getByRole('heading', { name: 'Load the truck' }).count()) === 1 && (await truck.getByRole('checkbox').count()) > 0, "Load the truck: this job's materials, each a box to tick, as on the Load list");
+  check((await truck.innerText()).includes('From the estimate. Check amounts on site.'), 'from the estimate');
+  const todo = rows.filter((r) => !r.struck).length;
+  const wo = cpg.getByTestId('work-order');
+  check((await wo.getByTestId('work-progress').innerText()) === `0 of ${todo} done`, `the work order: ${todo} lines, none done yet`);
+  check((await wo.getByRole('checkbox').count()) === todo, 'a done box on each line');
+  await cpg.getByTestId('safety').getByText('A blower door test is on this job', { exact: false }).waitFor({ timeout: 15000 });
+  check(true, "Safety: the blower door test on the job (the estimator's test-in)");
+  check(await cpg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'the sheet fits a 390 px phone: nothing runs off the side');
+  const small = await cpg.getByTestId('tech-sheet').evaluate((el) =>
+    [...el.querySelectorAll('[data-testid=work-order] button, [data-testid=load-truck] button, [data-testid=sheet-job] a[href]')]
+      .map((b) => ({ b, r: b.getBoundingClientRect() }))
+      .filter(({ r }) => r.width > 0 && (r.width < 48 || r.height < 48))
+      .map(({ b, r }) => `${b.textContent.trim().slice(0, 30)} ${Math.round(r.width)}x${Math.round(r.height)}`),
+  );
+  check(small.length === 0, `every box and button on the sheet is at least 48 px${small.length ? `: ${small.join(', ')}` : ''}`);
+  await cpg.screenshot({ path: SHOTS + '15a-crew-tech-sheet.png', fullPage: true });
+  // Tick the first line done: kept on the phone, after a reload and with no signal.
+  const first = wo.getByRole('checkbox').first();
+  const firstName = await first.getAttribute('aria-label');
+  await first.click();
+  await cpg.getByTestId('work-progress').filter({ hasText: /^1 of / }).waitFor({ timeout: 5000 });
+  check((await first.getAttribute('aria-checked')) === 'true', `ticked "${firstName}"`);
+  const stillDone = () => cpg.getByTestId('work-order').getByRole('checkbox', { name: firstName, exact: true, checked: true }).waitFor({ timeout: 10000 }).then(() => true, () => false);
+  await cpg.reload();
+  check(await stillDone(), 'the tick is still there after a reload');
+  await cctx.setOffline(true);
+  offlineStep = true;
+  await cpg.reload();
+  await cpg.getByTestId('tech-sheet').waitFor({ timeout: 20000 });
+  check(await stillDone(), 'and with no signal');
+  check((await cpg.getByTestId('work-progress').innerText()).startsWith('1 of'), 'one line done');
+  check(JSON.stringify(await markersOf(cpg)) === JSON.stringify(markers), 'with no signal the sheet is the same, house and all');
+  check(await logoShown(), 'the logo shows with no signal too (the service worker keeps it)');
+  await cpg.screenshot({ path: SHOTS + '15b-crew-tech-sheet-offline.png', fullPage: true });
+  await cctx.setOffline(false);
+  offlineStep = false;
+  await cpg.evaluate(() => window.dispatchEvent(new Event('online')));
+}
+// Start from the Back bar's Start: down the sheet (at the actuals) the card's Start job is off screen, so
+// the Back bar carries a short Start; a tap scrolls to the card, which then says Complete job, and with
+// the card's button on screen the Back bar shows the status again.
+await cpg.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+const quickStart = cpg.locator('[data-testid=quick-action]:not([aria-disabled])');
+await quickStart.waitFor({ timeout: 15000 });
+check((await quickStart.innerText()) === 'Start' && (await mainActionShown(cpg, /^Start$/)).some((b) => b.shown), 'down the sheet, the Back bar carries Start, on screen');
+await quickStart.click();
 await cpg.getByRole('button', { name: 'Complete job' }).waitFor({ timeout: 15000 });
 await waitForDb(`select status from jobs where id = '${jobId}'`, 'in_progress', 'crew started the job');
+await cpg.getByTestId('quick-action').waitFor({ state: 'detached', timeout: 10000 });
+check(await cpg.getByRole('button', { name: 'Complete job' }).evaluate((b) => {
+  const r = b.getBoundingClientRect();
+  const bar = document.querySelector('[data-shell-tabbar]:not([hidden])');
+  return r.top >= 0 && r.bottom <= (bar ? bar.getBoundingClientRect().top : window.innerHeight);
+}), "the tap brought the card on screen: Complete job is in view, and the Back bar's short button is gone");
 // Crews see the customer's prices on their own jobs (the owner's decision, Dec 2026): the Price card
 // with what the customer signed for; never Koala's own costs or margin, and no $ anywhere else.
 const crewPrice = cpg.locator('section[aria-labelledby="signed-price-title"]');
@@ -4669,8 +4783,8 @@ step('load list: the office adds a note for the crew; the crew sees it after a s
   await notes.waitFor();
   const notesText = await notes.innerText();
   check(notesText.includes('Gate code 4411') && notesText.includes('Park on the street.'), "the crew's job page has both notes at the top");
-  const bring = await cpg.getByRole('region', { name: 'What to bring' }).innerText();
-  check(loadExpected.every((e) => bring.includes(e.name) && bring.includes(qtyWords(e.qty, e.unit))), "and \"What to bring\" with this job's materials above the areas");
+  const bring = await cpg.getByRole('region', { name: 'Load the truck' }).innerText();
+  check(loadExpected.every((e) => bring.includes(e.name) && bring.includes(qtyWords(e.qty, e.unit))), "and \"Load the truck\" with this job's materials");
   // The customer's prices on Koala's own quote (the owner's decision, Dec 2026): the Price card, item by
   // item, and the price signed; never a cost or margin, and no $ anywhere else (the notes keep theirs out).
   const priceCard = cpg.locator('section[aria-labelledby="signed-price-title"]');
@@ -4701,6 +4815,59 @@ step('load list: the owner edits the always-bring list on Pricing; the crew gets
   await cpg.getByTestId('load-list').getByRole('checkbox', { name: 'Extension cords', exact: true }).waitFor({ timeout: 20000 });
   check(true, 'the crew gets it on their next sync');
   check(!/\$/.test(await cpg.locator('body').innerText()), 'still no $ on the crew home');
+}
+
+step('load list: an always-bring item written with slashes wraps on the Load list and on the tech sheet at 360 px, never cut off');
+{
+  // One long word with no space ("Respirators/goggles/gloves/Tyvek/booties") is wider than a 360 px
+  // phone's row: it wraps inside its row, on the Load list and on the job's Load the truck card.
+  const SLASHED = 'Respirators/goggles/gloves/Tyvek/booties';
+  await op.goto(BASE + '/admin/pricing#load-list');
+  const box = op.getByLabel(/Always bring, one item per line/);
+  const before = await box.inputValue();
+  const form = box.locator('xpath=ancestor::form[1]');
+  const saveList = async (text) => {
+    await box.fill(text);
+    await form.getByRole('button', { name: 'Save the always-bring list' }).click();
+    await form.getByText('Saved.').waitFor({ timeout: 15000 });
+  };
+  await saveList(`${before}\n${SLASHED}`);
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.getByTestId('load-list').getByRole('checkbox', { name: SLASHED, exact: true }).waitFor({ timeout: 20000 });
+  /** Each always-bring row holding the slashed item: its words all inside the row and the list, none cut off. */
+  const slashedRows = (scope) => cpg.evaluate(({ scope, word }) =>
+    [...document.querySelectorAll(`${scope} [data-equipment]`)]
+      .filter((e) => e.textContent.includes(word))
+      .map((e) => {
+        const list = e.closest('ul');
+        const r = e.getBoundingClientRect();
+        const l = list.getBoundingClientRect();
+        return { inside: e.scrollWidth <= e.clientWidth + 1 && list.scrollWidth <= list.clientWidth + 1 && r.right <= l.right + 0.5, lines: Math.round(r.height / parseFloat(getComputedStyle(e).lineHeight)) };
+      }), { scope, word: SLASHED });
+  await cpg.setViewportSize({ width: 360, height: 800 });
+  try {
+    await cpg.goto(BASE + '/crew');
+    await cpg.getByTestId('load-list').getByRole('checkbox', { name: SLASHED, exact: true }).waitFor({ timeout: 20000 });
+    const onList = await slashedRows('[data-testid=load-list]');
+    check(onList.length === 1 && onList.every((r) => r.inside && r.lines >= 2), `360 px, the Load list: "${SLASHED}" wraps inside its row (${JSON.stringify(onList)})`);
+    await cpg.goto(BASE + `/crew?j=${loadJobId}`);
+    await cpg.getByTestId('load-truck').getByRole('checkbox', { name: SLASHED, exact: true }).waitFor({ timeout: 20000 });
+    const onSheet = await slashedRows('[data-testid=load-truck]');
+    check(onSheet.length === 1 && onSheet.every((r) => r.inside && r.lines >= 2), `360 px, the tech sheet's Load the truck: "${SLASHED}" wraps inside its row (${JSON.stringify(onSheet)})`);
+    check(await cpg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'and nothing runs off the side of a 360 px phone');
+    const small = await cpg.getByTestId('load-truck').evaluate((el) =>
+      [...el.querySelectorAll('[role=checkbox]')].map((b) => b.getBoundingClientRect()).filter((r) => r.width > 0 && (r.width < 48 || r.height < 48)).length);
+    check(small === 0, 'every box on Load the truck still at least 48 px');
+    await cpg.getByTestId('load-truck').screenshot({ path: SHOTS + '34b-crew-truck-360-slashed-always-bring.png' });
+  } finally {
+    await cpg.setViewportSize({ width: 390, height: 844 });
+    await saveList(before);
+  }
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.getByTestId('load-list').getByRole('checkbox', { name: SLASHED, exact: true }).waitFor({ state: 'detached', timeout: 20000 });
+  check(true, 'the list back as it was');
 }
 
 // ---------------------------------------------------------------- Booked appointments (CSV import)
@@ -6102,6 +6269,11 @@ const PRICE_WORDS = /\$|2,?700|1,?600|1,?850|4,?510|-?9\d\d\.\d\d|1,?100|-200|-6
  * what the page needs, so scrollWidth - innerWidth is always 0 there: the width itself must stay 390.
  */
 const fitsPhone = (pg) => pg.evaluate(() => window.innerWidth === 390 && document.documentElement.scrollWidth <= 390);
+// The tech sheet's Price and rebates is short; every line at its price is folded under one tap: open it.
+const openPriceLines = async (pg) => {
+  const lines = pg.getByTestId('crew-sold-lines');
+  if ((await lines.count()) && !(await lines.evaluate((d) => d.open))) await lines.locator('summary').click();
+};
 
 // ServiceMinder's own record: Drew Sample's install was booked from 70001; the install at that house
 // for the other customer (90012) was booked by hand (none named).
@@ -6288,6 +6460,8 @@ step("proposals: the crew sees the scope on its phone at the customer's prices, 
   await cpg.locator('button', { hasText: 'Insulation Removal and Disposal' }).first().click();
   const scope = cpg.getByTestId('crew-sold-scope');
   await scope.waitFor({ timeout: 20000 });
+  check(!(await cpg.getByTestId('crew-sold-lines').evaluate((d) => d.open)) && (await scope.innerText()).includes('Work and add-ons'), 'Price and rebates is short: each line at its price is one tap away');
+  await openPriceLines(cpg);
   const st = await scope.innerText();
   check(has(st, ['Fiberglass', '1,050 sq ft', 'Insulation Removal and Disposal', 'Closed Cell 2" LP', '130 linear ft', '210 sq ft', 'Baffle attic space at the eaves']),
     'the crew phone shows the scope: item, how much, what to do, the work under Sales too');
@@ -6516,6 +6690,7 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
   await card.click();
   const scope = cpg.getByTestId('crew-sold-scope');
   await scope.waitFor({ timeout: 20000 });
+  await openPriceLines(cpg);
   const taken = scope.locator('li[data-taken-off="true"]');
   check((await taken.count()) === 1 && has(await taken.innerText(), ['Taken off: Closed Cell 2" LP', '210 sq ft']), 'the Scope card says what was taken off');
   check(!/crawl space walls/i.test(await scope.locator('li[data-kind="work"]').allInnerTexts().then((t) => t.join(' '))), 'the crawl space walls are not on it as work');
@@ -6585,6 +6760,7 @@ step("proposals: a change order with the crew's labor on a line ServiceMinder ma
   await cpg.locator('button', { hasText: 'Insulation Removal and Disposal' }).first().click();
   const scope = cpg.getByTestId('crew-sold-scope');
   await scope.waitFor({ timeout: 20000 });
+  await openPriceLines(cpg);
   const st = (await scope.innerText()).replace(/\s+/g, ' ');
   check(has(st, ['Bath Fan Vent', '$250', '2 × $150, less $50']), `the bath fan: how many at what price, less its own discount, beside its amount: ${st}`);
   check((await scope.getByTestId('crew-proposal-total').allInnerTexts()).join(' | ') === '$4,510 | -$1,200 | Not shown', 'the change order\'s total is not shown');
@@ -6619,6 +6795,424 @@ step("proposals: a change order with the crew's labor on a line ServiceMinder ma
   await cpg.locator('[aria-labelledby="sold-scope-title"]').screenshot({ path: SHOTS + '65b-crew-scope-office-only-total.png' });
   await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   noConsoleErrors('a change order with an internal labor line');
+}
+
+step("tech sheet: a job sold in ServiceMinder: its prices and rebates, the work order numbered like the house with each line's price, the line a change order took off crossed out and never ticked, the spray foam rule");
+{
+  const job = jobOf('90006');
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.waitForTimeout(1500);
+  await cpg.locator('button', { hasText: 'Insulation Removal and Disposal' }).first().click();
+  const wo = cpg.getByTestId('work-order');
+  await wo.waitFor({ timeout: 20000 });
+  // Five spots in the legend: the band takes the first screen, and Start is still on it, above the tab bar.
+  const fold = await mainActionShown(cpg, /^(Start|Start job|Complete|Complete job)$/);
+  check(fold.some((b) => b.shown), `390x844, a job with a full legend just opened: its Start or Complete button fully on screen above the tab bar, tappable (${fold.map((b) => `${b.name} ${b.top}-${b.bottom}, tab bar at ${b.floor}`).join('; ')})`);
+  // Every row of the work order (data-kind), numbered or not: a line a change order took off has no number.
+  const rows = await wo.locator('li[data-kind]').evaluateAll((els) =>
+    els.map((e) => ({ n: e.dataset.n ?? '-', spot: e.dataset.spot, struck: e.dataset.struck === 'true', mark: !!e.querySelector('[data-struck-mark]'), title: e.querySelector('h3, h4')?.textContent ?? '', boxes: e.querySelectorAll('[role=checkbox]').length, text: e.innerText })),
+  );
+  check(
+    rows.map((r) => `${r.n} ${r.title}`).join(' | ') ===
+      '1 Fiberglass | 2 Insulation Removal and Disposal | 3 Home Air Sealing | 4 Baffles | 5 Closed Cell 2" LP | - Closed Cell 2" LP | 6 Bath Fan Vent',
+    `every line of work, the lines to do numbered 1 to 6 with no gap, never a rebate: ${rows.map((r) => `${r.n} ${r.title}`).join(' | ')}`,
+  );
+  check(!rows.some((r) => /^Taken off/.test(r.title)) && ((await wo.innerText()).match(/crawl space walls/gi) ?? []).length === 1,
+    "the crawl space walls the change order took off said once: the line crossed out, never the change order's take-off line again");
+  check((await wo.getByTestId('work-progress').innerText()) === '0 of 6 done', `the count uses the same numbers: ${await wo.getByTestId('work-progress').innerText()}`);
+  check(rows[3].text.includes('On the ticket as Sales') && (await wo.getByRole('checkbox', { name: 'Done: 4. Baffles', exact: true }).count()) === 1, 'the line under "Sales" titled by what it is (the baffles), saying what the ticket calls it');
+  check((await wo.locator('li[data-kind] h3').count()) === rows.length && (await wo.locator('h4').count()) === 0, 'its lines headed one level under the work order');
+  check(rows[0].text.includes('Install fiberglass blown-in to R-49 1050SQFT') && rows[0].text.includes('1,050 sq ft') && rows[0].text.includes('$2,700'), 'each with its words, how much and its price');
+  check(rows[6].text.includes('$250'), 'the bath fan at its price');
+  const struck = rows.filter((r) => r.struck);
+  check(struck.length === 1 && struck.every((r) => r.n === '-' && r.mark && r.boxes === 0 && /Taken off by a change order/i.test(r.text) && r.text.includes('$1,200')),
+    'the crawl space walls the change order took off: crossed out at their price, with no number (a struck mark) and no box to tick');
+  check(rows.filter((r) => !r.struck).every((r) => r.boxes === 1), 'every other line has its box');
+  check((await wo.locator('li[data-struck] :is(h3, h4)').first().evaluate((e) => getComputedStyle(e).textDecorationLine)) === 'line-through', 'crossed out');
+  const markers = await cpg.locator('[data-testid=house-drawing] [data-marker]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-marker')}:${e.getAttribute('data-spot')}`));
+  check(markers.join(',') === '1:attic,2:attic,3:air_sealing,4:baffles,5:rim_joist,6:bath_fan', `markers on the attic, the air sealing, the baffles, the rim joists and the bath fans, numbered like the work order: ${markers.join(',')}`);
+  const legend = await cpg.locator('[aria-label="Where the work is"]').innerText();
+  check(has(legend, ['Attic', 'Air sealing', 'Baffles', 'Rim joists', 'Bath fans']), `the legend names the spots: ${legend.replace(/\s+/g, ' ')}`);
+  const chipName = (n) => cpg.locator(`[aria-label="Where the work is"] li[data-legend="${n}"]`).evaluate((li) => [...li.children].find((e) => !e.classList.contains('sr-only') && !e.hasAttribute('data-legend-numbers')).textContent);
+  check((await chipName('1,2')) === 'Attic', `the fiberglass and the old insulation's removal share the attic's chip, named by the place: taking insulation out is not "Attic insulation" (${await chipName('1,2')})`);
+  check(
+    (await cpg.locator('[aria-label="Where the work is"] li').evaluateAll((els) => els.map((e) => e.getAttribute('data-legend')))).join(' ') === '1,2 3 4 5 6',
+    'each spot once, with the numbers of every line on it (the fiberglass and the removal both in the attic)',
+  );
+  const price = await cpg.locator('[aria-labelledby="sold-scope-title"]').innerText();
+  check(has(price, ['Price and rebates', 'Air Seal Rebate', '-$900', 'R-30 Rebate', '-$1,100']) && (await cpg.getByTestId('crew-sold-scope').getByTestId('crew-proposal-total').allInnerTexts()).join(' | ') === '$4,510 | -$1,200 | Not shown',
+    "Price and rebates: the customer's prices as before, rebates as minus, each proposal's total (\"Not shown\" for the office's only)");
+  check((await cpg.locator('[aria-labelledby="sold-scope-title"] li[data-kind="money"] span.text-save').count()) === 5, 'the rebates in the green of savings');
+  const sums = (await cpg.getByTestId('crew-price-summary').innerText()).replace(/\s+/g, ' ');
+  check(has(sums, ['Work and add-ons', '$8,010', 'Air Seal Rebate', '-$900', 'Bonus Rebate (Valid Until 12/31)', '-$700', 'Total', '$4,510']) && !sums.includes('Install fiberglass'),
+    `Price and rebates is short: what the work and add-ons come to, each rebate, the total: ${sums}`);
+  check(!(await cpg.getByTestId('crew-sold-lines').evaluate((d) => d.open)), 'every line at its price folded under one tap');
+  check((await cpg.locator('[aria-labelledby="sold-scope-title"] dd.text-save').count()) >= 5, 'its rebates in the green of savings too');
+  const truckText = await cpg.getByTestId('load-truck').innerText();
+  check(
+    has(truckText, ['Fiberglass', '1,050 sq ft', 'Home Air Sealing', 'Baffle attic space at the eaves', 'Closed Cell 2" LP', '130 linear ft', 'From the ticket. Check amounts on site.']) && !/\$|From the estimate/.test(truckText) && !truckText.includes('210 sq ft'),
+    `Load the truck: no Koala quote, so the work on the ticket and how much of it, never a price: ${truckText.replace(/\s+/g, ' ')}`,
+  );
+  const safety = await cpg.getByTestId('safety').innerText();
+  check(safety.includes('Spray foam') && safety.includes('Everyone and pets out during the foam work and for 24 hours after.'), 'Safety: the spray foam rule (closed cell foam on the rim joists)');
+  check((await cpg.locator('[data-rule="blower-door"]').count()) === 0, 'and no blower door rule: none on this job');
+  check(!/cost|margin|installer|labor/i.test(await cpg.locator('body').innerText()), 'never a cost, a margin or the crew\'s labor');
+  // Pointing at a line lights its marker.
+  await wo.locator('li[data-n="5"]').hover();
+  check((await cpg.locator('[data-marker="5"]').getAttribute('data-hot')) === 'true', 'pointing at a line lights its marker on the house');
+  await cpg.mouse.move(0, 0);
+  // From the top, so the phone's bar sits where it does on the phone.
+  await cpg.evaluate(() => window.scrollTo(0, 0));
+  const shots = process.env.TECHSHEET_SHOTS ? `${process.env.TECHSHEET_SHOTS.replace(/\/?$/, '/')}` : null;
+  for (const scheme of ['light', 'dark']) {
+    await cpg.emulateMedia({ colorScheme: scheme });
+    check(await fitsPhone(cpg), `${scheme}: the sheet fits a 390 px phone`);
+    await cpg.screenshot({ path: SHOTS + `71-crew-tech-sheet-${scheme}.png`, fullPage: true });
+    if (shots) await cpg.screenshot({ path: `${shots}${scheme}.png`, fullPage: true });
+  }
+  await cpg.emulateMedia({ colorScheme: 'light' });
+  // The keyboard and a screen reader follow the page's order: on a phone it is the screen's, top to bottom.
+  const focusWalk = async (pg) => {
+    const out = [];
+    await pg.evaluate(() => {
+      window.scrollTo(0, 0);
+      document.activeElement?.blur();
+    });
+    for (let i = 0; i < 120; i++) {
+      await pg.keyboard.press('Tab');
+      const f = await pg.evaluate(() => {
+        const e = document.activeElement;
+        if (!e || e === document.body) return { done: true };
+        if (e.dataset.tabWalk) return { done: true };
+        e.dataset.tabWalk = '1';
+        if (!e.closest('[data-testid=tech-sheet]')) return { skip: true };
+        const r = e.getBoundingClientRect();
+        const job = document.querySelector('[data-testid=sheet-job]').getBoundingClientRect();
+        return { x: r.left, y: r.top + window.scrollY, right: r.left >= job.left - 1, name: (e.getAttribute('aria-label') || e.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 30) };
+      });
+      if (f.done) break;
+      if (!f.skip) out.push(f);
+    }
+    await pg.evaluate(() => document.querySelectorAll('[data-tab-walk]').forEach((e) => delete e.dataset.tabWalk));
+    return out;
+  };
+  const phoneWalk = await focusWalk(cpg);
+  const backwards = phoneWalk.findIndex((f, i) => i > 0 && f.y < phoneWalk[i - 1].y - 4);
+  check(phoneWalk.length > 5 && backwards === -1, `on a phone the keyboard goes down the sheet as it reads${backwards > 0 ? `: back up from "${phoneWalk[backwards - 1].name}" to "${phoneWalk[backwards].name}"` : ''}`);
+  // The office and the owner open the crew app on a desktop too: the work order beside the job.
+  const deskx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await deskx.addCookies([sessionCookie(CREW)]);
+  const desk = await deskx.newPage();
+  watchErrors(desk, 'CREW DESKTOP');
+  await desk.goto(BASE + `/crew?j=${job}`);
+  await desk.getByTestId('work-order').waitFor({ timeout: 20000 });
+  const side = await desk.evaluate(() => {
+    const a = document.querySelector('[data-testid=work-order]').getBoundingClientRect();
+    const b = document.querySelector('[data-testid=sheet-job]').getBoundingClientRect();
+    return { beside: b.left > a.right - 1, top: Math.abs(a.top - b.top) < 200 };
+  });
+  check(side.beside, 'on a desktop the work order sits beside the job');
+  // No tab bar from 1024 px: with the card's Start job or Complete job fully on screen, the Back bar shows
+  // the job's status, never a second, short Start or Complete.
+  const main = desk.getByRole('button', { name: /^(Start job|Complete job)$/ });
+  await main.waitFor({ timeout: 10000 });
+  await desk.waitForTimeout(500);
+  const deskMain = await main.evaluate((b) => {
+    const r = b.getBoundingClientRect();
+    const head = document.querySelector('header').getBoundingClientRect();
+    return { name: b.textContent.trim(), top: Math.round(r.top), bottom: Math.round(r.bottom), on: r.top >= head.bottom && r.bottom <= window.innerHeight, h: window.innerHeight };
+  });
+  const bar = desk.getByRole('banner');
+  check(deskMain.on && (await desk.getByTestId('quick-action').count()) === 0 && (await bar.getByRole('button').count()) === 1 && /scheduled|in progress|today/i.test(await bar.innerText()),
+    `1280x900: ${deskMain.name} on screen (${deskMain.top}-${deskMain.bottom} of ${deskMain.h}), so the Back bar shows the status, no quick Start or Complete: ${(await bar.innerText()).replace(/\s+/g, ' ')}`);
+  // The keyboard reads the screen's way: down the work order on the left, then the job on the right;
+  // never the right column first and then back to the left.
+  const deskWalk = await focusWalk(desk);
+  const sides = deskWalk.map((f) => (f.right ? 'R' : 'L')).join('');
+  const afterCall = deskWalk.findIndex((f) => /^Call\b/.test(f.name));
+  check(/^L+R+$/.test(sides) && (afterCall === -1 || afterCall === deskWalk.length - 1 || deskWalk[afterCall + 1].right),
+    `on a desktop the keyboard goes down the work order (left), then the job (right): ${deskWalk.map((f) => `${f.right ? 'R' : 'L'}:${f.name}`).join(' > ')}`);
+  await desk.screenshot({ path: SHOTS + '71-crew-tech-sheet-desktop.png', fullPage: true });
+  if (shots) await desk.screenshot({ path: `${shots}desktop.png`, fullPage: true });
+  await deskx.close();
+  noConsoleErrors('the tech sheet of a job sold in ServiceMinder');
+}
+
+step('tech sheet: a job a phone cached with an older app (no booking, no notes, no prices, no kinds) still opens with no signal; the next sync brings the rest');
+{
+  const job = jobOf('90006');
+  await cctx.setOffline(true);
+  offlineStep = true;
+  // The copy an app from before the booking and the prices came would have kept.
+  await cpg.evaluate(async (id) => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('koala-crew');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      const row = await new Promise((res, rej) => {
+        const r = db.transaction('jobs').objectStore('jobs').get(id);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      const j = row.job;
+      delete j.booking;
+      delete j.notes;
+      delete j.soldPrices;
+      delete j.signedQuote;
+      j.soldScope = (j.soldScope ?? [])
+        .filter((l) => !l.kind || ['work', 'taken_off', 'changed'].includes(l.kind))
+        .map(({ part, quantity, description, takenOff }) => ({ part, quantity, description, ...(takenOff ? { takenOff } : {}) }));
+      await new Promise((res, rej) => {
+        const t = db.transaction('jobs', 'readwrite');
+        t.objectStore('jobs').put(row);
+        t.oncomplete = () => res();
+        t.onerror = () => rej(t.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, job);
+  await cpg.goto(BASE + `/crew?j=${job}`);
+  await cpg.getByTestId('tech-sheet').waitFor({ timeout: 20000 });
+  check((await cpg.getByTestId('sheet-band').getByRole('heading', { level: 1 }).innerText()) === 'Install sheet', 'the sheet opens');
+  const titles = await cpg.locator('[data-testid=work-order] li[data-kind] :is(h3, h4)').allInnerTexts();
+  check(titles.join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Baffles | Closed Cell 2" LP | Taken off: Closed Cell 2" LP | Bath Fan Vent', `with the work it has: ${titles.join(' | ')}`);
+  // Its copy has no line of the crawl space walls (an older app was never sent it): the take-off alone, crossed out, once, with no number.
+  const numbers = await cpg.locator('[data-testid=work-order] li[data-kind]').evaluateAll((els) => els.map((e) => e.dataset.n ?? '-'));
+  check(numbers.join(' ') === '1 2 3 4 5 - 6', `the lines to do numbered 1 to 6 with no gap, the take-off with none: ${numbers.join(' ')}`);
+  check((await cpg.getByText('Not on this phone yet. They come with the next sync with signal.').count()) === 1 && !/\$/.test(await cpg.getByTestId('work-order').innerText()), 'no price until a sync brings them, and says so');
+  check(await fitsPhone(cpg), 'and it fits a 390 px phone');
+  await cpg.screenshot({ path: SHOTS + '72-crew-tech-sheet-older-copy.png', fullPage: true });
+  // A customer whose first name is one long word (a company's), and air sealing the ticket says is blower
+  // door assisted, with no reading on the job: Directions and Call side by side where each has room, else
+  // one above the other; a long first name is cut short inside its button (the button's name reads it in
+  // full), on a phone and beside the work order at 1024 px; and the blower door kit goes on the truck
+  // (Safety asks for readings).
+  const callFits = () => cpg.evaluate(() => {
+    const links = [...document.querySelectorAll('[data-testid=sheet-job] a[href]')];
+    const call = links.find((a) => /^tel:/.test(a.getAttribute('href')));
+    const dir = links.find((a) => !/^tel:/.test(a.getAttribute('href')));
+    const c = call.getBoundingClientRect();
+    const d = dir.getBoundingClientRect();
+    const spill = Math.max(0, ...[...call.children].map((e) => e.getBoundingClientRect().right - c.right), ...[...dir.children].map((e) => e.getBoundingClientRect().right - d.right));
+    // Side by side or one above the other, never one over the other; each its words on one line.
+    const apart = d.right <= c.left + 0.5 || d.bottom <= c.top + 0.5;
+    const oneLine = [call, dir].every((a) => { const l = a.querySelector('span:not([aria-hidden])'); return l.getBoundingClientRect().height < parseFloat(getComputedStyle(l).fontSize) * 2; });
+    return { width: window.innerWidth, page: document.documentElement.scrollWidth, spill: Math.round(spill), apart: apart && oneLine, tall: Math.round(c.height), text: call.textContent.trim() };
+  });
+  for (const name of ['Bartholomewalexanderson Sample', 'Bartholomew Sample']) {
+    await cpg.evaluate(async ({ id, name }) => {
+      const db = await new Promise((res, rej) => {
+        const r = indexedDB.open('koala-crew');
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      try {
+        const row = await new Promise((res, rej) => {
+          const r = db.transaction('jobs').objectStore('jobs').get(id);
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+        row.job.customer = { name, phone: '(555) 010-0199' };
+        row.job.soldScope = [...row.job.soldScope.filter((l) => l.part !== 'Home Air Sealing'), { part: 'Home Air Sealing', quantity: 1, description: 'Single component foam at the top plates. Blower door assisted.' }];
+        await new Promise((res, rej) => {
+          const t = db.transaction('jobs', 'readwrite');
+          t.objectStore('jobs').put(row);
+          t.oncomplete = () => res();
+          t.onerror = () => rej(t.error);
+        });
+      } finally {
+        db.close();
+      }
+    }, { id: job, name });
+    for (const width of [390, 360, 1024]) {
+      await cpg.setViewportSize({ width, height: 844 });
+      await cpg.reload();
+      await cpg.getByTestId('sheet-job').getByText(`Call ${name.split(' ')[0]}`).waitFor({ timeout: 20000 });
+      const at = await callFits();
+      check(at.width === width && at.page <= width && at.spill === 0 && at.apart && at.tall >= 48,
+        `${width} px, "${at.text}": the name stays inside its button (${at.spill} px out), on one line, beside or under Directions, never over it, and the page is ${at.page} px wide`);
+      if (width === 390 && name.length > 20) await cpg.getByTestId('sheet-job').screenshot({ path: SHOTS + '72c-crew-tech-sheet-long-first-name-390.png' });
+    }
+  }
+  await cpg.setViewportSize(phone.viewport);
+  await cpg.reload();
+  await cpg.getByTestId('load-truck').waitFor({ timeout: 20000 });
+  check((await cpg.locator('[data-rule="blower-door"]').innerText()).includes('blower door assisted'), 'Safety: the air sealing is blower door assisted, take readings');
+  const kit = cpg.getByTestId('load-truck').getByRole('checkbox', { name: /^Blower door kit \(for the air sealing at / });
+  check((await kit.count()) === 1, `and Load the truck lists the blower door kit for it, with no reading on the job (${(await cpg.getByTestId('load-truck').innerText()).replace(/\s+/g, ' ')})`);
+  // Review round 5: the phone's copy changed in place (job fields set, the rest kept), then the sheet reloaded.
+  const setCached = (fields) =>
+    cpg.evaluate(async ({ id, fields }) => {
+      const db = await new Promise((res, rej) => {
+        const r = indexedDB.open('koala-crew');
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      try {
+        const row = await new Promise((res, rej) => {
+          const r = db.transaction('jobs').objectStore('jobs').get(id);
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+        const was = Object.fromEntries(Object.keys(fields).map((k) => [k, row.job[k] ?? null]));
+        Object.assign(row.job, fields);
+        await new Promise((res, rej) => {
+          const t = db.transaction('jobs', 'readwrite');
+          t.objectStore('jobs').put(row);
+          t.oncomplete = () => res();
+          t.onerror = () => rej(t.error);
+        });
+        return was;
+      } finally {
+        db.close();
+      }
+    }, { id: job, fields });
+  // Lines that land on no spot of the house, and words that rule out spray foam and the blower door test:
+  // no drawing, so the work order never says its numbers match one; no spray foam or blower door rule; no kit.
+  const keptScope = (await setCached({
+    soldScope: [
+      { part: 'Sales', quantity: 1, description: 'Install a dehumidifier' },
+      { part: 'Batts', quantity: 1, description: 'R-30 batts, no spray foam' },
+      { part: 'Sales', quantity: 1, description: 'Weatherstrip the front door. Blower door test not included.' },
+    ],
+  })).soldScope;
+  await cpg.reload();
+  await cpg.getByTestId('work-order').getByText('Install a dehumidifier').first().waitFor({ timeout: 20000 });
+  const lede = (await cpg.locator('[data-testid=work-order] > p').first().innerText()).trim();
+  check((await cpg.getByTestId('house-drawing').count()) === 0 && lede === 'Tick each item as it is done.', `lines on no spot: no drawing, and the work order says "${lede}", never that its numbers match one`);
+  check(
+    (await cpg.locator('[data-rule="spray-foam"], [data-rule="blower-door"]').count()) === 0 && (await cpg.getByTestId('load-truck').getByRole('checkbox', { name: /^Blower door kit/ }).count()) === 0,
+    '"no spray foam" and "Blower door test not included": no spray foam or blower door rule, and no blower door kit on the truck',
+  );
+  // A change order takes part of a line off (listed first) and another line off whole: the partial
+  // take-off is its own crossed-out line, the whole one said once on the line it took off. The job is done,
+  // and has no booked start: the Job card's Arrive is the day it was planned for, never "Completed ...".
+  const keptStatus = await setCached({
+    status: 'completed',
+    startedAt: new Date(Date.now() - 6 * 3600e3).toISOString(),
+    completedAt: new Date(Date.now() - 3600e3).toISOString(),
+    soldScope: [
+      { part: 'Closed Cell 2" LP', quantity: 130, description: 'Closed cell foam on the basement rim joists 130LNFT', kind: 'work', proposalId: 1, lineTotal: 600 },
+      { part: 'Closed Cell 2" LP', quantity: 210, description: 'Closed cell foam on the crawl space walls 210SQFT', kind: 'removed', proposalId: 1, lineTotal: 1200 },
+      { part: 'Taken off: Closed Cell 2" LP', quantity: 40, description: 'Take off 40LNFT of the rim joists', kind: 'taken_off', takenOff: true, proposalId: 2, lineTotal: -200 },
+      { part: 'Taken off: Closed Cell 2" LP', quantity: 210, description: 'Take off: closed cell foam on the crawl space walls 210SQFT', kind: 'taken_off', takenOff: true, proposalId: 2, lineTotal: -1200 },
+    ],
+  });
+  await cpg.reload();
+  await cpg.getByTestId('work-order').getByText('Take off 40LNFT of the rim joists').waitFor({ timeout: 20000 });
+  const rows = await cpg.locator('[data-testid=work-order] li[data-kind]').evaluateAll((els) => els.map((e) => `${e.dataset.n ?? '-'} ${e.dataset.kind}`));
+  check(rows.join(' | ') === '1 work | - removed | - taken_off' && (await cpg.getByTestId('work-order').getByText('Take off: closed cell foam on the crawl space walls 210SQFT').count()) === 0,
+    `a partial take-off listed before the whole one stays on the work order, the whole one said once on its line: ${rows.join(' | ')}`);
+  const fact = (label) => cpg.getByTestId('sheet-job').locator('dl > div').filter({ has: cpg.locator('dt', { hasText: new RegExp(`^${label}$`) }) }).locator('dd');
+  const arrive = (await fact('Arrive').innerText()).trim();
+  check(!/^(Completed|Started)\b/.test(arrive) && arrive.length > 0 && (await fact('Completed').count()) === 1, `a completed job with no booked start: Arrive reads "${arrive}" (the day planned), above its Completed row`);
+  // Started, with no date at all: no Arrive row; the Started row says when.
+  const keptDate = await setCached({ status: 'in_progress', completedAt: null, scheduledStart: null, scheduledDays: null });
+  await cpg.reload();
+  await cpg.getByTestId('sheet-job').waitFor({ timeout: 20000 });
+  await fact('Started').waitFor({ timeout: 20000 });
+  check((await fact('Arrive').count()) === 0, 'a job started with no date: no Arrive row, the Started row says when');
+  await setCached({ ...keptStatus, scheduledStart: keptDate.scheduledStart, scheduledDays: keptDate.scheduledDays, soldScope: keptScope });
+  await cpg.reload();
+  await cpg.getByTestId('load-truck').waitFor({ timeout: 20000 });
+  // An area named with one long word, with hazards: the Safety card wraps it, the page never scrolls sideways.
+  const LONG_AREA = 'Bonusroomkneewallsandatticoverthegaragenorthside';
+  await cpg.evaluate(async ({ id, name }) => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('koala-crew');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      const row = await new Promise((res, rej) => {
+        const r = db.transaction('jobs').objectStore('jobs').get(id);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      row.job.areas = [
+        { areaId: '00000000-0000-4000-8000-00000000a001', name, jobType: 'attic', sqft: 400, accessLevel: 'moderate', removalNeeded: false, prepNotes: null, hazards: ['Vermiculite (possible asbestos)', 'Knob-and-tube wiring'], hazardDisposition: null, scope: [] },
+      ];
+      await new Promise((res, rej) => {
+        const t = db.transaction('jobs', 'readwrite');
+        t.objectStore('jobs').put(row);
+        t.oncomplete = () => res();
+        t.onerror = () => rej(t.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, { id: job, name: LONG_AREA });
+  await cpg.reload();
+  await cpg.getByTestId('safety').getByText(`Hazards: ${LONG_AREA}`).waitFor({ timeout: 20000 });
+  check(await fitsPhone(cpg), `an area named with one long word: the Safety card wraps it and the sheet still fits a 390 px phone (${await cpg.evaluate(() => document.documentElement.scrollWidth)} px wide)`);
+  await cpg.getByTestId('safety').screenshot({ path: SHOTS + '72a-crew-tech-sheet-long-area.png' });
+  // A big attic: thirteen lines on one spot. The legend's chip keeps the place name whole beside its
+  // numbers (a run as one badge, "1–12", in a column that wraps), and the page never scrolls sideways,
+  // on a 390 px phone and on a 360 px one.
+  await cpg.evaluate(async (id) => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('koala-crew');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      const row = await new Promise((res, rej) => {
+        const r = db.transaction('jobs').objectStore('jobs').get(id);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      const zone = (n) => ({ part: `Fiberglass zone ${n}`, quantity: 1, description: `Blown fiberglass in the attic, zone ${n}` });
+      row.job.areas = [];
+      row.job.soldScope = [...Array.from({ length: 12 }, (_, k) => zone(k + 1)), { part: 'Home Air Sealing', quantity: 1, description: 'Seal the attic bypasses' }, zone(13)];
+      await new Promise((res, rej) => {
+        const t = db.transaction('jobs', 'readwrite');
+        t.objectStore('jobs').put(row);
+        t.oncomplete = () => res();
+        t.onerror = () => rej(t.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, job);
+  await cpg.reload();
+  const bigChip = cpg.locator('[aria-label="Where the work is"] li[data-legend="1,2,3,4,5,6,7,8,9,10,11,12,14"]');
+  await bigChip.waitFor({ timeout: 20000 });
+  const legendAt = () => cpg.evaluate(() => {
+    const chip = document.querySelector('[aria-label="Where the work is"] li[data-legend="1,2,3,4,5,6,7,8,9,10,11,12,14"]');
+    const label = [...chip.children].find((e) => !e.classList.contains('sr-only') && !e.hasAttribute('data-legend-numbers'));
+    const size = parseFloat(getComputedStyle(label).fontSize);
+    return {
+      inner: window.innerWidth,
+      scroll: document.documentElement.scrollWidth,
+      label: label.textContent,
+      oneLine: label.getBoundingClientRect().height < size * 2,
+      badges: [...chip.querySelectorAll('[aria-hidden=true]')].map((b) => b.textContent).join(' '),
+      chip: Math.round(chip.getBoundingClientRect().height),
+    };
+  });
+  for (const width of [390, 360]) {
+    await cpg.setViewportSize({ width, height: 844 });
+    await cpg.waitForTimeout(200);
+    const at = await legendAt();
+    check(at.inner === width && at.scroll <= width && at.label === 'Attic insulation' && at.oneLine && at.badges === '1–12 14' && at.chip < 80,
+      `${width} px, thirteen lines on the attic: the chip reads "${at.badges} ${at.label}" with the name on one line (${at.chip} px tall), and the page is ${at.scroll} px wide`);
+    await cpg.getByTestId('sheet-band').screenshot({ path: SHOTS + `72b-crew-tech-sheet-many-on-one-spot-${width}.png` });
+  }
+  await cpg.setViewportSize(phone.viewport);
+  await cctx.setOffline(false);
+  offlineStep = false;
+  await cpg.evaluate(() => window.dispatchEvent(new Event('online')));
+  await cpg.getByTestId('crew-sold-scope').waitFor({ timeout: 30000 });
+  check(true, 'back online, the next sync brings its prices and rebates');
+  await cpg.getByText(LONG_AREA).first().waitFor({ state: 'detached', timeout: 30000 });
+  check(true, "and the job as the server has it (the long-named area was the phone's copy only)");
+  await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
+  noConsoleErrors('a job cached by an older app');
 }
 
 step('automatic updates: the office sees the status only; an estimator and a crew see none of it');
