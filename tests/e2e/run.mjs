@@ -633,6 +633,104 @@ await cp.screenshot({ path: SHOTS + '06-customer-quote.png', fullPage: true });
 }
 const signBar = cp.getByRole('complementary', { name: 'Your choice' });
 check(/better/i.test(await signBar.innerText()) && (await cp.getByRole('radio', { checked: true }).innerText()).includes((await signBar.innerText()).match(/\$[\d,]+/)?.[0] ?? '?'), 'the sign bar shows the recommended option and its price');
+
+step('customer proposal: the house numbers the chosen option\'s work, and follows the option chosen');
+/** The customer page's house and list: each marker (number:spot), each line (number, spot), and the option they are for. */
+const houseOf = async (p) => ({
+  tier: await p.getByTestId('work-list').getAttribute('data-tier'),
+  markers: await p.locator('[data-testid=proposal-house] [data-marker]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-marker')}:${e.getAttribute('data-spot')}`)),
+  lines: await p.locator('[data-testid=work-list] li[data-line]').evaluateAll((els) => els.map((e) => ({ n: e.getAttribute('data-n'), spot: e.getAttribute('data-spot'), text: e.innerText }))),
+});
+/** The page fits a 390 px phone: no sideways scroll (the layout viewport stays 390 wide). */
+const fits390 = (pg) => pg.evaluate(() => window.innerWidth === 390 && document.documentElement.scrollWidth <= 390);
+/** The markers the numbered lines on a spot should have, in order. */
+const markersOfLines = (h) => h.lines.filter((l) => l.n && l.spot).map((l) => `${l.n}:${l.spot}`);
+{
+  const first = await houseOf(cp);
+  check(first.tier === 'better' && first.markers.length > 0 && first.markers.join(' ') === markersOfLines(first).join(' '), `the house has a marker on each spot of the recommended option's numbered lines: ${first.markers.join(' ')}`);
+  const numbers = first.lines.filter((l) => l.n).map((l) => Number(l.n));
+  check(numbers.length > 0 && numbers.every((n, i) => n === i + 1) && first.lines.filter((l) => !l.n).every((l) => !l.spot), `the lines of work are numbered 1 to ${numbers.length} down the list; a job line (travel) has no number and no marker`);
+  const legend = await cp.locator('[data-testid=proposal-house] [aria-label="Where the work is"] li').evaluateAll((els) => els.flatMap((e) => e.getAttribute('data-legend').split(',')));
+  check(legend.sort().join(',') === numbers.map(String).sort().join(','), `the legend names every numbered line: ${legend.join(',')}`);
+  // Another option: the markers, the legend and the list follow it.
+  await cp.waitForLoadState('networkidle');
+  const other = cp.locator('[role=radio][aria-checked=false]').first();
+  const otherTier = await other.getAttribute('data-tier');
+  await other.click();
+  await cp.locator(`[data-testid=work-list][data-tier=${otherTier}]`).waitFor();
+  const moved = await houseOf(cp);
+  check(moved.markers.join(' ') === markersOfLines(moved).join(' ') && JSON.stringify(moved.lines) !== JSON.stringify(first.lines), `choosing ${otherTier} moves the markers and the list with it: ${moved.markers.join(' ')}`);
+  check((await signBar.innerText()).toLowerCase().includes(otherTier), 'and the sign bar shows it');
+  // Back to Better with the arrow keys, as the radio group always allowed.
+  await cp.locator('[role=radio][aria-checked=true]').focus();
+  for (let i = 0; i < 3 && (await cp.getByTestId('work-list').getAttribute('data-tier')) !== 'better'; i++) await cp.keyboard.press(otherTier === 'good' ? 'ArrowRight' : 'ArrowLeft');
+  const back = await houseOf(cp);
+  check(back.tier === 'better' && JSON.stringify(back) === JSON.stringify(first), 'the arrow keys choose Better again, and its markers and lines come back');
+  check(await fits390(cp), 'the quote page fits a 390 px phone');
+}
+
+step('customer proposal: the franchise\'s Wisetack link, set by the owner, shows "Check your rate with Wisetack" on the open quote');
+const WISETACK = 'https://wisetack.example/apply/sample-franchise';
+{
+  check((await cp.getByTestId('wisetack-link').count()) === 0 && psql("select count(*) from app_settings where key = 'wisetack_link'") === '0', 'with no Wisetack link set, the quote shows no Wisetack button');
+  const wctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await wctx.addCookies([sessionCookie(OWNER)]);
+  const wp = await wctx.newPage();
+  wp.on('pageerror', (e) => logs.push('OWNER PAGEERROR ' + e.message));
+  await wp.goto(BASE + '/admin/business');
+  const field = wp.locator('input[name="wisetack_link"]');
+  await field.fill('http://wisetack.example/apply/sample-franchise');
+  await wp.getByRole('button', { name: 'Save the business profile' }).click();
+  await wp.getByText('The Wisetack link must be a web address that starts with https://, such as the one Wisetack gave you.').waitFor({ timeout: 15000 });
+  check(psql("select count(*) from app_settings where key = 'wisetack_link'") === '0', 'an http:// link is refused in a plain sentence, and nothing is saved');
+  await field.fill(WISETACK);
+  await wp.getByRole('button', { name: 'Save the business profile' }).click();
+  await waitForDb("select value #>> '{}' from app_settings where key = 'wisetack_link'", WISETACK, 'an https:// link is saved as the business setting wisetack_link');
+  await wp.screenshot({ path: SHOTS + '06w-business-wisetack.png', fullPage: true });
+  await wctx.close();
+  await cp.reload();
+  const wt = cp.getByTestId('wisetack-link');
+  await wt.waitFor({ timeout: 15000 });
+  check(
+    (await wt.getAttribute('href')) === WISETACK && (await wt.getAttribute('target')) === '_blank' && (await wt.getAttribute('rel')) === 'noopener noreferrer' && (await wt.innerText()).includes('Check your rate with Wisetack'),
+    'the open quote now has "Check your rate with Wisetack", opening the link in a new tab (rel noopener noreferrer)',
+  );
+  const box = await cp.getByTestId('financing').innerText();
+  const quoteFinancing = psql(`select count(*) from quotes q, jsonb_array_elements(q.snapshot->'document'->'options') o where q.estimate_id = '${estId}' and o->'financing' is not null and o->>'financing' <> 'null'`) !== '0';
+  check(quoteFinancing || !/\$|APR|%/.test(box), `the button adds no figure, rate or term the quote does not carry: "${box.replace(/\s+/g, ' ')}"`);
+  await cp.waitForLoadState('networkidle');
+}
+
+step('customer proposal: screenshots of the open quote (390 px and desktop, light and dark)');
+const CUST = SHOTS + 'custsheet-';
+/** Opens a link in a fresh context and saves its top, and (open quotes) the options and the signing area. */
+const custShots = async (link, name, { open = true } = {}) => {
+  for (const [size, opts] of [['390', phone], ['desktop', { viewport: { width: 1280, height: 900 } }]]) {
+    for (const scheme of ['light', 'dark']) {
+      const sc = await browser.newContext({ ...opts, colorScheme: scheme });
+      const sp = await sc.newPage();
+      sp.on('pageerror', (e) => logs.push(`CUSTOMER SHOTS PAGEERROR ${e.message}`));
+      await sp.goto(link);
+      await sp.waitForTimeout(500);
+      if (size === '390') check(await fits390(sp), `${name} ${scheme}: fits a 390 px phone`);
+      await sp.screenshot({ path: `${CUST}${name}-${size}-${scheme}-top.png` });
+      if (open) {
+        // Scrolled to the top of the screen: the heading can already be "in view" under the sticky sign
+        // bar, where scrollIntoViewIfNeeded would leave the page where it is.
+        for (const [id, shot] of [['options-heading', 'options'], ['sign', 'sign']]) {
+          await sp.evaluate((el) => {
+            document.getElementById(el)?.scrollIntoView({ block: 'start', behavior: 'instant' });
+            window.scrollBy({ top: -16, behavior: 'instant' });
+          }, id);
+          await sp.waitForTimeout(150);
+          await sp.screenshot({ path: `${CUST}${name}-${size}-${scheme}-${shot}.png` });
+        }
+      }
+      await sc.close();
+    }
+  }
+};
+await custShots(link, 'open-quote');
 await cp.getByRole('button', { name: 'Review and sign' }).click();
 check(await cp.waitForFunction(() => document.activeElement?.getAttribute('autocomplete') === 'name', null, { timeout: 5000 }).then(() => true, () => false), 'Review and sign takes the customer to the name field');
 await cp.getByLabel(/full name/i).fill('Pat Lee');
@@ -648,6 +746,8 @@ await cp.getByRole('button', { name: /^Sign and accept/ }).click();
 // The thank-you heading (the quote's terms also say "signed", so plain text would match too early).
 await cp.getByRole('heading', { name: /thank you/i }).waitFor({ timeout: 30000 });
 await cp.screenshot({ path: SHOTS + '07-signed.png', fullPage: true });
+await custShots(link, 'signed-thank-you', { open: false });
+check((await cp.getByTestId('wisetack-link').count()) === 0, 'the thank-you shows no Wisetack button: the quote is signed');
 {
   // Email is not set up in this stack, so nothing says it was emailed (L33); the price is whole dollars (L8).
   const thanks = await cp.locator('main').innerText();
@@ -6713,6 +6813,97 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
   noConsoleErrors('a change order that takes work off');
 }
 
+step('print proposal: the office prints the ServiceMinder proposal for the customer: the sold card\'s lines, rebates and total, the house, the franchise\'s details; a crew cannot open it');
+/** The sold card's rows as the job page shows them: per proposal, each row's price and the total. */
+const soldCardRows = (p) =>
+  p.locator('section[aria-labelledby="sold-title"] article[data-proposal]').evaluateAll((arts) =>
+    arts.map((a) => ({
+      id: a.getAttribute('data-proposal'),
+      rows: Object.fromEntries([...a.querySelectorAll('tr[data-line]')].map((tr) => [tr.getAttribute('data-line'), tr.querySelector('td:last-child').innerText.trim()])),
+      total: a.querySelector('[data-testid=proposal-total]').innerText.trim(),
+    })),
+  );
+/** The printed proposal's rows: per proposal, each row's price and the total. */
+const printRows = (p) =>
+  p.locator('[data-testid=print-proposal] section[data-proposal]').evaluateAll((secs) =>
+    secs.map((s) => ({
+      id: s.getAttribute('data-proposal'),
+      rows: Object.fromEntries([...s.querySelectorAll('li[data-line]')].map((li) => [li.getAttribute('data-line'), li.querySelector('[data-testid=print-price]').innerText.trim()])),
+      total: s.querySelector('[data-testid=print-proposal-total]').innerText.trim(),
+    })),
+  );
+/** Each printed row's price is the sold card's for the same row, and each total too. */
+const sameAsCard = (card, printed) =>
+  printed.length > 0 && printed.every((b) => {
+    const c = card.find((x) => x.id === b.id);
+    return c && c.total === b.total && Object.entries(b.rows).every(([k, v]) => c.rows[k] === v);
+  });
+{
+  const job = jobOf('90006');
+  await of.goto(BASE + `/jobs/${job}`);
+  const card = await soldCardRows(of);
+  const cardTotal = await of.getByTestId('sold-total').innerText();
+  const printLink = of.getByTestId('print-proposal-link');
+  check((await printLink.getAttribute('href')) === `/jobs/${job}/proposal`, 'the sold card has Print proposal');
+  await printLink.click();
+  await of.waitForURL(`**/jobs/${job}/proposal`);
+  const sheet = of.getByTestId('print-proposal');
+  await sheet.waitFor({ timeout: 20000 });
+  const printed = await printRows(of);
+  check(sameAsCard(card, printed), `every printed line and total is the sold card's: ${JSON.stringify(printed)}`);
+  check(printed.map((b) => b.id).join(',') === '70001,70005', 'both proposals sold on the job print: the proposal and its change order');
+  check((await of.getByTestId('print-total').innerText()).trim() === '$3,310.00' && cardTotal.includes('$3,310.00'), `the sold price all told, $3,310.00, as the job page says it ("${cardTotal}")`);
+  const t = await sheet.innerText();
+  check(has(t, ['Your home energy proposal', 'Drew Sample', 'ServiceMinder proposal 70001', 'Air Seal Rebate', '-$900.00', 'Bonus Rebate (Valid Until 12/31)', '-$700.00', 'Taken off by a change order']), 'the rebates print as minus, and the crawl space walls the change order took off are crossed out');
+  check((await sheet.locator('li[data-struck=true]').count()) === 1 && (await sheet.locator('li[data-kind=money]').count()) >= 5, 'one line crossed out, the rebates as money lines');
+  const markers = await sheet.locator('[data-testid=house-drawing] [data-marker]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-marker')}:${e.getAttribute('data-spot')}`));
+  const numbered = await sheet.locator('li[data-line][data-n]').evaluateAll((els) => els.filter((e) => e.getAttribute('data-spot')).map((e) => `${e.getAttribute('data-n')}:${e.getAttribute('data-spot')}`));
+  check(markers.length > 0 && markers.join(' ') === numbered.join(' ') && !markers.some((m) => m.endsWith(':crawl_space')), `the house's markers are the numbered lines' (${markers.join(' ')}), none on the crawl space taken off`);
+  check(!/cost|margin|\$\d[\d,]*\.\d\d\s*\/\s*hr/i.test(t) && !(await of.locator('main').innerText()).includes('Open the customer'), "no cost or margin, and never the customer's ServiceMinder link");
+  // On paper: no menu, no buttons, the sheet only.
+  await of.emulateMedia({ media: 'print' });
+  const onPaper = await of.evaluate(() => {
+    const shown = (el) => !!el && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0;
+    return { sidebar: shown(document.querySelector('[data-shell-sidebar]')), tabbar: shown(document.querySelector('[data-shell-tabbar]')), buttons: [...document.querySelectorAll('button')].filter(shown).map((b) => b.innerText.trim()), sheet: shown(document.querySelector('[data-testid=print-proposal]')) };
+  });
+  check(onPaper.sheet && !onPaper.sidebar && !onPaper.tabbar && onPaper.buttons.length === 0, `printed: the sheet, no menu and no buttons (${JSON.stringify(onPaper)})`);
+  const pdf = await of.pdf({ preferCSSPageSize: true });
+  const sizes = [...pdf.toString('latin1').matchAll(/\/MediaBox\s*\[\s*0 0 ([\d.]+) ([\d.]+)\s*\]/g)].map((m) => `${Math.round(m[1])}x${Math.round(m[2])}`);
+  check(sizes.length > 0 && sizes.every((x) => x === '612x792'), `saved as a PDF on US Letter pages: ${sizes.join(', ')}`);
+  await of.screenshot({ path: SHOTS + 'custsheet-print-proposal-desktop-print.png', fullPage: true });
+  await of.emulateMedia({ media: 'screen' });
+  await of.screenshot({ path: SHOTS + 'custsheet-print-proposal-desktop-light.png', fullPage: true });
+  for (const [size, opts] of [['390', phone], ['desktop', { viewport: { width: 1280, height: 900 } }]]) {
+    for (const scheme of size === '390' ? ['light', 'dark'] : ['dark']) {
+      const px = await browser.newContext({ ...opts, colorScheme: scheme });
+      await px.addCookies([sessionCookie(OFFICE)]);
+      const pp = await px.newPage();
+      watchErrors(pp, 'OFFICE-PRINT');
+      await pp.goto(BASE + `/jobs/${job}/proposal`);
+      await pp.getByTestId('print-proposal').waitFor({ timeout: 20000 });
+      if (size === '390') check(await fits390(pp), `the print page fits a 390 px phone (${scheme})`);
+      await pp.screenshot({ path: SHOTS + `custsheet-print-proposal-${size}-${scheme}.png`, fullPage: true });
+      if (size === '390' && scheme === 'light') {
+        await pp.emulateMedia({ media: 'print' });
+        await pp.screenshot({ path: SHOTS + 'custsheet-print-proposal-390-print.png', fullPage: true });
+      }
+      await px.close();
+    }
+  }
+  // A crew member is told whose page it is; a visitor signed out goes to sign in.
+  await cpg.goto(BASE + `/jobs/${job}/proposal`);
+  await cpg.waitForURL(/\/no-access/);
+  check(!(await cpg.locator('body').innerText()).includes('Air Seal Rebate'), 'a crew member cannot open the printed proposal: the no-access page, nothing of it');
+  const anon = await browser.newContext(phone);
+  const ap2 = await anon.newPage();
+  await ap2.goto(BASE + `/jobs/${job}/proposal`);
+  await ap2.waitForURL(/\/login/);
+  check(!(await ap2.locator('body').innerText()).includes('Air Seal Rebate'), 'signed out: the sign-in page');
+  await anon.close();
+  await cpg.goto(BASE + '/crew');
+  noConsoleErrors('the printed proposal');
+}
+
 step("proposals: a change order with the crew's labor on a line ServiceMinder marks internal: the office sees it; the crew never reads its hours, rate or amount, nor a total it would show in");
 {
   // The office adds a bath fan vent (2 at $150, $50 off the line) and writes the crew's labor on an
@@ -6795,6 +6986,21 @@ step("proposals: a change order with the crew's labor on a line ServiceMinder ma
   await cpg.locator('[aria-labelledby="sold-scope-title"]').screenshot({ path: SHOTS + '65b-crew-scope-office-only-total.png' });
   await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   noConsoleErrors('a change order with an internal labor line');
+}
+
+step("print proposal: the crew's labor on an internal line never prints, nor a total that would hold it");
+{
+  const job = jobOf('90006');
+  await of.goto(BASE + `/jobs/${job}/proposal`);
+  const sheet = of.getByTestId('print-proposal');
+  await sheet.waitFor({ timeout: 20000 });
+  const all = await of.locator('main').innerText();
+  check(!/installer|labor|crew of|\$640|\$890|\$4,200/i.test(all), 'nothing of the labor anywhere on the page, nor the total that holds it');
+  check(has(await sheet.innerText(), ['Change order: bath fan vent', 'Bath Fan Vent', '$250.00']), 'the bath fan vent prints at its price');
+  const totals = await of.locator('[data-testid=print-proposal] [data-testid=print-proposal-total]').allInnerTexts();
+  check(totals.join(' | ') === '$4,510.00 | -$1,200.00 | Not shown' && (await of.getByTestId('print-total').innerText()).trim() === 'Not shown', `each total as the card has it, the change order's and the job's not shown: ${totals.join(' | ')}`);
+  check((await of.getByTestId('print-notes').innerText()).includes('marks internal'), 'the office is told why, on the screen only');
+  noConsoleErrors('the printed proposal with an internal line');
 }
 
 step("tech sheet: a job sold in ServiceMinder: its prices and rebates, the work order numbered like the house with each line's price, the line a change order took off crossed out and never ticked, the spray foam rule");
