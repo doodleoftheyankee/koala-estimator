@@ -209,7 +209,7 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
               <img src={branding?.logoUrl ?? KOALA_LOGO_SRC} alt={branding?.company ?? 'Koala Insulation'} className="block h-14 w-auto max-w-[10rem] object-contain" />
             </span>
             {branding ? (
-              <div className="text-right">
+              <div className="sm:text-right print:text-right">
                 <p className="text-[17px] font-extrabold text-on-band">{branding.company}</p>
                 {contact.length ? <p className="text-[14.5px] font-semibold text-on-band-2">{contact.join(' · ')}</p> : null}
               </div>

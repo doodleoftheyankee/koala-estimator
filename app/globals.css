@@ -795,7 +795,7 @@ input[type='number']::-webkit-outer-spin-button {
 
 /* The printed ServiceMinder proposal (app/jobs/[id]/proposal): US Letter, half-inch margins, its
    colours as on screen (the band, the house, the numbers), the app's menu and buttons left off
-   (print:hidden), and no line, total or footer cut between two pages. */
+   (print:hidden), the band as its cover page, and no line, total or footer cut between two pages. */
 @page proposal-print {
   size: letter;
   margin: 0.5in;
@@ -815,8 +815,13 @@ input[type='number']::-webkit-outer-spin-button {
   .proposal-print .proposal-house {
     break-inside: avoid;
   }
+  /* A proposal's heading stays with its first line. */
   .proposal-print .proposal-block > div:first-child {
     break-after: avoid;
+  }
+  /* The band, with the title and the house, is the cover: the work starts on the next page. */
+  .proposal-print > header {
+    break-after: page;
   }
 }
 
