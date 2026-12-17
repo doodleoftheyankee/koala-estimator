@@ -162,8 +162,22 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
     const two = render(job({ soldScope: [priced(1, 'work', 'Fiberglass', 2700, 'Blown-in fiberglass in the attic'), priced(1, 'work', 'Insulation Removal and Disposal', 1600, 'Remove the old attic insulation'), priced(1, 'work', 'Home Air Sealing', 1850, null)], soldPrices: { ...PRICES, proposals: [{ ...PRICES.proposals[0]!, proposalId: 1 }] } }));
     const legend = section(two, 'aria-label="Where the work is"');
     expect(attrs(legend, 'data-legend')).toEqual(['1,2', '3']);
-    expect(text(legend)).toContain('1 2 1 and 2: Attic insulation');
-    expect(text(legend).match(/Attic insulation/g)).toHaveLength(1);
+    // Taking the old insulation out is not insulating: the chip of both says the place.
+    expect(spoken(section(legend, 'data-legend="1,2"'))).toBe('1 and 2: Attic');
+    expect(text(legend).match(/Attic/g)).toHaveLength(1);
+    const both = render(job({ soldScope: [priced(1, 'work', 'Fiberglass', 2700, 'Blown-in fiberglass in the attic'), priced(1, 'work', 'Attic Insulation', 900, 'Blow R-49 cellulose over the attic floor')], soldPrices: { ...PRICES, proposals: [{ ...PRICES.proposals[0]!, proposalId: 1 }] } }));
+    expect(spoken(section(section(both, 'aria-label="Where the work is"'), 'data-legend="1,2"'))).toBe('1 and 2: Attic insulation');
+  });
+
+  it("names the attic's chip \"Attic insulation\" only when every line on it insulates the attic: never removal, duct sealing or other work there", () => {
+    const chips = (soldScope: SoldScopeLine[]) =>
+      [...section(render(job({ soldScope, soldPrices: { ...PRICES, proposals: [{ ...PRICES.proposals[0]!, proposalId: 1 }] } })), 'aria-label="Where the work is"').matchAll(/<li[\s\S]*?<\/li>/g)].map((m) => spoken(m[0]));
+    expect(chips([priced(1, 'work', 'Insulation Removal', 1600, 'Remove and dispose of the old attic insulation')])).toEqual(['1: Attic']);
+    expect(chips([priced(1, 'work', 'Duct Sealing', 400, 'Seal ducts in attic with mastic')])).toEqual(['1: Attic']);
+    expect(chips([priced(1, 'work', 'Rodent Proofing', 400, 'Seal entry points in attic')])).toEqual(['1: Attic']);
+    expect(chips([priced(1, 'work', 'Attic Prep & Vacuum', 400, null)])).toEqual(['1: Attic']);
+    expect(chips([priced(1, 'work', 'Chimney Flashing Seal', 400, 'Seal chimney chase in attic')])).toEqual(['1: Attic']);
+    expect(chips([priced(1, 'work', 'Fiberglass', 2700, 'Blown-in fiberglass in the attic')])).toEqual(['1: Attic insulation']);
   });
 
   it('a spot of many lines: a run of numbers as one badge, the numbers wrapping in a column of their own beside the place name', () => {
@@ -203,6 +217,16 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
     expect(text(row)).toContain('Taken off by a change order');
     expect(text(row)).toContain('$1,200');
     expect(row).not.toContain('role="checkbox"');
+  });
+
+  it("crosses out the taken-off line's amount too: never the hi-vis chip of work still to do", () => {
+    const chips = [...section(html, 'data-n="4"').matchAll(/<span class="([^"]*)"[^>]*data-chip="qty"[^>]*>([^<]*)</g)];
+    expect(chips.map((c) => c[2])).toEqual(['210 sq ft']);
+    expect(chips[0]![1]).toMatch(/\bline-through\b/);
+    expect(chips[0]![1]).toMatch(/\btext-ink-3\b/);
+    expect(chips[0]![1]).not.toMatch(/\bbg-hivis-wash\b/);
+    // A line still to do keeps its hi-vis chip.
+    expect(/<span class="([^"]*)"[^>]*data-chip="qty"/.exec(section(html, 'data-n="1"'))![1]).toMatch(/\bbg-hivis-wash\b/);
   });
 
   it('shows the ticks the phone keeps', () => {
@@ -247,6 +271,22 @@ describe('the tech sheet of a job sold in ServiceMinder', () => {
     expect(card).toContain('Directions');
     expect(card).toContain('Call Kit');
     expect(card).toContain('Ask on arrival Ask how many attic access points there are.');
+  });
+
+  it('Directions and Call: side by side only where each has room, else one above the other; a long first name is cut short inside its button, never past it', () => {
+    const long = render(job({ customer: { name: 'Bartholomewalexanderson Sample', phone: '(555) 010-0106' } }));
+    const row = section(long, 'data-testid="sheet-contact"');
+    expect(/^<div class="([^"]*)"/.exec(row)![1]).toMatch(/\bflex-wrap\b/);
+    const buttons = [...row.matchAll(/<a [^>]*class="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)];
+    expect(buttons.map((b) => text(b[2]!).trim())).toEqual(['Directions', 'Call Bartholomewalexanderson']);
+    for (const [, cls, inner] of buttons) {
+      // It shrinks to its share and wraps under the other below 12rem each.
+      expect(cls).toMatch(/\bmin-w-0\b/);
+      expect(cls).toMatch(/\bbasis-48\b/);
+      expect(cls).toMatch(/\bmin-h-12\b/);
+      // Its words on one line, cut short with "…" when they do not fit (the whole name is still its name).
+      expect(inner).toMatch(/<span class="min-w-0 truncate">/);
+    }
   });
 
   it('Safety: spray foam, and the blower door the air sealing uses', () => {

@@ -156,6 +156,39 @@ describe('workSpot', () => {
     expect(workSpot('Spray Foam Walls', 'Basement 300SQFT')).toBe('basement_walls');
   });
 
+  it("takes the place from the line's subject (its part, then the clause that says the work), never from a place said in passing", () => {
+    // A place in a clause that leaves it out, or says how to get in, is not where the work is.
+    expect(workSpot('Attic Insulation', 'R-49 cellulose, approx 1200 sq ft, garage attic not included')).toBe('attic');
+    expect(workSpot('Attic Insulation', 'Blow R-49 in attic; work from the garage attic access')).toBe('attic');
+    expect(workSpot('Attic Insulation', 'Blow R-49 cellulose. Attic access is in the garage')).toBe('attic');
+    expect(workSpot('Attic Insulation', 'Blow R-49, crawlspace not included')).toBe('attic');
+    expect(workSpot('Wall Insulation', 'Dense pack exterior walls; enter through basement')).toBe('walls');
+    expect(workSpot('Attic Insulation', 'Blow R-49 in attic. Keep basement door closed (dog)')).toBe('attic');
+    // A place in a later clause that does not say which attic or walls the part's are.
+    expect(workSpot('Attic Insulation', 'Tight attic, crawl to the eaves')).toBe('attic');
+    expect(workSpot('Attic Insulation', 'Attic above kneewalls: blow R-49')).toBe('attic');
+    expect(workSpot('Wall Insulation', 'Dense pack exterior walls, garage side too')).toBe('walls');
+    // A part that names no place: the clause that says the work first, a later one only to say which.
+    expect(workSpot('Fiberglass', 'Blow R-49 in the attic, garage side too')).toBe('attic');
+    expect(workSpot('Sales', 'Blow R-49 in the attic through the garage access')).toBe('attic');
+    expect(workSpot('Sales', 'Blow R-49, crawl to the eaves')).toBe('attic');
+    expect(workSpot('Fiberglass', 'Blow R-49; garage attic not included')).toBe('attic');
+    expect(workSpot('Sales', 'Weatherstrip the hatch; access from the garage')).toBe('attic_stairs');
+    expect(workSpot('Home Air Sealing', 'Air seal the basement rim joists; access through the attic')).toBe('rim_joist');
+    // Still: a particular place that says which (named with it, or in the part), and the clause that says the work.
+    expect(workSpot('Spray Foam Walls', 'Garage walls 300SQFT')).toBe('garage');
+    expect(workSpot('Attic Insulation', 'Garage attic 600SQFT')).toBe('garage');
+    expect(workSpot('Attic Insulation', 'Blow R-49 in the attic over the garage')).toBe('garage');
+    expect(workSpot('Wall Insulation', 'Crawl space walls 210SQFT')).toBe('crawl_space');
+    expect(workSpot('Wall Insulation', 'Knee walls of the bonus room')).toBe('kneewall');
+    expect(workSpot('Basement Insulation', 'Closed cell foam on the rim joists 130LNFT')).toBe('rim_joist');
+    expect(workSpot('Basement Insulation', 'Closed cell foam on the walls 400SQFT')).toBe('basement_walls');
+    expect(workSpot('Basement Ceiling Batts', 'Garage side too')).toBeNull();
+    expect(workSpot('Garage Ceiling Batts', 'R-30; attic not included')).toBe('garage');
+    expect(workSpot('Sales', 'Insulated crawl space access hatch cover')).toBe('crawl_space');
+    expect(workSpot('Sales', 'Vapor barrier in the crawl')).toBe('crawl_space');
+  });
+
   it('never reads a place out of part of a word', () => {
     expect(workSpot('Upstairs hallway')).toBeNull();
     expect(workSpot('Trim work')).toBeNull();

@@ -53,7 +53,8 @@ time (no drive back to the shop, no call to the owner to bring what was missed).
   material the estimator set to 0 is not listed (nothing of it is installed); one that some area
   gives no quantity for says so ("Amount not on the estimate", or "plus an amount not on the
   estimate" next to the others' sum). Then the owner's always-bring list (Pricing, "Load list")
-  and a blower door kit for each job whose test-out is still to do. Each line is a box to tick
+  and a blower door kit for each job whose blower door work is still to do (its test-out, or air
+  sealing the ticket says is blower door assisted, or a test sold). Each line is a box to tick
   while loading; ticks stay on the phone, work with no signal and start over each day. A material
   is ticked at its amount: if the day's amount changes after the tick (a job moved onto or off the
   day), the line is unticked again and says what changed. A job over several days loads on its

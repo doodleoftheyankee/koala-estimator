@@ -220,7 +220,12 @@ lib/jobs/techSheet.ts). Top to bottom on a phone:
   (lib/jobs/workSpots.ts): insulation goes to the place it names ("Blow fiberglass in the attic, cover
   the bath fan housings" is the attic, not the bath fans), a line under "Sales" is what its words are
   ("Vent two bath fans ..." is the bath fans), air sealing at the attic floor is the air sealing and
-  air sealing of the basement rim joists is the rim joists; insulation that names no place is the
+  air sealing of the basement rim joists is the rim joists; the place is the line's subject's (its
+  part's, else the clause that says the work), never one a clause leaves out ("garage attic not
+  included") or names to say how to get in ("attic access is in the garage", "enter through the
+  basement", "keep the basement door closed"), and a place in a later clause never beats the attic or
+  walls the part names unless it says which ("garage walls", "attic over the garage"; "exterior walls,
+  garage side too" is the walls); insulation that names no place is the
   feature it insulates ("insulate the hatch cover"), never one beside it ("R-38 batts with baffles",
   "baffles included": no marker). A hatch, a door or stairs is the attic stairs only at the attic (a
   crawl space hatch is the crawl space; a bulkhead hatch is on no spot), stairs only with the attic,
@@ -232,16 +237,24 @@ lib/jobs/techSheet.ts). Top to bottom on a phone:
   to a spot off the house. Pointing at a line lights its marker. The legend names each spot once with
   the numbers of its lines (three or more in a row as one badge, "1–12", the numbers wrapping in a
   column of their own so the name stays whole), and reads every chip's numbers to a screen reader
-  ("3: Air sealing"). The band is a section named "Install sheet", not a second banner beside the Back
+  ("3: Air sealing"). The attic's chip says "Attic insulation" only when every line on it insulates the
+  attic; with removal, duct sealing or other work there it says the place, "Attic". The band is a section named "Install sheet", not a second banner beside the Back
   bar.
-- Start or Complete (with Undo start, and what each said), then the Job card: when to arrive, the
-  address with Directions and Call, the service, the customer, the notes for the crew, and "Ask on
-  arrival" when the flash message or a note asks the crew to check something (its own words, a
-  question or a line with ask, check, confirm, verify, make sure; nothing is made up).
+- Start or Complete (with Undo start, and what each said). The band fills most of a phone's first
+  screen, so while that button is not fully on screen (below the Back bar, above the tab bar) the Back
+  bar carries a short "Start" or "Complete" in its place of the status: a tap brings the card on
+  screen, where the answer shows (or why not: no signal, actuals still to fill in), and does it. Then
+  the Job card: when to arrive, the address with Directions and Call (each keeps to its half of the
+  row; a long first name wraps inside its button), the service, the customer, the notes for the crew,
+  and "Ask on arrival" when the flash message or a note asks something at the door (its own words: a
+  question, a line that says to ask or find out, or to check or confirm with the customer; never a
+  step of the work, "verify the duct run before cutting", or the office's errand, "confirm the arrival
+  time the day before"; nothing is made up).
 - What the booking says, as before.
 - Price and rebates, short as the design has it: for each proposal what the work and add-ons come to,
   each take-off, change order note ("Changed by a change order: Fiberglass", the money it takes off,
   never counted as work) and rebate by name (minus amounts in green), the other items, the tax and the total
+  (a sum with a line whose amount ServiceMinder does not give says "Not known", never the sum of the rest)
   ("Not shown" for a total that is the office's only, "Counted on the job of ...", the card's sold
   total), and every line at its price as the crew saw it before, folded under "Each line at its
   price". A job on Koala's own quote shows the Price card (what the customer signed for). A copy from
@@ -250,7 +263,11 @@ lib/jobs/techSheet.ts). Top to bottom on a phone:
   Load list's own tick for the day the job loads (one tick for both screens; a day already gone keeps
   none), the always-bring list and the blower door kit that day ("From the estimate"); with no Koala
   quote, the work sold in ServiceMinder and how much the ticket says ("From the ticket", never a
-  price); with nothing sold either, the parts of the booking for the day the crew is on, as that day's
+  price), each named by what is loaded (a part two lines share with the place, "Closed Cell 2" LP · Rim
+  joists"; a line under "Sales" by its words, "Blow R-49 fiberglass in the attic"). The blower door kit
+  goes on the truck (and on the day's Load list) while the job's blower door work is still to do: its
+  test-out after a test-in, or air sealing the ticket says is blower door assisted, or a blower door
+  test sold, with no reading needed; with nothing sold either, the parts of the booking for the day the crew is on, as that day's
   Load list has them ("From the booking").
 - The work order: every line of work sold in ServiceMinder (a line a change order took off crossed
   out, never ticked; a change order's words beside the work a note under the line it changes, never
@@ -263,9 +280,11 @@ lib/jobs/techSheet.ts). Top to bottom on a phone:
   for venting them, "Attic insulation" for insulating the attic), else its own words ("Remove the old
   insulation from the attic", "Install a dehumidifier in the basement"); a line under a part two lines
   share by its place ("Rim joists", "Crawl space"). Each says "On the ticket as Sales" (or its part).
+  A line a change order took off is crossed out with its amount (its size and its price, grey).
   Each line has a "done" box, kept on the phone per person and job
   (crewDb, like the Load list's ticks): it works with no signal and stays after a reload. It is not
-  sent anywhere.
+  sent anywhere. A tick is the line's own (its proposal, part, words and amount), never where it sits
+  among the others: a line taken off, or another proposal leaving the card, never moves a tick.
 - Safety, only when the work calls for it: two-part spray foam (closed or open cell, SPF, two-part
   foam, or "spray foam" as insulation; never the single component foam of air sealing, canned "spray
   foam" around penetrations and top plates included): "Everyone and pets out during the foam work and

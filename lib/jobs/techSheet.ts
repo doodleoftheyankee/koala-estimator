@@ -3,8 +3,8 @@
 //  - the header: "Install sheet" (a return visit says so), the service and the town, the day, the
 //    arrival time and window (the booking for today on a job of several days);
 //  - the house drawing's markers, numbered like the work order (lib/jobs/workSpots.ts says where);
-//  - "ask on arrival": the lines of the notes and the flash message that ask the crew to check
-//    something, as written (never made up);
+//  - "ask on arrival": the lines of the notes and the flash message that ask something at the door
+//    (a question, "ask", "find out", a check with the customer), as written (never made up);
 //  - the truck's load for the job: its materials from Koala's estimate, ticked as the day's Load list
 //    lines (one tick on the phone for both); else the work sold in ServiceMinder as the ticket says it;
 //    else the parts of the booking for the day the crew is on;
@@ -21,14 +21,14 @@
 // A job of several bookings reads the words of its own bookings only (as the booking card does), never
 // the shown booking's when that is another crew's.
 // Each line's "done" tick is kept on the phone per person and job (crewDb meta, workTicksKey), like the
-// Load list's ticks. Its key holds no words. Only what GET /api/crew/jobs gives a crew: never Koala's own
-// costs, margins or crew pay. A job cached by an older app (fields missing, or not as they should be)
-// still builds (sheetJob). Pure.
+// Load list's ticks. Its key holds no words, and is the line's own (never where it sits among the
+// others). Only what GET /api/crew/jobs gives a crew: never Koala's own costs, margins or crew pay. A
+// job cached by an older app (fields missing, or not as they should be) still builds (sheetJob). Pure.
 import { formatTime, num, ACCESS_LABELS, JOB_TYPE_LABELS, sqft } from '@/lib/format';
 import { isCatchAllPart } from './crewPrices';
 import { PRODUCT_LABELS, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobBooking, type CrewJobBookingItem, type SoldScopeLine } from './crew';
 import { dayLabel, nyDate } from './dates';
-import { bookedPartsOn, dayLoadList, isBookedOnly, jobLoadList, siteDays, splitDaysText, type LoadLine } from './loadList';
+import { blowerDoorKitLine, bookedPartsOn, dayLoadList, isBookedOnly, jobLoadList, needsBlowerDoorKit, siteDays, splitDaysText, type EquipmentLine, type LoadLine } from './loadList';
 import { JOB_STATUSES } from './status';
 import { QUANTITY_IN_WORDS, scopeQuantity } from '@/lib/proposals/scope';
 import { PLACE_LABELS, isAirSealing, spotTitle, spotWords, workSpot, type WorkSpot } from './workSpots';
@@ -166,6 +166,8 @@ export interface WorkItem {
   struck: boolean;
   /** Where it goes on the house drawing (null: it does not say, or it is crossed out). */
   spot: WorkSpot | null;
+  /** The spot's legend name when it says what this line's work is ("Attic insulation" for insulating the attic, never for taking it out); else null. */
+  spotName: string | null;
   /** A change order's words about this line. */
   changes: WorkNote[];
 }
@@ -255,8 +257,15 @@ function titleLines(drafts: Draft[]): Draft[] {
 /** What was sold in ServiceMinder, each line of work (with the prices when the phone has them), and the change orders' notes. */
 function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {
   const priced = !!job.soldPrices?.proposals.length;
+  // A line's tick key is the line itself, never where it sits among the others: its proposal, whether it
+  // is work (to do, or taken off whole: the same line, crossed out), a take-off or a note, its part, its
+  // words and its amount. Only lines alike in all of these (the same line twice in one proposal) are told
+  // apart by their order, so a line taken off, another proposal leaving the card or coming in another
+  // order never moves a tick onto another line.
   const seen = new Map<string, number>();
-  const keyOf = (base: string) => {
+  const keyOf = (l: SoldScopeLine, kind: WorkKind | 'changed') => {
+    const as = kind === 'changed' ? 'c' : kind === 'taken_off' ? 't' : 'w';
+    const base = `s:${hash(`${l.proposalId ?? ''}|${as}|${spotWords(l.part)}|${spotWords(l.description)}|${typeof l.lineTotal === 'number' ? Math.round(l.lineTotal * 100) : ''}`)}`;
     const k = seen.get(base) ?? 0;
     seen.set(base, k + 1);
     return k ? `${base}.${k}` : base;
@@ -266,7 +275,7 @@ function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {
   for (const l of job.soldScope ?? []) {
     const kind = kindOf(l);
     if (!kind) continue;
-    const key = keyOf(`s:${hash(`${kind}|${spotWords(l.part)}|${spotWords(l.description)}`)}`);
+    const key = keyOf(l, kind);
     if (kind === 'changed') {
       const part = partWords(l.part);
       changed.push({ part, note: { key, title: part || 'Item', words: l.description } });
@@ -285,6 +294,7 @@ function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {
       price: priced && typeof l.lineTotal === 'number' ? l.lineTotal : null,
       struck,
       spot: struck ? null : workSpot(partWords(l.part), l.description),
+      spotName: struck ? null : spotTitle(partWords(l.part), l.description),
       changes: [],
     });
   }
@@ -292,7 +302,7 @@ function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {
   for (const p of job.soldPrices?.proposals ?? []) {
     if (!p.servicePrice || (job.soldScope ?? []).some((l) => l.proposalId === p.proposalId && kindOf(l) !== null && kindOf(l) !== 'changed')) continue;
     const title = p.serviceName ?? p.title ?? 'Service';
-    items.push({ key: `v:${p.proposalId}`, kind: 'work', title, ticketAs: null, words: p.title && p.title !== title ? p.title : null, chips: [], price: p.servicePrice, struck: false, spot: workSpot(title, p.title), changes: [] });
+    items.push({ key: `v:${p.proposalId}`, kind: 'work', title, ticketAs: null, words: p.title && p.title !== title ? p.title : null, chips: [], price: p.servicePrice, struck: false, spot: workSpot(title, p.title), spotName: spotTitle(title, p.title), changes: [] });
   }
   const titled = titleLines(items);
   // Each change order's note under the line of its part (of those still to do, else of all); of two or
@@ -346,6 +356,7 @@ function areaItems(a: CrewArea): Draft[] {
       price: null,
       struck: false,
       spot: workSpot(`${title} ${a.name} ${JOB_TYPE_LABELS[a.jobType] ?? ''}`, words),
+      spotName: spotTitle(`${title} ${a.name} ${JOB_TYPE_LABELS[a.jobType] ?? ''}`, words),
       changes: [],
     };
   });
@@ -377,7 +388,7 @@ function bookingItems(job: CrewJob): Draft[] {
   }
   return [...all].map(([id, p]) => {
     const count = p.counts.size === 1 ? [...p.counts][0]! : 1;
-    return { key: `b:${hash(id)}`, kind: 'work', title: p.name, ticketAs: null, words: null, chips: count > 1 ? [`×${count}`] : [], price: null, struck: false, spot: workSpot(p.name), changes: [] };
+    return { key: `b:${hash(id)}`, kind: 'work', title: p.name, ticketAs: null, words: null, chips: count > 1 ? [`×${count}`] : [], price: null, struck: false, spot: workSpot(p.name), spotName: spotTitle(p.name), changes: [] };
   });
 }
 
@@ -517,12 +528,35 @@ export function safetyRules(job: CrewJob, items: readonly WorkItem[], opts: { bl
   };
 }
 
-const ASKS = /\b(ask|check|confirm|verify|make sure|find out|double check)\b/i;
+/**
+ * The blower door kit on the truck for this job, while its blower door work is still to do (no test-out
+ * yet): its test-out after a test-in (needsBlowerDoorKit), else the work that calls for one (the air
+ * sealing is blower door assisted, a blower door test is sold), with no reading needed: a job booked
+ * in ServiceMinder often has none. Null: none. One line per job (blowerDoorKitLine), the Load list's
+ * and the sheet's alike.
+ */
+export function blowerDoorKit(job: CrewJob, readings: ReadonlyArray<{ kind: 'test_in' | 'test_out' }>, street: string): EquipmentLine | null {
+  if (readings.some((r) => r.kind === 'test_out')) return null;
+  if (needsBlowerDoorKit(readings)) return blowerDoorKitLine({ jobId: job.jobId, street }, 'test_out');
+  const calls = safetyRules(job, workItems(job), { blowerDoorTest: false }).blowerDoor;
+  return calls ? blowerDoorKitLine({ jobId: job.jobId, street }, calls === 'assisted' ? 'air_sealing' : 'test') : null;
+}
+
+/**
+ * What asks at the door: "ask" or "find out", a check with the customer ("check with the homeowner",
+ * "confirm with them"), or a check of a question ("confirm whether", "check if", "verify which").
+ */
+const AT_DOOR =
+  /\b(ask|find out)\b|\b(check|confirm|verify|make sure|double check)\b.*\bwith (the )?(customer|homeowner|home owner|owner|client|tenant|resident|them)s?\b|\b(check|confirm|verify|double check)\s+(whether|if|how|what|where|which|when|who)\b/i;
+/** Words of the office's errands, never the door's ("ask the office", "confirm the day before"). */
+const NOT_AT_DOOR = /\b(office|day before|night before|ahead of time|in advance)\b/i;
 
 /**
  * The lines of the flash message and the notes (the booking's, the estimator's, the office's) that ask
- * the crew to check something at the door: a question, or "ask", "check", "confirm" ... As written,
- * each once; none when nothing asks. A job of several bookings: its own bookings' words only.
+ * something at the door: a question, or a line that says to ask, to find out, or to check with the
+ * customer (never a step of the work, "verify the duct run before cutting", or the office's errand,
+ * "confirm the arrival time the day before"). As written, each once; none when nothing asks. A job of
+ * several bookings: its own bookings' words only.
  */
 export function askOnArrival(job: CrewJob): string[] {
   const read = bookingsRead(job.booking);
@@ -532,7 +566,7 @@ export function askOnArrival(job: CrewJob): string[] {
   for (const s of sources) {
     for (const sentence of (s ?? '').split(/\n+|(?<=[.!?])\s+/)) {
       const t = sentence.trim();
-      if (!t || !(t.endsWith('?') || ASKS.test(t)) || seen.has(t.toLowerCase())) continue;
+      if (!t || !(t.endsWith('?') || (AT_DOOR.test(t) && !NOT_AT_DOOR.test(t))) || seen.has(t.toLowerCase())) continue;
       seen.add(t.toLowerCase());
       out.push(t);
     }
@@ -609,12 +643,24 @@ export interface JobTruckLoad {
   source: 'estimate' | 'ticket' | 'booking' | null;
   /** This job's materials, each with the day's Load list line its tick is (all of the day's jobs). */
   lines: Array<{ line: LoadLine; day: LoadLine | null }>;
-  /** No Koala quote: the work sold in ServiceMinder, as the work order titles it, and how much the ticket says (never a price). */
+  /** No Koala quote: the work sold in ServiceMinder, named by what is loaded (loadedAs), and how much the ticket says (never a price). */
   sold: Array<{ key: string; name: string; qty: string | null }>;
   /** Nothing sold and no quote: the parts of the booking for partsDate (names only, never added up). */
   parts: Array<{ name: string; count: number }>;
   /** The day the parts are for: the day the crew is on site (today, else the next day on site, else the first). */
   partsDate: string | null;
+}
+
+/**
+ * What a line of the ticket loads, as the truck says it: what the ticket calls it, never a place or a
+ * spot alone. A line the work order titles by its place (two lines of one part) is its part at that place
+ * ("Closed Cell 2" LP · Rim joists"); a line under a catch-all part ("Sales"), its own words ("Blow R-49
+ * fiberglass in the attic"), never its spot's name ("Attic insulation" says no material).
+ */
+function loadedAs(d: Pick<Draft, 'title' | 'ticketAs' | 'words'>): string {
+  if (!d.ticketAs) return d.title;
+  if (isCatchAllPart(d.ticketAs)) return wordsTitle(d.words) ?? d.title;
+  return spotWords(d.title).includes(spotWords(d.ticketAs)) ? d.title : `${d.ticketAs} · ${d.title}`;
 }
 
 /** The day the crew is on site for this job: today when it is a day on site, else the next one, else the first. */
@@ -636,7 +682,7 @@ export function jobTruckLoad(job: CrewJob, jobs: readonly CrewJob[], today: stri
   const day = date ? dayLoadList(jobs.some((j) => j.jobId === job.jobId) ? jobs : [...jobs, job], date) : null;
   const inDay = !!day?.jobs.some((j) => j.jobId === job.jobId);
   const lines = jobLoadList(job).map((line) => ({ line, day: (inDay && day?.lines.find((l) => l.key === line.key)) || null }));
-  const sold = job.areas.length ? [] : soldItems(job).items.filter((d) => !d.struck).map((d) => ({ key: d.key, name: d.title, qty: d.chips[0] ?? null }));
+  const sold = job.areas.length ? [] : soldItems(job).items.filter((d) => !d.struck).map((d) => ({ key: d.key, name: loadedAs(d), qty: d.chips[0] ?? null }));
   const partsDate = !sold.length && isBookedOnly(job) ? crewDay(job, today) : null;
   const parts = !sold.length && isBookedOnly(job) ? (partsDate ? bookedPartsOn(job, partsDate) : (job.booking?.parts ?? [])) : [];
   const source = lines.length ? 'estimate' : sold.length ? 'ticket' : parts.length ? 'booking' : null;

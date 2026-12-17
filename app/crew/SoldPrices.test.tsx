@@ -249,6 +249,13 @@ describe("the tech sheet's short Price and rebates (summary)", () => {
     expect(folded.slice(folded.indexOf('</summary>'))).not.toContain('data-testid=');
   });
 
+  it('a line with no amount: its sums say "Not known", never the sum of the rest', () => {
+    const unknown: SoldScopeLine = { ...line(70051, 'work', 'Baffles', 0, { description: 'eaves' }), unitPrice: null, lineTotal: null };
+    const t = sums(short([line(70051, 'work', 'Fiberglass', 1000, { description: 'Blow attic' }), unknown], { proposals: [head(70051, null)], countedOnJob: 1 }));
+    expect(t).toContain('Work and add-ons Not known Total Not known');
+    expect(t).not.toContain('$1,000');
+  });
+
   it("keeps every state the full card has: a total for the office only, a proposal counted on another job's, a proposal priced on its service line", () => {
     const office = sums(short([line(70091, 'work', 'Fiberglass', 2700), line(70091, 'money', 'R-30 Rebate', -1100)], { proposals: [head(70091, null, { totalOfficeOnly: true })], countedOnJob: 1 }));
     expect(office).toContain('Work and add-ons $2,700 R-30 Rebate -$1,100 Total Not shown');

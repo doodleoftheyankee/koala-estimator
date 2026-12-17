@@ -1,6 +1,7 @@
 'use client';
 // The crew's job screen: the field tech sheet (app/crew/TechSheet.tsx, the owner's approved design) with
-// what the crew does on it: Start and Complete (with the actuals they need, and signal), Undo start,
+// what the crew does on it: Start and Complete (with the actuals they need, and signal; while that card
+// is not fully on screen, the Back bar carries a short Start or Complete: QuickAction.tsx), Undo start,
 // what the booking says, the blower door test and the actuals. Everything reads from the phone's own
 // copy of the job, the person's other jobs (the day's Load list lines), the Load list's and the work
 // order's ticks (crewDb meta) and the blower door readings on the phone, so it opens with no signal.
@@ -27,10 +28,8 @@ import { useActualsEditor } from './useActualsEditor';
 import { BlowerDoorLink } from '@/app/field/blower-door/BlowerDoorLink';
 import {
   alwaysBringLines,
-  blowerDoorKitLine,
   bookedOnLine,
   isBookedOnly,
-  needsBlowerDoorKit,
   otherAddress,
   siteDays,
   streetOn,
@@ -39,10 +38,11 @@ import {
   type LoadLine,
   type Ticks,
 } from '@/lib/jobs/loadList';
-import { jobTruckLoad, sheetJob, type WorkTicks } from '@/lib/jobs/techSheet';
+import { blowerDoorKit, jobTruckLoad, sheetJob, type WorkTicks } from '@/lib/jobs/techSheet';
 import { crewCanUndoStart } from '@/lib/jobs/status';
 import { BookingWords } from './CrewAppointments';
 import { TechSheetView } from './TechSheet';
+import { QuickAction, useFullyShown, type Busy } from './QuickAction';
 
 type Message = { tone: 'red' | 'green' | 'amber'; text: string; blockers?: string[] };
 
@@ -64,8 +64,12 @@ export function JobDetail({
   // Only the signed-in person's own copy: a job another person left on a shared phone is not on it for them.
   const cached = useLive<LocalJob | undefined | 'loading'>(() => getOwnCachedJob(id, profile.userId), [id, profile.userId], 'loading');
   const editor = useActualsEditor(id, requestSync);
-  const [busy, setBusy] = useState<null | 'start' | 'undo' | 'complete'>(null);
+  const [busy, setBusy] = useState<Busy>(null);
   const [message, setMessage] = useState<Message | null>(null);
+  // Start or Complete on the first screen: the Back bar carries it while the card's button is not fully shown.
+  const [mainEl, setMainEl] = useState<HTMLDivElement | null>(null);
+  const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
+  const mainShown = useFullyShown(mainEl, headerEl);
   const owner = profile.userId;
   // The person's jobs on the phone (a day's Load list line adds them up), the sheet's ticks, the owner's
   // always-bring list and this job's blower door readings: all from the phone.
@@ -119,10 +123,10 @@ export function JobDetail({
   const jobs = mine.map((j) => (j.id === job.jobId ? job : sheetJob(j.job)));
   const readings = mergeReadings(bdSaved?.tests ?? [], bdLocal);
   const load = jobTruckLoad(job, jobs, today);
-  const equipment: EquipmentLine[] =
-    load.tickable && load.date
-      ? [...(needsBlowerDoorKit(readings.map((r) => r.test)) ? [blowerDoorKitLine({ jobId: job.jobId, street: streetOn(job, load.date) })] : []), ...alwaysBringLines(always?.items ?? [])]
-      : [];
+  // The blower door kit while its work is still to do (a test-out after a test-in, or work that calls
+  // for one: blower door assisted air sealing), as the day's Load list has it; then the always-bring list.
+  const kit = load.tickable && load.date ? blowerDoorKit(job, readings.map((r) => r.test), streetOn(job, load.date)) : null;
+  const equipment: EquipmentLine[] = load.tickable && load.date ? [...(kit ? [kit] : []), ...alwaysBringLines(always?.items ?? [])] : [];
 
   async function changeStatus(kind: 'start' | 'undo') {
     setBusy(kind);
@@ -170,6 +174,15 @@ export function JobDetail({
   const merged = draft && values ? draft.rows.map((r) => ({ ...r, ...(values[naturalKey(r.areaId, r.product)] ?? {}) })) : [];
   const remaining = draft && values ? completionBlockers(job, merged).length : null;
 
+  // The Back bar's Start or Complete: to the card (where the answer, or why not, shows), then do it.
+  const quick = () => {
+    const still = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    mainEl?.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' });
+    if (!online || busy !== null) return;
+    if (job.status === 'scheduled') void changeStatus('start');
+    else if (job.status === 'in_progress') void complete();
+  };
+
   const toggleWork = (key: string) => {
     toggleWorkDone(owner, id, key).catch((e) => console.error('[tech sheet] could not keep the tick on this phone', e));
   };
@@ -180,7 +193,7 @@ export function JobDetail({
 
   return (
     <div className="pb-16">
-      <header className="sticky top-0 z-10 border-b border-solid border-line bg-surface/95 backdrop-blur">
+      <header ref={setHeaderEl} className="sticky top-0 z-10 border-b border-solid border-line bg-surface/95 backdrop-blur">
         <div className="flex items-center gap-2 px-2 py-2">
           <Button variant="ghost" size="sm" onClick={back} aria-label="Back to jobs">
             ‹ Back
@@ -189,10 +202,14 @@ export function JobDetail({
             <p className="truncate font-semibold text-ink">{job.customer.name || 'No name on the booking'}</p>
             <p className="truncate text-[15px] text-ink-2">{job.address.street}</p>
           </div>
-          {/* Verified once the office has locked this job's actuals, as on the office's job page. */}
-          <StatusBadge
-            status={job.status === 'completed' && draft?.syncState === 'locked' ? 'job.verified' : jobBadgeStatus({ status: job.status, scheduledStart: job.scheduledStart })}
-          />
+          {(job.status === 'scheduled' || job.status === 'in_progress') && !mainShown ? (
+            <QuickAction status={job.status} online={online} busy={busy} onAct={quick} />
+          ) : (
+            // Verified once the office has locked this job's actuals, as on the office's job page.
+            <StatusBadge
+              status={job.status === 'completed' && draft?.syncState === 'locked' ? 'job.verified' : jobBadgeStatus({ status: job.status, scheduledStart: job.scheduledStart })}
+            />
+          )}
         </div>
       </header>
 
@@ -208,7 +225,16 @@ export function JobDetail({
         onToggleLoad={toggleLoad}
         actions={
           <>
-            <StatusPanel job={job} online={online} busy={busy} remaining={remaining} onStart={() => changeStatus('start')} onUndo={() => changeStatus('undo')} onComplete={complete} />
+            <StatusPanel
+              job={job}
+              online={online}
+              busy={busy}
+              remaining={remaining}
+              mainRef={setMainEl}
+              onStart={() => changeStatus('start')}
+              onUndo={() => changeStatus('undo')}
+              onComplete={complete}
+            />
             {message ? (
               <Alert tone={message.tone}>
                 <p>{message.text}</p>
@@ -363,14 +389,17 @@ function StatusPanel({
   online,
   busy,
   remaining,
+  mainRef,
   onStart,
   onUndo,
   onComplete,
 }: {
   job: CrewJob;
   online: boolean;
-  busy: null | 'start' | 'undo' | 'complete';
+  busy: Busy;
   remaining: number | null;
+  /** The main button's box: the Back bar carries a short one while it is not fully on screen. */
+  mainRef: (el: HTMLDivElement | null) => void;
   onStart: () => void;
   onUndo: () => void;
   onComplete: () => void;
@@ -379,14 +408,18 @@ function StatusPanel({
   return (
     <Card aria-label="Start or complete the job">
       {job.status === 'scheduled' ? (
-        <Button size="lg" className="w-full" onClick={onStart} disabled={!online || busy !== null} aria-busy={busy === 'start'}>
-          {busy === 'start' ? 'Starting…' : 'Start job'}
-        </Button>
+        <div ref={mainRef}>
+          <Button size="lg" className="w-full" onClick={onStart} disabled={!online || busy !== null} aria-busy={busy === 'start'}>
+            {busy === 'start' ? 'Starting…' : 'Start job'}
+          </Button>
+        </div>
       ) : (
         <div className="space-y-2">
-          <Button size="lg" className="w-full" onClick={onComplete} disabled={!online || busy !== null} aria-busy={busy === 'complete'}>
-            {busy === 'complete' ? 'Syncing and completing…' : 'Complete job'}
-          </Button>
+          <div ref={mainRef}>
+            <Button size="lg" className="w-full" onClick={onComplete} disabled={!online || busy !== null} aria-busy={busy === 'complete'}>
+              {busy === 'complete' ? 'Syncing and completing…' : 'Complete job'}
+            </Button>
+          </div>
           {remaining ? <p className="text-center text-[15px] font-semibold text-ink-2">{remaining} item{remaining === 1 ? '' : 's'} of actuals still to fill in.</p> : null}
           {/* Not once ServiceMinder no longer books it: the office decides what becomes of it. */}
           {crewCanUndoStart(job) ? (

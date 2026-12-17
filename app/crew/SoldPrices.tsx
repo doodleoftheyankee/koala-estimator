@@ -182,7 +182,7 @@ function Proposal({ b, today, ids = true }: { b: SoldPriceBlock; today: string; 
         ))}
       </ul>
       <dl className="mt-1">
-        {b.other !== null ? <SumRow label="Other items" value={b.other} /> : null}
+        {b.hasOther ? <SumRow label="Other items" value={b.other} /> : null}
         {b.tax !== null ? <SumRow label="Tax" value={b.tax} /> : null}
         <SumRow label="Total" value={b.total} strong testId={ids ? 'crew-proposal-total' : undefined} none={b.totalOfficeOnly ? 'Not shown' : 'Not known'} />
       </dl>

@@ -40,7 +40,7 @@ import {
   type WorkNote,
   type WorkTicks,
 } from '@/lib/jobs/techSheet';
-import { SPOT_LABELS } from '@/lib/jobs/workSpots';
+import { PLACE_LABELS, SPOT_LABELS } from '@/lib/jobs/workSpots';
 import { formatMoney } from '@/lib/format';
 import { buttonClass, Check, cx, HardHat, Icon, MapPin, Phone, SignLabel, Tag, TriangleAlert, Truck, Wind } from '@/components/daymark';
 import { PartCount } from './CrewAppointments';
@@ -181,14 +181,19 @@ export function SheetBand({
   hot?: number | null;
 }) {
   const onDrawing = new Set(markers.map((m) => m.n));
-  // A spot once, with the numbers of every line on it ("1 2 Attic insulation"); a line off the drawing on its own.
+  // A spot once, with the numbers of every line on it ("1 2 Attic insulation"); a line off the drawing on
+  // its own. The spot's name says what the work is ("Attic insulation") only when it says every line's on
+  // it; else the place ("Attic": taking the old insulation out, sealing ducts there).
   const legend: Array<{ key: string; numbers: number[]; label: string; drawn: boolean }> = [];
   for (const i of items) {
     if (i.struck) continue;
     const drawn = onDrawing.has(i.n) && i.spot !== null;
     const same = drawn ? legend.find((l) => l.drawn && l.key === `spot:${i.spot}`) : undefined;
-    if (same) same.numbers.push(i.n);
-    else legend.push({ key: drawn ? `spot:${i.spot}` : i.key, numbers: [i.n], label: drawn && i.spot ? SPOT_LABELS[i.spot] : i.title, drawn });
+    const label = drawn && i.spot ? (i.spotName === SPOT_LABELS[i.spot] ? SPOT_LABELS[i.spot] : PLACE_LABELS[i.spot]) : i.title;
+    if (same) {
+      same.numbers.push(i.n);
+      if (label !== same.label) same.label = PLACE_LABELS[i.spot!];
+    } else legend.push({ key: drawn ? `spot:${i.spot}` : i.key, numbers: [i.n], label, drawn });
   }
   return (
     // A section named by its heading, not a header: the job screen's Back bar is its one banner.
@@ -281,18 +286,23 @@ export function JobCard({ job, header, ask }: { job: CrewJob; header: SheetHeade
         {header.service ? <Fact label="Service">{header.service}</Fact> : null}
         <Fact label="Customer">{job.customer.name || 'No name on the booking'}</Fact>
       </dl>
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        <a href={mapsUrl(job.address)} target="_blank" rel="noopener" className={buttonClass({ variant: 'secondary', size: 'sm' }, 'no-underline')}>
-          <Icon icon={MapPin} size="s" />
-          Directions
+      {/* Side by side only where each has room (12rem), else one above the other (a phone, the narrow column
+          beside the work order); a long first name (a company's) is cut short inside its button, on one line,
+          never past it: the Customer line above has it whole, and the button's name is read in full. */}
+      <div className="mt-3 flex flex-wrap gap-2" data-testid="sheet-contact">
+        <a href={mapsUrl(job.address)} target="_blank" rel="noopener" className={buttonClass({ variant: 'secondary', size: 'sm' }, 'min-w-0 grow basis-48 no-underline')}>
+          <Icon icon={MapPin} size="s" className="shrink-0" />
+          <span className="min-w-0 truncate">Directions</span>
         </a>
         {tel ? (
-          <a href={tel} className={buttonClass({ variant: 'secondary', size: 'sm' }, 'no-underline')}>
-            <Icon icon={Phone} size="s" />
-            Call {job.customer.name.split(' ')[0] || 'customer'}
+          <a href={tel} className={buttonClass({ variant: 'secondary', size: 'sm' }, 'min-w-0 grow basis-48 no-underline')}>
+            <Icon icon={Phone} size="s" className="shrink-0" />
+            <span className="min-w-0 truncate">Call {job.customer.name.split(' ')[0] || 'customer'}</span>
           </a>
         ) : (
-          <span className="inline-flex min-h-12 items-center justify-center rounded-control px-3 text-center text-[15px] font-semibold text-ink-2 ring-1 ring-line">No phone on file</span>
+          <span className="inline-flex min-h-12 min-w-0 grow basis-48 items-center justify-center rounded-control px-3 text-center text-[15px] font-semibold text-ink-2 ring-1 ring-line">
+            No phone on file
+          </span>
         )}
       </div>
       {ask.length ? (
@@ -589,7 +599,12 @@ function WorkRow({
         {item.chips.length || item.price !== null ? (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {item.chips.map((c) => (
-              <span key={c} className="rounded-full bg-hivis-wash px-2.5 py-0.5 text-[15px] font-bold text-ink" data-chip="qty">
+              // Taken off: crossed out and grey like its price, never the hi-vis of work still to do.
+              <span
+                key={c}
+                className={cx('rounded-full px-2.5 py-0.5 text-[15px] font-bold', item.struck ? 'bg-draft-fill text-ink-3 line-through' : 'bg-hivis-wash text-ink')}
+                data-chip="qty"
+              >
                 {c}
               </span>
             ))}

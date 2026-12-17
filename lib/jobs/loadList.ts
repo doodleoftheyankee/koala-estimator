@@ -368,9 +368,16 @@ export function needsBlowerDoorKit(readings: ReadonlyArray<{ kind: 'test_in' | '
   return readings.some((r) => r.kind === 'test_in') && !readings.some((r) => r.kind === 'test_out');
 }
 
-/** "Blower door kit (test-out at 12 Elkton Rd)": one per job that still needs its test-out. */
-export function blowerDoorKitLine(job: Pick<LoadJob, 'jobId' | 'street'>): EquipmentLine {
-  return { key: `bd:${job.jobId}`, text: `Blower door kit (test-out at ${job.street.trim() || 'the job'})` };
+/** Why a job's blower door kit goes on the truck: its test-out, the air sealing it assists, or the blower door test sold. */
+export type BlowerDoorKitFor = 'test_out' | 'air_sealing' | 'test';
+const KIT_FOR: Record<BlowerDoorKitFor, string> = { test_out: 'test-out at', air_sealing: 'for the air sealing at', test: 'test at' };
+
+/**
+ * "Blower door kit (test-out at 12 Sample Ct)": one per job that still needs it (one key per job, so
+ * its tick is the same whichever reason it is on the truck for).
+ */
+export function blowerDoorKitLine(job: Pick<LoadJob, 'jobId' | 'street'>, why: BlowerDoorKitFor = 'test_out'): EquipmentLine {
+  return { key: `bd:${job.jobId}`, text: `Blower door kit (${KIT_FOR[why]} ${job.street.trim() || 'the job'})` };
 }
 
 // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ import type { CrewArea, CrewJob, CrewJobBooking, SoldPrices, SoldScopeLine } fro
 import { dayLoadList } from './loadList';
 import {
   askOnArrival,
+  blowerDoorKit,
   isWorkDone,
   jobTruckLoad,
   numberRuns,
@@ -314,6 +315,40 @@ describe('the work order from what was sold in ServiceMinder', () => {
   });
 });
 
+describe("a line's done tick", () => {
+  const seal = (kind: NonNullable<SoldScopeLine['kind']>, amount: number, proposalId = 70001) => priced(proposalId, kind, 'Air Sealing', amount, 'Seal the attic');
+
+  it('never moves to another line when an alike line before it is taken off by a change order', () => {
+    const [k1, k2] = workItems(job({ soldScope: [seal('work', 500), seal('work', 300)] })).map((i) => i.key);
+    expect(k1).not.toBe(k2);
+    const ticks = toggleWorkTick({}, k1!);
+    const after = workItems(job({ soldScope: [seal('removed', 500), seal('work', 300)] }));
+    const left = after.find((i) => !i.struck)!;
+    expect(left.key).toBe(k2);
+    expect(isWorkDone(ticks, left)).toBe(false);
+  });
+
+  it('never moves when an alike line of another proposal leaves the card, or the proposals come in another order', () => {
+    const [k1, k2] = workItems(job({ soldScope: [seal('work', 500, 70001), seal('work', 500, 70002)] })).map((i) => i.key);
+    expect(k1).not.toBe(k2);
+    const ticks = toggleWorkTick({}, k1!);
+    const gone = workItems(job({ soldScope: [seal('work', 500, 70002)] }));
+    expect(gone[0]!.key).toBe(k2);
+    expect(isWorkDone(ticks, gone[0]!)).toBe(false);
+    const swapped = workItems(job({ soldScope: [seal('work', 500, 70002), seal('work', 500, 70001)] }));
+    expect(swapped.map((i) => i.key)).toEqual([k2, k1]);
+  });
+
+  it('keeps two lines alike in every way apart, and the same key when a line is taken off (it is crossed out, never done)', () => {
+    const twins = workItems(job({ soldScope: [seal('work', 500), seal('work', 500)] })).map((i) => i.key);
+    expect(new Set(twins).size).toBe(2);
+    const [k1] = workItems(job({ soldScope: [seal('work', 500)] })).map((i) => i.key);
+    const struck = workItems(job({ soldScope: [seal('removed', 500)] }))[0]!;
+    expect(struck.key).toBe(k1);
+    expect(isWorkDone(toggleWorkTick({}, k1!), struck)).toBe(false);
+  });
+});
+
 describe("the work order from Koala's own quote", () => {
   const groups = workOrder(job({ areas: [AREA, RIM], signedTier: 'better' }));
 
@@ -461,6 +496,21 @@ describe('ask on arrival', () => {
     ).toEqual(['Confirm the hatch size before blowing?', 'Is the dog in?']);
   });
 
+  it('only what asks at the door: never an office task, the day before, or a step of the work', () => {
+    expect(askOnArrival(job({ booking: { ...BOOKING, notes: 'Customer asked to confirm the arrival time the day before.' } }))).toEqual([]);
+    expect(askOnArrival(job({ notes: { estimator: null, office: 'Gate code 0000. Verify the bath fan duct run before cutting.' }, booking: { ...BOOKING, notes: null } }))).toEqual([]);
+    expect(askOnArrival(job({ notes: { estimator: 'Ask the office for the gate code. Make sure the truck is stocked.', office: 'Check the attic for rodents.' }, booking: { ...BOOKING, notes: null } }))).toEqual([]);
+    // A question, "ask" or "find out", or a check with the customer: at the door.
+    expect(
+      askOnArrival(
+        job({
+          notes: { estimator: 'Check with the homeowner where the attic access is. Find out if the dog stays in.', office: 'Confirm whether the basement door is unlocked. Where is the shutoff?' },
+          booking: { ...BOOKING, notes: null },
+        }),
+      ),
+    ).toEqual(['Check with the homeowner where the attic access is.', 'Find out if the dog stays in.', 'Confirm whether the basement door is unlocked.', 'Where is the shutoff?']);
+  });
+
   it('says nothing when nothing asks (never made up)', () => {
     expect(askOnArrival(job({ notes: { estimator: 'Gate code 4411. Dog in the back yard.', office: null } }))).toEqual([]);
     expect(askOnArrival(job())).toEqual([]);
@@ -553,11 +603,46 @@ describe("the truck's load for the job", () => {
       ['Fiberglass', '1,050 sq ft'],
       ['Insulation Removal and Disposal', '1,050 sq ft'],
       ['Home Air Sealing', null],
-      ['Baffles', null],
+      // A line under the ticket's catch-all part: its own words say what is loaded.
+      ['Baffle attic space at the eaves', null],
       ['Closed Cell 2" LP', '130 linear ft'],
       ['Bath Fan Vent', '×2'],
     ]);
     expect(JSON.stringify(load)).not.toMatch(/2700|1850|-900/);
+  });
+
+  it('names each line by what is loaded: a part two lines share with the place, a catch-all line by its words (never a place or a spot alone)', () => {
+    const sold = job({
+      soldScope: [
+        line('Closed Cell 2" LP', 'Closed cell foam on the basement rim joists 130LNFT'),
+        line('Closed Cell 2" LP', 'Closed cell foam on the crawl space walls 210SQFT'),
+        line('Fiberglass', 'Install fiberglass blown-in to R-49 1050SQFT'),
+        line('Sales', 'Blow R-49 fiberglass in the attic 1000SQFT'),
+        line('Sales', 'Vent two bath fans to the back soffit'),
+      ],
+    });
+    expect(jobTruckLoad(sold, [sold], TODAY).sold.map((s) => [s.name, s.qty])).toEqual([
+      ['Closed Cell 2" LP · Rim joists', '130 linear ft'],
+      ['Closed Cell 2" LP · Crawl space', '210 sq ft'],
+      ['Fiberglass', '1,050 sq ft'],
+      ['Blow R-49 fiberglass in the attic', '1,000 sq ft'],
+      ['Vent two bath fans to the back soffit', null],
+    ]);
+  });
+
+  it('the blower door kit for a job whose work calls for one (no reading needed), or whose test-out is still to do; never once tested out', () => {
+    const assisted = job({ soldScope: [line('Home Air Sealing', 'Single component foam at rim joists and top plates. Blower door assisted.')] });
+    expect(blowerDoorKit(assisted, [], '12 Sample Ct')).toEqual({ key: `bd:${JOB_ID}`, text: 'Blower door kit (for the air sealing at 12 Sample Ct)' });
+    const test = job({ soldScope: [line('Blower Door Test', null)] });
+    expect(blowerDoorKit(test, [], '12 Sample Ct')).toEqual({ key: `bd:${JOB_ID}`, text: 'Blower door kit (test at 12 Sample Ct)' });
+    // A test-in saved: the test-out, as the Load list has always said it.
+    expect(blowerDoorKit(assisted, [{ kind: 'test_in' }], '12 Sample Ct')).toEqual({ key: `bd:${JOB_ID}`, text: 'Blower door kit (test-out at 12 Sample Ct)' });
+    expect(blowerDoorKit(job({ soldScope: [line('Fiberglass', 'Attic')] }), [{ kind: 'test_in' }], '12 Sample Ct')?.text).toBe('Blower door kit (test-out at 12 Sample Ct)');
+    // Tested out, nothing that calls for one, or the blower door line taken off: none.
+    expect(blowerDoorKit(assisted, [{ kind: 'test_in' }, { kind: 'test_out' }], '12 Sample Ct')).toBeNull();
+    expect(blowerDoorKit(assisted, [{ kind: 'test_out' }], '12 Sample Ct')).toBeNull();
+    expect(blowerDoorKit(job({ soldScope: [line('Fiberglass', 'Attic')] }), [], '12 Sample Ct')).toBeNull();
+    expect(blowerDoorKit(job({ soldScope: [line('Blower Door Test', null, { kind: 'removed' })] }), [], '12 Sample Ct')).toBeNull();
   });
 
   it('a completed job: its materials, no ticks', () => {

@@ -18,9 +18,16 @@
 //  - air sealing is the drawing's air sealing (at the attic floor) when it is at the attic (its floor,
 //    bypasses, top plates), else the place it names (the basement rim joists, the crawl space);
 //  - a line that is none of these is the place it names.
-// A particular place beats a plain one ("garage walls", "crawl space walls", "basement rim joists",
-// "attic over the garage" are the garage's, the crawl space's, the rim joists'); between the attic and
-// the walls, the first named. A place the drawing does not have (a basement ceiling, a cathedral
+// The place a line names is its subject's: its part's, else the clause of its words that says the work
+// (up to any word that leaves a place out or says how to get in), else its other clauses. A clause that
+// leaves a place out ("garage attic not included", "crawlspace by others") or says how to get to the
+// work ("access is in the garage", "enter through the basement", "keep the basement door closed") names
+// none. A particular place beats a plain one only where it says which attic or walls they are ("garage
+// walls", "crawl space walls", "attic over the garage", "garage attic" are the garage's and the crawl
+// space's, in the part or in one clause with the plain one; "attic above the kneewalls" is the attic,
+// "exterior walls, garage side too" the walls), and the walls or rim joists of a basement are those of
+// the basement the part names. Between two particular places in clauses after the work, the most
+// particular; else the first named. A place the drawing does not have (a basement ceiling, a cathedral
 // ceiling, the basement with no walls named) is on no spot, as is a line that does not say where: it
 // is still on the work order, numbered, with no marker; never guessed from the material alone
 // ("Fiberglass", "Batts"). Pure.
@@ -94,16 +101,21 @@ const AIR_SEALING = /\bair ?seal(s|ed|ing)?\b|\bseal(s|ed|ing)? (the |all )?(att
 /** Air sealing that is the drawing's air sealing (at the attic floor). */
 const AT_ATTIC_FLOOR = /\battics?\b|\bby ?pass(es)?\b|\btop plates?\b|\bceiling plane\b/;
 
-/** The particular places, the most particular first; null: a place the drawing does not have. */
-const PLACES: ReadonlyArray<[WorkSpot | null, RegExp]> = [
-  ['crawl_space', /\bcrawl ?spaces?\b|\bcrawl\b/],
+/**
+ * The particular places, the most particular first; null: a place the drawing does not have; basement: a
+ * basement with nothing more said (not drawn, but its walls and rim joists are). "Crawl" alone is the
+ * crawl space ("insulate the crawl"), never crawling somewhere ("crawl to the eaves").
+ */
+const PLACES: ReadonlyArray<[WorkSpot | 'basement' | null, RegExp]> = [
+  ['crawl_space', /\bcrawl ?spaces?\b|\bcrawl\b(?! (to|into|through|over|under|along|across|around|back|up|down|out|in|on|from)\b)/],
   ['rim_joist', /\brim ?joists?\b|\brims?\b|\bband joists?\b|\bsill (plates?|box(es)?)\b/],
   ['garage', /\bgarages?\b/],
   ['kneewall', /\bknee ?walls?\b/],
   // The basement's walls: the foundation's, or the basement with walls named (not its ceiling).
   ['basement_walls', /\b(basement|foundation) walls?\b|\bbasements?\b(?! ceilings?\b)(?=.*\bwalls?\b)|\bwalls?\b.*\bbasements?\b(?! ceilings?\b)/],
-  // A basement ceiling, a cathedral ceiling, the basement with no walls named, a bulkhead: not drawn.
-  [null, /\bbasement ceilings?\b|\b(cathedral|vaulted|sloped) ceilings?\b|\bbasements?\b|\bbulkheads?\b/],
+  // A basement ceiling, a cathedral ceiling, a bulkhead: not drawn.
+  [null, /\bbasement ceilings?\b|\b(cathedral|vaulted|sloped) ceilings?\b|\bbulkheads?\b/],
+  ['basement', /\bbasements?\b/],
 ];
 
 /** The plain places: the first named is the line's. */
@@ -135,6 +147,16 @@ const clauses = (words: string | null | undefined): string[] =>
     .map(spotWords)
     .filter(Boolean);
 
+/** Words that leave a place out of the work ("garage attic not included", "crawl space by others", "do not touch the walls"). */
+const LEAVES_OUT = /\b(not|no|never|without|except|excluding|exclude[sd]?|separate(ly)?|by others|don t|doesn t|won t)\b/;
+/** Words that say how to get to the work, not where it is ("attic access is in the garage", "enter through the basement", "keep the basement door closed"). */
+const GETTING_IN = /\b(access(es|ed|ing)?|through|thru|via|enter(s|ed|ing)?|keep)\b/;
+/** A clause up to the first word that leaves a place out (or, with getIn, says how to get in). */
+function upTo(seg: string, getIn = false): string {
+  const at = [LEAVES_OUT.exec(seg)?.index, getIn ? GETTING_IN.exec(seg)?.index : undefined].filter((i): i is number => i !== undefined);
+  return at.length ? seg.slice(0, Math.min(...at)).trim() : seg;
+}
+
 type What = { kind: 'feature'; spot: WorkSpot } | { kind: 'insulation' } | { kind: 'air_sealing' };
 
 /** What a piece of a line (seg) says the work is: the first of a feature, insulation or air sealing it names. */
@@ -150,17 +172,63 @@ function whatIn(seg: string, text: string): What | null {
   return (first as { what: What } | null)?.what ?? null;
 }
 
-/** The particular place a text names (null: one not drawn; undefined: none). */
-const particularIn = (text: string): WorkSpot | null | undefined => PLACES.find(([, re]) => re.test(text))?.[0];
+/** A place as the rules read it: a spot, a basement with nothing more said, one the drawing does not have (null), or none (undefined). */
+type Place = WorkSpot | 'basement' | null | undefined;
 
-/** The place a text names: the most particular, else the first plain one; null for one not drawn; undefined: none. */
-function placeIn(text: string): WorkSpot | null | undefined {
-  const particular = particularIn(text);
-  if (particular !== undefined) return particular;
+/** The place a text names: the most particular, else the first plain one; undefined: none. */
+function placeIn(text: string): Place {
+  const particular = PLACES.find(([, re]) => re.test(text));
+  if (particular) return particular[0];
   const plain = PLAIN_PLACES.map(([spot, re]) => ({ spot, at: text.search(re) }))
     .filter((p) => p.at >= 0)
     .sort((a, b) => a.at - b.at)[0];
   return plain?.spot;
+}
+
+/** A place that is the line's for good: a particular one (or one not drawn), not the attic, the walls or a basement that a clause can say more of. */
+const settled = (p: Place): boolean => p !== undefined && p !== 'attic' && p !== 'walls' && p !== 'basement';
+
+/** A place on the drawing (a basement with nothing more said is not). */
+const drawn = (p: Place): WorkSpot | null | undefined => (p === 'basement' ? null : p);
+
+const WALLS = /\bwalls?\b/;
+const rank = (p: Place) => PLACES.findIndex(([spot]) => spot === p);
+
+/**
+ * The place so far (cur), with what one more clause (seg) says: the attic is the garage's only with the
+ * garage named in a clause with it ("garage attic", "attic over the garage"); the walls are the knee
+ * walls, the basement's, or the garage's or the crawl space's walls only so named; a basement is its
+ * walls or rim joists. Between two particular places in clauses after the work (among), the most
+ * particular. Else the place so far.
+ */
+function merge(cur: Place, seg: string, among: boolean): Place {
+  const next = placeIn(seg);
+  if (next === undefined) return cur;
+  if (cur === undefined) return next;
+  switch (cur) {
+    case 'attic':
+      return next === 'garage' && ATTIC.test(seg) ? next : cur;
+    case 'walls':
+      if (next === 'kneewall' || next === 'basement_walls') return next;
+      if (next === 'basement') return 'basement_walls';
+      return (next === 'garage' || next === 'crawl_space') && WALLS.test(seg) ? next : cur;
+    case 'basement':
+      return next === 'basement_walls' || next === 'rim_joist' ? next : next === 'walls' ? 'basement_walls' : cur;
+    default:
+      return among && next !== 'attic' && next !== 'walls' && rank(next) < rank(cur) ? next : cur;
+  }
+}
+
+/** The place of a line's subject: its part's, else the clause that says its work, else its other clauses (see the top). */
+function placeOf(part: string, subject: string | null, others: readonly string[]): Place {
+  let at = placeIn(part);
+  if (settled(at)) return at;
+  if (subject) {
+    at = merge(at, subject, false);
+    if (settled(at)) return at;
+  }
+  for (const seg of others) at = merge(at, seg, true);
+  return at;
 }
 
 /** The first of a set of rules a text matches (by where it matches). */
@@ -200,23 +268,38 @@ interface Reading {
 function reading(part: string | null | undefined, words: string | null | undefined): Reading {
   const text = spotWords(`${part ?? ''} ${words ?? ''}`);
   if (!text) return { text, what: null, spot: null };
-  const segs = [spotWords(part), ...clauses(words)];
-  const what = segs.reduce<What | null>((w, seg) => w ?? whatIn(seg, text), null);
-  const place = placeIn(text);
+  const head = spotWords(part);
+  const said = clauses(words);
+  const segs = [head, ...said];
+  // What the work is: the part's, else the first clause's that says it (never in what a clause leaves out).
+  let what: What | null = null;
+  let whatAt = -1;
+  for (let i = 0; i < segs.length && !what; i++) {
+    what = whatIn(i ? upTo(segs[i]!) : segs[i]!, text);
+    if (what) whatAt = i - 1;
+  }
+  // The clause of the words that says the work: the one it was read from; else (the part says it) the
+  // first that says the same work and leaves nothing out; else (no work said) the first.
+  const same = (w: What | null) => !!w && !!what && w.kind === what.kind && (w.kind !== 'feature' || (what.kind === 'feature' && w.spot === what.spot));
+  const at = whatAt >= 0 ? whatAt : what ? said.findIndex((s) => !LEAVES_OUT.test(s) && same(whatIn(s, text))) : said.length ? 0 : -1;
+  const subject = at >= 0 ? upTo(said[at]!, true) : null;
+  // The other clauses, but for those that leave a place out or say how to get in.
+  const others = said.filter((s, i) => i !== at && !LEAVES_OUT.test(s) && !GETTING_IN.test(s));
+  const place = placeOf(head, subject, others);
+  // The words the rules read the line's place from: its part, its subject and its other clauses.
+  const where = [head, subject ?? '', ...others].join(' ');
   const spot = ((): WorkSpot | null => {
     switch (what?.kind) {
-      case 'feature': {
+      case 'feature':
         // A hatch, a door or stairs is the attic's at the attic, or where the line names no other place.
-        if (what.spot !== 'attic_stairs' || ATTIC.test(text)) return what.spot;
-        const at = particularIn(text);
-        return at === undefined ? what.spot : at;
-      }
+        if (what.spot !== 'attic_stairs' || ATTIC.test(where)) return what.spot;
+        return place === undefined || place === 'attic' || place === 'walls' ? what.spot : (drawn(place) ?? null);
       case 'insulation':
-        return place !== undefined ? place : (firstOf(IMPLIED, text) ?? insulatedFeature(segs, text));
+        return place !== undefined ? (drawn(place) ?? null) : (firstOf(IMPLIED, where) ?? insulatedFeature(segs, text));
       case 'air_sealing':
-        return AT_ATTIC_FLOOR.test(text) || place === undefined ? 'air_sealing' : place;
+        return AT_ATTIC_FLOOR.test(where) || place === undefined ? 'air_sealing' : (drawn(place) ?? null);
       default:
-        return place ?? null;
+        return drawn(place) ?? null;
     }
   })();
   return { text, what, spot };
