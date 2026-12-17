@@ -836,7 +836,7 @@ check((await cp.getByTestId('wisetack-link').count()) === 0, 'the thank-you show
   check(/You accepted .* for \$[\d,]+\. /.test(thanks) && !/\$[\d,]+\.\d\d/.test(thanks), 'and reads the price in whole dollars');
 }
 
-step('customer proposal: a long unbroken word wraps on a 390 px phone: an area name over its price, an option\'s bullet, the notes, the name typed on the thank-you');
+step('customer proposal: a long unbroken word wraps on a 390 px phone: an area name over its price, an option\'s bullet, the notes, the estimator\'s email (open and closed), the name typed on the thank-you');
 {
   // Two quotes of a made-up customer, copies of the signed quote's document with one long word for every
   // area, every option's bullets (the owner's own words: a long link or product code) and the notes: one
@@ -850,7 +850,9 @@ step('customer proposal: a long unbroken word wraps on a 390 px phone: an area n
   const AREA = 'Thermalenvelopeoptimizationworkshop';
   const NAME = 'Kit Samplesamplesamplesamplesampleson-Sample';
   const BULLET = 'energystar.gov/campaign/seal_insulate/superlongunbrokenproductcode';
-  const doc = `jsonb_set(regexp_replace(regexp_replace(snapshot::text, '"areaName": "[^"]+"', '"areaName": "${AREA}"', 'g'), '"bullets": \\[[^\\]]*\\]', '"bullets": ["${BULLET}"]', 'g')::jsonb, '{document,notes}', '"Pleasekeepthegaragedoorunlockedforthecrewonthemorningoftheinstall"')`;
+  // The estimator's email: a long address on its own line, never under the Email button or off the phone.
+  const ESTIMATOR_EMAIL = 'bartholomew.estimatorsonfieldington@example.com';
+  const doc = `jsonb_set(jsonb_set(regexp_replace(regexp_replace(snapshot::text, '"areaName": "[^"]+"', '"areaName": "${AREA}"', 'g'), '"bullets": \\[[^\\]]*\\]', '"bullets": ["${BULLET}"]', 'g')::jsonb, '{document,notes}', '"Pleasekeepthegaragedoorunlockedforthecrewonthemorningoftheinstall"'), '{document,estimator,email}', '"${ESTIMATOR_EMAIL}"')`;
   const lq = (id, v, token, status, signed) =>
     `insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_at, sent_by, sent_to_email, signed_at, signed_tier, signed_price, signer_name) ` +
     `select '${id}', '${LE}', ${v}, '${status}', '${LE}/v${v}.pdf', pdf_sha256, ${doc}, '${hash(token)}', now() + interval '20 days', now() - interval '1 day', '${OWNER.id}', 'long.sample@example.com', ` +
@@ -884,10 +886,33 @@ step('customer proposal: a long unbroken word wraps on a 390 px phone: an area n
     cards.length > 0 && cards.every((c) => c.text.includes(BULLET) && c.right <= 390) && (await fits390(lp)),
     `a long word in an option's bullet wraps inside its card: every card ends within the 390 px phone and the page stays 390 wide (${JSON.stringify(wide)}, cards end at ${cards.map((c) => Math.round(c.right)).join(', ')})`,
   );
+  /** The estimator's email in each contact card shown: its text, and whether it ends left of its Email button and inside its card. */
+  const estimatorEmail = () =>
+    lp.evaluate(() =>
+      [...document.querySelectorAll('section[aria-labelledby^="contact-heading"]')]
+        .filter((s) => s.getBoundingClientRect().width > 0)
+        .map((s) => {
+          const li = s.querySelector('li');
+          const link = [...li.querySelectorAll('a[href^="mailto:"]')].find((a) => !a.getAttribute('aria-label'));
+          const [l, b, c] = [link, li.querySelector('a[aria-label^="Email"]'), s].map((e) => e.getBoundingClientRect());
+          return { text: link.textContent, clear: l.right <= b.left + 0.5 && l.right <= c.right + 0.5, link: [Math.round(l.left), Math.round(l.right), Math.round(l.height)], button: [Math.round(b.left), Math.round(b.right)] };
+        }),
+    );
+  const openEmail = await estimatorEmail();
+  check(
+    openEmail.length > 0 && openEmail.every((e) => e.text === ESTIMATOR_EMAIL && e.clear && e.link[2] >= 48) && (await fits390(lp)),
+    `a long estimator email wraps on its own line: left of the Email button, inside its card, a 48 px target, the page 390 px wide (${JSON.stringify(openEmail)})`,
+  );
   await lp.screenshot({ path: SHOTS + 'custsheet-long-words-open-390.png', fullPage: true });
   await lp.goto(BASE + '/q/' + tokens[1]);
   await lp.getByRole('heading', { name: /thank you/i }).waitFor();
   check((await fits390(lp)) && (await lp.locator('h1').innerText()).includes('Samplesamplesamplesamplesampleson'), 'the thank-you title with a long name wraps on the band: the page stays 390 px wide');
+  const thanksEmail = await estimatorEmail();
+  check(
+    thanksEmail.length > 0 && thanksEmail.every((e) => e.text === ESTIMATOR_EMAIL && e.clear) && (await fits390(lp)),
+    `and on the thank-you (a closed quote) too (${JSON.stringify(thanksEmail)})`,
+  );
+  await lp.locator('section[aria-labelledby^="contact-heading"]:visible').first().screenshot({ path: SHOTS + 'custsheet-long-email-thanks-390.png' });
   await lp.screenshot({ path: SHOTS + 'custsheet-long-words-thanks-390.png', fullPage: true });
   await lctx.close();
   psql(`delete from quotes where estimate_id = '${LE}'; delete from estimates where id = '${LE}'; delete from properties where customer_id = '${LC}'; delete from customers where id = '${LC}'`);
@@ -7062,6 +7087,129 @@ const sameAsCard = (card, printed) =>
   await anon.close();
   await cpg.goto(BASE + '/crew');
   noConsoleErrors('the printed proposal');
+}
+
+step('print proposal on Letter paper: the band with the house is page 1 on its own, a long legend and all (the drawing gives up height); with no line on a spot of the house the band is a heading and the work follows it; a long address wraps on a 390 px phone');
+{
+  /**
+   * The paper as Chromium prints it on Letter: the band laid out at the paper's width (7.5in inside the
+   * margins, 720 px), and the PDF's pages: the whole paper, the band alone (the work taken off) and the
+   * work alone (the band taken off). A cover holds one page when the band alone prints on one page and
+   * the paper is one page longer than the work alone (nothing of the band pushed onto the work's page).
+   */
+  const onLetter = async (jobId) => {
+    const lx = await browser.newContext({ viewport: { width: 720, height: 960 } });
+    await lx.addCookies([sessionCookie(OFFICE)]);
+    const lp = await lx.newPage();
+    watchErrors(lp, 'OFFICE-LETTER');
+    await lp.goto(BASE + `/jobs/${jobId}/proposal`);
+    await lp.getByTestId('print-proposal').waitFor({ timeout: 20000 });
+    await lp.emulateMedia({ media: 'print' });
+    const band = await lp.evaluate(() => {
+      const h = document.querySelector('[data-testid=print-proposal] > header');
+      const r = h.getBoundingClientRect();
+      const d = h.querySelector('[data-testid=house-drawing]');
+      const legend = h.querySelector('[aria-label="Where the work is"]');
+      return {
+        cover: h.getAttribute('data-cover') === 'true',
+        bottom: Math.round(r.bottom + window.scrollY),
+        drawing: d ? `${Math.round(d.getBoundingClientRect().width)}x${Math.round(d.getBoundingClientRect().height)}` : null,
+        inside: [d, legend].every((e) => !e || e.getBoundingClientRect().bottom <= r.bottom + 0.5),
+        rows: legend ? new Set([...legend.children].map((c) => Math.round(c.getBoundingClientRect().top))).size : 0,
+      };
+    });
+    const pages = PDF_PAGES(await lp.pdf({ preferCSSPageSize: true, printBackground: true, path: SHOTS + `custsheet-print-letter-${jobId.slice(0, 8)}.pdf` }));
+    // The band alone: its own page break after it off too (it would start a blank page for whatever
+    // empty element follows the sheet); what counts is whether the band itself fits on one page.
+    await lp.evaluate(() => {
+      const sheet = document.querySelector('[data-testid=print-proposal]');
+      window.__work = [...sheet.children].filter((c) => c.tagName !== 'HEADER');
+      for (const c of window.__work) c.remove();
+      sheet.querySelector(':scope > header').style.breakAfter = 'auto';
+    });
+    const bandPages = PDF_PAGES(await lp.pdf({ preferCSSPageSize: true, printBackground: true }));
+    await lp.evaluate(() => {
+      const sheet = document.querySelector('[data-testid=print-proposal]');
+      sheet.querySelector(':scope > header').remove();
+      sheet.append(...window.__work);
+    });
+    const workPages = PDF_PAGES(await lp.pdf({ preferCSSPageSize: true, printBackground: true }));
+    await lx.close();
+    return { ...band, pages, bandPages, workPages };
+  };
+  const tall = (b) => Number(b.drawing?.split('x')[1] ?? 0);
+  const job = jobOf('90006');
+  const asSold = await onLetter(job);
+  check(asSold.cover && asSold.bottom <= 960 && asSold.inside && asSold.bandPages === 1 && asSold.pages === asSold.workPages + 1, `as sold: the band with the house is page 1 on its own, the work from page 2 (${JSON.stringify(asSold)})`);
+  // The proposal with five more spots of work and two long lines off the drawing (each a chip of its own):
+  // a legend of five rows. Lines added to Koala's copy for this check only, and taken off again.
+  const more = [
+    [60, 'Attic-Hatch Master', 250, 'Install the zippered stair cover'],
+    [61, 'Sales', 140, 'Vent two bath fans to the back soffit through insulated duct'],
+    [62, 'Dense Pack', 2700, 'Dense pack cellulose in the exterior walls 900SQFT'],
+    [63, 'Fiberglass', 1180, 'Garage attic fiberglass to R-38 480SQFT'],
+    [64, 'Sales', 300, 'Kneewall batts 220SQFT'],
+    [65, 'Sales', 900, 'Supply and install a whole-house dehumidifier in the basement with a condensate pump to the sump'],
+    [66, 'Sales', 450, 'Install a smart thermostat with remote sensors in the upstairs bedrooms and the finished basement'],
+  ];
+  const linesBefore = psql('select count(*) from serviceminder_proposal_lines where proposal_id = 70001');
+  psql(`insert into serviceminder_proposal_lines (proposal_id, line_no, part_name, description, quantity, unit_price, line_total) values ${more.map(([n, part, t, d]) => `(70001, ${n}, '${part}', '${d}', 1, ${t}, ${t})`).join(', ')}`);
+  try {
+    const long = await onLetter(job);
+    check(
+      long.cover && long.rows >= 4 && long.bottom <= 960 && long.inside && tall(long) >= 192 && tall(long) < tall(asSold) && long.bandPages === 1 && long.pages === long.workPages + 1,
+      `a legend of ${long.rows} rows: the band is still page 1 on its own, no taller than the page inside its margins (960 px), the drawing smaller but over 2in, the work from page 2 (${JSON.stringify(long)})`,
+    );
+  } finally {
+    psql('delete from serviceminder_proposal_lines where proposal_id = 70001 and line_no between 60 and 66');
+  }
+  check(psql('select count(*) from serviceminder_proposal_lines where proposal_id = 70001') === linesBefore, 'the lines added for the check are taken off again');
+  // The hand-booked install's proposal (one line) with words that name no spot on the house: no drawing,
+  // so the band is a heading and the work follows it on page 1: one page in all. Put back after.
+  const hand = jobOf('90012');
+  const before70011 = psql("select part_name || '|' || description from serviceminder_proposal_lines where proposal_id = 70011");
+  psql("update serviceminder_proposal_lines set part_name = 'Sales', description = 'Supply and install a whole-house dehumidifier' where proposal_id = 70011");
+  try {
+    const none = await onLetter(hand);
+    check(!none.cover && none.drawing === null && none.bandPages === 1 && none.pages === 1 && none.workPages === 1, `no line on a spot of the house: no drawing, the band a heading, the work after it on page 1, one page in all (${JSON.stringify(none)})`);
+  } finally {
+    const [part, words] = before70011.split('|');
+    psql(`update serviceminder_proposal_lines set part_name = '${part}', description = '${words}' where proposal_id = 70011`);
+  }
+  check(psql("select part_name || '|' || description from serviceminder_proposal_lines where proposal_id = 70011") === before70011, 'and its line is put back');
+  // A long unbroken word in the customer's address wraps inside the sheet on a 390 px phone (the sheet
+  // cuts off what runs past its edge). The address part put back after.
+  const street2 = psql("select coalesce(street2, '') from serviceminder_proposals where id = 70001");
+  psql("update serviceminder_proposals set street2 = 'Extraordinarilylongstreetnamewithoutanyspacesatall' where id = 70001");
+  try {
+    const nx = await browser.newContext(phone);
+    await nx.addCookies([sessionCookie(OFFICE)]);
+    const np = await nx.newPage();
+    watchErrors(np, 'OFFICE-PRINT-390');
+    await np.goto(BASE + `/jobs/${job}/proposal`);
+    await np.getByTestId('print-proposal').waitFor({ timeout: 20000 });
+    const cut = await np.evaluate(() => {
+      const sheet = document.querySelector('[data-testid=print-proposal]');
+      const edge = sheet.getBoundingClientRect().right;
+      const out = [];
+      const walk = document.createTreeWalker(sheet, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        if (!n.textContent.trim()) continue;
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        const right = Math.max(...[...r.getClientRects()].map((x) => x.right));
+        if (right > edge + 0.5) out.push(`${n.textContent.trim().slice(0, 40)} (${Math.round(right)} > ${Math.round(edge)})`);
+      }
+      return out;
+    });
+    check((await np.getByTestId('print-proposal').innerText()).includes('Extraordinarilylongstreetnamewithoutanyspacesatall') && cut.length === 0 && (await fits390(np)), `a long word in the address wraps inside the sheet at 390 px: nothing cut off at its edge (${cut.join(' | ') || 'none'})`);
+    await np.screenshot({ path: SHOTS + 'custsheet-print-proposal-390-long-address.png' });
+    await nx.close();
+  } finally {
+    psql(`update serviceminder_proposals set street2 = ${street2 ? `'${street2}'` : 'null'} where id = 70001`);
+  }
+  check(psql("select coalesce(street2, '') from serviceminder_proposals where id = 70001") === street2, 'and the address is put back');
+  noConsoleErrors('the printed proposal on Letter paper');
 }
 
 step("proposals: a change order with the crew's labor on a line ServiceMinder marks internal: the office sees it; the crew never reads its hours, rate or amount, nor a total it would show in");

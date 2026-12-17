@@ -836,7 +836,7 @@ input[type='number']::-webkit-outer-spin-button {
 
 /* The printed ServiceMinder proposal (app/jobs/[id]/proposal): US Letter, half-inch margins, its
    colours as on screen (the band, the house, the numbers), the app's menu and buttons left off
-   (print:hidden), the band as its cover page, and no line, total or footer cut between two pages. */
+   (print:hidden), and no line, total, footer, drawing or legend chip cut between two pages. */
 @page proposal-print {
   size: letter;
   margin: 0.5in;
@@ -853,16 +853,48 @@ input[type='number']::-webkit-outer-spin-button {
     print-color-adjust: exact;
   }
   .proposal-print .proposal-row,
-  .proposal-print .proposal-house {
+  .proposal-print .proposal-house > [data-testid='house-drawing'],
+  .proposal-print .proposal-house li {
     break-inside: avoid;
   }
-  /* A proposal's heading stays with its first line. */
+  /* A proposal's heading is never cut (its title and its "Proposal <number> · <date>" wrap onto two
+     lines of one block) and stays with its first line. */
   .proposal-print .proposal-block > div:first-child {
+    break-inside: avoid;
     break-after: avoid;
   }
-  /* The band, with the title and the house, is the cover: the work starts on the next page. */
-  .proposal-print > header {
+  /* The band with the house is the cover (data-cover, app/jobs/[id]/proposal/cover.ts): the work starts
+     on the next page. The cover is one page whatever else the band holds (a legend of several rows, a
+     name or an address on two lines): it is no taller than the page inside its margins (10in), and the
+     drawing gives up height to the rest, keeping its proportions, centred, never under 2in. A band with
+     no house (no line names a spot on it), or with a legend too long for a cover, is a heading: the work
+     follows it on the same page. */
+  .proposal-print > header[data-cover] {
     break-after: page;
+    display: flex;
+    flex-direction: column;
+    max-height: 10in;
+    container-type: inline-size;
+  }
+  .proposal-print > header[data-cover] > * {
+    flex-shrink: 0;
+  }
+  /* The drawing and its legend are the band's own items on paper: Chromium lays a column flexbox inside
+     another one out wrongly between pages (the last legend row pushed onto the work's page). */
+  .proposal-print > header[data-cover] > .proposal-house {
+    display: contents;
+  }
+  .proposal-print > header[data-cover] .proposal-house > [data-testid='house-drawing'] {
+    flex: 0 1 auto;
+    align-self: center;
+    width: auto;
+    max-width: 100%;
+    height: calc(100cqi * 430 / 620);
+    min-height: 2in;
+    margin-top: 1.5rem;
+  }
+  .proposal-print > header[data-cover] .proposal-house > ul {
+    flex-shrink: 0;
   }
 }
 

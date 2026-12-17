@@ -45,8 +45,8 @@ What the customer opens from the link in their email or text, on a phone or a co
 - **On the band:** the keyboard's focus ring takes the band's light colour (`--focus-on-band`), and
   the band prints as on screen even with the browser's "background graphics" off (`band-bg`,
   `band-zone`; the lime badges `print-exact`). A long unbroken word (an area name, an option's
-  bullet such as a long link or product code, the name typed on the thank-you) wraps on a 390 px
-  phone.
+  bullet such as a long link or product code, the name typed on the thank-you, the estimator's email
+  under "Your estimator", on a line of its own) wraps on a 390 px phone, open or closed.
 
 A quote is a snapshot (hard rule 1): the page only changes how a sent quote looks, never what it
 says. Every word, date, figure and the consent sentence are the quote's own, a quote sent before
@@ -92,7 +92,15 @@ proposal**, then **Print or save as PDF**.
   from is being read, or could not be read, that the paper may be missing a proposal. It says "the
   paper says so" only where the paper does. A job with no proposal sold on it says so and links
   back; every link there is a full 48 px tap target.
-- On paper: US Letter, half-inch margins, the band as a cover page, colours as on screen, no menu
-  or buttons, and no line or total split across two pages.
+- On paper: US Letter, half-inch margins, colours as on screen, no menu or buttons, no line,
+  total, drawing or legend chip split across two pages, and a proposal's heading never cut nor left
+  at the foot of a page without its first line. The band with the house is a cover page of
+  its own, never more than one page: whatever else it holds (a legend of several rows, a name or an
+  address on two lines), the drawing gives up height, keeping its proportions, never under 2 inches,
+  and the work starts on page 2. With no line on a spot of the house (a cathedral ceiling, a mobile
+  home's belly, a basement ceiling, Sales lines whose words name no place), or with a legend too long
+  for one page beside a 2-inch drawing (`app/jobs/[id]/proposal/cover.ts`, worked out generously from
+  its chips), the band is only a heading and the work follows it on the same page. On screen, a long
+  unbroken word (an address, an email in the contact line) wraps inside the sheet on a 390 px phone.
 - Who: the owner and the office (the job page's roles). A crew member gets the usual "not your
   page" screen; signed out, the sign-in page.

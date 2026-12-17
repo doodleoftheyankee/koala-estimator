@@ -22,6 +22,7 @@ import { drawingSentence } from '@/lib/house/markers';
 import type { UnreadEntry } from '@/lib/proposals/data';
 import { NOT_SHOWN, printMoney, type PrintBlock, type PrintLine, type PrintModel } from '@/lib/proposals/print';
 import type { Branding } from '@/lib/quotes/model';
+import { bandIsCover } from './cover';
 import { PrintButton } from './PrintButton';
 
 export interface PrintPageProps {
@@ -226,6 +227,11 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
   const customer = model?.customer?.name ?? job.customer;
   const address = model?.customer?.address ?? job.address;
   const contact = branding ? [branding.phone ? formatPhone(branding.phone) : null, branding.email, branding.website].filter((x): x is string => !!x) : [];
+  // The house is drawn when a line names a spot on it. The band with it is the paper's cover page, one
+  // page at most (./cover.ts, app/globals.css); with no house, or a legend too long for a cover, the band
+  // is a heading and the work follows it.
+  const drawn = !!model && model.markers.length > 0;
+  const cover = !!model && bandIsCover(model.markers, model.legend);
   return (
     <main className="mx-auto max-w-3xl space-y-5 px-4 py-6 md:px-6 print:max-w-none print:space-y-0 print:p-0">
       <div className="space-y-4 print:hidden">
@@ -239,21 +245,21 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
       </div>
 
       <article className="proposal-print overflow-hidden rounded-[22px] border border-solid border-line bg-surface text-ink print:rounded-none print:border-0" data-testid="print-proposal" data-theme="day" data-register="quiet">
-        <header className="band-bg px-6 pt-6 pb-7 text-on-band sm:px-8">
+        <header className="band-bg px-6 pt-6 pb-7 text-on-band sm:px-8" data-cover={cover ? 'true' : undefined}>
           <div className="flex flex-wrap items-center justify-between gap-4">
             <span className="inline-flex rounded-2xl bg-logo-plate px-3.5 py-2">
               {/* eslint-disable-next-line @next/next/no-img-element -- the franchise's logo (an https address) or the Koala Insulation logo */}
               <img src={branding?.logoUrl ?? KOALA_LOGO_SRC} alt={branding?.company ?? 'Koala Insulation'} className="block h-14 w-auto max-w-[10rem] object-contain" />
             </span>
             {branding ? (
-              <div className="sm:text-right print:text-right">
+              <div className="min-w-0 [overflow-wrap:anywhere] sm:text-right print:text-right">
                 <p className="text-[17px] font-extrabold text-on-band">{branding.company}</p>
                 {contact.length ? <p className="text-[14.5px] font-semibold text-on-band-2">{contact.join(' · ')}</p> : null}
               </div>
             ) : null}
           </div>
           <h1 className="mt-5 text-[34px] leading-[1.05] font-extrabold tracking-[-0.02em] text-on-band sm:text-[40px]">Your home comfort proposal</h1>
-          <p className="mt-2 text-[17px] font-medium text-on-band-2">
+          <p className="mt-2 text-[17px] font-medium [overflow-wrap:anywhere] text-on-band-2">
             For <strong className="font-extrabold text-on-band">{customer}</strong>
             {address ? <span className="block">{address}</span> : null}
           </p>
@@ -261,7 +267,7 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
             ServiceMinder proposal <b className="font-bold text-on-band">{first.id}</b>
             {first.date ? <span> · {first.date}</span> : null}
           </p>
-          {model && model.markers.length ? (
+          {model && drawn ? (
             <div className="proposal-house mt-6">
               <HouseDrawing markers={model.markers} />
               <HouseLegend legend={model.legend} tone="lime" />
@@ -288,7 +294,7 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
         </div>
 
         {branding ? (
-          <footer className="proposal-row border-t border-solid border-line px-6 py-5 text-[14.5px] font-medium text-ink-2 sm:px-8" data-testid="print-footer">
+          <footer className="proposal-row border-t border-solid border-line px-6 py-5 text-[14.5px] font-medium [overflow-wrap:anywhere] text-ink-2 sm:px-8" data-testid="print-footer">
             <p className="font-extrabold text-ink">{branding.company}</p>
             {contact.length ? <p>{contact.join(' · ')}</p> : null}
             {branding.license ? <p>License {branding.license}</p> : null}

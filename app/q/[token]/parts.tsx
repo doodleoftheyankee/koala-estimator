@@ -219,17 +219,16 @@ export function ContactCard({
             </span>
             <div className="min-w-0 flex-1">
               <p className="text-[17px] leading-tight font-extrabold break-words text-ink">{estimator.name}</p>
-              <p className="mt-0.5 text-[15px] leading-snug font-semibold break-words text-ink-2">
-                Your estimator
-                {estimator.email ? (
-                  <>
-                    {' · '}
-                    <a href={`mailto:${estimator.email}`} className="inline-flex min-h-12 items-center underline underline-offset-2">
-                      {estimator.email}
-                    </a>
-                  </>
-                ) : null}
-              </p>
+              <p className="mt-0.5 text-[15px] leading-snug font-semibold text-ink-2">Your estimator</p>
+              {/* The email on its own line, as the office's links below: a long address wraps inside the column, never under the Email button or past the card. */}
+              {estimator.email ? (
+                <a
+                  href={`mailto:${estimator.email}`}
+                  className="flex min-h-12 max-w-full items-center text-[15px] leading-snug font-semibold [overflow-wrap:anywhere] text-ink-2 underline underline-offset-2"
+                >
+                  {estimator.email}
+                </a>
+              ) : null}
             </div>
             {estimator.email ? <IconLink href={`mailto:${estimator.email}`} icon={Mail} label={`Email ${estimator.name}`} /> : null}
           </li>

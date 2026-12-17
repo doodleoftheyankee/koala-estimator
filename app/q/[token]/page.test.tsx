@@ -243,6 +243,25 @@ describe('the open quote: the document\'s own words and figures, in the new desi
     expect(/<h1[^>]*class="([^"]*)"/.exec(signed)![1]).toContain('[overflow-wrap:anywhere]');
   });
 
+  it("the estimator's email is a line of its own that wraps (a long address never runs under the Email button or off a 390 px phone), open and closed", async () => {
+    const doc = makeDoc();
+    const email = 'bartholomew.estimatorsonfieldington@example.com';
+    doc.estimator = { ...doc.estimator, email };
+    for (const over of [{}, { status: 'signed' as const, signed_at: '2026-12-12T16:00:00Z', signed_tier: 'better' as const, signer_name: 'Kit Sample' }, { status: 'expired' as const, expires_at: '2026-12-01T02:30:00Z' }]) {
+      const html = await page(doc, { over });
+      const card = /<section aria-labelledby="contact-heading"[\s\S]*?<\/section>/.exec(html)![0];
+      // "Your estimator" says just that; the email is the next line, a block that wraps anywhere inside the column, still a 48 px target.
+      expect(card).toMatch(/<p class="[^"]*">Your estimator<\/p>/);
+      const link = new RegExp(`<a href="mailto:${email}" class="([^"]*)">${email}</a>`).exec(card);
+      expect(link, JSON.stringify(over)).not.toBeNull();
+      const cls = link![1]!.split(/\s+/);
+      expect(cls).toEqual(expect.arrayContaining(['flex', 'min-h-12', 'max-w-full', '[overflow-wrap:anywhere]']));
+      expect(cls).not.toContain('inline-flex');
+      // The address and the name are still the document's own; the Email button beside them too.
+      expect(card).toContain(`aria-label="Email ${doc.estimator.name}"`);
+    }
+  });
+
   it('the legend\'s and the list\'s numbers are Koala lime with dark numbers, as the approved design draws them; the markers stay the band\'s; hi-vis is the sign button\'s alone', async () => {
     const html = await page(makeDoc());
     const list = /<section[^>]*data-testid="work-list"[\s\S]*?<\/section>/.exec(html)![0];

@@ -20,6 +20,7 @@ vi.mock('@/lib/server/auth', () => ({
   },
 }));
 const { ProposalPrint } = await import('./ProposalPrint');
+const { bandIsCover, COVER_LEGEND_PX, legendHeightOnPaper } = await import('./cover');
 const { default: ProposalPrintPage } = await import('./page');
 
 const JOB = '00000000-0000-4000-8000-0000000000a1';
@@ -292,5 +293,154 @@ describe('who may open it', () => {
     expect(auth.roles).toEqual(jobRoles);
     expect(auth.roles).toEqual(['owner', 'office']);
     expect(auth.roles).not.toContain('crew');
+  });
+});
+
+describe('a long unbroken word on the sheet wraps inside it on a 390 px phone (the sheet clips what runs past its edge)', () => {
+  it('the customer\'s name and address, the franchise\'s contact line in the band and at the foot', () => {
+    const address = '12345 Extraordinarilylongstreetnamewithoutanyspacesatall Boulevard, Apartment 1234, Sampleton';
+    const email = 'proposalsandestimatesdepartment@samplecountyoffice.example.com';
+    const html = render(sold({ entries: [entry({ address })] }), { branding: { ...BRAND, email } });
+    const sheet = /<article[^>]*data-testid="print-proposal"[\s\S]*<\/article>/.exec(html)![0];
+    // The paragraph that holds "For <name>" and the address.
+    const forLine = /<p class="([^"]*)">For <strong/.exec(sheet)!;
+    expect(forLine[1]!.split(/\s+/)).toContain('[overflow-wrap:anywhere]');
+    expect(text(sheet)).toContain(address);
+    // The band's company and contact line (one block beside the logo), and the footer.
+    const contact = new RegExp(`<div class="([^"]*)"><p[^>]*>${BRAND.company}</p><p[^>]*>[^<]*${email}`).exec(sheet)!;
+    expect(contact[1]!.split(/\s+/)).toEqual(expect.arrayContaining(['min-w-0', '[overflow-wrap:anywhere]']));
+    const footer = /<footer class="([^"]*)"[^>]*data-testid="print-footer"/.exec(sheet)!;
+    expect(footer[1]!.split(/\s+/)).toContain('[overflow-wrap:anywhere]');
+    expect(text(/<footer[\s\S]*?<\/footer>/.exec(sheet)![0])).toContain(email);
+  });
+});
+
+/** The printed proposal's own rules in app/globals.css (comments out): each selector with its declarations. */
+const printCss = () => {
+  const css = readFileSync(join(process.cwd(), 'app/globals.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map((m) => ({ selector: m[1]!.trim().replace(/\s+/g, ' '), body: m[2]!.replace(/\s+/g, ' ').trim() }))
+    .filter((r) => r.selector.includes('.proposal-print'));
+};
+/** The band (the sheet's header) as rendered: its opening tag. */
+const bandTag = (html: string) => /<article[^>]*data-testid="print-proposal"[^>]*>\s*(<header[^>]*>)/.exec(html)![1]!;
+/** A line of work whose words name no spot on the house: a line off the drawing, its own chip in the legend. */
+const offDrawing = (lineNo: number, words: string) => line(lineNo, 'Sales', 300 + lineNo, words);
+/** The reviewers' paper (round 3): the sample and five more spots, and a long line off the drawing. */
+const MORE_SPOTS = [
+  line(11, 'Attic-Hatch Master', 250, 'Install the zippered stair cover'),
+  line(12, 'Sales', 140, 'Vent two bath fans to the back soffit through insulated duct'),
+  line(13, 'Dense Pack', 2700, 'Dense pack cellulose in the exterior walls 900SQFT'),
+  line(14, 'Fiberglass', 1180, 'Garage attic fiberglass to R-38 480SQFT'),
+  line(15, 'Sales', 300, 'Kneewall batts 220SQFT'),
+  offDrawing(16, 'Supply and install a whole-house dehumidifier in the basement with a condensate pump to the sump'),
+];
+
+describe('on paper: the band with the house is one Letter cover page; with no house it is a heading', () => {
+  it('a job with a line on a spot of the house: the band is the cover (data-cover), the house on it', () => {
+    const html = render(sold());
+    expect(bandTag(html)).toContain('data-cover="true"');
+    expect(html).toContain('data-testid="house-drawing"');
+  });
+
+  it('a job whose lines name no spot on the house: no drawing, and the band is a heading, not a cover page', () => {
+    const lines = [
+      line(0, 'Sales', 1200, 'Supply and install a whole-house dehumidifier'),
+      line(1, 'Duct Sealing', 800, 'Seal the supply ducts'),
+      line(2, 'Sales', 450, 'Install a smart thermostat'),
+      line(3, 'Air Seal Rebate', -200, '20% Reduction'),
+    ];
+    const s = sold({ entries: [entry({ lines, total: 2250 })], soldTotal: 2250 });
+    expect(printProposal(TODAY, s).markers).toEqual([]);
+    const html = render(s);
+    expect(bandTag(html)).not.toContain('data-cover');
+    expect(html).not.toContain('data-testid="house-drawing"');
+    expect(text(html)).toContain('What we’ll do in your home');
+  });
+
+  it('the stylesheet: a page break only after a cover; the cover no taller than the page inside its margins, the drawing giving up height (never under 2in), nothing cut between two pages', () => {
+    const rules = printCss();
+    const breaks = rules.filter((r) => /break-after: ?page/.test(r.body));
+    // Only the cover forces the work onto the next page; a band with no house does not.
+    expect(breaks.map((r) => r.selector)).toEqual(['.proposal-print > header[data-cover]']);
+    expect(breaks[0]!.body).toMatch(/max-height: ?10in/);
+    expect(breaks[0]!.body).toMatch(/display: ?flex/);
+    // One column of items on paper (the drawing and its legend the band's own): a column flexbox inside another is cut wrongly between pages.
+    expect(rules.find((r) => r.selector === '.proposal-print > header[data-cover] > .proposal-house')?.body).toMatch(/display: ?contents/);
+    const drawing = rules.find((r) => r.selector === ".proposal-print > header[data-cover] .proposal-house > [data-testid='house-drawing']");
+    expect(drawing?.body).toMatch(/min-height: ?2in/);
+    expect(drawing?.body).toMatch(/flex: ?0 1 auto/);
+    // The drawing and each legend chip are never cut between two pages; the legend as a whole may run on (a band that is a heading).
+    const whole = rules.filter((r) => /break-inside: ?avoid/.test(r.body)).flatMap((r) => r.selector.split(',').map((x) => x.trim()));
+    expect(whole).toEqual(expect.arrayContaining([".proposal-print .proposal-house > [data-testid='house-drawing']", '.proposal-print .proposal-house li', '.proposal-print .proposal-row']));
+    expect(whole).not.toContain('.proposal-print .proposal-house');
+    // A proposal's heading (its title, and "Proposal <number> · <date>" wrapping under it) is never cut, and stays with its first line.
+    const heading = rules.find((r) => r.selector === '.proposal-print .proposal-block > div:first-child')?.body;
+    expect(heading).toMatch(/break-inside: ?avoid/);
+    expect(heading).toMatch(/break-after: ?avoid/);
+  });
+
+  it('a legend of four rows (round 3) is a cover: the drawing gives up the height it needs; one too long for a page beside a 2in drawing is not', () => {
+    const four = sold({ entries: [entry({ lines: [...entry().lines, ...MORE_SPOTS] })] });
+    const m4 = printProposal(TODAY, four);
+    expect(m4.legend.length).toBeGreaterThanOrEqual(9);
+    expect(bandIsCover(m4.markers, m4.legend)).toBe(true);
+    expect(bandTag(render(four))).toContain('data-cover="true"');
+    // Twenty-four more lines off the drawing, each its own chip: no cover, the drawing stays, its legend runs on.
+    const many = sold({ entries: [entry({ lines: [...entry().lines, ...MORE_SPOTS, ...Array.from({ length: 24 }, (_, i) => offDrawing(20 + i, `Supply and install item number ${i + 1} of the extra equipment list for the mechanical room`))] })] });
+    const mm = printProposal(TODAY, many);
+    expect(bandIsCover(mm.markers, mm.legend)).toBe(false);
+    const html = render(many);
+    expect(bandTag(html)).not.toContain('data-cover');
+    expect(html).toContain('data-testid="house-drawing"');
+  });
+});
+
+describe('the legend\'s height on paper (cover.ts) is never less than Chromium lays it out at Letter width', () => {
+  // Measured in Chromium (print media, 720 px wide: Letter inside its margins; the app's fonts and stylesheet):
+  // each legend's height in CSS px, for these very lines: the owner's sample proposal of eleven lines
+  // (lib/proposals/print.test.tsx), then the stair cover to the long line off the drawing (MORE_SPOTS less
+  // the kneewall batts), then long lines off the drawing, one chip each.
+  const SAMPLE: Array<[string, number, string | null]> = [
+    ['Fiberglass', 2700, 'Install fiberglass blown-in to R-49 1050SQFT'],
+    ['Insulation Removal and Disposal', 1600, 'Remove and dispose of the old attic insulation 1050SQFT'],
+    ['Home Air Sealing', 1850, 'Seal the attic bypasses and top plates'],
+    ['Sales', 60, 'Baffle attic space at the eaves'],
+    ['Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT'],
+    ['Closed Cell 2" LP', 1200, 'Closed cell foam on the crawl space walls 210SQFT'],
+    ['Air Seal Rebate', -900, '20% Reduction'],
+    ['R-30 Rebate', -1100, null],
+    ['Rim Joist Rebate', -200, null],
+    ['Foundation Wall Rebate', -600, null],
+    ['Sales', -700, 'Bonus Rebate (Valid Until 12/31)'],
+  ];
+  const sample = () => SAMPLE.map(([p, t, d], i) => line(i, p, t, d));
+  const fiveMore = MORE_SPOTS.filter((l) => !/Kneewall/.test(l.description ?? ''));
+  const offs = (k: number) => Array.from({ length: k }, (_, i) => offDrawing(30 + i, `Supply and install item number ${i + 1} of the extra equipment list for the mechanical room`));
+  const legendOf = (lines: SoldLine[]) => printProposal(TODAY, sold({ entries: [entry({ lines })] })).legend;
+  // The reviewers' paper: the main proposal, a change order taking its crawl space walls (line 5) off, and an office-added garage attic with kneewall batts.
+  const reviewers = () => {
+    const garage = entry({ id: 70010, via: 'office', parentId: 70010, title: 'Garage attic', lines: [line(0, 'Fiberglass', 1500, 'Garage attic 600SQFT'), line(1, 'Sales', 300, 'Kneewall batts 220SQFT')] });
+    const kinds: ScopeKinds = new Map([
+      [scopeKey(70001, 5), 'removed'],
+      [scopeKey(70005, 0), 'taken_off'],
+    ]);
+    return printProposal(TODAY, sold({ entries: [entry({ lines: [...sample(), ...fiveMore] }), takeOff, garage] }), kinds).legend;
+  };
+  it.each([
+    ['one row of five chips (the sample)', () => legendOf(sample()), 38],
+    ['three rows: five more spots and a long line off the drawing', () => legendOf([...sample(), ...fiveMore]), 149],
+    ['four rows: the reviewers\' paper of three proposals', reviewers, 195],
+    ['eight rows: five more long lines off the drawing', () => legendOf([...sample(), ...fiveMore, ...offs(5)]), 379],
+    ['twenty-seven rows', () => legendOf([...sample(), ...fiveMore, ...offs(24)]), 1253],
+  ])('%s', (_name, legend, measured) => {
+    expect(legendHeightOnPaper(legend())).toBeGreaterThanOrEqual(measured);
+  });
+  it('the reviewers\' four rows make a cover; a legend at the cover\'s limit still leaves a 2in drawing on one page beside the tallest rest of the band', () => {
+    expect(legendHeightOnPaper(reviewers())).toBeLessThanOrEqual(COVER_LEGEND_PX);
+    // The page inside its margins, less the band besides its legend at its tallest: padding, logo row, title, name and address on two lines each, the number, margins, a 2in drawing.
+    const rest = 52 + 72 + 62 + 8 + 4 * 25.5 + 30 + 24 + 14 + 192;
+    expect(COVER_LEGEND_PX).toBeLessThanOrEqual(960 - rest);
+    expect(legendHeightOnPaper([])).toBe(0);
   });
 });
