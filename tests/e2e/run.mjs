@@ -3494,6 +3494,73 @@ await cpg.goto(BASE + '/crew');
 await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
 await cpg.screenshot({ path: SHOTS + '15-crew-jobs.png', fullPage: true });
 await cpg.getByRole('button', { name: /Lee/ }).first().click();
+step("tech sheet: the crew opens today's job: the header, the house with the work order's numbers, the price, the truck, the work order, safety; a tick stays after a reload and with no signal");
+{
+  // The field tech sheet (the owner's approved design): the job's own copy on the phone, drawn as the crew lead reads it.
+  const band = cpg.getByTestId('sheet-band');
+  await band.waitFor({ timeout: 15000 });
+  check((await band.getByRole('heading', { level: 1 }).innerText()) === 'Install sheet', 'the sheet is headed "Install sheet"');
+  check((await cpg.getByTestId('sheet-when').innerText()).includes('Today'), `with its day: ${await cpg.getByTestId('sheet-when').innerText()}`);
+  const logoShown = () => cpg.evaluate(() => {
+    const i = document.querySelector('[data-testid=sheet-band] img');
+    return !!i && i.complete && i.naturalWidth > 0;
+  });
+  await cpg.waitForFunction(() => {
+    const i = document.querySelector('[data-testid=sheet-band] img');
+    return !!i && i.complete && i.naturalWidth > 0;
+  }, null, { timeout: 10000 });
+  check((await band.getByRole('img', { name: 'Koala Insulation' }).getAttribute('src')) === '/brand/koala-logo.png', 'the Koala Insulation logo, from the one file to replace (public/brand/koala-logo.png)');
+  const rowsOf = (p) => p.locator('[data-testid=work-order] li[data-n]').evaluateAll((els) => els.map((e) => ({ n: e.dataset.n, spot: e.dataset.spot, struck: e.dataset.struck === 'true' })));
+  const markersOf = (p) => p.locator('[data-testid=house-drawing] [data-marker]').evaluateAll((els) => els.map((e) => e.getAttribute('data-marker')));
+  const rows = await rowsOf(cpg);
+  const markers = await markersOf(cpg);
+  check(
+    rows.length > 0 && markers.length > 0 && JSON.stringify(markers) === JSON.stringify(rows.filter((r) => r.spot && !r.struck).map((r) => r.n)),
+    `a numbered marker on the house for each line of the work order that says where, the same numbers (markers ${markers.join(', ')}; lines ${rows.map((r) => `${r.n}:${r.spot || '-'}`).join(', ')})`,
+  );
+  const legend = await cpg.locator('[aria-label="Where the work is"] li').evaluateAll((els) => els.map((e) => e.getAttribute('data-legend')));
+  check(JSON.stringify(legend) === JSON.stringify(rows.filter((r) => !r.struck).map((r) => r.n)), 'and a legend of the numbered lines under it');
+  const price = await cpg.locator('section[aria-labelledby="signed-price-title"]').innerText();
+  check(/price and rebates/i.test(price) && price.includes('Signed for'), 'Price and rebates: what the customer signed for, item by item');
+  const truck = cpg.getByTestId('load-truck');
+  check((await truck.getByRole('heading', { name: 'Load the truck' }).count()) === 1 && (await truck.getByRole('checkbox').count()) > 0, "Load the truck: this job's materials, each a box to tick, as on the Load list");
+  const todo = rows.filter((r) => !r.struck).length;
+  const wo = cpg.getByTestId('work-order');
+  check((await wo.getByTestId('work-progress').innerText()) === `0 of ${todo} done`, `the work order: ${todo} lines, none done yet`);
+  check((await wo.getByRole('checkbox').count()) === todo, 'a done box on each line');
+  await cpg.getByTestId('safety').getByText('A blower door test is on this job', { exact: false }).waitFor({ timeout: 15000 });
+  check(true, "Safety: the blower door test on the job (the estimator's test-in)");
+  check(await cpg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'the sheet fits a 390 px phone: nothing runs off the side');
+  const small = await cpg.getByTestId('tech-sheet').evaluate((el) =>
+    [...el.querySelectorAll('[data-testid=work-order] button, [data-testid=load-truck] button, [data-testid=sheet-job] a[href]')]
+      .map((b) => ({ b, r: b.getBoundingClientRect() }))
+      .filter(({ r }) => r.width > 0 && (r.width < 48 || r.height < 48))
+      .map(({ b, r }) => `${b.textContent.trim().slice(0, 30)} ${Math.round(r.width)}x${Math.round(r.height)}`),
+  );
+  check(small.length === 0, `every box and button on the sheet is at least 48 px${small.length ? `: ${small.join(', ')}` : ''}`);
+  await cpg.screenshot({ path: SHOTS + '15a-crew-tech-sheet.png', fullPage: true });
+  // Tick the first line done: kept on the phone, after a reload and with no signal.
+  const first = wo.getByRole('checkbox').first();
+  const firstName = await first.getAttribute('aria-label');
+  await first.click();
+  await cpg.getByTestId('work-progress').filter({ hasText: /^1 of / }).waitFor({ timeout: 5000 });
+  check((await first.getAttribute('aria-checked')) === 'true', `ticked "${firstName}"`);
+  const stillDone = () => cpg.getByTestId('work-order').getByRole('checkbox', { name: firstName, exact: true, checked: true }).waitFor({ timeout: 10000 }).then(() => true, () => false);
+  await cpg.reload();
+  check(await stillDone(), 'the tick is still there after a reload');
+  await cctx.setOffline(true);
+  offlineStep = true;
+  await cpg.reload();
+  await cpg.getByTestId('tech-sheet').waitFor({ timeout: 20000 });
+  check(await stillDone(), 'and with no signal');
+  check((await cpg.getByTestId('work-progress').innerText()).startsWith('1 of'), 'one line done');
+  check(JSON.stringify(await markersOf(cpg)) === JSON.stringify(markers), 'with no signal the sheet is the same, house and all');
+  check(await logoShown(), 'the logo shows with no signal too (the service worker keeps it)');
+  await cpg.screenshot({ path: SHOTS + '15b-crew-tech-sheet-offline.png', fullPage: true });
+  await cctx.setOffline(false);
+  offlineStep = false;
+  await cpg.evaluate(() => window.dispatchEvent(new Event('online')));
+}
 await cpg.getByRole('button', { name: 'Start job' }).click();
 await cpg.getByRole('button', { name: 'Complete job' }).waitFor({ timeout: 15000 });
 await waitForDb(`select status from jobs where id = '${jobId}'`, 'in_progress', 'crew started the job');
@@ -4669,8 +4736,8 @@ step('load list: the office adds a note for the crew; the crew sees it after a s
   await notes.waitFor();
   const notesText = await notes.innerText();
   check(notesText.includes('Gate code 4411') && notesText.includes('Park on the street.'), "the crew's job page has both notes at the top");
-  const bring = await cpg.getByRole('region', { name: 'What to bring' }).innerText();
-  check(loadExpected.every((e) => bring.includes(e.name) && bring.includes(qtyWords(e.qty, e.unit))), "and \"What to bring\" with this job's materials above the areas");
+  const bring = await cpg.getByRole('region', { name: 'Load the truck' }).innerText();
+  check(loadExpected.every((e) => bring.includes(e.name) && bring.includes(qtyWords(e.qty, e.unit))), "and \"Load the truck\" with this job's materials");
   // The customer's prices on Koala's own quote (the owner's decision, Dec 2026): the Price card, item by
   // item, and the price signed; never a cost or margin, and no $ anywhere else (the notes keep theirs out).
   const priceCard = cpg.locator('section[aria-labelledby="signed-price-title"]');
@@ -6619,6 +6686,126 @@ step("proposals: a change order with the crew's labor on a line ServiceMinder ma
   await cpg.locator('[aria-labelledby="sold-scope-title"]').screenshot({ path: SHOTS + '65b-crew-scope-office-only-total.png' });
   await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   noConsoleErrors('a change order with an internal labor line');
+}
+
+step("tech sheet: a job sold in ServiceMinder: its prices and rebates, the work order numbered like the house with each line's price, the line a change order took off crossed out and never ticked, the spray foam rule");
+{
+  const job = jobOf('90006');
+  await cpg.goto(BASE + '/crew');
+  await cpg.getByRole('heading', { name: 'Jobs' }).waitFor();
+  await cpg.getByRole('button', { name: 'Sync now' }).click();
+  await cpg.waitForTimeout(1500);
+  await cpg.locator('button', { hasText: 'Insulation Removal and Disposal' }).first().click();
+  const wo = cpg.getByTestId('work-order');
+  await wo.waitFor({ timeout: 20000 });
+  const rows = await wo.locator('li[data-n]').evaluateAll((els) =>
+    els.map((e) => ({ n: e.dataset.n, spot: e.dataset.spot, struck: e.dataset.struck === 'true', title: e.querySelector('h4')?.textContent ?? '', boxes: e.querySelectorAll('[role=checkbox]').length, text: e.innerText })),
+  );
+  check(
+    rows.map((r) => `${r.n} ${r.title}`).join(' | ') ===
+      '1 Fiberglass | 2 Insulation Removal and Disposal | 3 Home Air Sealing | 4 Sales | 5 Closed Cell 2" LP | 6 Closed Cell 2" LP | 7 Taken off: Closed Cell 2" LP | 8 Bath Fan Vent',
+    `every line of work, numbered, never a rebate: ${rows.map((r) => `${r.n} ${r.title}`).join(' | ')}`,
+  );
+  check(rows[0].text.includes('Install fiberglass blown-in to R-49 1050SQFT') && rows[0].text.includes('1,050 sq ft') && rows[0].text.includes('$2,700'), 'each with its words, how much and its price');
+  check(rows[7].text.includes('$250'), 'the bath fan at its price');
+  const struck = rows.filter((r) => r.struck);
+  check(struck.map((r) => r.n).join(',') === '6,7' && struck.every((r) => r.boxes === 0 && /Taken off by a change order/i.test(r.text)), 'the crawl space walls the change order took off: crossed out, with no box to tick');
+  check(rows.filter((r) => !r.struck).every((r) => r.boxes === 1), 'every other line has its box');
+  check((await wo.locator('li[data-struck] h4').first().evaluate((e) => getComputedStyle(e).textDecorationLine)) === 'line-through', 'crossed out');
+  const markers = await cpg.locator('[data-testid=house-drawing] [data-marker]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-marker')}:${e.getAttribute('data-spot')}`));
+  check(markers.join(',') === '1:attic,2:attic,3:air_sealing,4:baffles,5:rim_joist,8:bath_fan', `markers on the attic, the air sealing, the baffles, the rim joists and the bath fans, numbered like the work order: ${markers.join(',')}`);
+  const legend = await cpg.locator('[aria-label="Where the work is"]').innerText();
+  check(has(legend, ['Attic insulation', 'Air sealing', 'Baffles', 'Rim joists', 'Bath fans']), `the legend names the spots: ${legend.replace(/\s+/g, ' ')}`);
+  const price = await cpg.locator('[aria-labelledby="sold-scope-title"]').innerText();
+  check(has(price, ['Price and rebates', 'Air Seal Rebate', '-$900', 'R-30 Rebate', '-$1,100']) && (await cpg.getByTestId('crew-sold-scope').getByTestId('crew-proposal-total').allInnerTexts()).join(' | ') === '$4,510 | -$1,200 | Not shown',
+    "Price and rebates: the customer's prices as before, rebates as minus, each proposal's total (\"Not shown\" for the office's only)");
+  check((await cpg.locator('[aria-labelledby="sold-scope-title"] li[data-kind="money"] span.text-save').count()) === 5, 'the rebates in the green of savings');
+  const safety = await cpg.getByTestId('safety').innerText();
+  check(safety.includes('Spray foam') && safety.includes('Everyone and pets out during the foam work and for 24 hours after.'), 'Safety: the spray foam rule (closed cell foam on the rim joists)');
+  check((await cpg.locator('[data-rule="blower-door"]').count()) === 0, 'and no blower door rule: none on this job');
+  check(!/cost|margin|installer|labor/i.test(await cpg.locator('body').innerText()), 'never a cost, a margin or the crew\'s labor');
+  // Pointing at a line lights its marker.
+  await wo.locator('li[data-n="5"]').hover();
+  check((await cpg.locator('[data-marker="5"]').getAttribute('data-hot')) === 'true', 'pointing at a line lights its marker on the house');
+  await cpg.mouse.move(0, 0);
+  const shots = process.env.TECHSHEET_SHOTS ? `${process.env.TECHSHEET_SHOTS.replace(/\/?$/, '/')}` : null;
+  for (const scheme of ['light', 'dark']) {
+    await cpg.emulateMedia({ colorScheme: scheme });
+    check(await fitsPhone(cpg), `${scheme}: the sheet fits a 390 px phone`);
+    await cpg.screenshot({ path: SHOTS + `71-crew-tech-sheet-${scheme}.png`, fullPage: true });
+    if (shots) await cpg.screenshot({ path: `${shots}${scheme}.png`, fullPage: true });
+  }
+  await cpg.emulateMedia({ colorScheme: 'light' });
+  // The office and the owner open the crew app on a desktop too: the work order beside the job.
+  const deskx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await deskx.addCookies([sessionCookie(CREW)]);
+  const desk = await deskx.newPage();
+  watchErrors(desk, 'CREW DESKTOP');
+  await desk.goto(BASE + `/crew?j=${job}`);
+  await desk.getByTestId('work-order').waitFor({ timeout: 20000 });
+  const side = await desk.evaluate(() => {
+    const a = document.querySelector('[data-testid=work-order]').getBoundingClientRect();
+    const b = document.querySelector('[data-testid=sheet-job]').getBoundingClientRect();
+    return { beside: b.left > a.right - 1, top: Math.abs(a.top - b.top) < 200 };
+  });
+  check(side.beside, 'on a desktop the work order sits beside the job');
+  await desk.screenshot({ path: SHOTS + '71-crew-tech-sheet-desktop.png', fullPage: true });
+  if (shots) await desk.screenshot({ path: `${shots}desktop.png`, fullPage: true });
+  await deskx.close();
+  noConsoleErrors('the tech sheet of a job sold in ServiceMinder');
+}
+
+step('tech sheet: a job a phone cached with an older app (no booking, no notes, no prices, no kinds) still opens with no signal; the next sync brings the rest');
+{
+  const job = jobOf('90006');
+  await cctx.setOffline(true);
+  offlineStep = true;
+  // The copy an app from before the booking and the prices came would have kept.
+  await cpg.evaluate(async (id) => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('koala-crew');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    try {
+      const row = await new Promise((res, rej) => {
+        const r = db.transaction('jobs').objectStore('jobs').get(id);
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      const j = row.job;
+      delete j.booking;
+      delete j.notes;
+      delete j.soldPrices;
+      delete j.signedQuote;
+      j.soldScope = (j.soldScope ?? [])
+        .filter((l) => !l.kind || ['work', 'taken_off', 'changed'].includes(l.kind))
+        .map(({ part, quantity, description, takenOff }) => ({ part, quantity, description, ...(takenOff ? { takenOff } : {}) }));
+      await new Promise((res, rej) => {
+        const t = db.transaction('jobs', 'readwrite');
+        t.objectStore('jobs').put(row);
+        t.oncomplete = () => res();
+        t.onerror = () => rej(t.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, job);
+  await cpg.goto(BASE + `/crew?j=${job}`);
+  await cpg.getByTestId('tech-sheet').waitFor({ timeout: 20000 });
+  check((await cpg.getByTestId('sheet-band').getByRole('heading', { level: 1 }).innerText()) === 'Install sheet', 'the sheet opens');
+  const titles = await cpg.locator('[data-testid=work-order] li[data-n] h4').allInnerTexts();
+  check(titles.join(' | ') === 'Fiberglass | Insulation Removal and Disposal | Home Air Sealing | Sales | Closed Cell 2" LP | Taken off: Closed Cell 2" LP | Bath Fan Vent', `with the work it has: ${titles.join(' | ')}`);
+  check((await cpg.getByText('Not on this phone yet. They come with the next sync with signal.').count()) === 1 && !/\$/.test(await cpg.getByTestId('work-order').innerText()), 'no price until a sync brings them, and says so');
+  check(await fitsPhone(cpg), 'and it fits a 390 px phone');
+  await cpg.screenshot({ path: SHOTS + '72-crew-tech-sheet-older-copy.png', fullPage: true });
+  await cctx.setOffline(false);
+  offlineStep = false;
+  await cpg.evaluate(() => window.dispatchEvent(new Event('online')));
+  await cpg.getByTestId('crew-sold-scope').waitFor({ timeout: 30000 });
+  check(true, 'back online, the next sync brings its prices and rebates');
+  await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
+  noConsoleErrors('a job cached by an older app');
 }
 
 step('automatic updates: the office sees the status only; an estimator and a crew see none of it');
