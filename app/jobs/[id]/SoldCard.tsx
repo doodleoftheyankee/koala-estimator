@@ -32,10 +32,12 @@
 // nothing back (the job asks again) and the office can Remove it (e.overruledOn);
 // one ServiceMinder also names on this job shows as ServiceMinder's, with the office's choice beside it
 // to Remove.
+// The proposals sold on the job print in Koala's proposal design for the customer (Print proposal:
+// app/jobs/[id]/proposal, the same lines and prices, never a line ServiceMinder marks internal).
 // Before the owner connects ServiceMinder, after a disconnect and while automatic updates are off, a
 // job Koala read nothing for shows one plain line (a job that holds no booking, nothing), as it did
 // before proposals were read; a job read before shows what was read, said plainly, and asks nothing.
-import { Card, FileText, Icon, Tag, buttonClass } from '@/components/daymark';
+import { ButtonLink, Card, FileText, Icon, Printer, Tag, buttonClass } from '@/components/daymark';
 import { formatMoney, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
 import type { JobSold, ProposalView, SoldEntry, UnreadEntry } from '@/lib/proposals/data';
@@ -411,9 +413,17 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
-        <h2 id="sold-title" className="text-[22px] leading-tight font-extrabold text-ink">
-          Sold in ServiceMinder
-        </h2>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <h2 id="sold-title" className="text-[22px] leading-tight font-extrabold text-ink">
+            Sold in ServiceMinder
+          </h2>
+          {/* The customer's copy in Koala's proposal design, to print or save as a PDF (app/jobs/[id]/proposal). */}
+          {counted.length ? (
+            <ButtonLink href={`/jobs/${jobId}/proposal`} size="sm" icon={Printer} data-testid="print-proposal-link">
+              Print proposal
+            </ButtonLink>
+          ) : null}
+        </div>
         <p className="mt-1 text-[15px] font-medium text-ink-2">
           The proposal ServiceMinder says this job was booked from, or the one the office chose. Koala never guesses. The crew sees it on their phones at the customer&apos;s prices, rebates included, never Koala&apos;s costs or margins.
         </p>

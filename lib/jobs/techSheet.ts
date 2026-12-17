@@ -18,7 +18,7 @@
 //    sold in ServiceMinder: Koala's own quote is priced item by item on its Price card). A line under a
 //    ticket's catch-all part ("Sales") is titled by what it is (its spot's name when that says the work,
 //    "Bath fans", else its words), one under a part two lines share by its place ("Rim joists"); each
-//    says what the ticket calls it. A change order's note goes under the line of its part (of two, the
+//    says what the ticket calls it (lib/jobs/lineTitles.ts, as the printed proposal heads its rows). A change order's note goes under the line of its part (of two, the
 //    one at the place it names; naming neither, under the work order);
 //  - the safety rules the work calls for (two-part spray foam, the blower door; never what a line rules
 //    out, "no spray foam", "blower door test not included") and each area's hazards.
@@ -34,8 +34,9 @@ import { PRODUCT_LABELS, UNIT_LABELS, type CrewArea, type CrewJob, type CrewJobB
 import { dayLabel, nyDate } from './dates';
 import { blowerDoorKitLine, bookedPartsOn, dayLoadList, isBookedOnly, jobLoadList, needsBlowerDoorKit, siteDays, splitDaysText, type EquipmentLine, type LoadLine } from './loadList';
 import { JOB_STATUSES } from './status';
-import { QUANTITY_IN_WORDS, scopeQuantity } from '@/lib/proposals/scope';
-import { PLACE_LABELS, clauses, isAirSealing, spotTitle, spotWords, workSpot, type WorkSpot } from './workSpots';
+import { scopeQuantity } from '@/lib/proposals/scope';
+import { titleLines, wordsTitle } from './lineTitles';
+import { clauses, isAirSealing, spotTitle, spotWords, workSpot, type WorkSpot } from './workSpots';
 
 // ---------------------------------------------------------------------------
 // A job as the phone has it, whatever app cached it
@@ -262,42 +263,7 @@ function takeOffsOfRemoved(lines: readonly SoldScopeLine[]): Set<number> {
   return said;
 }
 
-const QUANTITY = new RegExp(`\\s*${QUANTITY_IN_WORDS.source}`, 'gi');
-
-/** A line's words as a title: its first clause, with no amount ("Weatherstrip the front door"); null with none. */
-function wordsTitle(words: string | null): string | null {
-  const first = (words ?? '').split(/[,;:]|\.(?:\s|$)/)[0]!.replace(QUANTITY, '').replace(/\s+/g, ' ').trim();
-  return first ? first[0]!.toUpperCase() + first.slice(1) : null;
-}
-
 type Draft = Omit<WorkItem, 'n'>;
-
-/**
- * Titles the lines under a ticket's catch-all part, or under a part two lines to tick share, by what
- * they are. Under a catch-all part (which says nothing): the spot's name only when it says what the work
- * is ("Bath fans" for venting them, "Attic insulation" for insulating the attic; never for taking the
- * old insulation out or a dehumidifier in the basement), else the line's words. Under a part two lines
- * share (which says the work): the place ("Rim joists", "Crawl space"). Either way the line's words when
- * another line has that name. The ticket's part is kept beside it (ticketAs).
- */
-function titleLines(drafts: Draft[]): Draft[] {
-  const same = (t: string) => spotWords(t);
-  const todo = drafts.filter((d) => !d.struck);
-  const catchAll = drafts.map((d) => !d.struck && isCatchAllPart(d.title));
-  const shared = drafts.map((d, i) => !d.struck && !catchAll[i] && todo.filter((o) => same(o.title) === same(d.title)).length > 1);
-  // The name each line would take from its spot (null: none that says it).
-  const name = drafts.map((d, i) => (catchAll[i] ? spotTitle(d.title, d.words) : shared[i] && d.spot ? PLACE_LABELS[d.spot] : null));
-  const renames = drafts.map((d, i) => (catchAll[i] || shared[i]) && (name[i] !== null || wordsTitle(d.words) !== null));
-  // What each line would be called: a line kept as it is, by its own title.
-  const called = drafts.map((d, i) => (renames[i] ? (name[i] ?? null) : d.title));
-  return drafts.map((d, i) => {
-    if (!renames[i]) return d;
-    const label = name[i] ?? null;
-    const taken = label !== null && called.some((t, j) => j !== i && t !== null && same(t) === same(label));
-    const title = (label && !taken ? label : wordsTitle(d.words)) ?? label ?? d.title;
-    return title === d.title ? d : { ...d, title, ticketAs: d.title };
-  });
-}
 
 /** What was sold in ServiceMinder, each line of work (with the prices when the phone has them), and the change orders' notes. */
 function soldItems(job: CrewJob): { items: Draft[]; notes: WorkNote[] } {
@@ -461,31 +427,9 @@ export function workItems(job: CrewJob): WorkItem[] {
   return workOrder(job).flatMap((g) => g.items);
 }
 
-/** The drawing's markers: each line with a spot (never a crossed-out one), the second on a spot beside the first (slot). */
-export function spotMarkers(items: readonly WorkItem[]): Array<{ n: number; spot: WorkSpot; slot: number }> {
-  const used = new Map<WorkSpot, number>();
-  return items.flatMap((i) => {
-    if (!i.spot || i.struck || i.n === null) return [];
-    const slot = used.get(i.spot) ?? 0;
-    used.set(i.spot, slot + 1);
-    return [{ n: i.n, spot: i.spot, slot }];
-  });
-}
-
-/** A legend chip's numbers: a run of three or more one after another as one ({ from: 1, to: 12 }), else each on its own. */
-export function numberRuns(numbers: readonly number[]): Array<{ from: number; to: number }> {
-  const runs: Array<{ from: number; to: number }> = [];
-  for (const n of numbers) {
-    const last = runs[runs.length - 1];
-    if (last && n === last.to + 1) last.to = n;
-    else runs.push({ from: n, to: n });
-  }
-  // A run of two reads better as two numbers ("1 2") than as "1–2".
-  return runs.flatMap((r) => (r.to - r.from === 1 ? [{ from: r.from, to: r.from }, { from: r.to, to: r.to }] : [r]));
-}
-
-/** The runs as a screen reader says them: "3", "1 and 2", "1 to 12 and 14". */
-export const runsInWords = (runs: ReadonlyArray<{ from: number; to: number }>) => runs.map((r) => (r.from === r.to ? `${r.from}` : `${r.from} to ${r.to}`)).join(' and ');
+// The drawing's markers and the legend's numbers are the house's own (lib/house/markers.ts), shared with
+// the customer's proposal: the work order's lines are numbered like any list the house is drawn for.
+export { numberRuns, runsInWords, spotMarkers } from '@/lib/house/markers';
 
 // ---------------------------------------------------------------------------
 // Ticks on the phone

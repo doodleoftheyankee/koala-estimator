@@ -1,5 +1,6 @@
-// The customer's quote page: review options, download the PDF, and e-sign.
-// Public (no session). Renders only snapshot.document, which never contains costs.
+// The customer's quote page: review options, see the chosen option's work on the house, download the
+// PDF, and e-sign. Public (no session). Renders only snapshot.document, which never contains costs; the
+// one thing read beside it is the franchise's Wisetack link (a link, on an open quote only).
 // The franchise header comes from the layout, so every state below (and the not-found and error
 // pages) sits under the same header.
 import type { Metadata } from 'next';
@@ -10,15 +11,15 @@ import { financingLine } from '@/lib/quotes/email';
 import { isExpired, type PublicQuoteRow } from '@/lib/quotes/lookup';
 import { documentTimeZone, isLegacyDocument } from '@/lib/quotes/model';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { getQuote } from './data';
-import { ClosedState, ContactCard, NotesCard, OfficeContact, PdfLink, QuoteIntro, ReachUsAction, SignedSummary, TermsCard } from './parts';
+import { getQuote, getWisetackLink } from './data';
+import { ClosedState, ContactCard, NotesCard, OfficeContact, PdfLink, QuoteIntro, ReachUsAction, SignedSummary, TermsCard, ThanksArt } from './parts';
 import { expiredOn, longDate, monthlyFigure, type QuoteOptionView } from './quote-view';
 import { SignForm } from './SignForm';
 
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: { absolute: 'Your insulation quote' },
+  title: { absolute: 'Your home comfort proposal' },
   robots: { index: false, follow: false },
 };
 
@@ -73,6 +74,7 @@ export default async function QuotePage({ params }: { params: Promise<{ token: s
         title={`Thank you${quote.signer_name ? `, ${quote.signer_name}` : ''}!`}
         action={<PdfLink href={pdfHref}>Download your signed quote (PDF)</PdfLink>}
         aside={contacts}
+        art={<ThanksArt />}
       >
         <p>Your quote was signed{quote.signed_at ? ` on ${longDate(quote.signed_at, documentTimeZone(doc))}` : ''}.</p>
         {quote.signed_tier ? <SignedSummary tier={quote.signed_tier} label={opt?.label ?? null} price={signedPrice} cents={legacy} /> : null}
@@ -113,7 +115,7 @@ export default async function QuotePage({ params }: { params: Promise<{ token: s
     );
   }
 
-  await recordView(createAdminClient(), quote);
+  const [, wisetackLink] = await Promise.all([recordView(createAdminClient(), quote), getWisetackLink()]);
 
   const options: QuoteOptionView[] = doc.options.map((o) => ({
     tier: o.tier,
@@ -136,6 +138,7 @@ export default async function QuotePage({ params }: { params: Promise<{ token: s
       validUntil={doc.validUntil}
       consentText={consentFor(doc)}
       centsInSentences={legacy}
+      wisetackLink={wisetackLink}
       intro={<QuoteIntro doc={doc} />}
       contacts={contacts}
       contactsAside={<ContactCard estimator={doc.estimator} branding={doc.branding} headingId="contact-heading-aside" />}

@@ -79,8 +79,10 @@ import {
 } from '@/components/daymark';
 import { ACCESS_LABELS, num } from '@/lib/format';
 import { CONTRAST_PAIRS, contrastRatio, pairApplies, parseColor, type RegisterName, type ThemeName } from '@/lib/design/contrast';
-import { WORK_SPOTS } from '@/lib/jobs/workSpots';
-import { HouseDrawing } from '@/app/crew/HouseDrawing';
+import { SPOT_LABELS, WORK_SPOTS } from '@/lib/jobs/workSpots';
+import { HouseDrawing } from '@/components/house/HouseDrawing';
+import { HouseLegend } from '@/components/house/HouseLegend';
+import type { LegendChip } from '@/lib/house/markers';
 
 export interface DesignSamples {
   floor: string;
@@ -149,14 +151,18 @@ const TOKEN_GROUPS: { title: string; tokens: [string, string][] }[] = [
     ],
   },
   {
-    title: 'Tech sheet',
+    title: 'Tech sheet and customer proposal',
     tokens: [
-      ['band', 'Crew job sheet header band'],
+      ['band', 'The header band (crew job sheet, customer quote, printed proposal); the house\'s markers'],
       ['band-2', 'Band, its darkest'],
       ['band-glow', 'Band, where it glows'],
       ['on-band', 'Text and marker numbers on the band'],
       ['on-band-2', 'Secondary text on the band'],
       ['band-chip', 'Legend chips on the band'],
+      ['focus-on-band', 'The focus ring on the band (band-bg, band-zone): the masthead, the options on the desktop band'],
+      ['brand-lime', 'Koala lime: the customer pages\' number badges (legend and list), never the hi-vis action colour'],
+      ['on-brand-lime', 'The number on a Koala lime badge'],
+      ['brand-lime-edge', 'A Koala lime badge\'s edge: none (the fill) but ink in Sun+'],
       ['save', 'Rebates and savings'],
     ],
   },
@@ -164,6 +170,12 @@ const TOKEN_GROUPS: { title: string; tokens: [string, string][] }[] = [
 
 /** One marker on every spot of the tech sheet's house (lib/jobs/workSpots.ts), numbered in order. */
 const HOUSE_SAMPLE = WORK_SPOTS.map((spot, i) => ({ n: i + 1, spot, slot: 0 }));
+/** The legend of a few of them, and a line on no spot (an outlined number). */
+const HOUSE_LEGEND: LegendChip[] = [
+  { key: 'spot:attic', numbers: [1, 2], label: SPOT_LABELS.attic, drawn: true },
+  { key: 'spot:air_sealing', numbers: [3], label: SPOT_LABELS.air_sealing, drawn: true },
+  { key: 'other', numbers: [4], label: 'Shop office', drawn: false },
+];
 
 const ROOF_LINES: [string, string, boolean?][] = [
   ['e-ridge', 'Ridge'],
@@ -784,13 +796,22 @@ export function DesignSheet({ samples }: { samples: DesignSamples }) {
         </section>
 
         <section id="tech-sheet" className="space-y-4">
-          <SectionHead>Tech sheet house</SectionHead>
+          <SectionHead>The house (tech sheet and customer proposal)</SectionHead>
           <p className="text-ink-2">
-            The crew job screen&rsquo;s drawing (--house-* tokens, the same in every theme, on its own light plate) with a marker on every spot a line of work can have. Each marker
-            takes the band&rsquo;s colours, and turns hi-vis while its line on the work order is pointed at.
+            The drawing (components/house: --house-* tokens, the same in every theme, on its own light plate) with a marker on every spot a line of work can have. Each marker
+            takes the band&rsquo;s colours and stands out while its line is pointed at: hi-vis on the crew&rsquo;s tech sheet (3 below), the band&rsquo;s colours turned over
+            on the customer&rsquo;s quote (hotLook band, 5 below). The band behind it is the band-bg utility; what sits on the band&rsquo;s green elsewhere (the quote
+            pages&rsquo; masthead) is a band-zone: the focus ring there is --focus-on-band, and both print as on screen. The number badges come in two tones: hi-vis on the crew&rsquo;s sheet,
+            Koala lime with a dark number (--brand-lime, tone lime: the approved design&rsquo;s brand green, printed as on screen) on the customer&rsquo;s quote and the printed proposal,
+            whose one hi-vis element is the sign button.
           </p>
-          <div className="max-w-2xl rounded-plate p-4" style={{ background: 'var(--band)' }}>
+          <div className="band-bg max-w-2xl rounded-plate p-4">
             <HouseDrawing markers={HOUSE_SAMPLE} hot={3} />
+            <div className="mt-4">
+              <HouseDrawing markers={HOUSE_SAMPLE} hot={5} hotLook="band" />
+            </div>
+            <HouseLegend legend={HOUSE_LEGEND} />
+            <HouseLegend legend={HOUSE_LEGEND} tone="lime" />
           </div>
         </section>
 

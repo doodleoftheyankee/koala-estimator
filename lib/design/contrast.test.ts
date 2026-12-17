@@ -95,6 +95,18 @@ describe('Daymark tokens in app/globals.css', () => {
     expect(QUIET['main-keel']).toBe('0 0 #0000');
   });
 
+  it('has Koala lime for the customer pages\' number badges (the approved proposal design), its own colour, never the hi-vis action colour', () => {
+    expect(GLOBAL['brand-lime']).toBe('#94c83d');
+    expect(GLOBAL['on-brand-lime']).toBe('#14230b');
+    for (const t of [DAY, NIGHT, SUN]) expect(t.hivis).not.toBe(GLOBAL['brand-lime']);
+    // An edge only where contrast is at its most: Sun+ draws one in ink; Day and Night none (the edge is the fill).
+    expect(DAY['brand-lime-edge']).toBe('#94c83d');
+    expect(NIGHT['brand-lime-edge']).toBe('#94c83d');
+    expect(SUN['brand-lime-edge']).toBe('#000000');
+    expect(css).toMatch(/--color-brand-lime:\s*var\(--brand-lime\)/);
+    expect(css).toMatch(/--color-on-brand-lime:\s*var\(--on-brand-lime\)/);
+  });
+
   it('has room for big targets: 56px controls and 64px primary actions in the field', () => {
     expect(GLOBAL['ctl-h']).toBe('56px');
     expect(GLOBAL['ctl-h-go']).toBe('64px');

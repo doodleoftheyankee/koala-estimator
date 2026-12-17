@@ -5,6 +5,7 @@ import { cache } from 'react';
 import { findQuoteByToken } from '@/lib/quotes/lookup';
 import type { Branding } from '@/lib/quotes/model';
 import { loadQuoteSettings } from '@/lib/quotes/settings';
+import { WISETACK_SETTING, wisetackLinkOf } from '@/lib/quotes/wisetack';
 import { createAdminClient } from '@/lib/supabase/admin';
 
 /** The quote for a URL token, or null when there is none. Throws when the lookup fails. */
@@ -38,3 +39,19 @@ export async function getMastheadBranding(token: string): Promise<Branding | nul
   }
   return getSettingsBranding();
 }
+
+/**
+ * The franchise's Wisetack link (its business settings, lib/quotes/wisetack.ts), read live for an open
+ * quote: it is a link, never part of the quote. Null when none is set, when it is not an https://
+ * address, or when the settings cannot be read (the quote shows no button; nothing else changes).
+ */
+export const getWisetackLink = cache(async (): Promise<string | null> => {
+  try {
+    const { data, error } = await createAdminClient().from('app_settings').select('value').eq('key', WISETACK_SETTING).maybeSingle();
+    if (error) throw new Error(error.message);
+    return wisetackLinkOf(data?.value);
+  } catch (e) {
+    console.error('[quote page] loading the Wisetack link failed', e instanceof Error ? e.message : e);
+    return null;
+  }
+});

@@ -24,8 +24,6 @@ import {
   askOnArrival,
   isWorkDone,
   jobTruckLoad,
-  numberRuns,
-  runsInWords,
   safetyRules,
   sheetHeader,
   spotMarkers,
@@ -40,17 +38,19 @@ import {
   type WorkNote,
   type WorkTicks,
 } from '@/lib/jobs/techSheet';
-import { PLACE_LABELS, SPOT_LABELS } from '@/lib/jobs/workSpots';
+import { KOALA_LOGO_SRC } from '@/lib/brand';
+import { houseLegend } from '@/lib/house/markers';
 import { formatMoney } from '@/lib/format';
 import { buttonClass, Check, cx, HardHat, Icon, MapPin, Minus, Phone, SignLabel, Tag, TriangleAlert, Truck, Wind } from '@/components/daymark';
 import { PartCount } from './CrewAppointments';
 import { CrewNotesBlock, hasNotes } from './CrewNotes';
-import { HouseDrawing } from './HouseDrawing';
+import { HouseDrawing } from '@/components/house/HouseDrawing';
+import { HouseLegend, NumberBadge } from '@/components/house/HouseLegend';
 import { CheckRow } from './LoadList';
 import { SignedPriceCard, SoldScopeCard } from './SoldPrices';
 
-/** The Koala Insulation logo (public/brand/koala-logo.png): replace that one file to change it everywhere. */
-export const LOGO_SRC = '/brand/koala-logo.png';
+/** The Koala Insulation logo (lib/brand.ts): replace public/brand/koala-logo.png to change it everywhere. */
+export const LOGO_SRC = KOALA_LOGO_SRC;
 
 /** The width from which the work order sits beside the job (Tailwind's lg). */
 const WIDE = '(min-width: 64rem)';
@@ -151,24 +151,6 @@ export function TechSheetView({
 
 const BAND_STYLE = { background: 'radial-gradient(120% 80% at 85% 0%, var(--band-glow) 0%, var(--band) 55%, var(--band-2) 100%)' };
 
-/** A number in a hi-vis circle, as on the drawing; a run of numbers ("1–12") in a pill of the same. */
-function NumberBadge({ n, to = n, outline = false, size = 30 }: { n: number; to?: number; outline?: boolean; size?: number }) {
-  const run = to !== n;
-  return (
-    <span
-      aria-hidden="true"
-      className={cx(
-        'gauge-m inline-flex shrink-0 items-center justify-center rounded-full border-solid text-[16px]',
-        run && 'px-2 whitespace-nowrap',
-        outline ? 'border-2 border-on-band-2 text-on-band' : 'border-2 border-hivis-edge bg-hivis text-on-hivis',
-      )}
-      style={run ? { minWidth: size, height: size } : { width: size, height: size }}
-    >
-      {run ? `${n}–${to}` : n}
-    </span>
-  );
-}
-
 /** A line a change order took off: no number (the lines to do run on without a gap), a grey struck mark in its place. */
 function StruckMark() {
   return (
@@ -189,22 +171,9 @@ export function SheetBand({
   markers: ReturnType<typeof spotMarkers>;
   hot?: number | null;
 }) {
-  const onDrawing = new Set(markers.map((m) => m.n));
   // A spot once, with the numbers of every line on it ("1 2 Attic insulation"); a line off the drawing on
-  // its own. The spot's name says what the work is ("Attic insulation") only when it says every line's on
-  // it; else the place ("Attic": taking the old insulation out, sealing ducts there).
-  const legend: Array<{ key: string; numbers: number[]; label: string; drawn: boolean }> = [];
-  for (const i of items) {
-    const n = i.n;
-    if (i.struck || n === null) continue;
-    const drawn = onDrawing.has(n) && i.spot !== null;
-    const same = drawn ? legend.find((l) => l.drawn && l.key === `spot:${i.spot}`) : undefined;
-    const label = drawn && i.spot ? (i.spotName === SPOT_LABELS[i.spot] ? SPOT_LABELS[i.spot] : PLACE_LABELS[i.spot]) : i.title;
-    if (same) {
-      same.numbers.push(n);
-      if (label !== same.label) same.label = PLACE_LABELS[i.spot!];
-    } else legend.push({ key: drawn ? `spot:${i.spot}` : i.key, numbers: [n], label, drawn });
-  }
+  // its own (lib/house/markers.ts houseLegend).
+  const legend = houseLegend(items, markers);
   return (
     // A section named by its heading, not a header: the job screen's Back bar is its one banner.
     <section aria-labelledby="sheet-title" className="px-4 pt-5 pb-6 text-on-band lg:px-6" style={BAND_STYLE} data-testid="sheet-band">
@@ -233,26 +202,7 @@ export function SheetBand({
         {markers.length ? (
           <div className="mt-5 lg:mt-0">
             <HouseDrawing markers={markers} hot={hot} />
-            <ul className="mt-3.5 flex flex-wrap gap-2" aria-label="Where the work is">
-              {legend.map((l) => {
-                const runs = numberRuns(l.numbers);
-                return (
-                  // Soft corners, not a full round: a pill on one row, never a circle round a chip that wraps.
-                  <li key={l.key} className="flex max-w-full items-center gap-2 rounded-sheet bg-band-chip py-1.5 pr-3 pl-1.5 text-[15px] font-semibold text-on-band" data-legend={l.numbers.join(',')}>
-                    {/* The numbers in a column of their own, four badges wide at most, wrapping: the name keeps the rest of the chip. */}
-                    <span className="flex max-w-[7.25rem] shrink-0 flex-wrap gap-1" data-legend-numbers>
-                      {runs.map((r) => (
-                        <NumberBadge key={r.from} n={r.from} to={r.to} outline={!l.drawn} size={26} />
-                      ))}
-                    </span>
-                    {/* The numbers read aloud, one or several: the drawing is hidden, the legend is what ties a number to its place. */}
-                    <span className="sr-only">{runsInWords(runs)}: </span>
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{l.label}</span>
-                    {l.drawn ? null : <span className="sr-only">(not on the drawing)</span>}
-                  </li>
-                );
-              })}
-            </ul>
+            <HouseLegend legend={legend} />
           </div>
         ) : null}
       </div>

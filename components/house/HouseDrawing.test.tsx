@@ -1,6 +1,6 @@
-// The field tech sheet's house drawing (app/crew/HouseDrawing.tsx): every marker is read against the
-// numbered work order, so no marker may cover another's number or run off the drawing, however many
-// lines sit on one spot. Read from the drawing as it renders (the circles' centres), made-up jobs only.
+// The house drawing (components/house/HouseDrawing.tsx: the crew's tech sheet and the customer's
+// proposal): every marker is read against a numbered list, so no marker may cover another's number or
+// run off the drawing, however many lines sit on one spot. Read from the drawing as it renders (the circles' centres), made-up jobs only.
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
@@ -90,5 +90,30 @@ describe('the markers on the house', () => {
         expect(ends.some(([x, y]) => p.leader![2] === x && p.leader![3] === y), `${spot} marker ${p.n}'s leader ends on the spot`).toBe(true);
       }
     }
+  });
+});
+
+describe('the marker whose line is pointed at (hot)', () => {
+  const markers: Marker[] = [
+    { n: 1, spot: 'attic', slot: 0 },
+    { n: 2, spot: 'rim_joist', slot: 0 },
+  ];
+  const marker = (html: string, n: number) => new RegExp(`<g data-marker="${n}"[^>]*>(.*?)</g>`).exec(html)![0];
+
+  it("on the crew's tech sheet: hi-vis", () => {
+    const html = renderToStaticMarkup(createElement(HouseDrawing, { markers, hot: 2 }));
+    expect(marker(html, 2)).toContain('data-hot="true"');
+    expect(marker(html, 2)).toContain('fill:var(--hivis)');
+    expect(marker(html, 1)).toContain('fill:var(--band)');
+  });
+
+  it("on the customer's pages (one hi-vis element, the sign button): the band's colours turned over, never hi-vis", () => {
+    const html = renderToStaticMarkup(createElement(HouseDrawing, { markers, hot: 2, hotLook: 'band' }));
+    const hot = marker(html, 2);
+    expect(hot).toContain('data-hot="true"');
+    expect(hot).not.toContain('hivis');
+    expect(hot).toMatch(/<circle[^>]*style="fill:var\(--on-band\);stroke:var\(--band\)/);
+    expect(hot).toMatch(/<text[^>]*style="fill:var\(--band\)/);
+    expect(marker(html, 1)).toMatch(/<circle[^>]*style="fill:var\(--band\);stroke:var\(--on-band\)/);
   });
 });

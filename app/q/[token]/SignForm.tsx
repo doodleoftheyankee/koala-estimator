@@ -1,21 +1,35 @@
 'use client';
 
-// The open quote: choose an option, see what it covers, and e-sign. Works with a finger on a phone.
+// The open quote: choose an option, see what it covers on the house, and e-sign. Works with a finger
+// on a phone. The proposal design the owner approved (Dec 2026): the eucalyptus band with the title,
+// the house drawing with a numbered marker on each spot of the chosen option's work and its legend,
+// and (on desktops) the options beside the drawing; then, on the paper, "What we'll do in your home"
+// (the chosen option's lines, numbered like the drawing, at the quote's prices, and its total), the
+// financing box, the notes and terms, and the signing form.
 //
-// Quiet register (the layout sets it). The chosen option gets the pale hi-vis wash with an ink
-// edge; the ONE hi-vis element on the page is "Review and sign" in the sign bar (a fixed bar on
-// phones, a sticky card beside the quote on desktops). The signing form itself is unchanged in
-// law: the same fields, the same consent text and the same submission.
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+// Quiet register (the layout sets it). The chosen option gets the pale hi-vis wash with an ink edge;
+// the ONE hi-vis element on the page is "Review and sign" in the sign bar (a fixed bar on phones, a
+// sticky card beside the quote on desktops): the drawing's markers take the band's colours, the
+// legend's and the list's numbers Koala lime with a dark number (--brand-lime, as the approved design
+// draws them: the brand's green, not hi-vis), and a line pointed at (or reached with Tab) lights its
+// marker in the band's colours turned over.
+// The signing form itself is unchanged in law: the same fields, the same consent text and the same
+// submission. Every word and figure is the quote's own (hard rule 1); the Wisetack button
+// is a link only, shown on an open quote when the franchise has set one, and adds no figure.
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Banner } from '@/components/daymark/Banner';
-import { Button } from '@/components/daymark/Button';
+import { Button, buttonClass } from '@/components/daymark/Button';
 import { CHOSEN_STYLE, RadioDot, onRovingKeys } from '@/components/daymark/chosen';
 import { cx } from '@/components/daymark/cx';
 import { Field, Input } from '@/components/daymark/Form';
 import { SignLabel } from '@/components/daymark/Gauge';
-import { Check, CircleCheck, Icon, Info, Signature, Star } from '@/components/daymark/icons';
+import { Check, CircleCheck, ExternalLink, Icon, Info, Signature, Star } from '@/components/daymark/icons';
+import { HouseDrawing } from '@/components/house/HouseDrawing';
+import { HouseLegend, NumberBadge } from '@/components/house/HouseLegend';
+import { drawingSentence } from '@/lib/house/markers';
 import type { Tier } from '@/lib/pricing';
-import { ClosedState, PAGE, SectionTitle, TWO_COLUMNS, SignedSummary, PdfLink } from './parts';
+import { quoteHouse, type QuoteWorkLine } from '@/lib/quotes/workLines';
+import { ClosedState, PAGE, SectionTitle, SHEET, TWO_COLUMNS, SignedSummary, PdfLink, ThanksArt } from './parts';
 import { price, priceExact, shortDate, tierName, type QuoteOptionView } from './quote-view';
 
 const reducedMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -161,20 +175,15 @@ export const CHOSEN_CARD_STYLE: CSSProperties = {
 const rovingIndex = (on: boolean, i: number, anyOn: boolean) => (on || (!anyOn && i === 0) ? 0 : -1);
 
 /**
- * The options as cards: stacked rows on phones (long names and the price line up), three across
- * from 640px. The chosen one gets the wash and an ink edge (CHOSEN_CARD_STYLE, set inline so no
- * class can remove the edge); the quote's recommended option carries an ink "Recommended" tag.
+ * The options as cards, one above the other (beside the drawing on desktops): the tier, the option's
+ * name, its price, and what it includes. The chosen one gets the wash and an ink edge
+ * (CHOSEN_CARD_STYLE, set inline so no class can remove the edge); the quote's recommended option
+ * carries an ink "Recommended" tag. A radio group: arrow keys move the choice, Tab leaves it.
  */
 function OptionCards({ options, value, recommendedTier, onChange }: { options: QuoteOptionView[]; value: Tier | null; recommendedTier: Tier | null; onChange: (t: Tier) => void }) {
   const anyOn = options.some((o) => o.tier === value);
-  const anyRec = options.some((o) => o.tier === recommendedTier);
   return (
-    <div
-      role="radiogroup"
-      aria-labelledby="options-heading"
-      onKeyDown={(e) => onRovingKeys(e)}
-      className={cx('mt-6 grid gap-4', options.length === 3 && 'sm:grid-cols-3', options.length === 2 && 'sm:grid-cols-2')}
-    >
+    <div role="radiogroup" aria-labelledby="options-heading" onKeyDown={(e) => onRovingKeys(e)} className="mt-5 grid gap-4">
       {options.map((o, i) => {
         const on = o.tier === value;
         const rec = o.tier === recommendedTier;
@@ -187,29 +196,39 @@ function OptionCards({ options, value, recommendedTier, onChange }: { options: Q
             tabIndex={rovingIndex(on, i, anyOn)}
             onClick={() => onChange(o.tier)}
             style={on ? CHOSEN_CARD_STYLE : undefined}
+            data-tier={o.tier}
             className={cx(
-              'relative flex w-full flex-col justify-start rounded-plate border-[length:var(--bw)] border-solid px-4 pb-4 text-left text-ink transition-colors duration-[var(--t-quick)]',
-              // Room for the Recommended tag; side by side, every card starts at the same height.
-              rec ? 'pt-6' : anyRec ? 'pt-4 sm:pt-6' : 'pt-4',
-              !on && 'border-edge bg-surface hover:bg-sunken',
+              'relative flex w-full min-w-0 flex-col rounded-[18px] border-[length:var(--bw)] border-solid px-4 pb-4 text-left text-ink transition-colors duration-[var(--t-quick)] sm:px-5',
+              rec ? 'pt-6' : 'pt-4',
+              !on && 'border-line bg-surface hover:bg-sunken',
             )}
           >
-            <span className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)]">
-              <span className="col-start-1 row-span-2 row-start-1 sm:row-span-1">
+            {rec ? (
+              <span className="sign-label absolute -top-3 left-4 inline-flex h-6 items-center gap-1.5 rounded-tag bg-ink px-2.5 text-on-ink [--sign-size:11px] sm:left-5">
+                <Icon icon={Star} size="xs" />
+                Recommended
+              </span>
+            ) : null}
+            <span className="flex items-start gap-3">
+              <span className="mt-0.5">
                 <RadioDot on={on} />
               </span>
-              <span className="sign-label col-start-2 row-start-1 text-ink-2">{tierName(o.tier)}</span>
-              {rec ? (
-                <span className="sign-label absolute -top-3 left-4 inline-flex h-6 items-center gap-1.5 rounded-tag bg-ink px-2.5 text-on-ink [--sign-size:11px]">
-                  <Icon icon={Star} size="xs" />
-                  Recommended
-                </span>
-              ) : null}
-              <span className="col-start-2 row-start-2 text-[16px] leading-snug font-bold sm:col-span-2 sm:col-start-1 sm:row-start-3 sm:mt-1">{o.label}</span>
-              <span className="gauge col-start-3 row-span-2 row-start-1 text-right text-[34px] sm:col-span-2 sm:col-start-1 sm:row-span-1 sm:row-start-2 sm:mt-2 sm:text-left sm:text-[40px]">
-                {price(o.price)}
+              <span className="min-w-0 flex-1">
+                <span className="sign-label block text-ink-2">{tierName(o.tier)}</span>
+                <span className="mt-1 block text-[17px] leading-snug font-extrabold [overflow-wrap:anywhere]">{o.label}</span>
               </span>
+              <span className="gauge shrink-0 text-right text-[36px] sm:text-[40px]">{price(o.price)}</span>
             </span>
+            {o.bullets.length ? (
+              <span className="mt-3 block space-y-1.5 border-t border-solid border-line pt-3">
+                {o.bullets.map((b, k) => (
+                  <span key={k} className="flex gap-2 text-[15px] leading-snug font-semibold text-ink-2">
+                    <Icon icon={Check} size="xs" className="mt-0.5 text-ok" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{b}</span>
+                  </span>
+                ))}
+              </span>
+            ) : null}
           </button>
         );
       })}
@@ -217,77 +236,120 @@ function OptionCards({ options, value, recommendedTier, onChange }: { options: Q
   );
 }
 
-/** The chosen option in full: what's included, what the price covers, and its total. */
-function ChosenDetail({ option }: { option: QuoteOptionView }) {
-  const fin = option.financing;
+/**
+ * "What we'll do in your home": the chosen option's lines as the quote lists them, the same words and
+ * prices in the same order, each line of work numbered like its marker on the drawing (a line on no
+ * spot keeps its number); a job line (travel, a minimum, a price change) has none. Then the option's
+ * total, which is its price. A line with a marker lights it up on the drawing while the line is pointed
+ * at or has the keyboard's focus (the approved design: the house is the list's table of contents).
+ */
+function WorkList({
+  option,
+  lines,
+  drawing,
+  drawn,
+  hot,
+  onHot,
+}: {
+  option: QuoteOptionView;
+  lines: readonly QuoteWorkLine[];
+  /** The sentence about the drawing (lib/house/markers.ts drawingSentence), or none. */
+  drawing: string | null;
+  /** The numbers with a marker on the drawing. */
+  drawn: ReadonlySet<number>;
+  hot: number | null;
+  onHot: (n: number | null) => void;
+}) {
   return (
-    <div className="plate mt-4 overflow-hidden">
-      <div className="p-4 sm:p-5">
-        <SignLabel>{tierName(option.tier)} · Your choice</SignLabel>
-        <h3 className="mt-2 text-[24px] leading-tight font-extrabold text-ink">{option.label}</h3>
-        <div className="mt-4 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-          <span className="gauge text-[60px] text-ink sm:text-[64px]">{price(option.price)}</span>
-          {fin ? (
-            <p className="text-right text-[15px] leading-snug font-semibold text-ink-2">
-              or about
-              <span className="gauge-m block text-[26px] text-ink">
-                {fin.monthly}/mo<sup aria-hidden>1</sup>
-              </span>
-              for {fin.termMonths} months
-            </p>
-          ) : null}
-        </div>
-        {option.bullets.length ? (
-          <ul aria-label="What’s included" className="mt-5 space-y-2.5">
-            {option.bullets.map((b, i) => (
-              <li key={i} className="flex gap-2.5 text-[16.5px] leading-snug font-semibold text-ink">
-                <Icon icon={Check} size="s" className="mt-0.5 text-ok" />
-                <span>{b}</span>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-      {option.items.length ? (
-        <table className="w-full border-t-[length:var(--bw)] border-solid border-edge text-left">
-          <caption className="sr-only">What the price covers</caption>
-          <thead className="sr-only">
-            <tr>
-              <th scope="col">Work</th>
-              <th scope="col">Price</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-line">
-            {option.items.map((it, i) => (
-              <tr key={i} className="align-top">
-                <td className="py-3 pr-2 pl-4 sm:pl-5">
-                  {it.areaName ? (
-                    <SignLabel size={11} tone="ink-3">
-                      {it.areaName}
+    <section aria-labelledby="work-heading" data-testid="work-list" data-tier={option.tier}>
+      <SectionTitle id="work-heading">What we&rsquo;ll do in your home</SectionTitle>
+      <p className="mt-1.5 text-[16px] leading-snug font-medium text-ink-2">
+        {tierName(option.tier)}: {option.label}.{drawing ? ` ${drawing}` : null}
+      </p>
+      {lines.length ? (
+        <ul aria-label="What the price covers" className="mt-4 divide-y divide-line border-y border-solid border-line">
+          {lines.map((l) => {
+            const marked = l.n !== null && drawn.has(l.n);
+            const lit = marked && hot === l.n;
+            const on = () => (marked ? onHot(l.n) : undefined);
+            const off = () => (marked ? onHot(null) : undefined);
+            return (
+              <li
+                key={l.key}
+                className={cx('grid grid-cols-[30px_minmax(0,1fr)_auto] items-start gap-x-3 py-3.5 transition-colors duration-[var(--t-quick)]', lit && 'bg-sunken')}
+                data-line={l.key}
+                data-n={l.n ?? undefined}
+                data-spot={l.spot ?? ''}
+                data-hot={lit ? 'true' : undefined}
+                tabIndex={marked ? 0 : undefined}
+                onPointerEnter={on}
+                onPointerLeave={off}
+                onFocus={on}
+                onBlur={off}
+              >
+                {l.n !== null ? <NumberBadge n={l.n} tone="lime" size={30} /> : <span aria-hidden />}
+                <span className="min-w-0">
+                  {l.n !== null ? <span className="sr-only">{l.n}. </span> : null}
+                  {l.area ? (
+                    <SignLabel size={11} tone="ink-3" className="[overflow-wrap:anywhere]">
+                      {l.area}
                     </SignLabel>
                   ) : null}
-                  <span className={cx('block text-[16px] leading-snug font-semibold text-ink', it.areaName && 'mt-1')}>{it.description}</span>
-                </td>
-                <td className="gauge-m py-3 pr-4 pl-2 text-right text-[20px] whitespace-nowrap text-ink sm:pr-5">{price(it.price)}</td>
-              </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr className="border-t-[length:var(--bw-x)] border-solid border-rule bg-sunken">
-              <th scope="row" className="py-3.5 pr-2 pl-4 text-[17px] font-extrabold text-ink sm:pl-5">
-                Total
-              </th>
-              <td className="gauge-m py-3.5 pr-4 pl-2 text-right text-[26px] whitespace-nowrap text-ink sm:pr-5">{price(option.price)}</td>
-            </tr>
-          </tfoot>
-        </table>
+                  <span className={cx('block text-[16.5px] leading-snug font-semibold [overflow-wrap:anywhere] text-ink', l.area && 'mt-1')}>{l.description}</span>
+                </span>
+                <span className={cx('gauge-m pt-0.5 text-right text-[21px] whitespace-nowrap', l.price < 0 ? 'text-save' : 'text-ink')}>{price(l.price)}</span>
+              </li>
+            );
+          })}
+        </ul>
       ) : null}
+      <div className="flex items-baseline justify-between gap-3 px-1 pt-4" data-testid="work-total">
+        <span className="text-[18px] font-extrabold text-ink">Total</span>
+        <span className="gauge text-[40px] text-ink">{price(option.price)}</span>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Financing: the quote's own figures when the chosen option carries them (the monthly figure its
+ * financing line states, its term, and that line word for word: never a rate, term or disclosure of
+ * the page's own), and the franchise's "Check your rate with Wisetack" link when it has set one (a
+ * link only; it adds no figure). With neither, nothing.
+ */
+function FinancingCard({ option, wisetackLink }: { option: QuoteOptionView; wisetackLink: string | null }) {
+  const fin = option.financing;
+  if (!fin && !wisetackLink) return null;
+  return (
+    <section aria-labelledby="financing-heading" className="rounded-[20px] bg-sunken p-5" data-testid="financing">
+      <h2 id="financing-heading" className="text-[19px] leading-tight font-extrabold text-save">
+        Financing
+      </h2>
       {fin ? (
-        <p className="border-t-[length:var(--bw)] border-solid border-line px-4 py-3 text-[15px] leading-snug font-medium text-ink-2 sm:px-5">
-          <sup aria-hidden>1</sup> {fin.line}
-        </p>
+        <>
+          {/* The page's own sentence, as it always read: "or about $X/mo¹ for N months", the disclosure its footnote ¹. */}
+          <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-[17px] font-semibold text-ink">
+            <span>or about</span>
+            <span className="gauge-m text-[30px]">
+              {fin.monthly}/mo<sup aria-hidden>1</sup>
+            </span>
+            <span>for {fin.termMonths} months</span>
+          </p>
+          <p className="mt-2 text-[15px] leading-snug font-medium text-ink-2" data-testid="financing-line">
+            <sup aria-hidden>1</sup> {fin.line}
+          </p>
+        </>
+      ) : (
+        <p className="mt-2 text-[17px] leading-snug font-semibold text-ink">Prefer to pay over time? See what Wisetack can offer you.</p>
+      )}
+      {wisetackLink ? (
+        <a href={wisetackLink} target="_blank" rel="noopener noreferrer" className={buttonClass({ variant: 'secondary', block: true }, 'mt-4 no-underline')} data-testid="wisetack-link">
+          Check your rate with Wisetack
+          <Icon icon={ExternalLink} size="s" />
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
       ) : null}
-    </div>
+    </section>
   );
 }
 
@@ -303,7 +365,7 @@ function SignBar({ option, validUntil, hidden, onReview }: { option: QuoteOption
       className={cx(
         'z-30 bg-surface print:hidden',
         'max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:border-t-[length:var(--bw-x)] max-lg:border-solid max-lg:border-rule max-lg:px-4 max-lg:pt-3 max-lg:pb-[max(12px,var(--safe-bottom))] max-lg:transition-[translate,visibility] max-lg:duration-[var(--t-move)] max-lg:ease-[var(--ease)]',
-        'lg:plate lg:p-5',
+        'lg:rounded-[20px] lg:border lg:border-solid lg:border-line lg:bg-sunken lg:p-6',
         hidden && 'max-lg:invisible max-lg:translate-y-full',
       )}
     >
@@ -317,7 +379,7 @@ function SignBar({ option, validUntil, hidden, onReview }: { option: QuoteOption
           <p className="mt-2 text-[20px] leading-tight font-extrabold text-ink">
             {tierName(option.tier)}: {option.label}
           </p>
-          <span className="gauge mt-4 block text-[56px] text-ink">{price(option.price)}</span>
+          <span className="gauge mt-4 block text-[60px] text-ink">{price(option.price)}</span>
           {option.financing ? (
             <p className="mt-2 text-[15px] leading-snug font-semibold text-ink-2">
               or about {option.financing.monthly}/mo for {option.financing.termMonths} months
@@ -364,6 +426,7 @@ export function SignedThanks({
       title={`Thank you, ${name}!`}
       action={<PdfLink href={pdfHref}>Download your signed quote (PDF)</PdfLink>}
       aside={contacts}
+      art={<ThanksArt />}
     >
       <SignedSummary tier={option.tier} label={option.label} price={option.price} cents={centsInSentences} />
       <p>
@@ -384,6 +447,7 @@ export function SignForm({
   validUntil,
   consentText,
   centsInSentences = false,
+  wisetackLink = null,
   intro,
   contacts,
   contactsAside,
@@ -403,16 +467,20 @@ export function SignForm({
    * the accuracy round, which read that way (hard rule 1). New quotes read whole dollars (L8).
    */
   centsInSentences?: boolean;
-  /** Quote number, title, customer and the info tiles (server-rendered). */
+  /** The franchise's Wisetack link (its settings, read live; lib/quotes/wisetack.ts), or none. */
+  wisetackLink?: string | null;
+  /** Quote number, title, customer, dates and estimator, on the band (server-rendered). */
   intro: ReactNode;
   /** Who to ask (server-rendered), also shown once the quote is signed. */
   contacts: ReactNode;
   /** The same, for the desktop column beside the quote (its own heading id). */
   contactsAside?: ReactNode;
-  /** Notes, warranty and terms (server-rendered), between the options and the sign form. */
+  /** Notes, warranty and terms (server-rendered), between what the price covers and the sign form. */
   children?: ReactNode;
 }) {
   const [tier, setTier] = useState<Tier | null>(defaultTier);
+  // The line pointed at in "What we'll do in your home": its marker lights up on the drawing.
+  const [hot, setHot] = useState<number | null>(null);
   const [name, setName] = useState('');
   const [signature, setSignature] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
@@ -425,6 +493,8 @@ export function SignForm({
   const nameRef = useRef<HTMLInputElement>(null);
 
   const selected = options.find((o) => o.tier === tier) ?? null;
+  // The chosen option's lines on the house: the markers and the list follow the choice.
+  const house = useMemo(() => quoteHouse(selected?.items ?? []), [selected]);
   const nameOk = name.trim().length >= 2 && name.trim().length <= 100;
   const canSubmit = !!selected && nameOk && !!signature && consent && !busy;
 
@@ -501,82 +571,121 @@ export function SignForm({
           : null;
 
   return (
-    <main id="main" className={cx(PAGE, TWO_COLUMNS, 'pt-6 lg:pt-10')}>
-      <div className="min-w-0 space-y-10">
-        {intro}
-
-        <section ref={optionsRef} aria-labelledby="options-heading" className="scroll-mt-4">
-          <SectionTitle id="options-heading">{options.length > 1 ? 'Choose your option' : 'Your option'}</SectionTitle>
-          <OptionCards options={options} value={tier} recommendedTier={recommendedTier} onChange={setTier} />
-          {selected ? <ChosenDetail option={selected} /> : null}
-        </section>
-
-        {children}
-
-        <div className={contactsAside ? 'lg:hidden' : undefined}>{contacts}</div>
-
-        <section ref={signRef} id="sign" aria-labelledby="sign-heading" className="scroll-mt-4">
-          <SectionTitle id="sign-heading">Accept and sign</SectionTitle>
-          <div className="plate mt-5 p-4 sm:p-5">
-            {selected ? (
-              <div>
-                <p className="text-[17px] leading-snug font-medium text-ink">
-                  You are accepting{' '}
-                  <strong className="font-extrabold">
-                    {tierName(selected.tier)}: {selected.label}
-                  </strong>{' '}
-                  for <strong className="font-extrabold">{centsInSentences ? priceExact(selected.price) : price(selected.price)}</strong>.
-                </p>
-                {options.length > 1 ? (
-                  <Button variant="ghost" size="sm" onClick={changeOption} className="-mb-2 -ml-4 underline underline-offset-4">
-                    Change option
-                  </Button>
-                ) : null}
-              </div>
-            ) : (
-              <p className="text-[17px] font-medium text-ink">Choose an option above.</p>
-            )}
-            <div className="mt-5 space-y-5">
-              <Field label="Your full name">
-                <Input ref={nameRef} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" maxLength={100} placeholder="First and last name" />
-              </Field>
-              <div>
-                <span className="mb-1.5 block text-[16px] leading-snug font-bold text-ink">Your signature</span>
-                <SignaturePad onChange={setSignature} />
-              </div>
-              <label className="flex cursor-pointer items-start gap-3 rounded-control border-[length:var(--bw)] border-solid border-line bg-sunken p-3.5 text-[15.5px] leading-snug font-medium text-ink">
-                <input
-                  type="checkbox"
-                  checked={consent}
-                  onChange={(e) => setConsent(e.target.checked)}
-                  className="mt-0.5 h-6 w-6 shrink-0 cursor-pointer"
-                  style={{ accentColor: 'var(--ink)' }}
-                />
-                <span>{consentText}</span>
-              </label>
-              {error ? <Banner tone="bad">{error}</Banner> : null}
-              <div>
-                <Button variant="main" size="lg" block icon={busy ? undefined : Signature} disabled={!canSubmit} onClick={submit}>
-                  {busy ? 'Signing…' : selected ? `Sign and accept ${price(selected.price)}` : 'Sign and accept'}
-                </Button>
-                {!canSubmit && !busy && reason ? (
-                  <p className="mt-2.5 flex items-start gap-2 text-[15px] leading-snug font-semibold text-ink-2">
-                    <Icon icon={Info} size="s" className="mt-px" />
-                    {reason}
-                  </p>
-                ) : null}
-              </div>
+    <main id="main">
+      {/* The band. Phones: the title, then the house and its legend; the options follow on the paper.
+          Desktops: the title across, then the house and the options side by side, all on the band. */}
+      <div className="lg:band-bg">
+        <div className="lg:mx-auto lg:grid lg:max-w-6xl lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] lg:items-start lg:gap-x-10 lg:px-4 lg:pt-10 lg:pb-14">
+          <div className="band-bg px-4 pt-7 pb-8 text-on-band lg:contents" data-testid="proposal-band">
+            <div className="mx-auto max-w-2xl lg:col-span-2 lg:mx-0 lg:max-w-none">{intro}</div>
+            <div className="mx-auto mt-6 max-w-2xl lg:col-start-1 lg:row-start-2 lg:mx-0 lg:mt-9 lg:max-w-none" data-testid="proposal-house">
+              <HouseDrawing markers={house.markers} hot={hot} hotLook="band" />
+              {house.legend.length ? <HouseLegend legend={house.legend} tone="lime" /> : null}
             </div>
           </div>
-        </section>
-
-        {/* Room under the sign form for the phone's sign bar. */}
-        <div aria-hidden className="h-[calc(88px+var(--safe-bottom))] lg:hidden" />
+          <section
+            ref={optionsRef}
+            aria-labelledby="options-heading"
+            className="mx-auto max-w-2xl scroll-mt-4 px-4 pt-9 lg:col-start-2 lg:row-start-2 lg:mx-0 lg:mt-9 lg:max-w-none lg:px-0 lg:pt-0"
+          >
+            <h2 id="options-heading" className="text-[24px] leading-tight font-extrabold tracking-[-0.01em] text-ink lg:text-on-band">
+              {options.length > 1 ? 'Choose your option' : 'Your option'}
+            </h2>
+            <OptionCards
+              options={options}
+              value={tier}
+              recommendedTier={recommendedTier}
+              onChange={(t) => {
+                setTier(t);
+                setHot(null);
+              }}
+            />
+          </section>
+        </div>
       </div>
 
-      <div className="lg:sticky lg:top-6 lg:space-y-6">
-        {selected ? <SignBar option={selected} validUntil={validUntil} hidden={signInView} onReview={review} /> : null}
-        {contactsAside ? <div className="hidden lg:block">{contactsAside}</div> : null}
+      <div className={cx(PAGE, TWO_COLUMNS, 'pt-10 lg:pt-12')}>
+        <div className="min-w-0 space-y-10">
+          {selected ? (
+            <WorkList
+              option={selected}
+              lines={house.lines}
+              drawing={drawingSentence(house.lines, house.markers)}
+              drawn={new Set(house.markers.map((m) => m.n))}
+              hot={hot}
+              onHot={setHot}
+            />
+          ) : null}
+
+          {selected ? <FinancingCard option={selected} wisetackLink={wisetackLink} /> : null}
+
+          {children}
+
+          <div className={contactsAside ? 'lg:hidden' : undefined}>{contacts}</div>
+
+          <section ref={signRef} id="sign" aria-labelledby="sign-heading" className="scroll-mt-4">
+            <SectionTitle id="sign-heading">Accept and sign</SectionTitle>
+            <div className={cx(SHEET, 'mt-5 p-5')}>
+              {selected ? (
+                <div>
+                  <p className="text-[17px] leading-snug font-medium text-ink">
+                    You are accepting{' '}
+                    <strong className="font-extrabold">
+                      {tierName(selected.tier)}: {selected.label}
+                    </strong>{' '}
+                    for <strong className="font-extrabold">{centsInSentences ? priceExact(selected.price) : price(selected.price)}</strong>.
+                  </p>
+                  {options.length > 1 ? (
+                    <Button variant="ghost" size="sm" onClick={changeOption} className="-mb-2 -ml-4 underline underline-offset-4">
+                      Change option
+                    </Button>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-[17px] font-medium text-ink">Choose an option above.</p>
+              )}
+              <div className="mt-5 space-y-5">
+                <Field label="Your full name">
+                  <Input ref={nameRef} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" maxLength={100} placeholder="First and last name" />
+                </Field>
+                <div>
+                  <span className="mb-1.5 block text-[16px] leading-snug font-bold text-ink">Your signature</span>
+                  <SignaturePad onChange={setSignature} />
+                </div>
+                <label className="flex cursor-pointer items-start gap-3 rounded-control border-[length:var(--bw)] border-solid border-line bg-sunken p-3.5 text-[15.5px] leading-snug font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={consent}
+                    onChange={(e) => setConsent(e.target.checked)}
+                    className="mt-0.5 h-6 w-6 shrink-0 cursor-pointer"
+                    style={{ accentColor: 'var(--ink)' }}
+                  />
+                  <span>{consentText}</span>
+                </label>
+                {error ? <Banner tone="bad">{error}</Banner> : null}
+                <div>
+                  <Button variant="main" size="lg" block icon={busy ? undefined : Signature} disabled={!canSubmit} onClick={submit}>
+                    {busy ? 'Signing…' : selected ? `Sign and accept ${price(selected.price)}` : 'Sign and accept'}
+                  </Button>
+                  {!canSubmit && !busy && reason ? (
+                    <p className="mt-2.5 flex items-start gap-2 text-[15px] leading-snug font-semibold text-ink-2">
+                      <Icon icon={Info} size="s" className="mt-px" />
+                      {reason}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Room under the sign form for the phone's sign bar. */}
+          <div aria-hidden className="h-[calc(88px+var(--safe-bottom))] lg:hidden" />
+        </div>
+
+        <div className="lg:sticky lg:top-6 lg:space-y-6">
+          {selected ? <SignBar option={selected} validUntil={validUntil} hidden={signInView} onReview={review} /> : null}
+          {contactsAside ? <div className="hidden lg:block">{contactsAside}</div> : null}
+        </div>
       </div>
     </main>
   );

@@ -8,6 +8,7 @@ import 'server-only';
 // pages show what Koala last read, said plainly, and a job Koala read nothing for as before.
 import { z } from 'zod';
 import type { createClient } from '@/lib/supabase/server';
+import { scopeKey, type ScopeKind } from './print';
 import { PROPOSAL_SYNC_COLUMNS, parseProposalStatus, type ProposalStatus } from './status';
 
 type Db = Awaited<ReturnType<typeof createClient>>;
@@ -426,6 +427,27 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     };
   } catch (e) {
     return { ...empty, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+const takenOffRow = z.object({ proposal_id: bigId, line_no: z.coerce.number().int(), kind: z.enum(['removed', 'taken_off']) });
+
+/**
+ * What an accepted change order took off on a job, as the crew's scope view reads it
+ * (crew_serviceminder_scope_view kind; the owner and the office read every job whole): the lines of work
+ * removed and the change orders' take-off lines, by proposal and line (scopeKey). The printed proposal
+ * (lib/proposals/print.ts) crosses out exactly these, so the customer's paper and the crew's sheet never
+ * disagree. A read that fails is said, never guessed around.
+ */
+export async function loadJobTakenOff(db: Db, jobId: string): Promise<{ kinds: Map<string, ScopeKind>; error: string | null }> {
+  try {
+    const r = await db.from('crew_serviceminder_scope_view').select('proposal_id, line_no, kind').eq('job_id', jobId).in('kind', ['removed', 'taken_off']);
+    if (r.error) return { kinds: new Map(), error: r.error.message };
+    const rows = z.array(takenOffRow).safeParse(r.data ?? []);
+    if (!rows.success) return { kinds: new Map(), error: 'Unexpected proposal data from the server.' };
+    return { kinds: new Map(rows.data.map((x) => [scopeKey(x.proposal_id, x.line_no), x.kind])), error: null };
+  } catch (e) {
+    return { kinds: new Map(), error: e instanceof Error ? e.message : String(e) };
   }
 }
 

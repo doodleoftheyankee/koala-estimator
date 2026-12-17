@@ -81,6 +81,12 @@
   --on-band: #eef5ef;
   --on-band-2: #bcd2c4;
   --band-chip: #1f4039;
+  /* the focus ring on the band (band-bg, band-zone): the band's light text colour, so the ring shows on
+     the dark green where the ink ring would not */
+  --focus-on-band: #eef5ef;
+  /* the edge of a Koala lime number badge (--brand-lime): the fill itself (no edge) but in Sun+, where
+     it is ink */
+  --brand-lime-edge: #94c83d;
   --save: #22715f;
   /* shape */
   --bw: 2px;
@@ -139,6 +145,8 @@
     --on-band: #eef5ef;
     --on-band-2: #bcd2c4;
     --band-chip: #1f4039;
+    --focus-on-band: #d4f53c;
+    --brand-lime-edge: #94c83d;
     --save: #8fd4c2;
     --bw: 2px;
     --bw-x: 3px;
@@ -195,6 +203,8 @@
     --on-band: #eef5ef;
     --on-band-2: #bcd2c4;
     --band-chip: #1f4039;
+    --focus-on-band: #d4f53c;
+    --brand-lime-edge: #94c83d;
     --save: #8fd4c2;
     --bw: 2px;
     --bw-x: 3px;
@@ -231,6 +241,8 @@
     --on-band: #ffffff;
     --on-band-2: #ffffff;
     --band-chip: #000000;
+    --focus-on-band: #ffffff;
+    --brand-lime-edge: #000000;
     --save: #0d4d3f;
     --bw: 3px;
     --bw-x: 3px;
@@ -287,6 +299,8 @@
     --on-band: #ffffff;
     --on-band-2: #ffffff;
     --band-chip: #000000;
+    --focus-on-band: #ffffff;
+    --brand-lime-edge: #000000;
     --save: #0d4d3f;
     --bw: 3px;
     --bw-x: 3px;
@@ -319,7 +333,12 @@
   --on-frame: #ffffff;
   /* The field tech sheet's logo sits on white in every theme (the logo is drawn for white paper). */
   --logo-plate: #ffffff;
-  /* The tech sheet's house drawing (app/crew/HouseDrawing.tsx): an illustration, the same in every
+  /* Koala lime: the number badges of the customer's proposal (the legend's chips and the list's rows,
+     on the quote page and the printed proposal), as the approved design draws them, with a dark number.
+     The brand's green, never the hi-vis action colour (--hivis), which stays the sign button's alone. */
+  --brand-lime: #94c83d;
+  --on-brand-lime: #14230b;
+  /* The house drawing (components/house/HouseDrawing.tsx: the tech sheet and the customer's proposal): an illustration, the same in every
      theme, on its own light plate. Its markers take the band's colours (--band, --on-band, --hivis). */
   --house-sky-1: #e2f0e6;
   --house-sky-2: #f7fbf5;
@@ -489,6 +508,9 @@
   --color-band-chip: var(--band-chip);
   --color-save: var(--save);
   --color-logo-plate: var(--logo-plate);
+  --color-brand-lime: var(--brand-lime);
+  --color-on-brand-lime: var(--on-brand-lime);
+  --color-brand-lime-edge: var(--brand-lime-edge);
 
   --font-sans: var(--f-text);
   --font-text: var(--f-text);
@@ -643,6 +665,30 @@
   border: var(--bw) solid var(--edge);
   border-radius: var(--r-l);
 }
+@utility band-bg {
+  /* The eucalyptus band at the top of the customer's proposal and the crew's tech sheet: deep green,
+     glowing toward the top right. The same in every theme (its text is --on-band). What sits on it is a
+     band-zone (below): a focus ring that shows on it, and printed as on screen. */
+  background: radial-gradient(120% 90% at 85% 25%, var(--band-glow) 0%, var(--band) 55%, var(--band-2) 100%);
+  --focus: var(--focus-on-band);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+@utility band-zone {
+  /* Anything on the band's green (bg-band: the quote pages' masthead and the estimator's initials):
+     the focus ring in the band's light colour (the ink ring vanishes on the green), and its colours
+     printed as on screen even with the browser's "background graphics" off, so the band's light text
+     never prints light grey on white paper. */
+  --focus: var(--focus-on-band);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+@utility print-exact {
+  /* Printed as on screen even with the browser's "background graphics" off: the Koala lime number
+     badges of the customer's proposal, so their numbers never print dark on white with no badge. */
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
 @utility press {
   /* Pressable on a keel: drops onto it when tapped. Pair with shadow-keel-s / shadow-keel-go. */
   transition:
@@ -785,6 +831,76 @@ input[type='number']::-webkit-outer-spin-button {
     color: var(--ink);
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+}
+
+/* The printed ServiceMinder proposal (app/jobs/[id]/proposal): US Letter, half-inch margins, its
+   colours as on screen (the band, the house, the numbers), the app's menu and buttons left off
+   (print:hidden), and no line, total, footer, drawing or legend chip cut between two pages. */
+@page proposal-print {
+  size: letter;
+  margin: 0.5in;
+}
+
+@media print {
+  html:has(.proposal-print),
+  body:has(.proposal-print) {
+    background: #fff !important;
+  }
+  .proposal-print {
+    page: proposal-print;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .proposal-print .proposal-row,
+  .proposal-print .proposal-house > [data-testid='house-drawing'],
+  .proposal-print .proposal-house li {
+    break-inside: avoid;
+  }
+  /* A proposal's heading is never cut (its title and its "Proposal <number> · <date>" wrap onto two
+     lines of one block) and stays with its first line. */
+  .proposal-print .proposal-block > div:first-child {
+    break-inside: avoid;
+    break-after: avoid;
+  }
+  /* The band with the house is the cover (data-cover, app/jobs/[id]/proposal/cover.ts): the work starts
+     on the next page. The cover is one page whatever else the band holds (a legend of several rows, a
+     name or an address on two lines): it is no taller than the page inside its margins (10in), and the
+     drawing gives up height to the rest, keeping its proportions, centred, never under 2in. A band with
+     no house (no line names a spot on it) is a heading: the work follows it on the same page; one with a
+     legend too long for a cover is a heading too, its legend starting the next page (below). */
+  .proposal-print > header[data-cover] {
+    break-after: page;
+    display: flex;
+    flex-direction: column;
+    max-height: 10in;
+    container-type: inline-size;
+  }
+  .proposal-print > header[data-cover] > * {
+    flex-shrink: 0;
+  }
+  /* The drawing and its legend are the band's own items on paper: Chromium lays a column flexbox inside
+     another one out wrongly between pages (the last legend row pushed onto the work's page). */
+  .proposal-print > header[data-cover] > .proposal-house {
+    display: contents;
+  }
+  .proposal-print > header[data-cover] .proposal-house > [data-testid='house-drawing'] {
+    flex: 0 1 auto;
+    align-self: center;
+    width: auto;
+    max-width: 100%;
+    height: calc(100cqi * 430 / 620);
+    min-height: 2in;
+    margin-top: 1.5rem;
+  }
+  .proposal-print > header[data-cover] .proposal-house > ul {
+    flex-shrink: 0;
+  }
+  /* A legend too long for a cover beside a 2in drawing: the band is a heading, the drawing full size
+     on page 1, and the legend starts the next page whole (row by row only when it is longer than a
+     page), never a row or two of it left under the drawing; the work follows it. */
+  .proposal-print > header:not([data-cover]) .proposal-house > ul {
+    break-before: page;
   }
 }
 

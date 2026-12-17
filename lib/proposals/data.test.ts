@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
-const { loadJobSold, loadJobsSold } = await import('./data');
+const { loadJobSold, loadJobsSold, loadJobTakenOff } = await import('./data');
 
 const A = '00000000-0000-4000-8000-0000000000a1';
 const B = '00000000-0000-4000-8000-0000000000a2';
@@ -227,5 +227,30 @@ describe('loadJobSold', () => {
     expect(sold.entries.find((e) => e.id === 670201)).toMatchObject({ via: 'office', inTotal: false, overruledOn: { jobId: null, day: null } });
     expect(sold.entries.find((e) => e.id === 670301)).toMatchObject({ via: 'root', choiceId: '11111111-1111-4111-8111-1111111111d2', overruledOn: null });
     expect(sold.possible.map((p) => p.id)).toEqual([670102]);
+  });
+});
+
+describe('loadJobTakenOff', () => {
+  it("reads what the crew's scope view says change orders took off on the job (removed lines, take-off lines), by proposal and line, and nothing else", async () => {
+    const db = fakeDb({
+      crew_serviceminder_scope_view: [
+        { job_id: A, proposal_id: '70001', line_no: 5, kind: 'removed' },
+        { job_id: A, proposal_id: 70005, line_no: '0', kind: 'taken_off' },
+        { job_id: A, proposal_id: 70001, line_no: 4, kind: 'work' },
+        { job_id: A, proposal_id: 70001, line_no: 7, kind: 'money' },
+        { job_id: B, proposal_id: 70101, line_no: 1, kind: 'removed' },
+      ],
+    });
+    const out = await loadJobTakenOff(db as never, A);
+    expect(out.error).toBeNull();
+    expect([...out.kinds]).toEqual([
+      ['70001:5', 'removed'],
+      ['70005:0', 'taken_off'],
+    ]);
+  });
+
+  it('says a failed read (the page then prints nothing rather than guess what was taken off)', async () => {
+    const db = { from: () => ({ select: () => ({ eq: () => ({ in: async () => ({ data: null, error: { message: 'permission denied' } }) }) }) }) };
+    expect(await loadJobTakenOff(db as never, A)).toEqual({ kinds: new Map(), error: 'permission denied' });
   });
 });

@@ -4,7 +4,8 @@ import { Alert, Badge, Card, Field, Textarea } from '@/components/ui';
 import { errorMessage } from '@/lib/admin/forms';
 import { BRANDING_FIELDS, objectFieldText, settingObject, toSettingsMap } from '@/lib/admin/settings';
 import { businessYear, counterQuoteNumber } from '@/lib/quotes/model';
-import { newEstimateDefaults, PROFILE_FIELDS, quotePrefix, quoteSettingsForSend } from '@/lib/quotes/profile';
+import { newEstimateDefaults, PROFILE_FIELDS, profileValue, quotePrefix, quoteSettingsForSend } from '@/lib/quotes/profile';
+import { WISETACK_SETTING } from '@/lib/quotes/wisetack';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { ActionForm } from '../pricing/ActionForm';
@@ -110,6 +111,20 @@ function ProfileContent({ rows, readOnly }: { rows: Array<{ key: string; value: 
             </li>
             <li>The signing sentence names the e-sign law of the property&rsquo;s state.</li>
           </ul>
+        </Card>
+
+        <Card>
+          <h2 className="mb-3 font-semibold text-slate-900">Financing</h2>
+          <div className="grid gap-3">
+            <TextField
+              label={labelOf(WISETACK_SETTING, 'Wisetack link')}
+              name={WISETACK_SETTING}
+              type="url"
+              defaultValue={profileValue(rows, WISETACK_SETTING)}
+              placeholder="https://"
+              hint={hintOf(WISETACK_SETTING)}
+            />
+          </div>
         </Card>
 
         <Card>

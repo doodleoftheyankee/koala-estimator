@@ -26,6 +26,11 @@ export const PROFILE_FIELDS: readonly ProfileField[] = [
   { key: 'quote_number_prefix', label: 'Quote number prefix', hint: '1 to 6 capital letters or digits: quote numbers read PREFIX-2026-0001-v1.' },
   { key: 'warranty_text', label: 'Warranty', hint: 'Printed on every quote and its PDF.' },
   { key: 'quote_terms', label: 'Terms', hint: 'Printed on every quote and its PDF.' },
+  {
+    key: 'wisetack_link',
+    label: 'Wisetack link',
+    hint: 'Optional. Your Wisetack merchant link, starting with https://. Open quotes then show a "Check your rate with Wisetack" button that opens it; left empty, there is no button. It adds no rate or figure to any quote.',
+  },
 ];
 
 export type SettingRow = { key: string; value: unknown };

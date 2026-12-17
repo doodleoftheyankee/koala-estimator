@@ -145,16 +145,22 @@ describe('quote page figures come from the quote, formatted as before', () => {
     expect(licenseLine({ license: null })).toBeNull();
   });
 
-  it('the travel line and a price change read as job lines, with no empty area label (L1, L3)', () => {
+  it('the travel line and a price change read as job lines, with no number and no empty area label (L1, L3)', () => {
     const doc = makeDoc();
     const better = doc.options.find((o) => o.tier === 'better')!;
     const adjusted = { ...better, price: better.price - 95, items: [...better.items, { kind: 'adjustment' as const, areaName: '', description: 'Price adjustment', price: -95 }] };
     const out = form({ ...doc, options: doc.options.map((o) => (o.tier === 'better' ? adjusted : o)) }, { tier: 'better' });
-    const rows = [...out.matchAll(/<tr class="align-top">([\s\S]*?)<\/tr>/g)].map((m) => m[1]!.replace(/<[^>]+>/g, '|').replace(/\|+/g, '|'));
+    // Each row of "What we'll do in your home" as text: its number for a screen reader, its area, its words, its price
+    // (the number badge is a picture of the number, hidden from a screen reader: left out here).
+    const rows = [...out.matchAll(/<li[^>]*data-line="[^"]*"[^>]*>([\s\S]*?)<\/li>/g)].map((m) =>
+      m[1]!.replace(/<span aria-hidden="true"[^>]*>[^<]*<\/span>/g, '').replace(/<[^>]+>/g, '|').replace(/\|+/g, '|'),
+    );
     const travel = better.items.find((i) => i.kind === 'travel')!;
     expect(rows).toContain(`|Travel and setup|${price(travel.price)}|`);
     expect(rows).toContain('|Price adjustment|-$95|');
-    expect(rows.filter((r) => r.startsWith('|Attic|'))).toHaveLength(better.items.filter((i) => i.kind === 'work').length);
+    const work = better.items.filter((i) => i.kind === 'work');
+    expect(rows.filter((r) => /^\|\d+\. \|Attic\|/.test(r))).toHaveLength(work.length);
+    expect(rows.filter((r) => /^\|\d+\. /.test(r)).map((r) => Number(/^\|(\d+)\./.exec(r)![1]))).toEqual(work.map((_, i) => i + 1));
     // No empty area label above a job line.
     expect(out).not.toMatch(/<span class="sign-label[^"]*"[^>]*><\/span>/);
   });
@@ -283,20 +289,26 @@ describe('the open quote', () => {
 });
 
 describe('the franchise header', () => {
-  it('name, phone, licence line and a named Call button; the colour only in the tile', () => {
+  it('name, phone, licence line and a named Call button; the logo, never the colour behind text', () => {
     const out = html(createElement(Masthead, { branding: BRAND }));
     expect(out).toContain('Acme Attics of Springfield');
     expect(out).toContain('(555) 010-0199 · License HIC 77-0042');
     expect(out).toMatch(/<a href="tel:5550100199" aria-label="Call Acme Attics of Springfield at \(555\) 010-0199"/);
-    // The franchise colour sits on one aria-hidden tile with no text.
-    const colour = out.match(/<span aria-hidden="true"[^>]*style="background-color:#7c3aed"[^>]*><\/span>/g) ?? [];
-    expect(colour).toHaveLength(1);
-    expect(out.match(/#7c3aed/g)).toHaveLength(1);
+    // With no logo of its own, the Koala Insulation logo on its plate; the franchise colour stays on the PDF.
+    expect(out).toContain('src="/brand/koala-logo.png"');
+    expect(out).not.toContain('#7c3aed');
+    // With one, the franchise's own logo (the https address frozen into the quote).
+    const own = html(createElement(Masthead, { branding: { ...BRAND, logoUrl: 'https://acme.example/logo.png' } }));
+    expect(own).toContain('src="https://acme.example/logo.png"');
+    expect(own).not.toContain('koala-logo.png');
   });
 
-  it('no phone: no Call button; no branding at all: a plain rule', () => {
+  it('no phone: no Call button; no branding at all: the band with the logo only', () => {
     expect(html(createElement(Masthead, { branding: { ...BRAND, phone: null } }))).not.toContain('tel:');
-    expect(html(createElement(Masthead, { branding: null }))).not.toContain('<header');
+    const none = html(createElement(Masthead, { branding: null }));
+    expect(none).not.toContain('<header');
+    expect(none).toContain('src="/brand/koala-logo.png"');
+    expect(none.replace(/<[^>]+>/g, '')).toBe('');
   });
 });
 
