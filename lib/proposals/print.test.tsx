@@ -6,7 +6,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobSold, SoldEntry, SoldLine } from './data';
-import { printMoney, printProposal, type PrintModel } from './print';
+import { printMoney, printProposal, scopeKey, type PrintModel, type ScopeKind } from './print';
 
 vi.mock('server-only', () => ({}));
 vi.mock('@/app/jobs/actions', () => ({ useProposal: async () => null, removeProposalChoice: async () => null }));
@@ -113,6 +113,18 @@ function soldCard(s: JobSold) {
   return { blocks, soldTotal: all ? text(all[1]!) : null };
 }
 
+/** The change order that takes the crawl space walls off whole (tests/sql/9j_..., A). */
+const takeOff = () =>
+  entry({
+    id: 70005,
+    via: 'change_order',
+    parentId: 70001,
+    changeOrderFor: 70001,
+    title: 'Change order: no crawl space walls',
+    total: -1200,
+    lines: [line(0, 'Closed Cell 2" LP', -1200, 'Take off: closed cell foam on the crawl space walls 210SQFT')],
+  });
+
 /** Every number the print shows, by proposal and row, as it prints it. */
 const printed = (m: PrintModel) => m.blocks.map((b) => ({ id: b.id, rows: Object.fromEntries(b.lines.map((l) => [l.key, printMoney(l.price)])), total: b.totalText }));
 
@@ -173,7 +185,8 @@ describe('the printed proposal: the sold card\'s numbers, row for row', () => {
       lines: [line(0, 'Closed Cell 2" LP', -1200, 'Take off: closed cell foam on the crawl space walls 210SQFT')],
     });
     const s = sold({ entries: [entry(), takeOff], soldTotal: 3310 });
-    const m = printProposal(TODAY, s);
+    // What the crew's scope view reads (tests/sql/9j_serviceminder_proposal_print_kinds.test.sql, A).
+    const m = printProposal(TODAY, s, kinds([70001, 5, 'removed'], [70005, 0, 'taken_off']));
     const card = soldCard(s);
     for (const b of printed(m)) {
       const office = card.blocks.find((c) => c.id === b.id)!;
@@ -209,6 +222,76 @@ describe('the printed proposal: the sold card\'s numbers, row for row', () => {
     expect(m.blocks[1]!.linesMissing).toBe(true);
     // The sold price while a proposal on the job is still being read is not known either.
     expect(printProposal(TODAY, sold({ soldTotal: null, reading: true, entries: [entry(), entry({ id: 70010, via: 'office', total: 1500, lines: [line(0, 'Fiberglass', 1500, 'Garage attic 600SQFT')] })] })).totalText).toBe('Not known');
+  });
+});
+
+/** The crew's scope view's reading of some lines (crew_serviceminder_scope_view kind), as the print page reads it. */
+const kinds = (...rows: Array<[number, number, ScopeKind]>) => new Map(rows.map(([id, lineNo, kind]) => [scopeKey(id, lineNo), kind]));
+/** Which lines the paper crosses out, and how each change order's line prints. */
+const struck = (m: PrintModel) => m.blocks.flatMap((b) => b.lines.filter((l) => l.struck).map((l) => `${b.id}:${l.key}`));
+const coLines = (m: PrintModel) => m.blocks.filter((b) => b.changeOrder).flatMap((b) => b.lines.map((l) => `${b.id}:${l.key}:${l.kind}`));
+
+describe('what a change order took off: the crew\'s scope view\'s reading, never a rule of the print\'s own', () => {
+  const co = (id: number, lines: SoldLine[], over: Partial<SoldEntry> = {}) =>
+    entry({ id, via: 'change_order', parentId: 70001, changeOrderFor: 70001, title: `Change order ${id}`, total: lines.reduce((t, l) => t + (l.total ?? 0), 0), lines, ...over });
+
+  it('without the view\'s reading, nothing is crossed out: a take-off prints as the money line it is', () => {
+    const s = sold({ entries: [entry(), takeOff()], soldTotal: 3310 });
+    const m = printProposal(TODAY, s);
+    expect(struck(m)).toEqual([]);
+    expect(coLines(m)).toEqual(['70005:l0:money']);
+    expect(m.markers.some((x) => x.spot === 'crawl_space')).toBe(true);
+  });
+
+  it('half the crawl space walls at the rim joists\' amount (B): the view removes no line, so neither is crossed out; the rim joists keep their number and marker', () => {
+    const half = co(70005, [line(0, 'Closed Cell 2" LP', -600, 'Take off: half of the crawl space walls 105SQFT')]);
+    const m = printProposal(TODAY, sold({ entries: [entry(), half], soldTotal: 3910 }), kinds([70005, 0, 'taken_off']));
+    expect(struck(m)).toEqual([]);
+    expect(coLines(m)).toEqual(['70005:l0:taken_off']);
+    const rim = m.blocks[0]!.lines.find((l) => l.key === 'l4')!;
+    expect([rim.n, rim.spot]).toEqual([5, 'rim_joist']);
+    expect(m.markers.map((x) => `${x.n}:${x.spot}`)).toContain('5:rim_joist');
+  });
+
+  it('a courtesy credit, a utility rebate and a wordless Sales line at a line\'s exact amount (C, G, D): money, the work stays', () => {
+    for (const [words, part, amount] of [
+      ['Courtesy credit - air sealing at no charge', 'Home Air Sealing', -1850],
+      ['Utility rebate: 100% of air sealing, paid by the program', 'Home Air Sealing', -1850],
+      [null, 'Sales', -60],
+    ] as const) {
+      const credit = co(70005, [line(0, part, amount, words)]);
+      const m = printProposal(TODAY, sold({ entries: [entry(), credit], soldTotal: 4510 + amount }), kinds([70005, 0, 'money']));
+      expect(struck(m), `${part} ${words}`).toEqual([]);
+      expect(coLines(m)).toEqual(['70005:l0:money']);
+      expect(m.blocks[0]!.lines.filter((l) => l.kind === 'work').every((l) => l.n !== null)).toBe(true);
+    }
+  });
+
+  it('a second change order takes off what the first one added (E): the first one\'s line is crossed out, with no number and no marker', () => {
+    const vent = co(70005, [line(0, 'Bath Fan Vent', 250, 'Bath fan vent run to the outside')]);
+    const off = co(70006, [line(0, 'Bath Fan Vent', -250, null)]);
+    const m = printProposal(TODAY, sold({ entries: [entry(), vent, off], soldTotal: 4510 }), kinds([70005, 0, 'removed'], [70006, 0, 'taken_off']));
+    expect(struck(m)).toEqual(['70005:l0']);
+    expect(coLines(m)).toEqual(['70005:l0:work', '70006:l0:taken_off']);
+    const added = m.blocks[1]!.lines[0]!;
+    expect([added.n, added.spot]).toEqual([null, null]);
+    expect(m.markers.some((x) => x.spot === 'bath_fan')).toBe(false);
+    expect(m.legend.some((c) => /bath/i.test(c.label))).toBe(false);
+  });
+
+  it('two lines the take-off fits alike (F): neither is crossed out (Koala never guesses)', () => {
+    const twin = entry({ lines: [line(0, 'Closed Cell 2" LP', 600, 'Closed cell foam on the basement rim joists 130LNFT'), line(1, 'Closed Cell 2" LP', 600, 'Closed cell foam on the crawl space walls 100SQFT')], total: 1200 });
+    const off = co(70005, [line(0, 'Closed Cell 2" LP', -600, null)]);
+    const m = printProposal(TODAY, sold({ entries: [twin, off], soldTotal: 600 }), kinds([70005, 0, 'taken_off']));
+    expect(struck(m)).toEqual([]);
+    expect(m.blocks[0]!.lines.map((l) => l.n)).toEqual([1, 2]);
+  });
+
+  it('a line the view reads as removed is crossed out at its price, whatever its words; the numbers close up', () => {
+    const m = printProposal(TODAY, sold({ entries: [entry(), takeOff()], soldTotal: 3310 }), kinds([70001, 5, 'removed'], [70005, 0, 'taken_off']));
+    const walls = m.blocks[0]!.lines.find((l) => l.key === 'l5')!;
+    expect([walls.struck, walls.n, walls.spot, printMoney(walls.price)]).toEqual([true, null, null, '$1,200.00']);
+    expect(m.blocks[0]!.lines.filter((l) => l.n !== null).map((l) => l.n)).toEqual([1, 2, 3, 4, 5]);
   });
 });
 

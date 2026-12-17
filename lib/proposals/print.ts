@@ -15,18 +15,31 @@
 // (reading).
 //
 // Numbers: each line of work from 1 down the page, the drawing's numbers (lib/house/markers.ts), on the
-// spot its item and words name (lib/jobs/workSpots.ts); a rebate or other money line has none. A change
-// order's line that takes off a line of the proposal it changes whole (the same item, the exact amount,
-// to the cent) is that line said again: the line stays at its price, crossed out, with no number or
-// marker, and the take-off prints at its amount (taken_off). Never Koala's own costs or margins: the
-// card's data has none. Pure.
+// spot its item and words name (lib/jobs/workSpots.ts); a rebate or other money line has none. What an
+// accepted change order took off is the crew's scope view's reading (crew_serviceminder_scope_view kind,
+// read by the page as the owner or the office), never a rule of the print's own, so the customer's paper
+// and the crew's field tech sheet say the same work: a line the view reads as removed stays at its price,
+// crossed out, with no number or marker, and the change order's line it reads as taken_off prints at its
+// amount as the take-off. Every other line prints as it is (a credit, a rebate or a wordless Sales line
+// at a line's exact amount is money; two lines a take-off fits alike are neither crossed out). Never
+// Koala's own costs or margins: the card's data has none. Pure.
 import { calendarDay, formatDateLong, formatMoney } from '@/lib/format';
 import { houseLegend, spotMarkers, type LegendChip, type LegendLine, type SpotMarker } from '@/lib/house/markers';
 import { isCatchAllPart } from '@/lib/jobs/crewPrices';
 import { formatYmd } from '@/lib/jobs/dates';
-import { spotTitle, spotWords, workSpot } from '@/lib/jobs/workSpots';
+import { spotTitle, workSpot } from '@/lib/jobs/workSpots';
 import type { JobSold, SoldEntry, SoldLine } from './data';
 import { scopeQuantity } from './scope';
+
+/**
+ * What the crew's scope view (crew_serviceminder_scope_view, kind) reads a counted line as: work, removed
+ * (a line of work an accepted change order took off whole), taken_off (that change order's line), changed,
+ * money, other, or proposal (no line).
+ */
+export type ScopeKind = 'work' | 'removed' | 'taken_off' | 'changed' | 'money' | 'other' | 'proposal';
+/** The view's reading of a job's lines, by proposal and line number (scopeKey). */
+export type ScopeKinds = ReadonlyMap<string, ScopeKind>;
+export const scopeKey = (proposalId: number, lineNo: number): string => `${proposalId}:${lineNo}`;
 
 /** An amount as the sold card prints it: dollars and cents, a rebate with its minus; none known, a dash. */
 export const printMoney = (n: number | null): string => (n === null ? '—' : formatMoney(n, { cents: 'always' }));
@@ -133,8 +146,14 @@ function linesOf(p: SoldEntry): PrintLine[] {
 /** A counted line ServiceMinder marks internal that carries an amount (or none known): the total counts it. */
 const holdsInternal = (lines: readonly SoldLine[]) => lines.some((l) => l.counted && l.internal && (l.total === null || cents(l.total) !== 0));
 
-/** The printed proposal of a job, from what its sold card reads. */
-export function printProposal(today: string, sold: JobSold): PrintModel {
+const NO_KINDS: ScopeKinds = new Map();
+
+/**
+ * The printed proposal of a job, from what its sold card reads, with the crew's scope view's reading of
+ * its lines (`kinds`: the print page reads crew_serviceminder_scope_view as the owner or the office);
+ * without it, nothing is crossed out and a change order's line that takes money off prints as money.
+ */
+export function printProposal(today: string, sold: JobSold, kinds: ScopeKinds = NO_KINDS): PrintModel {
   const sold_ = sold.entries.filter((e) => e.inTotal);
   const blocks: PrintBlock[] = sold_.map((e) => {
     const hidden = holdsInternal(e.lines);
@@ -156,20 +175,18 @@ export function printProposal(today: string, sold: JobSold): PrintModel {
     };
   });
 
-  // A change order's take-off of a line of the proposal it changes, whole: that line again, crossed out.
-  const byId = new Map(blocks.map((b) => [b.id, b]));
-  for (const [i, e] of sold_.entries()) {
-    const parent = e.via === 'change_order' ? byId.get(e.parentId) : undefined;
-    if (!parent) continue;
-    for (const off of blocks[i]!.lines) {
-      if (off.kind !== 'money' || off.price === null || off.key === 'service') continue;
-      const fits = parent.lines.filter((l) => l.kind === 'work' && !l.struck && l.price !== null && cents(l.price) === -cents(off.price!) && spotWords(l.item) === spotWords(off.item));
-      const at = fits.length > 1 ? (fits.find((l) => l.spot !== null && l.spot === workSpot(off.item, off.description)) ?? fits[0]) : fits[0];
-      if (!at) continue;
-      at.struck = true;
-      at.spot = null;
-      at.spotName = null;
-      off.kind = 'taken_off';
+  // What a change order took off: the crew's scope view's reading of each line, never a rule of the
+  // print's own, so the paper and the crew's sheet always agree. A line of work the view reads as removed
+  // is crossed out (no number, no marker); the change order's line it reads as taken_off is the take-off.
+  for (const b of blocks) {
+    for (const l of b.lines) {
+      const lineNo = l.key.startsWith('l') ? Number(l.key.slice(1)) : null;
+      const kind = lineNo === null ? undefined : kinds.get(scopeKey(b.id, lineNo));
+      if (kind === 'removed' && l.kind === 'work') {
+        l.struck = true;
+        l.spot = null;
+        l.spotName = null;
+      } else if (kind === 'taken_off' && l.kind === 'money') l.kind = 'taken_off';
     }
   }
 

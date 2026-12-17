@@ -31,7 +31,7 @@ vi.mock('./data', () => ({
   getSettingsBranding: async () => data.branding,
 }));
 
-const { default: QuotePage } = await import('./page');
+const { default: QuotePage, metadata: pageMetadata } = await import('./page');
 const { default: QuoteNotFound } = await import('./not-found');
 const { default: QuoteError } = await import('./error');
 const { expiredOn, longDate, monthlyFigure, price, priceExact, shortDate } = await import('./quote-view');
@@ -39,14 +39,14 @@ const { expiredOn, longDate, monthlyFigure, price, priceExact, shortDate } = awa
 const TOKEN = 'k'.repeat(43);
 const WISETACK = 'https://wisetack.example/apply/sample-franchise';
 
-function makeDoc(withFinancing = false): QuoteDocument {
+function makeDoc(withFinancing = false, { shopOffice = true }: { shopOffice?: boolean } = {}): QuoteDocument {
   const d = newDraft(new Date('2026-12-10T15:00:00Z'));
   d.customer = { ...d.customer, firstName: 'Kit', lastName: 'Sample', email: 'kit@example.com' };
   d.property = { ...d.property, street: '14 Sample Ct', city: 'Testville', state: 'IL', zip: '62701' };
   d.areas = [
     { ...newArea('attic'), sqft: 1160, currentR: 19 },
     { ...newArea('rim_joist'), sqft: 132 },
-    { ...newArea('commercial'), name: 'Shop office', sqft: 300 },
+    ...(shopOffice ? [{ ...newArea('commercial'), name: 'Shop office', sqft: 300 }] : []),
   ];
   d.notes = 'We will cover the floors before we start.';
   const priced = priceEstimate(toEstimateInput(d), snapshot, coefficients);
@@ -166,7 +166,9 @@ describe('the open quote: the document\'s own words and figures, in the new desi
     expect(t).toContain(legacy ? LEGACY_ESIGN_CONSENT : esignConsent('IL'));
     // The design: the band with the title, the house, the options and the numbered lines.
     expect(html).toContain('data-testid="proposal-band"');
-    expect(t).toContain('Your home energy proposal');
+    // The approved design's heading, and the browser tab names the page the same way.
+    expect(t).toContain('Your home comfort proposal');
+    expect(pageMetadata.title).toEqual({ absolute: 'Your home comfort proposal' });
     expect(html).toContain('data-testid="house-drawing"');
     expect(html.match(/role="radio"/g)).toHaveLength(doc.options.length);
     expect(html.match(/<canvas/g)).toHaveLength(1);
@@ -188,6 +190,45 @@ describe('the open quote: the document\'s own words and figures, in the new desi
     expect(html).toContain('aria-label="Where the work is"');
   });
 
+  it('says "Each number matches a spot on the drawing" only when every numbered line has its marker; else what holds', async () => {
+    // makeDoc's shop office (a commercial area) keeps its number with no marker on the house.
+    const html = await page(makeDoc());
+    const off = [...html.matchAll(/<li[^>]*data-line="[^"]*"[^>]*data-n="(\d+)"[^>]*data-spot=""/g)].map((m) => m[1]);
+    expect(off.length).toBeGreaterThan(0);
+    for (const n of off) expect(html).not.toContain(`data-marker="${n}"`);
+    expect(text(html)).not.toContain('Each number matches a spot on the drawing.');
+    expect(text(html)).toContain('Each number on the drawing matches a line below.');
+    // The attic and the rim joists only: every number has its spot.
+    const all = await page(makeDoc(false, { shopOffice: false }));
+    expect([...all.matchAll(/<li[^>]*data-line="[^"]*"[^>]*data-n="\d+"[^>]*data-spot=""/g)]).toHaveLength(0);
+    expect(text(all)).toContain('Each number matches a spot on the drawing.');
+    expect(text(all)).not.toContain('Each number on the drawing matches a line below.');
+  });
+
+  it('a long unbroken word wraps instead of running off a 390 px phone: the area over the line\'s price, the title on the band, the notes', async () => {
+    const doc = makeDoc();
+    const html = await page(doc);
+    const chosen = doc.options.find((o) => o.tier === doc.recommendedTier)!;
+    const area = chosen.items.find((i) => i.kind === 'work' && i.areaName)!.areaName!;
+    const label = new RegExp(`<span class="([^"]*)"[^>]*>${area}</span>`).exec(html)!;
+    expect(label[1]).toContain('[overflow-wrap:anywhere]');
+    expect(/<h1[^>]*class="([^"]*)"/.exec(html)![1]).toContain('[overflow-wrap:anywhere]');
+    expect(/<section aria-labelledby="notes-heading"[\s\S]*?<p class="([^"]*)"/.exec(html)![1]).toContain('[overflow-wrap:anywhere]');
+    // The thank-you title says the name the customer typed.
+    const signed = await page(doc, { over: { status: 'signed', signed_at: '2026-12-12T16:00:00Z', signed_tier: 'better', signer_name: 'Kit Samplesamplesamplesamplesampleson' } });
+    expect(/<h1[^>]*class="([^"]*)"/.exec(signed)![1]).toContain('[overflow-wrap:anywhere]');
+  });
+
+  it('a line with a marker on the house can be pointed at or reached with Tab (its marker lights up on the drawing); a line with none is not a stop', async () => {
+    const html = await page(makeDoc());
+    const markers = new Set([...html.matchAll(/<g data-marker="(\d+)"/g)].map((m) => m[1]));
+    const lis = [...html.matchAll(/<li([^>]*data-line="[^"]*"[^>]*)>/g)].map((m) => ({ n: /data-n="(\d+)"/.exec(m[1]!)?.[1] ?? null, stop: /tabindex="0"/.test(m[1]!) }));
+    expect(lis.filter((l) => l.stop).map((l) => l.n)).toEqual([...markers]);
+    expect(lis.some((l) => !l.stop && l.n !== null)).toBe(true);
+    // Nothing lit until a line is pointed at.
+    expect(html).not.toContain('data-hot="true"');
+  });
+
   it('with no financing on the quote and no Wisetack link: no financing box, no monthly figure, no button', async () => {
     const html = await page(makeDoc());
     expect(html).not.toContain('data-testid="financing"');
@@ -203,6 +244,22 @@ describe('the open quote: the document\'s own words and figures, in the new desi
     expect(html).toContain(`${monthlyFigure(chosen.financing!)}/mo`);
     expect(text(html)).toContain(financingLine(chosen.financing!));
     expect(html).not.toMatch(/wisetack/i);
+  });
+
+  it.each([
+    ['sent after the accuracy round (format 2)', makeDoc(true)],
+    ['sent before it', sentBefore(makeDoc(true))],
+  ])('with financing, a document %s: on every screen (the sign bar is on desktops only), "or about $X/mo¹ for N months" and the disclosure as footnote ¹, as the page said it', async (_, doc) => {
+    const html = await page(doc);
+    const fin = doc.options.find((o) => o.tier === doc.recommendedTier)!.financing!;
+    // Everything but the sign bar: what a phone shows (the bar's "or about" line is hidden below 1024px).
+    const phone = html.replace(/<aside[^>]*aria-label="Your choice"[\s\S]*?<\/aside>/, '');
+    expect(phone).not.toContain('aria-label="Your choice"');
+    const box = /<section[^>]*data-testid="financing"[\s\S]*?<\/section>/.exec(phone)![0];
+    expect(text(box)).toContain(`or about ${monthlyFigure(fin)}/mo 1 for ${fin.termMonths} months`);
+    expect(box).toMatch(new RegExp(`${monthlyFigure(fin).replace(/[$]/g, '\\$')}/mo<sup aria-hidden="true">1</sup>`));
+    expect(box).toMatch(/<sup aria-hidden="true">1<\/sup> ?/);
+    expect(text(box)).toContain(`1 ${financingLine(fin)}`);
   });
 
   it('with the franchise\'s Wisetack link: "Check your rate with Wisetack" opens it in a new tab, and adds no figure', async () => {

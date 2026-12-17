@@ -3,13 +3,15 @@
 // is (no-access) and a visitor signed out goes to sign in, as everywhere. The same data path as the sold
 // card (lib/proposals/data.ts loadJobSold), laid out by lib/proposals/print.ts: never a line
 // ServiceMinder marks internal, never Koala's own costs or margins (the job's actuals are not shown).
+// What change orders took off is the crew's scope view's reading (loadJobTakenOff), so the paper and the
+// crew's field tech sheet always say the same work.
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import { Banner, ButtonLink } from '@/components/daymark';
 import { PageHeader } from '@/components/shell';
 import { nyDate } from '@/lib/jobs/dates';
-import { loadJobSold } from '@/lib/proposals/data';
+import { loadJobSold, loadJobTakenOff } from '@/lib/proposals/data';
 import { printProposal } from '@/lib/proposals/print';
 import { loadQuoteSettings } from '@/lib/quotes/settings';
 import { requireRole } from '@/lib/server/auth';
@@ -44,14 +46,18 @@ export default async function ProposalPrintPage({ params }: { params: Promise<{ 
       </main>
     );
   }
-  const [sold, branding] = await Promise.all([
+  const [sold, takenOff, branding] = await Promise.all([
     job.bookings.length ? loadJobSold(db, job.id) : Promise.resolve(null),
+    // What change orders took off, as the crew's scope view reads it: the paper crosses out exactly that.
+    job.bookings.length ? loadJobTakenOff(db, job.id) : Promise.resolve(null),
     // The franchise's name, logo and contact details for the header and the footer; left off when unreadable.
     loadQuoteSettings(db).then(
       (s) => s.branding,
       () => null,
     ),
   ]);
-  const model = sold && !sold.error ? printProposal(nyDate(new Date()), sold) : null;
-  return <ProposalPrint jobId={job.id} job={{ customer: job.customer.name, address: job.address }} branding={branding} model={model} error={sold?.error ?? null} />;
+  // Never a paper that may cross out the wrong work: a failed read of what was taken off prints nothing.
+  const readError = sold?.error ?? takenOff?.error ?? null;
+  const model = sold && !readError ? printProposal(nyDate(new Date()), sold, takenOff?.kinds) : null;
+  return <ProposalPrint jobId={job.id} job={{ customer: job.customer.name, address: job.address }} branding={branding} model={model} error={readError} />;
 }

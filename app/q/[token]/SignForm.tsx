@@ -10,8 +10,9 @@
 // Quiet register (the layout sets it). The chosen option gets the pale hi-vis wash with an ink edge;
 // the ONE hi-vis element on the page is "Review and sign" in the sign bar (a fixed bar on phones, a
 // sticky card beside the quote on desktops): the drawing's markers and the list's numbers take the
-// band's colours. The signing form itself is unchanged in law: the same fields, the same consent text
-// and the same submission. Every word and figure is the quote's own (hard rule 1); the Wisetack button
+// band's colours, and a line pointed at (or reached with Tab) lights its marker in them turned over.
+// The signing form itself is unchanged in law: the same fields, the same consent text and the same
+// submission. Every word and figure is the quote's own (hard rule 1); the Wisetack button
 // is a link only, shown on an open quote when the franchise has set one, and adds no figure.
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Banner } from '@/components/daymark/Banner';
@@ -23,6 +24,7 @@ import { SignLabel } from '@/components/daymark/Gauge';
 import { Check, CircleCheck, ExternalLink, Icon, Info, Signature, Star } from '@/components/daymark/icons';
 import { HouseDrawing } from '@/components/house/HouseDrawing';
 import { HouseLegend, NumberBadge } from '@/components/house/HouseLegend';
+import { drawingSentence } from '@/lib/house/markers';
 import type { Tier } from '@/lib/pricing';
 import { quoteHouse, type QuoteWorkLine } from '@/lib/quotes/workLines';
 import { ClosedState, PAGE, SectionTitle, SHEET, TWO_COLUMNS, SignedSummary, PdfLink, ThanksArt } from './parts';
@@ -236,32 +238,67 @@ function OptionCards({ options, value, recommendedTier, onChange }: { options: Q
  * "What we'll do in your home": the chosen option's lines as the quote lists them, the same words and
  * prices in the same order, each line of work numbered like its marker on the drawing (a line on no
  * spot keeps its number); a job line (travel, a minimum, a price change) has none. Then the option's
- * total, which is its price.
+ * total, which is its price. A line with a marker lights it up on the drawing while the line is pointed
+ * at or has the keyboard's focus (the approved design: the house is the list's table of contents).
  */
-function WorkList({ option, lines, drawn }: { option: QuoteOptionView; lines: readonly QuoteWorkLine[]; drawn: boolean }) {
+function WorkList({
+  option,
+  lines,
+  drawing,
+  drawn,
+  hot,
+  onHot,
+}: {
+  option: QuoteOptionView;
+  lines: readonly QuoteWorkLine[];
+  /** The sentence about the drawing (lib/house/markers.ts drawingSentence), or none. */
+  drawing: string | null;
+  /** The numbers with a marker on the drawing. */
+  drawn: ReadonlySet<number>;
+  hot: number | null;
+  onHot: (n: number | null) => void;
+}) {
   return (
     <section aria-labelledby="work-heading" data-testid="work-list" data-tier={option.tier}>
       <SectionTitle id="work-heading">What we&rsquo;ll do in your home</SectionTitle>
       <p className="mt-1.5 text-[16px] leading-snug font-medium text-ink-2">
-        {tierName(option.tier)}: {option.label}.{drawn ? ' Each number matches a spot on the drawing.' : null}
+        {tierName(option.tier)}: {option.label}.{drawing ? ` ${drawing}` : null}
       </p>
       {lines.length ? (
         <ul aria-label="What the price covers" className="mt-4 divide-y divide-line border-y border-solid border-line">
-          {lines.map((l) => (
-            <li key={l.key} className="grid grid-cols-[30px_minmax(0,1fr)_auto] items-start gap-x-3 py-3.5" data-line={l.key} data-n={l.n ?? undefined} data-spot={l.spot ?? ''}>
-              {l.n !== null ? <NumberBadge n={l.n} tone="band" size={30} /> : <span aria-hidden />}
-              <span className="min-w-0">
-                {l.n !== null ? <span className="sr-only">{l.n}. </span> : null}
-                {l.area ? (
-                  <SignLabel size={11} tone="ink-3">
-                    {l.area}
-                  </SignLabel>
-                ) : null}
-                <span className={cx('block text-[16.5px] leading-snug font-semibold [overflow-wrap:anywhere] text-ink', l.area && 'mt-1')}>{l.description}</span>
-              </span>
-              <span className={cx('gauge-m pt-0.5 text-right text-[21px] whitespace-nowrap', l.price < 0 ? 'text-save' : 'text-ink')}>{price(l.price)}</span>
-            </li>
-          ))}
+          {lines.map((l) => {
+            const marked = l.n !== null && drawn.has(l.n);
+            const lit = marked && hot === l.n;
+            const on = () => (marked ? onHot(l.n) : undefined);
+            const off = () => (marked ? onHot(null) : undefined);
+            return (
+              <li
+                key={l.key}
+                className={cx('grid grid-cols-[30px_minmax(0,1fr)_auto] items-start gap-x-3 py-3.5 transition-colors duration-[var(--t-quick)]', lit && 'bg-sunken')}
+                data-line={l.key}
+                data-n={l.n ?? undefined}
+                data-spot={l.spot ?? ''}
+                data-hot={lit ? 'true' : undefined}
+                tabIndex={marked ? 0 : undefined}
+                onPointerEnter={on}
+                onPointerLeave={off}
+                onFocus={on}
+                onBlur={off}
+              >
+                {l.n !== null ? <NumberBadge n={l.n} tone="band" size={30} /> : <span aria-hidden />}
+                <span className="min-w-0">
+                  {l.n !== null ? <span className="sr-only">{l.n}. </span> : null}
+                  {l.area ? (
+                    <SignLabel size={11} tone="ink-3" className="[overflow-wrap:anywhere]">
+                      {l.area}
+                    </SignLabel>
+                  ) : null}
+                  <span className={cx('block text-[16.5px] leading-snug font-semibold [overflow-wrap:anywhere] text-ink', l.area && 'mt-1')}>{l.description}</span>
+                </span>
+                <span className={cx('gauge-m pt-0.5 text-right text-[21px] whitespace-nowrap', l.price < 0 ? 'text-save' : 'text-ink')}>{price(l.price)}</span>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
       <div className="flex items-baseline justify-between gap-3 px-1 pt-4" data-testid="work-total">
@@ -288,12 +325,16 @@ function FinancingCard({ option, wisetackLink }: { option: QuoteOptionView; wise
       </h2>
       {fin ? (
         <>
+          {/* The page's own sentence, as it always read: "or about $X/mo¹ for N months", the disclosure its footnote ¹. */}
           <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-[17px] font-semibold text-ink">
-            <span className="gauge-m text-[30px]">{fin.monthly}/mo</span>
+            <span>or about</span>
+            <span className="gauge-m text-[30px]">
+              {fin.monthly}/mo<sup aria-hidden>1</sup>
+            </span>
             <span>for {fin.termMonths} months</span>
           </p>
           <p className="mt-2 text-[15px] leading-snug font-medium text-ink-2" data-testid="financing-line">
-            {fin.line}
+            <sup aria-hidden>1</sup> {fin.line}
           </p>
         </>
       ) : (
@@ -436,6 +477,8 @@ export function SignForm({
   children?: ReactNode;
 }) {
   const [tier, setTier] = useState<Tier | null>(defaultTier);
+  // The line pointed at in "What we'll do in your home": its marker lights up on the drawing.
+  const [hot, setHot] = useState<number | null>(null);
   const [name, setName] = useState('');
   const [signature, setSignature] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
@@ -534,7 +577,7 @@ export function SignForm({
           <div className="band-bg px-4 pt-7 pb-8 text-on-band lg:contents" data-testid="proposal-band">
             <div className="mx-auto max-w-2xl lg:col-span-2 lg:mx-0 lg:max-w-none">{intro}</div>
             <div className="mx-auto mt-6 max-w-2xl lg:col-start-1 lg:row-start-2 lg:mx-0 lg:mt-9 lg:max-w-none" data-testid="proposal-house">
-              <HouseDrawing markers={house.markers} />
+              <HouseDrawing markers={house.markers} hot={hot} hotLook="band" />
               {house.legend.length ? <HouseLegend legend={house.legend} tone="band" /> : null}
             </div>
           </div>
@@ -546,14 +589,31 @@ export function SignForm({
             <h2 id="options-heading" className="text-[24px] leading-tight font-extrabold tracking-[-0.01em] text-ink lg:text-on-band">
               {options.length > 1 ? 'Choose your option' : 'Your option'}
             </h2>
-            <OptionCards options={options} value={tier} recommendedTier={recommendedTier} onChange={setTier} />
+            <OptionCards
+              options={options}
+              value={tier}
+              recommendedTier={recommendedTier}
+              onChange={(t) => {
+                setTier(t);
+                setHot(null);
+              }}
+            />
           </section>
         </div>
       </div>
 
       <div className={cx(PAGE, TWO_COLUMNS, 'pt-10 lg:pt-12')}>
         <div className="min-w-0 space-y-10">
-          {selected ? <WorkList option={selected} lines={house.lines} drawn={house.markers.length > 0} /> : null}
+          {selected ? (
+            <WorkList
+              option={selected}
+              lines={house.lines}
+              drawing={drawingSentence(house.lines, house.markers)}
+              drawn={new Set(house.markers.map((m) => m.n))}
+              hot={hot}
+              onHot={setHot}
+            />
+          ) : null}
 
           {selected ? <FinancingCard option={selected} wisetackLink={wisetackLink} /> : null}
 

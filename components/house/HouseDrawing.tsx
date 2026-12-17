@@ -8,9 +8,10 @@
 // line on the same spot sits on the spot's second place; more sit beside, clear of every other marker
 // and inside the drawing (placeMarkers), so every number can be read against its list. The drawing's
 // colours are the --house-* tokens (the same in every theme, on its own light plate, like a photo); the
-// markers take the band's (--band, --on-band) and turn hi-vis while their line is pointed at (hot, the
-// tech sheet only). The picture is decoration for a screen reader: the legend and the list say the
-// same in words.
+// markers take the band's (--band, --on-band) and stand out while their line is pointed at (hot): hi-vis
+// on the crew's tech sheet; on the customer's pages, whose one hi-vis element is the sign button, the
+// band's colours turned over (hotLook band: a light marker with a band edge and a band number). The
+// picture is decoration for a screen reader: the legend and the list say the same in words.
 import { useId, type CSSProperties } from 'react';
 import type { WorkSpot } from '@/lib/jobs/workSpots';
 
@@ -102,7 +103,23 @@ export function placeMarkers(markers: ReadonlyArray<{ n: number; spot: WorkSpot;
   return markers.map((m) => placed.get(m.n)!);
 }
 
-export function HouseDrawing({ markers, hot = null }: { markers: ReadonlyArray<{ n: number; spot: WorkSpot; slot: number }>; hot?: number | null }) {
+/** How the marker whose line is pointed at looks: hi-vis (the tech sheet), or the band's colours turned over (the customer's pages). */
+export type HotLook = 'hivis' | 'band';
+const MARKER = {
+  off: { fill: 'var(--band)', edge: 'var(--on-band)', number: 'var(--on-band)' },
+  hivis: { fill: 'var(--hivis)', edge: 'var(--hivis-edge)', number: 'var(--on-hivis)' },
+  band: { fill: 'var(--on-band)', edge: 'var(--band)', number: 'var(--band)' },
+} as const;
+
+export function HouseDrawing({
+  markers,
+  hot = null,
+  hotLook = 'hivis',
+}: {
+  markers: ReadonlyArray<{ n: number; spot: WorkSpot; slot: number }>;
+  hot?: number | null;
+  hotLook?: HotLook;
+}) {
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const ref = (name: string) => `url(#${id}-${name})`;
   return (
@@ -221,17 +238,12 @@ export function HouseDrawing({ markers, hot = null }: { markers: ReadonlyArray<{
         {/* The work: a numbered marker on each spot */}
         {placeMarkers(markers).map((a) => {
           const on = hot === a.n;
+          const look = MARKER[on ? hotLook : 'off'];
           return (
             <g key={a.n} data-marker={a.n} data-spot={a.spot} data-hot={on ? 'true' : undefined}>
               {a.leader ? <line x1={a.leader[0]} y1={a.leader[1]} x2={a.leader[2]} y2={a.leader[3]} style={{ stroke: c('leader'), strokeWidth: 2.5 }} /> : null}
-              <circle cx={a.x} cy={a.y} r={R} style={{ fill: on ? 'var(--hivis)' : 'var(--band)', stroke: on ? 'var(--hivis-edge)' : 'var(--on-band)', strokeWidth: 3 }} />
-              <text
-                x={a.x}
-                y={a.y + 1}
-                textAnchor="middle"
-                dominantBaseline="central"
-                style={{ fill: on ? 'var(--on-hivis)' : 'var(--on-band)', font: '800 24px var(--f-num)' }}
-              >
+              <circle cx={a.x} cy={a.y} r={R} style={{ fill: look.fill, stroke: look.edge, strokeWidth: on && hotLook === 'band' ? 4 : 3 }} />
+              <text x={a.x} y={a.y + 1} textAnchor="middle" dominantBaseline="central" style={{ fill: look.number, font: '800 24px var(--f-num)' }}>
                 {a.n}
               </text>
             </g>

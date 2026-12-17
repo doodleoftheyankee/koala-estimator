@@ -31,7 +31,7 @@ export function NumberBadge({
     tone === 'band'
       ? outline
         ? 'border-2 border-on-band-2 text-on-band'
-        : 'border-2 border-on-band bg-band text-on-band'
+        : 'band-zone border-2 border-on-band bg-band text-on-band'
       : outline
         ? 'border-2 border-on-band-2 text-on-band'
         : 'border-2 border-hivis-edge bg-hivis text-on-hivis';

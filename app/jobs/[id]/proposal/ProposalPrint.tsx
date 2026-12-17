@@ -18,6 +18,7 @@ import { HouseLegend, NumberBadge } from '@/components/house/HouseLegend';
 import { PageHeader } from '@/components/shell';
 import { KOALA_LOGO_SRC } from '@/lib/brand';
 import { formatPhone } from '@/lib/format';
+import { drawingSentence } from '@/lib/house/markers';
 import { NOT_SHOWN, printMoney, type PrintBlock, type PrintLine, type PrintModel } from '@/lib/proposals/print';
 import type { Branding } from '@/lib/quotes/model';
 import { PrintButton } from './PrintButton';
@@ -215,7 +216,7 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
               </div>
             ) : null}
           </div>
-          <h1 className="mt-5 text-[34px] leading-[1.05] font-extrabold tracking-[-0.02em] text-on-band sm:text-[40px]">Your home energy proposal</h1>
+          <h1 className="mt-5 text-[34px] leading-[1.05] font-extrabold tracking-[-0.02em] text-on-band sm:text-[40px]">Your home comfort proposal</h1>
           <p className="mt-2 text-[17px] font-medium text-on-band-2">
             For <strong className="font-extrabold text-on-band">{customer}</strong>
             {address ? <span className="block">{address}</span> : null}
@@ -234,7 +235,7 @@ export function ProposalPrint({ jobId, job, branding, model, error }: PrintPageP
 
         <div className="px-6 py-7 sm:px-8">
           <h2 className="text-[24px] leading-tight font-extrabold text-ink">What we&rsquo;ll do in your home</h2>
-          <p className="mt-1 text-[15.5px] font-medium text-ink-2">{model && model.markers.length ? 'Each number matches a spot on the drawing.' : 'The work, as your proposal lists it.'}</p>
+          <p className="mt-1 text-[15.5px] font-medium text-ink-2">{(model && drawingSentence(model.blocks.flatMap((b) => b.lines), model.markers)) ?? 'The work, as your proposal lists it.'}</p>
           <div className="mt-5">
             {blocks.map((b) => (
               <Block key={b.id} b={b} />

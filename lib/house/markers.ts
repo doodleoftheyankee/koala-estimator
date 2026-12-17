@@ -26,6 +26,24 @@ export function spotMarkers(items: readonly MarkedLine[]): SpotMarker[] {
   });
 }
 
+/**
+ * Whether every numbered line (not crossed out) has its marker on the drawing: only then may a screen
+ * say "Each number matches a spot on the drawing". A line whose words name no spot the drawing has (a
+ * commercial area, a warehouse mezzanine) keeps its number with no marker.
+ */
+export const everyNumberDrawn = (items: readonly MarkedLine[], markers: readonly SpotMarker[]): boolean =>
+  items.every((i) => i.n === null || i.struck || markers.some((m) => m.n === i.n));
+
+/**
+ * The sentence above a numbered list beside the drawing: "Each number matches a spot on the drawing"
+ * when every numbered line has its marker; "Each number on the drawing matches a line below" when only
+ * some do; none when the drawing has no marker.
+ */
+export function drawingSentence(items: readonly MarkedLine[], markers: readonly SpotMarker[]): string | null {
+  if (!markers.length) return null;
+  return everyNumberDrawn(items, markers) ? 'Each number matches a spot on the drawing.' : 'Each number on the drawing matches a line below.';
+}
+
 /** A legend chip's numbers: a run of three or more one after another as one ({ from: 1, to: 12 }), else each on its own. */
 export function numberRuns(numbers: readonly number[]): Array<{ from: number; to: number }> {
   const runs: Array<{ from: number; to: number }> = [];

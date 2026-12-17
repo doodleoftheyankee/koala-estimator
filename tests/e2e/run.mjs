@@ -669,6 +669,87 @@ const markersOfLines = (h) => h.lines.filter((l) => l.n && l.spot).map((l) => `$
   check(await fits390(cp), 'the quote page fits a 390 px phone');
 }
 
+step('customer proposal: the heading and the tab agree; "each number matches a spot" only when it does; a line pointed at lights its marker; a focus ring that shows on the band; the band prints as on screen');
+{
+  const dctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const dp = await dctx.newPage();
+  dp.on('pageerror', (e) => logs.push('CUSTOMER DESKTOP PAGEERROR ' + e.message));
+  await dp.goto(link);
+  await dp.getByTestId('work-list').waitFor();
+  await dp.waitForLoadState('networkidle');
+  const h1 = (await dp.locator('h1').innerText()).trim();
+  check(h1 === 'Your home comfort proposal' && (await dp.title()) === h1, `the page is "Your home comfort proposal", in its heading and its tab ("${h1}" / "${await dp.title()}")`);
+  // The sentence above the list holds: every numbered line has its marker, or it says only what is true.
+  const h = await houseOf(dp);
+  const allDrawn = h.lines.filter((l) => l.n).every((l) => h.markers.includes(`${l.n}:${l.spot}`));
+  const said = await dp.getByTestId('work-list').locator('p').first().innerText();
+  check(
+    allDrawn ? said.includes('Each number matches a spot on the drawing.') : !said.includes('Each number matches a spot') && said.includes('Each number on the drawing matches a line below.'),
+    `the list says what holds of the drawing (${allDrawn ? 'every' : 'not every'} number on it): "${said}"`,
+  );
+  // Pointing at a line lights its marker in the band's colours turned over (never hi-vis); leaving it, none.
+  const first = dp.locator('[data-testid=work-list] li[data-n][tabindex="0"]').first();
+  const n = await first.getAttribute('data-n');
+  await first.hover();
+  const lit = () => dp.locator('[data-testid=proposal-house] [data-marker][data-hot=true]').evaluateAll((els) => els.map((e) => ({ n: e.getAttribute('data-marker'), fill: getComputedStyle(e.querySelector('circle')).fill })));
+  await dp.waitForFunction((x) => document.querySelector(`[data-testid=proposal-house] [data-marker="${x}"][data-hot=true]`), n, { timeout: 5000 }).catch(() => null);
+  const onBand = await dp.evaluate(() => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--on-band)';
+    document.body.append(probe);
+    const c = getComputedStyle(probe).color;
+    probe.remove();
+    return c;
+  });
+  const hot = await lit();
+  check(hot.length === 1 && hot[0].n === n && hot[0].fill === onBand, `pointing at line ${n} lights its marker, in the band's light colour (${JSON.stringify(hot)})`);
+  await dp.screenshot({ path: SHOTS + 'custsheet-hot-marker-desktop-light.png', fullPage: true });
+  await dp.getByRole('heading', { name: 'Accept and sign' }).hover();
+  check((await lit()).length === 0, 'leaving the line puts the marker back');
+  await first.focus();
+  check(JSON.stringify((await lit()).map((x) => x.n)) === JSON.stringify([n]), 'reaching the line with the keyboard lights its marker too');
+  await first.blur();
+  // The keyboard's focus ring on the band: the options sit on the band on a computer.
+  await dp.evaluate(() => window.scrollTo(0, 0));
+  await dp.locator('body').click({ position: { x: 5, y: 5 } });
+  let onRadio = false;
+  for (let i = 0; i < 20 && !onRadio; i++) {
+    await dp.keyboard.press('Tab');
+    onRadio = await dp.evaluate(() => document.activeElement?.getAttribute('role') === 'radio');
+  }
+  // The card's colours ease in (transition-colors, outline included): read the ring once it has settled.
+  await dp.waitForTimeout(500);
+  const ring = onRadio
+    ? await dp.evaluate(() => {
+        const s = getComputedStyle(document.activeElement);
+        return { style: s.outlineStyle, width: s.outlineWidth, color: s.outlineColor };
+      })
+    : null;
+  const rgb = (c) => (c.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+  const lum = ([r, g, b]) => [r, g, b].map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => { const [x, y] = [lum(rgb(a)), lum(rgb(b))].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const band = await dp.evaluate(() => { const p = document.createElement('span'); p.style.color = 'var(--band)'; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; });
+  await dp.screenshot({ path: SHOTS + 'custsheet-focus-on-band-desktop-light.png' });
+  check(!!ring && ring.style === 'solid' && ring.color === onBand && ratio(ring.color, band) >= 3, `Tab to the chosen option on the band: its focus ring is the band's light colour, ${ring && ratio(ring.color, band).toFixed(1)}:1 on the band (${JSON.stringify(ring)})`);
+  const mastheadFocus = await dp.evaluate(() => getComputedStyle(document.querySelector('[data-masthead]')).getPropertyValue('--focus').trim());
+  check(mastheadFocus.toLowerCase() === '#eef5ef', `the masthead's focus colour is the band's light one (${mastheadFocus}), for its Call button`);
+  // Printed with the browser's "background graphics" off: the band keeps its colours.
+  await dp.emulateMedia({ media: 'print' });
+  const exact = await dp.evaluate(() =>
+    ['[data-masthead]', '[data-testid=proposal-band]', '[data-testid=work-list] li[data-n] > span'].map((sel) => {
+      const el = document.querySelector(sel);
+      const s = el && getComputedStyle(el);
+      return `${sel}:${s ? s.printColorAdjust || s.webkitPrintColorAdjust : 'none'}`;
+    }),
+  );
+  check(exact.every((x) => x.endsWith(':exact')), `in print the band, the masthead and the number badges print as on screen (${exact.join(', ')})`);
+  await dp.emulateMedia({ media: 'screen' });
+  await dctx.close();
+  // A phone: the options sit on the paper, so their ring stays ink.
+  const phoneRing = await cp.evaluate(() => getComputedStyle(document.querySelector('[role=radio][aria-checked=true]')).getPropertyValue('--focus').trim());
+  check(phoneRing.toLowerCase() === '#0c0e10', `on a phone the options sit on the paper: their focus ring stays ink (${phoneRing})`);
+}
+
 step('customer proposal: the franchise\'s Wisetack link, set by the owner, shows "Check your rate with Wisetack" on the open quote');
 const WISETACK = 'https://wisetack.example/apply/sample-franchise';
 {
@@ -753,6 +834,56 @@ check((await cp.getByTestId('wisetack-link').count()) === 0, 'the thank-you show
   const thanks = await cp.locator('main').innerText();
   check(thanks.includes('Download your signed copy below.') && !/emailed/i.test(thanks), 'with email not set up, the thank-you page points to the download, not to an email');
   check(/You accepted .* for \$[\d,]+\. /.test(thanks) && !/\$[\d,]+\.\d\d/.test(thanks), 'and reads the price in whole dollars');
+}
+
+step('customer proposal: a long unbroken word wraps on a 390 px phone: an area name over its price, the notes, the name typed on the thank-you');
+{
+  // Two quotes of a made-up customer, copies of the signed quote's document with one long word for every
+  // area and the notes: one open, one signed by a name with a long word. Removed again after, so nothing
+  // below counts them.
+  const { createHash } = await import('node:crypto');
+  const LC = '7d000000-0000-4000-8000-0000000000c1';
+  const LE = '7d000000-0000-4000-8000-0000000000e1';
+  const tokens = ['L'.repeat(42) + 'o', 'L'.repeat(42) + 's'];
+  const hash = (t) => createHash('sha256').update(t, 'utf8').digest('hex');
+  const AREA = 'Thermalenvelopeoptimizationworkshop';
+  const NAME = 'Kit Samplesamplesamplesamplesampleson-Sample';
+  const doc = `jsonb_set(regexp_replace(snapshot::text, '"areaName": "[^"]+"', '"areaName": "${AREA}"', 'g')::jsonb, '{document,notes}', '"Pleasekeepthegaragedoorunlockedforthecrewonthemorningoftheinstall"')`;
+  const lq = (id, v, token, status, signed) =>
+    `insert into quotes (id, estimate_id, version, status, pdf_path, pdf_sha256, snapshot, public_token_hash, expires_at, sent_at, sent_by, sent_to_email, signed_at, signed_tier, signed_price, signer_name) ` +
+    `select '${id}', '${LE}', ${v}, '${status}', '${LE}/v${v}.pdf', pdf_sha256, ${doc}, '${hash(token)}', now() + interval '20 days', now() - interval '1 day', '${OWNER.id}', 'long.sample@example.com', ` +
+    (signed ? `now(), signed_tier, signed_price, '${NAME}' ` : 'null, null, null, null ') +
+    `from quotes where status = 'signed'; `;
+  psql(
+    `insert into customers (id, first_name, last_name, email, phone) values ('${LC}', 'Long', 'Sample', 'long.sample@example.com', '(555) 010-0143'); ` +
+      `insert into properties (id, customer_id, street, city, zip) values ('7d000000-0000-4000-8000-0000000000d1', '${LC}', '14 Example Rd', 'Newark', '19711'); ` +
+      `insert into estimates (id, customer_id, property_id, estimator_id, status, coefficient_set_id, pricing_snapshot, pricing_snapshot_hash) ` +
+      `select '${LE}', '${LC}', '7d000000-0000-4000-8000-0000000000d1', '${OWNER.id}', 'draft', id, '{}', 'e2e-long-words' from coefficient_sets where status = 'active'; ` +
+      lq('7d000000-0000-4000-8000-0000000000a1', 1, tokens[0], 'sent', false) +
+      lq('7d000000-0000-4000-8000-0000000000a2', 2, tokens[1], 'signed', true),
+  );
+  const lctx = await browser.newContext(phone);
+  const lp = await lctx.newPage();
+  lp.on('pageerror', (e) => logs.push('LONG WORDS PAGEERROR ' + e.message));
+  await lp.goto(BASE + '/q/' + tokens[0]);
+  await lp.getByTestId('work-list').waitFor();
+  check((await lp.getByTestId('work-list').innerText()).toLowerCase().includes(AREA.toLowerCase()), 'the open quote lists the area by its long name');
+  const overlap = await lp.evaluate(() => {
+    const li = document.querySelector('[data-testid=work-list] li[data-line] .sign-label')?.closest('li');
+    if (!li) return 'no line';
+    const label = li.querySelector('.sign-label').getBoundingClientRect();
+    const priceBox = li.lastElementChild.getBoundingClientRect();
+    return label.right <= priceBox.left + 0.5 ? 'clear' : `label ends at ${label.right}, price starts at ${priceBox.left}`;
+  });
+  check((await fits390(lp)) && overlap === 'clear', `the long area name wraps: the page stays 390 px wide and the name stays clear of its price (${overlap})`);
+  await lp.screenshot({ path: SHOTS + 'custsheet-long-words-open-390.png', fullPage: true });
+  await lp.goto(BASE + '/q/' + tokens[1]);
+  await lp.getByRole('heading', { name: /thank you/i }).waitFor();
+  check((await fits390(lp)) && (await lp.locator('h1').innerText()).includes('Samplesamplesamplesamplesampleson'), 'the thank-you title with a long name wraps on the band: the page stays 390 px wide');
+  await lp.screenshot({ path: SHOTS + 'custsheet-long-words-thanks-390.png', fullPage: true });
+  await lctx.close();
+  psql(`delete from quotes where estimate_id = '${LE}'; delete from estimates where id = '${LE}'; delete from properties where customer_id = '${LC}'; delete from customers where id = '${LC}'`);
+  check(psql(`select count(*) from quotes where estimate_id = '${LE}'`) === '0', 'the two long-word quotes are removed again');
 }
 
 step('the phone hears of the signature: signed, read-only, the change not applied; the other estimate syncs (L35)');
@@ -6852,9 +6983,23 @@ const sameAsCard = (card, printed) =>
   const printed = await printRows(of);
   check(sameAsCard(card, printed), `every printed line and total is the sold card's: ${JSON.stringify(printed)}`);
   check(printed.map((b) => b.id).join(',') === '70001,70005', 'both proposals sold on the job print: the proposal and its change order');
+  // What the paper crosses out is what the crew's scope view reads as taken off (the office's read of it),
+  // line for line: the removed lines crossed out, the take-off lines as take-offs, nothing else.
+  const viewSays = (kind) =>
+    psql(
+      `set request.jwt.claim.sub = '${OFFICE.id}'; set role authenticated; ` +
+        `select coalesce(string_agg(proposal_id || ':l' || line_no, ',' order by proposal_id, line_no), 'none') from crew_serviceminder_scope_view where job_id = '${job}' and kind = '${kind}'`,
+    )
+      .split('\n')
+      .pop();
+  const paperSays = (sel) =>
+    of.locator('[data-testid=print-proposal] section[data-proposal]').evaluateAll((secs, q) => secs.flatMap((s) => [...s.querySelectorAll(q)].map((li) => `${s.getAttribute('data-proposal')}:${li.getAttribute('data-line')}`)).join(',') || 'none', sel);
+  const [removed, takenOff] = [viewSays('removed'), viewSays('taken_off')];
+  const [struckOnPaper, offOnPaper] = [await paperSays('li[data-struck=true]'), await paperSays('li[data-kind=taken_off]')];
+  check(removed !== 'none' && struckOnPaper === removed && offOnPaper === takenOff, `the paper crosses out exactly what the crew's sheet reads as removed (${struckOnPaper} / ${removed}) and prints its take-offs (${offOnPaper} / ${takenOff})`);
   check((await of.getByTestId('print-total').innerText()).trim() === '$3,310.00' && cardTotal.includes('$3,310.00'), `the sold price all told, $3,310.00, as the job page says it ("${cardTotal}")`);
   const t = await sheet.innerText();
-  check(has(t, ['Your home energy proposal', 'Drew Sample', 'ServiceMinder proposal 70001', 'Air Seal Rebate', '-$900.00', 'Bonus Rebate (Valid Until 12/31)', '-$700.00', 'Taken off by a change order']), 'the rebates print as minus, and the crawl space walls the change order took off are crossed out');
+  check(has(t, ['Your home comfort proposal', 'Drew Sample', 'ServiceMinder proposal 70001', 'Air Seal Rebate', '-$900.00', 'Bonus Rebate (Valid Until 12/31)', '-$700.00', 'Taken off by a change order']), 'the rebates print as minus, and the crawl space walls the change order took off are crossed out');
   check((await sheet.locator('li[data-struck=true]').count()) === 1 && (await sheet.locator('li[data-kind=money]').count()) >= 5, 'one line crossed out, the rebates as money lines');
   const markers = await sheet.locator('[data-testid=house-drawing] [data-marker]').evaluateAll((els) => els.map((e) => `${e.getAttribute('data-marker')}:${e.getAttribute('data-spot')}`));
   const numbered = await sheet.locator('li[data-line][data-n]').evaluateAll((els) => els.filter((e) => e.getAttribute('data-spot')).map((e) => `${e.getAttribute('data-n')}:${e.getAttribute('data-spot')}`));

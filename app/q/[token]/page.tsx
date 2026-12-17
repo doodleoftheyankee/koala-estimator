@@ -19,7 +19,7 @@ import { SignForm } from './SignForm';
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: { absolute: 'Your insulation quote' },
+  title: { absolute: 'Your home comfort proposal' },
   robots: { index: false, follow: false },
 };
 

@@ -11,7 +11,7 @@ What the customer opens from the link in their email or text, on a phone or a co
 
 - **The band.** The franchise's logo on its white plate (the logo frozen into the quote when it
   has one, else the Koala Insulation logo, `public/brand/koala-logo.png`), the company, its phone
-  and licence and a Call button; then "Your home energy proposal", who it is for and where, when
+  and licence and a Call button; then "Your home comfort proposal", who it is for and where, when
   it was issued, how long the price holds, and the estimator.
 - **The house.** A numbered marker on each spot of the chosen option's work (the attic, the air
   sealing, the rim joists, the crawl space, the walls, the garage, ...), read from each line's area
@@ -22,9 +22,13 @@ What the customer opens from the link in their email or text, on a phone or a co
 - **The options.** Each option as a card: its name, what it includes, its price; the recommended
   one marked. Choosing another moves the markers, the legend and the list with it.
 - **What we'll do in your home.** The chosen option's lines, numbered like the markers, in the
-  quote's own words and amounts, and the option's total (its price).
-- **Financing.** Only when the quote carries financing: its monthly figure, its term and its
-  financing sentence, word for word. When the owner has set a **Wisetack link** (Business profile,
+  quote's own words and amounts, and the option's total (its price). "Each number matches a spot on
+  the drawing" only when every numbered line has its marker; when one has none, "Each number on the
+  drawing matches a line below". Pointing at a line with a marker, or reaching it with Tab, lights
+  its marker on the drawing (in the band's colours turned over: the page's one hi-vis element stays
+  the sign button).
+- **Financing.** Only when the quote carries financing: "or about $X/mo¹ for N months" and its
+  financing sentence as footnote ¹, word for word as the page always said them, on every screen. When the owner has set a **Wisetack link** (Business profile,
   "Financing"), an open quote also shows "Check your rate with Wisetack", which opens that link in
   a new tab. It is read live from the settings (it is a link, not part of the quote) and adds no
   rate, term or figure; with no link set, there is no button and nothing else changes. Only an
@@ -33,6 +37,10 @@ What the customer opens from the link in their email or text, on a phone or a co
   consent sentence, signature, Sign and accept), as before.
 - **Closed quotes** (signed, a newer version, declined, expired) and a link that matches no quote
   or does not load say what they always said, under the same band; the thank-you shows the house.
+- **On the band:** the keyboard's focus ring takes the band's light colour (`--focus-on-band`), and
+  the band prints as on screen even with the browser's "background graphics" off (`band-bg`,
+  `band-zone`). A long unbroken word (an area name, the name typed on the thank-you) wraps on a
+  390 px phone.
 
 A quote is a snapshot (hard rule 1): the page only changes how a sent quote looks, never what it
 says. Every word, date, figure and the consent sentence are the quote's own, a quote sent before
@@ -47,14 +55,20 @@ Most sales are proposals written and accepted in ServiceMinder. To hand or send 
 branded copy, the office opens a job and, on its "Sold in ServiceMinder" card, taps **Print
 proposal**, then **Print or save as PDF**.
 
-- The cover: the logo, "Your home energy proposal", the customer and the house as ServiceMinder's
+- The cover: the logo, "Your home comfort proposal", the customer and the house as ServiceMinder's
   proposal names them, its number and the day it was accepted, and the house drawing with a
   numbered marker on each spot of the work.
 - Each proposal sold on the job, in the order the card lists them: every line at its price (a
-  rebate as minus), how much where the line says it, a change order's lines (what one took off
-  whole is crossed out at its price, with no number, and the take-off prints at its amount), the
-  tax and the total; then the sold price all told when more than one proposal counts; and the
-  franchise's contact details from the business settings.
+  rebate as minus), how much where the line says it, a change order's lines, the tax and the
+  total. What a change order took off is what the crew's field tech sheet reads (the crew's scope
+  view, `crew_serviceminder_scope_view`, read by the page as the owner or the office), never a
+  rule of the print's own: the line of work it took off whole is crossed out at its price, with no
+  number and no marker, and the take-off prints at its amount; a credit, a rebate or a wordless
+  "Sales" line at a line's exact amount is money and takes nothing off, and when two lines fit a
+  take-off alike neither is crossed out (`tests/sql/9j_serviceminder_proposal_print_kinds.test.sql`).
+  If that reading fails, the page prints nothing and says it could not load. Then the sold price
+  all told when more than one proposal counts, and the franchise's contact details from the
+  business settings.
 - The numbers are the sold card's, row for row (`lib/proposals/print.ts`, tested against the card
   in `lib/proposals/print.test.tsx`): "Not known" where the card has no total.
 - Never on the paper: a line ServiceMinder marks internal (where a franchise may write its crew's

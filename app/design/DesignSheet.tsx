@@ -159,6 +159,7 @@ const TOKEN_GROUPS: { title: string; tokens: [string, string][] }[] = [
       ['on-band', 'Text and marker numbers on the band'],
       ['on-band-2', 'Secondary text on the band'],
       ['band-chip', 'Legend chips on the band'],
+      ['focus-on-band', 'The focus ring on the band (band-bg, band-zone): the masthead, the options on the desktop band'],
       ['save', 'Rebates and savings'],
     ],
   },
@@ -795,12 +796,16 @@ export function DesignSheet({ samples }: { samples: DesignSamples }) {
           <SectionHead>The house (tech sheet and customer proposal)</SectionHead>
           <p className="text-ink-2">
             The drawing (components/house: --house-* tokens, the same in every theme, on its own light plate) with a marker on every spot a line of work can have. Each marker
-            takes the band&rsquo;s colours, and on the crew&rsquo;s tech sheet turns hi-vis while its line on the work order is pointed at. The band behind it is the band-bg
-            utility. The legend&rsquo;s badges come in two tones: hi-vis on the crew&rsquo;s sheet, the band&rsquo;s own on the customer&rsquo;s quote and the printed proposal,
+            takes the band&rsquo;s colours and stands out while its line is pointed at: hi-vis on the crew&rsquo;s tech sheet (3 below), the band&rsquo;s colours turned over
+            on the customer&rsquo;s quote (hotLook band, 5 below). The band behind it is the band-bg utility; what sits on the band&rsquo;s green elsewhere (the quote
+            pages&rsquo; masthead, the band-tone badges) is a band-zone: the focus ring there is --focus-on-band, and both print as on screen. The legend&rsquo;s badges come in two tones: hi-vis on the crew&rsquo;s sheet, the band&rsquo;s own on the customer&rsquo;s quote and the printed proposal,
             whose one hi-vis element is the sign button.
           </p>
           <div className="band-bg max-w-2xl rounded-plate p-4">
             <HouseDrawing markers={HOUSE_SAMPLE} hot={3} />
+            <div className="mt-4">
+              <HouseDrawing markers={HOUSE_SAMPLE} hot={5} hotLook="band" />
+            </div>
             <HouseLegend legend={HOUSE_LEGEND} />
             <HouseLegend legend={HOUSE_LEGEND} tone="band" />
           </div>

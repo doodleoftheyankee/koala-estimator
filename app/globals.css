@@ -81,6 +81,9 @@
   --on-band: #eef5ef;
   --on-band-2: #bcd2c4;
   --band-chip: #1f4039;
+  /* the focus ring on the band (band-bg, band-zone): the band's light text colour, so the ring shows on
+     the dark green where the ink ring would not */
+  --focus-on-band: #eef5ef;
   --save: #22715f;
   /* shape */
   --bw: 2px;
@@ -139,6 +142,7 @@
     --on-band: #eef5ef;
     --on-band-2: #bcd2c4;
     --band-chip: #1f4039;
+    --focus-on-band: #d4f53c;
     --save: #8fd4c2;
     --bw: 2px;
     --bw-x: 3px;
@@ -195,6 +199,7 @@
     --on-band: #eef5ef;
     --on-band-2: #bcd2c4;
     --band-chip: #1f4039;
+    --focus-on-band: #d4f53c;
     --save: #8fd4c2;
     --bw: 2px;
     --bw-x: 3px;
@@ -231,6 +236,7 @@
     --on-band: #ffffff;
     --on-band-2: #ffffff;
     --band-chip: #000000;
+    --focus-on-band: #ffffff;
     --save: #0d4d3f;
     --bw: 3px;
     --bw-x: 3px;
@@ -287,6 +293,7 @@
     --on-band: #ffffff;
     --on-band-2: #ffffff;
     --band-chip: #000000;
+    --focus-on-band: #ffffff;
     --save: #0d4d3f;
     --bw: 3px;
     --bw-x: 3px;
@@ -645,8 +652,21 @@
 }
 @utility band-bg {
   /* The eucalyptus band at the top of the customer's proposal and the crew's tech sheet: deep green,
-     glowing toward the top right. The same in every theme (its text is --on-band). */
+     glowing toward the top right. The same in every theme (its text is --on-band). What sits on it is a
+     band-zone (below): a focus ring that shows on it, and printed as on screen. */
   background: radial-gradient(120% 90% at 85% 25%, var(--band-glow) 0%, var(--band) 55%, var(--band-2) 100%);
+  --focus: var(--focus-on-band);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+@utility band-zone {
+  /* Anything on the band's green (bg-band: the quote pages' masthead; the customer pages' number badges
+     and initials): the focus ring in the band's light colour (the ink ring vanishes on the green), and
+     its colours printed as on screen even with the browser's "background graphics" off, so the band's
+     light text never prints light grey on white paper. */
+  --focus: var(--focus-on-band);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
 }
 @utility press {
   /* Pressable on a keel: drops onto it when tapped. Pair with shadow-keel-s / shadow-keel-go. */

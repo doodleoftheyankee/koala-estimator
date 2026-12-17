@@ -60,7 +60,7 @@ function LogoPlate({ branding, small = false }: { branding: Branding | null; sma
 export function Masthead({ branding }: { branding: Branding | null }) {
   if (!branding) {
     return (
-      <div className="border-b border-solid border-band-chip bg-band" data-masthead>
+      <div className="band-zone border-b border-solid border-band-chip bg-band" data-masthead>
         <div className={cx(PAGE, 'py-3 lg:py-4')}>
           <LogoPlate branding={null} />
         </div>
@@ -69,7 +69,7 @@ export function Masthead({ branding }: { branding: Branding | null }) {
   }
   const sub = [branding.phone ? formatPhone(branding.phone) : null, licenseLine(branding)].filter((x): x is string => !!x);
   return (
-    <header className="border-b border-solid border-band-chip bg-band text-on-band" data-masthead>
+    <header className="band-zone border-b border-solid border-band-chip bg-band text-on-band" data-masthead>
       <div className={cx(PAGE, 'flex items-center gap-3 py-3 lg:gap-4 lg:py-4')}>
         <LogoPlate branding={branding} />
         <div className="min-w-0 flex-1">
@@ -95,7 +95,7 @@ export function QuoteNumber({ value }: { value: string }) {
 /** The screen title on the band (Display, 34px; 50px on desktops). */
 export function PageTitle({ children, className, id }: { children: ReactNode; className?: string; id?: string }) {
   return (
-    <h1 id={id} tabIndex={id ? -1 : undefined} className={cx('text-[34px] leading-[1.05] font-extrabold tracking-[-0.02em] text-on-band outline-none lg:text-[50px]', className)}>
+    <h1 id={id} tabIndex={id ? -1 : undefined} className={cx('text-[34px] leading-[1.05] font-extrabold tracking-[-0.02em] [overflow-wrap:anywhere] text-on-band outline-none lg:text-[50px]', className)}>
       {children}
     </h1>
   );
@@ -123,11 +123,11 @@ export function QuoteIntro({ doc }: { doc: QuoteDocument }) {
   return (
     <div className="text-on-band">
       <QuoteNumber value={doc.quoteNumber} />
-      <PageTitle className="mt-2.5">Your home energy proposal</PageTitle>
-      <p className="mt-3 text-[17px] leading-snug font-medium text-on-band-2 lg:text-[18px]">
+      <PageTitle className="mt-2.5">Your home comfort proposal</PageTitle>
+      <p className="mt-3 text-[17px] leading-snug font-medium [overflow-wrap:anywhere] text-on-band-2 lg:text-[18px]">
         For <strong className="font-extrabold text-on-band">{doc.customer.name}</strong>
       </p>
-      <address className="text-[17px] leading-snug font-medium text-on-band-2 not-italic lg:text-[18px]">{[doc.property.line1, doc.property.line2].filter(Boolean).join(', ')}</address>
+      <address className="text-[17px] leading-snug font-medium [overflow-wrap:anywhere] text-on-band-2 not-italic lg:text-[18px]">{[doc.property.line1, doc.property.line2].filter(Boolean).join(', ')}</address>
       <dl className="mt-3.5 flex flex-wrap gap-x-6 gap-y-1.5 text-[15.5px] leading-snug">
         {meta.map(([label, value]) => (
           <div key={label} className="min-w-0">
@@ -150,7 +150,7 @@ export function NotesCard({ notes }: { notes: string }) {
       <h2 id="notes-heading" className="text-[20px] leading-tight font-extrabold text-ink">
         Notes from your estimator
       </h2>
-      <p className="mt-2 text-[17px] leading-relaxed font-medium whitespace-pre-line text-ink-2">{notes}</p>
+      <p className="mt-2 text-[17px] leading-relaxed font-medium whitespace-pre-line [overflow-wrap:anywhere] text-ink-2">{notes}</p>
     </section>
   );
 }
@@ -214,7 +214,7 @@ export function ContactCard({
       <ul className="mt-2 divide-y divide-line">
         {estimator ? (
           <li className="flex items-center gap-3 py-3">
-            <span aria-hidden className="gauge-m flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-band text-[18px] text-on-band">
+            <span aria-hidden className="band-zone gauge-m flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-band text-[18px] text-on-band">
               {initials(estimator.name)}
             </span>
             <div className="min-w-0 flex-1">

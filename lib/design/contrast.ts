@@ -141,6 +141,11 @@ export const CONTRAST_PAIRS: readonly ContrastPair[] = [
   { name: 'Savings on plates', fg: 'save', bg: 'surface', min: 4.5 },
   { name: 'Savings on wells', fg: 'save', bg: 'sunken', min: 4.5 },
   { name: 'The logo plate on the band', fg: 'logo-plate', bg: 'band', min: 3 },
+  // The focus ring on the band (band-bg, band-zone: the quote pages' masthead Call button, the option
+  // cards on the desktop band): never the ink ring, which vanishes on the green.
+  { name: 'Focus ring on the band', fg: 'focus-on-band', bg: 'band', min: 3 },
+  { name: 'Focus ring on the band at its darkest', fg: 'focus-on-band', bg: 'band-2', min: 3 },
+  { name: 'Focus ring on the band where it glows', fg: 'focus-on-band', bg: 'band-glow', min: 3 },
   { name: 'Text on photo frames', fg: 'on-frame', bg: 'frame', min: 4.5 },
 ];
 

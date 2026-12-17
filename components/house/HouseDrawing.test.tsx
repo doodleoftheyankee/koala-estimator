@@ -92,3 +92,28 @@ describe('the markers on the house', () => {
     }
   });
 });
+
+describe('the marker whose line is pointed at (hot)', () => {
+  const markers: Marker[] = [
+    { n: 1, spot: 'attic', slot: 0 },
+    { n: 2, spot: 'rim_joist', slot: 0 },
+  ];
+  const marker = (html: string, n: number) => new RegExp(`<g data-marker="${n}"[^>]*>(.*?)</g>`).exec(html)![0];
+
+  it("on the crew's tech sheet: hi-vis", () => {
+    const html = renderToStaticMarkup(createElement(HouseDrawing, { markers, hot: 2 }));
+    expect(marker(html, 2)).toContain('data-hot="true"');
+    expect(marker(html, 2)).toContain('fill:var(--hivis)');
+    expect(marker(html, 1)).toContain('fill:var(--band)');
+  });
+
+  it("on the customer's pages (one hi-vis element, the sign button): the band's colours turned over, never hi-vis", () => {
+    const html = renderToStaticMarkup(createElement(HouseDrawing, { markers, hot: 2, hotLook: 'band' }));
+    const hot = marker(html, 2);
+    expect(hot).toContain('data-hot="true"');
+    expect(hot).not.toContain('hivis');
+    expect(hot).toMatch(/<circle[^>]*style="fill:var\(--on-band\);stroke:var\(--band\)/);
+    expect(hot).toMatch(/<text[^>]*style="fill:var\(--band\)/);
+    expect(marker(html, 1)).toMatch(/<circle[^>]*style="fill:var\(--band\);stroke:var\(--on-band\)/);
+  });
+});
