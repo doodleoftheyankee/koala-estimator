@@ -15,7 +15,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SignedThanks, SignForm } from '@/app/q/[token]/SignForm';
 import { SignedSummary } from '@/app/q/[token]/parts';
-import { longDate, monthlyFigure, tierName, type QuoteOptionView } from '@/app/q/[token]/quote-view';
+import { longDate, monthlyFigure, type QuoteOptionView } from '@/app/q/[token]/quote-view';
 import { businessDate, formatDateLong, formatMoney } from '@/lib/format';
 import { recommendedTier } from '@/lib/field/recommended';
 import { headlinePrice } from '@/lib/office/estimates';
@@ -43,11 +43,11 @@ export interface PriceSurface {
 
 export const PRICE_SURFACES = {
   quote_page: {
-    label: 'quote page (chosen option and its total)',
+    label: 'quote page (the chosen option in the sign bar, and the total of "What we\'ll do in your home")',
     audience: 'customer',
     reads: 'option',
     file: 'app/q/[token]/SignForm.tsx',
-    line: 229,
+    line: 269,
     snippet: '{price(option.price)}',
     how: 'rendered',
   },
@@ -56,7 +56,7 @@ export const PRICE_SURFACES = {
     audience: 'customer',
     reads: 'option',
     file: 'app/q/[token]/SignForm.tsx',
-    line: 560,
+    line: 606,
     snippet: '`Sign and accept ${price(selected.price)}`',
     how: 'rendered',
   },
@@ -65,7 +65,7 @@ export const PRICE_SURFACES = {
     audience: 'customer',
     reads: 'option',
     file: 'app/q/[token]/SignForm.tsx',
-    line: 528,
+    line: 574,
     snippet: '{centsInSentences ? priceExact(selected.price) : price(selected.price)}</strong>.',
     how: 'rendered',
   },
@@ -74,7 +74,7 @@ export const PRICE_SURFACES = {
     audience: 'customer',
     reads: 'signed',
     file: 'app/q/[token]/SignForm.tsx',
-    line: 370,
+    line: 390,
     snippet: 'for {centsInSentences ? priceExact(option.price) : price(option.price)}.',
     how: 'rendered',
   },
@@ -230,7 +230,9 @@ export function priceTexts(doc: QuoteDocument, tier: Tier): Partial<Record<Surfa
   const option = doc.options.find((o) => o.tier === tier);
   if (!option) return {};
   const page = signingPageText(doc, tier);
-  const covers = page.indexOf('What the price covers');
+  // The proposal design (Dec 2026): the chosen option is read in the sign bar ("Your choice") and as the
+  // total of "What we'll do in your home" (its lines, then Total).
+  const work = page.indexOf('What we’ll do in your home');
   const quoteMail = quoteEmail(doc, 'https://example.com/q/x');
   const anchor = optionName(doc, tier);
   const signedMail = signedConfirmationEmail(doc, tier, option.price, 'https://example.com/signed.pdf');
@@ -245,8 +247,8 @@ export function priceTexts(doc: QuoteDocument, tier: Tier): Partial<Record<Surfa
   );
   return {
     quote_page: uniq([
-      moneyAfter(page, `${tierName(tier)} · Your choice`),
-      ...(option.items.length ? [covers < 0 ? '(no "What the price covers")' : moneyAfter(page, 'Total', covers)] : []),
+      moneyAfter(page, 'Your choice'),
+      work < 0 ? '(no "What we’ll do in your home")' : moneyAfter(page, 'Total', work),
     ]),
     sign_button: [moneyAfter(page, 'Sign and accept')],
     accept_sentence: [moneyAfter(page, 'You are accepting')],
