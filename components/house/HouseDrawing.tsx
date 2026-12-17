@@ -1,13 +1,16 @@
-// The field tech sheet's house: a cutaway of a home (the approved design's drawing, drawn inline, so it
-// is there with no signal), with a numbered marker on each spot where the job's work is. The numbers are
-// the work order's (lib/jobs/techSheet.ts spotMarkers; lib/jobs/workSpots.ts says where a line goes): the
-// attic, the air sealing, the rim joists, the attic stairs, the bath fans, the baffles at the eaves, the
-// walls, the kneewalls, the crawl space, the basement walls and the garage. A second line on the same
-// spot sits on the spot's second place; more sit beside, clear of every other marker and inside the
-// drawing (placeMarkers), so every number can be read against the work order. The drawing's colours are the --house-* tokens (the same in every theme,
-// on its own light plate, like a photo); the markers take the band's (--band, --on-band) and turn hi-vis
-// while their line on the work order is pointed at (hot). The picture is decoration for a screen reader:
-// the legend and the work order say the same in words.
+// The house: a cutaway of a home with a koala on the roof (the approved design's drawing, drawn inline,
+// so it is there with no signal), with a numbered marker on each spot where the work is. Two screens
+// draw it: the crew's field tech sheet (app/crew/TechSheet.tsx, its numbers the work order's) and the
+// customer's proposal (app/q/[token], the chosen option's lines; app/jobs/[id]/proposal, the printed
+// ServiceMinder proposal). lib/house/markers.ts numbers the markers and lib/jobs/workSpots.ts says where
+// a line goes: the attic, the air sealing, the rim joists, the attic stairs, the bath fans, the baffles
+// at the eaves, the walls, the kneewalls, the crawl space, the basement walls and the garage. A second
+// line on the same spot sits on the spot's second place; more sit beside, clear of every other marker
+// and inside the drawing (placeMarkers), so every number can be read against its list. The drawing's
+// colours are the --house-* tokens (the same in every theme, on its own light plate, like a photo); the
+// markers take the band's (--band, --on-band) and turn hi-vis while their line is pointed at (hot, the
+// tech sheet only). The picture is decoration for a screen reader: the legend and the list say the
+// same in words.
 import { useId, type CSSProperties } from 'react';
 import type { WorkSpot } from '@/lib/jobs/workSpots';
 

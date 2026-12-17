@@ -461,31 +461,9 @@ export function workItems(job: CrewJob): WorkItem[] {
   return workOrder(job).flatMap((g) => g.items);
 }
 
-/** The drawing's markers: each line with a spot (never a crossed-out one), the second on a spot beside the first (slot). */
-export function spotMarkers(items: readonly WorkItem[]): Array<{ n: number; spot: WorkSpot; slot: number }> {
-  const used = new Map<WorkSpot, number>();
-  return items.flatMap((i) => {
-    if (!i.spot || i.struck || i.n === null) return [];
-    const slot = used.get(i.spot) ?? 0;
-    used.set(i.spot, slot + 1);
-    return [{ n: i.n, spot: i.spot, slot }];
-  });
-}
-
-/** A legend chip's numbers: a run of three or more one after another as one ({ from: 1, to: 12 }), else each on its own. */
-export function numberRuns(numbers: readonly number[]): Array<{ from: number; to: number }> {
-  const runs: Array<{ from: number; to: number }> = [];
-  for (const n of numbers) {
-    const last = runs[runs.length - 1];
-    if (last && n === last.to + 1) last.to = n;
-    else runs.push({ from: n, to: n });
-  }
-  // A run of two reads better as two numbers ("1 2") than as "1–2".
-  return runs.flatMap((r) => (r.to - r.from === 1 ? [{ from: r.from, to: r.from }, { from: r.to, to: r.to }] : [r]));
-}
-
-/** The runs as a screen reader says them: "3", "1 and 2", "1 to 12 and 14". */
-export const runsInWords = (runs: ReadonlyArray<{ from: number; to: number }>) => runs.map((r) => (r.from === r.to ? `${r.from}` : `${r.from} to ${r.to}`)).join(' and ');
+// The drawing's markers and the legend's numbers are the house's own (lib/house/markers.ts), shared with
+// the customer's proposal: the work order's lines are numbered like any list the house is drawn for.
+export { numberRuns, runsInWords, spotMarkers } from '@/lib/house/markers';
 
 // ---------------------------------------------------------------------------
 // Ticks on the phone

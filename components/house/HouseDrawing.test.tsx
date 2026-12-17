@@ -1,6 +1,6 @@
-// The field tech sheet's house drawing (app/crew/HouseDrawing.tsx): every marker is read against the
-// numbered work order, so no marker may cover another's number or run off the drawing, however many
-// lines sit on one spot. Read from the drawing as it renders (the circles' centres), made-up jobs only.
+// The house drawing (components/house/HouseDrawing.tsx: the crew's tech sheet and the customer's
+// proposal): every marker is read against a numbered list, so no marker may cover another's number or
+// run off the drawing, however many lines sit on one spot. Read from the drawing as it renders (the circles' centres), made-up jobs only.
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';

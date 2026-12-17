@@ -1,4 +1,4 @@
-// Where a line of work goes on the field tech sheet's house drawing (app/crew/HouseDrawing.tsx): the
+// Where a line of work goes on the house drawing (components/house/HouseDrawing.tsx: the field tech sheet and the customer's proposal): the
 // attic, the air sealing, the rim joists, the attic stairs or hatch, the bath fans, the baffles at the
 // eaves, the walls, the kneewalls, the crawl space, the basement walls or the garage. Read from the
 // line's part and its words (a ticket's "Closed Cell 2" LP" says nothing of where; "Closed cell foam on

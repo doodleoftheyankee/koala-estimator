@@ -80,7 +80,7 @@ import {
 import { ACCESS_LABELS, num } from '@/lib/format';
 import { CONTRAST_PAIRS, contrastRatio, pairApplies, parseColor, type RegisterName, type ThemeName } from '@/lib/design/contrast';
 import { WORK_SPOTS } from '@/lib/jobs/workSpots';
-import { HouseDrawing } from '@/app/crew/HouseDrawing';
+import { HouseDrawing } from '@/components/house/HouseDrawing';
 
 export interface DesignSamples {
   floor: string;

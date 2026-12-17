@@ -319,7 +319,7 @@
   --on-frame: #ffffff;
   /* The field tech sheet's logo sits on white in every theme (the logo is drawn for white paper). */
   --logo-plate: #ffffff;
-  /* The tech sheet's house drawing (app/crew/HouseDrawing.tsx): an illustration, the same in every
+  /* The house drawing (components/house/HouseDrawing.tsx: the tech sheet and the customer's proposal): an illustration, the same in every
      theme, on its own light plate. Its markers take the band's colours (--band, --on-band, --hivis). */
   --house-sky-1: #e2f0e6;
   --house-sky-2: #f7fbf5;
