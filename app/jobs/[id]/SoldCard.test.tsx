@@ -102,6 +102,16 @@ describe('SoldCard', () => {
     expect(html).not.toContain('Use for this job');
   });
 
+  it('offers Print proposal (the customer\'s copy in Koala\'s design) when a proposal is sold on the job, and not when none is', () => {
+    const html = render(sold());
+    const link = /<a[^>]*data-testid="print-proposal-link"[^>]*>[\s\S]*?<\/a>/.exec(html)?.[0] ?? '';
+    expect(link).toContain('href="/jobs/00000000-0000-4000-8000-0000000000a1/proposal"');
+    expect(link).toContain('Print proposal');
+    // Nothing sold here: one counted on another job, or none at all.
+    expect(render(sold({ entries: [entry({ inTotal: false, countedOn: { jobId: '00000000-0000-4000-8000-0000000000b2', day: '2026-12-20' } })], soldTotal: null }))).not.toContain('print-proposal-link');
+    expect(render(sold({ entries: [], soldTotal: null, possible: [entry({ id: 70010 })] }))).not.toContain('print-proposal-link');
+  });
+
   it("tells the office what the crew sees: the customer's prices and rebates, never Koala's costs or margins (the owner's decision, Dec 2026)", () => {
     const text = render(sold()).replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ');
     expect(text).toContain("The crew sees it on their phones at the customer's prices, rebates included, never Koala's costs or margins.");
@@ -242,7 +252,8 @@ describe('SoldCard', () => {
     const html = render(sold({ entries: [tapped, crawl], soldTotal: 1200 }));
     expect(html).toContain('ServiceMinder booked it for an install no longer booked');
     expect(html).toContain('data-overruled-on="none"');
-    expect(html).not.toContain('href="/jobs/');
+    // No link to a job (this job's own Print proposal is not one).
+    expect(html.replaceAll('href="/jobs/00000000-0000-4000-8000-0000000000a1/proposal"', '')).not.toContain('href="/jobs/');
     expect(html).toContain(`<input type="hidden" name="choice_id" value="${CHOICE}"/>`);
     expect(html).not.toContain('Not accepted');
     expect(html).toContain('1,200.00');
