@@ -231,7 +231,10 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   where the proposal came from ("Booked from this proposal in ServiceMinder", or "Added by the
   office"), its title, its status as ServiceMinder writes it, the day it was accepted, every line
   (Item, Description, Price; rebates are negative lines), the tax and the total, and **Open the
-  customer's copy** (the customer's own link to the proposal in ServiceMinder). The job's **About this
+  customer's copy** (the customer's own link to the proposal in ServiceMinder), and **Print proposal**
+  when a proposal is sold on the job: a branded copy for the customer in Koala's proposal design, with
+  the same lines and totals and never a line ServiceMinder marks internal (see
+  [customer-proposal.md](customer-proposal.md)). The job's **About this
   job** says what it was sold for, and its costs use that price for the margin. On **Jobs**, a booked
   job with no quote in Koala shows that price, marked ServiceMinder ("Total being read" while a
   proposal on it is still being read; "Counted on the job of Sun, Dec 13" when its proposal counts on

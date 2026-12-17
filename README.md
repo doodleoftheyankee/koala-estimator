@@ -63,6 +63,17 @@ time (no drive back to the shop, no call to the owner to bring what was missed).
   `app/jobs/[id]/page.tsx` ("Notes for the crew", "What the crew loads"), and
   `supabase/migrations/20261121000002_crew_load_list.sql`.
 
+### The customer's proposal, and a printed copy of a ServiceMinder proposal
+The customer's quote page (`app/q/[token]`) follows the proposal design the owner approved: the
+band with the Koala Insulation logo, the house with the koala on the roof and a numbered marker on
+each spot of the chosen option's work, the options as cards, "What we'll do in your home" numbered
+like the markers, financing (the quote's own figures, and a "Check your rate with Wisetack" link
+when the owner sets one on the Business profile), and the signing form as before. Nothing a sent
+quote says changes. The office can print a job's ServiceMinder proposal in the same design for the
+customer (Print proposal on the job's "Sold in ServiceMinder" card: `app/jobs/[id]/proposal`),
+with the sold card's lines and totals and never a line ServiceMinder marks internal. Details:
+[docs/customer-proposal.md](docs/customer-proposal.md).
+
 ### Jobs follow ServiceMinder; signed quotes wait for their booking
 When the franchise schedules installs in ServiceMinder (the app setting `schedule.source` is
 `serviceminder`; the booked jobs migration turns it on when a ServiceMinder download is already in
