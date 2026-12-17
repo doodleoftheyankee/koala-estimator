@@ -126,6 +126,10 @@ describe('the printed proposal', () => {
     for (const s2 of ['Your home energy proposal', 'Drew Sample', '11 Madeup Blvd, Sampleton', 'ServiceMinder proposal 70001', 'Accepted November 28, 2026', 'Change order: no crawl space walls', '-$900.00', '-$1,200.00', 'Taken off by a change order']) {
       expect(t, s2).toContain(s2);
     }
+    // The long tag wraps on a 390 px phone instead of being cut to "Taken off by a c…".
+    const tag = /<span[^>]*class="([^"]*)"[^>]*>(?:(?!<\/span>)[\s\S])*?<span class="([^"]*)">Taken off by a change order<\/span>/.exec(sheet)!;
+    expect(tag[1]).toContain('whitespace-normal');
+    expect(tag[2]).not.toContain('truncate');
     // The franchise's details from its settings, at the foot of the sheet; the Koala Insulation logo when it has none of its own.
     expect(text(/<footer[\s\S]*?<\/footer>/.exec(sheet)![0])).toContain('Acme Attics of Springfield (555) 010-0199 · office@acme.example · acme.example License HIC 77-0042');
     expect(sheet).toContain('src="/brand/koala-logo.png"');

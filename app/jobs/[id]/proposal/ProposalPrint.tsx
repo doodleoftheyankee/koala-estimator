@@ -61,7 +61,7 @@ function Row({ l }: { l: PrintLine }) {
         {l.quantity || l.struck || l.kind === 'taken_off' ? (
           <span className="mt-1.5 flex flex-wrap gap-1.5">
             {l.quantity ? <span className={cx('rounded-full px-2.5 py-0.5 text-[13.5px] font-bold', l.struck ? 'bg-draft-fill text-ink-3 line-through' : 'bg-hivis-wash text-ink')}>{/^[\d,.]+$/.test(l.quantity) ? `×${l.quantity}` : l.quantity}</span> : null}
-            {l.struck ? <Tag tone="draft">Taken off by a change order</Tag> : null}
+            {l.struck ? <Tag tone="draft" wrap>Taken off by a change order</Tag> : null}
             {l.kind === 'taken_off' ? <Tag tone="draft">Taken off</Tag> : null}
           </span>
         ) : null}
