@@ -254,12 +254,18 @@ select set_config('request.jwt.claim.sub', :'office', false);
 do $$ begin
   assert (select count(*) from appointments) = 9 and (select count(*) from appointment_imports) = 1, 'the office reads every appointment and import';
 end $$;
+-- The crew app is open to an estimator, to look only (20261224000001): its booked installs are every
+-- crew's, as the office reads them there. The appointments themselves stay the estimator's own visits.
+reset role;
+select set_config('t70.installs', (select count(*)::text from appointments where kind = 'install' and status = 'scheduled'), false);
+set role authenticated;
 select set_config('request.jwt.claim.sub', :'est', false);
 do $$ begin
   assert (select array_agg(external_id order by external_id) from appointments) = array['SMT-1', 'SMT-7', 'SMT-8', 'SMT-9'],
     'the estimator reads his own estimate visits only (not the other kind assigned to him, not the other estimator''s)';
   assert (select count(*) from appointment_imports) = 0, 'and no import';
-  assert (select count(*) from crew_appointment_view) = 0, 'and no crew install';
+  assert (select count(*) from crew_appointment_view) = current_setting('t70.installs')::bigint and current_setting('t70.installs')::bigint > 0,
+    'and, in the crew app, every crew''s booked installs (words without prices), as the office';
 end $$;
 select set_config('request.jwt.claim.sub', :'est2', false);
 do $$ begin

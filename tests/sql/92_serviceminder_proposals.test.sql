@@ -340,7 +340,10 @@ do $$ begin
   exception when insufficient_privilege then null; end;
   begin perform 1 from serviceminder_job_choices; assert false, 'an estimator read the office''s choices';
   exception when insufficient_privilege then null; end;
-  assert (select count(*) from crew_serviceminder_scope_view) = 0, 'nor a crew''s scope';
+  -- The crew app is open to an estimator, to look only (20261224000001): the scope sold on every job at
+  -- the customer's prices, as a crew reads its own (never a line ServiceMinder marks internal:
+  -- tests/sql/9k_crew_app_roof_sheet.test.sql). The proposals themselves stay as above.
+  assert (select count(*) from crew_serviceminder_scope_view) > 0, 'the crew app''s scope of every job, as a crew reads its own';
   assert (select count(*) from serviceminder_proposal_sync) = 0, 'nor the status';
 end $$;
 select set_config('request.jwt.claim.sub', :'est2', false);

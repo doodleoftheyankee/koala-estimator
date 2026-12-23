@@ -89,6 +89,11 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
                  'id', 'a7000000-0000-4000-8000-00000000000' || n, 'name', 'Attic', 'jobType', 'attic', 'sqft', 1000, 'accessLevel', 'easy')))),
                'rs-e2e-token-' || n, now() + interval '10 days', '${EST.id}' from rs_jobs;
       update quotes set status = 'signed', signed_tier = 'better', signed_price = 4200, signed_at = now() where id::text like 'f7000000-0000-4000-8000-00000000000_';
+      -- Where installs are scheduled in ServiceMinder (the steps before turned that on), signing makes no
+      -- job: these jobs are made here, as signing makes them otherwise.
+      insert into jobs (quote_id, estimate_id, status, revenue)
+        select q.id, q.estimate_id, 'scheduled', q.signed_price from quotes q
+         where q.id::text like 'f7000000-0000-4000-8000-00000000000_' and not exists (select 1 from jobs j where j.quote_id = q.id);
       update jobs j set crew_id = case when r.crew = 'A' then (select id from crews where name = 'Crew A') else 'c7000000-0000-4000-8000-0000000000b1'::uuid end,
                         scheduled_start = (now() at time zone 'America/New_York')::date
         from rs_jobs r where j.quote_id = ('f7000000-0000-4000-8000-00000000000' || r.n)::uuid;
