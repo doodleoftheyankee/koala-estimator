@@ -66,15 +66,21 @@ create function pg_temp.sm() returns text language sql as $$
 $$;
 select set_config('px.sm', pg_temp.sm(), false) \gset
 
--- What p_profile reads of Quote check (this test's quotes only), keyed by Id.
+-- What p_profile reads of Quote check (this test's quotes only), keyed by Id: page by page, as the app
+-- reads it (9l leaves 5,000 proposals when the whole suite runs).
 create function pg_temp.quotes(p_profile text, p_ids bigint[] default null) returns jsonb language plpgsql as $$
-declare v jsonb;
+declare v jsonb; mine jsonb := '{}'; at int := 0;
 begin
   perform pg_temp.as_user(p_profile);
   set local role authenticated;
-  select quote_check_read(current_date - 90, current_date, 2000, 0, p_ids) into v;
+  loop
+    v := quote_check_read(current_date - 90, current_date, 1000, at, p_ids);
+    mine := mine || (select coalesce(jsonb_object_agg(q->>'id', q), '{}') from jsonb_array_elements(v->'quotes') q where (q->>'id')::bigint between 681000 and 681999);
+    exit when coalesce(jsonb_array_length(v->'quotes'), 0) < 1000;
+    at := at + 1000;
+  end loop;
   reset role;
-  return (select coalesce(jsonb_object_agg(q->>'id', q), '{}') from jsonb_array_elements(v->'quotes') q where (q->>'id')::bigint between 681000 and 681999);
+  return mine;
 end $$;
 create function pg_temp.ids(q jsonb) returns text language sql as $$ select coalesce(string_agg(k, ',' order by k), '') from jsonb_object_keys(q) k $$;
 -- Runs p_sql as p_profile: how many rows it touched, or the error's code.

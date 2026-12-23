@@ -7004,7 +7004,7 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   await row(79004).getByRole('link').click();
   await ap.getByRole('heading', { name: 'Jordan Testcase', level: 1 }).waitFor();
   await ap.getByText('Type the right size').click();
-  await ap.getByLabel('Size', { exact: true }).fill('1424');
+  await ap.locator('input[name="size"]').fill('1424');
   await ap.getByLabel('R-value added').fill('30');
   await ap.getByRole('button', { name: 'Save my size' }).click();
   await ap.getByText('Your size', { exact: true }).waitFor({ timeout: 15000 });
@@ -7012,9 +7012,9 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   check(psql(`select count(*) from audit_log where table_name = 'quote_check_lines' and actor_id = '${OWNER.id}'`) === '1', 'and audited');
   await ap.reload();
   check(!has(await flat(ap.locator('main')), ['Koala can’t tell yet.']) && has(await flat(ap.getByTestId('money')), ['The customer pays $2,900.00', 'Job cost $']), 'the quote is checked with the size the owner typed');
-  await ap.getByLabel('Note', { exact: true }).fill('Two attics, sizes added up.');
+  await ap.locator('textarea[name="note"]').fill('Two attics, sizes added up.');
   await ap.getByLabel('Leave out').check();
-  await ap.getByLabel('Why it is left out').fill('Test quote');
+  await ap.locator('input[name="reason"]').fill('Test quote');
   await ap.getByRole('button', { name: 'Save the note' }).click();
   await ap.getByText('Saved. This quote is left out of the totals.').waitFor({ timeout: 15000 });
   await ap.goto(BASE + '/admin/quote-check/79003');
