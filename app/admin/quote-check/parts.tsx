@@ -66,7 +66,7 @@ export function TotalsView({ totals: t, settings }: { totals: Totals; settings: 
         {OVERHEAD_NOTE}
       </p>
       <div className={`${TABLE.plate} overflow-x-auto`} tabIndex={0} role="region" aria-label="Totals by kind of quote">
-        <table className={TABLE.table}>
+        <table className={`${TABLE.table} [&_td]:px-2 [&_th]:px-2 [&_th]:whitespace-normal`}>
           <caption className="sr-only">Totals by kind of quote</caption>
           <thead>
             <tr className={TABLE.headRow}>

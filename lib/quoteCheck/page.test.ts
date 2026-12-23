@@ -127,7 +127,7 @@ describe('the CSV', () => {
 describe('the numbers Koala still guesses', () => {
   it('are listed until the owner sets them', () => {
     const all = startingGuesses({ settings: [{ key: 'vehicle_cost_per_trip', description: 'x PLACEHOLDER' }], materials: ['Batts'], coefficients: seededBundle.coefficientSet.coefficients, own: DEFAULT_SETTINGS, ownSaved: false });
-    expect(all.join('\n')).toMatch(/Vehicle cost per trip[\s\S]*Batts[\s\S]*20 minutes[\s\S]*1 ft/);
+    expect(all.join('\n')).toMatch(/Vehicle cost per trip[\s\S]*Batts[\s\S]*20 minute drive[\s\S]*1 ft/);
     const none = startingGuesses({ settings: [{ key: 'vehicle_cost_per_trip', description: 'Rig' }], materials: [], coefficients: seededBundle.coefficientSet.coefficients.map((c) => ({ ...c, sampleSize: 9 })), own: DEFAULT_SETTINGS, ownSaved: true });
     expect(none).toEqual([]);
   });

@@ -7000,6 +7000,8 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   check(!/profit|break-?even|Koala[’']s price|minimum|margin|underbid|estimator/i.test(words), 'none of the dropped words, and nothing about a person');
   await ap.screenshot({ path: SHOTS + 'quote-check-desktop.png', fullPage: true });
 
+  check(await ap.getByRole('region', { name: 'Totals by kind of quote' }).evaluate((e) => e.scrollWidth <= e.clientWidth), 'the table of totals shows every column on a desktop, nothing cut off');
+
   // One quote: every line, the words its size was read from, and the owner's own size.
   await row(79004).getByRole('link').click();
   await ap.getByRole('heading', { name: 'Jordan Testcase', level: 1 }).waitFor();
@@ -7013,7 +7015,7 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   await ap.reload();
   check(!has(await flat(ap.locator('main')), ['Koala can’t tell yet.']) && has(await flat(ap.getByTestId('money')), ['The customer pays $2,900.00', 'Job cost $']), 'the quote is checked with the size the owner typed');
   await ap.locator('textarea[name="note"]').fill('Two attics, sizes added up.');
-  await ap.getByLabel('Leave out').check();
+  await ap.getByRole('switch', { name: 'Leave out' }).click();
   await ap.locator('input[name="reason"]').fill('Test quote');
   await ap.getByRole('button', { name: 'Save the note' }).click();
   await ap.getByText('Saved. This quote is left out of the totals.').waitFor({ timeout: 15000 });
@@ -7028,7 +7030,7 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   await ap.goto(BASE + '/admin/quote-check');
   check(has(await flat(row(79004)), ['Left out', 'Your note: Two attics, sizes added up.']) && has(await flat(ap.locator('main')), ['You left 1 quote out.']), 'the quote left out stays on the list, marked, and out of the totals');
   const low = Number(await total('all').locator('td').nth(2).innerText());
-  await ap.getByRole('link', { name: 'Below job cost' }).click();
+  await ap.getByRole('link', { name: 'Below job cost', exact: true }).click();
   await ap.waitForURL(/result=below/);
   await row(79001).waitFor({ state: 'detached' });
   check((await row(79002).count()) === 1, 'the filter shows only the quotes below job cost');
@@ -7078,7 +7080,9 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
     for (const path of ['', '/79001', '/print', '/download']) {
       const r = await nx.request.get(BASE + '/admin/quote-check' + path, { maxRedirects: 0 });
       const body = await r.text();
-      check(r.status() !== 200 && !/Morgan Example|Job cost/.test(body), `${who} cannot open /admin/quote-check${path} (${r.status()})`);
+      // Signed in, and told whose page it is: never a mere trip to the sign-in page.
+      const refused = path === '/download' ? r.status() === 403 : r.status() === 307 && (r.headers()['location'] ?? '').includes('/no-access');
+      check(refused && !/Morgan Example|Job cost/.test(body), `${who} cannot open /admin/quote-check${path} (${r.status()} ${r.headers()['location'] ?? ''})`);
     }
     const np = await nx.newPage();
     await np.goto(BASE + (user === CREW ? '/crew' : '/jobs'));
