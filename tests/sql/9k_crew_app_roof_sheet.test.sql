@@ -14,12 +14,15 @@
 --     its own, the office every one.
 -- Runs after the earlier test files, so every id here is new.
 
-\set owner  '00000000-0000-0000-0000-0000000009c1'
-\set office '00000000-0000-0000-0000-0000000009c2'
-\set est    '00000000-0000-0000-0000-0000000009c3'
-\set crewa  '00000000-0000-0000-0000-0000000009c5'
-\set crewb  '00000000-0000-0000-0000-0000000009c6'
-\set crewx  '00000000-0000-0000-0000-0000000009c7'
+\set owner  '00000000-0000-0000-0000-000000a9b0c1'
+\set office '00000000-0000-0000-0000-000000a9b0c2'
+\set est    '00000000-0000-0000-0000-000000a9b0c3'
+\set crewa  '00000000-0000-0000-0000-000000a9b0c5'
+\set crewb  '00000000-0000-0000-0000-000000a9b0c6'
+\set crewx  '00000000-0000-0000-0000-000000a9b0c7'
+
+-- Signing a quote makes its job here (the files before may have left installs scheduled in ServiceMinder).
+delete from app_settings where key = 'schedule.source';
 
 insert into auth.users (id) values (:'owner'), (:'office'), (:'est'), (:'crewa'), (:'crewb'), (:'crewx');
 insert into profiles (id, role, full_name) values
@@ -80,7 +83,7 @@ values ('d9300000-0000-0000-0000-000000000001', current_setting('rs.job1')::uuid
 -- What each role may count, kept where the roles below can read it. The lines ServiceMinder marks
 -- internal (every earlier test file's too): an estimator must never read one.
 create temp table rs_internal as
-  select l.proposal_id, l.line_no from serviceminder_proposal_lines l where coalesce(l.internal, false);
+  select l.proposal_id, l.line_no, l.counted and l.line_total is distinct from 0 as has_amount from serviceminder_proposal_lines l where coalesce(l.internal, false);
 create temp table rs_counts (who text, view_name text, n bigint);
 grant select on rs_internal to authenticated;
 grant select, insert on rs_counts to authenticated;
@@ -160,9 +163,11 @@ begin
     'nor a total that counts one';
   assert not exists (select 1 from crew_serviceminder_scope_view x
                       where x.total is not null
-                        and exists (select 1 from rs_internal i where i.proposal_id = x.proposal_id)
+                        and exists (select 1 from rs_internal i where i.proposal_id = x.proposal_id and i.has_amount)
                         and x.total_office_only is not true),
     'a proposal with an internal line that carries an amount shows an estimator no total';
+  assert (select count(*) from rs_internal where has_amount) = 0 or exists (select 1 from crew_serviceminder_scope_view x where x.total_office_only),
+    'and says its total is the office''s only (the files before this one leave such a proposal)';
   assert (select value->'always_bring' from app_settings where key = 'load_list') is not null, 'an estimator reads the always-bring list';
   assert (select count(*) from app_settings where key not in ('load_list')) = (select count(*) from app_settings where key <> 'load_list'),
     'and other settings as before';
@@ -257,49 +262,49 @@ reset role;
 do $$
 declare r jsonb; v_auto timestamptz;
 begin
-  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5');
+  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5');
   assert (r->>'claimed')::boolean and (r->>'automatic')::boolean, 'the first open claims the job''s automatic lookup';
   select auto_at into v_auto from job_roof_lookups where job_id = current_setting('rs.job1')::uuid;
-  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5');
+  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5');
   assert not (r->>'claimed')::boolean and r->>'state' = 'pending', 'a second phone, a double tap: not claimed while it runs';
-  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5', true);
+  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true);
   assert not (r->>'claimed')::boolean and r->>'state' = 'pending', 'nor by Try again while it runs';
   -- The same house on another job (a return visit): not while the first runs.
-  r := job_roof_claim(current_setting('rs.job3')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5');
+  r := job_roof_claim(current_setting('rs.job3')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5');
   assert not (r->>'claimed')::boolean and r->>'state' = 'pending', 'never two lookups of one house at once';
   assert (select auto_at from job_roof_lookups where job_id = current_setting('rs.job3')::uuid) is null, 'and that job has not used its automatic lookup';
   assert (select count(*) from job_roof_lookups where state = 'pending' and house_key = '4 gable test ln newark de 19711') = 1, 'one claim holds the house';
 
   -- It failed ("house not found"): remembered, never paid again by opening the sheet.
   update job_roof_lookups set state = 'failed', fail_code = 'not_found' where job_id = current_setting('rs.job1')::uuid;
-  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5');
+  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5');
   assert not (r->>'claimed')::boolean and r->>'state' = 'failed' and (r->>'retries_left')::int = 2, 'opening the sheet again never pays again; two Try again taps are left today';
   -- Try again: twice a day.
-  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5', true);
+  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true);
   assert (r->>'claimed')::boolean and not (r->>'automatic')::boolean, 'Try again claims a lookup';
   update job_roof_lookups set state = 'failed', fail_code = 'timeout' where job_id = current_setting('rs.job1')::uuid;
-  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5', true);
+  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true);
   assert (r->>'claimed')::boolean, 'and a second time';
   update job_roof_lookups set state = 'failed', fail_code = 'timeout' where job_id = current_setting('rs.job1')::uuid;
-  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5', true);
+  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true);
   assert not (r->>'claimed')::boolean and (r->>'retries_left')::int = 0, 'never a third time the same day';
   assert (select auto_at from job_roof_lookups where job_id = current_setting('rs.job1')::uuid) = v_auto, 'the automatic lookup is still the one first made';
   -- The next day: two more.
   update job_roof_lookups set retry_day = retry_day - 1 where job_id = current_setting('rs.job1')::uuid;
-  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5', true);
+  r := job_roof_claim(current_setting('rs.job1')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true);
   assert (r->>'claimed')::boolean and (select retries from job_roof_lookups where job_id = current_setting('rs.job1')::uuid) = 1, 'the next day Try again works again';
 
   -- A claim whose server never answered: failed for readers, and it no longer holds the house.
   update job_roof_lookups set started_at = now() - interval '10 minutes' where job_id = current_setting('rs.job1')::uuid;
   assert (select roof_state || ':' || fail_code from crew_job_roof_view where job_id = current_setting('rs.job1')::uuid) = 'failed:timeout',
     'a lookup never answered reads as failed';
-  r := job_roof_claim(current_setting('rs.job3')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5');
+  r := job_roof_claim(current_setting('rs.job3')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5');
   assert (r->>'claimed')::boolean and (r->>'automatic')::boolean, 'and the house can be looked up for the other job';
   assert (select state from job_roof_lookups where job_id = current_setting('rs.job1')::uuid) = 'failed', 'the stale claim is marked failed';
 
   -- Done: the job shows the lookup, and nothing claims again.
   update job_roof_lookups set state = 'done', lookup_id = 'd9000000-0000-0000-0000-000000000002', source = 'automatic' where job_id = current_setting('rs.job3')::uuid;
-  r := job_roof_claim(current_setting('rs.job3')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-0000000009c5', true);
+  r := job_roof_claim(current_setting('rs.job3')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true);
   assert not (r->>'claimed')::boolean and r->>'state' = 'done', 'a job that shows a lookup claims no other';
 end $$;
 
@@ -311,7 +316,7 @@ begin
   assert s1 like 'd9000000-0000-0000-0000-000000000002:%' and (select roof_state from crew_job_roof_view where job_id = current_setting('rs.job3')::uuid) = 'done', 'done, with the lookup''s stamp';
   update roof_lookups set choices = '{"overhangIn": 18, "roles": {}, "faces": {}, "wastePct": null}' where id = 'd9000000-0000-0000-0000-000000000002';
   select stamp into s2 from crew_job_roof_view where job_id = current_setting('rs.job3')::uuid;
-  update roof_lookups set confirmed_at = now(), confirmed_by = '00000000-0000-0000-0000-0000000009c3' where id = 'd9000000-0000-0000-0000-000000000002';
+  update roof_lookups set confirmed_at = now(), confirmed_by = '00000000-0000-0000-0000-000000a9b0c3' where id = 'd9000000-0000-0000-0000-000000000002';
   select stamp into s3 from crew_job_roof_view where job_id = current_setting('rs.job3')::uuid;
   assert s1 <> s2 and s2 <> s3, 'the stamp changes with the choices and with the house check';
 end $$;

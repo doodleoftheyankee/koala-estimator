@@ -450,6 +450,8 @@ do $$ begin assert cardinality(pg_temp.jobs_of('r7e2')) = 0, 'no job before the 
 update app_settings set value = '"serviceminder"' where key = 'schedule.source';
 \ir ../../supabase/migrations/20261205000001_booked_jobs.sql
 \ir ../../supabase/migrations/20261205000002_visit_links.sql
+-- The crew views are the crew app migration's now (an estimator reads them): it runs after this one.
+\ir ../../supabase/migrations/20261224000001_crew_app_roof_sheet.sql
 do $$ declare j jobs := pg_temp.job('r7e2', '87400001'); begin
   assert cardinality(pg_temp.jobs_of('r7e2')) = 1, 'the backfill: one job, as the first import';
   assert j.scheduled_start = pg_temp.day(pg_temp.monday()) and j.scheduled_days = 3, 'Monday, Thursday and Friday: ' || row_to_json(j)::text;

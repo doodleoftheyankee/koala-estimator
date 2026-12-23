@@ -302,6 +302,8 @@ end $$;
 select set_config('bj.jobs_run1', pg_temp.jobs_md5(), false);
 select set_config('bj.audit_run1', (select count(*)::text from audit_log), false);
 \ir ../../supabase/migrations/20261205000001_booked_jobs.sql
+-- The crew views are the crew app migration's now (an estimator reads them): it runs after this one.
+\ir ../../supabase/migrations/20261224000001_crew_app_roof_sheet.sql
 do $$ begin
   assert pg_temp.jobs_md5() = current_setting('bj.jobs_run1'), 'running the migration again changes no job and no link';
   assert (select count(*) from audit_log) = current_setting('bj.audit_run1')::int, 'and writes nothing to the audit log';
@@ -801,6 +803,8 @@ select pg_temp.mark('end');
 select set_config('bj.jobs_end', pg_temp.jobs_md5(), false);
 select set_config('bj.audit_end', (select count(*)::text from audit_log), false);
 \ir ../../supabase/migrations/20261205000001_booked_jobs.sql
+-- The crew views are the crew app migration's now (an estimator reads them): it runs after this one.
+\ir ../../supabase/migrations/20261224000001_crew_app_roof_sheet.sql
 do $$ begin
   assert pg_temp.same('end') and pg_temp.jobs_md5() = current_setting('bj.jobs_end')
      and (select count(*) from audit_log) = current_setting('bj.audit_end')::int,
