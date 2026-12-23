@@ -60,21 +60,44 @@ The rule, until the owner says otherwise:
 - **Every other line that takes money off is the business's own discount**: a line under "Sales" (a
   bonus, a coupon), a discount, a "20% Reduction".
 
-On a change order:
+On a change order, each line is read with the other proposals counted with it: the proposal it
+changes, the proposals bundled with that one, their other change orders, and the job's other
+proposal when the office added one ("Also accepted").
 
-- A line under a **part of work** is never a rebate, whatever the owner chose for that part. A part
-  of work is one whose lines add up to money added on the proposal the change order changes, or on
-  a proposal bundled with it: "Fiberglass" at 3,000.00 is work, and still is with a -200.00
-  promotion written under it. So work taken off ("Home Air Sealing" at -1,850.00; the walls of a
-  bundled proposal, "Cellulose" at -1,000.00) and a price cut written under the work's own part
-  ("Home Air Sealing" at -370.00, "20% Reduction") change what the customer pays and nothing else.
-  A rebate part is not a part of work even when the proposal also has a line adding some of the
-  rebate back under it.
-- A line that **adds money back under a rebate part** (a rebate reversed, "Air Seal Rebate" at
-  +900.00) takes that much off what the program pays.
+- First Koala reads what the part is among those proposals. A part **holds money alone**, never
+  work, when no proposal there (one that is no change order) prices it as work and one has it taking
+  money off on the whole: "R-30 Rebate" at -1,100.00, also with "R-30 Rebate" at +100.00 beside it;
+  a "Program Incentive" at -500.00. When no proposal there has a line under the part at all, the
+  change order written first with a line under it decides (ServiceMinder numbers proposals as they
+  are written: the lowest number): a "Program Incentive" at -500.00 given on a change order is such
+  a part; "Home Air Sealing" at +1,850.00 or a "Rebate Paperwork Fee" at +50.00 added by a change
+  order is not.
+- A line that **takes money off under a part of work** is never a rebate, whatever the owner chose
+  for that part. A part of work is one that another of those proposals prices as work (its lines
+  under the part add up to money added: "Fiberglass" at 3,000.00 is work, and still is with a
+  -200.00 promotion written under it), or, unless the part holds money alone, one that another
+  change order added work under. So work taken off ("Home Air Sealing" at -1,850.00, wherever the
+  air sealing was priced: on the proposal the change order changes, on a bundled proposal, on the
+  job's other proposal, or added by an earlier change order) and a price cut written under the
+  work's own part ("Home Air Sealing" at -370.00, "20% Reduction") change what the customer pays
+  and nothing else. A rebate part is not a part of work even when the proposal also has a line
+  adding some of the rebate back under it.
+- A line that **adds money** is a rebate taken back only when there is a rebate to take back:
+  - Under a part with "rebate" in its name: when the part holds money alone there. "Air Seal Rebate"
+    at +900.00, where the proposal has "Air Seal Rebate" at -900.00, takes 900.00 off what the
+    program pays. A "Rebate Paperwork Fee" at +50.00 that a change order adds is a fee: it changes
+    what the customer pays and nothing else, and so does a later change order's line that takes the
+    fee off again.
+  - Under a part the owner set to "The program pays us this" that has no "rebate" in its name: when
+    the part holds money alone there (a "Program Incentive" at +200.00, where the proposal or an
+    earlier change order gave "Program Incentive" at -500.00, takes 200.00 back); or, for a part of
+    work with a utility rebate written under it (say "Home Air Sealing"), only when the line fits a
+    line that takes money off under that part on one of those proposals that is no change order
+    (the same amount, or the same words). Any other line that adds money is **work added**: a
+    change order that adds "Home Air Sealing" at +1,850.00 adds work, and a "Home Air Sealing" line
+    at -370.00 written beside it is a rebate the program pays.
 - The lines under **"Sales"**, where work (the baffles at 60.00) and money (a bonus at -700.00) are
-  written side by side, are read with what is under Sales on the proposal the change order changes
-  and the proposals bundled with it:
+  written side by side, are read with what is under Sales on those proposals:
   - A Sales line that takes money off is **never a rebate when there is Sales work it can be taking
     off** (a Sales line that adds money there), whatever the owner chose for Sales lines: "Sales" at
     -60.00, the baffles taken off. With no Sales work there, it follows the owner's choice, like any
@@ -114,7 +137,10 @@ has seen on a ServiceMinder line that takes money off, and says on how many prop
 "Takes money off on 3 proposals". A part of work that once carried a promotion is listed too
 ("Fiberglass, Takes money off on 1 proposal"); the card says that each row is a part with lines that
 take money off, and that the choice is for those lines only, never for the work written under the
-same part. The lines under the part named "Sales" are one row: "Sales lines (your own discounts)"
+same part (work a change order adds or takes off under that part is still work). Before Koala has
+read a proposal with a rebate or a discount line there are no rows, and the card says that instead
+of pointing at rows; the office, who saves nothing here, reads "The owner says here which lines are
+which". The lines under the part named "Sales" are one row: "Sales lines (your own discounts)"
 (once the owner says the program pays them, the row reads "Sales lines", says that every Sales bonus
 and coupon is then counted as a rebate, and that on a change order a Sales line that takes money off
 is counted only when the proposal has no Sales work it could be taking off). Each row has one choice:
@@ -127,7 +153,8 @@ marked "Your choice" for the owner and "The owner's choice" for the office; a ch
 as the rule carries no mark.
 The same card has a short field for **who pays you the rebates** (it starts as "Energize Delaware"):
 that name shows beside the amounts everywhere. It is plain text of 60 characters at most, with at
-least one letter or number; the signs < and > and characters that do not show are refused. It is
+least one letter or number; the signs < and > and characters that do not show are refused (the
+"filler" letters that draw nothing too, so the app never shows a blank where the name should be). It is
 saved as the owner types it, a generic name too ("The rebate program", for an owner paid by more
 than one program).
 
@@ -148,7 +175,10 @@ refused) sits under the button when there is no room for a sentence beside it.
   Under the sold price, a small summary: Customer pays / Energize Delaware pays / Job revenue. The
   summary is hidden when the program pays nothing (revenue is the customer's total).
 - **A job's page, Costs**: Revenue and Gross margin use the job's revenue, with "Includes $2,800 that
-  Energize Delaware pays." under them.
+  Energize Delaware pays." under them. Where the price carries sales tax, the card also says how
+  much it leaves out ("Sales tax of $24.50 in the customer's price is left out: tax is not
+  revenue."), so the customer's total, plus what the program pays, less the tax, is the revenue it
+  shows.
 - **Jobs**: the row keeps the customer's price, with "+ $2,800 Energize Delaware" beside it. The
   figures for open jobs count each job at its revenue and say so: "$12,400 signed work, $3,100 of it
   from Energize Delaware". Sales tax in a price is left out of signed work, and the note under the
@@ -179,9 +209,17 @@ refused) sits under the button when there is no room for a sentence beside it.
 - **Whether the program has actually paid.** Koala adds the rebates to revenue as soon as the
   proposal is accepted and counted on a job. It does not track when Energize Delaware pays, how much
   it paid, or what is still owed.
-- **A rebate written under a part of work.** The rule reads the part's name, not the line's words. A
-  change order's line under "Home Air Sealing" that says "Utility rebate, paid by the program" is
-  read as the business's own price cut. Write rebates under a rebate part in ServiceMinder.
+- **A rebate written under a part of work.** The rule reads the part's name, not the line's words:
+  a line under "Home Air Sealing" that says "Utility rebate, paid by the program" starts as the
+  business's own discount. The owner can set that part to "The program pays us this" on the card;
+  the lines that take money off under it then count as rebates, and the work under it stays work.
+  Two limits remain. On a change order, a line that takes money off under a part whose work is
+  priced on the job, or was added by another change order, is always read as a price cut or a
+  take-off, never a rebate. And a change order's line that adds money under such a part takes the
+  rebate back only when it has the same amount or the same words as a rebate written on a proposal
+  that is no change order; a rebate taken back in part, in other words, reads as work added, and so
+  does one taken back that was itself given on a change order. Write rebates under a rebate part in
+  ServiceMinder and none of this applies.
 - **A part whose name says "rebate" but is the business's own.** A part named "Loyalty Rebate" starts
   as paid by the program. The owner sets it to "Our own discount" on the card.
 - **A program rebate under "Sales".** Every line under "Sales" that takes money off is one row on the
@@ -191,9 +229,16 @@ refused) sits under the button when there is no room for a sentence beside it.
   has Sales work (it could be that work taken off), and a bonus taken back only in part, in other
   words and at another amount than the bonus itself, is not read as taken back. Write a program
   rebate under a rebate part in ServiceMinder and none of this applies.
-- **A rebate taken back is not matched to the rebate it takes back.** What the program pays is added
-  up for everything counted on the job: a line that adds money back under any rebate part takes that
-  much off, whichever rebate part gave it.
+- **A rebate taken back under another part than the one that gave it.** A change order's line that
+  adds money under a rebate part takes a rebate back only when that same part gave a rebate
+  somewhere on the job (it is not matched to one line: what the program pays is added up for
+  everything counted on the job). A rebate given under "Air Seal Rebate" and taken back under a
+  part that never gave one reads as a fee added, and the program's amount stays too high. Take a
+  rebate back under the part that gave it.
+- **Change orders written out of order.** When a part is on change orders only, the one with the
+  lowest ServiceMinder number says what the part is: money alone (it takes money off) or work (it
+  adds money). A rebate first written as a line that adds money, and only later given, is read as
+  work.
 
 ## For developers
 
@@ -201,8 +246,9 @@ One place reads which lines are rebates the program pays, and adds them up: the 
 
 - `supabase/migrations/20261223000001_rebate_revenue.sql`
   - `serviceminder_rebate_line_reads` (server only): the rule, line by line. A change order's lines
-    are read with the rest of its family (`family`: what a proposal hangs on, followed up through
-    change orders and bundles).
+    are read with the proposals it is read with: its family (`family`: what a proposal hangs on,
+    followed up through change orders and bundles) and everything in scope on a job it is listed on
+    (`serviceminder_job_tree`), so a job's two proposals read each other's work and rebates.
   - `serviceminder_job_revenue` (owner and office): one row a job, beside `serviceminder_job_summary`
     and under its rules: `sold_total` (read from the summary itself), `program_rebates`, `sales_tax`,
     `revenue`. What the program pays is added up for everything counted on a job and never goes
@@ -234,10 +280,11 @@ says the revenue could not be read, the Costs card shows "Not read", and the cus
 proposal (`/jobs/[id]/proposal`) prints as before, since it never asks for the revenue.
 
 Speed: `serviceminder_job_revenue` reads every counted line and every live job's proposals to answer
-for one job, since a change order's rebate may be counted on another job. Measured on a scratch
-database with 600 jobs, 720 proposals and about 7,400 lines, with Postgres's settings at their
-defaults: one job's row took 0.10 to 0.17 seconds, and all 600 rows about 0.15 seconds. The job page
-and Jobs pay that; the printed proposal does not. It has not been measured on the production
-database. If it is slow there, the first thing to try is Postgres's `jit` setting off for the API's
-database role (an earlier shape of this view spent most of its time compiling its query plan); the
-next is to keep the per-proposal amounts in a table of their own, filled when proposals are saved.
+for one job, since a change order's rebate may be counted on another job and its lines are read with
+everything counted on its job. Measured on a scratch database with 800 jobs, 1,600 proposals and
+11,200 lines, with Postgres's settings at their defaults: one job's row took about 0.25 seconds, all
+800 rows 0.2 to 0.25 seconds, and one job's tagged lines about 0.15 seconds. The job page and Jobs
+pay that; the printed proposal does not. It has not been measured on the production database. If it
+is slow there, the first thing to try is Postgres's `jit` setting off for the API's database role (an
+earlier shape of this view spent most of its time compiling its query plan); the next is to keep the
+per-proposal amounts in a table of their own, filled when proposals are saved.

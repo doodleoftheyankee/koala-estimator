@@ -6654,6 +6654,7 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   check(!/pays us/i.test(await card.locator('tr[data-line="l10"]').innerText()), 'the "Bonus Rebate" under Sales does not: it is the business\'s own discount');
   check((await ap.getByTestId('job-revenue').innerText()) === '$7,310', 'the Costs card counts the job\'s revenue: $7,310');
   check((await ap.getByTestId('job-revenue-includes').innerText()) === 'Includes $2,800 that Energize Delaware pays.', 'and says "Includes $2,800 that Energize Delaware pays."');
+  check((await ap.getByTestId('job-revenue-tax').count()) === 0, 'with no sales tax in the price (Delaware has none) the Costs card says nothing about tax');
   check(has(await ap.locator('main').innerText(), ['Sold in ServiceMinder', '$4,510.00']), 'About this job still says what the customer pays');
   await ap.screenshot({ path: REBATE_SHOTS + 'rebate-job-page-desktop-light.png', fullPage: true });
   await card.screenshot({ path: REBATE_SHOTS + 'rebate-job-sold-card-desktop-light.png' });
@@ -6718,6 +6719,10 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
     has((await lines.innerText()).replace(/\s+/g, ' '), ['Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.']),
     'the card says each row is a part with lines that take money off, and that the choice is for those lines only',
   );
+  check(
+    has((await lines.innerText()).replace(/\s+/g, ' '), ['Tell it here which lines are which.', 'On a change order, work added or taken off is never counted as a rebate, and a rebate taken back comes off what the program pays.']),
+    'the owner is asked to say which lines are which, and the card says work a change order adds or takes off is never a rebate',
+  );
   check((await lines.getByLabel('Who pays you the rebates').inputValue()) === 'Energize Delaware', 'who pays the rebates: Energize Delaware');
   // The owner says the R-30 Rebate is the business's own discount: the job follows at once.
   await partRow('r-30 rebate').getByText('Our own discount', { exact: true }).click();
@@ -6744,11 +6749,60 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
     has(await ofLines.locator('fieldset[data-rebate-part="r-30 rebate"]').innerText(), ['The owner’s choice']) && !has(await ofLines.innerText(), ['Your choice']),
     'and reads the changed choice as "The owner’s choice", never as its own',
   );
+  {
+    const officeCard = (await ofLines.innerText()).replace(/\s+/g, ' ');
+    check(has(officeCard, ['The owner says here which lines are which.']) && !has(officeCard, ['Tell it here']), 'the office, who saves nothing here, reads "The owner says here which lines are which", never "Tell it here"');
+  }
+  // With no rebate or discount line read yet, the card never points at rows that are not there. For
+  // this check alone every line that takes money off is set aside (as an option not chosen is), then
+  // put back as it was.
+  {
+    psql('create table e2e_lines_set_aside as select proposal_id, line_no from serviceminder_proposal_lines where line_total < 0 and counted');
+    psql('update serviceminder_proposal_lines l set counted = false from e2e_lines_set_aside x where x.proposal_id = l.proposal_id and x.line_no = l.line_no');
+    check(psql('select count(*) from serviceminder_rebate_parts') === '0', 'no rebate or discount line is left to list');
+    for (const [who, pg, card] of [['the owner', ap, lines], ['the office', of, ofLines]]) {
+      await pg.reload();
+      await card.waitFor();
+      const t = (await card.innerText()).replace(/\s+/g, ' ');
+      check(
+        has(t, ['Koala has not read a ServiceMinder proposal with a rebate or a discount line yet.', 'Koala adds the rebates the program pays you to each job’s revenue on Jobs and on the job’s page.']) &&
+          !has(t, ['Each row below']) && !has(t, ['which lines are which']) && (await card.locator('fieldset[data-rebate-part]').count()) === 0,
+        `with no line to choose for, ${who} reads no "Each row below" and no "which lines are which": "${t.slice(0, 420)}"`,
+      );
+    }
+    await lines.screenshot({ path: REBATE_SHOTS + 'rebate-programs-no-lines-yet-desktop-light.png' });
+    {
+      const ex = await browser.newContext({ ...phone, colorScheme: 'light' });
+      await ex.addCookies([sessionCookie(OWNER)]);
+      const ep = await ex.newPage();
+      watchErrors(ep, 'OWNER-PHONE');
+      await ep.goto(BASE + '/admin/rebates');
+      const ec = ep.locator('section[aria-labelledby="rebate-lines-title"]');
+      await ec.waitFor();
+      check(!has(await ec.innerText(), ['Each row below']) && (await fitsPhone(ep)), 'the same on a 390 px phone, and the page is no wider than the phone');
+      await ec.screenshot({ path: REBATE_SHOTS + 'rebate-programs-no-lines-yet-390-light.png' });
+      await ex.close();
+    }
+    psql('update serviceminder_proposal_lines l set counted = true from e2e_lines_set_aside x where x.proposal_id = l.proposal_id and x.line_no = l.line_no');
+    psql('drop table e2e_lines_set_aside');
+    check(jobMoneyNow(job) === '4510.00|1700.00|0.00|6210.00', `the lines are put back as they were (${jobMoneyNow(job)})`);
+    await ap.reload();
+    await lines.waitFor();
+    await of.reload();
+    await ofLines.waitFor();
+    check((await lines.locator('fieldset[data-rebate-part]').count()) === 5, 'and the card lists its five rows again');
+  }
   // A name with markup signs is refused in plain words; the saved name stays.
   await lines.getByLabel('Who pays you the rebates').fill('<b>Energize</b> Delaware');
   await lines.getByRole('button', { name: 'Save rebate lines' }).click();
   await lines.getByText('Use only letters, numbers, spaces and plain punctuation in the name of who pays the rebates (no < or >).').waitFor({ timeout: 15000 });
   check(psql("select value->>'payer' from app_settings where key = 'rebate_revenue'") === 'Energize Delaware', 'a name with < or > is refused and the saved name stays');
+  // A name made only of a "filler" letter that draws nothing (U+3164) is refused the same way: the
+  // app never shows a blank where the program's name should be.
+  await lines.getByLabel('Who pays you the rebates').fill('\u3164');
+  await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+  await lines.getByText('Use only letters, numbers, spaces and plain punctuation in the name of who pays the rebates (no < or >).').waitFor({ timeout: 15000 });
+  check(psql("select value->>'payer' from app_settings where key = 'rebate_revenue'") === 'Energize Delaware', 'a name that is only an invisible filler letter is refused and the saved name stays');
   await lines.getByLabel('Who pays you the rebates').fill('Energize Delaware');
   // On a 390 px phone the answer to Save sits under the button when there is no room beside it: a
   // refusal and "Saved." read as sentences, never as a column a word or two wide. And a generic name
@@ -7188,8 +7242,36 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
       `the summary shows the tax on its own line, so its rows add up to the revenue: "${taxed}"`,
     );
     check((await ap.getByTestId('job-revenue').innerText()) === '$6,110', 'and the Costs card counts the same revenue: $6,110');
+    check(
+      (await ap.getByTestId('job-revenue-tax').innerText()) === 'Sales tax of $24 given back to the customer is left out: tax is not revenue.',
+      'and says the tax it leaves out, so the customer\'s $3,286.00 plus the $2,800.00 and the revenue shown add up',
+    );
     psql(`update serviceminder_proposals set tax = ${was === '' ? 'null' : was}, total = -1200.00 where id = 70005`);
     check(jobMoneyNow(job) === '3310.00|2800.00|0.00|6110.00', 'the change order is put back as it was');
+    // Sales tax in the price (24.50 on the proposal): the customer pays 24.50 more, none of it revenue,
+    // and the Costs card, far below the Sold card on a phone, says so itself. Then put back.
+    const was1 = psql('select coalesce(tax::text, \'null\') || \'|\' || total from serviceminder_proposals where id = 70001').split('|');
+    psql('update serviceminder_proposals set tax = 24.50, total = total + 24.50 where id = 70001');
+    check(jobMoneyNow(job) === '3334.50|2800.00|24.50|6110.00', `tax in the price is in what the customer pays and never in revenue (${jobMoneyNow(job)})`);
+    await ap.reload();
+    await ap.getByTestId('sold-revenue').waitFor();
+    const collected = (await ap.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' ');
+    check(
+      collected === 'Customer pays $3,334.50 Energize Delaware pays $2,800.00 Sales tax collected (not revenue) $24.50 Job revenue $6,110.00',
+      `the summary shows the tax collected on its own line: "${collected}"`,
+    );
+    const costsCard = (await ap.getByTestId('job-costs').locator('xpath=..').innerText()).replace(/\s+/g, ' ');
+    check(
+      (await ap.getByTestId('job-revenue').innerText()) === '$6,110' &&
+        has(costsCard, ['Includes $2,800 that Energize Delaware pays.', 'Sales tax of $24.50 in the customer’s price is left out: tax is not revenue.']),
+      `the Costs card says what its revenue includes and what it leaves out: "${costsCard}"`,
+    );
+    await ap.getByTestId('job-costs').locator('xpath=..').screenshot({ path: REBATE_SHOTS + 'rebate-job-costs-with-tax-desktop-light.png' });
+    psql(`update serviceminder_proposals set tax = ${was1[0]}, total = ${was1[1]} where id = 70001`);
+    check(jobMoneyNow(job) === '3310.00|2800.00|0.00|6110.00', 'the proposal is put back as it was');
+    await ap.reload();
+    await ap.getByTestId('sold-revenue').waitFor();
+    check((await ap.getByTestId('job-revenue-tax').count()) === 0, 'and with no tax the Costs card says nothing about tax again');
   }
   // The crew's phone: the crawl space walls are no longer work; it reads what was taken off (an app from
   // before prices: no amount).
