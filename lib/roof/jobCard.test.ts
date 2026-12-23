@@ -59,6 +59,16 @@ describe('the Roof card', () => {
     expect(low.confidence.label).toBe('Low');
   });
 
+  it('says so first when Google matched another house than the job’s address', () => {
+    const { card } = buildRoofCard(ELKTON, { ...input, jobAddress: '878 Elkton Rd, Newark, DE 19711' });
+    expect(card.confidence.reasons[0]).toMatch(/878/);
+    expect(card.confidence.reasons[0]).toMatch(/12/);
+    expect(card.house.found).toBe(false);
+    // Once someone checked the house, it is no longer said.
+    const checked = buildRoofCard(ELKTON, { ...input, jobAddress: '878 Elkton Rd, Newark, DE 19711', check: { at: '2026-12-20T14:00:00.000Z', by: 'u-1', byName: 'Pat' } }).card;
+    expect(checked.confidence.reasons.join(' ')).not.toMatch(/878/);
+  });
+
   it('says whether someone checked it is the right house', () => {
     const unchecked = buildRoofCard(ELKTON, input).card;
     expect(unchecked.house).toEqual({ checked: false, by: null, found: false });

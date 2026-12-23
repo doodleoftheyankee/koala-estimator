@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 const pw = createRequire(import.meta.url)('playwright');
 import { sign } from './jwt.mjs';
 import { drawGable, turn } from './gable.mjs';
+import { roofSheetSteps } from './roofsheet.mjs';
 import { execSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7907,6 +7908,9 @@ step('appointments: an estimator sees only their own visits on /appointments and
   await apx.close();
   await ofx.close();
 }
+
+// The Crew app button for every role and the Roof card on the tech sheet (its own people and jobs).
+await roofSheetSteps({ browser, BASE, SHOTS, check, step });
 
 console.log('console errors:', logs.length ? logs : 'none');
 await browser.close();

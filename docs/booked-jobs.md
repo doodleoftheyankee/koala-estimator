@@ -202,6 +202,11 @@ not on stay with the owner and the office, and a crew can never change a price. 
 words (its notes, parts and answers) still show no dollar amounts, and the parts the office hides
 from crews on **Schedule → Import** stay hidden on the booking.
 
+**The Roof card and the Crew app button (Dec 2026).** The tech sheet has a Roof card under the Job card: the
+satellite roof lookup of the job's house, for everyone who opens the sheet, kept on the phone for no
+signal. And every staff role has a button for the crew app; an estimator looks only. Both are in
+`docs/crew-app-roof.md`.
+
 **The job screen is the field tech sheet** (the owner's approved design, Dec 2026; app/crew/TechSheet.tsx,
 lib/jobs/techSheet.ts). Top to bottom on a phone:
 

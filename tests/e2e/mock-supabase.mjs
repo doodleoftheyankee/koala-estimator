@@ -210,7 +210,15 @@ http.createServer(async (req, res) => {
       const claims = verify(auth);
       const m = claims && made.get(claims.sub);
       if (m) return send(res, 200, authUser(m));
-      const u = claims && users.find((x) => x.id === claims.sub);
+      // People a later step adds (tests/e2e/roofsheet.mjs writes them here, and their rows in the database).
+      const extra = () => {
+        try {
+          return JSON.parse(fs.readFileSync(path.join(STORE, 'extra-users.json'), 'utf8'));
+        } catch {
+          return [];
+        }
+      };
+      const u = claims && (users.find((x) => x.id === claims.sub) ?? extra().find((x) => x.id === claims.sub));
       if (!u) return send(res, 401, { code: 401, msg: 'invalid JWT' });
       return send(res, 200, { id: u.id, email: u.email, aud: 'authenticated', role: 'authenticated', app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() });
     }

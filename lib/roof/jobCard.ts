@@ -172,8 +172,9 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
   const length = (v: number | undefined) => (v && v > 0 ? roundFt(v) : null);
   const confidence = roofConfidence(r, { confirmed: check !== null, typed: input.jobAddress, now: input.now, structures, roles, overhangIn });
   // The house check and a lower roof's question are the estimator's to answer; the card says the
-  // house check in its own line, so the reasons here are the ones about the photo and the sizes.
-  const reasons = confidence.all.filter((x) => !x.blocking && x.severity !== 'info').map((x) => x.text);
+  // house check in its own line, so the reasons here are the ones about the photo and the sizes. One
+  // thing a crew must hear all the same: Google matched another house than the job's address.
+  const reasons = confidence.all.filter((x) => x.code === 'address_mismatch' || (!x.blocking && x.severity !== 'info')).map((x) => x.text);
   const card: RoofCard = {
     v: ROOF_CARD_VERSION,
     lookupId: input.lookupId,
