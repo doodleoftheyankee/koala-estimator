@@ -15,9 +15,12 @@
 -- The jobs' proposals go through the real paths, as tests 93 to 9k drive them. The 4,700 proposals of
 -- other customers, on no job, are copies of one saved that way, written straight to the two tables
 -- (saving each through the sync would add a minute to this file for rows no job reads).
+-- Then 2,000 change orders more, each with lines under "Sales" (a bonus rebate taken back, work that
+-- mentions a rebate, a coupon): the list is as quick. A change order's lines are read with what is under
+-- "Sales" on its own proposals, never compared with every other's (which took 10 seconds).
 -- Made-up customers and streets. Every id here is new: bookings SP0001 to SP0300 on a source of their
--- own (serviceminder.pk9l), customers SP-n, proposals 900001 to 905000 and change orders 990001 to
--- 990150. This file runs last: nothing after it pays for its rows.
+-- own (serviceminder.pk9l), customers SP-n, proposals 900001 to 905000, change orders 990001 to
+-- 990150 and 995001 to 997000. This file runs last: nothing after it pays for its rows.
 
 \set office '00000000-0000-0000-0000-0000000f1601'
 \set owner  '00000000-0000-0000-0000-0000000f1602'
@@ -38,8 +41,8 @@ select set_config('px.source', 'serviceminder.pk9l', false), set_config('px.offi
 \ir proposal_links_helpers.psql
 
 -- 300 installs, each sold from the sample; the first 150 with a change order that takes the air
--- sealing off and its rebate back (the customer pays 3,560.00, the program 1,900.00); the other 150
--- as sold (4,510.00 and 2,800.00).
+-- sealing off and its rebate back (the customer pays 3,560.00, the program 2,600.00); the other 150
+-- as sold (4,510.00 and 3,500.00).
 select count(pg_temp.book('SP' || lpad(i::text, 4, '0'), 'SP-' || i, 1 + (i % 200), i || ' Sample Court')) as booked from generate_series(1, 300) i \gset
 select pg_temp.sync() is not null as synced \gset
 select pg_temp.apply((select jsonb_agg(pg_temp.pr(900000 + i, 'SP-' || i, current_date - 10, pg_temp.sample())) from generate_series(1, 300) i)) is not null as sold \gset
@@ -99,25 +102,25 @@ begin
   set local role authenticated;
 
   -- The Jobs list: the revenue of the jobs listed, 200 at a time (lib/proposals/data.ts loadJobsSold).
-  -- The first 150 jobs have the change order (3,560.00 and 1,900.00 each), the others not (4,510.00 and 2,800.00).
+  -- The first 150 jobs have the change order (3,560.00 and 2,600.00 each), the others not (4,510.00 and 3,500.00).
   r := pg_temp.timed(format(sums, jobs[1:200]));
   if r.took > slowest then slowest := r.took; what := 'the revenue of 200 jobs'; end if;
-  assert r.answer = '200 | 759500.00 | 425000.00 | 1184500.00', 'the first 200 jobs: ' || r.answer;
+  assert r.answer = '200 | 759500.00 | 565000.00 | 1324500.00', 'the first 200 jobs: ' || r.answer;
   r := pg_temp.timed(format(sums, jobs[201:300]));
   if r.took > slowest then slowest := r.took; what := 'the revenue of 100 jobs'; end if;
-  assert r.answer = '100 | 451000.00 | 280000.00 | 731000.00', 'the other 100 jobs: ' || r.answer;
-  -- Together: 1,210,500.00 from the customers, 705,000.00 from the program, revenue 1,915,500.00.
+  assert r.answer = '100 | 451000.00 | 350000.00 | 801000.00', 'the other 100 jobs: ' || r.answer;
+  -- Together: 1,210,500.00 from the customers, 915,000.00 from the program, revenue 2,125,500.00.
 
   -- A job's page: its revenue row, and the lines of the proposals counted on it (loadJobSold).
   r := pg_temp.timed(format('select r.sold_total || '' | '' || r.program_rebates || '' | '' || r.sales_tax || '' | '' || r.revenue from serviceminder_job_revenue(%L::uuid[]) r', jobs[1:1]));
   if r.took > slowest then slowest := r.took; what := 'the revenue of one job'; end if;
-  assert r.answer = '3560.00 | 1900.00 | 0.00 | 5460.00', 'a job with its change order: ' || r.answer;
+  assert r.answer = '3560.00 | 2600.00 | 0.00 | 6160.00', 'a job with its change order: ' || r.answer;
   select array_agg(l.proposal_id order by l.proposal_id) into counted from serviceminder_job_listed l where l.job_id = jobs[1] and l.in_total;
   assert cardinality(counted) = 2, 'the proposal and its change order count on the job';
   r := pg_temp.timed(format('select string_agg(l.proposal_id || '':'' || l.line_no || '':'' || l.reads_as || '':'' || l.amount, '','' order by l.proposal_id, l.line_no)
                                from serviceminder_rebate_lines(%L::bigint[]) l where l.reads_as in (''program'', ''reversal'')', counted));
   if r.took > slowest then slowest := r.took; what := 'the rebate lines of one job'; end if;
-  assert r.answer = '900001:7:program:900.00,900001:8:program:1100.00,900001:9:program:200.00,900001:10:program:600.00,990001:1:reversal:-900.00',
+  assert r.answer = '900001:7:program:900.00,900001:8:program:1100.00,900001:9:program:200.00,900001:10:program:600.00,900001:11:program:700.00,990001:1:reversal:-900.00',
     'its lines the program pays, and the one taken back: ' || r.answer;
 
   -- Admin > Rebate programs: the owner's list (read by the page, and again by Save).
@@ -136,6 +139,33 @@ begin
   select (select count(*) from serviceminder_job_revenue(jobs)) + (select count(*) from serviceminder_rebate_lines(counted)) + (select count(*) from serviceminder_rebate_parts()) into n;
   reset role;
   assert n = 0, 'a crew reads no revenue, no rebate line and no list: ' || n;
+end $$;
+
+-- 2,000 change orders more, of the open proposals, each with three lines under "Sales".
+insert into serviceminder_proposals
+select (jsonb_populate_record(p, jsonb_build_object('id', 995000 + i, 'contact_id', 'SP-' || (400 + i), 'change_order_for', 900400 + i))).*
+  from serviceminder_proposals p, generate_series(1, 2000) i
+ where p.id = 990001;
+insert into serviceminder_proposal_lines
+select (jsonb_populate_record(l, jsonb_build_object('proposal_id', 995000 + i, 'line_no', v.n, 'part_name', 'Sales', 'line_total', v.amount, 'description', v.words))).*
+  from serviceminder_proposal_lines l, generate_series(1, 2000) i,
+       (values (0, 700.00, 'Bonus taken back'), (1, -50.00, 'Bonus Rebate, a little more'), (2, 200.00, 'Vent two bath fans')) v(n, amount, words)
+ where l.proposal_id = 990001 and l.line_no = 0;
+analyze;
+do $$
+declare r record; n text;
+begin
+  perform pg_temp.as_user(current_setting('px.owner'));
+  set local role authenticated;
+  -- The bonus rebates under Sales: on the 5,000 proposals and the 2,000 change orders.
+  r := pg_temp.timed('select p.proposals::text from serviceminder_rebate_parts() p where p.part_key = ''sales: rebate''');
+  assert r.answer::int >= 7000, 'the list counts every bonus rebate: ' || r.answer;
+  reset role;
+  raise notice 'the list with 2,000 change orders more: %', r.took;
+  assert r.took < interval '2 seconds', 'the owner''s list answers in under 2 seconds with 2,000 change orders with Sales lines: ' || r.took;
+  select string_agg(x.reads_as || ':' || x.lines, ',' order by x.reads_as) into n
+    from (select coalesce(y.reads_as, 'nothing') as reads_as, count(*) as lines from serviceminder_rebate_line_reads(null) y where y.proposal_id between 995001 and 997000 group by 1) x;
+  assert n = 'nothing:2000,program:2000,reversal:2000', 'the bonus taken back, the bonus given and the Sales work, on each: ' || n;
 end $$;
 
 reset jit;
