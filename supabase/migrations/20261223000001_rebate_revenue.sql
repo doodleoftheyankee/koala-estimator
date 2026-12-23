@@ -226,22 +226,36 @@ with recursive up(id, at, depth) as (
   union
   select e.peer from peer e join want w on w.id = e.id
 ), pe as (
-  -- What each change order among those is read with. ("is true" here and below: Postgres then looks
-  -- each row up in a hash table of the ids, however many rows it expects; without it, it may plan to
-  -- walk the whole list of ids for every row, which takes seconds once there are thousands.)
-  select e.id, e.peer from peer e where (e.id in (select n.id from near n)) is true
+  -- What each change order among those is read with. ("is true" makes Postgres look each row up in a
+  -- hash table of the ids instead of joining. It does so only while it expects the list to be short,
+  -- and its guess for near can be a thousand times too high; read out of an array the list always
+  -- counts as short. Without the hash table it walks the whole list for every row: seconds, once
+  -- there are thousands.)
+  select e.id, e.peer from peer e
+   where (e.id in (select unnest((select array_agg(n.id) from near n)))) is true
 ), far as (
-  select n.id from near n
-  union
-  select e.peer from pe e
+  -- Every proposal whose lines are read, once, and why: asked for (wanted), one of near (its change
+  -- order's lines are read), what a change order is read with (peered). The lines carry these three
+  -- (l), so nothing below looks an id up in a list again.
+  select x.id, bool_or(x.wanted) as wanted, bool_or(x.nearby) as nearby, bool_or(x.peered) as peered
+    from (
+      select w.id, true as wanted, true as nearby, false as peered from want w
+      union all
+      select n.id, false, true, false from near n
+      union all
+      select e.peer, false, false, true from pe e
+    ) x
+   group by x.id
 ), s as (
   select coalesce((select a.value -> 'parts' from app_settings a where a.key = 'rebate_revenue' and jsonb_typeof(a.value -> 'parts') = 'object'), '{}'::jsonb) as parts
 ), l as (
   -- Their counted lines that move money, found by proposal (never a read of every line Koala holds
-  -- to answer for a few), each part's key worked out once. On a proposal that is no change order, a
+  -- to answer for a few), each part's key worked out once. (far is joined on with a left join though
+  -- every line has its row there: with an inner join Postgres expects one line or two in all, and
+  -- then compares every line with every other.) On a proposal that is no change order, a
   -- Sales line that adds money and says "rebate" is Sales work ("Baffles the rebate asks for") unless
   -- it corrects a bonus rebate there: the same amount, or the same words.
-  select q.proposal_id, q.line_no, q.line_total, q.change_order, q.part_name, q.description,
+  select q.proposal_id, q.line_no, q.line_total, q.change_order, q.part_name, q.description, q.wanted, q.nearby, q.peered,
          case when q.part <> 'sales' then q.part
               when q.line_total > 0 and not q.change_order and serviceminder_rebate_line_key(q.part_name, q.description) = 'sales: rebate'
                    and not exists (select 1 from serviceminder_proposal_lines y
@@ -252,9 +266,10 @@ with recursive up(id, at, depth) as (
               else serviceminder_rebate_line_key(q.part_name, q.description) end as part_key
     from (
       select l.proposal_id, l.line_no, l.line_total, p.change_order_for is not null as change_order, l.part_name, l.description,
-             serviceminder_part_key(l.part_name) as part
+             serviceminder_part_key(l.part_name) as part, f.wanted, f.nearby, f.peered
         from serviceminder_proposal_lines l
         join serviceminder_proposals p on p.id = l.proposal_id
+        left join far f on f.id = l.proposal_id
        where l.proposal_id = any (coalesce((select array_agg(x.id) from far x), '{}'::bigint[]))
          and l.counted and l.line_total is not null and l.line_total <> 0
       offset 0
@@ -270,7 +285,7 @@ with recursive up(id, at, depth) as (
          string_agg(E'\n' || (-l.line_total)::numeric(14,2) || E'\n', '') filter (where l.part_key = 'sales: rebate' and l.line_total < 0) as bonuses,
          string_agg(E'\n' || serviceminder_part_key(l.description) || E'\n', '') filter (where l.part_key = 'sales' and l.line_total > 0 and not l.change_order and l.description ~* 'rebate') as rebate_work
     from l
-   where (l.proposal_id in (select e.peer from pe e)) is true
+   where l.peered
    group by l.change_order, l.proposal_id, l.part_key
 ), pk as (
   -- Each part among the proposals a change order is read with (the change order itself too):
@@ -327,7 +342,7 @@ with recursive up(id, at, depth) as (
     from l cross join s
 ), r as (
   -- The lines of the change orders: those asked for, and those they are read with.
-  select a.* from a where a.change_order and (a.proposal_id in (select n.id from near n)) is true
+  select a.* from a where a.change_order and a.nearby
 ), fit as (
   -- A change order's line that adds money under a part the owner chose (or "Sales") and fits a line
   -- that takes money off under that part on a proposal it is read with that is no change order: the
@@ -394,10 +409,10 @@ with recursive up(id, at, depth) as (
               else v.priced or (not v.money and cwk.id is not null) end as under_work
     from v
     left join cwk on cwk.id = v.proposal_id and cwk.part_key = v.part_key
-   where (v.proposal_id in (select t.id from want t)) is true
+   where v.wanted
 ), o as (
   -- The lines of the proposals asked for that are no change order.
-  select a.* from a where not a.change_order and (a.proposal_id in (select t.id from want t)) is true
+  select a.* from a where not a.change_order and a.wanted
 ), ob as (
   -- On a proposal that is no change order, each part the program pays (never "sales": Sales work)
   -- that takes money off there on the whole and has a line that adds money back.
