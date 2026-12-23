@@ -7068,6 +7068,29 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   await ap.locator('input[name="reason"]').fill('Test quote');
   await ap.getByRole('button', { name: 'Save the note' }).click();
   await ap.getByText('Saved. This quote is left out of the totals.').waitFor({ timeout: 15000 });
+  // Two kinds of work on one line: asked, and once a size is saved the missing cost is said beside every figure.
+  addQuote(79006, 'Casey Invented', 5, false, [['Fiberglass', 'Remove existing insulation and adding R-49. 1200SQFT total', 4400], ['Sales', 'Garage shelving', 1000], ['Sales', '10% discount on the whole job', -540]]);
+  const withTwo = others();
+  await ap.goto(BASE + '/admin/quote-check');
+  check(has(await flat(row(79006)), ['Can’t tell yet', 'its cost would be missing.', 'Open the quote to answer.']) && !/save a size/i.test(await flat(row(79006))), `the list gives the reason and not what to type: "${await flat(row(79006))}"`);
+  await row(79006).getByRole('link').click();
+  await ap.getByRole('heading', { name: 'Casey Invented', level: 1 }).waitFor();
+  await ap.getByText('Type the right size').click();
+  check(has(await flat(ap.locator('main')), ['If you save a size here, Koala checks the quote without that cost']), 'the line says what saving the size does');
+  await ap.getByRole('button', { name: 'Save my size' }).click();
+  await ap.getByText('Your size', { exact: true }).waitFor({ timeout: 15000 });
+  await ap.reload();
+  const lacks = 'The cost of removing the old insulation is not in this check, so less is left than shown.';
+  check((await ap.getByText(lacks).count()) === 2 && has(await flat(ap.locator('main')), ['For the work checked $3,960.00', '$440.00 comes off the work checked and $100.00 off the extras left out', '2 people, 20 minutes each way']), 'the missing cost is said at the top and beside the money, and the discount on the whole job is shared with the extras');
+  await ap.goto(BASE + '/admin/quote-check');
+  check(has(await flat(row(79006)), ['Job cost $', lacks]) && has(await flat(ap.locator('main')), ['1 quote in these totals lacks a cost Koala knows of', 'Each job is done by a crew of 2', 'Koala adds 10 percent to the drive time.']), 'and on the list and by the totals, with what the drive is made of');
+  await ap.goto(BASE + '/admin/quote-check/print');
+  check(has(await flat(ap.getByTestId('print-table')), [lacks]) && has(await (await apx.request.get(BASE + '/admin/quote-check/download')).text(), [lacks]), 'and on paper and in the download');
+  check(others() === withTwo, 'nothing else changed');
+  psql('delete from quote_check_lines where proposal_id = 79006');
+  psql('delete from serviceminder_proposal_lines where proposal_id = 79006');
+  psql('delete from serviceminder_proposals where id = 79006');
+
   await ap.goto(BASE + '/admin/quote-check/79003');
   check(has(await flat(ap.locator('main')), ['The quote says high pressure foam. Koala prices it at your kit cost.', '140 linear ft', 'Read from “140LNFT”']), 'high pressure foam in the words is noted; the length and its words are shown');
   await ap.goto(BASE + '/admin/quote-check/79001');
