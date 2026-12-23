@@ -15,8 +15,9 @@ export interface TotalRow {
   low: number;
   ok: number;
   unknown: number;
-  /** Of the quotes Koala can tell: what the business receives for the work compared, its cost, what is left. */
+  /** Of the quotes Koala can tell: what the business receives, the part of it for the work checked (without the extras left out), its cost, what is left. */
   received: number;
+  compared: number;
   cost: number;
   left: number;
   leftShare: number | null;
@@ -29,6 +30,8 @@ export type TotalKey = (typeof TOTAL_ROWS)[number];
 export type Totals = Record<TotalKey, TotalRow> & {
   leftOut: number;
   replaced: number;
+  /** Counted quotes that hold one the owner left out before ServiceMinder joined them. */
+  joinedLeftOut: number;
   /** How many quotes each reason stops, most first (a quote can have more than one). */
   reasons: Array<{ code: ProblemCode; quotes: number }>;
 };
@@ -69,10 +72,10 @@ export function totalsOf(rows: readonly ListedQuote[]): Totals {
     const told = qs.filter((q) => q.result !== 'unknown');
     const add = (f: (q: ListedQuote) => number | null) => told.reduce((a, q) => a + Math.round((f(q) ?? 0) * 100), 0) / 100;
     const n = (r: ListedQuote['result']) => qs.filter((q) => q.result === r).length;
-    const [received, left] = [add((q) => q.compared), add((q) => q.left)];
+    const [compared, left] = [add((q) => q.compared), add((q) => q.left)];
     return {
       quotes: qs.length, below: n('below'), low: n('low'), ok: n('ok'), unknown: n('unknown'),
-      received, cost: add((q) => q.cost?.total ?? 0), left, leftShare: received > 0 ? left / received : null, needed: add((q) => q.needed), extras: add((q) => q.leftOutPrice),
+      received: add((q) => q.received), compared, cost: add((q) => q.cost?.total ?? 0), left, leftShare: compared > 0 ? left / compared : null, needed: add((q) => q.needed), extras: add((q) => q.leftOutPrice),
     };
   };
   const reasons = new Map<ProblemCode, number>();
@@ -86,6 +89,7 @@ export function totalsOf(rows: readonly ListedQuote[]): Totals {
     without_rebates: row(counted.filter((q) => !(q.programPays > 0))),
     leftOut: rows.filter((q) => q.review?.leftOut).length,
     replaced: rows.filter((q) => !q.review?.leftOut && q.replacedBy !== null).length,
+    joinedLeftOut: counted.filter((q) => q.joinedLeftOut.length > 0).length,
     reasons: [...reasons].map(([code, quotes]) => ({ code, quotes })).sort((a, b) => b.quotes - a.quotes || a.code.localeCompare(b.code)),
   };
 }

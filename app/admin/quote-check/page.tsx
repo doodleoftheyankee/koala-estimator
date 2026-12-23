@@ -13,7 +13,7 @@ import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { ActionForm } from '../pricing/ActionForm';
 import { saveQuoteCheckSettings } from './actions';
-import { ResultTag, share, TotalsView, Trust } from './parts';
+import { extrasOut, ResultTag, share, TotalsView, Trust } from './parts';
 
 export const metadata: Metadata = { title: 'Quote check' };
 
@@ -26,7 +26,7 @@ export default async function QuoteCheckPage({ searchParams }: { searchParams: P
   const sp = await searchParams;
   const period = parsePeriod(sp, businessDate(new Date())!);
   const filters = parseFilters(sp);
-  const { quotes, settings, guesses, error } = await loadQuotes(await createClient(), period);
+  const { quotes, settings, guesses, assumed, error } = await loadQuotes(await createClient(), period);
   const totals = totalsOf(quotes);
   const shown = applyFilters(quotes, filters).sort(newestFirst);
   const pages = Math.max(1, Math.ceil(shown.length / PER_PAGE));
@@ -35,7 +35,8 @@ export default async function QuoteCheckPage({ searchParams }: { searchParams: P
     const q = new URLSearchParams(periodQuery(period));
     for (const [k, v] of Object.entries({ ...filters, ...f })) if (v) q.set(k, v);
     if (page > 1) q.set('page', String(page));
-    return `/admin/quote-check?${q}`;
+    // To the quotes, not to the top of a long page: a filter changes nothing up there.
+    return `/admin/quote-check?${q}#quotes`;
   };
 
   return (
@@ -66,9 +67,9 @@ export default async function QuoteCheckPage({ searchParams }: { searchParams: P
       ) : (
         <>
           <TotalsView totals={totals} settings={settings} />
-          <Trust guesses={guesses} />
+          <Trust guesses={guesses} assumed={assumed} />
           <SettingsCard settings={settings} />
-          <section aria-label="Quotes" className="space-y-4">
+          <section id="quotes" aria-label="Quotes" className="scroll-mt-20 space-y-4">
             <h2 className="text-[22px] font-extrabold text-ink">The quotes</h2>
             <Chips label="Result" labels={RESULT_LABELS} current={filters.result} href={(result) => href({ result })} />
             <Chips label="Status" labels={STATUS_LABELS} current={filters.status} href={(status) => href({ status })} />
@@ -185,10 +186,15 @@ function Row({ q, period }: { q: ListedQuote; period: Period }) {
           {[formatDate(q.date), `Quote ${q.id}`, q.address, q.kinds.map((k) => KIND_LABELS[k]).join(', ')].filter(Boolean).join(' · ')}
         </span>
         <span className="mt-1 block text-[16px] font-bold text-ink">
-          {q.cost && q.compared !== null && q.left !== null
-            ? `You receive ${usd(q.compared)}. Job cost ${usd(q.cost.total)}. Left ${usd(q.left)} (${share(q.leftShare)}).`
+          {q.cost && q.received !== null && q.compared !== null && q.left !== null
+            ? `You receive ${usd(q.received)}. ${q.leftOutPrice ? `${extrasOut(q)}, so ${usd(q.compared)} is for the work checked. ` : ''}Job cost ${usd(q.cost.total)}. Left ${usd(q.left)} (${share(q.leftShare)}).`
             : (q.reasons[0]?.text ?? '')}
         </span>
+        {q.earlier.map((e) => (
+          <span key={e} className="mt-1 block text-[15px] font-bold text-ink [overflow-wrap:anywhere]">
+            {e}
+          </span>
+        ))}
         {q.review?.note ? <span className="mt-1 block text-[15px] font-medium text-ink-2 [overflow-wrap:anywhere]">Your note: {q.review.note}</span> : null}
       </Link>
     </li>

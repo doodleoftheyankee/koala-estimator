@@ -8,7 +8,7 @@ import { quotesCsv } from './csv';
 import { loadQuotes, type Db } from './data';
 import { applyFilters, parseFilters } from './filters';
 import { validateReview, validateSettings, validateSize } from './forms';
-import { startingGuesses } from './guesses';
+import { assumptions, startingGuesses } from './guesses';
 import { parsePeriod, periodQuery } from './period';
 import { wordsHash } from './read';
 import { DEFAULT_SETTINGS } from './types';
@@ -24,7 +24,7 @@ const raw = (id: number, over: Record<string, unknown> = {}) => ({
 function db(all: unknown[], over: { rpcError?: string; settings?: unknown } = {}) {
   const calls: Array<Record<string, unknown>> = [];
   const rows: Record<string, unknown> = {
-    quote_check_settings: over.settings ?? { crew_hourly: 30, keep_share: 0.4, rim_height_ft: 1, drive_minutes: 20, updated_by: null },
+    quote_check_settings: over.settings ?? { crew_hourly: 30, keep_share: 0.4, rim_height_ft: 1, drive_minutes: 20, },
     app_settings: [{ key: 'vehicle_cost_per_trip', description: 'Rig cost — PLACEHOLDER' }, { key: 'disposal_cost_per_sqft', description: 'Disposal' }],
     materials: [{ name: 'Blown fiberglass bag' }],
   };
@@ -83,7 +83,7 @@ describe('reading the quotes', () => {
     const l = q.lines[0]!;
     const hash = wordsHash({ part: l.part, description: l.description, notes: null, quantity: 1 });
     const cheap = await loadQuotes(db([q]).db, { ids: [1] });
-    const own = await loadQuotes(db([raw(1, { corrections: [{ proposal_id: 1, line_key: 'id:9', words_hash: hash, size: 660, unit: 'sqft', added_r: null, inches: null }] })], { settings: { crew_hourly: 60, keep_share: 0.4, rim_height_ft: 1, drive_minutes: 20, updated_by: 'x' } }).db, { ids: [1] });
+    const own = await loadQuotes(db([raw(1, { corrections: [{ proposal_id: 1, line_key: 'id:9', words_hash: hash, size: 660, unit: 'sqft', added_r: null, inches: null }] })], { settings: { crew_hourly: 60, keep_share: 0.4, rim_height_ft: 1, drive_minutes: 20 } }).db, { ids: [1] });
     expect(own.quotes[0]!.lines[0]!.correction).toBe('used');
     expect(own.quotes[0]!.cost!.materials).toBeLessThan(cheap.quotes[0]!.cost!.materials);
     expect(own.settings.crewHourly).toBe(60);
@@ -109,27 +109,53 @@ describe('the filters', () => {
 describe('the CSV', () => {
   it('has one row a quote, says why it cannot tell, and never lets a spreadsheet run a cell', async () => {
     const { quotes, settings } = await loadQuotes(db([raw(1, { customer: '=HYPERLINK("x")', address: '1 Main St, "Rear"' }), raw(2, { lines_read: false, customer_pays: null, lines: [] })]).db, { ids: [1] });
-    const csv = quotesCsv(quotes, settings);
+    const csv = quotesCsv(quotes, settings, { guesses: [], assumed: [] });
     const rows = csv.replace(/^\uFEFF/, '').trimEnd().split('\r\n');
-    expect(rows).toHaveLength(3);
+    expect(rows[3]).toBe('');
     expect(rows[1]).toContain('"\'=HYPERLINK(""x"")"');
     expect(rows[1]).toContain('"1 Main St, ""Rear"""');
     expect(rows[2]).toContain('ServiceMinder has not sent all the lines');
     expect(rows[0]).toContain('Left after job cost');
-    expect(csv).not.toMatch(/profit|overhead|break-even|minimum/i);
+    expect(csv).not.toMatch(/profit|break-even|minimum/i);
+  });
+  it('says what the page says about its figures: overhead, today\'s costs, guesses, whose quotes', async () => {
+    const { quotes, settings, guesses, assumed } = await loadQuotes(db([raw(1)]).db, { ids: [1] });
+    const csv = quotesCsv(quotes, settings, { guesses, assumed });
+    const head = csv.split('\r\n')[0]!;
+    expect(head).toContain('Job cost at today’s costs, overhead not included');
+    for (const s of ['Overhead is not included', 'today’s costs', 'does not tell Koala who wrote', 'still a starting guess', 'Vehicle cost per trip', 'moderately hard to reach', '20 minute drive']) expect(csv.slice(csv.indexOf('Drew Sample'))).toContain(s);
+  });
+  it('names each amount as the page does, and says which quotes are not in the dollars', async () => {
+    const extra = { ...raw(1).lines[0], line_no: 2, line_id: 10, part: 'Sales', description: 'New bath fan', total: 200 };
+    const { quotes, settings } = await loadQuotes(db([raw(1, { address: null, customer_pays: 3200, lines: [raw(1).lines[0], extra] }), raw(2, { lines_read: false, customer_pays: null, lines: [] })]).db, { ids: [1] });
+    const [head, one, two] = quotesCsv(quotes, settings, { guesses: [], assumed: [] }).replace(/^\uFEFF/, '').split('\r\n');
+    const at = (row: string, name: string) => row.split(',')[head!.split(',').indexOf(name)];
+    expect([at(one!, 'You receive'), at(one!, 'Extras left out'), at(one!, 'For the work checked')]).toEqual(['3700.00', '200.00', '3500.00']);
+    expect(one).toContain(',Yes,');
+    expect(two).toContain('Counted, but not in the dollars');
   });
   it('keeps a negative amount a number', async () => {
     const { quotes, settings } = await loadQuotes(db([raw(1, { customer_pays: 100, program_pays: 0 })]).db, { ids: [1] });
-    expect(quotesCsv(quotes, settings)).toMatch(/,-\d+\.\d\d,/);
+    expect(quotesCsv(quotes, settings, { guesses: [], assumed: [] })).toMatch(/,-\d+\.\d\d,/);
   });
 });
 
 describe('the numbers Koala still guesses', () => {
+  const own = (o: object) => startingGuesses({ settings: [], materials: [], coefficients: [], own: { ...DEFAULT_SETTINGS, ...o } }).join('\n');
   it('are listed until the owner sets them', () => {
-    const all = startingGuesses({ settings: [{ key: 'vehicle_cost_per_trip', description: 'x PLACEHOLDER' }], materials: ['Batts'], coefficients: seededBundle.coefficientSet.coefficients, own: DEFAULT_SETTINGS, ownSaved: false });
+    const all = startingGuesses({ settings: [{ key: 'vehicle_cost_per_trip', description: 'x PLACEHOLDER' }], materials: ['Batts'], coefficients: seededBundle.coefficientSet.coefficients, own: DEFAULT_SETTINGS });
     expect(all.join('\n')).toMatch(/Vehicle cost per trip[\s\S]*Batts[\s\S]*20 minute drive[\s\S]*1 ft/);
-    const none = startingGuesses({ settings: [{ key: 'vehicle_cost_per_trip', description: 'Rig' }], materials: [], coefficients: seededBundle.coefficientSet.coefficients.map((c) => ({ ...c, sampleSize: 9 })), own: DEFAULT_SETTINGS, ownSaved: true });
+    const none = startingGuesses({ settings: [{ key: 'vehicle_cost_per_trip', description: 'Rig' }], materials: [], coefficients: seededBundle.coefficientSet.coefficients.map((c) => ({ ...c, sampleSize: 9 })), own: { ...DEFAULT_SETTINGS, driveMinutes: 25, rimHeightFt: 0.8 } });
     expect(none).toEqual([]);
+  });
+  it('each on its own: a new share confirms no drive and no rim joist', () => {
+    expect(own({ keepShare: 0.35 })).toMatch(/20 minute drive[\s\S]*1 ft/);
+    expect(own({ driveMinutes: 25 })).not.toContain('drive');
+    expect(own({ driveMinutes: 25 })).toContain('1 ft');
+  });
+  it('what every job is taken to be is always said, with the numbers in use', () => {
+    const t = assumptions({ ...DEFAULT_SETTINGS, crewHourly: 32, driveMinutes: 25, rimHeightFt: 0.8 }, seededBundle.coefficientSet.coefficients).join('\n');
+    for (const s of ['$32 an hour', '25 minute drive', '0.8 ft high', 'moderately hard to reach', '15 percent more crew time']) expect(t).toContain(s);
   });
 });
 

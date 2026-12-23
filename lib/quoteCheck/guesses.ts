@@ -1,9 +1,30 @@
-// The numbers behind the check that nobody has confirmed yet: Koala's starting guesses in Pricing, and
-// Quote check's own. Listed right by the totals, because the result is only as good as they are. Pure.
+// How far the check can be trusted, in plain words, said the same on the page, on paper and in the
+// download: what is not in the figures, what every job is taken to be, and the numbers nobody has
+// confirmed yet (Koala's starting guesses in Pricing, and Quote check's own). Pure.
 import { isPlaceholder } from '@/lib/admin/forms';
 import type { Coefficient } from '@/lib/pricing';
 import { num, usd } from '@/lib/format';
-import type { QuoteCheckSettings } from './types';
+import { ACCESS } from './cost';
+import { DEFAULT_SETTINGS, type QuoteCheckSettings } from './types';
+
+export const OVERHEAD_NOTE = 'Overhead is not included, so what is left still has to pay for rent, office, insurance and advertising.';
+export const ALWAYS_TRUE: readonly string[] = [
+  'Every quote is checked with today’s costs in Koala, not the costs on the day it was written.',
+  'These are the whole business’s quotes. ServiceMinder does not tell Koala who wrote each one.',
+  'Nothing here changes a price in ServiceMinder or in Koala.',
+];
+
+/** What the check takes every job to be, because a quote does not say it, with the numbers in use. */
+export function assumptions(own: QuoteCheckSettings, coefficients: readonly Coefficient[]): string[] {
+  const access = (level: string) => coefficients.find((c) => c.kind === 'access_mult' && c.accessLevel === level)?.value ?? 1;
+  const more = Math.round((access(ACCESS) / access('easy') - 1) * 100);
+  return [
+    `The crew costs ${usd(own.crewHourly, !Number.isInteger(own.crewHourly))} an hour for each person, working or driving.`,
+    `Every job has a ${num(own.driveMinutes)} minute drive each way, because a quote does not say how far the house is.`,
+    `A rim joist is taken as ${num(own.rimHeightFt, 2)} ft high, because a quote gives only its length.`,
+    `Every job is taken as moderately hard to reach, because a quote does not say.${more > 0 ? ` That is ${num(more)} percent more crew time than an easy one.` : ''}`,
+  ];
+}
 
 /** The Pricing settings a job cost is made of. Overhead, margin and the minimum job price are not. */
 export const COST_SETTINGS: Record<string, string> = {
@@ -19,8 +40,6 @@ export function startingGuesses(x: {
   materials: readonly string[];
   coefficients: readonly Coefficient[];
   own: QuoteCheckSettings;
-  /** The owner has saved Quote check's settings at least once. */
-  ownSaved: boolean;
 }): string[] {
   const out: string[] = [];
   for (const s of x.settings) if (COST_SETTINGS[s.key] && isPlaceholder(s.description)) out.push(`${COST_SETTINGS[s.key]} on Pricing.`);
@@ -28,6 +47,8 @@ export function startingGuesses(x: {
   const times = x.coefficients.filter((c) => TIME_KINDS.includes(c.kind));
   const started = times.filter((c) => !c.sampleSize).length;
   if (started) out.push(`How long work takes, setup time and waste: ${started === times.length ? 'all' : `${num(started)} of ${num(times.length)}`} are Koala’s starting numbers, not measured on your finished jobs yet.`);
-  if (!x.ownSaved) out.push(`Quote check’s own numbers: ${usd(x.own.crewHourly)} an hour for the crew, a ${num(x.own.driveMinutes)} minute drive each way and a rim joist ${num(x.own.rimHeightFt, 2)} ft high.`);
+  // Each by itself. The crew's cost and the share are the owner's own rule, not a guess of Koala's.
+  if (x.own.driveMinutes === DEFAULT_SETTINGS.driveMinutes) out.push(`The ${num(x.own.driveMinutes)} minute drive each way, in the numbers for this check.`);
+  if (x.own.rimHeightFt === DEFAULT_SETTINGS.rimHeightFt) out.push(`The rim joist ${num(x.own.rimHeightFt, 2)} ft high, in the numbers for this check.`);
   return out;
 }

@@ -5,8 +5,14 @@
 // share. OK: at or over it. Can't tell yet: a line of work could not be read, and the reason. Pure.
 import { num, usd } from '@/lib/format';
 import type { Coster, JobCost, LineCost } from './cost';
-import { corrected, lineKey, readLine, wordsHash } from './read';
+import { corrected, isExtra, lineKey, readLine, wordsHash } from './read';
 import type { Correction, KindFilter, Problem, QuoteLine, Reading, Result, SaleStatus, WorkReading } from './types';
+
+export interface Review {
+  note: string | null;
+  leftOut: boolean;
+  reason: string | null;
+}
 
 export interface QuoteMember {
   id: number;
@@ -14,12 +20,8 @@ export interface QuoteMember {
   /** Counted with the quote (accepted). */
   counted: boolean;
   title: string | null;
-}
-
-export interface Review {
-  note: string | null;
-  leftOut: boolean;
-  reason: string | null;
+  /** What the owner said of it while it was still a quote of its own. */
+  review: Review | null;
 }
 
 export interface QuoteInput {
@@ -51,10 +53,10 @@ export interface QuoteInput {
 
 /**
  * What a line is in the check. work: costed. left_out: an extra with no Koala cost, its price left out
- * too. money: a rebate, a discount, a fee. taken_off / takes_off: work a change order took off, and the
+ * too. extra_off: money taken off such an extra. money: a rebate, a discount, a fee. taken_off / takes_off: work a change order took off, and the
  * line that did. no_work: the owner said it is only a price.
  */
-export type LineRole = 'work' | 'left_out' | 'money' | 'taken_off' | 'takes_off' | 'no_work';
+export type LineRole = 'work' | 'left_out' | 'extra_off' | 'money' | 'taken_off' | 'takes_off' | 'no_work';
 
 export interface CheckedLine {
   line: QuoteLine;
@@ -89,6 +91,10 @@ export interface CheckedQuote extends Omit<QuoteInput, 'lines'> {
   result: Result;
   reasons: Problem[];
   notes: string[];
+  /** What the owner said of a quote ServiceMinder has since joined to this one. */
+  earlier: string[];
+  /** The joined quotes the owner had left out and that count here now: the owner decides again. */
+  joinedLeftOut: number[];
 }
 
 const cents = (n: number) => Math.round(n * 100);
@@ -120,7 +126,8 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   });
 
   const less = takeOffs(lines);
-  sizeAirSealing(lines);
+  takeOffExtras(lines);
+  sizeAirSealing(lines, less);
 
   // The cost of each line of work: the first of a kind carries its setup.
   const setUp = new Set<string>();
@@ -153,7 +160,10 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   const costed = lines.flatMap((l) => (l.cost ? [l.cost] : []));
   if (!reasons.length && !costed.length) say({ code: 'nothing_to_check', text: 'Nothing on this quote is work Koala has a cost for.' });
 
-  const leftOut = lines.reduce((a, l) => a + (l.role === 'left_out' ? cents(l.line.total) : 0), 0);
+  // Money off an extra comes off that extra; more than the extra cost is off the job.
+  const extras = new Map<string, number>();
+  for (const l of lines) if (l.role === 'left_out' || l.role === 'extra_off') extras.set(partKey(l.line.part), (extras.get(partKey(l.line.part)) ?? 0) + cents(l.line.total));
+  const leftOut = [...extras.values()].reduce((a, c) => a + Math.max(0, c), 0);
   const received = q.customerPays === null ? null : cents(q.customerPays) - cents(q.tax) + cents(q.programPays);
   const compared = received === null ? null : received - leftOut;
   const cost = reasons.length ? null : coster.job(costed);
@@ -171,6 +181,17 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   const waiting = q.members.filter((m) => !m.counted).length;
   if (waiting) notes.push(waiting === 1 ? 'One change order is not accepted, so it is not counted.' : `${waiting} change orders are not accepted, so they are not counted.`);
 
+  const earlier: string[] = [];
+  const joinedLeftOut: number[] = [];
+  for (const m of q.members) {
+    if (m.review?.leftOut) {
+      const undecided = m.counted && !q.review?.leftOut;
+      if (undecided) joinedLeftOut.push(m.id);
+      earlier.push(`You left out quote ${m.id} (${m.review.reason}) before ServiceMinder joined it to this one.${undecided ? ' Its price and work are counted here. Leave out this quote if it should not count.' : ''}`);
+    }
+    if (m.review?.note) earlier.push(`Your note on quote ${m.id}, now part of this one: ${m.review.note}`);
+  }
+
   const dollars = (c: number | null) => (c === null ? null : c / 100);
   return {
     ...q,
@@ -187,12 +208,15 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
     result,
     reasons,
     notes,
+    earlier,
+    joinedLeftOut,
   };
 }
 
 /**
- * What the change orders take off: a whole line (the same part and amount), or part of one (a size on
- * the line that takes it off). A price cut leaves the work. Anything else is not guessed. Returns how
+ * What the change orders take off: a whole line (the same part and amount), or part of one (a smaller
+ * size on the line that takes it off). A price cut leaves the work. Anything else is not guessed: the
+ * line's own size at a smaller amount may be a lower price or less work, so the owner says which. Returns how
  * much comes off each line's own size.
  */
 function takeOffs(lines: CheckedLine[]): Map<CheckedLine, number> {
@@ -215,31 +239,56 @@ function takeOffs(lines: CheckedLine[]): Map<CheckedLine, number> {
       continue;
     }
     if (r.type === 'extra') {
-      // Extras have no cost on either side: what came off is money.
+      // Extras have no cost on either side: what came off is money (takeOffExtras says off what).
       t.role = 'money';
       continue;
     }
     const partOf = size ? same.filter((l) => l.reading.type === 'work' && l.reading.size?.unit === size.unit && l.reading.size.value >= size.value) : [];
     if (size && partOf.length === 1) {
       const from = partOf[0]!;
-      if (from.reading.type === 'work' && from.reading.size!.value === size.value) {
+      const all = from.reading.type === 'work' && from.reading.size!.value === size.value;
+      if (!all) less.set(from, size.value);
+      else if (t.correction === 'used') {
         from.role = 'taken_off';
         from.problem = null;
-      } else less.set(from, size.value);
-      continue;
+      }
+      if (!all || t.correction === 'used') continue;
     }
     t.problem = { code: 'take_off', text: `A change order takes ${usd(-t.line.total, true)} off “${t.line.part}”, and Koala cannot tell how much work came off. Type the size taken off, or 0 if only the price changed.` };
   }
   return less;
 }
 
-/** Air sealing sold at a flat price covers the attic on the same quote, when the quote gives one attic size. */
-function sizeAirSealing(lines: CheckedLine[]): void {
+const SMALL_WORDS = new Set(['the', 'and', 'for', 'new', 'with', 'off', 'from', 'this', 'that', 'install', 'installed', 'price', 'without']);
+const namesOf = (l: QuoteLine) => new Set(`${l.description ?? ''} ${l.notes ?? ''}`.toLowerCase().match(/[a-z]{3,}/g)?.filter((w) => !SMALL_WORDS.has(w)) ?? []);
+
+/**
+ * Money taken off an extra that is left out is left out with it, never charged to the measured work.
+ * "Sales" is free-form: money off there is the extra's when it names the extra, or when a change order
+ * takes it off without calling it a discount; else it is off the whole job.
+ */
+function takeOffExtras(lines: CheckedLine[]): void {
+  for (const t of lines) {
+    if (t.role !== 'money' || t.line.total >= 0 || t.line.reads === 'program' || t.line.reads === 'reversal' || !isExtra(t.line.part)) continue;
+    const same = lines.filter((l) => l.role === 'left_out' && sameKind(l.line, t.line));
+    if (!same.length) continue;
+    const names = namesOf(t.line);
+    const itsOwn = partKey(t.line.part) !== 'sales' || (t.line.changeOrder && !PRICE_CUT.test(`${t.line.description ?? ''} ${t.line.notes ?? ''}`)) || same.some((l) => [...namesOf(l.line)].some((w) => names.has(w)));
+    if (itsOwn) t.role = 'extra_off';
+  }
+}
+
+/** Air sealing sold at a flat price covers what is left of the attic on the same quote, when the quote gives one attic size. */
+function sizeAirSealing(lines: CheckedLine[], less: ReadonlyMap<CheckedLine, number>): void {
   const attic = lines.filter((l) => l.role === 'work' && l.reading.type === 'work' && l.reading.kind !== 'air_sealing' && l.reading.kind !== 'foam' && l.reading.place === 'attic');
   for (const l of lines) {
     if (l.role !== 'work' || l.reading.type !== 'work' || l.reading.kind !== 'air_sealing' || l.problem?.code !== 'no_size' || l.reading.place !== 'attic' || !attic.length) continue;
-    const sizes = attic.map((a) => (a.reading as WorkReading).size);
-    const known = new Set(sizes.map((s) => (s?.unit === 'sqft' ? s.value : null)));
+    const known = new Set(
+      attic.map((a) => {
+        const { size } = a.reading as WorkReading;
+        return size?.unit === 'sqft' ? size.value - (less.get(a) ?? 0) : null;
+      }),
+    );
     const [one] = known;
     if (known.size !== 1 || one === null || one === undefined) {
       l.problem = { code: 'attic_size', text: 'Air sealing is taken to cover the attic, and the quote does not give one clear attic size.' };

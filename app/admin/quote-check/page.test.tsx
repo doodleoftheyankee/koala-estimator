@@ -32,7 +32,7 @@ vi.mock('@/lib/quoteCheck/data', () => ({
   loadQuotes: async (_db: unknown, want: { ids?: number[] }) => {
     state.loads += 1;
     const all = state.quotes as Array<{ id: number }>;
-    return { quotes: want.ids ? all.filter((q) => want.ids!.includes(q.id)) : all, settings: DEFAULT_SETTINGS, guesses: ['The price of Made-up foam on Pricing.'], error: null };
+    return { quotes: want.ids ? all.filter((q) => want.ids!.includes(q.id)) : all, settings: DEFAULT_SETTINGS, guesses: ['The price of Made-up foam on Pricing.'], assumed: ['Every job is taken as moderately hard to reach.'], error: null };
   },
 }));
 
@@ -70,7 +70,7 @@ describe('the Quote check pages', () => {
   it('list each quote with its result and what is left, and the totals over them', async () => {
     const t = await list();
     expect(t).toContain('Customer 2 Below job cost Open');
-    expect(t).toContain('You receive $4,100. Job cost $1,813. Left $2,287 (55.8%).');
+    expect(t).toContain('You receive $4,300. $200 of extras is left out of this check, so $4,100 is for the work checked. Job cost $1,813. Left $2,287 (55.8%).');
     expect(t).toContain('4 quotes checked. The dollars add up the 3 quotes Koala can tell.');
     expect(t).toContain('$200 of extras Koala has no cost for');
     expect(t).toContain('Overhead is not included, so what is left still has to pay for rent, office, insurance and advertising.');
@@ -86,7 +86,7 @@ describe('the Quote check pages', () => {
   });
   it('one quote: the customer’s part, the program’s part, the job cost, what is left, and the words each size was read from', async () => {
     const t = await one('1');
-    for (const s of ['The customer pays $3,200.00', 'Energize Delaware pays you $1,100.00', 'Extras Koala has no cost for Their price and their cost are both left out. -$200.00', 'You receive $4,100.00', 'at $30 an hour', 'Job cost $1,813.10', 'Left $2,286.90 (55.8%)', 'Read from “1320SqFt” and “', 'Blown fiberglass bag (~28 lb): 39 bags'])
+    for (const s of ['The customer pays $3,200.00', 'Energize Delaware pays you $1,100.00', 'You receive $4,300.00', 'Extras Koala has no cost for Their price and their cost are both left out. -$200.00', 'For the work checked $4,100.00', 'at $30 an hour', 'Job cost $1,813.10', 'Left $2,286.90 (55.8%)', 'Read from “1320SqFt” and “', 'Blown fiberglass bag (~28 lb): 39 bags'])
       expect(t).toContain(s);
   });
   it('one quote that says high pressure foam carries the note, and its rim joist height is said', async () => {
@@ -98,6 +98,27 @@ describe('the Quote check pages', () => {
     const t = await print();
     expect(t).toContain('Overhead is not included');
     for (const id of [1, 2, 3, 4]) expect(t).toContain(`Customer ${id}`);
+    expect(t).toContain('$200 of extras is left out of this check.');
+    expect(t).toContain('$4,300 $4,100 $1,813 $2,287 55.8%');
+  });
+  it('the assumptions are on the list, the quote and the print view', async () => {
+    for (const t of [await list(), await one('1'), await print()]) expect(t).toContain('Every job is taken as moderately hard to reach.');
+  });
+  it('a filter goes back to the quotes, not to the top of the page', async () => {
+    const html = renderToStaticMarkup(await ListPage({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain('id="quotes"');
+    for (const [h] of html.matchAll(/href="[^"]*(?:result|status|kind)=[^"]*"/g)) expect(h).toMatch(/#quotes"$/);
+    expect(html).toMatch(/result=below#quotes/);
+  });
+  it('the totals carry every column on a phone too: a block for each kind of quote', async () => {
+    const html = renderToStaticMarkup(await ListPage({ searchParams: Promise.resolve({}) }));
+    const block = text(html.slice(html.indexOf('data-total-block="all"')).split('data-total-block="sold"')[0]!);
+    for (const s of ['How many 4', 'You receive', 'For the work checked', 'Job cost', 'Left', 'More needed']) expect(block).toContain(s);
+  });
+  it('an earlier Leave out on a quote that joined another is said on the list, the totals, the quote and the print view', async () => {
+    state.quotes = markReplaced([checkQuote(quote(1, { members: [{ id: 9, via: 'bundled', counted: true, title: null, review: { note: null, leftOut: true, reason: 'why' } }] }, [['Fiberglass', 'Adding R-30 1320SqFt', 4100]]), createCoster(seededBundle, DEFAULT_SETTINGS))]);
+    for (const t of [await list(), await one('1'), await print()]) expect(t).toContain('You left out quote 9 (why) before ServiceMinder joined it to this one.');
+    expect(await list()).toContain('1 quote in these totals holds one you left out before');
   });
   it('never use the words the owner dropped, nor a word about the person', async () => {
     const all = [await list(), await one('1'), await one('2'), await one('4'), await print()].join(' ');

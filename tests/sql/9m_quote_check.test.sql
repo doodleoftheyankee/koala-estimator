@@ -9,7 +9,7 @@
 --      choices: a quote on no job reads as the same quote sold on a job (serviceminder_job_revenue).
 --   4. What the owner types is checked, kept, marked with who and when, and audited; nothing of
 --      ServiceMinder's proposals and nothing of Pricing changes.
---   5. The migration again changes nothing; 5,000 proposals read quickly.
+--   5. The migration again changes nothing; thousands of proposals read quickly, the list and one quote alike.
 -- Made-up customers, streets and 555 numbers. Every id here is new: bookings QC0x on a source of their
 -- own (serviceminder.pk9m), customers QC-7xx, proposals 681xxx.
 
@@ -154,6 +154,24 @@ begin
   assert (select count(distinct table_name) from audit_log where table_name like 'quote_check%' and actor_id::text = o) = 3, 'all three are audited';
 end $$;
 
+-- A quote the owner left out, then bundled into another by ServiceMinder: what the owner said of it
+-- comes with the quote it is now part of. (Changed and put back in one step, so nothing else moves.)
+do $$
+declare o text := current_setting('px.owner'); q jsonb;
+begin
+  begin
+    update serviceminder_proposals set accepted_on = current_date where id in (681011, 681012);
+    assert pg_temp.try(o, 'insert into quote_check_quotes (id, note, left_out, reason) values (681012, ''my note'', true, ''why'')') = '1', 'the owner leaves the second one out';
+    q := pg_temp.quotes(o);
+    assert not q ? '681012' and (q#>>'{681011,customer_pays}')::numeric = 2200.00, 'joined: one quote now';
+    assert q#>'{681011,members}' @> '[{"id": 681012, "via": "bundled", "review": {"note": "my note", "left_out": true, "reason": "why"}}]',
+      'what the owner said of the joined quote is not lost: ' || (q#>>'{681011,members}');
+    assert q#>'{681002,members,0,review}' = 'null', 'a part the owner said nothing of says nothing';
+    raise exception using errcode = 'P0777';
+  exception when sqlstate 'P0777' then null;
+  end;
+end $$;
+
 -- 1. Nobody else.
 do $$
 declare w text; t text;
@@ -191,10 +209,13 @@ begin
                  and b.settings = (select md5(string_agg(a::text, '|' order by a.key)) from app_settings a where a.key <> 'rebate_revenue')
             from px_before b), 'no crew cost, no material and no setting changed';
 end $$;
--- Never fewer than 5,000 proposals (9l leaves as many when the whole suite runs).
+-- Never fewer than 7,500 proposals, 2,000 of them change orders (9l leaves 5,000 when the whole suite runs).
 insert into serviceminder_proposals
 select (jsonb_populate_record(p, jsonb_build_object('id', 6000000 + i, 'contact_id', 'QCS-' || i, 'proposal_date', current_date - i % 80))).*
-  from serviceminder_proposals p, generate_series(1, greatest(0, 5000 - (select count(*)::int from serviceminder_proposals))) i where p.id = 681011;
+  from serviceminder_proposals p, generate_series(1, greatest(0, 5500 - (select count(*)::int from serviceminder_proposals))) i where p.id = 681011;
+insert into serviceminder_proposals
+select (jsonb_populate_record(p, jsonb_build_object('id', 6500000 + i, 'contact_id', 'QCT-' || i, 'proposal_date', current_date - i % 80, 'change_order_for', case when i > 2000 then 6500000 + i - 2000 end))).*
+  from serviceminder_proposals p, generate_series(1, 4000) i where p.id = 681011;
 insert into serviceminder_proposal_lines
 select (jsonb_populate_record(l, jsonb_build_object('proposal_id', p.id))).* from serviceminder_proposal_lines l, serviceminder_proposals p where l.proposal_id = 681011 and p.id > 6000000;
 analyze serviceminder_proposals;
@@ -211,6 +232,22 @@ begin
   raise notice 'a page of % of % quotes: %', jsonb_array_length(v->'quotes'), v->>'total', took;
   assert jsonb_array_length(v->'quotes') = 1000 and took < interval '3 seconds', 'a page of 1,000 of 5,000 quotes reads quickly: ' || took;
 end $$;
+-- One quote reads as quickly as it opens, with little memory for a sort or a hash too.
+set work_mem = '2184kB';
+do $$
+declare t0 timestamptz; took interval; v jsonb;
+begin
+  perform pg_temp.as_user(current_setting('px.owner'));
+  set local role authenticated;
+  t0 := clock_timestamp();
+  v := quote_check_read(null, null, 1000, 0, array[6502001, 6500007]::bigint[]);
+  took := clock_timestamp() - t0;
+  reset role;
+  raise notice 'two quotes asked for by Id of % proposals: %', (select count(*) from serviceminder_proposals), took;
+  assert (select string_agg(q->>'id', ',' order by q->>'id') from jsonb_array_elements(v->'quotes') q) = '6500001,6500007', 'a change order gives its quote: ' || (v->>'total');
+  assert took < interval '1 second', 'one quote reads quickly, however many there are: ' || took;
+end $$;
+reset work_mem;
 
 delete from serviceminder_proposals where id > 6000000;
 delete from quote_check_lines;

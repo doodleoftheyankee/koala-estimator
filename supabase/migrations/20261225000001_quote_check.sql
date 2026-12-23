@@ -122,7 +122,9 @@ with recursive p as materialized (
 ), wanted as materialized (
   select h.* from head h
    where case when p_ids is null then h.dated between p_from and p_through
-              else h.id in (select m.quote from member m where m.id = any(p_ids)) end
+              -- Worked out once, as one array: a plain "in (select ...)" is read again for every quote once
+              -- Postgres expects more members than its memory holds, and one quote then takes seconds.
+              else h.id = any((select array_agg(m.quote) from member m where m.id = any(p_ids))::bigint[]) end
 ), page as materialized (
   select w.* from wanted w order by w.dated desc, w.id desc
    limit least(greatest(coalesce(p_limit, 1000), 1), 2000) offset greatest(coalesce(p_offset, 0), 0)
@@ -147,8 +149,10 @@ with recursive p as materialized (
     left join reads r on r.proposal_id = l.proposal_id and r.line_no = l.line_no
    where m.counted group by m.quote
 ), others as (
-  select m.quote, jsonb_agg(jsonb_build_object('id', m.id, 'via', m.via, 'counted', m.counted, 'title', q.title) order by m.id) as members
-    from mine m join p q on q.id = m.id where m.via is not null group by m.quote
+  select m.quote, jsonb_agg(jsonb_build_object('id', m.id, 'via', m.via, 'counted', m.counted, 'title', q.title,
+                      -- What the owner said of it while it was still a quote of its own.
+                      'review', case when v.id is not null then jsonb_build_object('note', v.note, 'left_out', v.left_out, 'reason', v.reason) end) order by m.id) as members
+    from mine m join p q on q.id = m.id left join quote_check_quotes v on v.id = m.id where m.via is not null group by m.quote
 ), sizes as (
   select m.quote, jsonb_agg(jsonb_build_object('proposal_id', c.proposal_id, 'line_key', c.line_key, 'words_hash', c.words_hash, 'size', c.size, 'unit', c.unit, 'added_r', c.added_r, 'inches', c.inches)) as sizes
     from mine m join quote_check_lines c on c.proposal_id = m.id group by m.quote

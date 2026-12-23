@@ -211,6 +211,59 @@ describe('change orders', () => {
     const c = check(quote([ATTIC, line(1, 'Sales', 'Install baffles', 60), co(0, 'Sales', 'Install baffles', -60)]));
     expect([c.leftOutPrice, c.compared]).toEqual([0, 3000]);
   });
+  it('a lower price in the line\'s own words takes no work off by itself: the owner says what came off', () => {
+    for (const words of [ATTIC.description!, 'Adding on average R-19 instead of R-30 1320SqFt total']) {
+      const t = co(0, 'Fiberglass', words, -500);
+      const c = check(quote([ATTIC, FOAM, t]));
+      expect([c.result, c.reasons.map((r) => r.code), c.lines[0]!.role]).toEqual(['unknown', ['take_off'], 'work']);
+      expect(check(quote([ATTIC, FOAM, t], { corrections: [fix(t, { size: 0 })] })).cost).toEqual(check(quote([ATTIC, FOAM])).cost);
+      expect(check(quote([ATTIC, FOAM, t], { corrections: [fix(t, { size: 1320, addedR: 30 })] })).cost).toEqual(check(quote([FOAM])).cost);
+    }
+  });
+  it('the same words and the whole amount take the line off', () => {
+    const c = check(quote([ATTIC, FOAM, co(0, 'Fiberglass', ATTIC.description!, -3000)]));
+    expect([c.cost, c.lines[0]!.role]).toEqual([check(quote([FOAM])).cost, 'taken_off']);
+  });
+  it('money off an extra stays with the extra, never on the measured work', () => {
+    const HATCH = line(1, 'Attic-Hatch Master', 'Hatch cover', 350);
+    const c = check(quote([ATTIC, HATCH, co(0, 'Attic-Hatch Master', 'A smaller one', -150)]));
+    expect([c.received, c.leftOutPrice, c.compared, c.lines[2]!.role]).toEqual([3200, 200, 3000, 'extra_off']);
+    // On the quote itself, where the database reads it as the business's own discount.
+    const own = check(quote([ATTIC, HATCH, line(2, 'Attic-Hatch Master', 'Discount', -150)]));
+    expect([own.leftOutPrice, own.compared]).toEqual([200, 3000]);
+    const FAN = line(1, 'Sales', 'New bath fan and ducting', 800);
+    expect(check(quote([ATTIC, FAN, co(0, 'Sales', 'Fan without the ducting', -600)]))).toMatchObject({ leftOutPrice: 200, compared: 3000 });
+    // More than the extras cost: the rest is off the job.
+    expect(check(quote([ATTIC, FAN, co(0, 'Sales', 'Fan without the ducting', -1000)]))).toMatchObject({ leftOutPrice: 0, compared: 2800 });
+    // Free-form money off the whole job is still that.
+    expect(check(quote([ATTIC, FAN, line(2, 'Sales', 'Spring discount', -200)]))).toMatchObject({ leftOutPrice: 800, compared: 2800 });
+    // A rebate the program pays is never an extra's.
+    expect(check(quote([ATTIC, FAN, line(2, 'Sales', 'Bonus Rebate', -200, { reads: 'program' })], { programPays: 200 }))).toMatchObject({ leftOutPrice: 800, compared: 3000 });
+  });
+  it('air sealing covers what is left of the attic', () => {
+    const AIR = line(1, 'Home Air Sealing', 'Seal the attic bypasses', 1850);
+    const c = check(quote([ATTIC, AIR, co(0, 'Fiberglass', 'Take off 500SQFT', -900)]));
+    expect([c.lines[0]!.cost!.sqft, c.lines[1]!.cost!.sqft]).toEqual([820, 820]);
+    expect(c.lines[1]!.notes.join(' ')).toContain('820 sq ft');
+  });
+});
+
+describe('money the owner is shown', () => {
+  it('what the reviewer costed wrongly is not guessed any more', () => {
+    const codes = (l: QuoteLine) => check(quote([l])).reasons.map((r) => r.code);
+    expect(codes(line(0, 'Closed Cell 2" LP', 'Rim joist 140LNFT 2 ft high', 700))).toEqual(['no_height']);
+    expect(codes(line(0, 'Fiberglass', 'Adding R-30 to 382 and 1042SQFT', 2700))).toEqual(['size_not_clear']);
+  });
+  it('an earlier Leave out or note on a quote that joined this one is said, never lost', () => {
+    const members = [{ id: 70009, via: 'bundled' as const, counted: true, title: null, review: { note: 'my note', leftOut: true, reason: 'why' } }];
+    const c = check(quote([ATTIC], { members }));
+    expect(c.joinedLeftOut).toEqual([70009]);
+    expect(c.earlier).toEqual(['You left out quote 70009 (why) before ServiceMinder joined it to this one. Its price and work are counted here. Leave out this quote if it should not count.', 'Your note on quote 70009, now part of this one: my note']);
+    const out = check(quote([ATTIC], { members, review: { note: null, leftOut: true, reason: 'both' } }));
+    expect(out.joinedLeftOut).toEqual([]);
+    expect(out.earlier[0]).toBe('You left out quote 70009 (why) before ServiceMinder joined it to this one.');
+    expect(totalsOf(markReplaced([c, out])).joinedLeftOut).toBe(1);
+  });
 });
 
 describe('totals', () => {
@@ -227,12 +280,18 @@ describe('totals', () => {
     const t = totalsOf(rows);
     expect(t.all).toMatchObject({ quotes: 4, below: 1, low: 1, ok: 1, unknown: 1 });
     expect(t.all.received).toBeCloseTo(2 * cost + 9500, 2);
+    expect(t.all.compared).toBeCloseTo(2 * cost + 9500, 2);
     expect(t.all.cost).toBeCloseTo(3 * cost, 2);
     expect(t.all.left).toBeCloseTo(9500 - cost, 2);
     expect(t.all.needed).toBeCloseTo(2 * (cost / 0.6 - cost), 1);
     expect([t.sold.quotes, t.open.quotes, t.not_sold.quotes, t.with_rebates.quotes, t.without_rebates.quotes]).toEqual([1, 2, 1, 1, 3]);
     expect(t.leftOut).toBe(1);
     expect(t.reasons).toEqual([{ code: 'no_size', quotes: 1 }]);
+  });
+  it('what you receive holds the extras; what is for the work checked does not', () => {
+    const t = totalsOf(markReplaced([as(1, {}, [ATTIC, line(1, 'Sales', 'New bath fan', 5000)])]));
+    expect(t.all).toMatchObject({ received: 8000, compared: 3000, extras: 5000 });
+    expect(t.all.leftShare).toBeCloseTo(t.all.left / 3000, 6);
   });
   it('a quote replaced by a newer one, or by the one sold, for the same customer and work counts once', () => {
     const rows = markReplaced([

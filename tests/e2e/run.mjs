@@ -6990,7 +6990,7 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   await ap.getByRole('heading', { name: 'Quote check', level: 1 }).waitFor();
   const row = (id) => ap.locator(`li[data-quote="${id}"]`);
   const total = (k) => ap.locator(`tr[data-total="${k}"]`);
-  check(has(await flat(row(79001)), ['Morgan Example', 'OK', 'Sold', 'You receive $4,100', 'Left $']), `a sold quote that leaves enough is OK, the rebate the program pays counted, the hatch cover left out: "${await flat(row(79001))}"`);
+  check(has(await flat(row(79001)), ['Morgan Example', 'OK', 'Sold', 'You receive $4,300. $200 of extras is left out of this check, so $4,100 is for the work checked.', 'Left $']), `a sold quote that leaves enough is OK, the rebate the program pays counted, the hatch cover left out and said: "${await flat(row(79001))}"`);
   check(has(await flat(row(79002)), ['Riley Pretend', 'Below job cost', 'Open']), `a quote under its job cost: "${await flat(row(79002))}"`);
   check(has(await flat(row(79003)), ['Avery Madeup', 'Low', 'Open']), `a quote that leaves less than the owner's share: "${await flat(row(79003))}"`);
   check(has(await flat(row(79004)), ['Jordan Testcase', 'Can’t tell yet']) && !has(await flat(row(79004)), ['You receive']), `two sizes on a line: not guessed: "${await flat(row(79004))}"`);
@@ -7023,7 +7023,7 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   check(has(await flat(ap.locator('main')), ['The quote says high pressure foam. Koala prices it at your kit cost.', '140 linear ft', 'Read from “140LNFT”']), 'high pressure foam in the words is noted; the length and its words are shown');
   await ap.goto(BASE + '/admin/quote-check/79001');
   const money = await flat(ap.getByTestId('money'));
-  check(has(money, ['The customer pays $3,200.00', 'Energize Delaware pays you $1,100.00', 'You receive $4,100.00', 'at $30 an hour', 'Job cost $', 'Left $']), `one quote's money: "${money}"`);
+  check(has(money, ['The customer pays $3,200.00', 'Energize Delaware pays you $1,100.00', 'You receive $4,300.00', 'For the work checked $4,100.00', 'at $30 an hour', 'Job cost $', 'Left $']), `one quote's money: "${money}"`);
   await ap.screenshot({ path: SHOTS + 'quote-check-one-desktop.png', fullPage: true });
 
   // Back on the list: left out of the totals and marked. The filter and the settings.
@@ -7034,12 +7034,14 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   await ap.waitForURL(/result=below/);
   await row(79001).waitFor({ state: 'detached' });
   check((await row(79002).count()) === 1, 'the filter shows only the quotes below job cost');
+  check(await ap.getByRole('heading', { name: 'The quotes' }).evaluate((e) => e.getBoundingClientRect().top >= 0 && e.getBoundingClientRect().top < innerHeight), 'and the quotes stay in sight after the tap');
   await ap.goto(BASE + '/admin/quote-check');
   await ap.getByLabel('Share left after job costs (%)').fill('70');
   await ap.getByRole('button', { name: 'Save these numbers' }).click();
   await ap.getByText('Saved. Every quote here is checked with these numbers. Pricing did not change.').waitFor({ timeout: 15000 });
   await ap.reload();
   check(has(await flat(row(79001)), ['Low']) && Number(await total('all').locator('td').nth(2).innerText()) > low, "with a share of 70 percent the OK quote is Low: the check follows its own settings");
+  check(has(await flat(ap.getByTestId('guesses')), ['20 minute drive', 'rim joist 1 ft high']), 'saving the share alone confirms neither the drive nor the rim joist: both are still listed as guesses');
   await ap.getByLabel('Share left after job costs (%)').fill('40');
   await ap.getByRole('button', { name: 'Save these numbers' }).click();
   await waitForDb('select keep_share::float from quote_check_settings', '0.4', 'the owner puts it back to 40 percent');
@@ -7048,11 +7050,12 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   // Download and the print view.
   const file = await apx.request.get(BASE + '/admin/quote-check/download');
   const csv = await file.text();
-  check(file.status() === 200 && /attachment; filename="quote-check-/.test(file.headers()['content-disposition'] ?? '') && /no-store/.test(file.headers()['cache-control'] ?? '') && has(csv, ['79001,', 'Riley Pretend', 'Below job cost', 'Left out: Test quote']), 'Download gives the period as a CSV file, never kept by a cache');
+  check(file.status() === 200 && /attachment; filename="quote-check-/.test(file.headers()['content-disposition'] ?? '') && /no-store/.test(file.headers()['cache-control'] ?? '') && has(csv, ['79001,', 'Riley Pretend', 'Below job cost', 'Left out: Test quote', 'For the work checked', 'Overhead is not included', 'moderately hard to reach']), 'Download gives the period as a CSV file with the words about how far to trust it, never kept by a cache');
   await ap.goto(BASE + '/admin/quote-check/print');
   await ap.getByTestId('print-table').waitFor();
   await ap.emulateMedia({ media: 'print' });
   check(!(await ap.getByRole('button', { name: /Print/ }).isVisible()) && has(await flat(ap.getByTestId('print-table')), ['Morgan Example', 'Jordan Testcase']), 'the print view has every quote and none of the buttons');
+  check(has(await flat(ap.locator('main')), ['20 minute drive', 'moderately hard to reach', '$200 of extras is left out of this check.']) && (await total('all').isVisible()), 'on paper too: what every job is taken to be, the extras left out, and the table of totals');
   await ap.screenshot({ path: SHOTS + 'quote-check-print.png', fullPage: true });
   await ap.emulateMedia({ media: null });
 
@@ -7065,7 +7068,13 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
     await qp.goto(BASE + '/admin/quote-check');
     await qp.getByTestId('quotes').waitFor();
     check(await fitsPhone(qp), `the list fits a 390 px phone (${colorScheme})`);
+    const all = qp.locator('[data-total-block="all"]');
+    check((await all.isVisible()) && has(await flat(all), ['How many', 'You receive $', 'For the work checked $', 'Job cost $', 'Left $', 'More needed $']) && (await all.evaluate((e) => e.scrollWidth <= e.clientWidth)), `every total is in sight on a phone, dollars too (${colorScheme})`);
     await qp.screenshot({ path: SHOTS + `quote-check-phone-${colorScheme}.png`, fullPage: true });
+    await qp.getByRole('group', { name: 'Result' }).getByRole('link', { name: 'Below job cost', exact: true }).click();
+    await qp.waitForURL(/result=below/);
+    await qp.locator('li[data-quote="79001"]').waitFor({ state: 'detached' });
+    check(await qp.getByRole('heading', { name: 'The quotes' }).evaluate((e) => e.getBoundingClientRect().top >= 0 && e.getBoundingClientRect().top < innerHeight / 2), `a filter tapped on a phone leaves the quotes in sight (${colorScheme})`);
     await qp.goto(BASE + '/admin/quote-check/79004');
     await qp.getByText('Change your size').click();
     check(await fitsPhone(qp), `one quote with its size form open fits too (${colorScheme})`);
@@ -7098,6 +7107,20 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
       check(got === '[]' || /42501/.test(got), `${who} reads nothing in ${t}`);
     }
   }
+
+  // ServiceMinder joins the quote the owner left out to another one, both accepted: said, until the owner decides again.
+  psql('update serviceminder_proposals set accepted_on = current_date, is_open = false where id in (79002, 79004)');
+  psql('update serviceminder_proposals set bundle_with = 79002 where id = 79004');
+  await ap.goto(BASE + '/admin/quote-check');
+  const lost = 'You left out quote 79004 (Test quote) before ServiceMinder joined it to this one.';
+  check((await row(79004).count()) === 0 && has(await flat(row(79002)), [lost]) && has(await flat(ap.locator('main')), ['1 quote in these totals holds one you left out before']), 'a quote left out and then joined to another is not dropped in silence');
+  await row(79002).getByRole('link').click();
+  await ap.getByText(lost).waitFor();
+  await ap.locator('textarea[name="note"]').fill('Counted together.');
+  await ap.getByRole('button', { name: 'Save the note' }).click();
+  await ap.getByText('Saved.', { exact: true }).waitFor({ timeout: 15000 });
+  await ap.goto(BASE + '/admin/quote-check');
+  check(!has(await flat(ap.locator('main')), [lost]) && has(await flat(row(79002)), ['Your note: Counted together.', 'You left it out before it joined quote 79002: Test quote']), 'the owner decided: no longer asked, and why it was left out is kept');
 
   psql('delete from quote_check_lines where proposal_id between 79001 and 79004');
   psql('delete from quote_check_quotes where id between 79001 and 79004');

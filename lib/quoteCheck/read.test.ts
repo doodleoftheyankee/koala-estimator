@@ -142,3 +142,137 @@ it('the words a correction was made for change with the part, the words or the q
   expect(wordsHash(a)).toBe(wordsHash({ ...a, total: 5 } as QuoteLine));
   for (const b of [{ ...a, part: 'Cellulose' }, { ...a, description: 'y' }, { ...a, quantity: 2 }, { ...a, notes: 'n' }]) expect(wordsHash(b)).not.toBe(wordsHash(a));
 });
+
+describe('only the R-value added counts as added', () => {
+  it.each([
+    ['Adding blown-in insulation to existing R-19 to achieve R-49. 900SQFT', 'no_depth'],
+    ['Adding insulation on top of the existing R-11 batts 900SQFT', 'no_depth'],
+    ['Adding insulation over the current R-11 900SQFT', 'no_depth'],
+    ['Existing R-19, adding to R-49 900SQFT', 'no_depth'],
+    ['Adding insulation for R-49 900SQFT', 'no_depth'],
+    ['Adding insulation so attic is at R-49 900SQFT', 'no_depth'],
+    ['Adding up to R-49 900SQFT', 'no_depth'],
+    ['Adding R-30 and R-38 in the back 900SQFT', 'depth_not_clear'],
+    ['Adding R-30 in front, R-38 in back 900SQFT', 'depth_not_clear'],
+    ['Adding insulation to reach 14 inches. 900SQFT', 'no_depth'],
+    ['Adding up to 16 inches 900SQFT', 'no_depth'],
+    ['Adding insulation over existing 6 inches. 900SQFT', 'no_depth'],
+    ['Adding insulation to 14 inches. 900SQFT', 'no_depth'],
+    ['Adding 10-12 inches. 900SQFT', 'no_depth'],
+    ['Adding 10 inches in front, 14 inches in back. 900SQFT', 'depth_not_clear'],
+  ])('%s', (words, code) => {
+    const x = work(line('Fiberglass', words));
+    expect([x.problem?.code, x.size?.value]).toEqual([code, 900]);
+  });
+  it.each([
+    ['Adding blown-in fiberglass insulation, an average of R-30, to existing R-19 for a total of R-49. 900SQFT', 30],
+    ['Existing R-19. Adding about R-30 900SQFT', 30],
+    ['Adding insulation over the old batts, adding R-30 900SQFT', 30],
+  ])('still read: %s', (words, r) => {
+    const x = work(line('Fiberglass', words));
+    expect([x.problem, x.addedR?.value]).toEqual([null, r]);
+  });
+  it('the notes can name another R-value: not guessed', () => {
+    expect(work(line('Fiberglass', 'Adding R-30 900SQFT', { notes: 'Changed on site: adding R-38' })).problem?.code).toBe('depth_not_clear');
+  });
+  it('batts: words that name another R-value than the part', () => {
+    expect(work(line('Fiberglass Batt R19', 'Install R-30 batts 400SQFT')).problem?.code).toBe('depth_not_clear');
+    expect(work(line('Fiberglass Batt R19', 'Install R-19 batts over existing R-11 400SQFT')).problem).toBeNull();
+  });
+  it('says "Up to R-49" only of a line that has those words', () => {
+    const plain = work(line('Fiberglass', 'Installed to attic floored areas. Estimated 1513SQFT total')).problem!.text;
+    expect(plain).toBe('The words do not say how much R-value was added.');
+    const boiler = work(line('Fiberglass', `${BOILER}Installed to attic floored areas. Estimated 1513SQFT total`)).problem!.text;
+    expect(boiler).toBe('The words do not say how much R-value was added. “up to R-49” is standard wording, so Koala does not use it.');
+  });
+});
+
+describe('a size that is not the whole of the work', () => {
+  it.each([
+    ['Adding R-30 to 382 and 1042SQFT', 'size_not_clear'],
+    ['Adding R-30, 600 + 400 SQFT', 'size_not_clear'],
+    ['Adding R-30, 600 & 400 SQFT', 'size_not_clear'],
+    ['Adding R-30, 600, 400 SQFT', 'size_not_clear'],
+    ['Adding R-30, 600 upper and 400 SQFT lower', 'size_not_clear'],
+    ['Adding R-30, 60 upper and 400 SQFT lower', 'size_not_clear'],
+    ['Adding R-30, 400SQFT lower and 600 upper', 'size_not_clear'],
+    ['Adding R-30, 1320 square ft upper, 400SQFT lower', 'more_than_one_size'],
+    ['Adding R-30, 382 sq/ft lower and 1042SQFT upper', 'more_than_one_size'],
+    ['Adding R-30 1 320 SQFT', 'size_not_clear'],
+    ['Adding R-30 to half of the 1200SQFT attic', 'size_not_clear'],
+    ['Adding R-30 to 50% of the 1200SQFT attic', 'size_not_clear'],
+    ['Adding R-30. House is 2400SQFT', 'size_not_clear'],
+    ['Adding R-30, 600SQFT on each side', 'size_not_clear'],
+    ['Adding R-30, 600SQFT per side', 'size_not_clear'],
+    ['Adding R-30, each side 600SQFT', 'size_not_clear'],
+    ['Adding R-30. 1200 SQFT x 2', 'size_not_clear'],
+    ['Adding R-30. 1200 SQFT (2x)', 'size_not_clear'],
+    ['Adding R-30, two 600 SQFT attics', 'many_areas'],
+    ['Adding R-30, 2 attics at 600 SQFT', 'many_areas'],
+    ['Adding R-30 to both sides, 600 SQFT', 'many_areas'],
+    ['Adding R-30 to the attic. Does not include the 300SQFT floored area', 'size_not_clear'],
+    ['Adding R-30 to the attic except 300SQFT', 'size_not_clear'],
+    ['Adding R-30 to the attic, excluding 300SQFT over the porch', 'size_not_clear'],
+    ['Adding R-30 to the attic less 300SQFT', 'size_not_clear'],
+    ['Adding R-30 to the attic. 300SQFT floored area is not included', 'size_not_clear'],
+    ['Adding R-30 to up to 900SQFT', 'size_not_clear'],
+    ['Adding R-30 to the attic and exterior walls 1500SQFT', 'walls'],
+  ])('%s', (words, code) => {
+    const x = work(line('Fiberglass', words));
+    expect(x.problem?.code).toBe(code);
+    expect(x.problem?.text).toMatch(/^[A-Z“].*\.$/);
+  });
+  it.each([
+    ['Adding R-30 to a 2-story house attic 900SQFT', 900],
+    ['Adding R-30 over 2x6 joists 16" on center, 900SQFT', 900],
+    ['Adding R-30 with a 25 year warranty. 900 square ft', 900],
+    ['Adding R-30, 38 bags. 1,320 sq. ft.', 1320],
+    ['Adding R-30 over the two car garage 500 SQ/FT', 500],
+    ['Adding R-30 to a 30x44 attic, 1320SQFT', 1320],
+  ])('still read: %s', (words, size) => {
+    const x = work(line('Fiberglass', words));
+    expect([x.problem, x.size?.value]).toEqual([null, size]);
+  });
+  it('another size in the notes', () => {
+    expect(work(line('Fiberglass', 'Adding R-30 900SQFT', { notes: 'Actual size 1200SQFT' })).problem?.code).toBe('more_than_one_size');
+    expect(work(line('Fiberglass', 'Adding R-30 900SQFT', { notes: 'Measured 900 sq ft' })).problem).toBeNull();
+    expect(work(line('Fiberglass', 'Adding R-30 900SQFT', { notes: 'Call 555 0100 first' })).problem).toBeNull();
+  });
+  it('dense pack or walls in the part\'s name', () => {
+    expect(work(line('Dense Pack Cellulose', 'Adding R-13 300SQFT')).problem?.code).toBe('dense_pack');
+    expect(work(line('Cellulose - Walls', 'Adding R-13 300SQFT')).problem?.code).toBe('walls');
+  });
+});
+
+describe('a quantity that counts something else', () => {
+  it('is no size in square feet', () => {
+    const air = work(line('Home Air Sealing', 'Reduce leakage 1200 CFM', { quantity: 1200 }));
+    expect([air.size, air.problem?.code]).toEqual([null, 'no_size']); // so it takes the attic on the quote
+    expect(work(line('Home Air Sealing', 'Reduce from 4500 to 3200 CFM')).problem?.code).toBe('no_size');
+    expect(work(line('Home Air Sealing', 'Seal the attic 1200SQFT')).size?.value).toBe(1200);
+    expect(work(line('Insulation Removal and Disposal', 'Remove 60 bags', { quantity: 60 })).problem?.code).toBe('size_not_clear');
+    expect(work(line('Insulation Removal and Disposal', 'Remove, billed in hours', { quantity: 60 })).problem?.code).toBe('size_not_clear');
+    expect(work(line('Insulation Removal and Disposal', 'Remove 80 old panels', { quantity: 80 })).problem?.code).toBe('size_not_clear');
+  });
+});
+
+describe('foam: the depth and the height the words give', () => {
+  it.each([
+    ['Closed Cell 2" LP', 'Applied 4" to crawl space 500SQFT'],
+    ['Closed Cell 2" LP', 'Spray foam at 3 inches 200SQFT'],
+    ['Closed Cell 2" LP', 'Applied 4 in to crawl space 500SQFT'],
+    ['Closed Cell 2" LP', 'Applied three inches to crawl space 500SQFT'],
+    ['Closed Cell 2" LP', 'Applied 2 1/2" to crawl space 500SQFT'],
+    ['Closed Cell 3"', 'Applied 2-3" to crawl space 500SQFT'],
+    ['Closed Cell 2" LP', 'Two passes of 2" to crawl space 500SQFT'],
+  ])('%s, %s: not guessed', (part, words) => expect(work(line(part, words)).problem?.code).toBe('depth_not_clear'));
+  it.each(['Applied 2" to crawl space 500SQFT', 'Between 2x10 joists, 2 inches, 500SQFT', '9 inch joists in the crawl space 500SQFT', 'Crawl space walls 36 inches high 500SQFT', 'Installed 500 SQFT in the crawl space'])(
+    'the part\'s own depth holds: %s', (words) => expect([work(line('Closed Cell 2" LP', words)).problem, work(line('Closed Cell 2" LP', words)).inches?.value]).toEqual([null, 2]),
+  );
+  it.each(['Rim joist 140LNFT 2 ft high', 'Rim joist 140LNFT 18 inches high', 'Rim joist 140LNFT x 10 in', 'Rim joist two feet tall 140LNFT', 'Crawl space walls and rim joist 140LNFT', 'Rim joist and garage ceiling 140LNFT', 'Rim joist, 4\' walls 140LNFT'])(
+    'linear feet that are not just a rim joist at the owner\'s height: %s', (words) => expect(work(line('Closed Cell 2" LP', words)).problem?.code).toBe('no_height'),
+  );
+  it.each(['Installed to basement rim joists 140LNFT', 'Crawl space rim joist and sill plate 70 LnFt', 'Band joist 90 linear ft'])('still a rim joist: %s', (words) =>
+    expect([work(line('Closed Cell 2" LP', words)).problem, work(line('Closed Cell 2" LP', words)).place]).toEqual([null, 'rim_joist']),
+  );
+});

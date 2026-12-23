@@ -25,12 +25,12 @@ vi.mock('@/lib/supabase/server', () => ({
     },
     from: (table: string) => {
       state.touched.push(table);
-      const reads: Record<string, unknown> = { quote_check_settings: { crew_hourly: 30, keep_share: 0.4, rim_height_ft: 1, drive_minutes: 20, updated_by: null }, app_settings: [], materials: [] };
+      const reads: Record<string, unknown> = { quote_check_settings: { crew_hourly: 30, keep_share: 0.4, rim_height_ft: 1, drive_minutes: 20 }, app_settings: [], materials: [] };
       let answer: unknown = reads[table];
       const q: Record<string, unknown> = {};
       const write = (op: string) => (row: unknown) => {
         state.written.push({ table, op, row });
-        answer = [{ id: 1 }];
+        answer = Array.isArray(row) ? row.map((_, i) => ({ id: i })) : [{ id: 1 }];
         return q;
       };
       for (const m of ['select', 'eq', 'in', 'or', 'order']) q[m] = () => q;
@@ -81,7 +81,7 @@ describe('what the owner saves', () => {
     expect(state.written.map((w) => `${w.op} ${w.table}`)).toEqual(['update quote_check_settings', 'upsert quote_check_lines', 'delete quote_check_lines', 'upsert quote_check_quotes']);
     expect(state.written[0]!.row).toEqual({ crew_hourly: 32, keep_share: 0.45, rim_height_ft: 1, drive_minutes: 25 });
     expect(state.written[1]!.row).toEqual({ proposal_id: 70001, line_key: 'id:9', words_hash: HASH, size: 300, unit: 'sqft', added_r: 38, inches: null });
-    expect(state.written[3]!.row).toEqual({ id: 70001, note: 'Ask', left_out: true, reason: 'A test' });
+    expect(state.written[3]!.row).toEqual([{ id: 70001, note: 'Ask', left_out: true, reason: 'A test' }]);
   });
   it('a size for a line that changed, or is not there, is refused', async () => {
     state.quote = { ...(state.quote as object), lines: [{ ...LINE, description: 'Dense pack 500SQFT' }] };
@@ -93,6 +93,11 @@ describe('what the owner saves', () => {
   it('blown-in insulation needs an R-value with the size, unless there is no work', async () => {
     expect(await saveSize(null, form({ ...SIZE, added_r: '' }))).toMatchObject({ ok: false, error: 'Type the R-value added too.' });
     expect(await saveSize(null, form({ ...SIZE, added_r: '', size: '0' }))).toMatchObject({ ok: true });
+  });
+  it('once the owner decides on a joined quote, the earlier Leave out on its parts has been answered', async () => {
+    state.quote = { ...(state.quote as object), members: [{ id: 70002, via: 'bundled', counted: true, title: null, review: { note: null, left_out: true, reason: 'why' } }, { id: 70003, via: 'bundled', counted: true, title: null, review: null }] };
+    expect(await saveReview(null, form({ ...REVIEW, left_out: 'false', reason: '' }))).toMatchObject({ ok: true });
+    expect(state.written).toEqual([{ table: 'quote_check_quotes', op: 'upsert', row: [{ id: 70001, note: 'Ask', left_out: false, reason: null }, { id: 70002, note: 'You left it out before it joined quote 70001: why', left_out: false, reason: null }] }]);
   });
   it('downloads the period as a file nothing keeps', async () => {
     const r = await GET(new Request('http://localhost/admin/quote-check/download?period=30'));

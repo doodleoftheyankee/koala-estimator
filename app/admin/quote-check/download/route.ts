@@ -17,5 +17,5 @@ export async function GET(request: Request) {
   const headers = { 'cache-control': 'private, no-store' };
   if (r.error) return new Response(`${r.error}\n`, { status: 502, headers: { ...headers, 'content-type': 'text/plain; charset=utf-8' } });
   const name = period.key === 'all' ? `quote-check-every-quote-${today}.csv` : `quote-check-${period.from}-to-${period.through}.csv`;
-  return new Response(quotesCsv(r.quotes, r.settings), { headers: { ...headers, 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${name}"` } });
+  return new Response(quotesCsv(r.quotes, r.settings, r), { headers: { ...headers, 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${name}"` } });
 }

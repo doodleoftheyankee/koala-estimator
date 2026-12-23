@@ -8,6 +8,7 @@ import { loadRebateName } from '@/lib/proposals/data';
 import { sentenceStart } from '@/lib/proposals/rebates';
 import type { CheckedLine, CheckedQuote } from '@/lib/quoteCheck/check';
 import { loadQuotes } from '@/lib/quoteCheck/data';
+import { OVERHEAD_NOTE } from '@/lib/quoteCheck/guesses';
 import { parsePeriod, periodQuery, type Params } from '@/lib/quoteCheck/period';
 import { wordsHash } from '@/lib/quoteCheck/read';
 import { KIND_LABELS, STATUS_LABELS, type QuoteCheckSettings, type WorkReading } from '@/lib/quoteCheck/types';
@@ -15,7 +16,7 @@ import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { ActionForm, ToggleInput } from '../../pricing/ActionForm';
 import { clearSize, saveReview, saveSize } from '../actions';
-import { cents, keep, OVERHEAD_NOTE, ResultTag, share, Trust } from '../parts';
+import { cents, keep, ResultTag, share, Trust } from '../parts';
 
 export const metadata: Metadata = { title: 'Quote check' };
 
@@ -28,7 +29,7 @@ export default async function QuotePage({ params, searchParams }: { params: Prom
   const period = parsePeriod(await searchParams, businessDate(new Date())!);
   const back = { href: `/admin/quote-check?${periodQuery(period)}`, label: 'Quote check' };
   const db = await createClient();
-  const [{ quotes, settings, guesses, error }, { payer }] = await Promise.all([loadQuotes(db, { ids: [Number(id)] }), loadRebateName(db)]);
+  const [{ quotes, settings, guesses, assumed, error }, { payer }] = await Promise.all([loadQuotes(db, { ids: [Number(id)] }), loadRebateName(db)]);
   const q = quotes[0];
   if (!q && !error) notFound();
   if (!q) {
@@ -62,6 +63,13 @@ export default async function QuotePage({ params, searchParams }: { params: Prom
           </ul>
         </Banner>
       ) : null}
+      {q.earlier.length ? (
+        <Banner tone={q.joinedLeftOut.length ? 'warn' : 'info'} live={false}>
+          {q.earlier.map((e) => (
+            <p key={e}>{e}</p>
+          ))}
+        </Banner>
+      ) : null}
       {q.notes.length ? (
         <Banner tone="info" live={false}>
           {q.notes.map((n) => (
@@ -91,7 +99,7 @@ export default async function QuotePage({ params, searchParams }: { params: Prom
           </Field>
         </ActionForm>
       </Card>
-      <Trust guesses={guesses} />
+      <Trust guesses={guesses} assumed={assumed} />
     </main>
   );
 }
@@ -116,8 +124,9 @@ function Money({ q, settings: s, payer }: { q: CheckedQuote; settings: QuoteChec
         <MoneyRow label="The customer pays" value={cents(q.customerPays)} />
         {q.tax ? <MoneyRow label="Sales tax" value={cents(-q.tax)} /> : null}
         <MoneyRow label={`${sentenceStart(payer)} pays you`} value={cents(q.programPays)} />
+        <MoneyRow strong label="You receive" value={cents(q.received)} />
         {q.leftOutPrice ? <MoneyRow label="Extras Koala has no cost for" detail="Their price and their cost are both left out." value={cents(-q.leftOutPrice)} /> : null}
-        <MoneyRow strong label="You receive" value={cents(q.compared)} />
+        {q.leftOutPrice ? <MoneyRow strong label="For the work checked" value={cents(q.compared)} /> : null}
         {c ? (
           <>
             <MoneyRow label="Materials" value={cents(c.materials)} />
@@ -158,6 +167,7 @@ function Line({ l, quote, payer }: { l: CheckedLine; quote: number; payer: strin
   const mine = l.correction === 'used';
   const said: Record<Exclude<CheckedLine['role'], 'work'>, string> = {
     left_out: 'Koala has no cost for this, so its price and its cost are both left out.',
+    extra_off: 'This is money off an extra, so it is left out with that extra.',
     money: l.line.reads === 'program' ? `${sentenceStart(payer)} pays you this rebate.` : l.line.reads === 'reversal' ? `A rebate taken back: ${payer} pays you less.` : 'Money only. No work to measure.',
     taken_off: 'A change order took this off, so it costs nothing.',
     takes_off: 'This change order takes work off.',

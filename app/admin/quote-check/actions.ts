@@ -20,9 +20,9 @@ const refused = async (): Promise<ActionResult | null> => {
   return profile?.role === 'owner' ? null : failure(await actionRefusal(NOT_OWNER));
 };
 /** A write that touched nothing was refused by the database. */
-const outcome = (r: { data: unknown; error: { message: string; code?: string } | null }, message: string): ActionResult => {
+const outcome = (r: { data: unknown; error: { message: string; code?: string } | null }, message: string, rows = 1): ActionResult => {
   if (r.error) return failure(r.error.code === '42501' ? NOT_OWNER : `Saving failed: ${r.error.message}`);
-  if (!Array.isArray(r.data) || r.data.length !== 1) return failure(NOT_OWNER);
+  if (!Array.isArray(r.data) || r.data.length !== rows) return failure(NOT_OWNER);
   revalidatePath('/admin/quote-check', 'layout');
   return success(message);
 };
@@ -82,5 +82,17 @@ export async function saveReview(_prev: ActionResult | null, fd: FormData): Prom
   const r = validateReview(raw);
   if (!r.ok) return failure(r.error);
   const db = await createClient();
-  return outcome(await db.from('quote_check_quotes').upsert({ id: quote, ...r.value }, { onConflict: 'id' }).select('id'), r.value.left_out ? 'Saved. This quote is left out of the totals.' : 'Saved.');
+  // Quotes ServiceMinder joined to this one after the owner left them out: this save decides for all of
+  // them, so their "Leave out" is answered. Why they were left out stays, as a note.
+  let joined;
+  try {
+    joined = (await readQuotes(db, { ids: [quote] })).find((q) => q.id === quote)?.members.filter((m) => m.review?.leftOut) ?? [];
+  } catch (e) {
+    return failure(e instanceof Error ? e.message : String(e));
+  }
+  const rows = [
+    { id: quote, ...r.value },
+    ...joined.map((m) => ({ id: m.id, note: [m.review!.note, `You left it out before it joined quote ${quote}: ${m.review!.reason}`].filter(Boolean).join('\n').slice(-2000), left_out: false, reason: null })),
+  ];
+  return outcome(await db.from('quote_check_quotes').upsert(rows, { onConflict: 'id' }).select('id'), r.value.left_out ? 'Saved. This quote is left out of the totals.' : 'Saved.', rows.length);
 }

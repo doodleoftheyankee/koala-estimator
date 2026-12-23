@@ -9,7 +9,7 @@ import { MATERIALS_PRICED, loadPricingBundle } from '@/lib/server/bundle';
 import type { createClient } from '@/lib/supabase/server';
 import { checkQuote, type QuoteInput } from './check';
 import { createCoster } from './cost';
-import { COST_SETTINGS, startingGuesses } from './guesses';
+import { assumptions, COST_SETTINGS, startingGuesses } from './guesses';
 import { markReplaced, type ListedQuote } from './totals';
 import { DEFAULT_SETTINGS, type QuoteCheckSettings } from './types';
 
@@ -18,11 +18,12 @@ export type Db = Awaited<ReturnType<typeof createClient>>;
 const text = z.string().nullable();
 const num = z.coerce.number();
 const maybe = z.union([z.null(), num]);
+const reviewOf = (r: { note: string | null; left_out: boolean; reason: string | null } | null) => (r ? { note: r.note, leftOut: r.left_out, reason: r.reason } : null);
 const quoteRow = z
   .object({
     id: z.number(), customer: text, contact_id: text, address: text, date: text, status: text, accepted_on: text, is_open: z.boolean(), title: text,
     customer_pays: maybe, tax: num, program_pays: num, service_price: num, lines_read: z.boolean(), original_missing: maybe, bundled_with: maybe,
-    members: z.array(z.object({ id: z.number(), via: z.enum(['change_order', 'bundled']), counted: z.boolean(), title: text })),
+    members: z.array(z.object({ id: z.number(), via: z.enum(['change_order', 'bundled']), counted: z.boolean(), title: text, review: z.object({ note: text, left_out: z.boolean(), reason: text }).nullable() })),
     lines: z.array(
       z.object({
         proposal_id: z.number(), line_no: z.number(), line_id: maybe, part: z.string(), description: text, notes: text, quantity: maybe, total: num,
@@ -36,14 +37,14 @@ const quoteRow = z
     (q): QuoteInput => ({
       id: q.id, customer: q.customer, contactId: q.contact_id, address: q.address, date: q.date, statusText: q.status, acceptedOn: q.accepted_on, open: q.is_open, title: q.title,
       customerPays: q.customer_pays, tax: q.tax, programPays: q.program_pays, servicePrice: q.service_price, linesRead: q.lines_read, originalMissing: q.original_missing, bundledWith: q.bundled_with,
-      members: q.members,
+      members: q.members.map((m) => ({ ...m, review: reviewOf(m.review) })),
       lines: q.lines.map((l) => ({ proposalId: l.proposal_id, lineNo: l.line_no, lineId: l.line_id, part: l.part, description: l.description, notes: l.notes, quantity: l.quantity, total: l.total, reads: l.reads, changeOrder: l.change_order })),
       corrections: q.corrections.map((c) => ({ proposalId: c.proposal_id, lineKey: c.line_key, wordsHash: c.words_hash, size: c.size, unit: c.unit, addedR: c.added_r, inches: c.inches })),
-      review: q.review ? { note: q.review.note, leftOut: q.review.left_out, reason: q.review.reason } : null,
+      review: reviewOf(q.review),
     }),
   );
 const answer = z.object({ total: z.number(), quotes: z.array(quoteRow) });
-const settingsRow = z.object({ crew_hourly: num, keep_share: num, rim_height_ft: num, drive_minutes: num, updated_by: text });
+const settingsRow = z.object({ crew_hourly: num, keep_share: num, rim_height_ft: num, drive_minutes: num });
 
 const PAGE = 1000;
 
@@ -65,6 +66,8 @@ export interface LoadedQuotes {
   quotes: ListedQuote[];
   settings: QuoteCheckSettings;
   guesses: string[];
+  /** What every job is taken to be, in plain sentences. */
+  assumed: string[];
   error: string | null;
 }
 
@@ -73,7 +76,7 @@ export async function loadQuotes(db: Db, want: Wanted): Promise<LoadedQuotes> {
     const [rows, bundle, own, marks, materials] = await Promise.all([
       readQuotes(db, want),
       loadPricingBundle(db),
-      db.from('quote_check_settings').select('crew_hourly, keep_share, rim_height_ft, drive_minutes, updated_by').maybeSingle(),
+      db.from('quote_check_settings').select('crew_hourly, keep_share, rim_height_ft, drive_minutes').maybeSingle(),
       db.from('app_settings').select('key, description').in('key', Object.keys(COST_SETTINGS)),
       db.from('materials').select('name').eq('active', true).eq('needs_owner_input', true).or(MATERIALS_PRICED).order('name'),
     ]);
@@ -89,11 +92,11 @@ export async function loadQuotes(db: Db, want: Wanted): Promise<LoadedQuotes> {
         materials: z.array(z.object({ name: z.string() })).parse(materials.data).map((m) => m.name),
         coefficients: bundle.coefficientSet.coefficients,
         own: settings,
-        ownSaved: s.updated_by !== null,
       }),
+      assumed: assumptions(settings, bundle.coefficientSet.coefficients),
       error: null,
     };
   } catch (e) {
-    return { quotes: [], settings: DEFAULT_SETTINGS, guesses: [], error: errorMessage(e) };
+    return { quotes: [], settings: DEFAULT_SETTINGS, guesses: [], assumed: [], error: errorMessage(e) };
   }
 }
