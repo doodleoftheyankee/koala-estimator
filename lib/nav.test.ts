@@ -45,6 +45,7 @@ describe('the app menu', () => {
       'Roof lookup /field/roof',
       'Blower door /field/blower-door',
       'Jobs /jobs',
+      'Crew app /crew',
       'Schedule /appointments',
       'Pricing /admin/pricing',
       'Rebate programs /admin/rebates',
@@ -59,6 +60,7 @@ describe('the app menu', () => {
       'Estimates /field',
       'Roof lookup /field/roof',
       'Blower door /field/blower-door',
+      'Crew app /crew',
       'All my estimates /estimates',
       'Schedule /appointments',
     ]);
@@ -67,6 +69,26 @@ describe('the app menu', () => {
       expect(allItems(menuFor(role)).map((i) => i.label)).not.toContain('Learning');
       expect(allItems(menuFor(role)).map((i) => i.label)).not.toContain('Appointments');
     }
+  });
+
+  // The owner's request (Dec 2026): a button for the crew app for everyone. Owner, office and
+  // estimator get "Crew app" (next to Jobs in the sidebar, under More on a phone: no tab is pushed
+  // out); a crew keeps its own "Jobs" tab, the same page.
+  it('has the crew app in every role’s menu', () => {
+    for (const role of ['owner', 'office', 'estimator'] as const) {
+      const menu = menuFor(role);
+      const item = allItems(menu).find((i) => i.href === '/crew');
+      expect(item, role).toMatchObject({ label: 'Crew app', phone: 'more', group: 'work', offline: true });
+      expect(item!.hint, role).toBeTruthy();
+      expect(moreItems(menu).map((i) => i.href), role).toContain('/crew');
+      expect(phoneTabs(menu).map((i) => i.href), role).not.toContain('/crew');
+    }
+    for (const role of ['owner', 'office'] as const) {
+      const hrefs = menuFor(role).main.map((i) => i.href);
+      expect(hrefs.indexOf('/crew'), role).toBe(hrefs.indexOf('/jobs') + 1);
+    }
+    expect(allItems(menuFor('crew')).find((i) => i.href === '/crew')).toMatchObject({ label: 'Jobs', phone: 'tab' });
+    expect(activeHref('/crew', allItems(menuFor('estimator')))).toBe('/crew');
   });
 
   it('fits a phone: at most four tabs including More / Me, and nothing lost', () => {
@@ -118,7 +140,8 @@ describe('the current page', () => {
     expect(activeHref('/design', owner)).toBe('/design');
   });
   it('is none for a page outside the menu, and never a look-alike prefix', () => {
-    expect(activeHref('/crew', owner)).toBeNull();
+    expect(activeHref('/crew', owner)).toBe('/crew');
+    expect(activeHref('/q/abc', owner)).toBeNull();
     expect(activeHref('/jobsite', owner)).toBeNull();
     expect(isWithin('/estimates', '/estimates')).toBe(true);
     expect(isWithin('/estimatesx', '/estimates')).toBe(false);

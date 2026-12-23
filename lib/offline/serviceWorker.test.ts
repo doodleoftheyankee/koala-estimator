@@ -33,6 +33,9 @@ function fakeCaches() {
   };
 }
 
+/** The crew app's page as the server renders it for a role. */
+const crewPage = (role: string) => `<html><span hidden data-koala-role="${role}"></span>/crew for ${role}</html>`;
+
 /** Loads sw.js with a network that serves each shell for whoever is signed in. */
 function worker() {
   const listeners: Record<string, (e: unknown) => void> = {};
@@ -48,9 +51,10 @@ function worker() {
       Object.defineProperty(res, 'url', { value: `${ORIGIN}/unreachable?next=${encodeURIComponent(path)}` });
       return res;
     }
-    // Crews are sent away from the priced field app; estimators from the crew app.
-    const refused = (path === '/field' && net.user === 'crew') || (path === '/crew' && net.user === 'estimator');
-    const res = new Response(`<html>${path} for ${net.user}</html>`, { status: refused ? 403 : 200, headers: { 'Content-Type': 'text/html' } });
+    // Crews are sent away from the priced field app. Everyone opens the crew app (an estimator looks
+    // only); its page says whose it is (app/crew/page.tsx data-koala-role).
+    const refused = path === '/field' && net.user === 'crew';
+    const res = new Response(path === '/crew' ? crewPage(net.user) : `<html>${path} for ${net.user}</html>`, { status: refused ? 403 : 200, headers: { 'Content-Type': 'text/html' } });
     return res;
   };
   const self = {
@@ -98,13 +102,35 @@ describe('the service worker offline (public/sw.js)', () => {
     // An estimator used this phone (and never signed out); then a crew member signs in.
     await w.go('/field');
     w.net.user = 'crew';
-    expect(await w.go('/crew')).toBe('<html>/crew for crew</html>');
+    expect(await w.go('/crew')).toBe(crewPage('crew'));
     expect(await w.go('/field/blower-door?job=0b000000-0000-4000-8000-000000000001')).toBe('<html>/field/blower-door for crew</html>');
     // No signal: the app is launched at /field (the manifest's start_url).
     w.net.online = false;
-    expect(await w.go('/field')).toBe('<html>/crew for crew</html>');
+    expect(await w.go('/field')).toBe(crewPage('crew'));
     // The blower door tool still opens from its own shell.
     expect(await w.go('/field/blower-door?job=0b000000-0000-4000-8000-000000000001')).toBe('<html>/field/blower-door for crew</html>');
+  });
+
+  // The Crew app button for every role (Dec 2026): an owner, an office person or an estimator who
+  // looks at the crew app keeps their own field app with no signal. Before, any load of /crew made
+  // the phone "a crew's phone", and an offline launch at /field opened the crew app instead.
+  it('keeps the field app of an estimator who opened the crew app', async () => {
+    const w = worker();
+    expect(await w.go('/field')).toBe('<html>/field for estimator</html>');
+    expect(await w.go('/crew')).toBe(crewPage('estimator'));
+    w.net.online = false;
+    expect(await w.go('/field')).toBe('<html>/field for estimator</html>');
+    expect(await w.go('/crew')).toBe(crewPage('estimator'));
+  });
+
+  it('still opens the crew shell for a crew member after an estimator looked at the crew app on the same phone', async () => {
+    const w = worker();
+    await w.go('/field');
+    await w.go('/crew');
+    w.net.user = 'crew';
+    expect(await w.go('/crew')).toBe(crewPage('crew'));
+    w.net.online = false;
+    expect(await w.go('/field')).toBe(crewPage('crew'));
   });
 
   // Release, "blower door under the accuracy rules": the tool's own shell under L36. Before the

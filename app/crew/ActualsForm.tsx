@@ -15,13 +15,16 @@ export function ActualsForm({
   draft,
   values,
   setRow,
+  readOnly = false,
 }: {
   job: CrewJob;
   draft: LocalActuals;
   values: Record<string, RowValues>;
   setRow: (key: string, patch: Partial<RowValues>) => void;
+  /** Look only (an estimator in the crew app): every field is shut, as on a verified job. */
+  readOnly?: boolean;
 }) {
-  const locked = draft.syncState === 'locked';
+  const locked = draft.syncState === 'locked' || readOnly;
   const expected = expectedRows(job);
   const known = new Set(expected.map((e) => e.key));
   // Rows of an area the job no longer has (the office took its quote off): kept here, never sent.

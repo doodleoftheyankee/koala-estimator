@@ -106,12 +106,14 @@ describe('GET /api/crew/appointments', () => {
     vi.useRealTimers();
   });
 
-  it('is for crews, the owner and the office (never an estimator)', async () => {
+  // The crew app is for every staff role (Dec 2026): an estimator looks at it too (read only; the
+  // database's crew_appointment_view gives them every crew's booked installs, as the office).
+  it('is for everyone who opens the crew app: crews, the owner, the office and an estimator', async () => {
     await GET();
-    expect(auth.roles).toEqual(['crew', 'owner', 'office']);
-    db.calls = [];
+    expect(auth.roles).toEqual(['crew', 'owner', 'office', 'estimator']);
     auth.value = { state: 'ok', profile: { ...crew, role: 'estimator' } };
-    expect((await GET()).status).toBe(403);
+    expect((await GET()).status).toBe(200);
+    db.calls = [];
     auth.value = { state: 'signed_out' };
     expect((await GET()).status).toBe(401);
     auth.value = { state: 'unreachable' };
@@ -127,7 +129,7 @@ describe('GET /api/crew/appointments', () => {
     expect((await GET()).status).toBe(200);
     expect((await GET()).status).toBe(200);
     auth.value = { state: 'ok', profile: { ...crew, role: 'estimator' } };
-    expect((await GET()).status).toBe(403);
+    expect((await GET()).status).toBe(200);
     expect(sync.started).toBe(0);
   });
 

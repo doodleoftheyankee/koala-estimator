@@ -5,8 +5,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
+/** The roles the route lets in, as it asks the session for them. */
+const asked = vi.hoisted(() => ({ roles: [] as string[] }));
 vi.mock('@/lib/server/auth', () => ({
-  authorize: async () => ({ profile: { userId: '00000000-0000-4000-8000-0000000007a5', role: 'crew' }, error: null }),
+  authorize: async (...roles: string[]) => ((asked.roles = roles), { profile: { userId: '00000000-0000-4000-8000-0000000007a5', role: 'crew' }, error: null }),
 }));
 
 const db = vi.hoisted(() => ({
@@ -147,5 +149,14 @@ describe('POST /api/crew/jobs/:id/status, Undo start on a job whose booking left
     const body = (await res.json()) as { error: string };
     expect(body.error).toMatch(/no longer in ServiceMinder\. Ask the office/);
     expect(body.error).not.toMatch(/cannot go from/);
+  });
+});
+
+// The crew app is open to an estimator to look only (Dec 2026): starting and completing a job stay the
+// crew's, the owner's and the office's (the route asks for those roles; crew_set_job_status refuses the rest too).
+describe('POST /api/crew/jobs/:id/status, who may', () => {
+  it('is never for an estimator', async () => {
+    await post('in_progress');
+    expect(asked.roles).toEqual(['crew', 'owner', 'office']);
   });
 });
