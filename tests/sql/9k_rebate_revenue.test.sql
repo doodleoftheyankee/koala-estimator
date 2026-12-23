@@ -2,8 +2,8 @@
 -- program (Energize Delaware) pays the business the rebates a ServiceMinder proposal takes off the
 -- customer's price. So a job's revenue is what the customer pays (the sold total, unchanged) plus the
 -- rebates the program pays, sales tax left out. This test pins the rule and the sums the owner and the
--- office read (serviceminder_job_summary: program_rebates, sales_tax, revenue; serviceminder_rebate_lines;
--- serviceminder_rebate_parts), and who reads and writes what:
+-- office read (serviceminder_job_revenue: sold_total, program_rebates, sales_tax, revenue;
+-- serviceminder_rebate_lines; serviceminder_rebate_parts), and who reads and writes what:
 --   A. the owner's sample: the customer pays 4,510.00, the program pays 2,800.00 (the four rebate
 --      parts), revenue 7,310.00; the 700.00 "Bonus Rebate" under Sales is the business's own discount;
 --   B. only a Sales bonus: nothing from the program, revenue is the customer's total;
@@ -59,7 +59,7 @@ begin
   set local role authenticated;
   select coalesce(max(coalesce(s.sold_total::text, '-') || ' | ' || coalesce(s.program_rebates::text, '-') || ' | ' || coalesce(s.sales_tax::text, '-')
                       || ' | ' || coalesce(s.revenue::text, '-')), '(no row)') into v
-    from serviceminder_job_summary s where s.job_id = pg_temp.job_of(p_ext);
+    from serviceminder_job_revenue s where s.job_id = pg_temp.job_of(p_ext);
   reset role;
   return v;
 end $$;
@@ -185,10 +185,16 @@ begin
   assert pg_temp.money('RV08', office) = '1750.00 | 0.00 | 0.00 | 1750.00', 'H: the program''s amount is never negative: ' || pg_temp.money('RV08', office);
   -- I, by the rule alone: only the part named a rebate.
   assert pg_temp.money('RV09', office) = '2000.00 | 400.00 | 0.00 | 2400.00', 'I: by the rule, only the R-30 Rebate is the program''s: ' || pg_temp.money('RV09', office);
-  -- The owner reads the same, to the cent.
+  -- The owner reads the same, to the cent; and what the customer pays is the sold price the Jobs list
+  -- has always read (serviceminder_job_summary, untouched), for every job.
   for e in 1..9 loop
     assert pg_temp.money('RV0' || e, owner) = pg_temp.money('RV0' || e, office), 'the owner reads what the office reads: RV0' || e;
+    assert split_part(pg_temp.money('RV0' || e, office), ' | ', 1) = split_part(pg_temp.jobs_row('RV0' || e), ' ', 1)
+        or (pg_temp.money('RV0' || e, office) = '- | - | - | -' and pg_temp.jobs_row('RV0' || e) like 'being read%'),
+      'the customer pays what the Jobs list says the job was sold for: RV0' || e || ': ' || pg_temp.money('RV0' || e, office) || ' / ' || pg_temp.jobs_row('RV0' || e);
   end loop;
+  assert not exists (select 1 from information_schema.columns where table_name = 'serviceminder_job_summary' and column_name in ('program_rebates', 'sales_tax', 'revenue')),
+    'the summary the Jobs list has always read is as it was: no column added';
 
   -- The owner's list: each rebate or discount part seen on a line that takes money off, the rule's
   -- answer, and on how many proposals; never a part of work a change order took off or reduced.
@@ -236,12 +242,13 @@ begin
   assert pg_temp.choose(crew, '{"sales": "program"}') = 0, 'a crew changes no choice';
   -- The public has nothing; signed-in users only read the three views they are given, and never the server's own.
   assert not has_table_privilege('anon', 'serviceminder_rebate_lines', 'select') and not has_table_privilege('anon', 'serviceminder_rebate_parts', 'select')
-     and not has_table_privilege('anon', 'serviceminder_job_summary', 'select'), 'the public reads none of it';
+     and not has_table_privilege('anon', 'serviceminder_job_revenue', 'select'), 'the public reads none of it';
   assert not has_table_privilege('authenticated', 'serviceminder_rebate_line_reads', 'select') and not has_table_privilege('authenticated', 'serviceminder_proposal_rebates', 'select'),
     'signed-in users never read the server''s own views';
   assert not has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'insert') and not has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'update')
      and not has_table_privilege('authenticated', 'serviceminder_rebate_parts', 'insert') and not has_table_privilege('authenticated', 'serviceminder_rebate_parts', 'delete')
-     and not has_table_privilege('authenticated', 'serviceminder_job_summary', 'update'), 'and write through none';
+     and not has_table_privilege('authenticated', 'serviceminder_job_revenue', 'insert') and not has_table_privilege('authenticated', 'serviceminder_job_revenue', 'update'),
+    'and write through none';
   -- The crew's card is as it was: the customer's prices, the rebates as lines that take money off, no new column.
   assert pg_temp.scope('RV01') = current_setting('px.crew_scope'), 'the crew''s scope is as it was';
   assert not exists (select 1 from information_schema.columns where table_name in ('crew_serviceminder_scope_view', 'crew_job_view', 'crew_signed_quote_view')
@@ -249,3 +256,31 @@ begin
   assert pg_temp.rows_md5() = current_setting('px.rows'), 'no quote, appointment, job or booking changed';
   assert pg_temp.counted_once(), 'no proposal counted on two jobs';
 end $$;
+
+-- K. Running the migration again changes nothing: the owner's saved choices and name stay as they are
+--    (the setting is only added when there is none), and so does every number.
+select pg_temp.choose(:'owner', '{"r-30 rebate": "own"}') as chosen \gset
+update app_settings set value = jsonb_set(value, '{payer}', '"The Utility Program"') where key = 'rebate_revenue';
+select value::text as settings_chosen from app_settings where key = 'rebate_revenue' \gset
+select set_config('px.settings_chosen', :'settings_chosen', false) \gset
+select pg_temp.money('RV01', :'office') as money_chosen \gset
+select set_config('px.money_chosen', :'money_chosen', false) \gset
+select count(*) as audit_before from audit_log \gset
+select set_config('px.audit_before', :'audit_before', false) \gset
+\ir ../../supabase/migrations/20261223000001_rebate_revenue.sql
+do $$
+begin
+  assert (select value::text from app_settings where key = 'rebate_revenue') = current_setting('px.settings_chosen'),
+    'the migration run again keeps the owner''s choices and the name they typed';
+  assert pg_temp.money('RV01', current_setting('px.office')) = current_setting('px.money_chosen') and current_setting('px.money_chosen') = '4510.00 | 1700.00 | 0.00 | 6210.00',
+    'and every number: ' || pg_temp.money('RV01', current_setting('px.office'));
+  assert (select count(*) from audit_log)::text = current_setting('px.audit_before'), 'and writes nothing to the audit log';
+  assert not has_table_privilege('authenticated', 'serviceminder_rebate_line_reads', 'select') and not has_table_privilege('anon', 'serviceminder_rebate_lines', 'select')
+     and has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'select') and not has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'insert')
+     and has_table_privilege('authenticated', 'serviceminder_job_revenue', 'select') and not has_table_privilege('anon', 'serviceminder_job_revenue', 'select'),
+    'and the grants are as they were';
+end $$;
+-- As the migration leaves it, for whatever runs after this file.
+update app_settings set value = current_setting('px.settings')::jsonb where key = 'rebate_revenue';
+delete from app_settings where key = 'schedule.source';
+\echo '  ok'

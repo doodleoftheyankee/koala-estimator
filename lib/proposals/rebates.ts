@@ -6,8 +6,8 @@
 //
 // Which lines are rebates the program pays, and what they add up to, is worked out in one place: the
 // database (supabase/migrations/20261223000001_rebate_revenue.sql: serviceminder_rebate_line_reads and
-// the three columns it adds to serviceminder_job_summary), so the Jobs list and a job's page read the
-// same numbers to the cent. This file is the part the screens work out from those numbers: what a job
+// serviceminder_job_revenue, one row a job beside its summary), so the Jobs list and a job's page read
+// the same numbers to the cent. This file is the part the screens work out from those numbers: what a job
 // comes to and when it is known (jobMoney), the small summary under the sold price (revenueRows), a
 // line's tag (programLine), and the owner's choices as they are saved (app_settings rebate_revenue).
 // Pure: no database, works in tests. Owner and office only: nothing here reaches a crew or a customer.
@@ -89,7 +89,7 @@ const n = (v: Num): number | null => {
 };
 const cents = (v: number) => Math.round(v * 100);
 
-/** What serviceminder_job_summary says of a job's money (numbers may come as text). */
+/** What serviceminder_job_revenue says of a job's money (numbers may come as text). */
 export interface JobMoneyRow {
   sold_total?: Num;
   program_rebates?: Num;

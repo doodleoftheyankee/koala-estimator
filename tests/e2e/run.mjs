@@ -6638,7 +6638,7 @@ step("proposals: the owner sees what was sold on the job: every line, rebates as
 // business's own discount). The owner says which lines the program pays on Admin > Rebate programs.
 /** Where the screenshots for the owner go (made-up data only), beside the run's own. */
 const REBATE_SHOTS = (process.env.REBATE_SHOTS ?? SHOTS).replace(/\/?$/, '/');
-const jobMoneyNow = (job) => psql(`select sold_total || '|' || program_rebates || '|' || sales_tax || '|' || revenue from serviceminder_job_summary where job_id = '${job}'`);
+const jobMoneyNow = (job) => psql(`select sold_total || '|' || program_rebates || '|' || sales_tax || '|' || revenue from serviceminder_job_revenue where job_id = '${job}'`);
 step("rebate revenue: the job page and Jobs count what Energize Delaware pays on top of the customer's 4,510.00; the owner says which lines the program pays");
 {
   const job = jobOf('90006');
@@ -6854,7 +6854,7 @@ step("proposals: the crew sees the scope on its phone at the customer's prices, 
   await cpg.emulateMedia({ colorScheme: 'light' });
   await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   const rest = (path, sub) => fetch(`http://localhost:${process.env.MOCK_PORT}/rest/v1/${path}`, { headers: { apikey: 'anon', Authorization: `Bearer ${sign({ sub, role: 'authenticated', aud: 'authenticated' })}` } });
-  for (const t of ['serviceminder_proposals', 'serviceminder_proposal_lines', 'serviceminder_proposal_urls', 'serviceminder_job_listed', 'serviceminder_job_offers', 'serviceminder_job_summary', 'serviceminder_rebate_lines', 'serviceminder_rebate_parts', 'app_settings?key=eq.rebate_revenue&']) {
+  for (const t of ['serviceminder_proposals', 'serviceminder_proposal_lines', 'serviceminder_proposal_urls', 'serviceminder_job_listed', 'serviceminder_job_offers', 'serviceminder_job_summary', 'serviceminder_job_revenue', 'serviceminder_rebate_lines', 'serviceminder_rebate_parts', 'app_settings?key=eq.rebate_revenue&']) {
     const r = await rest(t.includes('?') ? `${t}select=*` : `${t}?select=*`, CREW.id);
     check(r.ok && JSON.stringify(await r.json()) === '[]', `a crew member reads nothing of ${t} through the API`);
   }

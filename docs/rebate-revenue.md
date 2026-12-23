@@ -125,9 +125,12 @@ One place reads which lines are rebates the program pays, and adds them up: the 
 
 - `supabase/migrations/20261223000001_rebate_revenue.sql`
   - `serviceminder_rebate_line_reads` (server only): the rule, line by line.
-  - `serviceminder_job_summary`: three columns appended next to `sold_total` and under its rules
-    (`program_rebates`, `sales_tax`, `revenue`). The Jobs list and the job page read the same row,
-    so they agree to the cent.
+  - `serviceminder_job_revenue` (owner and office): one row a job, beside `serviceminder_job_summary`
+    and under its rules: `sold_total` (read from the summary itself), `program_rebates`, `sales_tax`,
+    `revenue`. The Jobs list and the job page read the same row, so they agree to the cent. It is a
+    view of its own, not new columns on the summary: Postgres lets no older migration take a column
+    back off a view, so adding columns there would stop the earlier proposals migration from running
+    again (the release rehearsal and the tests run it again), and nothing production has is altered.
   - `serviceminder_rebate_lines` (owner and office): the lines for the job page's tags.
   - `serviceminder_rebate_parts` (owner and office): the owner's list.
   - `app_settings` key `rebate_revenue`: `{"payer": "Energize Delaware", "parts": {"<part name in
@@ -139,6 +142,7 @@ One place reads which lines are rebates the program pays, and adds them up: the 
   `app/jobs/page.test.tsx`, `app/admin/rebates/RebateLinesCard.test.tsx`, and the "rebate revenue"
   step of `tests/e2e/run.mjs`.
 
-Release order: apply the migration before the app code goes live. The app reads the three new
-columns; without them the Jobs list shows no ServiceMinder prices and the job page says the proposals
-could not be loaded.
+Release order: apply the migration before the app code goes live. The migration only adds (a setting
+row, two functions, five views), so the code on main runs the same with it applied. The new code
+reads the new views; without them the Jobs list shows no ServiceMinder prices and the job page says
+the proposals could not be loaded.

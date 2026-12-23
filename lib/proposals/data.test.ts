@@ -18,7 +18,22 @@ const C = '00000000-0000-4000-8000-0000000000a3';
 const D = '00000000-0000-4000-8000-0000000000a4';
 
 /** Just what the loaders ask of the database: select, then eq and in filters, one row, and the functions they call. */
-function fakeDb(tables: Record<string, Array<Record<string, unknown>>>, rpcs: Record<string, unknown> = {}) {
+function fakeDb(given: Record<string, Array<Record<string, unknown>>>, rpcs: Record<string, unknown> = {}) {
+  // serviceminder_job_revenue is a view over the summary (one row a job: the same sold price, what the
+  // rebate program pays, the tax, the revenue). A test that gives only the summary gets the rows the
+  // view would give: nothing from the program and no tax unless the summary row says so.
+  const tables: Record<string, Array<Record<string, unknown>>> = {
+    ...given,
+    serviceminder_job_revenue:
+      given.serviceminder_job_revenue ??
+      (given.serviceminder_job_summary ?? []).map((r) => ({
+        job_id: r.job_id,
+        sold_total: r.sold_total,
+        program_rebates: r.program_rebates ?? (r.sold_total === null ? null : '0.00'),
+        sales_tax: r.sales_tax ?? (r.sold_total === null ? null : '0.00'),
+        revenue: r.revenue ?? r.sold_total,
+      })),
+  };
   return {
     from(table: string) {
       const filters: Array<(r: Record<string, unknown>) => boolean> = [];

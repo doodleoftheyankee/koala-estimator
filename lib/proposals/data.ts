@@ -311,9 +311,6 @@ const offerRow = z.object({ proposal_id: bigId, kind: z.enum(['possible', 'also'
 const summaryRow = z.object({
   job_id: z.guid(),
   sold_total: money,
-  program_rebates: money,
-  sales_tax: money,
-  revenue: money,
   reading: z.boolean(),
   asks: z.boolean(),
   no_proposal: z.guid().nullable().optional(),
@@ -333,7 +330,14 @@ const summaryRow = z.object({
 });
 const SUMMARY_SELECT =
   'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read, customer_links_reading, links_not_read, ' +
-  'overruled_proposal, overruled_on, overruled_on_day, customer_links_not_read, program_rebates, sales_tax, revenue';
+  'overruled_proposal, overruled_on, overruled_on_day, customer_links_not_read';
+/**
+ * What a job sold in ServiceMinder earns (serviceminder_job_revenue, one row a job beside its summary;
+ * owner and office): the sold price again (what the customer pays), the rebates the rebate program
+ * pays the business, the sales tax and the revenue.
+ */
+const revenueRow = z.object({ job_id: z.guid(), sold_total: money, program_rebates: money, sales_tax: money, revenue: money });
+const REVENUE_SELECT = 'job_id, sold_total, program_rebates, sales_tax, revenue';
 const rebateLineRow = z.object({ proposal_id: bigId, line_no: z.coerce.number().int(), reads_as: z.enum(['program', 'reversal']) });
 
 /**
@@ -382,7 +386,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     error: null,
   };
   try {
-    const [listed, offers, summary, updates, payer] = await Promise.all([
+    const [listed, offers, summary, updates, payer, revenue] = await Promise.all([
       db
         .from('serviceminder_job_listed')
         .select('proposal_id, parent_id, via, choice_id, depth, is_read, gone, refused, in_scope, in_total, counted_on, counted_on_day, overruled_on, overruled_on_day, overruled')
@@ -391,14 +395,16 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       db.from('serviceminder_job_summary').select(SUMMARY_SELECT).eq('job_id', jobId).maybeSingle(),
       loadUpdatesRead(db),
       loadRebatePayer(db),
+      db.from('serviceminder_job_revenue').select(REVENUE_SELECT).eq('job_id', jobId).maybeSingle(),
     ]);
-    const bad = [listed, offers, summary].find((r) => r.error);
+    const bad = [listed, offers, summary, revenue].find((r) => r.error);
     if (bad?.error) return { ...empty, error: bad.error.message };
     if (updates.error) return { ...empty, error: updates.error };
     const l = z.array(listedRow).safeParse(listed.data ?? []);
     const o = z.array(offerRow).safeParse(offers.data ?? []);
     const sm = summaryRow.nullable().safeParse(summary.data ?? null);
-    if (!l.success || !o.success || !sm.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
+    const rv = revenueRow.nullable().safeParse(revenue.data ?? null);
+    if (!l.success || !o.success || !sm.success || !rv.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
     const ids = [...new Set([...l.data.filter((x) => x.is_read).map((x) => x.proposal_id), ...o.data.map((x) => x.proposal_id)])];
     // The lines the program's amount is made of: those of the proposals counted here.
     const countedIds = l.data.filter((x) => x.is_read && x.in_total).map((x) => x.proposal_id);
@@ -458,7 +464,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       also: offered('also'),
       noProposal: sm.data?.no_proposal ?? null,
       soldTotal: sm.data?.sold_total ?? null,
-      money: jobMoney(sm.data, sm.data?.lines_refused ?? null),
+      money: jobMoney(rv.data, sm.data?.lines_refused ?? null),
       payer,
       rebateLines: new Map(
         rl.data
@@ -546,13 +552,18 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
   try {
     for (let i = 0; i < jobIds.length; i += 200) {
       const ids = jobIds.slice(i, i + 200);
-      const res = await db.from('serviceminder_job_summary').select(SUMMARY_SELECT).in('job_id', ids);
+      const [res, rev] = await Promise.all([
+        db.from('serviceminder_job_summary').select(SUMMARY_SELECT).in('job_id', ids),
+        db.from('serviceminder_job_revenue').select(REVENUE_SELECT).in('job_id', ids),
+      ]);
       const rows = z.array(summaryRow).safeParse(res.data ?? []);
-      if (res.error || !rows.success) continue;
+      const money = z.array(revenueRow).safeParse(rev.data ?? []);
+      if (res.error || rev.error || !rows.success || !money.success) continue;
+      const moneyOf = new Map(money.data.map((m) => [m.job_id, m]));
       for (const r of rows.data) {
         out.set(r.job_id, {
           total: r.sold_total,
-          money: jobMoney(r, r.lines_refused ?? null),
+          money: jobMoney(moneyOf.get(r.job_id), r.lines_refused ?? null),
           title: r.title,
           toChoose: r.asks,
           reading: r.reading,

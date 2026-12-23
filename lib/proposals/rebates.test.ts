@@ -1,5 +1,5 @@
 // Rebate revenue, the part the screens work out (lib/proposals/rebates.ts): what a job's money comes
-// to once the database has read the lines (serviceminder_job_summary: the rule itself and its sums are
+// to once the database has read the lines (serviceminder_job_revenue: the rule itself and its sums are
 // pinned by tests/sql/9k_rebate_revenue.test.sql, on the same cases), when the screens show it, and the
 // owner's choices as they are saved. The owner's sample: the customer pays 4,510.00, Energize Delaware
 // pays 2,800.00, the job's revenue is 7,310.00. Made-up numbers only.
