@@ -501,6 +501,8 @@ export function SoldCard({
   // What the program pays could not be read: said where the summary would be (nothing to say on a job
   // whose revenue is the price signed in Koala).
   const unread = !sold.error && !signedInKoala && sold.moneyError !== null && sold.money.customerPays !== null ? sold.moneyError : null;
+  // What the program pays depends on another proposal whose lines Koala has not: the revenue is not known.
+  const waitsFor = !sold.error && !signedInKoala && sold.moneyError === null ? (sold.money.waitsFor ?? null) : null;
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -538,6 +540,11 @@ export function SoldCard({
         {signedNote ? (
           <p className="mt-2 text-[15px] font-medium text-ink-2 [overflow-wrap:anywhere]" data-testid="signed-price-is-revenue">
             {`This job’s revenue is the price signed in Koala, so the rebates marked “${sentenceStart(sold.payer)} pays us” below are not added to it.`}
+          </p>
+        ) : null}
+        {waitsFor !== null ? (
+          <p className="mt-2 text-[15px] font-semibold text-ink [overflow-wrap:anywhere]" data-testid="revenue-waits">
+            {`A change order on this job may take back a rebate given on proposal #${waitsFor}, and Koala does not have that proposal’s lines yet. What ${sold.payer} pays for this job, and its revenue, are not known until it does.`}
           </p>
         ) : null}
         {unread !== null ? (

@@ -49,7 +49,9 @@ function fakeDb(
         sold_total: r.sold_total,
         program_rebates: r.program_rebates ?? (r.sold_total === null ? null : '0.00'),
         sales_tax: r.sales_tax ?? (r.sold_total === null ? null : '0.00'),
-        revenue: r.revenue ?? r.sold_total,
+        // While the program's amount waits for another proposal's lines, both amounts are null.
+        waits_for: r.waits_for ?? null,
+        ...(r.waits_for ? { program_rebates: null, revenue: null } : { revenue: r.revenue ?? r.sold_total }),
       })),
   };
   return {
@@ -204,6 +206,12 @@ describe('loadJobsSold', () => {
     expect(out.get(B)?.money).toEqual({ customerPays: 860, programPays: 200, salesTax: 60, revenue: 1000, partOnly: false });
     expect(out.get(C)?.money).toEqual({ customerPays: 1200, programPays: 300, salesTax: 0, revenue: null, partOnly: true });
     expect(out.get(D)?.money).toEqual({ customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false });
+  });
+
+  it('a job whose program amount waits for another proposal keeps its price, with no revenue, and says which proposal', async () => {
+    const given = { serviceminder_job_summary: [{ job_id: A, sold_total: '-950.00', program_rebates: null, sales_tax: '0.00', revenue: null, waits_for: 681151, reading: false, asks: false, no_proposal: null, title: 'Attic' }] };
+    const out = await loadJobsSold(fakeDb(given) as never, [A]);
+    expect(out.get(A)).toMatchObject({ total: -950, revenueUnread: false, money: { customerPays: -950, programPays: null, revenue: null, waitsFor: 681151 } });
   });
 
   it("when what the rebate program pays cannot be read (the app live before its migration, a failed read), each job keeps its ServiceMinder price and says its revenue was not read", async () => {

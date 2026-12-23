@@ -79,7 +79,9 @@ export function CostsCard({
       ) : null}
       {r.notKnown ? (
         <p className="mt-2 text-sm text-slate-700 [overflow-wrap:anywhere]" data-testid="job-revenue-not-known">
-          ServiceMinder has not sent every line of this job’s proposals, so its revenue is not known yet.
+          {r.waitsFor !== undefined
+            ? `A change order on this job may take back a rebate given on proposal #${r.waitsFor}, and Koala does not have that proposal’s lines yet, so this job’s revenue is not known yet.`
+            : 'ServiceMinder has not sent every line of this job’s proposals, so its revenue is not known yet.'}
         </p>
       ) : null}
       <p className="mt-2 text-xs text-slate-500">From invoices and payroll, entered per row below. Office and owner only.</p>

@@ -66,6 +66,11 @@ interface Row {
   partOnly: boolean;
   /** What the rebate program pays could not be read: the figures count the customer's price, and the page says so. */
   revenueUnread: boolean;
+  /**
+   * What the program pays depends on a proposal whose lines Koala has not (a change order here may take
+   * its rebate back): the row says the revenue is not known, the figures count the customer's price.
+   */
+  revenueWaits: boolean;
   /** Sold in ServiceMinder, its total still being read (no quote in Koala). */
   totalBeingRead: boolean;
   /** ServiceMinder names no proposal for this job and the customer has accepted ones: the office chooses on the job. */
@@ -130,6 +135,7 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
     salesTax: smPrice !== null && (sold?.money.salesTax ?? 0) !== 0 ? (sold?.money.salesTax ?? null) : null,
     partOnly: smPrice !== null && !!sold?.money.partOnly,
     revenueUnread: smPrice !== null && !!sold?.revenueUnread,
+    revenueWaits: smPrice !== null && sold?.money.waitsFor !== undefined,
     totalBeingRead: !option && j.noQuote && !!sold?.reading,
     proposalToChoose: j.noQuote && !!sold?.toChoose,
     countedOn: countedOn ? (countedOn.day ? formatYmd(countedOn.day, today) : 'another day') : null,
@@ -201,6 +207,9 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   const unreadNote = open.some((r) => r.revenueUnread)
     ? ` Koala could not read what ${payer} pays for the jobs booked in ServiceMinder just now, so these figures count only what their customers pay.`
     : '';
+  const waitsNote = open.some((r) => r.revenueWaits)
+    ? ` A job marked Revenue not known yet counts only what its customer pays: a change order on it may take a rebate back, and Koala does not have the lines of the proposal it changes yet.`
+    : '';
   const shown = (stage ? [stage] : JOB_STAGES).filter((s) => groups[s].length > 0);
   const openCount = OPEN_STAGES.reduce((n, s) => n + kpis[s].count, 0);
 
@@ -224,7 +233,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
         <KpiStrip
           title="Figures for open jobs"
           items={OPEN_STAGES.map((s) => kpiItem(s, kpis[s], payer))}
-          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? (smSales ? (programPays ? `; a job booked in ServiceMinder counts what its customer pays for its ServiceMinder proposal (counted once) plus the rebates ${payer} pays you for it${taxLeftOut}, until a quote signed in Koala is on it` : `; a job booked in ServiceMinder counts the price of its ServiceMinder proposal (counted once)${taxLeftOut}, until a quote signed in Koala is on it`) : '; a job booked in ServiceMinder has none until its signed quote is on it') : ''}.${partOnlyNote}${unreadNote}`}
+          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? (smSales ? (programPays ? `; a job booked in ServiceMinder counts what its customer pays for its ServiceMinder proposal (counted once) plus the rebates ${payer} pays you for it${taxLeftOut}, until a quote signed in Koala is on it` : `; a job booked in ServiceMinder counts the price of its ServiceMinder proposal (counted once)${taxLeftOut}, until a quote signed in Koala is on it`) : '; a job booked in ServiceMinder has none until its signed quote is on it') : ''}.${partOnlyNote}${waitsNote}${unreadNote}`}
         />
       ) : null}
 
@@ -578,6 +587,11 @@ function Price({ row: r, payer }: { row: Row; payer: string }) {
           <span aria-hidden="true">
             <span className="whitespace-nowrap">{r.programPays > 0 ? `+ ${formatMoney(r.programPays)}` : `− ${formatMoney(-r.programPays)}`}</span> {payer}
           </span>
+        </span>
+      ) : null}
+      {r.revenueWaits ? (
+        <span className="max-w-32 text-right text-[14px] leading-snug font-semibold whitespace-normal text-ink-2" data-testid="revenue-waits">
+          Revenue not known yet
         </span>
       ) : null}
       {r.salesTax !== null ? (
