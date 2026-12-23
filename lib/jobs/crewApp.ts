@@ -5,6 +5,7 @@
 //     blower door reading saved to a job. The screens show none of those, and the server refuses an
 //     estimator's start, complete and actuals (app/api/crew, crew_set_job_status, sync_job_actuals).
 // Nobody sees Koala's costs, margins or crew pay in the crew app: it has none. Pure.
+import { plural } from '@/lib/format';
 import type { Role } from '@/lib/pricing';
 
 /** The role may start and complete jobs, enter actuals and tick the lists in the crew app. */
@@ -12,6 +13,10 @@ export const canWorkJobs = (role: Role): boolean => role !== 'estimator';
 
 /** Said at the top of the crew app and of each job to someone who can only look. */
 export const LOOK_ONLY_LINE = 'You are looking at the crew app. Only the crew and the office start jobs and enter actuals.';
+
+/** With no signal, at the top of the job list: what the phone is doing. Someone who looks only has nothing to save. */
+export const crewOfflineLine = (role: Role, unsynced: number): string =>
+  canWorkJobs(role) ? `Saving on this phone.${unsynced ? ` ${plural(unsynced, 'job')} will sync when you have signal.` : ''}` : 'Showing the jobs saved on this phone.';
 
 /** The crew app's page name: a crew's own jobs, or the crew app for everyone else. */
 export const crewAppTitle = (role: Role): string => (role === 'crew' ? 'Jobs' : 'Crew app');

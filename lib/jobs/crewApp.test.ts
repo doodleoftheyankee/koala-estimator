@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { canWorkJobs, crewAppTitle, crewEmptyState, LOOK_ONLY_LINE } from './crewApp';
+import { canWorkJobs, crewAppTitle, crewEmptyState, crewOfflineLine, LOOK_ONLY_LINE } from './crewApp';
 
 describe('the crew app by role', () => {
   it('lets a crew, the owner and the office do the work; an estimator looks only', () => {
     expect((['crew', 'owner', 'office', 'estimator'] as const).map(canWorkJobs)).toEqual([true, true, true, false]);
     expect(LOOK_ONLY_LINE).toBe('You are looking at the crew app. Only the crew and the office start jobs and enter actuals.');
     expect((['crew', 'owner', 'office', 'estimator'] as const).map(crewAppTitle)).toEqual(['Jobs', 'Crew app', 'Crew app', 'Crew app']);
+  });
+
+  it('with no signal, says saving only to someone who can enter something', () => {
+    expect(crewOfflineLine('crew', 0)).toBe('Saving on this phone.');
+    expect(crewOfflineLine('owner', 2)).toBe('Saving on this phone. 2 jobs will sync when you have signal.');
+    expect(crewOfflineLine('estimator', 1)).toBe('Showing the jobs saved on this phone.');
   });
 
   it('says why the list is empty, for each person', () => {

@@ -11,7 +11,7 @@ import { nyDate } from '@/lib/jobs/dates';
 import { jobCardWhen } from '@/lib/jobs/loadList';
 import { arrivalLine, crewListParts, unlinkedCrewAppointments, upcomingCrewAppointments, type CachedCrewAppointments } from '@/lib/jobs/crewAppointments';
 import { CREW_SECTION_LABELS, CREW_SECTIONS, groupForCrew } from '@/lib/jobs/status';
-import { canWorkJobs, crewAppTitle, crewEmptyState, LOOK_ONLY_LINE, noCrewKey } from '@/lib/jobs/crewApp';
+import { canWorkJobs, crewAppTitle, crewEmptyState, crewOfflineLine, LOOK_ONLY_LINE, noCrewKey } from '@/lib/jobs/crewApp';
 import type { BookingFlag, CrewJob } from '@/lib/jobs/crew';
 import { scopeParts } from '@/lib/proposals/scope';
 import {
@@ -32,7 +32,7 @@ import {
   type LucideIcon,
   type TagTone,
 } from '@/components/daymark';
-import { num, plural } from '@/lib/format';
+import { num } from '@/lib/format';
 import { useLive } from '@/app/field/hooks';
 import { CrewAppointments } from './CrewAppointments';
 import { LoadList } from './LoadList';
@@ -124,7 +124,7 @@ export function JobList({
       {!online ? (
         <div className="px-4 pt-4">
           <Banner tone="hazard" icon={CloudOff} title="Offline." live={false}>
-            Saving on this phone.{unsynced ? ` ${plural(unsynced, 'job')} will sync when you have signal.` : ''}
+            {crewOfflineLine(profile.role, unsynced)}
           </Banner>
         </div>
       ) : null}
