@@ -64,6 +64,13 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     watch(pg, who);
     return { c, pg };
   };
+  /** A picture of the whole card: on a tall screen, so the bars at the bottom do not cover it. */
+  const cardShot = async (pg, card, name) => {
+    const size = pg.viewportSize();
+    await pg.setViewportSize({ width: size.width, height: 3000 });
+    await card.screenshot({ path: shots + name });
+    await pg.setViewportSize(size);
+  };
 
   step('roof sheet: made-up people and jobs for the crew app (two crews, a finished job, a job with half an address)');
   writeFileSync(join(STORE, 'extra-users.json'), JSON.stringify([OFFICE, LONER, CREWB]));
@@ -107,6 +114,20 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
   check(Object.keys(job).length === JOBS.length, `the ${JOBS.length} jobs are there`);
 
   // ---------------------------------------------------------------------------------------------
+  // First, so that every later open of that job's sheet finds this lookup, on any stack.
+  step('roof sheet: the estimator looks a house up with the Roof lookup tool (the saved lookup one job will show)');
+  const est = await open(EST, phone, 'estimator');
+  const before = paid().length;
+  {
+    const r = await est.c.request.post(BASE + '/api/roof', { data: { address: addressOf(1) } });
+    check(r.ok(), `the estimator's lookup of ${addressOf(1)} answers ${r.status()}`);
+  }
+  // The newest finished lookup of the house: looked up by its address, or matched to it by Google.
+  const savedLookup = sql(`select id from roof_lookups where status = 'done' and (address_key = '12 elkton rd newark de 19711' or matched_key = '12 elkton rd newark de 19711') order by created_at desc limit 1`);
+  check(/^[0-9a-f-]{36}$/.test(savedLookup), 'a finished lookup of that house is saved');
+  const paidBeforeSheets = paid().length;
+  check(paidBeforeSheets - before <= 1, 'at most one paid lookup for it');
+
   step('crew app button: the owner has "Crew app" beside Jobs in the side menu, and it opens the crew app');
   {
     const { c, pg } = await open(OWNER, { viewport: { width: 1280, height: 860 } }, 'owner desktop');
@@ -139,6 +160,7 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     const link = pg.getByRole('link', { name: /Crew app/ }).last();
     await link.waitFor();
     check((await link.innerText()).includes('Every crew’s jobs and tech sheets, as the crew sees them'), `${who}: "Crew app" under More says what it is`);
+    if (who === 'owner') await pg.waitForTimeout(600); // the sheet has slid in
     if (who === 'owner') await pg.screenshot({ path: shots + '02-more-sheet-phone-390.png' });
     await link.click();
     await pg.getByRole('heading', { name: 'Crew app', level: 1 }).waitFor();
@@ -147,19 +169,6 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
   }
 
   // ---------------------------------------------------------------------------------------------
-  step('roof sheet: the estimator looks a house up with the Roof lookup tool (the saved lookup one job will show)');
-  const est = await open(EST, phone, 'estimator');
-  const before = paid().length;
-  {
-    const r = await est.c.request.post(BASE + '/api/roof', { data: { address: addressOf(1) } });
-    check(r.ok(), `the estimator's lookup of ${addressOf(1)} answers ${r.status()}`);
-  }
-  // The newest finished lookup of the house: looked up by its address, or matched to it by Google.
-  const savedLookup = sql(`select id from roof_lookups where status = 'done' and (address_key = '12 elkton rd newark de 19711' or matched_key = '12 elkton rd newark de 19711') order by created_at desc limit 1`);
-  check(/^[0-9a-f-]{36}$/.test(savedLookup), 'a finished lookup of that house is saved');
-  const paidBeforeSheets = paid().length;
-  check(paidBeforeSheets - before <= 1, 'at most one paid lookup for it');
-
   step('crew app button: an estimator opens it from More and looks only: every crew, no Start, no Complete, no actuals, no ticks; the server refuses them too');
   {
     const { pg, c } = est;
@@ -227,9 +236,9 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     check(paid().length === paidBeforeSheets, 'opening it paid for nothing: the saved lookup of the same house is shown');
     check(sql(`select source || ' ' || lookup_id from job_roof_lookups where job_id = '${job[1]}'`) === `same_house ${savedLookup}`, 'the server saved which lookup the job shows');
     await roof.scrollIntoViewIfNeeded();
-    await roof.screenshot({ path: shots + '03-roof-card-390-light.png' });
+    await cardShot(cpg, roof, '03-roof-card-390-light.png');
     await cpg.emulateMedia({ colorScheme: 'dark' });
-    await roof.screenshot({ path: shots + '04-roof-card-390-dark.png' });
+    await cardShot(cpg, roof, '04-roof-card-390-dark.png');
     await cpg.emulateMedia({ colorScheme: 'light' });
     const direct = await crew.c.request.get(`${BASE}/api/roof?id=${savedLookup}`);
     check(direct.status() === 403, `a crew cannot open the lookup with the tool's own API (${direct.status()})`);
@@ -257,7 +266,7 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     await cpg.locator('[data-testid=sheet-roof][data-roof-state=looking]').waitFor({ timeout: 15000 });
     check((await roof.getByRole('status').innerText()).includes('Looking up the roof from the satellite photo. This can take a minute.'), 'while it runs the card says it is looking the roof up');
     await roof.scrollIntoViewIfNeeded();
-    await roof.screenshot({ path: shots + '06-roof-card-looking-up.png' });
+    await cardShot(cpg, roof, '06-roof-card-looking-up.png');
     release();
     await cpg.locator('[data-testid=sheet-roof][data-roof-state=done]').waitFor({ timeout: 40000 });
     await cpg.unroute('**/api/crew/jobs/*/roof');
@@ -299,7 +308,7 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     check((await roof.innerText()).includes('Google could not find this house from the address. Ask the office to check the address.'), 'the card says in plain words that Google could not find the house');
     check((await roof.getByRole('button', { name: 'Try again' }).count()) === 1, 'with a Try again button');
     await roof.scrollIntoViewIfNeeded();
-    await roof.screenshot({ path: shots + '07-roof-card-could-not-find-house.png' });
+    await cardShot(cpg, roof, '07-roof-card-could-not-find-house.png');
     check(paid(/Nowhere/).length === was + 1, 'one paid try');
     await openJob(3);
     await cpg.locator('[data-testid=sheet-roof][data-roof-state=failed]').waitFor({ timeout: 20000 });
