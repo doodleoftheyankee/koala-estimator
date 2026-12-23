@@ -30,7 +30,7 @@ export function quotesCsv(quotes: readonly ListedQuote[], s: QuoteCheckSettings,
       q.id, q.date, q.customer, q.address, STATUS_LABELS[q.sale], q.acceptedOn, q.kinds.map((k) => KIND_LABELS[k]).join('; '),
       dollars(q.customerPays), dollars(q.tax), dollars(q.programPays), dollars(q.received), dollars(q.leftOutPrice), dollars(q.compared),
       dollars(c?.materials ?? null), c?.hours ?? null, dollars(c?.labor ?? null), dollars(c?.driving ?? null), dollars(c?.truck ?? null), dollars(c?.disposal ?? null), dollars(c?.total ?? null),
-      dollars(q.left), q.leftShare === null ? null : Math.round(q.leftShare * 1000) / 10, dollars(q.needed),
+      dollars(q.left), q.leftPct, dollars(q.needed),
       RESULT_LABELS[q.result], q.reasons.map((r) => r.text).join(' '),
       q.review?.leftOut ? `Left out: ${q.review.reason ?? ''}` : q.replacedBy !== null ? `Replaced by ${q.replacedBy}` : q.result === 'unknown' ? 'Counted, but not in the dollars' : 'Yes', [q.review?.note, ...q.earlier].filter(Boolean).join(' ') || null,
     ];

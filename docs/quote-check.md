@@ -19,7 +19,7 @@ Koala never writes to ServiceMinder.
 | Result | When |
 |---|---|
 | Below job cost | Nothing is left |
-| Low | Something is left, but less than the owner's share |
+| Low | Something is left, but less than the owner's share (the percent shown never rounds up to that share) |
 | OK | The owner's share or more is left |
 | Can't tell yet | Koala could not read or price all the work; the reason is shown |
 
@@ -60,7 +60,9 @@ the words each number was read from.
   insulation" between the two. "To existing R-19" is what is there now and "to R-49" is where it ends:
   neither is what is added. Nor is "R-49 total R-value" or "R-49 including existing". The same goes for
   inches. A batt's R-value and a foam's inches come from
-  the part's name, unless the words give another one: then the line is not read.
+  the part's name, unless the words give another one: then the line is not read. "10 inches (R-30)" is R-30
+  added. Inches and an R-value on one line are held against each other at Pricing's R per inch: when they are
+  not the same depth (15 percent apart for foam, 35 percent for blown-in, which settles), the line is not read.
 - **Linear feet of foam** is a rim joist, at the height above, when the words name one, a sill or joist
   ends, or name no place at all; the line says so. With a height written, or anything else named (walls,
   windows, headers, top plates), it is not read.
@@ -68,12 +70,17 @@ the words each number was read from.
   SQFT attics", "2 @ 600SQFT", an R-value put in "twice", a size that is left out or done by someone else
   ("does not include the 300SQFT floored area", "stays as is", "by others"), the size of the house, "half
   of the attic", dense pack (in the words or the part's name), "multiple attic spaces", a second place
-  joined on ("900SQFT and the garage", "900SQFT attic and 20x20 garage") unless the size is said to be the
-  total, walls for blown-in, no size, no depth, or words that name another product than the part.
+  joined on ("900SQFT and the garage", "900SQFT attic and 20x20 garage"), done the same ("same on other
+  side", "ditto rear") or named in a sentence of its own ("attic 1200SQFT. Garage: R-30") unless the size is
+  said to be the total, only some of the size ("partial", "spot removal", "as needed"), walls for blown-in, no size, no depth, or words that name another product than the part.
+- **Two kinds of work on one line** ("Remove existing insulation and adding R-49", "Air seal and adding R-30"):
+  Koala prices the part's own work only, so another line on the quote, in the same place, must hold the other
+  one. If none does, Koala can't tell. The owner's size settles it, and the line then says which cost is missing.
 - **A part named after a rebate program or a promotion** that names real work and adds money is work,
   unless the database reads the line as a rebate.
 - **Air sealing** has no size of its own: it uses the one attic size on the same quote, less what a
-  change order took off that attic. Blown-in insulation is the attic's; batts and removal count only when
+  change order took off that attic. Two lines of the same kind are not one clear size, even when their sizes
+  are equal. Blown-in insulation is the attic's; batts and removal count only when
   their words name the attic.
 
 ## Pricing the work (`lib/quoteCheck/cost.ts`)
@@ -99,7 +106,14 @@ the job.
   off when the part and the whole amount match, or part of a line when it says that a smaller size came
   off ("take off 110SQFT", "credit for 300SQFT"). A size that may be what is left ("now 900SQFT total"),
   the line's own size at a smaller amount, and a discount of the whole amount are asked about: the owner
-  says what came off.
+  says what came off. The work may be under another name ("Fiberglass" for "Blown-In Insulation -
+  Fiberglass") or under "Sales" when the words take work off: Koala matches the kind of work, the place and
+  the amount, and asks when nothing fits. The database reads such a line as the business's own money ("own");
+  the amount is counted the same either way.
+- A change order's line that **adds** money beside work of the same kind and place counts as added work only
+  when its words say so ("additional attic", "300SQFT more"). "Now 1500SQFT total", "upgrade to R-49", the
+  same size again or nothing said may be the new whole in place of the first line, so the owner says which:
+  the size it adds, or 0 on the line it replaces.
 - Two bundled proposals that are both accepted are one quote, also when each names the other (the lowest
   number is the quote's). A note or a "Leave out" the owner put on
   the second one before that is shown on the joined quote, and the totals say so until the owner saves
@@ -110,7 +124,8 @@ the job.
 
 ## What the owner can change
 
-A size read wrongly, or not read (0 means no work on the line), a note, and **Leave out** with a
+A size read wrongly, or not read (0 means no work on the line; on a line that takes work off, that only the
+price changed), a note, and **Leave out** with a
 reason. They are kept in `quote_check_lines` and `quote_check_quotes`, marked as the owner's and
 audited. A size is tied to the line's words: when ServiceMinder changes the line, Koala reads it again
 and says that the typed size is not used.

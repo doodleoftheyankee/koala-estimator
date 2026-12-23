@@ -58,7 +58,8 @@ const PLACES: ReadonlyArray<[JobType, RegExp]> = [
 ];
 const USUAL_PLACE: Record<WorkKind, JobType> = { blown: 'attic', batts: 'attic', air_sealing: 'attic', removal: 'attic', foam: 'crawlspace' };
 
-const placeOf = (words: string): JobType | null => PLACES.find(([, re]) => re.test(words))?.[0] ?? null;
+/** The place the words name. */
+export const placeOf = (words: string): JobType | null => PLACES.find(([, re]) => re.test(words))?.[0] ?? null;
 
 // --- Numbers that are not a size ----------------------------------------------------------------
 
@@ -190,6 +191,42 @@ const MANY = new RegExp(
     String.raw`|\b(?:also|plus|as well as)\b[^.;\n]{0,60}\b(?:attic|area|space|walls?|crawl|garage|basement|rim)\b`,
   'i',
 );
+/** One size, said to be done again somewhere else: "same on other side", "ditto rear", "repeat for the other attic". */
+const SAME_AGAIN = /\b(?:same|identical|similar)\b(?!\s+(?:day|visit|time|trip|price|crew|type|material|product|as\s+(?:existing|before)))|\bditto\b|\blikewise\b|\brepeat(?:ed|ing)?\b(?!\s+(?:customer|client))|\bother\s+(?:side|end|half|attic|crawl\w*|garage|area|section|space|room|wall|one)s?\b/i;
+/** Only some of the size is worked on, and Koala does not know how much. */
+const ONLY_SOME =
+  /\bpartial(?:ly)?\b(?!\s+(?:floor|finish|deck|insulat))|\bspots?\b(?![\s-]*light)|\bperimeter\s+only\b|\bonly\s+(?:\w+\s+){0,3}perimeter\b|\b(?:remov\w*|replac\w*|insulat\w*|adding|add)\b[^.,;\n]*\b(?:as|where|if)\s+(?:needed|required|necessary)\b/i;
+/** A place of its own in another sentence, or after "with" ("attic 1200SQFT. Garage: R-30."). */
+const OWN_PLACES: ReadonlyArray<[string, RegExp]> = [
+  ['attic', /\battics?\b/i],
+  ['garage', /\bgarages?\b/i],
+  ['porch', /\bporch(?:es)?\b/i],
+  ['crawl', /\bcrawl/i],
+  ['basement', /\bbasements?\b/i],
+  ['addition', /\b(?:an?|the|new|rear|back|side)\s+additions?\b|^\W*addition\b/i],
+  ['dormer', /\bdormers?\b/i],
+  ['bonus', /\bbonus\s+room\b/i],
+  ['second', /\b(?:second|2nd|third|3rd)[\s-]+(?:floor|story|level|attic)\b|\bupstairs\b/i],
+  ['upper', /\bupper\b/i],
+  ['lower', /\blower\b(?!\s+(?:price|cost|r-))/i],
+  ['front', /\b(?:in|the|on|and)\s+front\b|^\W*front\b/i],
+  ['back', /\b(?:in|the|on|and)\s+(?:back|rear)\b|^\W*(?:back|rear)\b/i],
+];
+/** What a sentence may say of a place without work there. */
+const NO_WORK_THERE = /\baccess|\bhatch|\bdoor|\bpark|\bstor(?:e|ed|age)\b|\bhoses?\b|\bthrough\b|\bvia\b|\b(?:over|above|below|under|beneath|behind)\s+(?:the\s+|an?\s+)?(?:[\w-]+\s+)?(?:garage|porch|basement|crawl|addition|attic|bonus|second|2nd|third|3rd|upper|lower|floor)|\bclear|\bcustomer|\bhomeowner|\bpower\b|\boutlet|\bequipment|\btruck|\bbaffles?|\bvents?\b|\bsoffit|\bno\b|\bnot\b/i;
+const NARROW = String.raw`(?:the\s+|an?\s+|attached\s+|rear\s+|back\s+|front\s+|small\s+)*(?:garage|porch|crawl|basement|addition|dormer|bonus|closet|(?:second|2nd|other|lower|upper)\s)`;
+const WITH_A_PLACE = new RegExp(String.raw`(?:\bwith\s+|\d${UNIT}\s*[-–—(]\s*)${NARROW}`, 'i');
+function placeOfItsOwn(words: string): boolean {
+  if (WITH_A_PLACE.test(words)) return true;
+  const sentences = plainWords(words).split(/[;\n]|\.(?=\s|$)/);
+  const placesIn = (t: string) => OWN_PLACES.filter(([, re]) => re.test(t)).map(([name]) => name);
+  const sized = sentences.find((t) => new RegExp(SIZE, 'i').test(t) && !NO_WORK_THERE.test(t) && placesIn(t).length);
+  const first = sized ?? sentences.find((t) => placesIn(t).length);
+  if (!first) return false;
+  const here = placesIn(first);
+  return sentences.some((t) => t !== first && !NO_WORK_THERE.test(t) && placesIn(t).some((p) => !here.includes(p)));
+}
+
 /** Words that say a quantity counts something other than square feet. */
 const COUNTED_IN = /\bcfm|\bbags?\b|\bhours?\b|\bhrs?\b|\bpieces?\b|\bpcs\b|\brolls\b|\bboxes\b|\bpounds?\b|\blbs?\b|\b(?:ea|each)\b(?!\s+(?:\w+\s+)?bays?\b)|\b(?:linear|lineal|board|cubic|running)\b(?!\s+foam)|\b(?:l\.?f|b\.?f|c\.?f|lnr?\.?\s*f(?:ee|oo)?t|lin\.?\s*f(?:ee|oo)?t|bd\.?\s*f(?:ee|oo)?t|cu\.?\s*f(?:ee|oo)?t)\b|\b(?:by the|per) foot\b/i;
 
@@ -206,13 +243,16 @@ function readSize(l: QuoteLine, kind: WorkKind): { size: Size | null; problem: P
   const read = from === 'words' ? described : noted;
   const q = l.quantity ?? 1;
   const many = MANY.test(all) ? problem('many_areas', 'The words name more than one space, and Koala cannot tell what the size covers.') : null;
+  const some = ONLY_SOME.exec(all)?.[0].trim();
+  const partly = some ? problem('size_not_clear', `The words say “${some}”, and Koala cannot tell how much of the size that is.`) : null;
   if (read.sizes.length) {
     const others = from === 'words' ? noted.sizes.filter((n) => !read.sizes.some((s) => s.value === n.value && s.unit === n.unit)) : [];
     const given = [...read.sizes, ...others];
     if (given.length > 1 && !read.unclear) return none(problem('more_than_one_size', `The words give more than one size: ${given.map((s) => `“${s.words}”`).join(' and ')}.`));
     if (many) return none(many);
     // "900SQFT and the garage": one size, a second place, and no word that the size is the total.
-    if (read.sizes[0]!.unit === 'sqft' && !read.unclear && !read.bare && !read.total && ANOTHER_PLACE.test(all)) return none(problem('many_areas', 'The words name more than one space, and Koala cannot tell what the size covers.'));
+    if (read.sizes[0]!.unit === 'sqft' && !read.unclear && !read.bare && !read.total && (ANOTHER_PLACE.test(all) || SAME_AGAIN.test(all) || placeOfItsOwn(all))) return none(problem('many_areas', 'The words name more than one space, and Koala cannot tell what the size covers.'));
+    if (partly) return none(partly);
     if (read.unclear) return none(problem('size_not_clear', `“${read.unclear}” may not be the whole size of the work.`));
     const said = read.sizes[0]!;
     if (read.bare) return none(problem('size_not_clear', `The words say “${read.bare}” and “${said.words}”, and Koala cannot tell the whole size.`));
@@ -221,6 +261,7 @@ function readSize(l: QuoteLine, kind: WorkKind): { size: Size | null; problem: P
     return none(problem('size_not_clear', `The quantity is ${num(q, 2)} and the words say “${said.words}”: Koala cannot tell the whole size.`));
   }
   if (many) return none(many);
+  if (partly && (q >= SMALLEST_QUANTITY_SIZE || kind === 'removal')) return none(partly);
   // Air sealing is sold flat, by the leakage or by the house: only words in square feet are its size.
   if (kind === 'air_sealing' && (q === 1 || q >= SMALLEST_QUANTITY_SIZE)) return none(problem('no_size', 'No size is written on this line.'));
   if (q === 1) {
@@ -287,7 +328,13 @@ function readAddedR(raw: string): ReadDepth {
 }
 
 /** The inches added, when no R-value is written. */
-function readAddedInches(raw: string): ReadDepth {
+function readAddedInches(raw: string): ReadDepth & { r: Depth | null } {
+  const { r, ...read } = addedInches(raw);
+  return { ...read, r: read.problem ? null : (r ?? null) };
+}
+/** "12 inches of R-38", "10 inches (R-30)": the R-value written is what was added. */
+const R_OF_INCHES = /^[\s,(=/-]*(?:(?:of|or|at|an?|average|avg|blown|blown-in|in|loose|fill|fiberglass|cellulose|insulation|new|about|approx\w*)\b[\s,(-]*)*\bR[\s-]?(\d{1,2}(?:\.\d)?)\b/i;
+function addedInches(raw: string): ReadDepth & { r?: Depth | null } {
   const text = plainWords(raw);
   const [m] = text.matchAll(ADDED_INCHES);
   if (!m) {
@@ -297,7 +344,14 @@ function readAddedInches(raw: string): ReadDepth {
   const depth: Depth = { value: Number(m[1]), words: raw.slice(m.index, m.index + m[0].length).trim(), from: 'words' };
   if (IT_ENDS_AT.test(text.slice(m.index + m[0].length))) return endsAt(depth.words);
   const other = inchesIn(text).depths.find((d) => d.value !== depth.value && isAnother(text, d.at, d.end));
-  return other ? twoDepths(depth.words, other.words) : { depth, problem: null };
+  if (other) return twoDepths(depth.words, other.words);
+  const end = m.index + m[0].length;
+  const r = R_OF_INCHES.exec(text.slice(end));
+  const words = r ? `R-${r[1]}` : null;
+  if (r && IT_ENDS_AT.test(text.slice(end + r[0].length))) return endsAt(raw.slice(end, end + r[0].length).replace(/^[\s,(=/-]+/, ''));
+  const another = anotherR(text, r ? Number(r[1]) : 0);
+  if (another) return twoDepths(words ?? depth.words, another);
+  return { depth, problem: null, r: r ? { value: Number(r[1]), words: raw.slice(m.index, end + r[0].length).trim(), from: 'words' } : null };
 }
 
 const PART_INCHES = /(\d+(?:\.\d+)?)[\s-]*(?:"|”|''|in\b|inch)/i;
@@ -322,6 +376,16 @@ function readFoamInches(l: QuoteLine): ReadDepth {
   return { depth: null, problem: problem('no_depth', 'The line does not say how many inches of foam.') };
 }
 
+/** Standard wording ServiceMinder's parts carry: it says nothing of the line's own work. */
+const STANDARD_WORDS = /\binstall\s+(?:fiberglass|cellulose)\s+blown[\s-]*in\s+insulation\s+to\s+achieve\s+up\s+to\s+R[\s-]?\d{1,2}/gi;
+/** The R-values the words give the foam ("closed cell R-21"): never what is there now, nor "R-7 per inch". */
+function foamR(words: string): Depth[] {
+  const text = plainWords(words).replace(STANDARD_WORDS, (m) => ' '.repeat(m.length));
+  return [...text.matchAll(/\bR[\s-]?(\d{1,2}(?:\.\d)?)\b/gi)]
+    .filter((m) => !/\b(?:existing|current\w*|already|old|over|on top of)\b[^.,;\n]{0,30}$/i.test(text.slice(0, m.index)) && !/^\s*(?:per|an?|\/)\s*in(?:ch)?\b|^[^.,;\n]{0,15}\bexisting\b/i.test(text.slice(m.index + m[0].length)))
+    .map((m) => ({ value: Number(m[1]), words: m[0], from: 'words' }));
+}
+
 /** What the words may add or install, and the products each is the right word for. */
 const PRODUCT_WORDS: ReadonlyArray<[string, readonly ProductCode[], RegExp]> = [
   ['batts', ['batts'], /batts?\b(?!\s+(?:dam|baffle))/i],
@@ -342,6 +406,40 @@ function anotherProduct(words: string, product: ProductCode): string | null {
   return null;
 }
 
+// --- Another kind of work on the same line -------------------------------------------------------
+
+const INSULATES: ReadonlyArray<WorkKind> = ['blown', 'batts', 'foam'];
+const NOT_DONE = /(?:\b(?:no|not|without|already|previously|was|were|been)|n[’']t)\b[^.,;\n]{0,25}$/i;
+/** Someone else's, or sold apart. */
+const NOT_OURS = /\bby\s+(?:the\s+)?(?:others?|owner|customer|homeowner|client)\b|\b(?:customer|homeowner|owner|client|others)\s+(?:will|to|is|has|did|does|remov|already)|\bseparate|\bnot\s+(?:included|needed)/i;
+const TAKES_OUT = /\b(?:remov(?:e|es|ed|ing|al)|dispos(?:e|es|al|ing)|(?:tear|rip|suck|vacuum)(?:ing)?[\s-]*out|haul(?:ing)?\s+(?:away|off))\b/gi;
+/** "Adding R-49 to removed attic space": where the old insulation is gone. */
+const REMOVED_SPACE = /^removed\s+(?:attics?|crawl\s?space|areas?|spaces?|sections?|floor)\b\s*(?:space|area|section|floor)?\b(?!\s*(?:insulat|batts?|fiberglass|cellulose|foam))/i;
+/** Removing these is not the insulation's removal. */
+const NOT_INSULATION = /^\S+\s+(?:and\s+(?:replace|reinstall|reset|dispose\s+of)\s+)?(?:(?:of|the|all|any|old|existing|some|stored|customer\S*|homeowner\S*)\s+)*(?:storage|items?|belongings|boxes|contents|floor(?:ing|s|boards?)?|deck(?:ing)?|plywood|hatch\w*|lights?|fans?|vents?|doors?|covers?|trim|nails?|shelv\w*|debris|trash)\b/i;
+const SEALS_AIR = /\bair[\s-]*seal(?:s|ing)?\b|\bair[\s-]*sealed\b(?!\s+(?:attic|space|area)\b)|\bseal(?:s|ed|ing)?\s+(?:(?:all|the|attic|air)\s+)*(?:top\s+plates|by-?pass(?:es)?|penetrations?|air\s+leaks?|leaks?|gaps?)\b/gi;
+const PUTS_IN = /\bre-?insulat\w*|\breplac\w*\s+(?:it\s+)?with\b|\bremov\w*\s*(?:and|&|\/)\s*replac\w*|\b(?:add|install|blow|put|lay|spray|appl)(?:s|ed|ing|y|ies|ied|ying)?\b[^.;\n]{0,60}?(?:\bR[\s-]?\d{1,2}\b|\bbatts?\b(?!\s+(?:dam|baffle))|\b(?:insulation|fiberglass|cellulose)\b(?!\s+(?:dam|baffle|guard|cover|ruler|marker|stop))|\bfoam\b(?!\s*board))/gi;
+/** "Ready for new insulation", "before installing R-30", "remove previously installed batts". */
+const PUT_IN_LATER = /\b(?:before|prior\s+to|prep\w*|ready|allow\w*)\b[^.;\n]{0,30}$|\b(?:existing|old|previously|currently)\s*$/i;
+
+/** The kinds of work the words name besides the line's own: priced here, and costed only if another line on the quote holds them. */
+function otherWork(kind: WorkKind, raw: string): WorkKind[] {
+  const text = plainWords(raw).replace(STANDARD_WORDS, (m) => ' '.repeat(m.length));
+  const said = (re: RegExp, skip: (before: string, from: string, words: string) => boolean) =>
+    [...text.matchAll(re)].some((m) => {
+      const [before, from] = [text.slice(0, m.index), text.slice(m.index)];
+      const sentence = `${before.split(/[.;\n]/).pop()}${from.split(/[.;\n]/)[0]}`;
+      return !NOT_DONE.test(before) && !NOT_OURS.test(sentence) && !skip(before, from, m[0]);
+    });
+  const also: WorkKind[] = [];
+  if (kind !== 'removal' && said(TAKES_OUT, (_b, from) => REMOVED_SPACE.test(from) || NOT_INSULATION.test(from))) also.push('removal');
+  // Closed cell foam seals the air by itself.
+  if (kind !== 'air_sealing' && kind !== 'foam' && said(SEALS_AIR, () => false)) also.push('air_sealing');
+  // Air sealing is done with foam and caulk: only insulation counts there.
+  if (!INSULATES.includes(kind) && said(PUTS_IN, (before, _f, words) => PUT_IN_LATER.test(before) || (kind === 'air_sealing' && /foam$/i.test(words)))) also.push('blown');
+  return also;
+}
+
 const PART_R = /\bR[\s-]?(\d{1,2})\b|\bbatts?\s+(\d{2})\b/i;
 /** Walls joined to another place ("the attic and exterior walls"); knee walls are the attic's own. */
 const WALLS_TOO = /(?:\band|&|,|\/|\+|\bplus|\bwith)\s+(?:the\s+)?(?!knee)(?:[a-z]+\s+)?walls?\b|(?<!knee[\s-]?)\bwalls?\s*(?:and\b|&|\/|\+)/i;
@@ -350,7 +448,8 @@ const WALLS_TOO = /(?:\band|&|,|\/|\+|\bplus|\bwith)\s+(?:the\s+)?(?!knee)(?:[a-
 
 export function readLine(l: QuoteLine): Reading {
   const k = partKind(l.part, l.total > 0);
-  if (k.type === 'money' || l.reads !== null) return { type: 'money' };
+  // What a change order takes off a part the quote does not price is "own" to the database: it may be work all the same.
+  if (k.type === 'money' || (l.reads !== null && !(l.reads === 'own' && l.changeOrder && l.total < 0))) return { type: 'money' };
   if (k.type === 'extra') return { type: 'extra', what: l.part.trim() || 'A line with no part name' };
 
   const description = l.description ?? '';
@@ -359,7 +458,7 @@ export function readLine(l: QuoteLine): Reading {
   const assumed: string[] = [];
   const out: WorkReading = {
     type: 'work', kind: k.kind, product: k.product, place: named ?? USUAL_PLACE[k.kind], placeNamed: named !== null,
-    size: null, addedR: null, inches: null, problem: null, assumed,
+    size: null, addedR: null, inches: null, saysR: [], also: [], problem: null, assumed,
   };
   const s = readSize(l, k.kind);
   out.size = s.size;
@@ -372,12 +471,15 @@ export function readLine(l: QuoteLine): Reading {
     if (!r.depth && !r.problem) {
       const inches = readAddedInches(words);
       out.inches = inches.depth;
+      out.addedR = inches.r;
+      out.saysR = inches.r ? [inches.r] : [];
       depthProblem = inches.problem;
     }
     if (named === 'walls' || placeOf(l.part) === 'walls' || WALLS_TOO.test(description)) depthProblem = problem('walls', 'Blown-in insulation in walls depends on how deep the walls are, and the line does not say.');
   } else if (k.kind === 'foam') {
     const f = readFoamInches(l);
     out.inches = f.depth;
+    out.saysR = f.depth ? foamR(words) : [];
     depthProblem = f.problem;
   } else if (k.kind === 'batts') {
     const m = PART_R.exec(l.part);
@@ -397,6 +499,8 @@ export function readLine(l: QuoteLine): Reading {
     if (other) depthProblem = problem('part_and_words_differ', `The part is “${l.part.trim()}”, but the words say ${other}.`);
     else if (twice && k.kind !== 'foam') depthProblem = problem('depth_not_clear', `The words say “${twice}”, and Koala cannot tell how much was added in all.`);
   }
+
+  out.also = otherWork(k.kind, words);
 
   let sizeProblem = s.problem;
   if (out.size) sizeProblem = lengthProblem(out, out.size, words);
@@ -439,7 +543,8 @@ export function corrected(l: QuoteLine, read: WorkReading, c: Correction): WorkR
     assumed: [],
     size: { value: c.size, unit: c.unit, words: 'Your size', from: 'owner' },
     addedR: c.addedR !== null ? { value: c.addedR, words: 'Your R-value', from: 'owner' } : read.addedR,
-    inches: c.inches !== null ? { value: c.inches, words: 'Your inches', from: 'owner' } : read.inches,
+    inches: c.inches !== null ? { value: c.inches, words: 'Your inches', from: 'owner' } : read.kind === 'blown' && c.addedR !== null ? null : read.inches,
+    saysR: [],
     problem: null,
   };
   // The owner's length is a rim joist's: the form says so.

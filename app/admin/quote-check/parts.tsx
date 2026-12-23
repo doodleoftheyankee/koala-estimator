@@ -13,6 +13,8 @@ const RESULT_TONES: Record<Result, TagTone> = { below: 'bad', low: 'warn', ok: '
 export const ResultTag = ({ result }: { result: Result }) => <Tag tone={RESULT_TONES[result]}>{RESULT_LABELS[result]}</Tag>;
 
 export const share = (n: number | null) => (n === null ? '—' : pct(n));
+/** One quote's: under the owner's share it never reads as that share. */
+export const leftPct = (q: Pick<CheckedQuote, 'leftPct'>) => (q.leftPct === null ? '—' : `${q.leftPct.toFixed(1)}%`);
 export const cents = (n: number | null) => formatMoney(n, { cents: 'always' });
 export const keep = (s: QuoteCheckSettings) => pct(s.keepShare, Number.isInteger(Math.round(s.keepShare * 1000) / 10) ? 0 : 1);
 
@@ -32,6 +34,8 @@ const REASONS: Record<ProblemCode, string> = {
   walls: 'Blown-in insulation in walls',
   part_and_words_differ: 'The part and the words do not match',
   attic_size: 'Air sealing with no clear attic size',
+  two_jobs: 'A line says a second kind of work that is on no other line',
+  adds_or_replaces: 'A change order may add work or replace it',
   take_off: 'A change order takes off work Koala cannot measure',
   not_in_pricing: 'Pricing has no cost for the work',
   lines_not_read: 'ServiceMinder has not sent the lines yet',
@@ -131,7 +135,7 @@ function Aside({ totals: t }: { totals: Totals }) {
   if (t.replaced) left.push(`${plural(t.replaced, 'quote is', 'quotes are')} not counted, because the same customer has a sold or newer quote for the same kind of work in this period. The list marks them.`);
   if (t.joinedLeftOut) left.push(`${plural(t.joinedLeftOut, 'quote in these totals holds one', 'quotes in these totals hold one')} you left out before ServiceMinder joined them. The list says which. Open it and decide again.`);
   if (t.leftOut) left.push(`You left ${plural(t.leftOut, 'quote')} out.`);
-  if (t.all.extras > 0) left.push(`${usd(t.all.extras)} of extras Koala has no cost for (such as hatch covers, light covers, baffles and foam board) is left out of both sides.`);
+  if (t.all.extras > 0) left.push(`${usd(t.all.extras)} of extras Koala has no cost for (work written under Sales, hatch covers, light covers, baffles and foam board) is left out of both sides.`);
   if (!left.length && !t.reasons.length) return null;
   return (
     <div className="space-y-3 text-[16px] font-medium text-ink-2">

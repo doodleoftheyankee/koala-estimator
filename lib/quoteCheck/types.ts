@@ -58,6 +58,8 @@ export type ProblemCode =
   | 'walls'
   | 'part_and_words_differ'
   | 'attic_size'
+  | 'two_jobs'
+  | 'adds_or_replaces'
   | 'take_off'
   | 'not_in_pricing'
   | 'lines_not_read'
@@ -98,6 +100,10 @@ export interface WorkReading {
   addedR: Depth | null;
   /** Spray foam (and blown-in when only inches are written). */
   inches: Depth | null;
+  /** R-values the words give next to the inches: the check holds one against the other at Pricing's R per inch. */
+  saysR: Depth[];
+  /** Other kinds of work the words name (blown: insulation of any kind): costed only if another line holds them. */
+  also: WorkKind[];
   /** Why the line cannot be measured (null: it can). */
   problem: Problem | null;
   /** What was taken as given, in plain sentences. */

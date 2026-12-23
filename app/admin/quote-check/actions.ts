@@ -56,9 +56,13 @@ export async function saveSize(_prev: ActionResult | null, fd: FormData): Promis
   }
   if (!line || wordsHash(line) !== raw.words) return failure('ServiceMinder changed this line since you opened the page. Reload the page and look at it again.');
   const read = readLine(line);
-  if (read.type !== 'work') return failure('This line is not work, so it has no size.');
-  const now = corrected(line, read, { proposalId: proposal, lineKey: raw.line!, wordsHash: raw.words!, size: r.value.size, unit: r.value.unit, addedR: r.value.added_r, inches: r.value.inches });
-  if (now.problem) return failure(now.problem.text);
+  // What a change order takes off needs its size only, also under "Sales".
+  const takesOff = line.changeOrder && line.total < 0;
+  if (read.type === 'money' || (read.type === 'extra' && !takesOff)) return failure('This line is not work, so it has no size.');
+  if (read.type === 'work' && !takesOff) {
+    const now = corrected(line, read, { proposalId: proposal, lineKey: raw.line!, wordsHash: raw.words!, size: r.value.size, unit: r.value.unit, addedR: r.value.added_r, inches: r.value.inches });
+    if (now.problem) return failure(now.problem.text);
+  }
   const row = { proposal_id: proposal, line_key: raw.line, words_hash: raw.words, ...r.value };
   return outcome(await db.from('quote_check_lines').upsert(row, { onConflict: 'proposal_id,line_key' }).select('id'), 'Saved. This line is checked with your size.');
 }

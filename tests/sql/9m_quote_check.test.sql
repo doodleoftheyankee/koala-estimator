@@ -206,6 +206,26 @@ begin
   end;
 end $$;
 
+-- Work a change order takes off under another part name, or under Sales, reads as the business's own money
+-- ("own"), flagged as a change order's: lib/quoteCheck/check.ts matches it to the work it takes off
+-- (check.test.ts, "work a change order takes off under another name"). (Put back in one step.)
+do $$
+declare o text := current_setting('px.owner'); q jsonb;
+begin
+  begin
+    perform pg_temp.apply(jsonb_build_array(
+      pg_temp.pr(689050, 'QC-708', current_date - 3, jsonb_build_array(pg_temp.ln(0, 'Blown-In Insulation - Fiberglass', 2400.00, 'Adding R-30 to attic 1200SQFT'), pg_temp.ln(1, 'Closed Cell 2" LP', 2500.00, 'Crawl space walls 500SQFT'))),
+      pg_temp.pr(689051, 'QC-708', current_date - 1, pg_temp.one('Fiberglass', -2400.00, 'Remove attic insulation from the job'), '{"change_order_for": 689050}'),
+      pg_temp.pr(689052, 'QC-709', current_date - 3, pg_temp.one('Fiberglass', 2400.00, 'Adding R-30 to attic 1200SQFT')),
+      pg_temp.pr(689053, 'QC-709', current_date - 1, pg_temp.one('Sales', -2400.00, 'Customer removed attic insulation 1200SQFT'), '{"change_order_for": 689052}')));
+    q := pg_temp.quotes(o);
+    assert (q#>'{689050,lines}') @> '[{"proposal_id": 689051, "reads": "own", "change_order": true}]' and (q#>>'{689050,customer_pays}')::numeric = 2500.00, 'another name for the part: ' || (q#>>'{689050,lines}');
+    assert (q#>'{689052,lines}') @> '[{"proposal_id": 689053, "reads": "own", "change_order": true}]', 'under Sales: ' || (q#>>'{689052,lines}');
+    raise exception using errcode = 'P0777';
+  exception when sqlstate 'P0777' then null;
+  end;
+end $$;
+
 -- A rebate a change order takes back can depend on another proposal of the same job (the office's "also
 -- accepted" one) that Koala has not the lines of: what the program pays is then not known here either,
 -- and the quote says which proposal it waits for. (Put back in one step.)

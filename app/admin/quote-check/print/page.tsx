@@ -9,7 +9,7 @@ import { newestFirst, totalsOf } from '@/lib/quoteCheck/totals';
 import { RESULT_LABELS, STATUS_LABELS } from '@/lib/quoteCheck/types';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
-import { extrasOut, share, TotalsView, Trust } from '../parts';
+import { extrasOut, leftPct, TotalsView, Trust } from '../parts';
 
 export const metadata: Metadata = { title: 'Quote check' };
 
@@ -73,7 +73,7 @@ export default async function QuoteCheckPrintPage({ searchParams }: { searchPara
                     </td>
                     <td className="py-1.5 pr-3 whitespace-nowrap">{STATUS_LABELS[q.sale]}</td>
                     <td className="py-1.5 pr-3 whitespace-nowrap font-bold">{RESULT_LABELS[q.result]}</td>
-                    {[q.received === null ? '—' : usd(q.received), q.compared === null ? '—' : usd(q.compared), q.cost ? usd(q.cost.total) : '—', q.left === null ? '—' : usd(q.left), share(q.leftShare)].map((v, i) => (
+                    {[q.received === null ? '—' : usd(q.received), q.compared === null ? '—' : usd(q.compared), q.cost ? usd(q.cost.total) : '—', q.left === null ? '—' : usd(q.left), leftPct(q)].map((v, i) => (
                       <td key={i} className="py-1.5 pr-3 text-right whitespace-nowrap tabular-nums">
                         {v}
                       </td>

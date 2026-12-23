@@ -381,3 +381,146 @@ it('checks 5,000 quotes of six lines quickly', () => {
   totalsOf(markReplaced(rows));
   expect(performance.now() - t0).toBeLessThan(5000);
 });
+
+describe('a change order that adds money', () => {
+  const A = line(0, 'Fiberglass', 'Adding R-30 to attic 1200SQFT', 2400);
+  const co = (words: string, total: number, part = 'Fiberglass', lineNo = 0) => line(lineNo, part, words, total, { proposalId: 70005, changeOrder: true, lineId: 50 + lineNo });
+  it.each([
+    'Attic is now 1500SQFT total, adding R-30', 'Increase to 1500SQFT adding R-30', 'Upgrade: adding R-49 to attic 1200SQFT', 'Changed to 1500SQFT, adding R-30',
+    'Revised attic size, adding R-30 1500SQFT', 'Adding R-49 instead 1200SQFT', 'Adding R-30 to attic 1200SQFT', 'Adding R-30 to attic 1500SQFT', 'Extra charge, adding R-49 to attic 1200SQFT',
+  ])('that may give the new whole is asked about, never costed beside the first: %s', (words) => {
+    const c = check(quote([A, co(words, 500)]));
+    expect([c.result, c.cost, c.reasons.map((r) => r.code), c.lines[1]!.correctable]).toEqual(['unknown', null, ['adds_or_replaces'], true]);
+    expect(c.reasons[0]!.text).toContain('adds to the “Fiberglass” work on the quote or takes its place');
+  });
+  it('0 on the first line, and the change order is the whole of the work', () => {
+    const c = check(quote([A, co('Attic is now 1500SQFT total, adding R-30', 500)], { corrections: [fix(A, { size: 0 })] }));
+    expect([c.result, c.cost?.total, c.left]).toEqual(['low', 2028, 872]);
+    const up = check(quote([A, co('Upgrade: adding R-49 to attic 1200SQFT', 700)], { corrections: [fix(A, { size: 0 })] }));
+    expect([up.result, up.cost?.total, up.left]).toEqual(['low', 2585.6, 514.4]);
+  });
+  it('the owner\'s size on it is what it adds', () => {
+    const l = co('Attic is now 1500SQFT total, adding R-30', 500);
+    expect(check(quote([A, l], { corrections: [fix(l, { size: 300, addedR: 30 })] })).cost?.total).toBe(check(quote([A, line(1, 'Fiberglass', 'Adding R-30 300SQFT', 500)])).cost?.total);
+  });
+  it('another kind of insulation in the place of the first is asked about too', () => {
+    const B = line(0, 'Fiberglass Batt R19', 'Crawl space 500SQFT', 900);
+    expect(check(quote([B, co('Upgrade batts to foam, crawl space 500SQFT', 1500, 'Closed Cell 2" LP')])).reasons.map((r) => r.code)).toEqual(['adds_or_replaces']);
+  });
+  it.each(['Additional attic over the porch 300SQFT, adding R-30', 'Adding R-30 to 300SQFT more', 'Another attic 300SQFT adding R-30', 'Additional attic, adding R-30. 300SQFT total', 'Adding an additional R-19 to attic 1200SQFT'])('is added work when the words say so: %s', (words) =>
+    expect(check(quote([A, co(words, 700)])).reasons).toEqual([]),
+  );
+  it('and in a place, or of a kind, the quote does not have', () => {
+    expect(check(quote([A, co('Adding R-30 to garage ceiling 400SQFT', 700)])).reasons).toEqual([]);
+    expect(check(quote([A, co('Remove the old insulation 1200SQFT', 1500, 'Insulation Removal and Disposal')])).reasons).toEqual([]);
+  });
+  it('a first line taken off by the same change order leaves nothing to ask', () => {
+    const c = check(quote([A, co('Take off', -2400), co('Adding R-30 to attic 1500SQFT', 2900, 'Fiberglass', 1)]));
+    expect([c.reasons, c.cost?.total]).toEqual([[], 2028]);
+  });
+});
+
+describe('two kinds of work on one line', () => {
+  const codes = (...l: QuoteLine[]) => check(quote(l)).reasons.map((r) => r.code);
+  it.each([
+    ['Fiberglass', 'Remove existing insulation and adding R-49 to attic 1200SQFT'],
+    ['Fiberglass', 'Old insulation removed, adding R-49 to attic 1200SQFT'],
+    ['Insulation Removal and Disposal', 'Remove existing insulation from attic 1200SQFT and install R-30'],
+    ['Insulation Removal and Disposal', 'Remove old batts and replace with new, attic 1200SQFT'],
+    ['Insulation Removal and Disposal', 'Remove and replace attic insulation 1200SQFT'],
+    ['Insulation Removal and Disposal', 'Remove old insulation and air seal attic 1200SQFT'],
+    ['Fiberglass Batt R-30', 'Remove old batts and install new in crawl space 800SQFT'],
+    ['Fiberglass', 'Air seal and adding R-30 to attic 1200SQFT'],
+    ['Home Air Sealing', 'Air seal and adding R-30 to attic 1200SQFT'],
+  ])('is not costed for one of them only: %s, %s', (part, words) => {
+    const c = check(quote([line(0, part, words, 4400)]));
+    expect([c.result, c.reasons.map((r) => r.code)]).toEqual(['unknown', ['two_jobs']]);
+  });
+  it('is fine when another line holds the second kind', () => {
+    const both = [line(0, 'Fiberglass', 'Remove existing insulation and adding R-49 to attic 1200SQFT', 2900), line(1, 'Insulation Removal and Disposal', 'Attic 1200SQFT, install R-49 after', 1500)];
+    const c = check(quote(both));
+    expect([c.result, c.cost?.total]).toEqual(['low', 4041.6]);
+    expect(codes(line(0, 'Fiberglass', 'Adding R-30 and air sealing the attic 900SQFT', 2000), line(1, 'Home Air Sealing', 'Seal the attic bypasses', 900))).toEqual([]);
+  });
+  it('a removal in another place does not hold it', () => {
+    expect(codes(line(0, 'Fiberglass Batt R-30', 'Remove old batts and install new in crawl space 800SQFT', 2000), line(1, 'Insulation Removal and Disposal', 'Attic 1200SQFT', 1500))).toEqual(['two_jobs']);
+  });
+  it('the owner\'s size settles it, and the missing cost is still said', () => {
+    const l = line(0, 'Fiberglass', 'Remove existing insulation and adding R-49 to attic 1200SQFT', 4400);
+    const c = check(quote([l], { corrections: [fix(l, { size: 1200, addedR: 49 })] }));
+    expect([c.reasons, c.lines[0]!.notes.join(' ')]).toEqual([[], 'The words also say that old insulation is removed. That cost is not in this check.']);
+  });
+  it.each([
+    ['Fiberglass', 'Install fiberglass blown-in insulation to achieve up to R-49. Adding on average R-49 to removed attic space 1380SQFT'],
+    ['Fiberglass', 'Adding R-30 to the attic, no removal needed 900SQFT'],
+    ['Fiberglass', 'Adding R-30 to attic 900SQFT. Remove and reset the stored boxes'],
+    ['Fiberglass', 'Adding R-30 over the air sealed attic 900SQFT'],
+    ['Insulation Removal and Disposal', 'Remove and dispose of the old insulation 1380SQFT'],
+    ['Insulation Removal and Disposal', 'Install fiberglass blown-in insulation to achieve up to R-49. Remove old insulation 1380SQFT'],
+    ['Insulation Removal and Disposal', 'Remove old batts to prepare for new insulation 1380SQFT'],
+    ['Home Air Sealing', 'Install foam and caulk around the top plates, attic 1200SQFT'],
+    ['Closed Cell 2" LP', 'Closed cell foam to air seal the crawl space walls 500SQFT'],
+  ])('one kind of work is read as before: %s, %s', (part, words) => expect(codes(line(0, part, words, 4400))).toEqual([]));
+});
+
+describe('work a change order takes off under another name', () => {
+  // The database reads such a line as "own": the quote has no price for that part.
+  const co = (part: string, words: string, total: number) => line(0, part, words, total, { proposalId: 70005, changeOrder: true, reads: 'own', lineId: 50 });
+  const A = line(0, 'Blown-In Insulation - Fiberglass', 'Adding R-30 to attic 1200SQFT', 2400);
+  const FOAM = line(1, 'Closed Cell 2" LP', 'Crawl space walls 500SQFT', 2500);
+  const rest = check(quote([FOAM])).cost;
+  it.each([['Fiberglass', 'Remove attic insulation from the job'], ['Sales', 'Customer removed attic insulation 1200SQFT'], ['Sales', 'Credit for attic insulation']])('%s, %s: the work is gone, its cost with it', (part, words) => {
+    const c = check(quote([A, FOAM, co(part, words, -2400)]));
+    expect([c.reasons, c.received, c.cost, c.left, c.result, c.lines[0]!.role]).toEqual([[], 2500, rest, 1526.5, 'ok', 'taken_off']);
+  });
+  it.each([['Fiberglass', 'Remove some insulation'], ['Cellulose', 'Remove attic insulation from the job'], ['Sales', 'Customer removed some insulation'], ['Sales', 'Customer removed the bump-out'], ['Sales', 'Attic insulation 300SQFT']])(
+    '%s, %s: fits nothing for sure, so the owner is asked and can answer', (part, words) => {
+      const t = co(part, words, -700);
+      const c = check(quote([A, FOAM, t]));
+      expect([c.result, c.reasons.map((r) => r.code), c.lines[2]!.correctable]).toEqual(['unknown', ['take_off'], true]);
+      const zero = check(quote([A, FOAM, t], { corrections: [fix(t, { size: 0 })] }));
+      expect([zero.reasons, zero.received, zero.cost]).toEqual([[], 4200, check(quote([A, FOAM])).cost]);
+    });
+  it('a size said to come off under Sales comes off the work it names', () => {
+    const c = check(quote([A, FOAM, co('Sales', 'Customer removed 300SQFT of attic insulation', -600)]));
+    expect([c.reasons, c.cost]).toEqual([[], check(quote([{ ...A, description: 'Adding R-30 to attic 900SQFT' }, FOAM])).cost]);
+  });
+  it('a discount, a rebate or money off an extra is still only money', () => {
+    const FAN = line(2, 'Sales', 'New bath fan and ducting', 800);
+    for (const [part, words] of [['Fiberglass', 'Spring promotion'], ['Sales', 'Spring discount, not valid later'], ['Sales', 'Bonus Rebate for insulation'], ['Sales', 'Goodwill']] as const) {
+      const c = check(quote([A, FOAM, co(part, words, -200)]));
+      expect([c.reasons, c.received, c.cost]).toEqual([[], 4700, check(quote([A, FOAM])).cost]);
+    }
+    expect(check(quote([A, FAN, co('Sales', 'Fan without the ducting', -600)]))).toMatchObject({ reasons: [], leftOutPrice: 200, compared: 2400 });
+    // ... and never the extra's when it names the insulation.
+    expect(check(quote([A, FAN, co('Sales', 'Customer removed attic insulation 1200SQFT', -2400)]))).toMatchObject({ leftOutPrice: 800, compared: 0 });
+  });
+});
+
+it('two attic lines of the same kind and size are not one clear attic size', () => {
+  const AIR = line(2, 'Home Air Sealing', 'Seal the attic bypasses', 800);
+  const two = check(quote([line(0, 'Fiberglass', 'Upper attic adding R-30 700SQFT', 1500), line(1, 'Fiberglass', 'Lower attic adding R-30 700SQFT', 1500), AIR]));
+  expect([two.result, two.reasons.map((r) => r.code)]).toEqual(['unknown', ['attic_size']]);
+  // Removal and blown-in at one size are the same attic.
+  expect(check(quote([line(0, 'Insulation Removal and Disposal', 'Attic 700SQFT', 1500), line(1, 'Fiberglass', 'Adding R-30 to attic 700SQFT', 1500), AIR])).lines[2]!.cost?.sqft).toBe(700);
+});
+
+describe('an R-value beside inches', () => {
+  const codes = (part: string, words: string) => check(quote([line(0, part, words, 1700)])).reasons.map((r) => r.code);
+  it.each([['Closed Cell 2" LP', 'Installed closed cell R-21 to crawl space walls 500SQFT'], ['Closed Cell 2" LP', 'Crawlspace 500SQFT R-19'], ['Closed Cell 4"', 'Crawlspace 500SQFT to achieve R-13'], ['Fiberglass', 'Adding 4 inches (R-49) to attic 1200SQFT']])(
+    'that needs another depth is not guessed: %s, %s', (part, words) => expect(codes(part, words)).toEqual(['depth_not_clear']));
+  it.each([['Closed Cell 2" LP', 'Crawl space walls 500SQFT R-13'], ['Closed Cell 2" LP', 'Closed cell, R-14, crawl space walls 500SQFT'], ['Closed Cell 3"', 'Crawl space 500SQFT, R-21'], ['Closed Cell 2" LP', 'Crawl space walls 500SQFT over existing R-19'], ['Closed Cell 2" LP', 'R-7 per inch, crawl space walls 500SQFT']])(
+    'that agrees, or is not the foam\'s, is read: %s, %s', (part, words) => expect(codes(part, words)).toEqual([]));
+  it('inches of an R-value are that R-value', () => {
+    const cost = (words: string) => check(quote([line(0, 'Fiberglass', words, 2400)])).cost;
+    expect(cost('Adding 10 inches (R-30) to attic 1200SQFT')).toEqual(cost('Adding R-30 to attic 1200SQFT'));
+    expect(cost('Adding 12 inches of R-38 to attic 1200SQFT')).toEqual(cost('Adding R-38 to attic 1200SQFT'));
+  });
+});
+
+it('a Low quote never shows the owner\'s share itself as what is left', () => {
+  const near = check(quote([{ ...ATTIC, total: 3020 }]));
+  expect([near.result, near.leftPct]).toEqual(['low', 39.9]);
+  expect(check(quote([{ ...ATTIC, total: 3022 }]))).toMatchObject({ result: 'ok', leftPct: 40 });
+  expect(check(quote([{ ...ATTIC, total: 2500 }])).leftPct).toBe(27.5);
+});

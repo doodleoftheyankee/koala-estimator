@@ -38,6 +38,8 @@ export interface JobCost {
 
 export interface Coster {
   settings: QuoteCheckSettings;
+  /** Pricing's R-value for one inch of the product. */
+  rPerInch(product: string): number | null;
   /** firstOfKind: this line carries the setup of its kind of work. */
   line(r: WorkReading, sqft: number, firstOfKind: boolean): { cost: LineCost } | { problem: Problem };
   job(lines: readonly LineCost[]): JobCost;
@@ -108,6 +110,7 @@ export function createCoster(bundle: PricingBundle, settings: QuoteCheckSettings
 
   return {
     settings,
+    rPerInch,
     line(r, sqft, first) {
       const key = [r.product, r.place, r.addedR?.value, r.inches?.value, sqft, first].join('|');
       let c = known.get(key);

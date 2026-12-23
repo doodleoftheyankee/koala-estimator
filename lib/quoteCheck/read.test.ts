@@ -420,3 +420,32 @@ describe('work with "rebate" or "promo" in its part name', () => {
     expect(readLine(line('Promo Fee', 'x', { total: 90 })).type).toBe('money');
   });
 });
+
+describe('a second place, however the words come to it', () => {
+  it.each([
+    'Adding R-30 to attic 600SQFT. Same on other side', 'Adding R-30 to attic 600SQFT. Repeat for the other attic', 'Adding R-30 to attic 600SQFT, ditto rear', 'Adding R-30 to attic 1200SQFT. Do garage same',
+    'Adding R-30 to attic 1200SQFT. Second floor attic same size', 'Adding R-30 to attic 1200SQFT. Garage: R-30.', 'Adding R-30 to attic 1200SQFT with garage', 'Adding R-30 to attic 1200SQFT. Porch.',
+    'Adding R-30 to front attic 600SQFT. In back R-30.', 'Adding R-30 to attic 1200SQFT (garage R-30)', 'Adding R-30 to upper attic 600SQFT. Lower attic R-30.',
+  ])('%s', (words) => expect(code('Fiberglass', words)).toBe('many_areas'));
+  it.each([
+    'Adding R-30 to attic 900SQFT. Access through the garage', 'Adding R-30 to attic. Attic is over the garage. 900SQFT', 'Adding R-30 to garage attic. 900SQFT', 'Adding R-30 to attic 900SQFT. Same day service',
+    'Adding R-30 to attic 900SQFT. Repeat customer', 'Adding R-30 to attic and garage. Same R-value in both places. 900SQFT total', 'Adding R-30 to attic 900SQFT with baffles',
+    'Attic insulation. Adding R-30. 900SQFT over the second floor',
+  ])('still read: %s', (words) => expect(size('Fiberglass', words)).toEqual([null, 900]));
+});
+
+describe('only some of the size', () => {
+  it.each(['Spot removal in 1200SQFT attic', 'Remove insulation from attic 1200SQFT (partial)', 'Remove insulation from 1200SQFT attic around perimeter only', 'Remove insulation as needed, attic 1200SQFT', 'Attic 1200SQFT. Spot removal.'])('%s', (words) =>
+    expect(code('Insulation Removal and Disposal', words)).toBe('size_not_clear'),
+  );
+  it('also when the size is the quantity', () => expect(code('Insulation Removal and Disposal', 'Partial removal', { quantity: 1200 })).toBe('size_not_clear'));
+  it.each(['Adding R-30 to attic 900SQFT, baffles as needed', 'Adding R-30 to partially floored attic 900SQFT'])('still read: %s', (words) => expect(size('Fiberglass', words)).toEqual([null, 900]));
+  it('the perimeter of a rim joist is its length', () => expect(code('Closed Cell 2" LP', 'Rim joist around the perimeter 140LNFT')).toBeNull());
+});
+
+it('inches with their R-value: the R-value is what was added', () => {
+  const x = work(line('Fiberglass', 'Adding 10 inches (R-30) to attic 1200SQFT'));
+  expect([x.problem, x.addedR?.value, x.addedR?.words]).toEqual([null, 30, 'Adding 10 inches (R-30']);
+  expect(code('Fiberglass', 'Adding 12 inches, R-49 total R-value 900SQFT')).toBe('no_depth');
+  expect(code('Fiberglass', 'Adding 12 inches 900SQFT, R-38')).toBe('depth_not_clear');
+});
