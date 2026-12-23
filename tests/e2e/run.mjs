@@ -6631,6 +6631,111 @@ step("proposals: the owner sees what was sold on the job: every line, rebates as
   noConsoleErrors('the job sold in ServiceMinder');
 }
 
+// Rebate revenue (the owner's decision, 2026-12-23): Energize Delaware pays the business the rebates a
+// ServiceMinder proposal takes off the customer's price. The customer's total stays what it is on
+// every screen and paper; the owner and the office also read what the program pays and the job's
+// revenue (the sample: 4,510.00 + 2,800.00 = 7,310.00; the 700.00 "Bonus Rebate" under Sales is the
+// business's own discount). The owner says which lines the program pays on Admin > Rebate programs.
+/** Where the screenshots for the owner go (made-up data only), beside the run's own. */
+const REBATE_SHOTS = (process.env.REBATE_SHOTS ?? SHOTS).replace(/\/?$/, '/');
+const jobMoneyNow = (job) => psql(`select sold_total || '|' || program_rebates || '|' || sales_tax || '|' || revenue from serviceminder_job_summary where job_id = '${job}'`);
+step("rebate revenue: the job page and Jobs count what Energize Delaware pays on top of the customer's 4,510.00; the owner says which lines the program pays");
+{
+  const job = jobOf('90006');
+  check(jobMoneyNow(job) === '4510.00|2800.00|0.00|7310.00', `the database, read by Jobs and the job page alike: the customer pays 4,510.00, the program 2,800.00, revenue 7,310.00 (${jobMoneyNow(job)})`);
+  await ap.goto(BASE + `/jobs/${job}`);
+  const card = ap.locator('section[aria-labelledby="sold-title"]');
+  await card.waitFor();
+  const summary = (await card.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' ');
+  check(summary === 'Customer pays $4,510.00 Energize Delaware pays $2,800.00 Job revenue $7,310.00', `under the sold price: "${summary}"`);
+  check((await card.getByTestId('proposal-total').innerText()) === '$4,510.00', "the proposal's total is still the customer's: $4,510.00");
+  const tagged = await card.locator('tr[data-line]').filter({ hasText: 'Energize Delaware pays us' }).evaluateAll((trs) => trs.map((tr) => tr.getAttribute('data-line')).join(','));
+  check(tagged === 'l6,l7,l8,l9', `each of the four rebate lines says "Energize Delaware pays us" (${tagged})`);
+  check(!/pays us/i.test(await card.locator('tr[data-line="l10"]').innerText()), 'the "Bonus Rebate" under Sales does not: it is the business\'s own discount');
+  check((await ap.getByTestId('job-revenue').innerText()) === '$7,310', 'the Costs card counts the job\'s revenue: $7,310');
+  check((await ap.getByTestId('job-revenue-includes').innerText()) === 'Includes $2,800 that Energize Delaware pays.', 'and says "Includes $2,800 that Energize Delaware pays."');
+  check(has(await ap.locator('main').innerText(), ['Sold in ServiceMinder', '$4,510.00']), 'About this job still says what the customer pays');
+  await ap.screenshot({ path: REBATE_SHOTS + 'rebate-job-page-desktop-light.png', fullPage: true });
+  await card.screenshot({ path: REBATE_SHOTS + 'rebate-job-sold-card-desktop-light.png' });
+  // On a 390 px phone, light: the summary and the tags fit.
+  const lightx = await browser.newContext({ ...phone, colorScheme: 'light' });
+  await lightx.addCookies([sessionCookie(OWNER)]);
+  const lp = await lightx.newPage();
+  watchErrors(lp, 'OWNER-PHONE');
+  await lp.goto(BASE + `/jobs/${job}`);
+  await lp.getByTestId('sold-revenue').waitFor();
+  check(await fitsPhone(lp), 'on a 390 px phone the summary and the tags fit: nothing runs off the side');
+  await lp.screenshot({ path: REBATE_SHOTS + 'rebate-job-page-390-light.png', fullPage: true });
+  await lp.locator('section[aria-labelledby="sold-title"]').screenshot({ path: REBATE_SHOTS + 'rebate-job-sold-card-390-light.png' });
+  await lp.goto(BASE + '/jobs');
+  await lp.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  check(await fitsPhone(lp) && (await lp.getByTestId('program-pays').first().innerText()).replace(/\s+/g, ' ').includes('+ $2,800 Energize Delaware'), 'and the Jobs list too, "+ $2,800 Energize Delaware" beside the price');
+  await lp.screenshot({ path: REBATE_SHOTS + 'rebate-jobs-list-390-light.png', fullPage: true });
+  await lightx.close();
+
+  // The Jobs list: the customer's price on the row, what the program pays beside it, the figures at revenue.
+  await ap.goto(BASE + '/jobs');
+  await ap.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  const price = (await ap.locator('table [data-testid="sold-in-serviceminder-price"]').first().innerText()).replace(/\s+/g, ' ');
+  check(has(price, ['$4,510', 'ServiceMinder', '+ $2,800 Energize Delaware']) && !price.includes('7,310'), `the row keeps the customer's price and adds what the program pays: "${price}"`);
+  const figures = (await ap.locator('main').innerText()).replace(/\s+/g, ' ');
+  check(/\$[\d,]+ signed work, \$2,800 of it from Energize Delaware/.test(figures), 'the figures for open jobs say how much of the signed work comes from Energize Delaware');
+  check(figures.includes('plus the rebates Energize Delaware pays you for it'), 'and the note under them says a ServiceMinder job counts what its customer pays plus those rebates');
+  // The total of the stage is the sum of what its rows show (each price plus what the program pays).
+  const stageSum = await ap.evaluate((href) => {
+    const money = (t) => Number(t.replace(/[^0-9.]/g, ''));
+    const rows = [...document.querySelector(`table a[href="${href}"]`).closest('section').querySelectorAll('tbody tr')];
+    return rows.reduce((sum, tr) => {
+      const priceEl = tr.querySelector('td:last-child .gauge-m');
+      const program = tr.querySelector('[data-testid=program-pays] .whitespace-nowrap');
+      return sum + Math.round(((priceEl ? money(priceEl.innerText) : 0) + (program ? money(program.innerText) : 0)) * 100);
+    }, 0) / 100;
+  }, `/jobs/${job}`);
+  const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: Number.isInteger(stageSum) ? 0 : 2, maximumFractionDigits: 2 }).format(stageSum);
+  check(stageSum >= 7310 && figures.includes(`${usd} signed work, $2,800 of it from Energize Delaware`), `that stage's signed work is what its rows show, added up: each price plus what the program pays (${usd})`);
+  await ap.screenshot({ path: REBATE_SHOTS + 'rebate-jobs-list-desktop-light.png', fullPage: true });
+
+  // Admin > Rebate programs: each rebate or discount part seen, the rule's answer chosen.
+  await ap.goto(BASE + '/admin/rebates');
+  const lines = ap.locator('section[aria-labelledby="rebate-lines-title"]');
+  await lines.waitFor();
+  const partRow = (key) => lines.locator(`fieldset[data-rebate-part="${key}"]`);
+  const chosen = (key) => partRow(key).locator('input[type=radio]:checked').getAttribute('value');
+  const listed = await lines.locator('fieldset[data-rebate-part]').evaluateAll((fs) => fs.map((f) => f.getAttribute('data-rebate-part')).join(','));
+  check(listed === 'air seal rebate,foundation wall rebate,r-30 rebate,rim joist rebate,sales', `the card lists the rebate and discount parts Koala has seen, never a part of work, Sales last (${listed})`);
+  check(has(await partRow('air seal rebate').innerText(), ['Air Seal Rebate', 'On 1 proposal', 'The program pays us this', 'Our own discount']) && (await chosen('air seal rebate')) === 'program', 'a rebate part starts as "The program pays us this"');
+  check(has(await partRow('sales').innerText(), ['Sales lines (your own discounts)']) && (await chosen('sales')) === 'own', 'the Sales lines start as "Our own discount"');
+  check((await lines.getByLabel('Who pays you the rebates').inputValue()) === 'Energize Delaware', 'who pays the rebates: Energize Delaware');
+  // The owner says the R-30 Rebate is the business's own discount: the job follows at once.
+  await partRow('r-30 rebate').getByText('Our own discount', { exact: true }).click();
+  await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+  await lines.getByText('Saved. Job revenue on Jobs and on each job follows these choices from now on.').waitFor({ timeout: 15000 });
+  check(psql("select value->'parts'->>'r-30 rebate' from app_settings where key = 'rebate_revenue'") === 'own', "the owner's choice is saved");
+  check(psql("select count(*) from audit_log where table_name = 'app_settings' and row_id = 'rebate_revenue' and actor_id = '11111111-1111-4111-8111-111111111111'") !== '0', 'and audited with who made it');
+  check(jobMoneyNow(job) === '4510.00|1700.00|0.00|6210.00', `the job's revenue follows: 4,510.00 + 1,700.00 = 6,210.00 (${jobMoneyNow(job)})`);
+  await ap.reload();
+  await lines.waitFor();
+  check((await chosen('r-30 rebate')) === 'own' && has(await partRow('r-30 rebate').innerText(), ['Your choice']), 'the card shows the choice as the owner\'s own');
+  await ap.screenshot({ path: REBATE_SHOTS + 'rebate-programs-page-desktop-light.png', fullPage: true });
+  await lines.screenshot({ path: REBATE_SHOTS + 'rebate-programs-lines-card-desktop-light.png' });
+  await of.goto(BASE + `/jobs/${job}`);
+  const ofSummary = (await of.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' ');
+  check(ofSummary === 'Customer pays $4,510.00 Energize Delaware pays $1,700.00 Job revenue $6,210.00', `the office reads the same on the job: "${ofSummary}"`);
+  check((await of.locator('section[aria-labelledby="sold-title"] tr[data-line]').filter({ hasText: 'Energize Delaware pays us' }).count()) === 3, 'three rebate lines are the program\'s now');
+  // The office reads the card and changes nothing.
+  await of.goto(BASE + '/admin/rebates');
+  const ofLines = of.locator('section[aria-labelledby="rebate-lines-title"]');
+  await ofLines.waitFor();
+  check((await ofLines.getByRole('button', { name: 'Save rebate lines' }).count()) === 0 && (await ofLines.locator('fieldset[data-rebate-part="r-30 rebate"] input[type=radio]:checked').isDisabled()), 'the office reads the same choices and cannot change them');
+  // Back to the rule's answer.
+  await partRow('r-30 rebate').getByText('The program pays us this', { exact: true }).click();
+  await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+  await waitForDb("select value->'parts'->>'r-30 rebate' from app_settings where key = 'rebate_revenue'", 'program', 'the owner puts the R-30 Rebate back to "The program pays us this"');
+  check(jobMoneyNow(job) === '4510.00|2800.00|0.00|7310.00', 'and the job is back to 7,310.00');
+  check(psql('select total from serviceminder_proposals where id = 70001') === '4510.00', "the proposal itself never changed: the customer's 4,510.00");
+  noConsoleErrors('rebate revenue');
+}
+
 step('proposals: an install booked by hand: the office uses one with one tap (Remove and No proposal for this job undo it), and the next update keeps the choice');
 {
   const job = jobOf('90012');
@@ -6734,6 +6839,11 @@ step("proposals: the crew sees the scope on its phone at the customer's prices, 
   check((await scope.getByTestId('crew-proposal-total').innerText()) === '$4,510', 'the proposal\'s total: $4,510, as the office\'s job page reads it');
   check((await scope.locator('li[data-kind="money"]').count()) === 5 && !/\.00\b/.test(st), 'five money lines; no cents where an amount is whole');
   check(!/cost|margin/i.test(await cpg.locator('body').innerText()), 'never a cost or margin on the job');
+  // Rebate revenue is the owner's and the office's: the crew's card is as it was (the customer's prices, the
+  // rebates as lines that take money off, the customer's total), with nothing of what the program pays the business.
+  const crewBody = await cpg.locator('body').innerText();
+  check(!/Energize Delaware|pays us|revenue|Customer pays|7,310|\$2,800/i.test(crewBody), 'the crew app says nothing of what Energize Delaware pays the business, nor any revenue');
+  check(!/Energize|program_rebates|programPays|pays us|salesTax/i.test(JSON.stringify(priced)), 'nor does anything the crew app downloads');
   check(await fitsPhone(cpg), 'and nothing runs off the side of a 390 px phone');
   await cpg.screenshot({ path: SHOTS + '61-crew-sold-scope.png', fullPage: true });
   for (const scheme of ['light', 'dark']) {
@@ -6744,8 +6854,8 @@ step("proposals: the crew sees the scope on its phone at the customer's prices, 
   await cpg.emulateMedia({ colorScheme: 'light' });
   await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   const rest = (path, sub) => fetch(`http://localhost:${process.env.MOCK_PORT}/rest/v1/${path}`, { headers: { apikey: 'anon', Authorization: `Bearer ${sign({ sub, role: 'authenticated', aud: 'authenticated' })}` } });
-  for (const t of ['serviceminder_proposals', 'serviceminder_proposal_lines', 'serviceminder_proposal_urls', 'serviceminder_job_listed', 'serviceminder_job_offers', 'serviceminder_job_summary']) {
-    const r = await rest(`${t}?select=*`, CREW.id);
+  for (const t of ['serviceminder_proposals', 'serviceminder_proposal_lines', 'serviceminder_proposal_urls', 'serviceminder_job_listed', 'serviceminder_job_offers', 'serviceminder_job_summary', 'serviceminder_rebate_lines', 'serviceminder_rebate_parts', 'app_settings?key=eq.rebate_revenue&']) {
+    const r = await rest(t.includes('?') ? `${t}select=*` : `${t}?select=*`, CREW.id);
     check(r.ok && JSON.stringify(await r.json()) === '[]', `a crew member reads nothing of ${t} through the API`);
   }
   noConsoleErrors('the crew scope');
@@ -6926,10 +7036,14 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
   await bar.getByText('Proposals: 1 new', { exact: false }).first().waitFor({ timeout: 90000 });
   const job = jobOf('90006');
   check(psql(`select sold_total from serviceminder_job_summary where job_id = '${job}'`) === '3310.00', 'the change order counts with its proposal: 3,310.00');
+  check(jobMoneyNow(job) === '3310.00|2800.00|0.00|6110.00', `work taken off is no rebate: Energize Delaware still pays 2,800.00, revenue 3,310.00 + 2,800.00 = 6,110.00 (${jobMoneyNow(job)})`);
   await ap.goto(BASE + `/jobs/${job}`);
   const sold = ap.getByTestId('sold-total');
   await sold.waitFor();
   check((await sold.innerText()).includes('$3,310.00'), 'the owner sees the sold price, all told: $3,310.00');
+  const revenueNow = (await ap.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' ');
+  check(revenueNow === 'Customer pays $3,310.00 Energize Delaware pays $2,800.00 Job revenue $6,110.00', `and under it: "${revenueNow}"`);
+  check(!/Energize Delaware/.test(await ap.locator('article[data-proposal="70005"]').innerText()), "the change order's take-off line is not marked as a rebate");
   // The crew's phone: the crawl space walls are no longer work; it reads what was taken off (an app from
   // before prices: no amount).
   const fetchJobs = (headers) => cpg.evaluate(async (h) => (await fetch('/api/crew/jobs', { headers: h })).text(), headers);
@@ -7045,6 +7159,8 @@ const sameAsCard = (card, printed) =>
   const numbered = await sheet.locator('li[data-line][data-n]').evaluateAll((els) => els.filter((e) => e.getAttribute('data-spot')).map((e) => `${e.getAttribute('data-n')}:${e.getAttribute('data-spot')}`));
   check(markers.length > 0 && markers.join(' ') === numbered.join(' ') && !markers.some((m) => m.endsWith(':crawl_space')), `the house's markers are the numbered lines' (${markers.join(' ')}), none on the crawl space taken off`);
   check(!/cost|margin|\$\d[\d,]*\.\d\d\s*\/\s*hr/i.test(t) && !(await of.locator('main').innerText()).includes('Open the customer'), "no cost or margin, and never the customer's ServiceMinder link");
+  // The customer's paper is as it was: nothing of what the rebate program pays the business, nor its revenue.
+  check(!/Energize Delaware|pays us|revenue|Customer pays|6,110|7,310/i.test(await of.locator('main').innerText()), "the customer's paper says nothing of what Energize Delaware pays the business, nor any revenue");
   // On paper: no menu, no buttons, the sheet only.
   await of.emulateMedia({ media: 'print' });
   const onPaper = await of.evaluate(() => {

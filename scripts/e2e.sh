@@ -39,7 +39,9 @@ D -f tests/sql/01_grants.sql
 # from or the office's choices themselves (only by job, owner and office) and never call the server's
 # proposals or roots apply (20261207000001_serviceminder_proposals.sql), nor read which office choices
 # ServiceMinder's record overrules, and nobody writes through the crew's views (crew_actuals_view would
-# write actuals past job_actuals' row security) nor the public reads them (20261210000001). Satellite
+# write actuals past job_actuals' row security) nor the public reads them (20261210000001); signed-in users
+# never read the server's own rebate views and write through none, and the public reads none
+# (20261223000001_rebate_revenue.sql). Satellite
 # lookups: the public has nothing, and signed-in users never insert or delete one and update only the
 # house check and the choices (20261202000001_roof_lookup_choices.sql).
 GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_number(int)', 'execute') or has_table_privilege('authenticated', 'quote_number_counters', 'select') or has_table_privilege('authenticated', 'price_approvals', 'insert')
@@ -68,7 +70,10 @@ GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_n
   or has_function_privilege('authenticated', 'serviceminder_proposals_release(uuid)', 'execute')
   or has_table_privilege('authenticated', 'crew_actuals_view', 'insert') or has_table_privilege('authenticated', 'crew_actuals_view', 'update')
   or has_table_privilege('authenticated', 'crew_actuals_view', 'delete') or has_table_privilege('anon', 'crew_actuals_view', 'select')
-  or has_table_privilege('authenticated', 'crew_job_view', 'update') or has_table_privilege('anon', 'crew_job_view', 'select')")"
+  or has_table_privilege('authenticated', 'crew_job_view', 'update') or has_table_privilege('anon', 'crew_job_view', 'select')
+  or has_table_privilege('authenticated', 'serviceminder_rebate_line_reads', 'select') or has_table_privilege('authenticated', 'serviceminder_proposal_rebates', 'select')
+  or has_table_privilege('anon', 'serviceminder_rebate_lines', 'select') or has_table_privilege('anon', 'serviceminder_rebate_parts', 'select')
+  or has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'insert') or has_table_privilege('authenticated', 'serviceminder_rebate_parts', 'insert')")"
 if [ "$GRANTS" != f ]; then echo "The test database grants signed-in users more than production does" >&2; exit 2; fi
 D -c "do \$\$ begin create role authenticator login noinherit; exception when duplicate_object then null; end \$\$" -c "grant anon, authenticated, service_role to authenticator"
 D -c "insert into auth.users (id, email) select (u->>'id')::uuid, u->>'email' from jsonb_array_elements('$(cat tests/e2e/users.json)'::jsonb) u"
