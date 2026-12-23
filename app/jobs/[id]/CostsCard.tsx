@@ -3,9 +3,12 @@
 // one; for a job sold in ServiceMinder it is what the business earns: what the customer pays plus the
 // rebates the rebate program pays the business (lib/proposals/rebates.ts costsRevenue; the owner's
 // decision, 2026-12-23), and the card says how much of it the program pays (or, on the job of a
-// change order that takes back a rebate counted on the customer's other job, how much less). A
-// ServiceMinder total known only in part gives no revenue and no margin, said plainly; so does a read
-// of what the program pays that failed (never the customer's total passed off as the revenue).
+// change order that takes back a rebate counted on the customer's other job, how much less). Sales
+// tax in the customer's price is no revenue: when there is any, the card says how much it leaves out,
+// so the customer's total on the page, plus what the program pays, less the tax, is the revenue shown
+// (Delaware has none: nothing is said). A ServiceMinder total known only in part gives no revenue and
+// no margin, said plainly; so does a read of what the program pays that failed (never the customer's
+// total passed off as the revenue).
 import type { ReactNode } from 'react';
 import { Card } from '@/components/ui';
 import { formatMoney, pct } from '@/lib/format';
@@ -57,6 +60,13 @@ export function CostsCard({
       {r.programPays < 0 ? (
         <p className="mt-2 text-sm text-slate-700 [overflow-wrap:anywhere]" data-testid="job-revenue-taken-back">
           {`This takes off ${formatMoney(-r.programPays)} of rebates that ${payer} no longer pays.`}
+        </p>
+      ) : null}
+      {revenue !== null && r.salesTax !== 0 ? (
+        <p className="mt-2 text-sm text-slate-700 [overflow-wrap:anywhere]" data-testid="job-revenue-tax">
+          {r.salesTax > 0
+            ? `Sales tax of ${formatMoney(r.salesTax)} in the customer’s price is left out: tax is not revenue.`
+            : `Sales tax of ${formatMoney(-r.salesTax)} given back to the customer is left out: tax is not revenue.`}
         </p>
       ) : null}
       {r.unread !== null ? (

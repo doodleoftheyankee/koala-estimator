@@ -264,22 +264,35 @@ describe('costsRevenue: the revenue the Costs card counts', () => {
   const money = (customerPays: number | null, programPays: number | null, salesTax: number | null, revenue: number | null, partOnly = false) => ({ customerPays, programPays, salesTax, revenue, partOnly });
 
   it('a price signed in Koala is the revenue, as before; nothing from the program', () => {
-    expect(costsRevenue(5200, money(4510, 2800, 0, 7310))).toEqual({ revenue: 5200, programPays: 0, notKnown: false, unread: null });
+    expect(costsRevenue(5200, money(4510, 2800, 0, 7310))).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
   });
 
   it("a job sold in ServiceMinder: the customer's total plus what the program pays", () => {
-    expect(costsRevenue(null, money(4510, 2800, 0, 7310))).toEqual({ revenue: 7310, programPays: 2800, notKnown: false, unread: null });
-    expect(costsRevenue(null, money(-950, -900, 0, -1850))).toEqual({ revenue: -1850, programPays: -900, notKnown: false, unread: null });
-    expect(costsRevenue(null, null)).toEqual({ revenue: null, programPays: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(4510, 2800, 0, 7310))).toEqual({ revenue: 7310, programPays: 2800, salesTax: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(-950, -900, 0, -1850))).toEqual({ revenue: -1850, programPays: -900, salesTax: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, null)).toEqual({ revenue: null, programPays: 0, salesTax: 0, notKnown: false, unread: null });
+  });
+
+  it('sales tax in the price: the revenue leaves it out, and carries how much, so the card can say why the revenue is less (or, for tax given back, more) than the money on the page', () => {
+    // 4,224.50 from the customer, 24.50 of it tax; 2,800 from the program: 7,000 of revenue.
+    expect(costsRevenue(null, money(4224.5, 2800, 24.5, 7000))).toEqual({ revenue: 7000, programPays: 2800, salesTax: 24.5, notKnown: false, unread: null });
+    // Tax and no rebate.
+    expect(costsRevenue(null, money(1060, 0, 60, 1000))).toEqual({ revenue: 1000, programPays: 0, salesTax: 60, notKnown: false, unread: null });
+    // The job of a change order that takes taxed work off: tax given back.
+    expect(costsRevenue(null, money(-1060, 0, -60, -1000))).toEqual({ revenue: -1000, programPays: 0, salesTax: -60, notKnown: false, unread: null });
+    // No tax is said of a revenue the card does not show, nor of a price signed in Koala.
+    expect(costsRevenue(null, money(1060, 300, 60, null, true)).salesTax).toBe(0);
+    expect(costsRevenue(null, { ...moneyUnread(1060), salesTax: 60 }, 'timeout').salesTax).toBe(0);
+    expect(costsRevenue(5200, money(1060, 0, 60, 1000)).salesTax).toBe(0);
   });
 
   it('part only: no revenue, said as not known yet', () => {
-    expect(costsRevenue(null, money(1200, 300, 0, null, true))).toEqual({ revenue: null, programPays: 0, notKnown: true, unread: null });
+    expect(costsRevenue(null, money(1200, 300, 0, null, true))).toEqual({ revenue: null, programPays: 0, salesTax: 0, notKnown: true, unread: null });
   });
 
   it("what the program pays could not be read: no revenue and the reason, never the customer's total alone", () => {
-    expect(costsRevenue(null, moneyUnread(4510), 'relation does not exist')).toEqual({ revenue: null, programPays: 0, notKnown: false, unread: 'relation does not exist' });
+    expect(costsRevenue(null, moneyUnread(4510), 'relation does not exist')).toEqual({ revenue: null, programPays: 0, salesTax: 0, notKnown: false, unread: 'relation does not exist' });
     // A price signed in Koala does not depend on that read.
-    expect(costsRevenue(5200, moneyUnread(4510), 'relation does not exist')).toEqual({ revenue: 5200, programPays: 0, notKnown: false, unread: null });
+    expect(costsRevenue(5200, moneyUnread(4510), 'relation does not exist')).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
   });
 });

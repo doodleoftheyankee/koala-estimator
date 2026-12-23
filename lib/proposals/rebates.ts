@@ -238,6 +238,13 @@ export interface CostsRevenue {
    * pays". Below zero when a rebate counted on the customer's other job is taken back on this one.
    */
   programPays: number;
+  /**
+   * The sales tax in the customer's price that the revenue leaves out (0 where there is none, and for
+   * a price signed in Koala): "Sales tax of ... is left out". Below zero when tax is given back (the job
+   * of a change order that takes taxed work off). So what the customer pays, plus what the program
+   * pays, less this, is the revenue the card shows.
+   */
+  salesTax: number;
   /** A ServiceMinder total known only in part: the card says the revenue is not known yet. */
   notKnown: boolean;
   /** What the program pays could not be read (why): the card says so and shows no revenue. */
@@ -248,12 +255,14 @@ export interface CostsRevenue {
  * The revenue the Costs card counts: the price signed in Koala when there is one (as before), else
  * what a job sold in ServiceMinder earns (the customer's total plus the program's rebates, less tax).
  * Never a number built on a ServiceMinder total that is not known, or known only in part, nor on the
- * customer's total alone when what the program pays could not be read (unread: why).
+ * customer's total alone when what the program pays could not be read (unread: why). What the program
+ * pays and the tax left out are carried only with a revenue the card shows.
  */
 export function costsRevenue(signed: number | null | undefined, money: JobMoney | null | undefined, unread: string | null = null): CostsRevenue {
-  if (signed !== null && signed !== undefined) return { revenue: signed, programPays: 0, notKnown: false, unread: null };
-  if (!money || money.customerPays === null) return { revenue: null, programPays: 0, notKnown: false, unread: null };
-  if (unread !== null || money.programPays === null) return { revenue: null, programPays: 0, notKnown: false, unread: unread ?? 'the server sent no amount' };
-  if (money.partOnly || money.revenue === null) return { revenue: null, programPays: 0, notKnown: true, unread: null };
-  return { revenue: money.revenue, programPays: money.programPays, notKnown: false, unread: null };
+  const none = { programPays: 0, salesTax: 0, notKnown: false, unread: null };
+  if (signed !== null && signed !== undefined) return { ...none, revenue: signed };
+  if (!money || money.customerPays === null) return { ...none, revenue: null };
+  if (unread !== null || money.programPays === null) return { ...none, revenue: null, unread: unread ?? 'the server sent no amount' };
+  if (money.partOnly || money.revenue === null) return { ...none, revenue: null, notKnown: true };
+  return { ...none, revenue: money.revenue, programPays: money.programPays, salesTax: money.salesTax ?? 0 };
 }

@@ -15,19 +15,19 @@ const render = (signed: number | null, m: JobMoney | null, c: Costs = costs, pay
 
 describe('costsRevenue: the revenue the Costs card counts', () => {
   it("a job sold in ServiceMinder: the job's revenue, and how much of it the program pays", () => {
-    expect(costsRevenue(null, money(4510, 2800, 7310))).toEqual({ revenue: 7310, programPays: 2800, notKnown: false, unread: null });
-    expect(costsRevenue(null, money(1300, 0, 1300))).toEqual({ revenue: 1300, programPays: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(4510, 2800, 7310))).toEqual({ revenue: 7310, programPays: 2800, salesTax: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(1300, 0, 1300))).toEqual({ revenue: 1300, programPays: 0, salesTax: 0, notKnown: false, unread: null });
   });
 
   it('a price signed in Koala stays the revenue, whatever ServiceMinder says', () => {
-    expect(costsRevenue(5200, money(4510, 2800, 7310))).toEqual({ revenue: 5200, programPays: 0, notKnown: false, unread: null });
-    expect(costsRevenue(5200, null)).toEqual({ revenue: 5200, programPays: 0, notKnown: false, unread: null });
+    expect(costsRevenue(5200, money(4510, 2800, 7310))).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
+    expect(costsRevenue(5200, null)).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
   });
 
   it('no revenue built on a total that is not known, or known only in part', () => {
-    expect(costsRevenue(null, money(null, null, null))).toEqual({ revenue: null, programPays: 0, notKnown: false, unread: null });
-    expect(costsRevenue(null, money(1200, 300, null, true))).toEqual({ revenue: null, programPays: 0, notKnown: true, unread: null });
-    expect(costsRevenue(null, null)).toEqual({ revenue: null, programPays: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(null, null, null))).toEqual({ revenue: null, programPays: 0, salesTax: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(1200, 300, null, true))).toEqual({ revenue: null, programPays: 0, salesTax: 0, notKnown: true, unread: null });
+    expect(costsRevenue(null, null)).toEqual({ revenue: null, programPays: 0, salesTax: 0, notKnown: false, unread: null });
   });
 });
 
@@ -62,6 +62,30 @@ describe('CostsCard', () => {
     expect(t).toContain('Gross margin —');
     expect(t).toContain('ServiceMinder has not sent every line of this job’s proposals, so its revenue is not known yet.');
     expect(t).not.toContain('$1,500');
+  });
+
+  it('sales tax in the price: the card says the revenue leaves it out, and how much, so the numbers on the page add up', () => {
+    // The Sold card above shows: Customer pays $4,224.50, Energize Delaware pays $2,800.00, sales tax $24.50, Job revenue $7,000.00.
+    const t = render(null, money(4224.5, 2800, 7000, false, 24.5));
+    expect(t).toContain('Revenue $7,000');
+    expect(t).toContain('Includes $2,800 that Energize Delaware pays.');
+    expect(t).toContain('Sales tax of $24.50 in the customer’s price is left out: tax is not revenue.');
+    // Tax and no rebate: the revenue is less than the sold price, and the card says why.
+    const taxOnly = render(null, money(1060, 0, 1000, false, 60));
+    expect(taxOnly).toContain('Revenue $1,000');
+    expect(taxOnly).toContain('Sales tax of $60 in the customer’s price is left out: tax is not revenue.');
+    expect(taxOnly).not.toContain('Includes');
+    // Tax given back (the job of a change order that takes taxed work off).
+    const back = render(null, money(-1060, 0, -1000, false, -60));
+    expect(back).toContain('Revenue -$1,000');
+    expect(back).toContain('Sales tax of $60 given back to the customer is left out: tax is not revenue.');
+    expect(back).not.toContain('in the customer’s price');
+  });
+
+  it('no sales tax (Delaware has none): nothing is said about tax; nor for a price signed in Koala, nor for a revenue the card does not show', () => {
+    expect(render(null, money(4510, 2800, 7310))).not.toMatch(/tax/i);
+    expect(render(5200, money(1060, 0, 1000, false, 60))).not.toMatch(/tax/i);
+    expect(render(null, money(1060, 300, null, true, 60))).not.toMatch(/sales tax/i);
   });
 
   it("a rebate counted on the customer's other job taken back on this one: the revenue is less by it, and the card says so", () => {
