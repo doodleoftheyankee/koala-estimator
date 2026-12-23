@@ -30,7 +30,8 @@ no job that jobs come once the office gives the crew one; everyone else that no 
 **Offline.** A phone keeps one copy of the crew app (the service worker, `public/sw.js`). An owner, an
 office person or an estimator who looks at the crew app keeps their own field app with no signal: the
 crew app's page says whose it is, and only a crew's own makes the phone "a crew's phone". With no signal an estimator
-reads "Showing the jobs saved on this phone.", never that something is saving.
+reads "Showing the jobs saved on this phone.", never that something is saving; with an expired session, that
+these are the jobs saved on the phone and to sign in again to see the latest, never of actuals waiting.
 
 ## The Roof card
 
@@ -38,7 +39,8 @@ Every job's tech sheet has a **Roof** card under the Job card, for everyone who 
 crew too). Read only:
 
 - a small picture of the house from the satellite photo, with the roof outline and the face numbers
-  (parts not counted in the attic floor are striped, and the card says so);
+  (parts not counted in the attic floor are striped, and the card says so; when Google gave no shape for
+  such a part the picture cannot stripe it, and the card says some parts are not counted instead);
 - the attic floor, the roof surface, the pitch (and a second pitch that covers a tenth of the roof or
   more), the number of roof faces, and the eaves, ridges, rakes and stories when the lookup has them;
 - "Google matched this address:" with that address, or that Google gave none (a roof picked on the photo; the
@@ -117,7 +119,9 @@ Each lookup is a paid request to the Roof Takeoff service. The rules are the ser
 - A try that failed, a lookup that could not be saved, or a house Google cannot find, is remembered. The sheet says why in plain words and
   offers **Try again**, at most twice per job per day. So does a saved lookup this version of the app can no
   longer read.
-- A lookup of the same house that exists already is shown instead of paying.
+- A lookup of the same house that exists already is shown instead of paying. When the server cannot read
+  whether there is one, or whether one is running, it does not pay: the card says the roof could not be
+  loaded, and the next open asks again (when it was the very last check, the card offers Try again).
 - A job with no full address (street, town, state and ZIP) is not looked up: the card says the address is
   missing.
 - A job completed or cancelled is never looked up: it shows a saved lookup if there is one, else a plain line.
@@ -137,7 +141,8 @@ row itself, even one logged under its own name.
 
 The card's words and numbers and one small painted picture are kept with the job on the phone
 (`lib/offline/crewRoofCore.ts`), so the sheet shows the roof with no signal. The background sync brings
-the saved roofs of a few jobs each round (it never causes a lookup). With no signal and nothing saved the
+the saved roofs of a few jobs after each round (it never causes a lookup), beside the sync and not part of it:
+typed actuals and Sync now never wait for a picture. With no signal and nothing saved the
 card says the roof is looked up the next time the job is opened with signal.
 
 **Size.** The picture is painted on the phone at 640 px or smaller and kept only when it is at most

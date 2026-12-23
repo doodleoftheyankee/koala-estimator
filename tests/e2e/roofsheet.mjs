@@ -52,9 +52,10 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
   const paid = (re = /./) => (existsSync(join(STORE, 'roof-calls.log')) ? readFileSync(join(STORE, 'roof-calls.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []).filter((c) => re.test(c.address ?? ''));
   const errors = [];
   let offline = false;
+  let signedOut = false;
   const watch = (pg, who) => {
     // A 503 is only ever the one a step below answers on purpose.
-    pg.on('console', (m) => m.type() === 'error' && !/status of 503/.test(m.text()) && !(offline && /ERR_INTERNET_DISCONNECTED|Failed to fetch/.test(m.text())) && errors.push(`${who}: ${m.text()} (${m.location().url})`));
+    pg.on('console', (m) => m.type() === 'error' && !/status of 503/.test(m.text()) && !(signedOut && /status of 401/.test(m.text())) && !(offline && /ERR_INTERNET_DISCONNECTED|Failed to fetch/.test(m.text())) && errors.push(`${who}: ${m.text()} (${m.location().url})`));
     pg.on('pageerror', (e) => errors.push(`${who} PAGEERROR ${e.message}`));
   };
   const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
@@ -481,6 +482,25 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     check((await again.count()) === 1, 'a Try again with no answer says so, and can be tapped again');
     await cardShot(cpg, roof, '10-roof-card-try-did-not-go-through.png');
     await cpg.unroute('**/api/crew/jobs/*/roof*');
+    // Tapped while the sheet's own opening check is still out (weak signal): looking at once, then sent.
+    const sent = [];
+    let answer;
+    const held = new Promise((r) => (answer = r));
+    await cpg.route('**/api/crew/jobs/*/roof*', async (r) => {
+      if (r.request().method() !== 'POST') return r.continue();
+      sent.push(r.request().postDataJSON());
+      if (sent.length === 1) await held;
+      return r.continue();
+    });
+    const paidBefore = paid(/Nowhere/).length;
+    roof = await openJob(3);
+    await again.click({ timeout: 20000 });
+    await cpg.locator('[data-testid=sheet-roof][data-roof-state=looking]').waitFor({ timeout: 5000 });
+    answer();
+    for (let i = 0; i < 80 && paid(/Nowhere/).length === paidBefore; i++) await cpg.waitForTimeout(250);
+    await cpg.locator('[data-testid=sheet-roof][data-roof-state=failed]').waitFor({ timeout: 20000 });
+    check(sent.length === 2 && !sent[0].retry && sent[1].retry === true && paid(/Nowhere/).length === paidBefore + 1, `Try again tapped during the opening check is not lost: one more try (${JSON.stringify(sent)})`);
+    await cpg.unroute('**/api/crew/jobs/*/roof*');
     // An estimator with no signal, on the list and on a finished job whose roof the phone never kept.
     const e = await open(EST, phone, 'estimator offline');
     await e.pg.goto(BASE + '/crew');
@@ -496,8 +516,18 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     roof = e.pg.getByTestId('sheet-roof');
     await roof.getByText('No roof on this phone. If one was saved for this job, it shows the next time you open it with signal.').waitFor({ timeout: 20000 });
     check(true, 'a finished job with nothing kept, opened with no signal, does not say none was saved');
-    await e.c.close();
     offline = false;
+    await e.c.setOffline(false);
+    // The estimator's session runs out: nothing about actuals they never enter.
+    signedOut = true;
+    await e.pg.route('**/api/crew/jobs', (r) => r.fulfill({ status: 401, json: { error: 'Signed out' } }));
+    await e.pg.goto(BASE + '/crew');
+    await e.pg.getByText('Your session expired. These are the jobs saved on this phone.').waitFor({ timeout: 20000 });
+    const alert = (await e.pg.getByRole('link', { name: 'Sign in again' }).locator('..').innerText()).replace(/\s+/g, ' ').trim();
+    check(alert === 'Your session expired. These are the jobs saved on this phone. Sign in again to see the latest.', `an estimator signed out: ${alert}`);
+    await e.pg.screenshot({ path: shots + '12-estimator-session-expired.png' });
+    await e.c.close();
+    signedOut = false;
   }
 
   step('crew app: a crew member on no crew is told so');

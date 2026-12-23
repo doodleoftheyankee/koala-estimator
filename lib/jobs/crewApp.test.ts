@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canWorkJobs, crewAppTitle, crewEmptyState, crewOfflineLine, LOOK_ONLY_LINE } from './crewApp';
+import { canWorkJobs, crewAppTitle, crewEmptyState, crewOfflineLine, crewSignedOutWords, LOOK_ONLY_LINE } from './crewApp';
 
 describe('the crew app by role', () => {
   it('lets a crew, the owner and the office do the work; an estimator looks only', () => {
@@ -12,6 +12,15 @@ describe('the crew app by role', () => {
     expect(crewOfflineLine('crew', 0)).toBe('Saving on this phone.');
     expect(crewOfflineLine('owner', 2)).toBe('Saving on this phone. 2 jobs will sync when you have signal.');
     expect(crewOfflineLine('estimator', 1)).toBe('Showing the jobs saved on this phone.');
+  });
+
+  it('signed out, speaks of actuals only to someone who can enter them', () => {
+    const said = (role: Parameters<typeof crewSignedOutWords>[0]) => {
+      const w = crewSignedOutWords(role);
+      return `${w.before} Sign in again ${w.after}`;
+    };
+    for (const role of ['crew', 'owner', 'office'] as const) expect(said(role)).toBe('Your session expired. Your actuals are saved on this phone. Sign in again to sync them.');
+    expect(said('estimator')).toBe('Your session expired. These are the jobs saved on this phone. Sign in again to see the latest.');
   });
 
   it('says why the list is empty, for each person', () => {

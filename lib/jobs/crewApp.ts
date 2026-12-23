@@ -18,6 +18,12 @@ export const LOOK_ONLY_LINE = 'You are looking at the crew app. Only the crew an
 export const crewOfflineLine = (role: Role, unsynced: number): string =>
   canWorkJobs(role) ? `Saving on this phone.${unsynced ? ` ${plural(unsynced, 'job')} will sync when you have signal.` : ''}` : 'Showing the jobs saved on this phone.';
 
+/** When the session expired, around "Sign in again": someone who looks only has no actuals waiting. */
+export const crewSignedOutWords = (role: Role): { before: string; after: string } =>
+  canWorkJobs(role)
+    ? { before: 'Your session expired. Your actuals are saved on this phone.', after: 'to sync them.' }
+    : { before: 'Your session expired. These are the jobs saved on this phone.', after: 'to see the latest.' };
+
 /** The crew app's page name: a crew's own jobs, or the crew app for everyone else. */
 export const crewAppTitle = (role: Role): string => (role === 'crew' ? 'Jobs' : 'Crew app');
 
