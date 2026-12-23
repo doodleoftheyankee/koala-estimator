@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
 import garage from './__fixtures__/roof-takeoff/v1.3/9-garage.json';
+import garagePin from './__fixtures__/roof-takeoff/v1.3/9-garage-pin.json';
 import lowDetail from './__fixtures__/roof-takeoff/4-low-detail.json';
 import { bandLine, buildRoofCard, cardPitches, CONFIDENCE_WORDS, failureLine, houseLine, jobAddressLine, jobRoofAnswerSchema, roofCardSchema, roofDrawingSchema, ROOF_CARD_VERSION, stateLine } from './jobCard';
 import { compactTakeoff, takeoffSchema, type RoofResult } from './lookup';
@@ -125,6 +126,26 @@ describe('the Roof card', () => {
     expect(buildRoofCard(ELKTON, input).drawing.excluded.length).toBeGreaterThan(0);
     // The card says what the stripes on those parts are, and whether the picture has a photo.
     expect(buildRoofCard(ELKTON, input).card).toMatchObject({ leftOut: true, photo: !!ELKTON.photo });
+  });
+
+  it('says striped only of parts the picture has stripes on; parts with no measured shape are said another way', () => {
+    const { card, drawing } = buildRoofCard({ ...ELKTON, faces: [] }, input);
+    expect(drawing.excluded.length).toBeGreaterThan(0);
+    expect(card).toMatchObject({ leftOut: false, leftOutUnseen: true });
+    expect(buildRoofCard(ELKTON, input).card).toMatchObject({ leftOut: true, leftOutUnseen: false });
+    // Some with a shape, some without: both.
+    const one = drawing.excluded[0]!;
+    expect(buildRoofCard({ ...ELKTON, faces: ELKTON.faces.filter((f) => f.n === one || !drawing.excluded.includes(f.n)) }, input).card).toMatchObject({ leftOut: true, leftOutUnseen: true });
+    // A copy kept before this was said still reads.
+    const before: Partial<typeof card> = { ...card };
+    delete before.leftOutUnseen;
+    expect(roofCardSchema.parse(before).leftOutUnseen).toBe(false);
+  });
+
+  it('a roof picked on the photo that nobody checked: says that, never that Google placed an address', () => {
+    const { card } = buildRoofCard(read(garagePin), { ...input, picked: true });
+    expect(card.confidence.level).toBe('check');
+    expect(card.confidence.reasons).toEqual(['This roof was picked on the photo, and nobody has checked that it is the right house.']);
   });
 
   it('never gives the job’s address as the one Google matched (a roof picked on the photo)', () => {

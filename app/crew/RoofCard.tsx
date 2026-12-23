@@ -11,7 +11,7 @@
 // (app/api/crew/jobs/[id]/roof). The owner, the office and an estimator get "Open in Roof lookup",
 // the full tool on that lookup; a crew cannot open that page and gets no link.
 import { useEffect, useSyncExternalStore } from 'react';
-import { bandLine, CONFIDENCE_WORDS, failureLine, houseLine, roofToolHref, ROOF_ESTIMATES_LINE, stateLine, type JobRoofState, type RoofCard } from '@/lib/roof/jobCard';
+import { bandLine, CONFIDENCE_WORDS, failureLine, houseLine, leftOutLine, roofToolHref, ROOF_ESTIMATES_LINE, stateLine, type JobRoofState, type RoofCard } from '@/lib/roof/jobCard';
 import { getSavedRoof, isRoofLooking, isRoofUnreachable, refreshJobRoof, subscribeRoofLooking } from '@/lib/offline/crewRoof';
 import type { SavedRoof } from '@/lib/offline/crewRoofCore';
 import { num } from '@/lib/format';
@@ -123,6 +123,7 @@ function Fact({ label, children }: { label: string; children: string }) {
 
 function RoofFacts({ card, picture, canOpenTool }: { card: RoofCard; picture: string | null; canOpenTool: boolean }) {
   const f = card.figures;
+  const leftOut = leftOutLine(card);
   const sqft = (n: number | null) => (n === null ? 'Not known' : `${num(n)} sq ft`);
   const pitch = f.pitches.length ? `${f.pitches[0]}${f.pitches.length > 1 ? `, also ${f.pitches.slice(1).join(' and ')}` : ''}` : 'Not known';
   return (
@@ -143,7 +144,7 @@ function RoofFacts({ card, picture, canOpenTool }: { card: RoofCard; picture: st
       ) : (
         <p className="mt-3 text-[15px] leading-snug font-medium text-ink-2">The photo of this roof is not on this phone.</p>
       )}
-      {picture && card.leftOut ? <p className="mt-2 text-[15px] leading-snug font-medium text-ink-2">The striped parts are not counted in the attic floor.</p> : null}
+      {picture && leftOut ? <p className="mt-2 text-[15px] leading-snug font-medium text-ink-2">{leftOut}</p> : null}
       <dl className="mt-3 divide-y divide-line border-t border-solid border-line" data-testid="roof-figures">
         <Fact label="Attic floor">{sqft(f.atticFloorSqft)}</Fact>
         <Fact label="Roof surface">{sqft(f.roofSqft)}</Fact>

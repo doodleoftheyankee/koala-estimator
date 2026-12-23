@@ -58,6 +58,8 @@ export const roofCardSchema = z.object({
   photo: z.boolean(),
   /** Parts of the roof are striped in the picture: not counted in the attic floor. */
   leftOut: z.boolean(),
+  /** Parts are not counted in the attic floor and Google gave no shape for them: the picture does not show which. */
+  leftOutUnseen: z.boolean().default(false),
   figures: z.object({
     atticFloorSqft: sqft,
     /** Every roof face along the slope, overhangs included. */
@@ -175,8 +177,9 @@ function crewReason(x: ConfidenceReason, lowerRoofs: number): string | null {
   return said || null;
 }
 
-/** Why the card says Check when only where Google placed the address does. */
+/** Why the card says Check when only whose house it is does: where Google placed the address, or a tapped roof nobody checked. */
 const PLACED_ROUGHLY = "Google placed this address roughly. The outline may be on a neighbour's house.";
+const PICKED_UNCHECKED = 'This roof was picked on the photo, and nobody has checked that it is the right house.';
 
 export interface RoofCardInput {
   lookupId: string;
@@ -224,11 +227,13 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
   });
   if (typed) said.unshift({ text: `This roof was looked up for ${typed}${input.unitOpen ? '. Check on site that it is the right unit.' : ', not for the address of this job.'}`, low: false });
   // Never a Check or a Low without its reason.
-  if (!said.length && confidence.level !== 'high') said.push({ text: PLACED_ROUGHLY, low: false });
+  if (!said.length && confidence.level !== 'high') said.push({ text: r.precision === 'PIN' || input.picked ? PICKED_UNCHECKED : PLACED_ROUGHLY, low: false });
   const why = said.slice(0, 2);
   const low = said.find((x) => x.low);
   if (low && !why.some((x) => x.low)) why.push(low);
   const reasons = distinct(why.map((x) => x.text));
+  // The picture stripes only a face Google gave a shape for (lib/roof/draw paintRoofMap).
+  const shaped = new Set(r.faces.filter((f) => f.poly.length >= 3).map((f) => f.n));
   const card: RoofCard = {
     v: ROOF_CARD_VERSION,
     lookupId: input.lookupId,
@@ -238,7 +243,8 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
     picked: input.picked === true,
     photoMonth: imageryText({ imagery: r.photo?.imagery ?? r.imagery }),
     photo: !!r.photo,
-    leftOut: faces.excluded.length > 0,
+    leftOut: faces.excluded.some((n) => shaped.has(n)),
+    leftOutUnseen: faces.excluded.some((n) => !shaped.has(n)),
     figures: {
       atticFloorSqft: opens.atticFloorSqft === null ? null : roundSqft(opens.atticFloorSqft),
       roofSqft: roof === null ? null : roundSqft(roof),
@@ -293,6 +299,13 @@ export const CONFIDENCE_WORDS: Record<ConfidenceLevel, string> = {
   check: 'Confidence: Check',
   low: 'Confidence: Low',
 };
+
+/** Which parts of the roof the attic floor leaves out, as the picture shows them; null when none. */
+export function leftOutLine(card: Pick<RoofCard, 'leftOut' | 'leftOutUnseen'>): string | null {
+  const striped = 'The striped parts are not counted in the attic floor.';
+  if (card.leftOut) return card.leftOutUnseen ? `${striped} Some other parts are not counted either, and the picture does not show which.` : striped;
+  return card.leftOutUnseen ? 'Some parts of the roof are not counted in the attic floor. The picture does not show which.' : null;
+}
 
 /** "Sizes may be about 10% off either way." */
 export const bandLine = (bandPct: number) => `Sizes may be about ${Math.round(bandPct)}% off either way.`;

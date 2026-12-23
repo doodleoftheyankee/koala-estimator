@@ -18,6 +18,7 @@ const CARD: RoofCard = {
   photoMonth: 'Jun 2023',
   photo: true,
   leftOut: false,
+  leftOutUnseen: false,
   figures: { atticFloorSqft: 1450, roofSqft: 2480, pitches: ['6/12', '4/12'], faces: 5, eaveFt: 120, ridgeFt: 45, rakeFt: 80, stories: 2 },
   confidence: { level: 'check', label: 'Check', bandPct: 10, reasons: ['Medium-detail photo: check the pitch on site.'] },
   house: { checked: false, by: null, found: false },
@@ -54,6 +55,12 @@ describe('the Roof card', () => {
     expect(text(html)).toContain('The striped parts are not counted in the attic floor.');
     expect(html).toContain('alt="Drawing of the roof outline of the house"');
     expect(html).not.toContain('Satellite photo of the house');
+    // Left out, but with no shape in the picture: nothing striped to look for.
+    const unseen = text(view({ saved: { ...SAVED, card: { ...CARD, leftOutUnseen: true } } }));
+    expect(unseen).toContain('Some parts of the roof are not counted in the attic floor. The picture does not show which.');
+    expect(unseen).not.toContain('striped');
+    const both = text(view({ saved: { ...SAVED, card: { ...CARD, leftOut: true, leftOutUnseen: true } } }));
+    expect(both).toContain('The striped parts are not counted in the attic floor. Some other parts are not counted either, and the picture does not show which.');
   });
 
   it('says who checked the house', () => {
