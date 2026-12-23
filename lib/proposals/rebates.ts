@@ -140,6 +140,8 @@ export interface JobMoneyRow {
   program_rebates?: Num;
   sales_tax?: Num;
   revenue?: Num;
+  /** The proposal the program's amount depends on, whose lines Koala has not: the amount and the revenue are null. */
+  waits_for?: number | null;
 }
 
 export interface JobMoney {
@@ -148,7 +150,8 @@ export interface JobMoney {
   /**
    * The rebates the program pays the business for the proposals counted. Below zero only on the job
    * of a change order that takes back a rebate counted on the customer's other job (the program pays
-   * that much less). Null with no customer total, or when it could not be read (moneyUnread).
+   * that much less). Null with no customer total, when it could not be read (moneyUnread), or while it
+   * waits for another proposal (waitsFor).
    */
   programPays: number | null;
   /**
@@ -163,16 +166,26 @@ export interface JobMoney {
   revenue: number | null;
   /** ServiceMinder refused a counted proposal's lines: the amounts are only the part Koala knows. */
   partOnly: boolean;
+  /**
+   * A change order counted on this job may take back a rebate given on this proposal, which is counted on
+   * another job (or on none) and whose lines Koala has not (ServiceMinder refused them, or they are not
+   * read yet): what the program pays and the revenue are not known, though the customer's total is.
+   * Not there when it waits for none.
+   */
+  waitsFor?: number;
 }
 
 /**
  * A job's money from its summary row. No customer total, no number at all. A total that is only the
  * part Koala knows (linesRefused: ServiceMinder refused a counted proposal's lines) keeps its known
- * amounts and has no revenue.
+ * amounts and has no revenue. While the program's amount waits for another proposal's lines (waits_for),
+ * only the customer's total and its tax are known.
  */
 export function jobMoney(row: JobMoneyRow | null | undefined, linesRefused: number | null | undefined): JobMoney {
   const customerPays = n(row?.sold_total);
   if (customerPays === null) return { customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false };
+  const waitsFor = row?.waits_for ?? null;
+  if (waitsFor !== null) return { customerPays, programPays: null, salesTax: n(row?.sales_tax) ?? 0, revenue: null, partOnly: false, waitsFor };
   const programPays = n(row?.program_rebates) ?? 0;
   const salesTax = n(row?.sales_tax) ?? 0;
   const partOnly = linesRefused !== null && linesRefused !== undefined;
@@ -200,7 +213,7 @@ export interface RevenueRow {
  * The small summary under the sold price: Customer pays / <payer> pays / Job revenue, with the sales
  * tax on its own line when there is any. Null when there is nothing to add to the customer's total
  * (the program pays nothing and there is no tax: revenue is the customer's total), or no total, or
- * what the program pays could not be read. A job whose change order takes back a rebate counted on
+ * what the program pays could not be read or is not known yet (waitsFor: the card says so). A job whose change order takes back a rebate counted on
  * the customer's other job says so: "Rebate taken back: <payer> pays less", the amount below zero.
  * The tax is whatever the database took out of revenue, above or below zero (below: the job of a
  * change order that takes taxed work off gives tax back), so the rows always add up: what the customer
@@ -257,6 +270,8 @@ export interface CostsRevenue {
   salesTax: number;
   /** A ServiceMinder total known only in part: the card says the revenue is not known yet. */
   notKnown: boolean;
+  /** Not known because a rebate line of a change order depends on this proposal, whose lines Koala has not (JobMoney.waitsFor). */
+  waitsFor?: number;
   /** What the program pays could not be read (why): the card says so and shows no revenue. */
   unread: string | null;
 }
@@ -272,6 +287,7 @@ export function costsRevenue(signed: number | null | undefined, money: JobMoney 
   const none = { programPays: 0, salesTax: 0, notKnown: false, unread: null };
   if (signed !== null && signed !== undefined) return { ...none, revenue: signed };
   if (!money || money.customerPays === null) return { ...none, revenue: null };
+  if (unread === null && money.waitsFor !== undefined) return { ...none, revenue: null, notKnown: true, waitsFor: money.waitsFor };
   if (unread !== null || money.programPays === null) return { ...none, revenue: null, unread: unread ?? 'the server sent no amount' };
   if (money.partOnly || money.revenue === null) return { ...none, revenue: null, notKnown: true };
   return { ...none, revenue: money.revenue, programPays: money.programPays, salesTax: money.salesTax ?? 0 };

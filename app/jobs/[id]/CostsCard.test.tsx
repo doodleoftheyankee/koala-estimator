@@ -117,6 +117,15 @@ describe('CostsCard', () => {
     expect(t).not.toContain('$4,510');
   });
 
+  it('a change order that may take back a rebate given on a proposal Koala has not the lines of: "Not known yet", no margin, and which proposal', () => {
+    const waits: JobMoney = { customerPays: -950, programPays: null, salesTax: 0, revenue: null, partOnly: false, waitsFor: 681151 };
+    const t = text(renderToStaticMarkup(<CostsCard costs={costs} revenue={costsRevenue(null, waits)} payer="Energize Delaware" />));
+    expect(t).toContain('Revenue Not known yet');
+    expect(t).toContain('A change order on this job may take back a rebate given on proposal #681151, and Koala does not have that proposal’s lines yet, so this job’s revenue is not known yet.');
+    expect(t).not.toContain('ServiceMinder has not sent every line');
+    expect(t).not.toContain('950');
+  });
+
   it('no revenue or no costs yet: a dash, as before', () => {
     expect(render(null, null)).toContain('Revenue —');
     expect(render(null, null)).toContain('Gross margin —');

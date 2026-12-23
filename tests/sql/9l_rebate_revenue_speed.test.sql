@@ -141,7 +141,7 @@ begin
   assert n = 0, 'a crew reads no revenue, no rebate line and no list: ' || n;
 end $$;
 
--- 2,000 change orders more, of the open proposals, each with three lines under "Sales".
+-- 2,000 change orders more, of the open proposals, each with four lines under "Sales".
 insert into serviceminder_proposals
 select (jsonb_populate_record(p, jsonb_build_object('id', 995000 + i, 'contact_id', 'SP-' || (400 + i), 'change_order_for', 900400 + i))).*
   from serviceminder_proposals p, generate_series(1, 2000) i
@@ -149,7 +149,7 @@ select (jsonb_populate_record(p, jsonb_build_object('id', 995000 + i, 'contact_i
 insert into serviceminder_proposal_lines
 select (jsonb_populate_record(l, jsonb_build_object('proposal_id', 995000 + i, 'line_no', v.n, 'part_name', 'Sales', 'line_total', v.amount, 'description', v.words))).*
   from serviceminder_proposal_lines l, generate_series(1, 2000) i,
-       (values (0, 700.00, 'Bonus taken back'), (1, -50.00, 'Bonus Rebate, a little more'), (2, 200.00, 'Vent two bath fans')) v(n, amount, words)
+       (values (0, 700.00, 'Bonus taken back'), (1, -50.00, 'Bonus Rebate, a little more'), (2, 200.00, 'Vent two bath fans'), (3, 90.00, 'Baffles required by rebate 20 EA')) v(n, amount, words)
  where l.proposal_id = 990001 and l.line_no = 0;
 analyze;
 do $$
@@ -165,7 +165,7 @@ begin
   assert r.took < interval '2 seconds', 'the owner''s list answers in under 2 seconds with 2,000 change orders with Sales lines: ' || r.took;
   select string_agg(x.reads_as || ':' || x.lines, ',' order by x.reads_as) into n
     from (select coalesce(y.reads_as, 'nothing') as reads_as, count(*) as lines from serviceminder_rebate_line_reads(null) y where y.proposal_id between 995001 and 997000 group by 1) x;
-  assert n = 'nothing:2000,program:2000,reversal:2000', 'the bonus taken back, the bonus given and the Sales work, on each: ' || n;
+  assert n = 'nothing:4000,program:2000,reversal:2000', 'the bonus taken back, the bonus given and the Sales work, on each: ' || n;
 end $$;
 
 -- Each of the four carries "jit = off" itself. Whether the compile starts depends on Postgres's cost

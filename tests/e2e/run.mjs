@@ -6667,6 +6667,11 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   check(await fitsPhone(lp), 'on a 390 px phone the summary and the tags fit: nothing runs off the side');
   await lp.screenshot({ path: REBATE_SHOTS + 'rebate-job-page-390-light.png', fullPage: true });
   await lp.locator('section[aria-labelledby="sold-title"]').screenshot({ path: REBATE_SHOTS + 'rebate-job-sold-card-390-light.png' });
+  // The same page in the dark theme.
+  await lp.emulateMedia({ colorScheme: 'dark' });
+  check((await lp.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' ') === summary, 'in the dark theme the phone shows the same summary');
+  await lp.screenshot({ path: REBATE_SHOTS + 'rebate-job-page-390-dark.png', fullPage: true });
+  await lp.emulateMedia({ colorScheme: 'light' });
   await lp.goto(BASE + '/jobs');
   await lp.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
   check(await fitsPhone(lp) && (await lp.getByTestId('program-pays').first().innerText()).replace(/\s+/g, ' ').includes('+ $3,500 Energize Delaware'), 'and the Jobs list too, "+ $3,500 Energize Delaware" beside the price');
@@ -6704,6 +6709,46 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   check(stageSum >= 8010 && figures.includes(`${usd} signed work, $3,500 of it from Energize Delaware`), `that stage's signed work is what its rows show, added up: each price plus what the program pays (${usd})`);
   await ap.screenshot({ path: REBATE_SHOTS + 'rebate-jobs-list-desktop-light.png', fullPage: true });
 
+  // A change order booked on a job of its own takes back a rebate given on a proposal Koala does not
+  // have. For this check alone the job's proposal is made that change order (written straight to the
+  // database, with a line that adds 100.00 under a rebate part), then put back as it was.
+  psql(
+    `insert into serviceminder_proposal_lines select (jsonb_populate_record(l, '{"line_no": 41, "line_id": null, "part_name": "Air Seal Rebate", "description": "Rebate taken back", "line_total": 100.00, "unit_price": 100.00}')).* from serviceminder_proposal_lines l where l.proposal_id = 70001 and l.line_no = 10`,
+  );
+  psql('update serviceminder_proposals set total = 4610.00, change_order_for = 79999 where id = 70001');
+  check(
+    psql(`select sold_total || '|' || coalesce(program_rebates::text, '-') || '|' || coalesce(revenue::text, '-') || '|' || waits_for from serviceminder_job_revenue(array['${job}']::uuid[])`) === '4610.00|-|-|79999',
+    'while the proposal it changes is not read, what the program pays and the revenue are not known, only what the customer pays',
+  );
+  await ap.goto(BASE + `/jobs/${job}`);
+  await card.waitFor();
+  check(
+    has(await card.getByTestId('revenue-waits').innerText(), ['A change order on this job may take back a rebate given on proposal #79999, and Koala does not have that proposal’s lines yet.']) &&
+      (await card.getByTestId('sold-revenue').count()) === 0 && (await ap.getByTestId('job-revenue').innerText()) === 'Not known yet',
+    'the job page says why its revenue is not known yet, and the Costs card shows no number',
+  );
+  await ap.screenshot({ path: REBATE_SHOTS + 'rebate-job-page-revenue-waits-desktop-light.png', fullPage: true });
+  await ap.goto(BASE + '/jobs');
+  await ap.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+  check((await ap.locator('table [data-testid="revenue-waits"]').first().innerText()) === 'Revenue not known yet' && has((await ap.locator('main').innerText()).replace(/\s+/g, ' '), ['A job marked Revenue not known yet counts only what its customer pays']), 'and Jobs marks the row and says what the figures count');
+  {
+    const wx = await browser.newContext({ ...phone, colorScheme: 'light' });
+    await wx.addCookies([sessionCookie(OWNER)]);
+    const wp = await wx.newPage();
+    watchErrors(wp, 'OWNER-PHONE');
+    await wp.goto(BASE + `/jobs/${job}`);
+    await wp.getByTestId('revenue-waits').waitFor();
+    check(await fitsPhone(wp), 'the sentence fits a 390 px phone');
+    await wp.screenshot({ path: REBATE_SHOTS + 'rebate-job-page-revenue-waits-390-light.png', fullPage: true });
+    await wp.goto(BASE + '/jobs');
+    await wp.getByTestId('revenue-waits').first().waitFor();
+    check(await fitsPhone(wp), 'and so does the Jobs list');
+    await wx.close();
+  }
+  psql('delete from serviceminder_proposal_lines where proposal_id = 70001 and line_no = 41');
+  psql('update serviceminder_proposals set total = 4510.00, change_order_for = null where id = 70001');
+  check(jobMoneyNow(job) === '4510.00|3500.00|0.00|8010.00', `put back as it was (${jobMoneyNow(job)})`);
+
   // Admin > Rebate programs: each rebate or discount part seen, the rule's answer chosen.
   await ap.goto(BASE + '/admin/rebates');
   const lines = ap.locator('section[aria-labelledby="rebate-lines-title"]');
@@ -6719,14 +6764,14 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
     'the card says each row is a part with lines that take money off, and that the choice is for those lines only',
   );
   check(
-    has((await lines.innerText()).replace(/\s+/g, ' '), ['Tell it here which lines are which.', 'On a change order, work added or taken off is never counted as a rebate, and a rebate taken back comes off what the program pays.']),
-    'the owner is asked to say which lines are which, and the card says work a change order adds or takes off is never a rebate',
+    has((await lines.innerText()).replace(/\s+/g, ' '), ['Tell it here which lines are which.', 'A choice you change here changes every job’s revenue, past and finished jobs too.', 'On a change order, work added or taken off is not counted as a rebate, and a rebate taken back comes off what the program pays. A Sales line that says “rebate” can be read as a rebate even when it is work, so leave that word out of a line that is work.']),
+    'the owner is asked to say which lines are which, and the card says a changed choice changes past jobs too, and to leave the word rebate out of Sales lines that are work',
   );
   check((await lines.getByLabel('Who pays you the rebates').inputValue()) === 'Energize Delaware', 'who pays the rebates: Energize Delaware');
   // The owner says the R-30 Rebate is the business's own discount: the job follows at once.
   await partRow('r-30 rebate').getByText('Our own discount', { exact: true }).click();
   await lines.getByRole('button', { name: 'Save rebate lines' }).click();
-  await lines.getByText('Saved. Job revenue on Jobs and on each job follows these choices from now on.').waitFor({ timeout: 15000 });
+  await lines.getByText('Saved. Every job’s revenue follows these choices now, past and finished jobs too.').waitFor({ timeout: 15000 });
   check(psql("select value->'parts'->>'r-30 rebate' from app_settings where key = 'rebate_revenue'") === 'own', "the owner's choice is saved");
   check(psql("select count(*) from audit_log where table_name = 'app_settings' and row_id = 'rebate_revenue' and actor_id = '11111111-1111-4111-8111-111111111111'") !== '0', 'and audited with who made it');
   check(jobMoneyNow(job) === '4510.00|2400.00|0.00|6910.00', `the job's revenue follows: 4,510.00 + 2,400.00 = 6,910.00 (${jobMoneyNow(job)})`);
@@ -6825,7 +6870,7 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
     check(refusalWidth >= 200, `on a 390 px phone the refusal reads as a sentence under the button, not a thin column beside it (${refusalWidth} px wide)`);
     await card.getByLabel('Who pays you the rebates').fill('The rebate program');
     await card.getByRole('button', { name: 'Save rebate lines' }).click();
-    const savedWidth = await widthOf('Saved. Job revenue on Jobs and on each job follows these choices from now on.');
+    const savedWidth = await widthOf('Saved. Every job’s revenue follows these choices now, past and finished jobs too.');
     check(savedWidth >= 200, `and so does "Saved. ..." (${savedWidth} px wide)`);
     check(psql("select value->>'payer' from app_settings where key = 'rebate_revenue'") === 'The rebate program', 'the generic name "The rebate program" is saved as the owner typed it');
     check(await fitsPhone(pp), 'and the page is no wider than the phone');

@@ -342,11 +342,12 @@ const SUMMARY_SELECT =
  * What a job sold in ServiceMinder earns (the database function serviceminder_job_revenue, one row
  * for each job asked for, beside its summary; owner and office): the sold price again (what the
  * customer pays), the rebates the rebate program pays the business, the sales tax and the revenue.
+ * waits_for: the proposal those two amounts depend on while Koala has not its lines (both are then null).
  * The revenue, the rebate lines and the owner's list are read through functions, never views: each
  * reads only the jobs or proposals it is asked about, and Postgres never spends seconds compiling its
  * plan (docs/rebate-revenue.md, "Speed").
  */
-const revenueRow = z.object({ job_id: z.guid(), sold_total: money, program_rebates: money, sales_tax: money, revenue: money });
+const revenueRow = z.object({ job_id: z.guid(), sold_total: money, program_rebates: money, sales_tax: money, revenue: money, waits_for: bigId.nullable().optional() });
 /** A line as serviceminder_rebate_lines reads it: the program's, one taken back, or the business's own discount. */
 const rebateLineRow = z.object({ proposal_id: bigId, line_no: z.coerce.number().int(), reads_as: z.enum(['program', 'reversal', 'own']) });
 /** The revenue of these jobs (owner and office; no row for anyone else). */

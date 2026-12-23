@@ -296,6 +296,20 @@ describe('/jobs: what the rebate program pays', () => {
     expect(text(html)).not.toContain('of it from');
   });
 
+  it("a job whose rebate depends on a proposal Koala has not the lines of: its price stays, its revenue is said not to be known, and the note says what the figures count", async () => {
+    const waits = jobMoney({ sold_total: 1300, program_rebates: null, sales_tax: 0, revenue: null, waits_for: 681151 }, null);
+    state.sold = new Map([
+      [FIRST, summary({ total: 4510, title: 'Attic and crawl space' }, 3500)],
+      [SECOND, { ...summary({ total: 1300, title: 'Attic' }), money: waits }],
+    ]);
+    state.jobs = state.jobs.slice(0, 2);
+    const html = renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) }));
+    expect(text(rowOf(html, SECOND))).toContain('Revenue not known yet');
+    expect(text(rowOf(html, FIRST))).not.toContain('Revenue not known yet');
+    expect(text(html)).toContain('$9,310 signed work, $3,500 of it from Energize Delaware');
+    expect(text(html)).toContain('A job marked Revenue not known yet counts only what its customer pays: a change order on it may take a rebate back, and Koala does not have the lines of the proposal it changes yet.');
+  });
+
   it("uses the payer's name the owner typed", async () => {
     state.payer = 'The utility program';
     const html = text(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })));

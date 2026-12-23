@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bash scripts/release-migrations.sh (Postgres 16 on socket /tmp/kpg port 5499; edit PG/url for another server).
+# Usage: bash scripts/release-migrations.sh (Postgres 16 on socket /tmp/kpg port 5499; PGSOCKET=<its socket folder> and PGPORT for another server).
 # Release step 3: the migrations this branch adds to origin/main (every file in supabase/migrations
 # that origin/main does not have) on a production-shaped database (the test stub, which has
 # production's default privileges since review B database-B5, plus every migration on origin/main:
@@ -22,7 +22,7 @@
 # (rolled back): the same bookings change no appointment and no job; and its first read of the
 # proposals (rolled back): the proposal ServiceMinder says the first install was booked from is on that
 # job, at its total, and no appointment, quote or job changes. Then the release exactly as production
-# gets it (docs/release/proposals-fixes/release-notes.txt), on a second copy: the fingerprint, the
+# gets it (docs/release/rebate-revenue/release-notes.txt), on a second copy: the fingerprint, the
 # migration in parts (scripts/split-migration.mjs), the post-checks (every line ok), the fingerprint
 # again (nothing else changed, no row), the same schema as the whole file's, and the parts again
 # changing nothing. Then every SQL test on the first database (the made-up bookings taken out first).
@@ -31,8 +31,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${OUT:-$(mktemp -d)}"
 mkdir -p "$OUT"
-PG="postgresql://postgres@/postgres?host=/tmp/kpg&port=5499"
-url() { echo "postgresql://postgres@/$1?host=/tmp/kpg&port=5499"; }
+PGSOCKET="${PGSOCKET:-/tmp/kpg}"; PGPORT="${PGPORT:-5499}"
+PG="postgresql://postgres@/postgres?host=$PGSOCKET&port=$PGPORT"
+url() { echo "postgresql://postgres@/$1?host=$PGSOCKET&port=$PGPORT"; }
 A=koala_rel_mig_a
 B=koala_rel_mig_b
 cleanup() { psql "$PG" -qtc "drop database if exists $A" >/dev/null; psql "$PG" -qtc "drop database if exists $B" >/dev/null; }
@@ -450,15 +451,15 @@ SQL
   echo "  and the crew reads every line at the customer's price (the rebates and the Bonus Rebate as negative lines) and the 4,510.00 total the office reads"
 fi
 
-# The release as production gets it (docs/release/proposals-fixes/release-notes.txt), on a second
+# The release as production gets it (docs/release/rebate-revenue/release-notes.txt), on a second
 # production-shaped copy (B): the fingerprint; each new migration in parts of at most 24,000 bytes cut
 # only between statements (scripts/split-migration.mjs: the SQL Editor takes no more at once), each part
 # run on its own in one transaction, as the SQL Editor runs it; the post-checks (every line ok); the
 # fingerprint again: what the release leaves as it is the same, every row the same, and the schema,
 # grants and policies the same as the whole file's (A, first run). Then the parts again: nothing
 # changes. B is dropped.
-FP=docs/release/proposals-fixes/fingerprint.sql
-PC=docs/release/proposals-fixes/post-checks.sql
+FP=docs/release/rebate-revenue/fingerprint.sql
+PC=docs/release/rebate-revenue/post-checks.sql
 if [ -f "$FP" ] && [ -f "$PC" ]; then
   echo "== B: the release as production gets it: fingerprint, the parts in order, post-checks, fingerprint"
   make_copy $B >/dev/null

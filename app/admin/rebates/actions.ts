@@ -82,5 +82,5 @@ export async function saveRebateLines(_prev: ActionResult | null, fd: FormData):
 
   revalidatePath('/admin/rebates');
   revalidatePath('/jobs');
-  return success('Saved. Job revenue on Jobs and on each job follows these choices from now on.');
+  return success('Saved. Every job’s revenue follows these choices now, past and finished jobs too.');
 }

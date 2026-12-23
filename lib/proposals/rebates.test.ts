@@ -115,6 +115,18 @@ describe('revenueRows: the small summary under the sold price', () => {
     expect(revenueRows(moneyUnread(4510), 'Energize Delaware')).toBeNull();
   });
 
+  it("a change order that may take back a rebate given on a proposal whose lines Koala has not: the customer's total is known, what the program pays and the revenue are not", () => {
+    // serviceminder_job_revenue for that job: -950.00 | null | 0.00 | null, waits_for 681151.
+    const waits = jobMoney({ sold_total: '-950.00', program_rebates: null, sales_tax: '0.00', revenue: null, waits_for: 681151 }, null);
+    expect(waits).toEqual({ customerPays: -950, programPays: null, salesTax: 0, revenue: null, partOnly: false, waitsFor: 681151 });
+    expect(revenueRows(waits, 'Energize Delaware')).toBeNull();
+    expect(costsRevenue(null, waits)).toEqual({ revenue: null, programPays: 0, salesTax: 0, notKnown: true, waitsFor: 681151, unread: null });
+    // A price signed in Koala is the revenue, as ever.
+    expect(costsRevenue(5200, waits)).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
+    // Once it waits for nothing, the amounts are there again.
+    expect(jobMoney({ sold_total: -950, program_rebates: -900, sales_tax: 0, revenue: -1850, waits_for: null }, null)).toEqual(money(-950, -900, 0, -1850));
+  });
+
   it('part only: what is known so far, and never a revenue number', () => {
     expect(revenueRows(money(1200, 300, 0, null, true), 'Energize Delaware')).toEqual([
       { key: 'customer', label: 'Customer pays, known so far', amount: 1200 },

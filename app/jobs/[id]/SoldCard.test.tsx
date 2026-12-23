@@ -661,6 +661,20 @@ describe('SoldCard: what the rebate program pays', () => {
     expect(text(html)).not.toContain('pays you the rebates later');
   });
 
+  it("a change order that may take back a rebate given on a proposal Koala has not the lines of: the revenue is said not to be known, and which proposal; no number", () => {
+    const money = { customerPays: 4510, programPays: null, salesTax: 0, revenue: null, partOnly: false, waitsFor: 681151 };
+    const html = render(sold({ money }));
+    expect(html).not.toContain('sold-revenue');
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    expect(text(html)).toContain(
+      'A change order on this job may take back a rebate given on proposal #681151, and Koala does not have that proposal’s lines yet. What Energize Delaware pays for this job, and its revenue, are not known until it does.',
+    );
+    // The price signed in Koala is the revenue of a job that has one: nothing waits.
+    const signed = renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sold({ money })} today="2026-12-08" signedInKoala />);
+    expect(signed).not.toContain('revenue-waits');
+    expect(render(sold({}))).not.toContain('revenue-waits');
+  });
+
   it("when what the program pays could not be read: every line and the customer's total as they are, no revenue number, no tag, and the reason", () => {
     const html = render(
       sold({ money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false }, moneyError: 'Could not find the function public.serviceminder_job_revenue(p_jobs) in the schema cache' }),
