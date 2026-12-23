@@ -12,7 +12,7 @@ on every field tech sheet.
 | Estimator | "Crew app", under More on a phone | Every crew's jobs | **Look only** |
 
 An estimator looking at the crew app has no Start, Complete or Undo start, no actuals to type, no box to
-tick on the work order, the truck or the Load list, and no blower door reading to save to a job. The
+tick on the work order, the truck or the Load list (the lists are there to read), and no blower door reading to save to a job. The
 screens show none of these (`lib/jobs/crewApp.ts canWorkJobs`), and the server refuses them too: the
 start/complete and actuals routes ask for crew, owner or office, and the database functions behind them
 (`crew_set_job_status`, `sync_job_actuals`) refuse an estimator.
@@ -33,7 +33,8 @@ crew app's page says whose it is, and only a crew's own makes the phone "a crew'
 Every job's tech sheet has a **Roof** card under the Job card, for everyone who can open the sheet (a
 crew too). Read only:
 
-- a small picture of the house from the satellite photo, with the roof outline and the face numbers;
+- a small picture of the house from the satellite photo, with the roof outline and the face numbers
+  (parts not counted in the attic floor are striped, and the card says so);
 - the attic floor, the roof surface, the pitch (and a second pitch that covers a tenth of the roof or
   more), the number of roof faces, and the eaves, ridges, rakes and stories when the lookup has them;
 - the address Google matched and the month of the photo;
@@ -46,15 +47,18 @@ It says "These are satellite estimates. Check sizes on site." There is no price 
 
 The owner, the office and an estimator also get **Open in Roof lookup**, which opens the Roof lookup
 tool on that lookup (to look the house up again or correct it). When they look the same house up again,
-the job's card follows the newer lookup. A crew has no such link (a crew cannot open that page). An
-estimator opening a lookup someone else made finds its address in the box and taps Look up (a lookup
+the job's card follows the newer lookup. A crew has no such link (a crew cannot open that page). A
+lookup of a roof tapped on the photo has no address, so the card follows it only once an estimate uses it.
+An estimator opening a lookup someone else made finds its address in the box and taps Look up (a lookup
 from the last day comes back free).
 
 ### Which lookup a job shows
 
 Decided on the server, each time the sheet is opened with signal (`lib/roof/jobRoof.ts`):
 
-1. a lookup an estimate of the job already took a number from, the newest first;
+1. a lookup an estimate of the job already took a number from, the newest first, until the house is
+   looked up again after it: the card then follows the newer lookup. A roof the estimator tapped on the
+   photo stays the job's, since the address had found another roof;
 2. else the newest finished lookup of the same house by anyone (the address as typed, or as Google
    matched it: the same rule the tool uses to give a saved lookup back);
 3. else none yet: the job's address is looked up **once**, automatically.
@@ -69,7 +73,8 @@ Each lookup is a paid request to the Roof Takeoff service. The rules are the ser
   read on the server. A request cannot name an address.
 - **One automatic lookup per job, ever**, and never two at once for the same job or the same house: two
   phones opening the sheet together, a double tap, a retry, two jobs at one house are one paid call
-  (`job_roof_claim`, under the job's row lock, with a unique index on the house being looked up).
+  (`job_roof_claim`, under the job's row lock, with a unique index on the house being looked up). While
+  someone looks the same house up with the Roof lookup tool, the sheet waits for that lookup.
 - A try that failed, or a house Google cannot find, is remembered. The sheet says why in plain words and
   offers **Try again**, at most twice per job per day.
 - A lookup of the same house that exists already is shown instead of paying.

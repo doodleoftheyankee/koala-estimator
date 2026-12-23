@@ -49,6 +49,10 @@ export const roofCardSchema = z.object({
   address: z.string().max(300).nullable(),
   /** "Jun 2023": when the photo was taken; null when not known. */
   photoMonth: z.string().max(40).nullable(),
+  /** The picture has a photo behind the outline (some lookups have only the outline). */
+  photo: z.boolean(),
+  /** Parts of the roof are striped in the picture: not counted in the attic floor. */
+  leftOut: z.boolean(),
   figures: z.object({
     atticFloorSqft: sqft,
     /** Every roof face along the slope, overhangs included. */
@@ -181,6 +185,8 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
     stamp: input.stamp,
     address: r.address ?? input.jobAddress,
     photoMonth: imageryText({ imagery: r.photo?.imagery ?? r.imagery }),
+    photo: !!r.photo,
+    leftOut: faces.excluded.length > 0,
     figures: {
       atticFloorSqft: opens.atticFloorSqft === null ? null : roundSqft(opens.atticFloorSqft),
       roofSqft: roof === null ? null : roundSqft(roof),

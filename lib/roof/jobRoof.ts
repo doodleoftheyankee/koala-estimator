@@ -1,5 +1,7 @@
 // The roof lookup a job's tech sheet shows (app/api/crew/jobs/[id]/roof), decided on the server:
-//   (a) the lookup an estimate of the job already used (its roofSources), the newest first;
+//   (a) the lookup an estimate of the job already used (its roofSources), the newest first, until the
+//       same house is looked up again after it: the card then follows the newer lookup. A roof the
+//       estimator tapped on the photo stays the job's (the address found another roof then);
 //   (b) else the newest finished lookup of the same house by anyone (the address as typed, or as
 //       Google matched it: lib/roof/log reuseKeys), so a house the office looked up again shows the
 //       newer lookup on the job's card;
@@ -15,6 +17,7 @@
 // service role reads the lookup and writes the link. No server-only import, so the tests hand it a
 // stand-in store.
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { addressMismatch } from './address';
 import { buildRoofCard, jobAddressLine, type JobRoofAnswer } from './jobCard';
 import { finishLookup, lookupExtras, profileNames, reuseKeys, withPhoto } from './log';
 import type { LookupCheck, LookupChoices } from './choices';
@@ -43,13 +46,23 @@ export interface JobRoofRow {
 
 export type LinkSource = 'estimate' | 'same_house' | 'automatic';
 
+/** A finished lookup: when it was made, the address Google matched, and whether it was a tap on the photo. */
+export interface FinishedLookup {
+  id: string;
+  at: string;
+  matched: string | null;
+  pinned: boolean;
+}
+
 export interface JobRoofStore {
   /** The job as the caller may read it, or null (not theirs, or not there). */
   job(jobId: string): Promise<JobRoofRow | null>;
-  /** Which of these lookups are finished and readable by this app. */
-  finished(ids: readonly string[]): Promise<string[]>;
+  /** Those of these lookups that are finished and readable by this app. */
+  finished(ids: readonly string[]): Promise<FinishedLookup[]>;
   /** The newest finished lookup of the house with one of these keys, or null. */
-  sameHouse(keys: readonly string[]): Promise<string | null>;
+  sameHouse(keys: readonly string[]): Promise<{ id: string; at: string } | null>;
+  /** Someone is looking a house with one of these keys up right now (this sheet, or the tool). */
+  running(keys: readonly string[]): Promise<boolean>;
   link(jobId: string, lookupId: string, source: LinkSource): Promise<void>;
   /** Reserves a paid lookup in the caller's name (it counts toward their hourly limit); null when it could not. */
   reserve(by: string, address: string): Promise<string | null>;
@@ -134,15 +147,20 @@ export async function ensureJobRoof(
   const address = addressOf(row);
 
   // (a) a lookup the job's estimate used, the newest first; (b) the newest of the same house.
+  // The house is found by the job's address, and by the way Google wrote it when Google matched that
+  // same house (the tool, opened from the card, looks it up again by Google's address).
   let found: { id: string; source: LinkSource } | null = null;
-  if (row.estimateLookups.length) {
-    const readable = new Set(await store.finished(row.estimateLookups));
-    const first = row.estimateLookups.find((id) => readable.has(id));
-    if (first) found = { id: first, source: 'estimate' };
-  }
-  if (!found && address) {
-    const same = await store.sameHouse(reuseKeys(address));
-    if (same) found = { id: same, source: 'same_house' };
+  const known = [...new Set([...row.estimateLookups, ...(row.lookupId ? [row.lookupId] : [])])];
+  const finished = new Map((known.length ? await store.finished(known) : []).map((l) => [l.id, l]));
+  const usedId = row.estimateLookups.find((id) => finished.has(id));
+  const used = usedId ? finished.get(usedId)! : null;
+  if (used) found = { id: used.id, source: 'estimate' };
+  const shown = used ?? (row.lookupId ? finished.get(row.lookupId) : undefined);
+  const keys = address ? reuseKeys(address) : [];
+  if (address && shown?.matched && !addressMismatch(address, shown.matched)) keys.push(...reuseKeys(shown.matched));
+  if (keys.length && !used?.pinned) {
+    const same = await store.sameHouse(keys);
+    if (same && same.id !== used?.id && (!used || Date.parse(same.at) > Date.parse(used.at))) found = { id: same.id, source: 'same_house' };
   }
   if (found) {
     if (row.lookupId !== found.id || row.roofState !== 'done') {
@@ -160,6 +178,9 @@ export async function ensureJobRoof(
   if (state.state !== 'none' && !(state.state === 'failed' && retry && state.failure?.canRetry)) return ok(state);
   if (closed(row) || !address) return ok(state);
 
+  // Someone is looking this house up right now, with the tool or from another job: wait for theirs.
+  if (await store.running(keys)) return ok({ state: 'looking', stamp: null });
+
   const reserved = await store.reserve(ctx.userId, address);
   if (!reserved) return { status: 500, body: { error: 'Could not start the roof lookup.' } };
   const lastHour = await store.lookupsLastHour(ctx.userId);
@@ -174,6 +195,15 @@ export async function ensureJobRoof(
     if (claim.state === 'done') return cardReply(store, row, opts.have, ctx.now);
     if (claim.state === 'pending') return ok({ state: 'looking', stamp: null });
     return ok({ state: 'failed', stamp: null, failure: { code: row.failCode ?? 'gone', canRetry: (claim.retriesLeft ?? 0) > 0 } });
+  }
+
+  // This job now holds the house. A lookup of it that finished since the check above (another job's:
+  // it was saved before it let the house go) is the job's, not paid for a second time.
+  const justDone = await store.sameHouse(keys);
+  if (justDone) {
+    await store.link(jobId, justDone.id, 'same_house');
+    await store.release(reserved);
+    return cardReply(store, await again(), opts.have, ctx.now);
   }
 
   let result: RoofResult;
@@ -200,6 +230,8 @@ export async function ensureJobRoof(
 type Db = Pick<SupabaseClient, 'from' | 'rpc'>;
 
 const VIEW_COLUMNS = 'job_id, status, street, city, state, zip, estimate_lookups, roof_state, lookup_id, stamp, fail_code, auto_used, retries_left';
+/** How long a lookup that has not answered counts as running. */
+const RUNNING_MS = 2 * 60 * 1000;
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
 /** A crew_job_roof_view row as the code reads it. */
@@ -241,9 +273,19 @@ export function supabaseJobRoofStore(reader: Pick<SupabaseClient, 'from'>, admin
       return readJobRoofRow(data);
     },
     async finished(ids) {
-      const { data, error } = await done().in('id', [...ids]);
+      const { data, error } = await admin
+        .from('roof_lookups')
+        .select('id, created_at, pin_lat, matched:result->>address')
+        .eq('status', 'done')
+        .eq('result->>format', String(RESULT_FORMAT))
+        .in('id', [...ids]);
       log('could not read the lookups an estimate used', error);
-      return ((data ?? []) as Array<{ id: string }>).map((r) => r.id);
+      return ((data ?? []) as unknown as Array<{ id: string; created_at: string; pin_lat: number | null; matched: string | null }>).map((r) => ({
+        id: r.id,
+        at: r.created_at,
+        matched: r.matched,
+        pinned: r.pin_lat !== null,
+      }));
     },
     async sameHouse(keys) {
       const rows: Array<{ id: string; created_at: string }> = [];
@@ -253,7 +295,14 @@ export function supabaseJobRoofStore(reader: Pick<SupabaseClient, 'from'>, admin
         rows.push(...((data ?? []) as Array<{ id: string; created_at: string }>));
       }
       rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
-      return rows[0]?.id ?? null;
+      return rows[0] ? { id: rows[0].id, at: rows[0].created_at } : null;
+    },
+    async running(keys) {
+      // A lookup answers or gives up within 90 s (the routes' limit): an older one was cut off.
+      const since = new Date(Date.now() - RUNNING_MS).toISOString();
+      const { data, error } = await admin.from('roof_lookups').select('id').eq('status', 'pending').in('address_key', [...keys]).gte('created_at', since).limit(1);
+      log('could not look for a lookup running now', error);
+      return (data ?? []).length > 0;
     },
     async link(jobId, lookupId, source) {
       const { error } = await admin

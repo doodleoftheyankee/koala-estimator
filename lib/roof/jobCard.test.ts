@@ -89,6 +89,8 @@ describe('the Roof card', () => {
     expect(buildRoofCard(ELKTON, input).drawing.photo).toBeNull();
     // The faces left out of the attic floor are shaded on the picture, as on the Roof lookup page.
     expect(buildRoofCard(ELKTON, input).drawing.excluded.length).toBeGreaterThan(0);
+    // The card says what the stripes on those parts are, and whether the picture has a photo.
+    expect(buildRoofCard(ELKTON, input).card).toMatchObject({ leftOut: true, photo: !!ELKTON.photo });
   });
 
   it('has no price, cost or pay anywhere', () => {

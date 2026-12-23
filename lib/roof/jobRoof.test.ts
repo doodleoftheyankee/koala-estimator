@@ -28,6 +28,11 @@ interface Lookup {
   addressKey: string;
   createdAt: number;
   result?: RoofResult;
+  /** The address Google matched, as its key and as Google writes it. */
+  matchedKey?: string;
+  matched?: string;
+  /** A roof tapped on the photo, not an address. */
+  pinned?: boolean;
 }
 
 /** A small database: jobs the caller may read, lookups, and which lookup each job shows. */
@@ -35,6 +40,7 @@ function world(jobs: Array<Partial<JobRoofRow> & { jobId: string }>) {
   const links = new Map<string, Link>();
   const lookups: Lookup[] = [];
   let clock = 0;
+  const at = (l: Lookup) => new Date(Date.UTC(2026, 11, 1) + l.createdAt * 60_000).toISOString();
   const rowOf = (jobId: string): JobRoofRow | null => {
     const j = jobs.find((x) => x.jobId === jobId);
     if (!j) return null;
@@ -59,8 +65,12 @@ function world(jobs: Array<Partial<JobRoofRow> & { jobId: string }>) {
   const link = (jobId: string) => links.get(jobId) ?? links.set(jobId, { state: 'none', lookupId: null, source: null, houseKey: null, autoUsed: false, retries: 0, failCode: null }).get(jobId)!;
   const store: JobRoofStore = {
     job: async (jobId) => rowOf(jobId),
-    finished: async (ids) => ids.filter((id) => lookups.some((l) => l.id === id && l.status === 'done')),
-    sameHouse: async (keys) => lookups.filter((l) => l.status === 'done' && keys.includes(l.addressKey)).sort((a, b) => b.createdAt - a.createdAt)[0]?.id ?? null,
+    finished: async (ids) => lookups.filter((l) => ids.includes(l.id) && l.status === 'done').map((l) => ({ id: l.id, at: at(l), matched: l.matched ?? null, pinned: l.pinned === true })),
+    sameHouse: async (keys) => {
+      const l = lookups.filter((x) => x.status === 'done' && (keys.includes(x.addressKey) || (!!x.matchedKey && keys.includes(x.matchedKey)))).sort((a, b) => b.createdAt - a.createdAt)[0];
+      return l ? { id: l.id, at: at(l) } : null;
+    },
+    running: async (keys) => lookups.some((l) => l.status === 'pending' && keys.includes(l.addressKey)),
     link: async (jobId, lookupId, source) => void Object.assign(link(jobId), { state: 'done', lookupId, source, failCode: null }),
     reserve: async (by, address) => {
       const id = `l-${lookups.length + 1}`;
@@ -168,6 +178,73 @@ describe('the roof lookup of a job', () => {
     w.addLookup({ id: 'l-b', by: 'u-office' });
     const again = await ensureJobRoof(w.store, ctx(t), 'j1', { have: 'l-a:v1' });
     expect(again.status === 200 && again.body.card?.lookupId).toBe('l-b');
+    expect(t.paid).toEqual([]);
+  });
+
+  it('a house looked up again after the estimate used its lookup: the card follows the newer one', async () => {
+    const w = world([{ jobId: 'j1', estimateLookups: ['l-used'] }]);
+    w.addLookup({ id: 'l-older' });
+    w.addLookup({ id: 'l-used' });
+    const t = takeoff();
+    const first = await ensureJobRoof(w.store, ctx(t), 'j1');
+    expect(first.status === 200 && first.body.card?.lookupId).toBe('l-used');
+    w.addLookup({ id: 'l-again', by: 'u-office' });
+    const r = await ensureJobRoof(w.store, ctx(t), 'j1');
+    expect(r.status === 200 && r.body.card?.lookupId).toBe('l-again');
+    expect(w.links.get('j1')).toMatchObject({ source: 'same_house', autoUsed: false });
+    expect(t.paid).toEqual([]);
+  });
+
+  it('a roof the estimator tapped on the photo stays the job’s: an address lookup may be the house next door', async () => {
+    const w = world([{ jobId: 'j1', estimateLookups: ['l-tapped'] }]);
+    w.addLookup({ id: 'l-tapped', addressKey: '', pinned: true });
+    w.addLookup({ id: 'l-address' });
+    const r = await ensureJobRoof(w.store, ctx(takeoff()), 'j1');
+    expect(r.status === 200 && r.body.card?.lookupId).toBe('l-tapped');
+  });
+
+  it('follows a new lookup made from Google’s spelling of the same address, never one of another house', async () => {
+    const google = '4 Gable Test Lane, Newark, DE 19711, USA';
+    const w = world([{ jobId: 'j1' }]);
+    w.addLookup({ id: 'l-a', matched: google, matchedKey: '4 gable test lane newark de 19711' });
+    const t = takeoff();
+    await ensureJobRoof(w.store, ctx(t), 'j1');
+    // "Open in Roof lookup", then Look up again: the tool asks for the address as Google wrote it.
+    w.addLookup({ id: 'l-b', addressKey: addressKey(google), matchedKey: '4 gable test lane newark de 19711' });
+    const r = await ensureJobRoof(w.store, ctx(t), 'j1');
+    expect(r.status === 200 && r.body.card?.lookupId).toBe('l-b');
+    // Google matched another house than the job's: lookups of that other house are not this job's.
+    const x = world([{ jobId: 'j1' }]);
+    x.addLookup({ id: 'l-a', matched: '40 Gable Test Ln, Newark, DE 19711, USA', matchedKey: '40 gable test ln newark de 19711' });
+    await ensureJobRoof(x.store, ctx(t), 'j1');
+    x.addLookup({ id: 'l-next-door', addressKey: '40 gable test ln newark de 19711' });
+    const y = await ensureJobRoof(x.store, ctx(t), 'j1');
+    expect(y.status === 200 && y.body.card?.lookupId).toBe('l-a');
+    expect(t.paid).toEqual([]);
+  });
+
+  it('a lookup of the house that finished between the check and the claim is shown, not paid for again', async () => {
+    const w = world([{ jobId: 'j1' }]);
+    const t = takeoff();
+    const claim = w.store.claim;
+    w.store.claim = async (...a) => {
+      w.addLookup({ id: 'l-just-done', by: 'u-other' });
+      return claim(...a);
+    };
+    const r = await ensureJobRoof(w.store, ctx(t), 'j1');
+    expect(r.status === 200 && r.body.card?.lookupId).toBe('l-just-done');
+    expect(t.paid).toEqual([]);
+    expect(w.lookups.filter((l) => l.by === 'u-crew')).toHaveLength(0);
+  });
+
+  it('while someone looks the same house up with the tool, the sheet waits for that lookup', async () => {
+    const w = world([{ jobId: 'j1' }]);
+    w.addLookup({ id: 'l-tool', by: 'u-office', status: 'pending' });
+    const t = takeoff();
+    expect(stateOf(await ensureJobRoof(w.store, ctx(t), 'j1'))).toBe('looking');
+    expect(w.links.get('j1')?.autoUsed ?? false).toBe(false);
+    w.lookups[0]!.status = 'done';
+    expect(stateOf(await ensureJobRoof(w.store, ctx(t), 'j1'))).toBe('done');
     expect(t.paid).toEqual([]);
   });
 

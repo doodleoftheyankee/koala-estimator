@@ -114,7 +114,9 @@ export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: b
         emit();
       }
       await sleep(POLL_MS);
-      answer = await ask(jobId, { method: 'GET', have });
+      // The same ask again (never Try again): a job that waited on another job's lookup of the house
+      // is then given it; the server pays for at most one lookup however often it is asked.
+      answer = await ask(jobId, opts.ensure ? { method: 'POST', have, retry: false } : { method: 'GET', have });
     }
     if (!answer) return;
     const picture = answer.state === 'done' && answer.drawing ? await paintRoofPicture(answer.drawing) : null;

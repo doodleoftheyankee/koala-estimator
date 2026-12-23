@@ -9,7 +9,7 @@ const CARD: RoofCard = {
   lookupId: 'l-1',
   stamp: 'l-1:abc',
   address: '4 Gable Test Ln, Newark, DE 19711, USA',
-  photoMonth: 'Jun 2023',
+  photo: true, leftOut: false, photoMonth: 'Jun 2023',
   figures: { atticFloorSqft: 1450, roofSqft: 2480, pitches: ['6/12'], faces: 5, eaveFt: 120, ridgeFt: 45, rakeFt: null, stories: 2 },
   confidence: { level: 'check', label: 'Check', bandPct: 10, reasons: ['Medium-detail photo: check the pitch on site.'] },
   house: { checked: false, by: null, found: false },
