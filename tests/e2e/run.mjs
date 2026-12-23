@@ -6667,6 +6667,11 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   check(await fitsPhone(lp), 'on a 390 px phone the summary and the tags fit: nothing runs off the side');
   await lp.screenshot({ path: REBATE_SHOTS + 'rebate-job-page-390-light.png', fullPage: true });
   await lp.locator('section[aria-labelledby="sold-title"]').screenshot({ path: REBATE_SHOTS + 'rebate-job-sold-card-390-light.png' });
+  // The same page in the dark theme.
+  await lp.emulateMedia({ colorScheme: 'dark' });
+  check((await lp.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' ') === summary, 'in the dark theme the phone shows the same summary');
+  await lp.screenshot({ path: REBATE_SHOTS + 'rebate-job-page-390-dark.png', fullPage: true });
+  await lp.emulateMedia({ colorScheme: 'light' });
   await lp.goto(BASE + '/jobs');
   await lp.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
   check(await fitsPhone(lp) && (await lp.getByTestId('program-pays').first().innerText()).replace(/\s+/g, ' ').includes('+ $3,500 Energize Delaware'), 'and the Jobs list too, "+ $3,500 Energize Delaware" beside the price');
