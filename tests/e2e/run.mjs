@@ -6712,8 +6712,12 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   const chosen = (key) => partRow(key).locator('input[type=radio]:checked').getAttribute('value');
   const listed = await lines.locator('fieldset[data-rebate-part]').evaluateAll((fs) => fs.map((f) => f.getAttribute('data-rebate-part')).join(','));
   check(listed === 'air seal rebate,foundation wall rebate,r-30 rebate,rim joist rebate,sales', `the card lists the rebate and discount parts Koala has seen, never a part of work, Sales last (${listed})`);
-  check(has(await partRow('air seal rebate').innerText(), ['Air Seal Rebate', 'On 1 proposal', 'The program pays us this', 'Our own discount']) && (await chosen('air seal rebate')) === 'program', 'a rebate part starts as "The program pays us this"');
+  check(has(await partRow('air seal rebate').innerText(), ['Air Seal Rebate', 'Takes money off on 1 proposal', 'The program pays us this', 'Our own discount']) && (await chosen('air seal rebate')) === 'program', 'a rebate part starts as "The program pays us this"');
   check(has(await partRow('sales').innerText(), ['Sales lines (your own discounts)']) && (await chosen('sales')) === 'own', 'the Sales lines start as "Our own discount"');
+  check(
+    has((await lines.innerText()).replace(/\s+/g, ' '), ['Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.']),
+    'the card says each row is a part with lines that take money off, and that the choice is for those lines only',
+  );
   check((await lines.getByLabel('Who pays you the rebates').inputValue()) === 'Energize Delaware', 'who pays the rebates: Energize Delaware');
   // The owner says the R-30 Rebate is the business's own discount: the job follows at once.
   await partRow('r-30 rebate').getByText('Our own discount', { exact: true }).click();
@@ -6746,6 +6750,44 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   await lines.getByText('Use only letters, numbers, spaces and plain punctuation in the name of who pays the rebates (no < or >).').waitFor({ timeout: 15000 });
   check(psql("select value->>'payer' from app_settings where key = 'rebate_revenue'") === 'Energize Delaware', 'a name with < or > is refused and the saved name stays');
   await lines.getByLabel('Who pays you the rebates').fill('Energize Delaware');
+  // On a 390 px phone the answer to Save sits under the button when there is no room beside it: a
+  // refusal and "Saved." read as sentences, never as a column a word or two wide. And a generic name
+  // the owner types ("The rebate program") is saved as typed, never answered "Saved" with the old name kept.
+  {
+    const px = await browser.newContext({ ...phone, colorScheme: 'light' });
+    await px.addCookies([sessionCookie(OWNER)]);
+    const pp = await px.newPage();
+    watchErrors(pp, 'OWNER-PHONE');
+    await pp.goto(BASE + '/admin/rebates');
+    const card = pp.locator('section[aria-labelledby="rebate-lines-title"]');
+    await card.waitFor();
+    const widthOf = async (text) => {
+      const said = card.getByText(text);
+      await said.waitFor({ timeout: 15000 });
+      return Math.round((await said.boundingBox()).width);
+    };
+    await card.getByLabel('Who pays you the rebates').fill('<b>x</b>');
+    await card.getByRole('button', { name: 'Save rebate lines' }).click();
+    const refusalWidth = await widthOf('Use only letters, numbers, spaces and plain punctuation in the name of who pays the rebates (no < or >).');
+    check(refusalWidth >= 200, `on a 390 px phone the refusal reads as a sentence under the button, not a thin column beside it (${refusalWidth} px wide)`);
+    await card.getByLabel('Who pays you the rebates').fill('The rebate program');
+    await card.getByRole('button', { name: 'Save rebate lines' }).click();
+    const savedWidth = await widthOf('Saved. Job revenue on Jobs and on each job follows these choices from now on.');
+    check(savedWidth >= 200, `and so does "Saved. ..." (${savedWidth} px wide)`);
+    check(psql("select value->>'payer' from app_settings where key = 'rebate_revenue'") === 'The rebate program', 'the generic name "The rebate program" is saved as the owner typed it');
+    check(await fitsPhone(pp), 'and the page is no wider than the phone');
+    await card.locator('form').screenshot({ path: REBATE_SHOTS + 'rebate-programs-saved-390-light.png' });
+    await pp.goto(BASE + `/jobs/${job}`);
+    await pp.getByTestId('sold-revenue').waitFor();
+    check(has((await pp.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' '), ['The rebate program pays $1,700.00']), 'the job page says "The rebate program pays" at once');
+    await pp.goto(BASE + '/admin/rebates');
+    await card.waitFor();
+    await card.getByLabel('Who pays you the rebates').fill('Energize Delaware');
+    await card.getByRole('button', { name: 'Save rebate lines' }).click();
+    await waitForDb("select value->>'payer' from app_settings where key = 'rebate_revenue'", 'Energize Delaware', 'and the owner puts Energize Delaware back');
+    await pp.screenshot({ path: REBATE_SHOTS + 'rebate-programs-page-390-light.png', fullPage: true });
+    await px.close();
+  }
   // The owner says the program pays the Sales lines: the row stops calling them "your own discounts"
   // and says what that counts; the 700.00 bonus is then in the job's revenue. Then back.
   await partRow('sales').getByText('The program pays us this', { exact: true }).click();
@@ -6755,7 +6797,11 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   await lines.waitFor();
   const salesRow = (await partRow('sales').innerText()).replace(/\s+/g, ' ');
   check(
-    has(salesRow, ['Sales lines', 'Your choice', 'They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you.']) && !has(salesRow, ['your own discounts']),
+    has(salesRow, [
+      'Sales lines',
+      'Your choice',
+      'They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you. On a change order, a Sales line that takes money off is counted only when the proposal has no Sales work it could be taking off.',
+    ]) && !has(salesRow, ['your own discounts']),
     `the Sales row no longer says "your own discounts" once the program pays them: "${salesRow}"`,
   );
   check(jobMoneyNow(job) === '4510.00|2400.00|0.00|6910.00', `the bonus counts as the program's while that holds: 1,700.00 + 700.00 (${jobMoneyNow(job)})`);
@@ -7116,6 +7162,35 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
   const revenueNow = (await ap.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' ');
   check(revenueNow === 'Customer pays $3,310.00 Energize Delaware pays $2,800.00 Job revenue $6,110.00', `and under it: "${revenueNow}"`);
   check(!/Energize Delaware/.test(await ap.locator('article[data-proposal="70005"]').innerText()), "the change order's take-off line is not marked as a rebate");
+  // Sales tax given back (a franchise whose proposals carry tax; Delaware's carry none, so the
+  // stand-in's do not either: for this check alone the change order is given 24.00 of tax taken back,
+  // then put back as it was). The customer pays 24.00 less, none of it revenue: the job's revenue and
+  // the Jobs figures stay what they were, and each screen says the tax on a line of its own.
+  {
+    const figuresOf = async () => {
+      await ap.goto(BASE + '/jobs');
+      await ap.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+      return (await ap.locator('section[aria-label="Figures for open jobs"] dl').innerText()).replace(/\s+/g, ' ');
+    };
+    const before = await figuresOf();
+    const was = psql('select tax from serviceminder_proposals where id = 70005');
+    psql('update serviceminder_proposals set tax = -24.00, total = -1224.00 where id = 70005');
+    check(jobMoneyNow(job) === '3286.00|2800.00|-24.00|6110.00', `tax given back is in what the customer pays and never in revenue (${jobMoneyNow(job)})`);
+    const after = await figuresOf();
+    check(after === before, `the Jobs figures are the sum of the jobs' revenues: the same as before the tax was given back ("${after}")`);
+    const row = (await ap.locator(`table a[href="/jobs/${job}"]`).locator('xpath=ancestor::tr').innerText()).replace(/\s+/g, ' ');
+    check(has(row, ['$3,286', '+ $2,800 Energize Delaware', '$24 of sales tax is given back']), `the row says the tax given back: "${row}"`);
+    await ap.goto(BASE + `/jobs/${job}`);
+    await ap.getByTestId('sold-revenue').waitFor();
+    const taxed = (await ap.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' ');
+    check(
+      taxed === 'Customer pays $3,286.00 Energize Delaware pays $2,800.00 Sales tax given back (not revenue) -$24.00 Job revenue $6,110.00',
+      `the summary shows the tax on its own line, so its rows add up to the revenue: "${taxed}"`,
+    );
+    check((await ap.getByTestId('job-revenue').innerText()) === '$6,110', 'and the Costs card counts the same revenue: $6,110');
+    psql(`update serviceminder_proposals set tax = ${was === '' ? 'null' : was}, total = -1200.00 where id = 70005`);
+    check(jobMoneyNow(job) === '3310.00|2800.00|0.00|6110.00', 'the change order is put back as it was');
+  }
   // The crew's phone: the crawl space walls are no longer work; it reads what was taken off (an app from
   // before prices: no amount).
   const fetchJobs = (headers) => cpg.evaluate(async (h) => (await fetch('/api/crew/jobs', { headers: h })).text(), headers);

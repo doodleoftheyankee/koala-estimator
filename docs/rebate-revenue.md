@@ -30,8 +30,12 @@ orders included, each counted once, exactly as the sold price counts them):
 - **Energize Delaware pays**: the rebates on those proposals that the program pays the business, as
   a positive amount.
 - **Sales tax collected (not revenue)**: the tax in the customer's total. Delaware has no sales tax,
-  so this is 0.00 and the line is hidden.
-- **Job revenue** = customer pays + the program pays - sales tax.
+  so this is 0.00 and the line is hidden. Where proposals carry tax, any tax counts the same way on
+  every screen, above or below zero: on the job of a change order that takes taxed work off, the
+  line reads **Sales tax given back (not revenue)** with the amount below zero, and Jobs says "$24
+  of sales tax is given back" on that row.
+- **Job revenue** = customer pays + the program pays - sales tax. The summary's rows always add up
+  to it, and the Jobs figures are the sum of the revenues the job pages show.
 
 When the customer's total is not known (a proposal still being read, or never read), there is no
 program amount and no revenue either. When it is only the part Koala knows (ServiceMinder refused to
@@ -59,27 +63,43 @@ The rule, until the owner says otherwise:
 On a change order:
 
 - A line under a **part of work** is never a rebate, whatever the owner chose for that part. A part
-  of work is one whose lines on the original proposal add up to money added: "Fiberglass" at
-  3,000.00 is work, and still is with a -200.00 promotion written under it. So work taken off ("Home
-  Air Sealing" at -1,850.00) and a price cut written under the work's own part ("Home Air Sealing"
-  at -370.00, "20% Reduction") change what the customer pays and nothing else. A rebate part is not
-  a part of work even when the original also has a line adding some of the rebate back under it.
+  of work is one whose lines add up to money added on the proposal the change order changes, or on
+  a proposal bundled with it: "Fiberglass" at 3,000.00 is work, and still is with a -200.00
+  promotion written under it. So work taken off ("Home Air Sealing" at -1,850.00; the walls of a
+  bundled proposal, "Cellulose" at -1,000.00) and a price cut written under the work's own part
+  ("Home Air Sealing" at -370.00, "20% Reduction") change what the customer pays and nothing else.
+  A rebate part is not a part of work even when the proposal also has a line adding some of the
+  rebate back under it.
 - A line that **adds money back under a rebate part** (a rebate reversed, "Air Seal Rebate" at
   +900.00) takes that much off what the program pays.
+- The lines under **"Sales"**, where work (the baffles at 60.00) and money (a bonus at -700.00) are
+  written side by side, are read with what is under Sales on the proposal the change order changes
+  and the proposals bundled with it:
+  - A Sales line that takes money off is **never a rebate when there is Sales work it can be taking
+    off** (a Sales line that adds money there), whatever the owner chose for Sales lines: "Sales" at
+    -60.00, the baffles taken off. With no Sales work there, it follows the owner's choice, like any
+    Sales line.
+  - A Sales line that adds money is a **rebate taken back** only when the owner said the program
+    pays Sales lines and it fits a Sales line that takes money off there: the same amount, or the
+    same words ("Bonus Rebate (Valid Until 12/31)" at +700.00). Any other is Sales work added, and
+    counts nothing.
 
 On any other proposal, a line that adds money back under a rebate part does the same when that part
 takes money off on the whole there: "R-30 Rebate" at -1,100.00 with "R-30 Rebate" at +100.00 is
 1,000.00 from the program. A part that only adds money is nothing, whatever its name (a "Rebate
 Paperwork Fee" at +50.00 is a fee).
 
-What the program pays is **never below zero for a proposal and its change orders together**: a
-change order that takes back a rebate the proposal never gave takes nothing back.
+What the program pays is **never below zero for everything counted on a job together**: the
+proposal, its bundled proposals, a second proposal the office added, and all their change orders. A
+change order that takes back a rebate nothing on the job gave takes nothing back. A rebate given on
+one of them and taken back on another comes off: a bundled proposal's "Wall Rebate" at -300.00 and
+the main proposal's change order with "Wall Rebate" at +300.00 leave nothing from the program.
 
 **A change order counted on another job.** Nearly always a change order is counted on the same job
 as the proposal it changes. When ServiceMinder books an install of its own from the change order, on
 an earlier day, the sold price counts it on that other job. Its rebate taken back then comes off on
 that job too, where its take-off is: that job shows "Rebate taken back: Energize Delaware pays
-less" with an amount below zero (never more than the other job's rebate), and the two jobs together
+less" with an amount below zero (never more than the other job gives), and the two jobs together
 give what the same proposals give on one job. Example: the sample on one job (4,510.00 from the
 customer, 2,800.00 from the program) and its change order on another (-950.00 from the customer,
 -900.00 from the program) come to 3,560.00 + 1,900.00 = 5,460.00.
@@ -89,11 +109,15 @@ internal counts as it does in the total.
 
 ## Where the owner changes it
 
-**Admin > Rebate programs**, the card **Rebate lines from ServiceMinder**. It lists each rebate or
-discount part Koala has seen on a ServiceMinder line that takes money off, with how many proposals it
-is on. The lines under the part named "Sales" are one row: "Sales lines (your own discounts)" (once
-the owner says the program pays them, the row reads "Sales lines" and says that every Sales bonus and
-coupon is then counted as a rebate). Each row has one choice:
+**Admin > Rebate programs**, the card **Rebate lines from ServiceMinder**. It lists each part Koala
+has seen on a ServiceMinder line that takes money off, and says on how many proposals it does:
+"Takes money off on 3 proposals". A part of work that once carried a promotion is listed too
+("Fiberglass, Takes money off on 1 proposal"); the card says that each row is a part with lines that
+take money off, and that the choice is for those lines only, never for the work written under the
+same part. The lines under the part named "Sales" are one row: "Sales lines (your own discounts)"
+(once the owner says the program pays them, the row reads "Sales lines", says that every Sales bonus
+and coupon is then counted as a rebate, and that on a change order a Sales line that takes money off
+is counted only when the proposal has no Sales work it could be taking off). Each row has one choice:
 
 - **The program pays us this**: the line is added to the job's revenue.
 - **Our own discount**: it is not.
@@ -103,13 +127,18 @@ marked "Your choice" for the owner and "The owner's choice" for the office; a ch
 as the rule carries no mark.
 The same card has a short field for **who pays you the rebates** (it starts as "Energize Delaware"):
 that name shows beside the amounts everywhere. It is plain text of 60 characters at most, with at
-least one letter or number; the signs < and > and characters that do not show are refused.
+least one letter or number; the signs < and > and characters that do not show are refused. It is
+saved as the owner types it, a generic name too ("The rebate program", for an owner paid by more
+than one program).
 
 Only the owner can save. The office reads the card. A choice takes effect at once on Jobs and on each
 job's page, for past and future jobs alike. A choice is saved only for a part on the card (or one
 saved before): nothing else posted to the form is kept. If the saved name cannot be read when the
-page loads, the card says so and offers nothing to save, so a stand-in name never replaces the
-owner's.
+page loads, the card says that in its own sentence ("The name of who pays you the rebates could not
+be read, so nothing can be saved here yet"), still shows the lines it did load, and offers no name
+field and no Save, so a stand-in name never replaces the owner's. A list that did not load is said
+apart: "The rebate lines did not load". On a phone, the answer to Save ("Saved. ..." or why it was
+refused) sits under the button when there is no room for a sentence beside it.
 
 ## Where it shows (owner and office only)
 
@@ -157,16 +186,29 @@ owner's.
   as paid by the program. The owner sets it to "Our own discount" on the card.
 - **A program rebate under "Sales".** Every line under "Sales" that takes money off is one row on the
   card. Setting it to "The program pays us this" would count every Sales bonus and coupon too.
+- **With Sales lines set to the program, a change order's Sales lines are read by what they fit,
+  not by their words.** A second bonus written on a change order is not counted when the proposal
+  has Sales work (it could be that work taken off), and a bonus taken back only in part, in other
+  words and at another amount than the bonus itself, is not read as taken back. Write a program
+  rebate under a rebate part in ServiceMinder and none of this applies.
+- **A rebate taken back is not matched to the rebate it takes back.** What the program pays is added
+  up for everything counted on the job: a line that adds money back under any rebate part takes that
+  much off, whichever rebate part gave it.
 
 ## For developers
 
 One place reads which lines are rebates the program pays, and adds them up: the database.
 
 - `supabase/migrations/20261223000001_rebate_revenue.sql`
-  - `serviceminder_rebate_line_reads` (server only): the rule, line by line.
+  - `serviceminder_rebate_line_reads` (server only): the rule, line by line. A change order's lines
+    are read with the rest of its family (`family`: what a proposal hangs on, followed up through
+    change orders and bundles).
   - `serviceminder_job_revenue` (owner and office): one row a job, beside `serviceminder_job_summary`
     and under its rules: `sold_total` (read from the summary itself), `program_rebates`, `sales_tax`,
-    `revenue`. The Jobs list and the job page read the same row, so they agree to the cent. It is a
+    `revenue`. What the program pays is added up for everything counted on a job and never goes
+    below zero for the jobs read together (a job alone, or the jobs tied by a proposal that hangs on
+    one and is counted on the other). The Jobs list and the job page read the same row, so they
+    agree to the cent. It is a
     view of its own, not new columns on the summary: Postgres lets no older migration take a column
     back off a view, so adding columns there would stop the earlier proposals migration from running
     again (the release rehearsal and the tests run it again), and nothing production has is altered.
@@ -193,9 +235,9 @@ proposal (`/jobs/[id]/proposal`) prints as before, since it never asks for the r
 
 Speed: `serviceminder_job_revenue` reads every counted line and every live job's proposals to answer
 for one job, since a change order's rebate may be counted on another job. Measured on a scratch
-database with 600 jobs, 720 proposals and about 8,400 lines: one job's row took 0.7 to 0.9 seconds
-with Postgres's `jit` setting on (its default), and about 0.1 seconds with it off. Nearly all of the
-difference is Postgres compiling the large query plan, not reading rows. The job page and Jobs pay
-that; the printed proposal does not. It has not been measured on the production database. If it is
-slow there, the first thing to try is `jit` off for the API's database role; the next is to keep the
-per-proposal amounts in a table of their own, filled when proposals are saved.
+database with 600 jobs, 720 proposals and about 7,400 lines, with Postgres's settings at their
+defaults: one job's row took 0.10 to 0.17 seconds, and all 600 rows about 0.15 seconds. The job page
+and Jobs pay that; the printed proposal does not. It has not been measured on the production
+database. If it is slow there, the first thing to try is Postgres's `jit` setting off for the API's
+database role (an earlier shape of this view spent most of its time compiling its query plan); the
+next is to keep the per-proposal amounts in a table of their own, filled when proposals are saved.
