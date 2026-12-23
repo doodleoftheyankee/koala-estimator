@@ -133,6 +133,11 @@ describe('the result', () => {
     expect(check(quote([ATTIC], { linesRead: false, lines: [], customerPays: null })).reasons[0]!.code).toBe('lines_not_read');
     expect(check(quote([ATTIC], { originalMissing: 555 })).reasons[0]!.code).toBe('original_missing');
   });
+  it('can’t tell while the program’s part waits for another quote’s lines', () => {
+    const c = check(quote([ATTIC], { programPays: null, waitsFor: 70020 }));
+    expect([c.result, c.received, c.left, c.why]).toEqual(['unknown', null, null, 'What the rebate program pays depends on quote 70020, and Koala does not have its lines.']);
+    expect(totalsOf(markReplaced([c]))).toMatchObject({ with_rebates: { quotes: 1, unknown: 1, received: 0 }, reasons: [{ code: 'rebate_not_known', quotes: 1 }] });
+  });
   it('an extra Koala has no cost for is out on both sides, and said', () => {
     const c = check(quote([ATTIC, line(1, 'Attic-Hatch Master', 'Hatch cover', 350), line(2, 'Sales', 'Bonus', -200)]));
     expect([c.received, c.leftOutPrice, c.compared]).toEqual([3150, 350, 2800]);

@@ -9,7 +9,8 @@ Koala never writes to ServiceMinder.
 
 - **You receive**: what the customer pays before sales tax, plus the rebates the program pays. The
   program's part comes from the one SQL rule in [rebate-revenue.md](rebate-revenue.md)
-  (`serviceminder_rebate_line_reads`), with the owner's choices on Rebate programs.
+  (`serviceminder_rebate_line_reads`), with the owner's choices on Rebate programs. While that rule
+  waits for the lines of another quote, the program's part is not known and Koala can't tell yet.
 - **For the work checked**: what you receive, less the price of the extras Koala has no cost for. The
   same as what you receive when there are none. Shown apart, with the dollars of extras left out.
 - **Job cost**: materials, crew hours, driving, truck and disposal. Nothing else.

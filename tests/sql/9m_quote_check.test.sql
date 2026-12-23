@@ -206,6 +206,27 @@ begin
   end;
 end $$;
 
+-- A rebate a change order takes back can depend on another proposal of the same job (the office's "also
+-- accepted" one) that Koala has not the lines of: what the program pays is then not known here either,
+-- and the quote says which proposal it waits for. (Put back in one step.)
+do $$
+declare o text := current_setting('px.owner'); q jsonb;
+begin
+  begin
+    update serviceminder_proposals set contact_id = 'QC-701' where id = 681009;
+    perform pg_temp.use('QC01', 681001);
+    perform pg_temp.use('QC01', 681009);
+    update serviceminder_proposals set lines_read = false, total = null where id = 681009;
+    perform pg_temp.as_user(o);
+    assert (select r.revenue is null and r.program_rebates is null from serviceminder_job_revenue(array[pg_temp.job_of('QC01')]) r) is true, 'the job''s own revenue is not known';
+    q := pg_temp.quotes(o);
+    assert q#>>'{681001,waits_for}' = '681009' and q#>'{681001,program_pays}' = 'null', 'not known, never a figure: ' || coalesce(q#>>'{681001,program_pays}', '-') || ' / ' || coalesce(q#>>'{681001,waits_for}', '-');
+    assert q#>'{681002,waits_for}' = 'null' and (q#>>'{681002,program_pays}')::numeric = 2600, 'the others are as they were';
+    raise exception using errcode = 'P0777';
+  exception when sqlstate 'P0777' then null;
+  end;
+end $$;
+
 -- 1. Nobody else.
 do $$
 declare w text; t text;

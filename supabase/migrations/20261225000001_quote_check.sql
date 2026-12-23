@@ -140,14 +140,15 @@ with recursive p as materialized (
 ), mine as materialized (
   select m.* from member m where (m.quote in (select g.id from page g)) is true
 ), reads as materialized (
-  select r.proposal_id, r.line_no, r.reads_as, r.amount
+  select r.proposal_id, r.line_no, r.reads_as, r.amount, r.waits_for
     from serviceminder_rebate_line_reads(coalesce((select array_agg(m.id) from mine m where m.counted), '{}'::bigint[])) r
 ), money as (
   select m.quote, bool_and(q.lines_read and q.total is not null) as lines_read, sum(q.total) as total, sum(coalesce(q.tax, 0)) as tax, sum(coalesce(q.service_price, 0)) as service_price
     from mine m join p q on q.id = m.id where m.counted group by m.quote
 ), pays as (
-  select m.quote, greatest(sum(r.amount), 0) as program
-    from reads r join mine m on m.id = r.proposal_id where r.reads_as in ('program', 'reversal') group by m.quote
+  -- waits_for: a rebate line that cannot be read before another proposal's lines are: the program's part is not known.
+  select m.quote, greatest(sum(r.amount) filter (where r.reads_as in ('program', 'reversal')), 0) as program, min(r.waits_for) as waits_for
+    from reads r join mine m on m.id = r.proposal_id group by m.quote
 ), lines as (
   select m.quote,
          jsonb_agg(jsonb_build_object('proposal_id', l.proposal_id, 'line_no', l.line_no, 'line_id', l.line_id, 'part', coalesce(l.part_name, ''), 'description', l.description,
@@ -172,7 +173,7 @@ select jsonb_build_object(
       'id', g.id, 'customer', g.customer_name, 'contact_id', g.contact_id,
       'address', nullif(concat_ws(', ', nullif(btrim(g.street), ''), nullif(btrim(g.street2), ''), nullif(btrim(g.city), '')), ''),
       'date', g.dated, 'status', g.status, 'accepted_on', g.accepted_on, 'is_open', g.is_open, 'title', g.title,
-      'customer_pays', case when mo.lines_read then mo.total end, 'tax', mo.tax, 'program_pays', coalesce(pa.program, 0), 'service_price', mo.service_price, 'lines_read', mo.lines_read,
+      'customer_pays', case when mo.lines_read then mo.total end, 'tax', mo.tax, 'program_pays', case when pa.waits_for is null then coalesce(pa.program, 0) end, 'waits_for', pa.waits_for, 'service_price', mo.service_price, 'lines_read', mo.lines_read,
       -- What it hangs on, when that is not counted here: not Koala's to read, or not accepted yet.
       'original_missing', case when g.change_order_for is not null and not exists (select 1 from hangs x where x.id = g.id) then g.change_order_for end,
       'bundled_with', case when g.change_order_for is null and not exists (select 1 from hangs x where x.id = g.id and exists (select 1 from member m where m.id = x.at and m.quote = g.id)) then g.bundle_with end,

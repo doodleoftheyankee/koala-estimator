@@ -38,7 +38,9 @@ export interface QuoteInput {
   /** What the customer pays, tax in; null while ServiceMinder's lines are not read. */
   customerPays: number | null;
   tax: number;
-  programPays: number;
+  /** null while it depends on a proposal whose lines Koala does not have (waitsFor). */
+  programPays: number | null;
+  waitsFor?: number | null;
   servicePrice: number;
   linesRead: boolean;
   /** A change order whose original Koala does not have. */
@@ -176,6 +178,7 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   };
   if (q.originalMissing !== null) say({ code: 'original_missing', text: `This is a change order, and Koala does not have the quote it changes (${q.originalMissing}).` });
   if (!q.linesRead || q.customerPays === null) say({ code: 'lines_not_read', text: 'ServiceMinder has not sent all the lines of this quote yet.' });
+  if (q.programPays === null) say({ code: 'rebate_not_known', text: `What the rebate program pays depends on quote ${q.waitsFor ?? 'another quote'}, and Koala does not have its lines.` });
   // A line's reason, away from the line: with its part's name, and how many lines it holds for.
   const stuck = lines.flatMap((l) => (l.problem ? [{ code: l.problem.code, text: l.problem.text, part: l.line.part.trim() || 'A line with no part name' }] : []));
   const alike = (a: (typeof stuck)[number], b: (typeof stuck)[number]) => a.code === b.code && a.text === b.text && partKey(a.part) === partKey(b.part);
@@ -192,7 +195,7 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   const extras = new Map<string, number>();
   for (const l of lines) if (l.role === 'left_out' || l.role === 'extra_off') extras.set(partKey(l.line.part), (extras.get(partKey(l.line.part)) ?? 0) + cents(l.line.total));
   const leftOut = [...extras.values()].reduce((a, c) => a + Math.max(0, c), 0);
-  const received = q.customerPays === null ? null : cents(q.customerPays) - cents(q.tax) + cents(q.programPays);
+  const received = q.customerPays === null || q.programPays === null ? null : cents(q.customerPays) - cents(q.tax) + cents(q.programPays);
   const compared = received === null ? null : received - leftOut;
   const cost = reasons.length ? null : coster.job(costed);
   const left = cost && compared !== null ? compared - cents(cost.total) : null;

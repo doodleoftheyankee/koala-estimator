@@ -62,6 +62,7 @@ export type ProblemCode =
   | 'not_in_pricing'
   | 'lines_not_read'
   | 'original_missing'
+  | 'rebate_not_known'
   | 'nothing_to_check';
 
 export interface Problem {

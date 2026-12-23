@@ -22,7 +22,7 @@ const reviewOf = (r: { note: string | null; left_out: boolean; reason: string | 
 const quoteRow = z
   .object({
     id: z.number(), customer: text, contact_id: text, address: text, date: text, status: text, accepted_on: text, is_open: z.boolean(), title: text,
-    customer_pays: maybe, tax: num, program_pays: num, service_price: num, lines_read: z.boolean(), original_missing: maybe, bundled_with: maybe,
+    customer_pays: maybe, tax: num, program_pays: maybe, waits_for: maybe.optional(), service_price: num, lines_read: z.boolean(), original_missing: maybe, bundled_with: maybe,
     members: z.array(z.object({ id: z.number(), via: z.enum(['change_order', 'bundled']), counted: z.boolean(), title: text, review: z.object({ note: text, left_out: z.boolean(), reason: text }).nullable() })),
     lines: z.array(
       z.object({
@@ -36,7 +36,7 @@ const quoteRow = z
   .transform(
     (q): QuoteInput => ({
       id: q.id, customer: q.customer, contactId: q.contact_id, address: q.address, date: q.date, statusText: q.status, acceptedOn: q.accepted_on, open: q.is_open, title: q.title,
-      customerPays: q.customer_pays, tax: q.tax, programPays: q.program_pays, servicePrice: q.service_price, linesRead: q.lines_read, originalMissing: q.original_missing, bundledWith: q.bundled_with,
+      customerPays: q.customer_pays, tax: q.tax, programPays: q.program_pays, waitsFor: q.waits_for ?? null, servicePrice: q.service_price, linesRead: q.lines_read, originalMissing: q.original_missing, bundledWith: q.bundled_with,
       members: q.members.map((m) => ({ ...m, review: reviewOf(m.review) })),
       lines: q.lines.map((l) => ({ proposalId: l.proposal_id, lineNo: l.line_no, lineId: l.line_id, part: l.part, description: l.description, notes: l.notes, quantity: l.quantity, total: l.total, reads: l.reads, changeOrder: l.change_order })),
       corrections: q.corrections.map((c) => ({ proposalId: c.proposal_id, lineKey: c.line_key, wordsHash: c.words_hash, size: c.size, unit: c.unit, addedR: c.added_r, inches: c.inches })),

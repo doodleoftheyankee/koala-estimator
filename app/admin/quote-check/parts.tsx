@@ -36,6 +36,7 @@ const REASONS: Record<ProblemCode, string> = {
   not_in_pricing: 'Pricing has no cost for the work',
   lines_not_read: 'ServiceMinder has not sent the lines yet',
   original_missing: 'A change order whose quote Koala does not have',
+  rebate_not_known: 'A rebate depends on a quote whose lines Koala does not have',
   nothing_to_check: 'Nothing on it is work Koala has a cost for',
 };
 

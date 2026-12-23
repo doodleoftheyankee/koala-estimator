@@ -66,6 +66,9 @@ export function markReplaced(quotes: readonly CheckedQuote[]): ListedQuote[] {
   return quotes.map((q) => ({ ...q, replacedBy: by.get(q.id) ?? null }));
 }
 
+/** A rebate not known yet is a rebate all the same. */
+const withRebates = (q: CheckedQuote) => q.programPays === null || q.programPays > 0;
+
 export function totalsOf(rows: readonly ListedQuote[]): Totals {
   const counted = rows.filter((q) => !q.review?.leftOut && q.replacedBy === null);
   const row = (qs: readonly ListedQuote[]): TotalRow => {
@@ -85,8 +88,8 @@ export function totalsOf(rows: readonly ListedQuote[]): Totals {
     sold: row(counted.filter((q) => q.sale === 'sold')),
     open: row(counted.filter((q) => q.sale === 'open')),
     not_sold: row(counted.filter((q) => q.sale === 'not_sold')),
-    with_rebates: row(counted.filter((q) => q.programPays > 0)),
-    without_rebates: row(counted.filter((q) => !(q.programPays > 0))),
+    with_rebates: row(counted.filter(withRebates)),
+    without_rebates: row(counted.filter((q) => !withRebates(q))),
     leftOut: rows.filter((q) => q.review?.leftOut).length,
     replaced: rows.filter((q) => !q.review?.leftOut && q.replacedBy !== null).length,
     joinedLeftOut: counted.filter((q) => q.joinedLeftOut.length > 0).length,
