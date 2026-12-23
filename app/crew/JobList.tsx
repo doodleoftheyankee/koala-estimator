@@ -130,9 +130,9 @@ export function JobList({
       ) : null}
 
       {/* What to load at the shop for today's and tomorrow's jobs and booked installs, at the top (works with no signal). */}
-      {show.loadList && works ? (
+      {show.loadList ? (
         <div className="px-3 pt-4">
-          <LoadList ownerId={profile.userId} jobs={jobs} appointments={booked} today={today} online={online} onOpen={onOpen} />
+          <LoadList ownerId={profile.userId} jobs={jobs} appointments={booked} today={today} online={online} onOpen={onOpen} readOnly={!works} />
         </div>
       ) : null}
 

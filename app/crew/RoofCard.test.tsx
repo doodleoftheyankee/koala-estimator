@@ -14,6 +14,8 @@ const CARD: RoofCard = {
   stamp: 's',
   address: '4 Gable Test Ln, Newark, DE 19711, USA',
   photoMonth: 'Jun 2023',
+  photo: true,
+  leftOut: false,
   figures: { atticFloorSqft: 1450, roofSqft: 2480, pitches: ['6/12', '4/12'], faces: 5, eaveFt: 120, ridgeFt: 45, rakeFt: 80, stories: 2 },
   confidence: { level: 'check', label: 'Check', bandPct: 10, reasons: ['Medium-detail photo: check the pitch on site.'] },
   house: { checked: false, by: null, found: false },
@@ -42,6 +44,14 @@ describe('the Roof card', () => {
     expect(t).toContain('Attic floor Not known');
     expect(t).toContain('The photo of this roof is not on this phone.');
     expect(t).toContain('The date of the photo is not known.');
+  });
+
+  it('says what the striped parts of the picture are, and never calls a drawing a photo', () => {
+    expect(text(view({}))).not.toContain('striped');
+    const html = view({ saved: { ...SAVED, card: { ...CARD, photo: false, leftOut: true } } });
+    expect(text(html)).toContain('The striped parts are not counted in the attic floor.');
+    expect(html).toContain('alt="Drawing of the roof outline of the house"');
+    expect(html).not.toContain('Satellite photo of the house');
   });
 
   it('says who checked the house', () => {

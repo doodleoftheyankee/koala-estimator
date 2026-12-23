@@ -173,13 +173,13 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     check((await pg.getByTestId('look-only').innerText()) === 'You are looking at the crew app. Only the crew and the office start jobs and enter actuals.', 'the list says they are looking only');
     await pg.getByRole('button', { name: /Rooftest Othercrew/ }).first().waitFor({ timeout: 20000 });
     check((await pg.getByRole('button', { name: /Rooftest Saved/ }).count()) >= 1 && (await pg.getByRole('button', { name: /Rooftest Othercrew/ }).count()) >= 1, "an estimator sees every crew's jobs, as the office does");
-    check((await pg.getByRole('heading', { name: /Load list/ }).count()) === 0, 'with no Load list to tick');
+    check((await pg.getByTestId('load-list').innerText()).includes('Ladders') && (await pg.getByRole('checkbox').count()) === 0, 'and reads the Load list, with no box to tick');
     await pg.getByRole('button', { name: /Rooftest Saved/ }).first().click();
     const roof = pg.getByTestId('sheet-roof');
     await roof.locator('[data-testid=roof-figures]').waitFor({ timeout: 30000 });
     await pg.getByTestId('work-order').waitFor();
     check((await pg.getByRole('button', { name: /^(Start|Start job|Complete|Complete job|Undo start)$/ }).count()) === 0, 'no Start, Complete or Undo start on the job');
-    check((await pg.getByRole('checkbox').count()) === 0, 'no box to tick, on the work order or the truck');
+    check((await pg.getByRole('checkbox').count()) === 0 && (await pg.getByTestId('load-truck').innerText()).includes('Ladders'), 'no box to tick, on the work order or the truck, which still says what to bring');
     check((await pg.getByTestId('look-only').count()) === 1, 'the job says they are looking only');
     check((await pg.locator('fieldset:disabled').count()) >= 1 && (await pg.locator('input:enabled, textarea:enabled').count()) === 0, 'the actuals are shut: nothing can be typed');
     check((await pg.getByRole('link', { name: /Blower door/ }).count()) === 0, 'no blower door reading to save to the job');
@@ -374,6 +374,11 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     await pg.locator('[data-dock]').waitFor({ timeout: 30000 });
     check(new URL(pg.url()).pathname === '/field/roof' && (await pg.getByText('12 Elkton Rd, Newark, DE 19711, USA').count()) >= 1, 'the Roof lookup tool opens on that lookup');
     check(paid().length === was, 'without a new lookup');
+    // Looked up again there: the job's card follows the newer lookup.
+    const again = await c.request.post(BASE + '/api/roof', { data: { address: '12 Elkton Rd, Newark, DE 19711, USA', fresh: true } });
+    const newer = (await again.json()).lookupId;
+    const now = await (await crew.c.request.post(`${BASE}/api/crew/jobs/${job[1]}/roof`, { data: {} })).json();
+    check(again.ok() && newer !== shown && now.card?.lookupId === newer, "looked up again with the tool, the job's card follows the newer lookup");
     await c.close();
   }
 

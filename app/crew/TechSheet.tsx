@@ -133,7 +133,7 @@ export function TechSheetView({
       {priced ? <SoldScopeCard lines={job.soldScope ?? []} prices={job.soldPrices} today={today} summary /> : null}
       {!priced && hasSoldScope(job) ? <PricesLater /> : null}
       {job.signedQuote ? <SignedPriceCard quote={job.signedQuote} title={priced ? 'Koala quote' : undefined} /> : null}
-      <TruckCard load={readOnly ? { ...load, tickable: false } : load} dayTicks={dayTicks} equipment={equipment} today={today} onToggle={onToggleLoad} />
+      <TruckCard load={load} dayTicks={readOnly ? {} : dayTicks} equipment={equipment} today={today} onToggle={readOnly ? undefined : onToggleLoad} />
     </div>
   );
   const work = (
@@ -333,7 +333,8 @@ export function TruckCard({
   dayTicks: Ticks;
   equipment: readonly EquipmentLine[];
   today: string;
-  onToggle: (line: LoadLine | EquipmentLine) => void;
+  /** None for someone who looks only: no boxes. */
+  onToggle?: (line: LoadLine | EquipmentLine) => void;
 }) {
   const day = load.date ? dayLabel(load.date, today) : null;
   // "today" and "tomorrow" read better mid-sentence; a date stays as it is.
@@ -345,7 +346,7 @@ export function TruckCard({
       : load.source === 'booking'
         ? `The parts the booking lists${load.partsDate ? ` for ${mid(dayLabel(load.partsDate, today))}` : ''}. The booking gives no amounts.`
         : load.tickable && load.date
-          ? `What the estimate calculated for this job, rounded up to whole units. A tick here is the Load list's tick for ${dayWord}.`
+          ? `What the estimate calculated for this job, rounded up to whole units.${onToggle ? ` A tick here is the Load list's tick for ${dayWord}.` : ''}`
           : load.date
             ? `Loaded on ${dayLabel(load.date, today)}, the job's first day.`
             : 'What the estimate calculated for this job, rounded up to whole units.';
@@ -364,7 +365,7 @@ export function TruckCard({
           <ul className="mt-3 divide-y divide-line overflow-hidden rounded-control border-[length:var(--bw)] border-solid border-edge">
             {load.lines.map(({ line, day }) =>
               day ? (
-                <CheckRow key={line.key} checked={isTicked(dayTicks, day)} onToggle={() => onToggle(day)}>
+                <CheckRow key={line.key} checked={isTicked(dayTicks, day)} onToggle={onToggle && (() => onToggle(day))}>
                   <TruckLine line={line} day={day} dayTicks={dayTicks} />
                 </CheckRow>
               ) : (
@@ -409,7 +410,7 @@ export function TruckCard({
           <SignLabel as="h3">Always bring</SignLabel>
           <ul className="mt-2 divide-y divide-line overflow-hidden rounded-control border-[length:var(--bw)] border-solid border-edge">
             {equipment.map((e) => (
-              <CheckRow key={e.key} checked={isTicked(dayTicks, e)} onToggle={() => onToggle(e)}>
+              <CheckRow key={e.key} checked={isTicked(dayTicks, e)} onToggle={onToggle && (() => onToggle(e))}>
                 {/* A long word ("Respirators/goggles/gloves/Tyvek/booties", a long street) wraps, never cut off by the list's rounded edge. */}
                 <span className="block min-w-0 text-[17px] leading-snug font-bold text-ink [overflow-wrap:anywhere]" data-equipment>
                   {e.text}

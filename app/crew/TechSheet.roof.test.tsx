@@ -62,7 +62,11 @@ describe('the tech sheet', () => {
 
   it('for someone who looks only (an estimator) has no box to tick, on the work order or the truck', () => {
     expect(render()).toContain('role="checkbox"');
-    const html = render({ readOnly: true });
+    const equipment = [{ key: 'bring:ladders', text: 'Ladders' }];
+    const html = render({ readOnly: true, equipment });
+    // What the crew loads is all there to read, the always-bring list too; nothing says to tick.
+    expect(html).toContain('Ladders');
+    expect(html).not.toMatch(/A tick here|Loaded on Today/);
     expect(html).not.toContain('role="checkbox"');
     expect(html).not.toContain('Tick each item');
     expect(html).toContain('data-testid="work-order"');

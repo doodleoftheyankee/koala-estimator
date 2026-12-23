@@ -1,7 +1,7 @@
 // The crew app (/crew) by role. Every staff role opens it (the owner's request, Dec 2026):
 //   - a crew: its own crew's jobs, to do the work (start, complete, actuals, the lists' ticks);
 //   - the owner and the office: every crew's jobs, and they may do the same, as before;
-//   - an estimator: every crew's jobs, to look only. No Start, no Complete, no actuals, no ticks, no
+//   - an estimator: every crew's jobs, to look only. No Start, no Complete, no actuals, no boxes to tick on the lists, no
 //     blower door reading saved to a job. The screens show none of those, and the server refuses an
 //     estimator's start, complete and actuals (app/api/crew, crew_set_job_status, sync_job_actuals).
 // Nobody sees Koala's costs, margins or crew pay in the crew app: it has none. Pure.

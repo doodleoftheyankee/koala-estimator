@@ -124,7 +124,7 @@ function RoofFacts({ card, picture, canOpenTool }: { card: RoofCard; picture: st
         // eslint-disable-next-line @next/next/no-img-element -- a picture kept on the phone (a data: URL), shown with no signal
         <img
           src={picture}
-          alt="Satellite photo of the house with the roof outline drawn on it"
+          alt={card.photo ? 'Satellite photo of the house with the roof outline drawn on it' : 'Drawing of the roof outline of the house'}
           width={640}
           height={640}
           className="mt-3 block aspect-square w-full max-w-[26rem] rounded-control border-[length:var(--bw)] border-solid border-line object-cover"
@@ -133,6 +133,7 @@ function RoofFacts({ card, picture, canOpenTool }: { card: RoofCard; picture: st
       ) : (
         <p className="mt-3 text-[15px] leading-snug font-medium text-ink-2">The photo of this roof is not on this phone.</p>
       )}
+      {picture && card.leftOut ? <p className="mt-2 text-[15px] leading-snug font-medium text-ink-2">The striped parts are not counted in the attic floor.</p> : null}
       <dl className="mt-3 divide-y divide-line border-t border-solid border-line" data-testid="roof-figures">
         <Fact label="Attic floor">{sqft(f.atticFloorSqft)}</Fact>
         <Fact label="Roof surface">{sqft(f.roofSqft)}</Fact>
