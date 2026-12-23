@@ -114,6 +114,8 @@ begin
   assert jsonb_array_length(q#>'{681002,lines}') = 14 and not (q#>'{681002,lines}') @> '[{"proposal_id": 681005}]', 'its lines are those counted';
   assert (q#>'{681002,lines}') @> '[{"line_no": 7, "part": "Air Seal Rebate", "reads": "program", "change_order": false}, {"proposal_id": 681004, "line_no": 1, "reads": "reversal", "change_order": true}]',
     'each line says how it reads for revenue';
+  assert (q#>'{681002,lines}') @> '[{"line_no": 11, "part": "Sales", "reads": "program"}, {"line_no": 4, "part": "Sales", "reads": null}]' and r.program_rebates = 2600.00,
+    'the bonus rebate under Sales is the program''s here too, by the same rule; Sales work is not';
   assert (q#>>'{681009,customer_pays}')::numeric = 2200.00 and jsonb_array_length(q#>'{681009,lines}') = 2, 'bundled, both accepted: one quote';
   assert (q#>>'{681011,customer_pays}')::numeric = 1500.00 and q#>>'{681012,bundled_with}' = '681011', 'bundled, open: each on its own, and said';
   assert q#>>'{681020,original_missing}' = '681999' and q#>>'{681001,original_missing}' is null, 'a change order whose original Koala does not have says so';

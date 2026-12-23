@@ -6960,6 +6960,148 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   noConsoleErrors('rebate revenue');
 }
 
+step('quote check: the owner alone sees what each ServiceMinder quote leaves after job costs; a typed size, a note, Leave out, its own settings; nothing else moves');
+{
+  // Four more made-up quotes, taken away again at the end of the step.
+  const q = (s) => `'${s.replace(/'/g, "''")}'`;
+  const addQuote = (id, name, days, accepted, lines) => {
+    psql(
+      `insert into serviceminder_proposals (id, contact_id, customer_name, street, city, state, zip, proposal_date, status, accepted_on, is_open, title, service_price, tax, total, lines_read, head_hash, lines_hash)
+       values (${id}, 'QX${id}', ${q(name)}, '${id - 79000} Invented Way', 'Testville', 'DE', '19700', current_date - ${days}, '${accepted ? 'Accepted' : 'Open'}', ${accepted ? 'current_date' : 'null'}, ${!accepted}, 'Insulation', 0, 0, ${lines.reduce((a, l) => a + l[2], 0)}, true, md5('${id}'), md5('${id}'))`,
+    );
+    lines.forEach(([part, words, total], i) =>
+      psql(`insert into serviceminder_proposal_lines (proposal_id, line_no, line_id, part_name, description, quantity, unit_price, line_total) values (${id}, ${i}, ${id * 10 + i}, ${q(part)}, ${q(words)}, 1, ${total}, ${total})`),
+    );
+  };
+  addQuote(79001, 'Morgan Example', 1, true, [['Fiberglass', 'Install fiberglass blown-in insulation to achieve up to R-49. Adding on average R-30 to existing. 1320SqFt total', 4100], ['R-30 Rebate', '', -1100], ['Attic-Hatch Master', 'Hatch cover', 200]]);
+  addQuote(79002, 'Riley Pretend', 2, false, [['Insulation Removal and Disposal', 'Remove and dispose of the old insulation 1380SQFT', 1200]]);
+  addQuote(79003, 'Avery Madeup', 3, false, [['Closed Cell 2" LP', 'High pressure spray foam. Installed to basement rim joists 140LNFT', 600]]);
+  addQuote(79004, 'Jordan Testcase', 4, false, [['Cellulose', 'Adding R-30 to 382 SQFT of lower attic. Also adding R-30 to 1042SQFT', 2900]]);
+  // Everything that must not move: Pricing, estimates and their quotes, jobs, ServiceMinder's proposals.
+  const others = () =>
+    ['app_settings', 'crews', 'materials', 'coefficients', 'estimates', 'jobs', 'serviceminder_proposals', 'serviceminder_proposal_lines']
+      .map((t) => psql(`select coalesce(md5(string_agg(x::text, '|' order by x::text)), '-') from ${t} x`))
+      .join(',');
+  const before = others();
+  const flat = async (l) => (await l.innerText()).replace(/\s+/g, ' ');
+
+  await ap.goto(BASE + '/admin/pricing');
+  await ap.getByRole('link', { name: 'Quote check' }).first().click();
+  await ap.getByRole('heading', { name: 'Quote check', level: 1 }).waitFor();
+  const row = (id) => ap.locator(`li[data-quote="${id}"]`);
+  const total = (k) => ap.locator(`tr[data-total="${k}"]`);
+  check(has(await flat(row(79001)), ['Morgan Example', 'OK', 'Sold', 'You receive $4,100', 'Left $']), `a sold quote that leaves enough is OK, the rebate the program pays counted, the hatch cover left out: "${await flat(row(79001))}"`);
+  check(has(await flat(row(79002)), ['Riley Pretend', 'Below job cost', 'Open']), `a quote under its job cost: "${await flat(row(79002))}"`);
+  check(has(await flat(row(79003)), ['Avery Madeup', 'Low', 'Open']), `a quote that leaves less than the owner's share: "${await flat(row(79003))}"`);
+  check(has(await flat(row(79004)), ['Jordan Testcase', 'Can’t tell yet']) && !has(await flat(row(79004)), ['You receive']), `two sizes on a line: not guessed: "${await flat(row(79004))}"`);
+  check((await ap.getByTestId('overhead-note').innerText()) === 'Overhead is not included, so what is left still has to pay for rent, office, insurance and advertising.', 'overhead is said to be left out, by the totals');
+  check((await ap.getByTestId('guesses').locator('li').count()) > 0, 'the starting guesses in Pricing are listed by the totals');
+  const words = await ap.locator('main').innerText();
+  check(!/profit|break-?even|Koala[’']s price|minimum|margin|underbid|estimator/i.test(words), 'none of the dropped words, and nothing about a person');
+  await ap.screenshot({ path: SHOTS + 'quote-check-desktop.png', fullPage: true });
+
+  // One quote: every line, the words its size was read from, and the owner's own size.
+  await row(79004).getByRole('link').click();
+  await ap.getByRole('heading', { name: 'Jordan Testcase', level: 1 }).waitFor();
+  await ap.getByText('Type the right size').click();
+  await ap.getByLabel('Size', { exact: true }).fill('1424');
+  await ap.getByLabel('R-value added').fill('30');
+  await ap.getByRole('button', { name: 'Save my size' }).click();
+  await ap.getByText('Your size', { exact: true }).waitFor({ timeout: 15000 });
+  check(psql("select size || ':' || unit || ':' || added_r || ':' || (updated_by = '" + OWNER.id + "') from quote_check_lines where proposal_id = 79004").replace(/\.0+(?=:)/g, '') === '1424:sqft:30:true', "the size is kept in Koala, as the owner's");
+  check(psql(`select count(*) from audit_log where table_name = 'quote_check_lines' and actor_id = '${OWNER.id}'`) === '1', 'and audited');
+  await ap.reload();
+  check(!has(await flat(ap.locator('main')), ['Koala can’t tell yet.']) && has(await flat(ap.getByTestId('money')), ['The customer pays $2,900.00', 'Job cost $']), 'the quote is checked with the size the owner typed');
+  await ap.getByLabel('Note', { exact: true }).fill('Two attics, sizes added up.');
+  await ap.getByLabel('Leave out').check();
+  await ap.getByLabel('Why it is left out').fill('Test quote');
+  await ap.getByRole('button', { name: 'Save the note' }).click();
+  await ap.getByText('Saved. This quote is left out of the totals.').waitFor({ timeout: 15000 });
+  await ap.goto(BASE + '/admin/quote-check/79003');
+  check(has(await flat(ap.locator('main')), ['The quote says high pressure foam. Koala prices it at your kit cost.', '140 linear ft', 'Read from “140LNFT”']), 'high pressure foam in the words is noted; the length and its words are shown');
+  await ap.goto(BASE + '/admin/quote-check/79001');
+  const money = await flat(ap.getByTestId('money'));
+  check(has(money, ['The customer pays $3,200.00', 'Energize Delaware pays you $1,100.00', 'You receive $4,100.00', 'at $30 an hour', 'Job cost $', 'Left $']), `one quote's money: "${money}"`);
+  await ap.screenshot({ path: SHOTS + 'quote-check-one-desktop.png', fullPage: true });
+
+  // Back on the list: left out of the totals and marked. The filter and the settings.
+  await ap.goto(BASE + '/admin/quote-check');
+  check(has(await flat(row(79004)), ['Left out', 'Your note: Two attics, sizes added up.']) && has(await flat(ap.locator('main')), ['You left 1 quote out.']), 'the quote left out stays on the list, marked, and out of the totals');
+  const low = Number(await total('all').locator('td').nth(2).innerText());
+  await ap.getByRole('link', { name: 'Below job cost' }).click();
+  await ap.waitForURL(/result=below/);
+  await row(79001).waitFor({ state: 'detached' });
+  check((await row(79002).count()) === 1, 'the filter shows only the quotes below job cost');
+  await ap.goto(BASE + '/admin/quote-check');
+  await ap.getByLabel('Share left after job costs (%)').fill('70');
+  await ap.getByRole('button', { name: 'Save these numbers' }).click();
+  await ap.getByText('Saved. Every quote here is checked with these numbers. Pricing did not change.').waitFor({ timeout: 15000 });
+  await ap.reload();
+  check(has(await flat(row(79001)), ['Low']) && Number(await total('all').locator('td').nth(2).innerText()) > low, "with a share of 70 percent the OK quote is Low: the check follows its own settings");
+  await ap.getByLabel('Share left after job costs (%)').fill('40');
+  await ap.getByRole('button', { name: 'Save these numbers' }).click();
+  await waitForDb('select keep_share::float from quote_check_settings', '0.4', 'the owner puts it back to 40 percent');
+  check(others() === before, 'Pricing, estimates, jobs and the ServiceMinder proposals are exactly as they were');
+
+  // Download and the print view.
+  const file = await apx.request.get(BASE + '/admin/quote-check/download');
+  const csv = await file.text();
+  check(file.status() === 200 && /attachment; filename="quote-check-/.test(file.headers()['content-disposition'] ?? '') && /no-store/.test(file.headers()['cache-control'] ?? '') && has(csv, ['79001,', 'Riley Pretend', 'Below job cost', 'Left out: Test quote']), 'Download gives the period as a CSV file, never kept by a cache');
+  await ap.goto(BASE + '/admin/quote-check/print');
+  await ap.getByTestId('print-table').waitFor();
+  await ap.emulateMedia({ media: 'print' });
+  check(!(await ap.getByRole('button', { name: /Print/ }).isVisible()) && has(await flat(ap.getByTestId('print-table')), ['Morgan Example', 'Jordan Testcase']), 'the print view has every quote and none of the buttons');
+  await ap.screenshot({ path: SHOTS + 'quote-check-print.png', fullPage: true });
+  await ap.emulateMedia({ media: null });
+
+  // On a phone, light and dark.
+  for (const colorScheme of ['light', 'dark']) {
+    const qx = await browser.newContext({ ...phone, colorScheme });
+    await qx.addCookies([sessionCookie(OWNER)]);
+    const qp = await qx.newPage();
+    watchErrors(qp, 'OWNER-PHONE');
+    await qp.goto(BASE + '/admin/quote-check');
+    await qp.getByTestId('quotes').waitFor();
+    check(await fitsPhone(qp), `the list fits a 390 px phone (${colorScheme})`);
+    await qp.screenshot({ path: SHOTS + `quote-check-phone-${colorScheme}.png`, fullPage: true });
+    await qp.goto(BASE + '/admin/quote-check/79004');
+    await qp.getByText('Change your size').click();
+    check(await fitsPhone(qp), `one quote with its size form open fits too (${colorScheme})`);
+    await qp.screenshot({ path: SHOTS + `quote-check-one-phone-${colorScheme}.png`, fullPage: true });
+    await qx.close();
+  }
+
+  // Nobody else: not in their menu, not by its address, not the file, not the database.
+  for (const [who, user] of [['the office', OFFICE], ['an estimator', EST], ['a crew member', CREW]]) {
+    const nx = await browser.newContext();
+    await nx.addCookies([sessionCookie(user)]);
+    for (const path of ['', '/79001', '/print', '/download']) {
+      const r = await nx.request.get(BASE + '/admin/quote-check' + path, { maxRedirects: 0 });
+      const body = await r.text();
+      check(r.status() !== 200 && !/Morgan Example|Job cost/.test(body), `${who} cannot open /admin/quote-check${path} (${r.status()})`);
+    }
+    const np = await nx.newPage();
+    await np.goto(BASE + (user === CREW ? '/crew' : '/jobs'));
+    check((await np.locator('a[href*="quote-check"]').count()) === 0, `${who} has no Quote check in the menu`);
+    await nx.close();
+    const token = sign({ sub: user.id, role: 'authenticated', aud: 'authenticated' });
+    const headers = { apikey: 'anon', Authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    const rest = `http://localhost:${process.env.MOCK_PORT}/rest/v1/`;
+    const read = await (await fetch(rest + 'rpc/quote_check_read', { method: 'POST', headers, body: JSON.stringify({ p_from: null, p_through: null, p_limit: 1000, p_offset: 0, p_ids: null }) })).text();
+    check(!/Morgan|customer_pays/.test(read), `${who} reads no quote from the database (${read.slice(0, 80)})`);
+    for (const t of ['quote_check_settings', 'quote_check_lines', 'quote_check_quotes']) {
+      const got = await (await fetch(rest + t, { headers })).text();
+      check(got === '[]' || /42501/.test(got), `${who} reads nothing in ${t}`);
+    }
+  }
+
+  psql('delete from quote_check_lines where proposal_id between 79001 and 79004');
+  psql('delete from quote_check_quotes where id between 79001 and 79004');
+  psql('delete from serviceminder_proposal_lines where proposal_id between 79001 and 79004');
+  psql('delete from serviceminder_proposals where id between 79001 and 79004');
+  noConsoleErrors('quote check');
+}
+
 step('proposals: an install booked by hand: the office uses one with one tap (Remove and No proposal for this job undo it), and the next update keeps the choice');
 {
   const job = jobOf('90012');

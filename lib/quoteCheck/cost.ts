@@ -14,7 +14,7 @@ export const ACCESS = 'moderate' as const;
 export interface LineCost {
   sqft: number;
   materials: number;
-  /** "43 bags of Blown fiberglass bag"; null with no material (removal). */
+  /** "Blown fiberglass bag: 43 bags"; null with no material (removal). */
   materialText: string | null;
   hours: number;
   labor: number;
@@ -92,7 +92,7 @@ export function createCoster(bundle: PricingBundle, settings: QuoteCheckSettings
         cost: {
           sqft,
           materials: o.materialCost,
-          materialText: mat ? `${num(mat.qty, 1)} ${UNIT_WORDS[mat.unit ?? 'each']} of ${mat.description}` : null,
+          materialText: mat ? `${mat.description}: ${num(mat.qty, 1)} ${UNIT_WORDS[mat.unit ?? 'each']}` : null,
           hours: o.laborHours,
           labor: o.laborCost,
           disposal: o.disposalCost,

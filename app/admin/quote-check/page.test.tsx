@@ -1,0 +1,115 @@
+// The three Quote check pages as the owner reads them, on made-up quotes: each figure and result, the
+// words that must be there (overhead left out, today's costs, whose quotes), and the words the owner
+// dropped, which must appear nowhere. Another role reads nothing.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { seededBundle } from '@/lib/pricing/__fixtures__/seeded';
+import { checkQuote, type QuoteInput } from '@/lib/quoteCheck/check';
+import { createCoster } from '@/lib/quoteCheck/cost';
+import { markReplaced } from '@/lib/quoteCheck/totals';
+import { DEFAULT_SETTINGS } from '@/lib/quoteCheck/types';
+
+const state = vi.hoisted(() => ({ role: 'owner', loads: 0, quotes: [] as unknown[] }));
+vi.mock('server-only', () => ({}));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: () => {}, push: () => {} }),
+  usePathname: () => '/admin/quote-check',
+  notFound: () => {
+    throw new Error('not found');
+  },
+}));
+vi.mock('@/lib/server/auth', () => ({
+  getSessionProfile: async () => ({ role: state.role }),
+  requireRole: async (...roles: string[]) => {
+    if (!roles.includes(state.role)) throw new Error('no access');
+    return { role: state.role };
+  },
+}));
+vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({}) }));
+vi.mock('@/lib/proposals/data', () => ({ loadRebateName: async () => ({ payer: 'Energize Delaware' }) }));
+vi.mock('@/lib/quoteCheck/data', () => ({
+  readQuotes: async () => [],
+  loadQuotes: async (_db: unknown, want: { ids?: number[] }) => {
+    state.loads += 1;
+    const all = state.quotes as Array<{ id: number }>;
+    return { quotes: want.ids ? all.filter((q) => want.ids!.includes(q.id)) : all, settings: DEFAULT_SETTINGS, guesses: ['The price of Made-up foam on Pricing.'], error: null };
+  },
+}));
+
+const { default: ListPage } = await import('./page');
+const { default: OnePage } = await import('./[id]/page');
+const { default: PrintPage } = await import('./print/page');
+
+const quote = (id: number, over: Partial<QuoteInput>, lines: Array<[string, string, number, ('program' | 'own')?]>): QuoteInput => ({
+  id, customer: `Customer ${id}`, contactId: `C-${id}`, address: `${id} Made Up Lane`, date: '2026-12-01', statusText: 'Open', acceptedOn: null, open: true, title: null,
+  customerPays: lines.reduce((a, l) => a + l[2], 0), tax: 0, programPays: lines.reduce((a, l) => a - (l[3] === 'program' ? l[2] : 0), 0), servicePrice: 0, linesRead: true,
+  originalMissing: null, bundledWith: null, members: [], corrections: [], review: null,
+  lines: lines.map(([part, description, total, reads], i) => ({ proposalId: id, lineNo: i, lineId: i + 1, part, description, notes: null, quantity: 1, total, reads: reads ?? null, changeOrder: false })),
+  ...over,
+});
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
+const list = async (q: Record<string, string> = {}) => text(renderToStaticMarkup(await ListPage({ searchParams: Promise.resolve(q) })));
+const one = async (id: string) => text(renderToStaticMarkup(await OnePage({ params: Promise.resolve({ id }), searchParams: Promise.resolve({}) })));
+const print = async () => text(renderToStaticMarkup(await PrintPage({ searchParams: Promise.resolve({}) })));
+
+beforeEach(() => {
+  state.role = 'owner';
+  state.loads = 0;
+  const coster = createCoster(seededBundle, DEFAULT_SETTINGS);
+  state.quotes = markReplaced(
+    [
+      quote(1, {}, [['Fiberglass', 'Adding on average R-30 to existing. 1320SqFt total', 4100], ['R-30 Rebate', '', -1100, 'program'], ['Attic-Hatch Master', 'Hatch cover', 200]]),
+      quote(2, {}, [['Insulation Removal and Disposal', 'Remove the old insulation 1380SQFT', 1200]]),
+      quote(3, {}, [['Closed Cell 2" LP', 'High pressure spray foam. Installed to basement rim joists 140LNFT', 900]]),
+      quote(4, {}, [['Cellulose', 'Several attic areas', 900]]),
+    ].map((q) => checkQuote(q, coster)),
+  );
+});
+
+describe('the Quote check pages', () => {
+  it('list each quote with its result and what is left, and the totals over them', async () => {
+    const t = await list();
+    expect(t).toContain('Customer 2 Below job cost Open');
+    expect(t).toContain('You receive $4,100. Job cost $1,813. Left $2,287 (55.8%).');
+    expect(t).toContain('4 quotes checked. The dollars add up the 3 quotes Koala can tell.');
+    expect(t).toContain('$200 of extras Koala has no cost for');
+    expect(t).toContain('Overhead is not included, so what is left still has to pay for rent, office, insurance and advertising.');
+    expect(t).toContain('today’s costs in Koala');
+    expect(t).toContain('ServiceMinder does not tell Koala who wrote each one.');
+    expect(t).toContain('The price of Made-up foam on Pricing.');
+  });
+  it('show the filtered quotes only, the totals staying on the whole period', async () => {
+    const t = await list({ result: 'below' });
+    expect(t).toContain('1 quote, newest first.');
+    expect(t).not.toContain('Customer 1');
+    expect(t).toContain('4 quotes checked.');
+  });
+  it('one quote: the customer’s part, the program’s part, the job cost, what is left, and the words each size was read from', async () => {
+    const t = await one('1');
+    for (const s of ['The customer pays $3,200.00', 'Energize Delaware pays you $1,100.00', 'Extras Koala has no cost for Their price and their cost are both left out. -$200.00', 'You receive $4,100.00', 'at $30 an hour', 'Job cost $1,813.10', 'Left $2,286.90 (55.8%)', 'Read from “1320SqFt” and “', 'Blown fiberglass bag (~28 lb): 39 bags'])
+      expect(t).toContain(s);
+  });
+  it('one quote that says high pressure foam carries the note, and its rim joist height is said', async () => {
+    const t = await one('3');
+    expect(t).toContain('The quote says high pressure foam. Koala prices it at your kit cost.');
+    expect(t).toMatch(/rim joist.*1 ft/i);
+  });
+  it('the print view has the totals, the note and every quote', async () => {
+    const t = await print();
+    expect(t).toContain('Overhead is not included');
+    for (const id of [1, 2, 3, 4]) expect(t).toContain(`Customer ${id}`);
+  });
+  it('never use the words the owner dropped, nor a word about the person', async () => {
+    const all = [await list(), await one('1'), await one('2'), await one('4'), await print()].join(' ');
+    expect(all).not.toMatch(/profit|break-?even|Koala[’']s price|minimum|margin|underbid|estimator|too low/i);
+  });
+  it('are the owner’s alone: another role is turned away before anything is read', async () => {
+    for (const role of ['office', 'estimator', 'crew']) {
+      state.role = role;
+      await expect(list()).rejects.toThrow('no access');
+      await expect(one('1')).rejects.toThrow('no access');
+      await expect(print()).rejects.toThrow('no access');
+    }
+    expect(state.loads).toBe(0);
+  });
+});
