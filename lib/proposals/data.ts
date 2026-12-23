@@ -635,7 +635,10 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
 // ---------------------------------------------------------------------------
 
 export interface RebatePart {
-  /** The part's name as the choices are kept by (small letters, single spaces). */
+  /**
+   * What the choice is kept by: the part's name in small letters, single spaces. The part named "Sales"
+   * is two rows: "sales: rebate" (its lines that say "rebate": bonus rebates) and "sales" (the others).
+   */
   key: string;
   /** Its most usual spelling. */
   name: string;
@@ -648,8 +651,8 @@ export interface RebatePart {
    */
   addsOnly: boolean;
   /**
-   * The rule's answer: a part with "rebate" in its name is paid by the program, unless it is the part
-   * named "Sales" or its name says it is a fee.
+   * The rule's answer: a part with "rebate" in its name is paid by the program, and so is a Sales line
+   * that says "rebate", unless the name or the words say it is a fee.
    */
   defaultPaidBy: PaidBy;
   /** The owner's saved choice, or null when the rule decides. */
@@ -658,6 +661,8 @@ export interface RebatePart {
   paidBy: PaidBy;
 }
 
+/** Where a row stands: any part, then the bonus rebates under "Sales", then the other Sales lines. */
+const salesLast = (key: string) => (key === 'sales' ? 2 : key === 'sales: rebate' ? 1 : 0);
 const paidBy = z.enum(['program', 'own']);
 const rebatePartRow = z.object({
   part_key: z.string().min(1),
@@ -672,7 +677,7 @@ const rebatePartRow = z.object({
 /**
  * Each rebate or discount part Koala has seen on a ServiceMinder line that takes money off, and each
  * part with "rebate" in its name that a change order adds money under (the database function
- * serviceminder_rebate_parts; the owner and the office), by name with the part named "Sales" last,
+ * serviceminder_rebate_parts; the owner and the office), by name with the part named "Sales" last (its bonus rebates, then its other lines),
  * and who pays the rebates. A read that fails is said, never shown as an empty list, and the two
  * reads are kept apart: error is why the list did not load; payerError is why the saved name could
  * not be read (null: it was read, or none is saved yet). With a payerError the name here is only the
@@ -697,7 +702,7 @@ export async function loadRebateParts(db: Db): Promise<{ payer: string; payerErr
         choice: x.choice ?? null,
         paidBy: x.paid_by,
       }))
-      .sort((a, b) => Number(a.key === 'sales') - Number(b.key === 'sales') || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+      .sort((a, b) => salesLast(a.key) - salesLast(b.key) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
     return { payer, payerError, parts, error: null };
   } catch (e) {
     return { payer, payerError, parts: [], error: e instanceof Error ? e.message : String(e) };

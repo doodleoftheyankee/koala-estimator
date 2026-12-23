@@ -15,10 +15,12 @@ Until this change, Koala read the customer's total as the job's revenue, which l
 | Air Seal Rebate, R-30 Rebate, Rim Joist Rebate, Foundation Wall Rebate | -2,800.00 |
 | Sales: "Bonus Rebate (Valid Until 12/31)" | -700.00 |
 | **The customer pays** | **4,510.00** |
-| **Energize Delaware pays** | **2,800.00** |
-| **Job revenue** | **7,310.00** |
+| **Energize Delaware pays** (2,800.00 + 700.00) | **3,500.00** |
+| **Job revenue** | **8,010.00** |
 
-The 700.00 bonus is the business's own discount. Nobody pays it back, so it is not revenue.
+The program pays the 700.00 "Bonus Rebate" too (the owner's answer, 2026-12-23), though ServiceMinder
+writes it under "Sales". A coupon under "Sales" is the business's own discount: nobody pays it back, so
+it is not revenue.
 
 ## What counts as revenue
 
@@ -55,13 +57,18 @@ says so in one sentence: "This job's revenue is the price signed in Koala, so th
 
 The rule, until the owner says otherwise:
 
-- A line that takes money off whose **part name contains "rebate"** (in any letter case), and whose
-  part is not "Sales", is paid by the program: "Air Seal Rebate", "R-30 Rebate".
-- **Every other line that takes money off is the business's own discount**: a line under "Sales" (a
-  bonus, a coupon), a discount, a "20% Reduction".
-- One exception to the first: a part whose **name says it is a fee** (the word "fee" or "fees", as
-  in "Rebate Paperwork Fee") is a charge of the business's, not a rebate, though "rebate" is in its
-  name. A line that takes money off under it is a fee waived: the business's own.
+- A line that takes money off whose **part name contains "rebate"** (in any letter case) is paid by
+  the program: "Air Seal Rebate", "R-30 Rebate".
+- A line that takes money off under the part named **"Sales" whose words say "rebate"** is paid by
+  the program too: "Bonus Rebate", "25% Bonus Rebate", "Bonus Rebate (Valid until 12/31)". These are
+  the **bonus rebates**.
+- **Every other line that takes money off is the business's own discount**: any other line under
+  "Sales" (a coupon, a price cut, a "Holiday bonus" that does not say "rebate"), a discount, a "20%
+  Reduction".
+- One exception to the first two: a part whose **name says it is a fee** (the word "fee" or "fees", as
+  in "Rebate Paperwork Fee"), or a Sales line whose words do ("Rebate paperwork fee"), is a charge of
+  the business's, not a rebate, though it says "rebate". A line that takes money off for it is a fee
+  waived: the business's own.
 
 On a change order, each line is read with the other proposals counted with it: the proposal it
 changes, the proposals bundled with that one, their other change orders, and the job's other
@@ -110,20 +117,29 @@ proposal when the office added one ("Also accepted").
     (the same amount, or the same words). Any other line that adds money is **work added**: a
     change order that adds "Home Air Sealing" at +1,850.00 adds work, and a "Home Air Sealing" line
     at -370.00 written beside it is a rebate the program pays.
-- The lines under **"Sales"**, where work (the baffles at 60.00) and money (a bonus at -700.00) are
-  written side by side, are read with what is under Sales on those proposals:
+- A **bonus rebate under "Sales"** says what it is in its own words:
+  - One that takes money off counts whatever Sales work the proposal has. Only when its words are
+    exactly those of a line of Sales work on one of those proposals ("Baffles the rebate asks for")
+    is it that work taken off, and counts nothing.
+  - A Sales line that adds money takes a rebate back when it says "rebate" (and is no fee) and a
+    rebate was given among those proposals: "Bonus Rebate" at +700.00, or "Bonus rebate reduced" at
+    +300.00. So does one that does not say "rebate" when it is exactly the amount of a bonus rebate
+    there and says "bonus" ("Bonus taken back") or nothing at all.
+- The **other lines under "Sales"**, where work (the baffles at 60.00) and money (a coupon at -200.00)
+  are written side by side, are read with what is under Sales on those proposals:
   - A Sales line that takes money off is **never a rebate when there is Sales work it can be taking
-    off** (a Sales line that adds money there), whatever the owner chose for Sales lines: "Sales" at
-    -60.00, the baffles taken off. With no Sales work there, it follows the owner's choice, like any
-    Sales line.
+    off** (a Sales line that adds money there), whatever the owner chose for these lines: "Sales" at
+    -60.00, the baffles taken off. With no Sales work there, it follows the owner's choice for
+    the other Sales lines.
   - A Sales line that adds money is a **rebate taken back** only when the owner said the program
-    pays Sales lines and it fits a Sales line that takes money off there: the same amount, or the
-    same words ("Bonus Rebate (Valid Until 12/31)" at +700.00). Any other is Sales work added, and
-    counts nothing.
+    pays these lines and it fits one that takes money off there: the same amount, or the same words
+    ("Neighbor coupon" at +200.00). Any other is Sales work added, and counts nothing.
 
 On any other proposal, a line that adds money back under a rebate part does the same when that part
 takes money off on the whole there: "R-30 Rebate" at -1,100.00 with "R-30 Rebate" at +100.00 is
-1,000.00 from the program. A part that only adds money is nothing, whatever its name (a "Rebate
+1,000.00 from the program. Under "Sales", only a line that says "rebate" and has the amount or the
+words of a bonus rebate on that proposal does; any other is Sales work, whatever its words. A part that
+only adds money is nothing, whatever its name (a "Rebate
 Paperwork Fee" at +50.00 is a fee).
 
 What the program pays is **never below zero for everything counted on a job together**: the
@@ -138,8 +154,8 @@ an earlier day, the sold price counts it on that other job. Its rebate taken bac
 that job too, where its take-off is: that job shows "Rebate taken back: Energize Delaware pays
 less" with an amount below zero (never more than the other job gives), and the two jobs together
 give what the same proposals give on one job. Example: the sample on one job (4,510.00 from the
-customer, 2,800.00 from the program) and its change order on another (-950.00 from the customer,
--900.00 from the program) come to 3,560.00 + 1,900.00 = 5,460.00.
+customer, 3,500.00 from the program) and its change order on another (-950.00 from the customer,
+-900.00 from the program) come to 3,560.00 + 2,600.00 = 6,160.00.
 
 An option the customer did not choose counts nothing, as in the total. A line ServiceMinder marks
 internal counts as it does in the total.
@@ -154,10 +170,16 @@ take money off, and that the choice is for those lines only, never for the work 
 same part (work a change order adds or takes off under that part is still work). Before Koala has
 read a proposal with a rebate or a discount line there are no rows, and the card says that instead
 of pointing at rows; the office, who saves nothing here, reads "The owner says here which lines are
-which". The lines under the part named "Sales" are one row: "Sales lines (your own discounts)"
-(once the owner says the program pays them, the row reads "Sales lines", says that every Sales bonus
-and coupon is then counted as a rebate, and that on a change order a Sales line that takes money off
-is counted only when the proposal has no Sales work it could be taking off). Each row has one choice:
+which". The lines under the part named "Sales" are two rows, each switched on its own:
+
+- **Sales lines that say "rebate"**: the bonus rebates. It starts as "The program pays us this".
+- **Other Sales lines (your own discounts)**: a coupon, a price cut, a rebate fee waived ("Sales lines
+  (your own discounts)" while Koala has seen no bonus rebate). It starts as "Our own discount". Once
+  the owner says the program pays them, the row reads "Other Sales lines", says that every coupon and
+  price cut under Sales is then counted as a rebate, and that on a change order one of them is counted
+  only when the proposal has no Sales work it could be taking off.
+
+Each row has one choice:
 
 - **The program pays us this**: the line is added to the job's revenue.
 - **Our own discount**: it is not.
@@ -204,14 +226,14 @@ refused) sits under the button when there is no room for a sentence beside it.
   order's line that takes a rebate back says "Rebate taken back: Energize Delaware pays us less".
   Under the sold price, a small summary: Customer pays / Energize Delaware pays / Job revenue. The
   summary is hidden when the program pays nothing (revenue is the customer's total).
-- **A job's page, Costs**: Revenue and Gross margin use the job's revenue, with "Includes $2,800 that
-  Energize Delaware pays." under them. The revenue shows its cents when it has any ("$6,109.75"), so
+- **A job's page, Costs**: Revenue and Gross margin use the job's revenue, with "Includes $3,500 that
+  Energize Delaware pays." under them. The revenue shows its cents when it has any ("$6,809.75"), so
   it is the "Job revenue" of the Sold card and the Jobs figures to the cent, and the card's total
   cost plus its margin add up to it. Where the price carries sales tax, the card also says how
   much it leaves out ("Sales tax of $24.50 in the customer's price is left out: tax is not
   revenue."), so the customer's total, plus what the program pays, less the tax, is the revenue it
   shows.
-- **Jobs**: the row keeps the customer's price, with "+ $2,800 Energize Delaware" beside it. The
+- **Jobs**: the row keeps the customer's price, with "+ $3,500 Energize Delaware" beside it. The
   figures for open jobs count each job at its revenue and say so: "$12,400 signed work, $3,100 of it
   from Energize Delaware". Sales tax in a price is left out of signed work, and the note under the
   figures says so whenever a price carries tax. A row marked "Part only" counts the part of its
@@ -254,13 +276,20 @@ refused) sits under the button when there is no room for a sentence beside it.
   ServiceMinder and none of this applies.
 - **A part whose name says "rebate" but is the business's own.** A part named "Loyalty Rebate" starts
   as paid by the program. The owner sets it to "Our own discount" on the card.
-- **A program rebate under "Sales".** Every line under "Sales" that takes money off is one row on the
-  card. Setting it to "The program pays us this" would count every Sales bonus and coupon too.
-- **With Sales lines set to the program, a change order's Sales lines are read by what they fit,
-  not by their words.** A second bonus written on a change order is not counted when the proposal
-  has Sales work (it could be that work taken off), and a bonus taken back only in part, in other
-  words and at another amount than the bonus itself, is not read as taken back. Write a program
-  rebate under a rebate part in ServiceMinder and none of this applies.
+- **A program rebate under "Sales" that does not say "rebate".** "Winter bonus" at -700.00 is one of
+  the other Sales lines. Setting that row to "The program pays us this" would count every coupon and
+  price cut under Sales too. Write "rebate" in the line's words and it counts.
+- **Sales lines are told apart by the word "rebate", not by what they mean.** "Coupon in place of
+  the rebate" at -100.00 counts as a bonus rebate. And on a change order, Sales work whose words
+  mention a rebate ("Bath fan vent, needed for the rebate" at +140.00) is read as that much rebate
+  taken back when the job has a rebate. Leave the word out of such a line in ServiceMinder.
+- **A bonus rebate taken back in other words.** A change order's Sales line that says neither "rebate"
+  nor "bonus" ("Promotion ended" at +700.00), or that says only "bonus" at another amount than the
+  bonus rebate, is read as Sales work added.
+- **With the other Sales lines set to the program, a change order's are read by what they fit, not by
+  their words.** A second coupon written on a change order is not counted when the proposal has Sales
+  work (it could be that work taken off), and a coupon taken back only in part, in other words and at
+  another amount than the coupon itself, is not read as taken back.
 - **A charge with "rebate" in its name that does not say "fee".** A change order's line that adds
   money under a part with "rebate" in its name starts as a rebate taken back whenever the job has a
   rebate to take back (it is not matched to one line: what the program pays is added up for
@@ -286,6 +315,9 @@ One place reads which lines are rebates the program pays, and adds them up: the 
     it is read with: its family (what a proposal hangs on, followed up through change orders and
     bundles) and everything in scope on a job it is listed on (`serviceminder_job_tree`), so a job's
     two proposals read each other's work and rebates. Any other proposal's lines read by themselves.
+  - `serviceminder_rebate_line_key(part, words)`: what the owner's choice for a line is kept by. It is
+    the part's name in small letters; under "Sales" it is `sales: rebate` for a line that says "rebate"
+    and is no fee, and `sales` for any other. The one place those words are read.
   - `serviceminder_job_revenue(jobs)` (owner and office): one row for each job asked for, beside
     `serviceminder_job_summary` and under its rules: `sold_total` (read from the summary itself),
     `program_rebates`, `sales_tax`, `revenue`. What the program pays is added up for everything
@@ -302,7 +334,7 @@ One place reads which lines are rebates the program pays, and adds them up: the 
     office get rows, anyone else signed in gets none, the public cannot call them. All four are
     marked `stable` (they can write nothing).
   - `app_settings` key `rebate_revenue`: `{"payer": "Energize Delaware", "parts": {"<part name in
-    small letters>": "program" | "own"}}`. The owner writes it and the office reads it. A crew does
+    small letters>": "program" | "own"}}` (`sales: rebate` and `sales` for the two kinds of Sales line). The owner writes it and the office reads it. A crew does
     not read it, and neither does an estimator: the policy `app_settings_rebate_revenue_read`
     (restrictive, this row only) keeps it to the owner and the office, while an estimator reads every
     other setting as before.
@@ -315,7 +347,7 @@ One place reads which lines are rebates the program pays, and adds them up: the 
   step of `tests/e2e/run.mjs`.
 
 Release order: apply the migration before the app code goes live. The migration only adds (a setting
-row, one policy on that row, six functions), so the code on main runs the same with it applied. The
+row, one policy on that row, seven functions), so the code on main runs the same with it applied. The
 new code calls the new functions. Should the code go live first, nothing breaks: Jobs keeps
 each ServiceMinder price and counts what the customers pay, the job's page keeps its proposals and
 says the revenue could not be read, the Costs card shows "Not read", and the customer's printed
@@ -353,7 +385,8 @@ functions with 5,150 proposals and 60,300 lines.
 The owner's list is the one read that still looks at every proposal (it lists every part ever
 seen); it grows with the number of proposals, about 0.1 second for each 1,000 on that machine.
 `tests/sql/9l_rebate_revenue_speed.test.sql` builds that database and fails if any of the four takes
-2 seconds.
+2 seconds. It then adds 2,000 more change orders with lines under "Sales" and times the owner's list
+again: 0.7 seconds there, held to the same 2.
 
 It has not been measured on the production database (nothing here reads production). After the
 migration is applied there, and before the app code goes live, time one call of each as the owner:

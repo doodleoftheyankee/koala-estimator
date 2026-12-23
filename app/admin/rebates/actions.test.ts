@@ -92,7 +92,7 @@ describe('saving the rebate lines from ServiceMinder', () => {
     state.writes = 0;
     state.written = [];
     state.saved = { payer: 'Energize Delaware', parts: { 'old incentive': 'program' } };
-    state.parts = ['air seal rebate', 'r-30 rebate', 'sales'];
+    state.parts = ['air seal rebate', 'r-30 rebate', 'sales', 'sales: rebate'];
     state.partsError = null;
   });
 

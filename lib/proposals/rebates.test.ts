@@ -2,23 +2,23 @@
 // to once the database has read the lines (serviceminder_job_revenue: the rule itself and its sums are
 // pinned by tests/sql/9k_rebate_revenue.test.sql, on the same cases), when the screens show it, and the
 // owner's choices as they are saved. The owner's sample: the customer pays 4,510.00, Energize Delaware
-// pays 2,800.00, the job's revenue is 7,310.00. Made-up numbers only.
+// pays 3,500.00, the job's revenue is 8,010.00. Made-up numbers only.
 import { describe, expect, it } from 'vitest';
 import { costsRevenue, DEFAULT_PAYER, jobMoney, MAX_CHOICES, moneyUnread, parseRebateSettings, partKey, programLine, revenueRows, sentenceStart, validateRebateChoices } from './rebates';
 
 const row = (sold_total: number | null, program_rebates: number | null, sales_tax: number | null, revenue: number | null) => ({ sold_total, program_rebates, sales_tax, revenue });
 
 describe('jobMoney: what a job sold in ServiceMinder comes to', () => {
-  it("the owner's sample: the customer pays 4,510, the program pays 2,800, revenue 7,310", () => {
-    expect(jobMoney(row(4510, 2800, 0, 7310), null)).toEqual({ customerPays: 4510, programPays: 2800, salesTax: 0, revenue: 7310, partOnly: false });
+  it("the owner's sample: the customer pays 4,510, the program pays 3,500, revenue 8,010", () => {
+    expect(jobMoney(row(4510, 3500, 0, 8010), null)).toEqual({ customerPays: 4510, programPays: 3500, salesTax: 0, revenue: 8010, partOnly: false });
   });
 
-  it('a proposal with only a Sales bonus: nothing from the program, revenue is what the customer pays', () => {
+  it('a proposal with only a coupon of our own: nothing from the program, revenue is what the customer pays', () => {
     expect(jobMoney(row(1300, 0, 0, 1300), null)).toEqual({ customerPays: 1300, programPays: 0, salesTax: 0, revenue: 1300, partOnly: false });
   });
 
-  it('a change order that takes work off with its rebate reversed: 3,560 from the customer, 1,900 from the program', () => {
-    expect(jobMoney(row(3560, 1900, 0, 5460), null)).toMatchObject({ customerPays: 3560, programPays: 1900, revenue: 5460 });
+  it('a change order that takes work off with its rebate reversed: 3,560 from the customer, 2,600 from the program', () => {
+    expect(jobMoney(row(3560, 2600, 0, 6160), null)).toMatchObject({ customerPays: 3560, programPays: 2600, revenue: 6160 });
   });
 
   it('an internal line counts as it does in the total', () => {
@@ -26,7 +26,7 @@ describe('jobMoney: what a job sold in ServiceMinder comes to', () => {
   });
 
   it("a change order counted on another job than the proposal it changes: the rebate it takes back comes off here (below zero), so the two jobs together are right", () => {
-    // The proposal's job keeps 4,510 / 2,800 / 7,310; this one is the take-off (-1,850) with its rebate taken back (+900).
+    // The proposal's job keeps 4,510 / 3,500 / 8,010; this one is the take-off (-1,850) with its rebate taken back (+900).
     expect(jobMoney(row(-950, -900, 0, -1850), null)).toEqual({ customerPays: -950, programPays: -900, salesTax: 0, revenue: -1850, partOnly: false });
     expect(jobMoney({ sold_total: -950, program_rebates: -900, sales_tax: 0 }, null).revenue).toBe(-1850);
   });
@@ -37,7 +37,7 @@ describe('jobMoney: what a job sold in ServiceMinder comes to', () => {
 
   it('an unknown total: no number at all, whatever else the row says', () => {
     expect(jobMoney(row(null, null, null, null), null)).toEqual({ customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false });
-    expect(jobMoney(row(null, 2800, 0, 2800), null)).toEqual({ customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false });
+    expect(jobMoney(row(null, 3500, 0, 3500), null)).toEqual({ customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false });
     expect(jobMoney(null, null).revenue).toBeNull();
   });
 
@@ -46,7 +46,7 @@ describe('jobMoney: what a job sold in ServiceMinder comes to', () => {
   });
 
   it('numbers as the database sends them (text with cents), added to the cent; a row from before the columns reads as the customer total alone', () => {
-    expect(jobMoney({ sold_total: '4510.00', program_rebates: '2800.00', sales_tax: '0.00', revenue: '7310.00' }, null)).toMatchObject({ customerPays: 4510, programPays: 2800, revenue: 7310 });
+    expect(jobMoney({ sold_total: '4510.00', program_rebates: '3500.00', sales_tax: '0.00', revenue: '8010.00' }, null)).toMatchObject({ customerPays: 4510, programPays: 3500, revenue: 8010 });
     expect(jobMoney({ sold_total: 0.1, program_rebates: 0.2, sales_tax: 0, revenue: null }, null).revenue).toBe(0.3);
     expect(jobMoney({ sold_total: 4510 }, null)).toEqual({ customerPays: 4510, programPays: 0, salesTax: 0, revenue: 4510, partOnly: false });
   });
@@ -56,10 +56,10 @@ describe('revenueRows: the small summary under the sold price', () => {
   const money = (customerPays: number | null, programPays: number | null, salesTax: number | null, revenue: number | null, partOnly = false) => ({ customerPays, programPays, salesTax, revenue, partOnly });
 
   it("the owner's sample: Customer pays / Energize Delaware pays / Job revenue", () => {
-    expect(revenueRows(money(4510, 2800, 0, 7310), 'Energize Delaware')).toEqual([
+    expect(revenueRows(money(4510, 3500, 0, 8010), 'Energize Delaware')).toEqual([
       { key: 'customer', label: 'Customer pays', amount: 4510 },
-      { key: 'program', label: 'Energize Delaware pays', amount: 2800 },
-      { key: 'revenue', label: 'Job revenue', amount: 7310 },
+      { key: 'program', label: 'Energize Delaware pays', amount: 3500 },
+      { key: 'revenue', label: 'Job revenue', amount: 8010 },
     ]);
   });
 
@@ -124,8 +124,8 @@ describe('revenueRows: the small summary under the sold price', () => {
   });
 
   it("uses the payer's name the owner typed; the fallback name starts a label with a capital", () => {
-    expect(revenueRows(money(4510, 2800, 0, 7310), 'The utility program')?.[1]?.label).toBe('The utility program pays');
-    expect(revenueRows(money(4510, 2800, 0, 7310), DEFAULT_PAYER)?.[1]?.label).toBe('The rebate program pays');
+    expect(revenueRows(money(4510, 3500, 0, 8010), 'The utility program')?.[1]?.label).toBe('The utility program pays');
+    expect(revenueRows(money(4510, 3500, 0, 8010), DEFAULT_PAYER)?.[1]?.label).toBe('The rebate program pays');
     expect(sentenceStart('Energize Delaware')).toBe('Energize Delaware');
   });
 });
@@ -177,6 +177,14 @@ describe("the owner's choices (app_settings rebate_revenue)", () => {
     expect(r).toEqual({ ok: true, value: { payer: 'Energize Delaware', parts: { 'old incentive': 'program', 'r-30 rebate': 'own', sales: 'own', 'utility incentive': 'program' } } });
   });
 
+  it('the bonus rebates under Sales ("sales: rebate") and the other Sales lines are two choices, saved apart', () => {
+    const saved = { payer: 'Energize Delaware', parts: {} };
+    const r = validateRebateChoices({ payer: 'Energize Delaware', 'part:sales: rebate': 'own', 'part:sales': 'program' }, saved, ['sales', 'sales: rebate']);
+    expect(r).toEqual({ ok: true, value: { payer: 'Energize Delaware', parts: { sales: 'program', 'sales: rebate': 'own' } } });
+    // One is never taken for the other.
+    expect(validateRebateChoices({ payer: 'Energize Delaware', 'part:sales: rebate': 'own' }, saved, ['sales'])).toEqual({ ok: true, value: { payer: 'Energize Delaware', parts: {} } });
+  });
+
   it('refuses an empty or overlong name, and a choice that is neither', () => {
     const saved = { payer: 'Energize Delaware', parts: {} };
     expect(validateRebateChoices({ payer: ' ' }, saved, known)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
@@ -223,7 +231,7 @@ describe("the owner's choices (app_settings rebate_revenue)", () => {
     expect(parseRebateSettings({ payer: '\u115f\u1160\uffa0' }).payer).toBe('the rebate program');
     expect(parseRebateSettings({ payer: 'Energize\u3164 Delaware' }).payer).toBe('Energize Delaware');
     // So the summary under the sold price always names who pays.
-    const rows = revenueRows(jobMoney({ sold_total: 4510, program_rebates: 2800, sales_tax: 0, revenue: 7310 }, null), parseRebateSettings({ payer: '\u3164' }).payer);
+    const rows = revenueRows(jobMoney({ sold_total: 4510, program_rebates: 3500, sales_tax: 0, revenue: 8010 }, null), parseRebateSettings({ payer: '\u3164' }).payer);
     expect(rows?.map((r) => r.label)).toEqual(['Customer pays', 'The rebate program pays', 'Job revenue']);
   });
 
@@ -264,18 +272,18 @@ describe('costsRevenue: the revenue the Costs card counts', () => {
   const money = (customerPays: number | null, programPays: number | null, salesTax: number | null, revenue: number | null, partOnly = false) => ({ customerPays, programPays, salesTax, revenue, partOnly });
 
   it('a price signed in Koala is the revenue, as before; nothing from the program', () => {
-    expect(costsRevenue(5200, money(4510, 2800, 0, 7310))).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
+    expect(costsRevenue(5200, money(4510, 3500, 0, 8010))).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
   });
 
   it("a job sold in ServiceMinder: the customer's total plus what the program pays", () => {
-    expect(costsRevenue(null, money(4510, 2800, 0, 7310))).toEqual({ revenue: 7310, programPays: 2800, salesTax: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(4510, 3500, 0, 8010))).toEqual({ revenue: 8010, programPays: 3500, salesTax: 0, notKnown: false, unread: null });
     expect(costsRevenue(null, money(-950, -900, 0, -1850))).toEqual({ revenue: -1850, programPays: -900, salesTax: 0, notKnown: false, unread: null });
     expect(costsRevenue(null, null)).toEqual({ revenue: null, programPays: 0, salesTax: 0, notKnown: false, unread: null });
   });
 
   it('sales tax in the price: the revenue leaves it out, and carries how much, so the card can say why the revenue is less (or, for tax given back, more) than the money on the page', () => {
-    // 4,224.50 from the customer, 24.50 of it tax; 2,800 from the program: 7,000 of revenue.
-    expect(costsRevenue(null, money(4224.5, 2800, 24.5, 7000))).toEqual({ revenue: 7000, programPays: 2800, salesTax: 24.5, notKnown: false, unread: null });
+    // 4,224.50 from the customer, 24.50 of it tax; 3,500 from the program: 7,700 of revenue.
+    expect(costsRevenue(null, money(4224.5, 3500, 24.5, 7700))).toEqual({ revenue: 7700, programPays: 3500, salesTax: 24.5, notKnown: false, unread: null });
     // Tax and no rebate.
     expect(costsRevenue(null, money(1060, 0, 60, 1000))).toEqual({ revenue: 1000, programPays: 0, salesTax: 60, notKnown: false, unread: null });
     // The job of a change order that takes taxed work off: tax given back.

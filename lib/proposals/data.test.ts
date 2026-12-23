@@ -187,10 +187,10 @@ describe('loadJobsSold', () => {
     expect(out.get(B)).toMatchObject({ total: 1200, overruled: { proposal: 670101, jobId: null, day: null } });
   });
 
-  it("reads what the rebate program pays the business and the job's revenue beside the customer's total (the owner's sample: 4,510 + 2,800 = 7,310)", async () => {
+  it("reads what the rebate program pays the business and the job's revenue beside the customer's total (the owner's sample: 4,510 + 3,500 = 8,010)", async () => {
     const db = fakeDb({
       serviceminder_job_summary: [
-        { job_id: A, sold_total: '4510.00', program_rebates: '2800.00', sales_tax: '0.00', revenue: '7310.00', reading: false, asks: false, no_proposal: null, title: 'Attic' },
+        { job_id: A, sold_total: '4510.00', program_rebates: '3500.00', sales_tax: '0.00', revenue: '8010.00', reading: false, asks: false, no_proposal: null, title: 'Attic' },
         // Tax is in what the customer pays, never in revenue.
         { job_id: B, sold_total: '860.00', program_rebates: '200.00', sales_tax: '60.00', revenue: '1000.00', reading: false, asks: false, no_proposal: null, title: 'Attic' },
         // Part only: the amounts Koala knows, and no revenue built on them.
@@ -200,7 +200,7 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [A, B, C, D]);
-    expect(out.get(A)).toMatchObject({ total: 4510, money: { customerPays: 4510, programPays: 2800, salesTax: 0, revenue: 7310, partOnly: false } });
+    expect(out.get(A)).toMatchObject({ total: 4510, money: { customerPays: 4510, programPays: 3500, salesTax: 0, revenue: 8010, partOnly: false } });
     expect(out.get(B)?.money).toEqual({ customerPays: 860, programPays: 200, salesTax: 60, revenue: 1000, partOnly: false });
     expect(out.get(C)?.money).toEqual({ customerPays: 1200, programPays: 300, salesTax: 0, revenue: null, partOnly: true });
     expect(out.get(D)?.money).toEqual({ customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false });
@@ -456,6 +456,7 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
     const db = fakeDb({
       serviceminder_rebate_parts: [
         { part_key: 'sales', name: 'Sales', proposals: 4, default_paid_by: 'own', choice: null, paid_by: 'own' },
+        { part_key: 'sales: rebate', name: 'Sales', proposals: 9, default_paid_by: 'program', choice: null, paid_by: 'program' },
         { part_key: 'veteran discount', name: 'Veteran Discount', proposals: '1', default_paid_by: 'own', choice: null, paid_by: 'own' },
         { part_key: 'air seal rebate', name: 'Air Seal Rebate', proposals: 3, default_paid_by: 'program', choice: null, paid_by: 'program' },
         { part_key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, default_paid_by: 'program', choice: 'own', paid_by: 'own', adds_only: false },
@@ -472,6 +473,7 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
         { key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, addsOnly: false, defaultPaidBy: 'program', choice: 'own', paidBy: 'own' },
         { key: 'rebate reversal', name: 'Rebate Reversal', proposals: 2, addsOnly: true, defaultPaidBy: 'program', choice: null, paidBy: 'program' },
         { key: 'veteran discount', name: 'Veteran Discount', proposals: 1, addsOnly: false, defaultPaidBy: 'own', choice: null, paidBy: 'own' },
+        { key: 'sales: rebate', name: 'Sales', proposals: 9, addsOnly: false, defaultPaidBy: 'program', choice: null, paidBy: 'program' },
         { key: 'sales', name: 'Sales', proposals: 4, addsOnly: false, defaultPaidBy: 'own', choice: null, paidBy: 'own' },
       ],
       error: null,

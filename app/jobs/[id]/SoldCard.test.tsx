@@ -539,36 +539,40 @@ describe('SoldCard: what the rebate program pays', () => {
   const lineOf = (html: string, lineNo: number) => /<tr[^>]*data-line="l(\d+)"[\s\S]*?<\/tr>/g[Symbol.matchAll](html).find((m) => m[1] === String(lineNo))?.[0] ?? '';
   const sample = (over: Partial<JobSold> = {}) =>
     sold({
-      money: { customerPays: 4510, programPays: 2800, salesTax: 0, revenue: 7310, partOnly: false },
+      money: { customerPays: 4510, programPays: 3500, salesTax: 0, revenue: 8010, partOnly: false },
       rebateLines: new Map([
         ['70001:6', 'program'],
         ['70001:7', 'program'],
         ['70001:8', 'program'],
         ['70001:9', 'program'],
+        // The "Bonus Rebate" under Sales: the program pays it too (the owner's answer).
+        ['70001:10', 'program'],
       ]),
       ...over,
     });
 
-  it("the owner's sample: the customer pays $4,510.00, Energize Delaware pays $2,800.00, the job's revenue is $7,310.00; the lines and the customer's total are as they were", () => {
+  it("the owner's sample: the customer pays $4,510.00, Energize Delaware pays $3,500.00, the job's revenue is $8,010.00; the lines and the customer's total are as they were", () => {
     const html = render(sample());
-    expect(summaryOf(html)).toBe(' Customer pays $4,510.00 Energize Delaware pays $2,800.00 Job revenue $7,310.00 ');
+    expect(summaryOf(html)).toBe(' Customer pays $4,510.00 Energize Delaware pays $3,500.00 Job revenue $8,010.00 ');
     expect(text(html)).toContain('The customer pays the total after rebates. Energize Delaware pays you the rebates later, so they are part of what you earn on this job.');
     // Every line and the customer's total, unchanged.
     for (const p of ['$2,700.00', '-$900.00', '-$1,100.00', '-$200.00', '-$600.00', '-$700.00']) expect(html, p).toContain(p);
     expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
-    expect(html.replace(/<dl[^>]*data-testid="sold-revenue"[\s\S]*?<\/dl>/, '')).not.toContain('$7,310.00');
+    expect(html.replace(/<dl[^>]*data-testid="sold-revenue"[\s\S]*?<\/dl>/, '')).not.toContain('$8,010.00');
   });
 
-  it('marks each rebate line the program pays "Energize Delaware pays us", and never the Sales bonus or a line of work', () => {
+  it('marks each rebate line the program pays "Energize Delaware pays us", the "Bonus Rebate" under Sales too, and never a line of work', () => {
     const html = render(sample());
-    for (const n of [6, 7, 8, 9]) expect(lineOf(html, n), `line ${n}`).toContain('Energize Delaware pays us');
+    for (const n of [6, 7, 8, 9, 10]) expect(lineOf(html, n), `line ${n}`).toContain('Energize Delaware pays us');
     expect(lineOf(html, 10)).toContain('Bonus Rebate');
-    expect(lineOf(html, 10)).not.toContain('pays us');
+    // The Sales line that is work (the baffles).
+    expect(lineOf(html, 3)).toContain('Baffle');
+    expect(lineOf(html, 3)).not.toContain('pays us');
     expect(lineOf(html, 0)).not.toContain('pays us');
-    expect((html.match(/Energize Delaware pays us/g) ?? []).length).toBe(4);
+    expect((html.match(/Energize Delaware pays us/g) ?? []).length).toBe(5);
   });
 
-  it('with no rebate from the program (a Sales bonus only): no summary and no tag; the card is as it was', () => {
+  it('with no rebate the program pays: no summary and no tag; the card is as it was', () => {
     const html = render(sold());
     expect(html).not.toContain('sold-revenue');
     expect(html).not.toContain('Job revenue');
@@ -675,7 +679,7 @@ describe('SoldCard: what the rebate program pays', () => {
 
   it("uses the payer's name the owner typed", () => {
     const html = render(sample({ payer: 'The utility program' }));
-    expect(summaryOf(html)).toContain('The utility program pays $2,800.00');
+    expect(summaryOf(html)).toContain('The utility program pays $3,500.00');
     expect(lineOf(html, 6)).toContain('The utility program pays us');
     expect(html).not.toContain('Energize Delaware');
   });

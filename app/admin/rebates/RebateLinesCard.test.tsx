@@ -23,6 +23,7 @@ const PARTS = [
   part('air seal rebate', 'Air Seal Rebate', 3, 'program'),
   part('r-30 rebate', 'R-30 Rebate', 6, 'program', 'own'),
   part('veteran discount', 'Veteran Discount', 1, 'own'),
+  part('sales: rebate', 'Sales', 9, 'program'),
   part('sales', 'Sales', 4, 'own'),
 ];
 const render = (over: { parts?: RebatePart[]; payer?: string; payerError?: string | null; readOnly?: boolean; error?: string | null } = {}) =>
@@ -92,7 +93,7 @@ describe('RebateLinesCard', () => {
         'A row that says “Adds money” is a part a change order adds money under: its choice says whether that line takes a rebate back or is a fee you charge.',
     );
     // And the rule it starts from.
-    expect(text(html)).toContain('A line with “rebate” in its part’s name starts as paid by the program, unless the name says it is a fee; a Sales line and any other discount start as your own.');
+    expect(text(html)).toContain('A line with “rebate” in its part’s name starts as paid by the program, and so does a Sales line that says “rebate”, unless the name or the words say it is a fee. Any other Sales line and any other discount start as your own.');
   });
 
   it("the owner's choice on such a row is marked as theirs", () => {
@@ -115,11 +116,30 @@ describe('RebateLinesCard', () => {
     expect(text(rowOf(render(), 'air seal rebate'))).not.toContain('Your choice');
   });
 
-  it('groups the lines under the part named Sales as "Sales lines (your own discounts)"', () => {
-    const sales = rowOf(render(), 'sales');
-    expect(text(sales)).toContain('Sales lines (your own discounts)');
-    expect(text(sales)).toContain('Lines written under the part named Sales that take money off, such as a bonus or a coupon.');
+  it('a bonus rebate under Sales is a row of its own, paid by the program; the other Sales lines are "Other Sales lines (your own discounts)"', () => {
+    const html = render();
+    const bonus = rowOf(html, 'sales: rebate');
+    expect(text(bonus)).toContain('Sales lines that say “rebate”');
+    expect(text(bonus)).toContain('Takes money off on 9 proposals');
+    expect(text(bonus)).toContain('Lines written under the part named Sales that take money off and say “rebate”, such as “Bonus Rebate (Valid until 12/31)”.');
+    expect(bonus).toContain('name="part:sales: rebate"');
+    expect(checked(bonus, 'program')).toBe(true);
+    expect(text(bonus)).not.toContain('Your choice');
+    const sales = rowOf(html, 'sales');
+    expect(text(sales)).toContain('Other Sales lines (your own discounts)');
+    expect(text(sales)).toContain('Lines written under the part named Sales that take money off and do not say “rebate”, such as a coupon or a price cut. A rebate fee you waive is here too.');
     expect(checked(sales, 'own')).toBe(true);
+    // With no bonus rebate seen, there is nothing for the other lines to be "other" than.
+    const alone = text(rowOf(render({ parts: PARTS.filter((p) => p.key !== 'sales: rebate') }), 'sales'));
+    expect(alone).toContain('Sales lines (your own discounts)');
+    expect(alone).not.toContain('Other Sales lines');
+  });
+
+  it('the owner switches the bonus rebates apart from the other Sales lines', () => {
+    const html = render({ parts: PARTS.map((p) => (p.key === 'sales: rebate' ? part('sales: rebate', 'Sales', 9, 'program', 'own') : p)) });
+    expect(checked(rowOf(html, 'sales: rebate'), 'own')).toBe(true);
+    expect(text(rowOf(html, 'sales: rebate'))).toContain('Your choice');
+    expect(text(rowOf(html, 'sales'))).not.toContain('Your choice');
   });
 
   it("the office reads the owner's choice as the owner's, never as its own", () => {
@@ -136,7 +156,7 @@ describe('RebateLinesCard', () => {
     expect(sales).not.toContain('your own discounts');
     expect(sales).toContain('Your choice');
     expect(sales).toContain(
-      'Lines written under the part named Sales that take money off, such as a bonus or a coupon. They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you. On a change order, a Sales line that takes money off is counted only when the proposal has no Sales work it could be taking off.',
+      'They are set as paid by the program, so every coupon and price cut under Sales is counted as a rebate it pays you. On a change order, one of these lines is counted only when the proposal has no Sales work it could be taking off.',
     );
     expect(checked(rowOf(render({ parts: flipped }), 'sales'), 'program')).toBe(true);
     // Left as the business's own: the row says so, and no more.
