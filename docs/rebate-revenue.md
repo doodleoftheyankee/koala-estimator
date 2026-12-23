@@ -386,7 +386,9 @@ The owner's list is the one read that still looks at every proposal (it lists ev
 seen); it grows with the number of proposals, about 0.1 second for each 1,000 on that machine.
 `tests/sql/9l_rebate_revenue_speed.test.sql` builds that database and fails if any of the four takes
 2 seconds. It then adds 2,000 more change orders with lines under "Sales" and times the owner's list
-again: 0.7 seconds there, held to the same 2.
+again, held to the same 2: 0.6 seconds there, and 1.5 seconds on a database with 15,500 proposals, 10,000
+of them change orders. The full `npm run test:db` matters here: with the other tests' jobs in the
+database Postgres guesses the size of the lists differently, which is where a slow plan shows.
 
 It has not been measured on the production database (nothing here reads production). After the
 migration is applied there, and before the app code goes live, time one call of each as the owner:
