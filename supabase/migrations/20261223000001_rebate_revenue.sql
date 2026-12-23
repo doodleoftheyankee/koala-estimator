@@ -35,7 +35,8 @@
 --     owner's list on Admin > Rebate programs.
 --   * app_settings rebate_revenue: who pays the rebates (shown in the app: "Energize Delaware") and
 --     the owner's choices. The owner writes it, the office reads it, a crew does not (the policies
---     app_settings has had since 20261020000001: nothing new).
+--     app_settings has had since 20261020000001: nothing new; an estimator reads it as every other
+--     setting: a name and the choices, never an amount).
 --
 -- Owner and office only, as the sold price is: a crew and an estimator read none of the three views,
 -- the public nothing. No crew view changes (crew_serviceminder_scope_view, crew_job_view,

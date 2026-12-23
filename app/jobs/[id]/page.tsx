@@ -214,7 +214,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           ]}
         />
 
-        {sold ? <SoldCard jobId={job.id} sold={sold} today={today} /> : null}
+        {sold ? <SoldCard jobId={job.id} sold={sold} today={today} signedInKoala={job.quote !== null} /> : null}
 
         <SatelliteSources areas={job.areas} />
 

@@ -356,7 +356,8 @@ function StageSection({
             <col />
             <col className="w-44" />
             <col className="w-56" />
-            <col className="w-32" />
+            {/* Wide enough for "+ $2,800" and the payer's name under a ServiceMinder price. */}
+            <col className="w-40" />
           </colgroup>
           <thead>
             <tr className={TABLE.headRow}>
@@ -533,7 +534,7 @@ function Price({ row: r, payer }: { row: Row; payer: string }) {
       </span>
       {/* What the rebate program pays the business on top of the customer's price (owner and office only). */}
       {r.programPays !== null ? (
-        <span className="max-w-36 text-right text-[14px] leading-snug font-semibold text-ink-2 [overflow-wrap:anywhere]" data-testid="program-pays">
+        <span className="max-w-32 text-right text-[14px] leading-snug font-semibold whitespace-normal text-ink-2 [overflow-wrap:anywhere]" data-testid="program-pays">
           <span className="sr-only">{`${sentenceStart(payer)} pays you ${formatMoney(r.programPays)} more for this job.`}</span>
           <span aria-hidden="true">
             <span className="whitespace-nowrap">{`+ ${formatMoney(r.programPays)}`}</span> {payer}
@@ -541,7 +542,7 @@ function Price({ row: r, payer }: { row: Row; payer: string }) {
         </span>
       ) : null}
       {r.salesTax !== null ? (
-        <span className="max-w-36 text-right text-[14px] leading-snug font-semibold text-ink-2 [overflow-wrap:anywhere]" data-testid="sales-tax-in-price">
+        <span className="max-w-32 text-right text-[14px] leading-snug font-semibold whitespace-normal text-ink-2 [overflow-wrap:anywhere]" data-testid="sales-tax-in-price">
           {`${formatMoney(r.salesTax)} of the price is sales tax`}
         </span>
       ) : null}

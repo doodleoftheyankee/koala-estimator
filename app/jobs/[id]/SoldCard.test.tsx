@@ -621,6 +621,14 @@ describe('SoldCard: what the rebate program pays', () => {
     expect(render(sold({ soldTotal: null, reading: true, money: { customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false } }))).not.toContain('sold-revenue');
   });
 
+  it("a job with a quote signed in Koala: its revenue is the signed price (the Costs card says it), so no second revenue is shown here; the lines keep their tags", () => {
+    const html = renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sample()} today="2026-12-08" signedInKoala />);
+    expect(html).not.toContain('sold-revenue');
+    expect(html).not.toContain('Job revenue');
+    expect(lineOf(html, 6)).toContain('Energize Delaware pays us');
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+  });
+
   it("uses the payer's name the owner typed", () => {
     const html = render(sample({ payer: 'The utility program' }));
     expect(summaryOf(html)).toContain('The utility program pays $2,800.00');

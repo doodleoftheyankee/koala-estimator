@@ -39,7 +39,9 @@ send one proposal's lines), the amounts say "known so far" and the revenue says 
 Koala never shows a revenue number built on a total it does not fully know.
 
 A quote signed in Koala is not changed by any of this: its signed price is its revenue, as before
-(Koala's own quotes carry no rebate lines paid to the business).
+(Koala's own quotes carry no rebate lines paid to the business). A job that has both a quote signed
+in Koala and a ServiceMinder proposal keeps the signed price as its revenue on Jobs and on the Costs
+card; its "Sold in ServiceMinder" card still marks the rebate lines but shows no revenue of its own.
 
 ## Which lines are rebates the program pays
 

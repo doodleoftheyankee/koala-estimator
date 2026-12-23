@@ -6678,6 +6678,15 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   await ap.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
   const price = (await ap.locator('table [data-testid="sold-in-serviceminder-price"]').first().innerText()).replace(/\s+/g, ' ');
   check(has(price, ['$4,510', 'ServiceMinder', '+ $2,800 Energize Delaware']) && !price.includes('7,310'), `the row keeps the customer's price and adds what the program pays: "${price}"`);
+  // In the table the price column is narrow: the price and what the program pays stay inside their cell.
+  const insideCell = await ap.evaluate(() => {
+    const cell = document.querySelector('table [data-testid="program-pays"]').closest('td').getBoundingClientRect();
+    return [...document.querySelectorAll('table [data-testid="sold-in-serviceminder-price"] span')].every((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width === 0 || (r.left >= cell.left - 0.5 && r.right <= cell.right + 0.5);
+    });
+  });
+  check(insideCell, 'the price and "+ $2,800 Energize Delaware" stay inside the Price column of the table');
   const figures = (await ap.locator('main').innerText()).replace(/\s+/g, ' ');
   check(/\$[\d,]+ signed work, \$2,800 of it from Energize Delaware/.test(figures), 'the figures for open jobs say how much of the signed work comes from Energize Delaware');
   check(figures.includes('plus the rebates Energize Delaware pays you for it'), 'and the note under them says a ServiceMinder job counts what its customer pays plus those rebates');

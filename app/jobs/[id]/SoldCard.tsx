@@ -38,7 +38,8 @@
 // program pays ("<payer> pays us"; a change order's line that takes a rebate back says so), and adds
 // a small summary under the sold price: Customer pays / <payer> pays / Job revenue (the sales tax on its own line
 // when there is any). No summary when the program pays nothing, or while the total is not known; when
-// it is only the part Koala knows, the amounts say "known so far" and the revenue "Not known yet". The
+// it is only the part Koala knows, the amounts say "known so far" and the revenue "Not known yet"; nor
+// on a job with a quote signed in Koala, whose revenue stays that signed price (signedInKoala). The
 // owner and the office only: the crew's card and the customer's papers show the customer's prices,
 // as before.
 // The proposals sold on the job print in Koala's proposal design for the customer (Print proposal:
@@ -444,7 +445,21 @@ function RevenueSummary({ rows, payer, programPays }: { rows: NonNullable<Return
   );
 }
 
-export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold; today: string }) {
+export function SoldCard({
+  jobId,
+  sold,
+  today,
+  signedInKoala = false,
+}: {
+  jobId: string;
+  sold: JobSold;
+  today: string;
+  /**
+   * The job has a quote signed in Koala: its revenue is that signed price, as before (the Costs card
+   * and the Jobs list count it), so this card shows no revenue of its own.
+   */
+  signedInKoala?: boolean;
+}) {
   // No update reads ServiceMinder (not connected yet, disconnected, automatic updates off): a job
   // Koala read nothing for is as it was before proposals were read: one plain line, or nothing for a
   // job that holds no booking.
@@ -471,7 +486,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
   const asking = waiting && !sold.customerLinksReading;
   // What the business earns: only when the rebate program pays something (or there is tax to leave out).
   const rebates: Rebates = { lines: sold.rebateLines, payer: sold.payer };
-  const revenue = sold.error ? null : revenueRows(sold.money, sold.payer);
+  const revenue = sold.error || signedInKoala ? null : revenueRows(sold.money, sold.payer);
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
