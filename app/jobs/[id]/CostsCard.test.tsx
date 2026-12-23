@@ -41,6 +41,20 @@ describe('CostsCard', () => {
     expect(t).not.toContain('Revenue $4,510');
   });
 
+  it('a revenue with cents shows its cents, so it matches "Job revenue" on the page and the Jobs figures, and the card adds up', () => {
+    // The fourth review: the customer pays 1,804.93 and the program 118.99. The card printed
+    // "Revenue $1,924" beside "Includes $118.99" and a margin worked out on 1,923.92.
+    const t = render(null, money(1804.93, 118.99, 1923.92), { material: 500, labor: 300, other: null, total: 800 });
+    expect(t).toContain('Revenue $1,923.92');
+    expect(t).not.toContain('Revenue $1,924');
+    expect(t).toContain('Includes $118.99 that Energize Delaware pays.');
+    // Total cost plus margin is the revenue shown: 800.00 + 1,123.92 = 1,923.92.
+    expect(t).toContain('Total $800.00');
+    expect(t).toContain('Gross margin $1,123.92 (58.4%)');
+    // A price signed in Koala with cents (none today: quotes are whole dollars) would show them too.
+    expect(render(5200.5, null)).toContain('Revenue $5,200.50');
+  });
+
   it('nothing from the program: the customer total is the revenue, and no note', () => {
     const t = render(null, money(1300, 0, 1300), { material: 500, labor: 300, other: null, total: 800 });
     expect(t).toContain('Revenue $1,300');
@@ -96,10 +110,10 @@ describe('CostsCard', () => {
   });
 
   it("what the program pays could not be read: no revenue and no margin, said with the reason; never the customer's total passed off as the revenue", () => {
-    const t = text(renderToStaticMarkup(<CostsCard costs={costs} revenue={costsRevenue(null, moneyUnread(4510), 'relation serviceminder_job_revenue does not exist')} payer="Energize Delaware" />));
+    const t = text(renderToStaticMarkup(<CostsCard costs={costs} revenue={costsRevenue(null, moneyUnread(4510), 'Could not find the function public.serviceminder_job_revenue(p_jobs) in the schema cache')} payer="Energize Delaware" />));
     expect(t).toContain('Revenue Not read');
     expect(t).toContain('Gross margin —');
-    expect(t).toContain('Koala could not read what Energize Delaware pays for this job, so its revenue is not shown: relation serviceminder_job_revenue does not exist');
+    expect(t).toContain('Koala could not read what Energize Delaware pays for this job, so its revenue is not shown: Could not find the function public.serviceminder_job_revenue(p_jobs) in the schema cache');
     expect(t).not.toContain('$4,510');
   });
 

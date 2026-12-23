@@ -9,6 +9,9 @@
 // (Delaware has none: nothing is said). A ServiceMinder total known only in part gives no revenue and
 // no margin, said plainly; so does a read of what the program pays that failed (never the customer's
 // total passed off as the revenue).
+// The revenue shows its cents when it has any (a whole-dollar price, as every price signed in Koala
+// is, shows none): it is the "Job revenue" of the Sold card and the Jobs figures, to the cent, and the
+// total cost plus the margin below add up to it.
 import type { ReactNode } from 'react';
 import { Card } from '@/components/ui';
 import { formatMoney, pct } from '@/lib/format';
@@ -46,7 +49,7 @@ export function CostsCard({
         <Item label="Other">{costs.other !== null ? cents(costs.other) : '—'}</Item>
         <Item label="Total">{costs.total !== null ? cents(costs.total) : '—'}</Item>
         <Item label="Revenue">
-          <span data-testid="job-revenue">{revenue !== null ? formatMoney(revenue, { cents: 'never' }) : r.notKnown ? 'Not known yet' : r.unread !== null ? 'Not read' : '—'}</span>
+          <span data-testid="job-revenue">{revenue !== null ? formatMoney(revenue) : r.notKnown ? 'Not known yet' : r.unread !== null ? 'Not read' : '—'}</span>
         </Item>
         <Item label="Gross margin">
           {costs.total !== null && revenue !== null && revenue > 0 ? `${cents(revenue - costs.total)} (${pct((revenue - costs.total) / revenue, 1)})` : '—'}
