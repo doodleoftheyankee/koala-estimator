@@ -130,9 +130,9 @@ export interface JobRoofStore {
   job(jobId: string): Promise<JobRoofRow | null>;
   /** Those of these lookups that are finished and readable by this app. */
   finished(ids: readonly string[]): Promise<FinishedLookup[]>;
-  /** The finished lookups with one of these keys (as typed, or as Google matched them), newest first. */
+  /** The finished lookups with one of these keys (as typed, or as Google matched them), newest first. Throws when they cannot be read. */
   sameHouse(keys: readonly string[]): Promise<FinishedLookup[]>;
-  /** Someone is looking the house with this key (houseKey) up right now (this sheet, or the tool). */
+  /** Someone is looking the house with this key (houseKey) up right now (this sheet, or the tool). Throws when that cannot be read. */
   running(house: string): Promise<boolean>;
   link(jobId: string, lookupId: string, source: LinkSource): Promise<void>;
   /** Reserves a paid lookup in the caller's name (it counts toward their hourly limit); null when it could not. */
@@ -309,7 +309,16 @@ export async function ensureJobRoof(
 
   // This job now holds the house. A lookup of it that finished since the check above (another job's:
   // it was saved before it let the house go) is the job's, not paid for a second time.
-  const justDone = await sameHouse();
+  let justDone: Awaited<ReturnType<typeof sameHouse>>;
+  try {
+    justDone = await sameHouse();
+  } catch (e) {
+    // Not known whether one finished: never paid for on a guess. The job is let go of at once, with "Try again".
+    console.error('[roof] the last check before a lookup for a job failed', e);
+    await store.release(reserved);
+    await store.jobFailed(jobId, 'failed');
+    return ok({ state: 'failed', stamp: null, failure: { code: 'failed', canRetry: ((await again()).retriesLeft ?? 0) > 0 } });
+  }
   if (justDone) {
     await store.link(jobId, justDone.id, 'same_house');
     await store.release(reserved);
@@ -396,7 +405,8 @@ export function supabaseJobRoofStore(reader: Pick<SupabaseClient, 'from'>, admin
       const rows = new Map<string, FinishedLookup>();
       for (const column of ['address_key', 'matched_key'] as const) {
         const { data, error } = await done().in(column, [...keys]).order('created_at', { ascending: false }).limit(20);
-        log('could not look for a lookup of the same house', error);
+        // Not "none": the job would then pay for a lookup of a house that has one.
+        if (error) throw new Error(error.message);
         for (const l of read(data)) rows.set(l.id, l);
       }
       return [...rows.values()].sort((a, b) => b.at.localeCompare(a.at));
@@ -406,7 +416,8 @@ export function supabaseJobRoofStore(reader: Pick<SupabaseClient, 'from'>, admin
       // one running now is compared here (a few at most): the tool keeps the address as it was typed.
       const since = new Date(Date.now() - RUNNING_MS).toISOString();
       const { data, error } = await admin.from('roof_lookups').select('address').eq('status', 'pending').not('address', 'is', null).gte('created_at', since).limit(500);
-      log('could not look for a lookup running now', error);
+      // Not "none running", for the same reason.
+      if (error) throw new Error(error.message);
       return ((data ?? []) as Array<{ address: string }>).some((r) => houseKey(r.address) === house);
     },
     async link(jobId, lookupId, source) {

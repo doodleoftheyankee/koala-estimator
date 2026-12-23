@@ -2,9 +2,10 @@
 // stand-in that keeps the database's rules (job_roof_claim: one automatic lookup per job ever, one
 // at a time per job and per house, Try again twice a day; tests/sql/9k_crew_app_roof_sheet.test.sql
 // proves those on Postgres). Roof Takeoff is a stand-in that counts its paid calls. Made-up addresses.
-import { describe, expect, it } from 'vitest';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { describe, expect, it, vi } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
-import { ensureJobRoof, houseKey, readJobRoof, readJobRoofRow, type FinishedLookup, type JobRoofRow, type JobRoofStore, type LinkSource } from './jobRoof';
+import { ensureJobRoof, houseKey, readJobRoof, readJobRoofRow, supabaseJobRoofStore, type FinishedLookup, type JobRoofRow, type JobRoofStore, type LinkSource } from './jobRoof';
 import { ROOF_RETRIES_A_DAY, roofToolHref } from './jobCard';
 import { addressKey, compactTakeoff, LOOKUPS_PER_HOUR, takeoffSchema, type RoofResult } from './lookup';
 import { RoofLookupError } from './takeoff';
@@ -249,6 +250,42 @@ describe('the roof lookup of a job', () => {
     expect(r.status === 200 && r.body.card?.lookupId).toBe('l-just-done');
     expect(t.paid).toEqual([]);
     expect(w.lookups.filter((l) => l.by === 'u-crew')).toHaveLength(0);
+  });
+
+  it('when whether the house was looked up, or is being looked up, cannot be read, nothing is paid, reserved or used up', async () => {
+    for (const read of ['sameHouse', 'running'] as const) {
+      const w = world([{ jobId: 'j1' }]);
+      const t = takeoff();
+      const works = w.store[read];
+      w.store[read] = async () => {
+        throw new Error('statement timeout');
+      };
+      await expect(ensureJobRoof(w.store, ctx(t), 'j1')).rejects.toThrow('statement timeout');
+      expect([t.paid, w.lookups, w.links.get('j1')]).toEqual([[], [], undefined]);
+      // The next open, with the database back, still has the job's one automatic lookup.
+      Object.assign(w.store, { [read]: works });
+      expect(stateOf(await ensureJobRoof(w.store, ctx(t), 'j1'))).toBe('done');
+      expect(t.paid).toHaveLength(1);
+    }
+  });
+
+  it('the last check before paying cannot be read: not paid, not counted, and Try again is offered', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const w = world([{ jobId: 'j1' }]);
+    const t = takeoff();
+    const works = w.store.sameHouse;
+    let asked = 0;
+    w.store.sameHouse = async (keys) => {
+      if (++asked === 2) throw new Error('statement timeout');
+      return works(keys);
+    };
+    const r = await ensureJobRoof(w.store, ctx(t), 'j1');
+    expect(r.status === 200 && r.body).toEqual({ state: 'failed', stamp: null, failure: { code: 'failed', canRetry: true } });
+    expect([t.paid, w.lookups]).toEqual([[], []]);
+    expect(stateOf(await ensureJobRoof(w.store, ctx(t), 'j1', { retry: true }))).toBe('done');
+    expect(t.paid).toHaveLength(1);
+    expect(logged).toHaveBeenCalledOnce();
+    logged.mockRestore();
   });
 
   it('while someone looks the same house up with the tool, the sheet waits for that lookup', async () => {
@@ -569,5 +606,23 @@ describe('a crew_job_roof_view row', () => {
     expect(readJobRoofRow({ job_id: 'j', status: 'scheduled', street: ' 4 Gable Test Ln ', city: 'Newark', state: 'DE', zip: '19711', estimate_lookups: ['a', 3], roof_state: 'weird', lookup_id: null, stamp: null, fail_code: null, auto_used: false, retries_left: null }))
       .toEqual({ jobId: 'j', status: 'scheduled', street: '4 Gable Test Ln', city: 'Newark', state: 'DE', zip: '19711', estimateLookups: ['a'], roofState: 'none', lookupId: null, stamp: null, failCode: null, autoUsed: false, retriesLeft: null });
     expect(readJobRoofRow(null)).toBeNull();
+  });
+});
+
+describe('the store on Supabase', () => {
+  /** A client whose every query answers this. */
+  const client = (answer: { data: unknown; error: { message: string } | null }) => {
+    const query: unknown = new Proxy(() => undefined, { get: (_t, k) => (k === 'then' ? (done: (v: unknown) => void) => done(answer) : () => query) });
+    return { from: () => query, rpc: () => query } as unknown as SupabaseClient;
+  };
+
+  it('a read that failed is never "no lookup of this house" or "none running"', async () => {
+    const down = client({ data: null, error: { message: 'canceling statement due to statement timeout' } });
+    const store = supabaseJobRoofStore(down, down);
+    await expect(store.sameHouse(['4 gable test ln newark de 19711'])).rejects.toThrow('statement timeout');
+    await expect(store.running(houseKey(ADDRESS))).rejects.toThrow('statement timeout');
+    const empty = client({ data: [], error: null });
+    const up = supabaseJobRoofStore(empty, empty);
+    expect([await up.sameHouse(['k']), await up.running(houseKey(ADDRESS))]).toEqual([[], false]);
   });
 });
