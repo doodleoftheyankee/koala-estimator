@@ -237,6 +237,28 @@ describe('/jobs: what the rebate program pays', () => {
     expect(html).toContain('counts the price of its ServiceMinder proposal (counted once), with sales tax left out, until a quote signed in Koala is on it');
   });
 
+  it('sales tax given back on the job of a change order counted apart from its proposal: the figures are the sum of the two jobs\' revenues, as their pages show them', async () => {
+    // serviceminder_job_revenue's two rows: the taxed sale, and its change order booked as an install
+    // of its own (half the work off, 100 of the rebate back, 24 of the tax back).
+    const sale = { sold_total: 1696, program_rebates: 400, sales_tax: 96, revenue: 2000 };
+    const changeOrder = { sold_total: -424, program_rebates: -100, sales_tax: -24, revenue: -500 };
+    state.sold = new Map([
+      [FIRST, { ...summary({ total: sale.sold_total, title: 'Attic' }), money: jobMoney(sale, null) }],
+      [SECOND, { ...summary({ total: changeOrder.sold_total, title: 'Change order' }), money: jobMoney(changeOrder, null) }],
+    ]);
+    state.jobs = state.jobs.slice(0, 2);
+    const raw = renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) }));
+    const html = text(raw);
+    // 2,000 + (-500): what the two job pages' Costs cards show as revenue.
+    expect(sale.revenue + changeOrder.revenue).toBe(1500);
+    expect(html).toContain('$1,500 signed work, $300 of it from Energize Delaware');
+    expect(html).not.toContain('$1,476 signed work');
+    // Each row says its tax: collected on the sale, given back on the change order's job.
+    expect(text(rowOf(raw, FIRST))).toContain('$96 of the price is sales tax');
+    expect(text(rowOf(raw, SECOND))).toContain('$24 of sales tax is given back');
+    expect(html).toContain('with sales tax left out');
+  });
+
   it('with no sales tax anywhere, the note does not mention it', async () => {
     const html = text(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })));
     expect(html).not.toContain('sales tax');

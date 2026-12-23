@@ -117,7 +117,7 @@ export interface KpiRow {
    * knows ("Part only"): that job counts the part of its price known, as before, and no rebate.
    */
   programPays?: number | null;
-  /** The sales tax in that price (in what the customer pays, never in signed work). */
+  /** The sales tax in that price (in what the customer pays, never in signed work; below zero: tax given back). */
   salesTax?: number | null;
   pricedElsewhere?: boolean;
 }

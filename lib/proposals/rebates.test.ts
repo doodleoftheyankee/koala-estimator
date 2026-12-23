@@ -81,6 +81,26 @@ describe('revenueRows: the small summary under the sold price', () => {
     expect(revenueRows(money(1060, 0, 60, 1000), 'Energize Delaware')?.map((r) => r.key)).toEqual(['customer', 'tax', 'revenue']);
   });
 
+  it('sales tax given back (a change order counted on its own job that takes taxed work off): on its own line too, so the rows still add up to the revenue', () => {
+    // serviceminder_job_revenue for that job: -424.00 | -100.00 | -24.00 | -500.00.
+    const rows = revenueRows(money(-424, -100, -24, -500), 'Energize Delaware');
+    expect(rows).toEqual([
+      { key: 'customer', label: 'Customer pays', amount: -424 },
+      { key: 'program', label: 'Rebate taken back: Energize Delaware pays less', amount: -100 },
+      { key: 'tax', label: 'Sales tax given back (not revenue)', amount: -24 },
+      { key: 'revenue', label: 'Job revenue', amount: -500 },
+    ]);
+    // What the customer pays, plus what the program pays, less the tax, is the revenue shown.
+    const amount = (key: string) => rows?.find((r) => r.key === key)?.amount ?? 0;
+    expect(amount('customer') + amount('program') - amount('tax')).toBe(amount('revenue'));
+    // With no rebate on the job, the tax given back alone still shows: revenue is not the customer's total.
+    expect(revenueRows(money(-424, 0, -24, -400), 'Energize Delaware')).toEqual([
+      { key: 'customer', label: 'Customer pays', amount: -424 },
+      { key: 'tax', label: 'Sales tax given back (not revenue)', amount: -24 },
+      { key: 'revenue', label: 'Job revenue', amount: -400 },
+    ]);
+  });
+
   it('a rebate taken back on this job (the program pays less): said in words, the amount below zero', () => {
     expect(revenueRows(money(-950, -900, 0, -1850), 'Energize Delaware')).toEqual([
       { key: 'customer', label: 'Customer pays', amount: -950 },

@@ -57,7 +57,10 @@ interface Row {
    * is only the part Koala knows: the row adds nothing.
    */
   programPays: number | null;
-  /** The sales tax in a ServiceMinder price (what the customer pays has it; signed work does not). Null with none. */
+  /**
+   * The sales tax in a ServiceMinder price (what the customer pays has it; signed work does not).
+   * Below zero on the job of a change order that takes taxed work off (tax given back). Null with none.
+   */
   salesTax: number | null;
   /** The ServiceMinder price is only the part Koala knows ("Part only"): the figures count that part, as before, and no rebate. */
   partOnly: boolean;
@@ -122,7 +125,9 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
     // Never beside a price that is only the part Koala knows: that job's revenue is not known (its page
     // says so), so the row and the figures add no rebate to the part of the price they show.
     programPays: smPrice !== null && !sold?.money.partOnly && (sold?.money.programPays ?? 0) !== 0 ? (sold?.money.programPays ?? null) : null,
-    salesTax: smPrice !== null && (sold?.money.salesTax ?? 0) > 0 ? (sold?.money.salesTax ?? null) : null,
+    // Any tax the database took out of the job's revenue, above or below zero, so the figures are the
+    // sum of the revenues the job pages show.
+    salesTax: smPrice !== null && (sold?.money.salesTax ?? 0) !== 0 ? (sold?.money.salesTax ?? null) : null,
     partOnly: smPrice !== null && !!sold?.money.partOnly,
     revenueUnread: smPrice !== null && !!sold?.revenueUnread,
     totalBeingRead: !option && j.noQuote && !!sold?.reading,
@@ -577,7 +582,7 @@ function Price({ row: r, payer }: { row: Row; payer: string }) {
       ) : null}
       {r.salesTax !== null ? (
         <span className="max-w-32 text-right text-[14px] leading-snug font-semibold whitespace-normal text-ink-2 [overflow-wrap:anywhere]" data-testid="sales-tax-in-price">
-          {`${formatMoney(r.salesTax)} of the price is sales tax`}
+          {r.salesTax > 0 ? `${formatMoney(r.salesTax)} of the price is sales tax` : `${formatMoney(-r.salesTax)} of sales tax is given back`}
         </span>
       ) : null}
     </span>

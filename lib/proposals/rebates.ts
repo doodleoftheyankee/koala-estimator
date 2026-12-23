@@ -138,7 +138,10 @@ export interface JobMoney {
    * that much less). Null with no customer total, or when it could not be read (moneyUnread).
    */
   programPays: number | null;
-  /** The sales tax in what the customer pays (0 where there is none). Null with no customer total. */
+  /**
+   * The sales tax in what the customer pays (0 where there is none; below zero on the job of a change
+   * order that takes taxed work off: tax given back). Null with no customer total.
+   */
   salesTax: number | null;
   /**
    * What the business earns: the customer's total plus the program's rebates, less the tax. Null
@@ -186,18 +189,22 @@ export interface RevenueRow {
  * (the program pays nothing and there is no tax: revenue is the customer's total), or no total, or
  * what the program pays could not be read. A job whose change order takes back a rebate counted on
  * the customer's other job says so: "Rebate taken back: <payer> pays less", the amount below zero.
+ * The tax is whatever the database took out of revenue, above or below zero (below: the job of a
+ * change order that takes taxed work off gives tax back), so the rows always add up: what the customer
+ * pays, plus what the program pays, less the tax, is the revenue shown.
  */
 export function revenueRows(m: JobMoney, payer: string): RevenueRow[] | null {
   if (m.customerPays === null || m.programPays === null) return null;
   const program = m.programPays;
   const tax = m.salesTax ?? 0;
-  if (program === 0 && tax <= 0) return null;
+  if (program === 0 && tax === 0) return null;
   const known = m.partOnly ? ', known so far' : '';
   return [
     { key: 'customer', label: `Customer pays${known}`, amount: m.customerPays },
     ...(program > 0 ? [{ key: 'program' as const, label: `${sentenceStart(payer)} pays${known}`, amount: program }] : []),
     ...(program < 0 ? [{ key: 'program' as const, label: `Rebate taken back: ${payer} pays less${known}`, amount: program }] : []),
     ...(tax > 0 ? [{ key: 'tax' as const, label: 'Sales tax collected (not revenue)', amount: tax }] : []),
+    ...(tax < 0 ? [{ key: 'tax' as const, label: 'Sales tax given back (not revenue)', amount: tax }] : []),
     { key: 'revenue', label: 'Job revenue', amount: m.revenue },
   ];
 }

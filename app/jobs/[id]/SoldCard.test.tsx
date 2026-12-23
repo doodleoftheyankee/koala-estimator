@@ -612,6 +612,11 @@ describe('SoldCard: what the rebate program pays', () => {
     expect(summaryOf(html)).toBe(' Customer pays $860.00 Energize Delaware pays $200.00 Sales tax collected (not revenue) $60.00 Job revenue $1,000.00 ');
   });
 
+  it('sales tax given back (the job of a change order that takes taxed work off): its own line, so the summary adds up', () => {
+    const html = render(sold({ soldTotal: -424, money: { customerPays: -424, programPays: -100, salesTax: -24, revenue: -500, partOnly: false } }));
+    expect(summaryOf(html)).toBe(' Customer pays -$424.00 Rebate taken back: Energize Delaware pays less -$100.00 Sales tax given back (not revenue) -$24.00 Job revenue -$500.00 ');
+  });
+
   it("part only (ServiceMinder refused a proposal's lines): what is known so far, and never a revenue number", () => {
     const html = render(sold({ soldTotal: 1200, linesRefused: 70002, money: { customerPays: 1200, programPays: 300, salesTax: 0, revenue: null, partOnly: true } }));
     expect(summaryOf(html)).toBe(' Customer pays, known so far $1,200.00 Energize Delaware pays, known so far $300.00 Job revenue Not known yet ');
