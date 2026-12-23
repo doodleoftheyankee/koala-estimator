@@ -236,7 +236,7 @@ export interface JobSold {
    * the revenue (the customer's total plus the program's rebates, less the tax). Owner and office only.
    */
   money: JobMoney;
-  /** Who pays the rebates, as the owner named them (Admin > Rebate programs): "Energize Delaware". */
+  /** Who pays the rebates, as the owner named them (Admin > Rebate programs). */
   payer: string;
   /**
    * The lines of the proposals counted here that the program pays the business for (program) or that

@@ -33,10 +33,10 @@
 // one ServiceMinder also names on this job shows as ServiceMinder's, with the office's choice beside it
 // to Remove.
 // What the business earns (the owner's decision, 2026-12-23; lib/proposals/rebates.ts): the rebate
-// program (Energize Delaware) pays the business the rebates. The card keeps every line and the
-// customer's total exactly as they are, marks each rebate line the program pays ("Energize Delaware
-// pays us"; a change order's line that takes a rebate back says so), and adds a small summary under
-// the sold price: Customer pays / Energize Delaware pays / Job revenue (the sales tax on its own line
+// program pays the business the rebates (the franchise names it on Admin > Rebate programs: <payer>).
+// The card keeps every line and the customer's total exactly as they are, marks each rebate line the
+// program pays ("<payer> pays us"; a change order's line that takes a rebate back says so), and adds
+// a small summary under the sold price: Customer pays / <payer> pays / Job revenue (the sales tax on its own line
 // when there is any). No summary when the program pays nothing, or while the total is not known; when
 // it is only the part Koala knows, the amounts say "known so far" and the revenue "Not known yet". The
 // owner and the office only: the crew's card and the customer's papers show the customer's prices,
@@ -51,7 +51,7 @@ import { formatMoney, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
 import type { JobSold, ProposalView, SoldEntry, UnreadEntry } from '@/lib/proposals/data';
 import { scopeKey } from '@/lib/proposals/print';
-import { revenueRows } from '@/lib/proposals/rebates';
+import { revenueRows, sentenceStart } from '@/lib/proposals/rebates';
 import { ActionForm } from '../../admin/pricing/ActionForm';
 import { removeProposalChoice, useProposal } from '../actions';
 
@@ -136,7 +136,7 @@ function Lines({ p, updating, rebates }: { p: ProposalView; updating: boolean; r
                 <span className="mt-1 flex min-w-0 flex-wrap gap-1">
                   {r.rebate ? (
                     <Tag tone="line" wrap>
-                      {r.rebate === 'program' ? `${rebates.payer} pays us` : `Rebate taken back: ${rebates.payer} pays us less`}
+                      {r.rebate === 'program' ? `${sentenceStart(rebates.payer)} pays us` : `Rebate taken back: ${rebates.payer} pays us less`}
                     </Tag>
                   ) : null}
                   {r.option ? (
@@ -437,7 +437,7 @@ function RevenueSummary({ rows, payer, programPays }: { rows: NonNullable<Return
       </dl>
       {programPays ? (
         <p className="mt-2 text-[14px] font-medium text-ink-2 [overflow-wrap:anywhere]">
-          {`The customer pays the total after rebates. ${payer} pays you the rebates later, so they are part of what you earn on this job.`}
+          {`The customer pays the total after rebates. ${sentenceStart(payer)} pays you the rebates later, so they are part of what you earn on this job.`}
         </p>
       ) : null}
     </div>

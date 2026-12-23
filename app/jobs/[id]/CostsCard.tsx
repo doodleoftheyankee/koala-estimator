@@ -28,7 +28,7 @@ export function CostsCard({
 }: {
   costs: { material: number | null; labor: number | null; other: number | null; total: number | null };
   revenue: CostsRevenue;
-  /** Who pays the rebates, as the owner named them ("Energize Delaware"). */
+  /** Who pays the rebates, as the owner named them (Admin > Rebate programs). */
   payer: string;
 }) {
   const revenue = r.revenue;

@@ -63,7 +63,7 @@ describe('RebateLinesCard', () => {
     expect(checked(sales, 'own')).toBe(true);
   });
 
-  it('has a short field for who pays the rebates, Energize Delaware until the owner types another', () => {
+  it('has a short field for who pays the rebates, holding the name saved (this franchise\'s is seeded by the migration)', () => {
     const html = render();
     expect(html).toMatch(/<input[^>]*name="payer"[^>]*value="Energize Delaware"|<input[^>]*value="Energize Delaware"[^>]*name="payer"/);
     expect(html).toContain('maxLength="60"');

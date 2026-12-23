@@ -101,7 +101,7 @@ describe('saving the rebate lines from ServiceMinder', () => {
   });
 
   it('a name left empty, or a choice that is neither: said, nothing written', async () => {
-    expect(await saveRebateLines(null, lines({ payer: '  ' }))).toMatchObject({ ok: false, error: 'Type who pays you the rebates, for example Energize Delaware.' });
+    expect(await saveRebateLines(null, lines({ payer: '  ' }))).toMatchObject({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
     expect(await saveRebateLines(null, lines({ 'part:sales': 'both' }))).toMatchObject({ ok: false, error: 'Choose "The program pays us this" or "Our own discount" for each line.' });
     expect(state.writes).toBe(0);
   });

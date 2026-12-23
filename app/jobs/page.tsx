@@ -30,6 +30,7 @@ import {
   type OpenStage,
 } from '@/lib/office/jobs';
 import { loadJobsSold, loadRebatePayer, type JobSoldSummary } from '@/lib/proposals/data';
+import { sentenceStart } from '@/lib/proposals/rebates';
 import { loadJobList, loadWaiting, type JobListItem } from './data';
 import { WaitingSection } from './Waiting';
 
@@ -274,7 +275,7 @@ const KPI_DETAIL: Record<OpenStage, (n: number) => string> = {
 };
 
 function kpiItem(s: OpenStage, g: JobMoneyGroup, payer: string): KpiItem {
-  // "$12,400 signed work, $3,100 of it from Energize Delaware": the rebates the program pays the business.
+  // "... signed work, ... of it from <payer>": the rebates the program pays the business.
   const work = g.total !== null ? `${formatMoney(g.total)} signed work${g.fromProgram > 0 ? `, ${formatMoney(g.fromProgram)} of it from ${payer}` : ''}` : null;
   const missing = g.unpriced ? `${g.unpriced} without a price not in the total` : null;
   return {
@@ -296,7 +297,7 @@ function StageSection({
   rows: Row[];
   partial: { shown: number; total: number } | null;
   filterStage: JobStage | null;
-  /** Who pays the rebates ("Energize Delaware"). */
+  /** Who pays the rebates, as the owner named them (Admin > Rebate programs). */
   payer: string;
 }) {
   const id = `stage-${stage}`;
@@ -533,7 +534,7 @@ function Price({ row: r, payer }: { row: Row; payer: string }) {
       {/* What the rebate program pays the business on top of the customer's price (owner and office only). */}
       {r.programPays !== null ? (
         <span className="max-w-36 text-right text-[14px] leading-snug font-semibold text-ink-2 [overflow-wrap:anywhere]" data-testid="program-pays">
-          <span className="sr-only">{`${payer} pays you ${formatMoney(r.programPays)} more for this job.`}</span>
+          <span className="sr-only">{`${sentenceStart(payer)} pays you ${formatMoney(r.programPays)} more for this job.`}</span>
           <span aria-hidden="true">
             <span className="whitespace-nowrap">{`+ ${formatMoney(r.programPays)}`}</span> {payer}
           </span>

@@ -1,6 +1,6 @@
 // Admin > Rebate programs, "Rebate lines from ServiceMinder" (the owner's decision, 2026-12-23;
 // docs/rebate-revenue.md). A ServiceMinder proposal takes rebates off the customer's price as lines.
-// The rebate program (Energize Delaware) pays the business those rebates later, so they are part of
+// The rebate program pays the business those rebates later, so they are part of
 // what the business earns on the job; a discount of the business's own is not. This card lists each
 // rebate or discount part Koala has seen on a line that takes money off (serviceminder_rebate_parts),
 // with one choice each: "The program pays us this" or "Our own discount". The rule's answer is chosen
@@ -64,7 +64,7 @@ export function RebateLinesCard({ parts, payer, readOnly, error }: { parts: Reba
       </div>
       {error ? <p className="text-[16px] font-semibold text-bad [overflow-wrap:anywhere]">{`The rebate lines did not load: ${error}`}</p> : null}
       <ActionForm action={saveRebateLines} readOnly={readOnly} submitLabel="Save rebate lines">
-        <Field label="Who pays you the rebates" hint="This name shows beside the rebate amounts, for example “Energize Delaware pays $2,800”." className="max-w-md">
+        <Field label="Who pays you the rebates" hint="This name shows beside the rebate amounts on Jobs and on each job’s page." className="max-w-md">
           <Input name="payer" defaultValue={payer} maxLength={PAYER_MAX} required autoComplete="off" />
         </Field>
         {parts.length ? (

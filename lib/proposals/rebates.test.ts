@@ -4,7 +4,7 @@
 // owner's choices as they are saved. The owner's sample: the customer pays 4,510.00, Energize Delaware
 // pays 2,800.00, the job's revenue is 7,310.00. Made-up numbers only.
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PAYER, jobMoney, parseRebateSettings, partKey, programLine, revenueRows, validateRebateChoices } from './rebates';
+import { DEFAULT_PAYER, jobMoney, parseRebateSettings, partKey, programLine, revenueRows, sentenceStart, validateRebateChoices } from './rebates';
 
 const row = (sold_total: number | null, program_rebates: number | null, sales_tax: number | null, revenue: number | null) => ({ sold_total, program_rebates, sales_tax, revenue });
 
@@ -83,8 +83,10 @@ describe('revenueRows: the small summary under the sold price', () => {
     ]);
   });
 
-  it("uses the payer's name the owner typed", () => {
+  it("uses the payer's name the owner typed; the fallback name starts a label with a capital", () => {
     expect(revenueRows(money(4510, 2800, 0, 7310), 'The utility program')?.[1]?.label).toBe('The utility program pays');
+    expect(revenueRows(money(4510, 2800, 0, 7310), DEFAULT_PAYER)?.[1]?.label).toBe('The rebate program pays');
+    expect(sentenceStart('Energize Delaware')).toBe('Energize Delaware');
   });
 });
 
@@ -109,14 +111,15 @@ describe("the owner's choices (app_settings rebate_revenue)", () => {
     expect(partKey(null)).toBe('');
   });
 
-  it('reads the saved setting; anything missing or malformed falls back (Energize Delaware, no choice)', () => {
+  it('reads the saved setting; anything missing or malformed falls back ("the rebate program", no choice: no franchise\'s name is written in code)', () => {
     expect(parseRebateSettings({ payer: 'Energize Delaware', parts: { 'r-30 rebate': 'own', 'utility incentive': 'program', odd: 'maybe' } })).toEqual({
       payer: 'Energize Delaware',
       parts: { 'r-30 rebate': 'own', 'utility incentive': 'program' },
     });
     expect(parseRebateSettings(null)).toEqual({ payer: DEFAULT_PAYER, parts: {} });
-    expect(parseRebateSettings({ payer: '   ', parts: [] })).toEqual({ payer: 'Energize Delaware', parts: {} });
-    expect(parseRebateSettings('x')).toEqual({ payer: 'Energize Delaware', parts: {} });
+    expect(DEFAULT_PAYER).toBe('the rebate program');
+    expect(parseRebateSettings({ payer: '   ', parts: [] })).toEqual({ payer: 'the rebate program', parts: {} });
+    expect(parseRebateSettings('x')).toEqual({ payer: 'the rebate program', parts: {} });
   });
 
   it('saves the payer\'s name and each choice, keeping saved choices for parts not on the form', () => {
@@ -127,9 +130,9 @@ describe("the owner's choices (app_settings rebate_revenue)", () => {
 
   it('refuses an empty or overlong name, and a choice that is neither', () => {
     const saved = { payer: 'Energize Delaware', parts: {} };
-    expect(validateRebateChoices({ payer: ' ' }, saved)).toEqual({ ok: false, error: 'Type who pays you the rebates, for example Energize Delaware.' });
+    expect(validateRebateChoices({ payer: ' ' }, saved)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
     expect(validateRebateChoices({ payer: 'x'.repeat(61) }, saved)).toEqual({ ok: false, error: 'Keep the name of who pays the rebates to 60 characters or fewer.' });
     expect(validateRebateChoices({ payer: 'Energize Delaware', 'part:sales': 'maybe' }, saved)).toEqual({ ok: false, error: 'Choose "The program pays us this" or "Our own discount" for each line.' });
-    expect(validateRebateChoices({ 'part:sales': 'own' }, saved)).toEqual({ ok: false, error: 'Type who pays you the rebates, for example Energize Delaware.' });
+    expect(validateRebateChoices({ 'part:sales': 'own' }, saved)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
   });
 });

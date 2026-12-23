@@ -1,6 +1,7 @@
-// Rebate revenue (the owner's decision, 2026-12-23; docs/rebate-revenue.md): the rebate program
-// (Energize Delaware) pays the business the rebates a ServiceMinder proposal takes off the customer's
-// price. So what the business earns on a job sold in ServiceMinder is what the customer pays plus the
+// Rebate revenue (the owner's decision, 2026-12-23; docs/rebate-revenue.md): the rebate program pays
+// the business the rebates a ServiceMinder proposal takes off the customer's price. Who that program
+// is, is a franchise setting, never code (hard rule 3: lib/franchise-text.test.ts): this franchise's
+// is seeded by the migration and the owner changes it on Admin > Rebate programs. So what the business earns on a job sold in ServiceMinder is what the customer pays plus the
 // rebates the program pays, sales tax left out.
 //
 // Which lines are rebates the program pays, and what they add up to, is worked out in one place: the
@@ -13,15 +14,21 @@
 
 /** The app_settings key: who pays the rebates, and the owner's choices by part. */
 export const REBATE_SETTINGS_KEY = 'rebate_revenue';
-/** The payer's name until the owner types another. */
-export const DEFAULT_PAYER = 'Energize Delaware';
+/**
+ * The payer's name when the setting cannot be read or names none (the setting itself, seeded by the
+ * migration, carries the franchise's program: no franchise's name is written in code).
+ */
+export const DEFAULT_PAYER = 'the rebate program';
+
+/** A payer's name where it starts a sentence or a label: "the rebate program" reads "The rebate program". */
+export const sentenceStart = (payer: string) => payer.charAt(0).toUpperCase() + payer.slice(1);
 export const PAYER_MAX = 60;
 
 /** Who pays for a line that takes money off: the rebate program, or the business itself (its own discount). */
 export type PaidBy = 'program' | 'own';
 
 export interface RebateSettings {
-  /** The program's name as the app shows it ("Energize Delaware pays"). */
+  /** The program's name as the app shows it ("<payer> pays"). */
   payer: string;
   /** The owner's choices, by part (partKey). A part not here follows the rule. */
   parts: Record<string, PaidBy>;
@@ -57,7 +64,7 @@ export type RebateChoices = { ok: true; value: RebateSettings } | { ok: false; e
  */
 export function validateRebateChoices(form: Record<string, string>, saved: RebateSettings): RebateChoices {
   const payer = oneLine(form.payer);
-  if (!payer) return { ok: false, error: `Type who pays you the rebates, for example ${DEFAULT_PAYER}.` };
+  if (!payer) return { ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' };
   if (payer.length > PAYER_MAX) return { ok: false, error: `Keep the name of who pays the rebates to ${PAYER_MAX} characters or fewer.` };
   const parts: Record<string, PaidBy> = { ...saved.parts };
   for (const [field, choice] of Object.entries(form)) {
@@ -95,7 +102,7 @@ export interface JobMoney {
   customerPays: number | null;
   /** The rebates the program pays the business for the proposals counted. Null with no customer total. */
   programPays: number | null;
-  /** The sales tax in what the customer pays (Delaware has none). Null with no customer total. */
+  /** The sales tax in what the customer pays (0 where there is none). Null with no customer total. */
   salesTax: number | null;
   /**
    * What the business earns: the customer's total plus the program's rebates, less the tax. Null
@@ -141,7 +148,7 @@ export function revenueRows(m: JobMoney, payer: string): RevenueRow[] | null {
   const known = m.partOnly ? ', known so far' : '';
   return [
     { key: 'customer', label: `Customer pays${known}`, amount: m.customerPays },
-    ...(program > 0 ? [{ key: 'program' as const, label: `${payer} pays${known}`, amount: program }] : []),
+    ...(program > 0 ? [{ key: 'program' as const, label: `${sentenceStart(payer)} pays${known}`, amount: program }] : []),
     ...(tax > 0 ? [{ key: 'tax' as const, label: 'Sales tax collected (not revenue)', amount: tax }] : []),
     { key: 'revenue', label: 'Job revenue', amount: m.revenue },
   ];
@@ -168,7 +175,7 @@ export function programLine(rows: readonly RebateLineRow[], proposalId: number, 
 export interface CostsRevenue {
   /** The revenue the card counts and takes the margin on. Null: none known. */
   revenue: number | null;
-  /** How much of it the rebate program pays (0 for a price signed in Koala): "Includes $2,800 that ... pays". */
+  /** How much of it the rebate program pays (0 for a price signed in Koala): "Includes ... that <payer> pays". */
   programPays: number;
   /** A ServiceMinder total known only in part: the card says the revenue is not known yet. */
   notKnown: boolean;

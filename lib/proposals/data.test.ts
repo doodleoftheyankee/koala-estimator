@@ -296,9 +296,9 @@ describe('loadJobSold: what the rebate program pays', () => {
     ]);
   });
 
-  it("uses the payer's name the owner typed, and Energize Delaware when the setting is missing", async () => {
+  it("uses the payer's name the owner typed, and \"the rebate program\" when the setting is missing", async () => {
     expect((await loadJobSold(fakeDb(tables({ payer: 'The utility program', parts: {} }), { serviceminder_updates_read: true }) as never, JOB)).payer).toBe('The utility program');
-    expect((await loadJobSold(fakeDb(tables(undefined), { serviceminder_updates_read: true }) as never, JOB)).payer).toBe('Energize Delaware');
+    expect((await loadJobSold(fakeDb(tables(undefined), { serviceminder_updates_read: true }) as never, JOB)).payer).toBe('the rebate program');
   });
 });
 
@@ -351,8 +351,8 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
   });
 
   it('with nothing read yet: no line, the default payer; a failed read is said', async () => {
-    expect(await loadRebateParts(fakeDb({}) as never)).toEqual({ payer: 'Energize Delaware', parts: [], error: null });
+    expect(await loadRebateParts(fakeDb({}) as never)).toEqual({ payer: 'the rebate program', parts: [], error: null });
     const failing = { from: (t: string) => (t === 'app_settings' ? fakeDb({}).from(t) : { select: async () => ({ data: null, error: { message: 'permission denied' } }) }) };
-    expect(await loadRebateParts(failing as never)).toEqual({ payer: 'Energize Delaware', parts: [], error: 'permission denied' });
+    expect(await loadRebateParts(failing as never)).toEqual({ payer: 'the rebate program', parts: [], error: 'permission denied' });
   });
 });
