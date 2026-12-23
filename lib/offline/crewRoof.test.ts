@@ -8,7 +8,7 @@ vi.mock('./crewDb', () => ({
   crewDb: () => ({ meta: { get: async (k: string) => (meta.has(k) ? { key: k, value: meta.get(k) } : undefined), put: async (r: { key: string; value: unknown }) => void meta.set(r.key, r.value) } }),
   getOwnCachedJob: async () => ({ id: 'j1' }),
 }));
-import { refreshJobRoof } from './crewRoof';
+import { isRoofLooking, isRoofUnreachable, refreshJobRoof } from './crewRoof';
 
 const calls: Array<{ method: string; body: unknown }> = [];
 beforeEach(() => {
@@ -39,6 +39,62 @@ describe('asking for the roof of a job', () => {
       { method: 'POST', body: { have: null } },
     ]);
     expect(meta.get('roof:u:j1')).toMatchObject({ state: 'no_address' });
+  });
+
+  /** The server's answer held until the test lets it go; `during`: read while it is out. */
+  const heldServer = (answer: () => Response) => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    vi.stubGlobal('fetch', async (_url: string, init: { method?: string; body?: string }) => {
+      calls.push({ method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null });
+      await gate;
+      return answer();
+    });
+    return go;
+  };
+  const kept = (state: string, more: object = {}) => meta.set('roof:u:j1', { state, stamp: null, picture: null, savedAt: '2026-12-23T15:00:00.000Z', ...more });
+
+  it('says it is looking while the server may be, whatever the phone last heard; a finished job and a remembered failure keep their words', async () => {
+    const during = async (state: string, closed = false) => {
+      kept(state, state === 'failed' ? { failure: { code: 'not_found', canRetry: true } } : {});
+      const go = heldServer(() => new Response(JSON.stringify({ state: 'none', stamp: null })));
+      const done = refreshJobRoof('u', 'j1', { ensure: true, closed });
+      await vi.advanceTimersByTimeAsync(1);
+      const looking = isRoofLooking('j1');
+      go();
+      await done;
+      expect(isRoofLooking('j1')).toBe(false);
+      return looking;
+    };
+    for (const state of ['no_address', 'busy', 'not_configured', 'none']) expect([state, await during(state)]).toEqual([state, true]);
+    expect(await during('failed')).toBe(false);
+    expect(await during('none', true)).toBe(false);
+  });
+
+  it('remembers, for the open sheet, that the server did not answer, until it does', async () => {
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 500 }));
+    await refreshJobRoof('u', 'j1', { ensure: true });
+    expect(isRoofUnreachable('j1')).toBe(true);
+    expect(meta.has('roof:u:j1')).toBe(false);
+    server(['no_address']);
+    await refreshJobRoof('u', 'j1', { ensure: true });
+    expect(isRoofUnreachable('j1')).toBe(false);
+    // A lookup that never finishes while the sheet waits is not an answer either.
+    server(['looking']);
+    const done = refreshJobRoof('u', 'j1', { ensure: true });
+    await vi.runAllTimersAsync();
+    await done;
+    expect(isRoofUnreachable('j1')).toBe(true);
+  });
+
+  it('a sheet opened while the background sync is reading still asks the way a sheet does, after it', async () => {
+    const go = heldServer(() => new Response(JSON.stringify({ state: 'none', stamp: null })));
+    const read = refreshJobRoof('u', 'j1', { ensure: false });
+    const sheet = refreshJobRoof('u', 'j1', { ensure: true });
+    const twice = refreshJobRoof('u', 'j1', { ensure: true });
+    go();
+    await Promise.all([read, sheet, twice]);
+    expect(calls.map((c) => c.method)).toEqual(['GET', 'POST']);
   });
 
   it('the background sync only reads', async () => {

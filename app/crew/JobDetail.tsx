@@ -228,7 +228,7 @@ export function JobDetail({
         onToggleWork={toggleWork}
         onToggleLoad={toggleLoad}
         readOnly={readOnly}
-        roof={<JobRoof jobId={id} ownerId={owner} online={online} closed={job.status === 'completed' || job.status === 'cancelled'} canOpenTool={profile.role !== 'crew'} />}
+        roof={<JobRoof jobId={id} ownerId={owner} online={online} closed={job.status === 'completed' || job.status === 'cancelled'} canOpenTool={profile.role !== 'crew'} office={profile.role === 'owner' || profile.role === 'office'} />}
         actions={
           readOnly ? (
             <Card aria-label="Look only">
@@ -283,7 +283,7 @@ export function JobDetail({
                 <h2 id="actuals-title" className="text-[24px] leading-tight font-extrabold text-ink">
                   Actuals
                 </h2>
-                {draft ? <SyncState draft={draft} online={online} /> : null}
+                {draft && !readOnly ? <SyncState draft={draft} online={online} /> : null}
               </div>
               {draft?.syncState === 'locked' ? <Alert tone="blue">{draft.lastError ?? 'The office verified this job. Actuals are read-only.'}</Alert> : null}
               {draft?.syncState === 'invalid' && draft.lastError ? <Alert tone="red">Fix before it can sync: {draft.lastError}</Alert> : null}
@@ -299,9 +299,7 @@ export function JobDetail({
               ) : (
                 <p className="px-1 text-[15px] text-ink-2">Loading actuals…</p>
               )}
-              {profile.role !== 'crew' ? (
-                <p className="px-1 text-[15px] text-ink-2">{readOnly ? 'Only the crew and the office enter actuals.' : 'Costs and verification are on the office jobs page.'}</p>
-              ) : null}
+              {profile.role !== 'crew' && !readOnly ? <p className="px-1 text-[15px] text-ink-2">Costs and verification are on the office jobs page.</p> : null}
             </section>
           </>
         }

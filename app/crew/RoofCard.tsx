@@ -12,7 +12,7 @@
 // the full tool on that lookup; a crew cannot open that page and gets no link.
 import { useEffect, useSyncExternalStore } from 'react';
 import { bandLine, CONFIDENCE_WORDS, failureLine, houseLine, ROOF_ESTIMATES_LINE, stateLine, type JobRoofState, type RoofCard } from '@/lib/roof/jobCard';
-import { getSavedRoof, isRoofLooking, refreshJobRoof, subscribeRoofLooking } from '@/lib/offline/crewRoof';
+import { getSavedRoof, isRoofLooking, isRoofUnreachable, refreshJobRoof, subscribeRoofLooking } from '@/lib/offline/crewRoof';
 import type { SavedRoof } from '@/lib/offline/crewRoofCore';
 import { num } from '@/lib/format';
 import { Button, buttonClass, cx, ExternalLink, Icon, LoaderCircle, RefreshCw, Satellite, Tag, type TagTone } from '@/components/daymark';
@@ -21,18 +21,23 @@ import { useLive } from '@/app/field/hooks';
 const TONE: Record<RoofCard['confidence']['level'], TagTone> = { high: 'ok', check: 'warn', low: 'bad' };
 
 /** The job's Roof card, from the phone's copy; with signal, it asks the server for the job's roof once per open. */
-export function JobRoof({ jobId, ownerId, online, closed, canOpenTool }: { jobId: string; ownerId: string; online: boolean; closed: boolean; canOpenTool: boolean }) {
+export function JobRoof({ jobId, ownerId, online, closed, canOpenTool, office }: { jobId: string; ownerId: string; online: boolean; closed: boolean; canOpenTool: boolean; office: boolean }) {
   const saved = useLive<SavedRoof | null>(() => getSavedRoof(ownerId, jobId), [ownerId, jobId], null);
   const looking = useSyncExternalStore(
     subscribeRoofLooking,
     () => isRoofLooking(jobId),
     () => false,
   );
+  const unreachable = useSyncExternalStore(
+    subscribeRoofLooking,
+    () => isRoofUnreachable(jobId),
+    () => false,
+  );
   useEffect(() => {
-    if (online) void refreshJobRoof(ownerId, jobId, { ensure: true });
-  }, [online, ownerId, jobId]);
+    if (online) void refreshJobRoof(ownerId, jobId, { ensure: true, closed });
+  }, [online, ownerId, jobId, closed]);
   return (
-    <RoofCardView saved={saved} looking={looking} online={online} closed={closed} canOpenTool={canOpenTool} onRetry={() => void refreshJobRoof(ownerId, jobId, { ensure: true, retry: true })} />
+    <RoofCardView saved={saved} looking={looking} unreachable={unreachable} online={online} closed={closed} canOpenTool={canOpenTool} office={office} onRetry={() => void refreshJobRoof(ownerId, jobId, { ensure: true, retry: true })} />
   );
 }
 
@@ -44,20 +49,26 @@ export function roofToolHref(card: Pick<RoofCard, 'lookupId' | 'address'>): stri
 export function RoofCardView({
   saved,
   looking,
+  unreachable = false,
   online,
   closed,
   canOpenTool,
+  office = false,
   onRetry,
 }: {
   /** What the phone keeps for the job; null when nothing. */
   saved: SavedRoof | null;
   /** A lookup is running now. */
   looking: boolean;
+  /** This sheet asked the server and got no answer. */
+  unreachable?: boolean;
   online: boolean;
   /** The job is completed or cancelled: no lookup runs for it. */
   closed: boolean;
   /** The person can open the Roof lookup tool (never a crew). */
   canOpenTool: boolean;
+  /** The owner or the office reads it: told what to put right, not to ask themselves. */
+  office?: boolean;
   onRetry: () => void;
 }) {
   const card = saved?.state === 'done' ? saved.card : undefined;
@@ -81,7 +92,7 @@ export function RoofCardView({
         </p>
       ) : waiting === 'failed' ? (
         <div className="mt-2 space-y-2.5" data-testid="roof-failed">
-          <p className="text-[16px] leading-snug font-bold text-ink">{failureLine(saved?.failure?.code ?? 'failed')}</p>
+          <p className="text-[16px] leading-snug font-bold text-ink">{failureLine(saved?.failure?.code ?? 'failed', office)}</p>
           {!saved?.failure?.canRetry ? (
             <p className="text-[15.5px] leading-snug font-medium text-ink-2">You can try again tomorrow.</p>
           ) : online ? (
@@ -94,7 +105,7 @@ export function RoofCardView({
         </div>
       ) : (
         <p className="mt-2 text-[16px] leading-snug font-semibold text-ink-2" data-testid="roof-none">
-          {stateLine(waiting, { online, closed })}
+          {stateLine(waiting, { online, closed, office, unreachable })}
         </p>
       )}
     </section>
@@ -114,7 +125,6 @@ function RoofFacts({ card, picture, canOpenTool }: { card: RoofCard; picture: st
   const f = card.figures;
   const sqft = (n: number | null) => (n === null ? 'Not known' : `${num(n)} sq ft`);
   const pitch = f.pitches.length ? `${f.pitches[0]}${f.pitches.length > 1 ? `, also ${f.pitches.slice(1).join(' and ')}` : ''}` : 'Not known';
-  const settled = card.house.checked || card.house.found;
   return (
     <>
       <p className="mt-1 text-[15.5px] leading-snug font-medium text-ink-2" data-testid="roof-estimates">
@@ -164,7 +174,7 @@ function RoofFacts({ card, picture, canOpenTool }: { card: RoofCard; picture: st
         role="note"
         className={cx(
           'mt-3 text-[15.5px] leading-snug',
-          settled ? 'font-semibold text-ink' : 'rounded-control border-l-4 border-solid border-edge bg-hivis-wash py-2.5 pr-3 pl-3 font-bold text-ink',
+          card.house.checked ? 'font-semibold text-ink' : 'rounded-control border-l-4 border-solid border-edge bg-hivis-wash py-2.5 pr-3 pl-3 font-bold text-ink',
         )}
         data-testid="roof-house-check"
       >

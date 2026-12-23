@@ -9,6 +9,7 @@ import { compactTakeoff, takeoffSchema, type RoofResult } from './lookup';
 import { openingNumbers } from './recent';
 import { roofSurfaceSqft } from './roofing';
 import type { LookupChoices } from './choices';
+import { roofStructures } from './structures';
 
 const read = (body: unknown): RoofResult => compactTakeoff(takeoffSchema.parse(structuredClone(body)));
 const ELKTON = read(fixture);
@@ -77,8 +78,40 @@ describe('the Roof card', () => {
     expect(houseLine(checked.house)).toBe('Right house: checked by Pat.');
     expect(houseLine({ checked: true, by: null, found: false })).toBe('Right house: checked.');
     const rooftop = buildRoofCard({ ...ELKTON, precision: 'ROOFTOP' }, input).card;
-    expect(rooftop.house.found).toBe(true);
-    expect(houseLine(rooftop.house)).toBe('Google matched this address to the house.');
+    // Google matching the address is not someone looking: the card still asks to confirm the house.
+    expect(rooftop.house).toEqual({ checked: false, by: null, found: true });
+    expect(houseLine(rooftop.house)).toBe('Not checked on site: confirm this is the right house. Google matched the address to it, but nobody has looked.');
+  });
+
+  it('says a lookup made for another address than the job has now, when Google named no house', () => {
+    const road = { ...ELKTON, address: 'Elkton Rd, Newark, DE 19711, USA', precision: 'ROOFTOP' as const };
+    const { card } = buildRoofCard(road, { ...input, jobAddress: '21 Elkton Rd, Newark, DE 19711', lookedUpFor: '12 Elkton Rd, Newark, DE 19711' });
+    expect(card.confidence.reasons[0]).toBe('This roof was looked up for 12 Elkton Rd, Newark, DE 19711, not for the address of this job.');
+    expect(card.house.found).toBe(false);
+  });
+
+  it('never points a crew to a control the card does not have', () => {
+    const bare = (r: Partial<RoofResult>) => buildRoofCard({ ...GARAGE, warnings: [], warningCodes: [], ...r }, { ...input, jobAddress: GARAGE.address }).card.confidence.reasons.join(' ');
+    expect(bare({ faces: [] })).toContain('Not every part of this roof could be measured from the photo. Check it on site.');
+    expect(bare({ segments: [] })).toContain('Google has no roof faces for this house. Measure the pitch on site.');
+    const wordy = bare({ warnings: ['Something new here. Tap the right roof on the image, or measure it from photos.'], warningCodes: ['OTHER'] });
+    expect(wordy).toContain('Something new here.');
+    for (const s of [bare({ faces: [] }), bare({ segments: [] }), wordy]) expect(s).not.toMatch(/list of roof parts|be picked|left out|Tap |by hand/);
+  });
+
+  it('never says Check or Low without saying why', () => {
+    // The only thing open is a lower roof nobody answered: an estimator's question, said here as a fact.
+    const clean = { ...ELKTON, quality: 'HIGH' as const, precision: 'ROOFTOP' as const, imagery: { year: 2026, month: 6 }, warnings: [], warningCodes: [] };
+    const lower = buildRoofCard(clean, input).card.confidence;
+    expect(lower.level).toBe('check');
+    expect(lower.reasons).toEqual(['A lower roof (a garage or porch?) is not counted in the attic floor. Check it on site.']);
+    // Only where Google placed the address is in doubt.
+    const placed = buildRoofCard({ ...clean, precision: 'RANGE_INTERPOLATED' }, { ...input, choices: { overhangIn: 12, roles: Object.fromEntries(roofStructures(clean).filter((x) => x.lower).map((x) => [x.id, 'garage'])), faces: {}, wastePct: null } as LookupChoices }).card.confidence;
+    expect(placed.level).toBe('check');
+    expect(placed.reasons).toEqual(["Google placed this address roughly. The outline may be on a neighbour's house."]);
+    // Low keeps its own reason however much else there is to say.
+    const low = buildRoofCard({ ...clean, quality: 'LOW' }, { ...input, jobAddress: '878 Elkton Rd, Newark, DE 19711' }).card.confidence;
+    expect(low.reasons.join(' ')).toMatch(/878.*lower roof.*Blurry photo/);
   });
 
   it('sends what the small picture is painted from, with the photo when the lookup has one', () => {
@@ -116,6 +149,19 @@ describe('the words for a job with no roof to show', () => {
     expect(failureLine('not_found')).toBe('Google could not find this house from the address. Ask the office to check the address.');
     expect(failureLine('no_roof_data')).toBe('Google has no roof data for this house.');
     expect(failureLine('timeout')).toBe('The roof lookup did not answer.');
+    expect(failureLine('address_changed')).toMatch(/^The address of this job changed after its roof was looked up\./);
+    expect(stateLine('none', { online: true, closed: false, unreachable: true })).toBe('The roof could not be loaded. Open this job again to try once more.');
+  });
+  it('never send the owner or the office to the office', () => {
+    for (const code of ['not_found', 'invalid', 'refused', 'not_configured']) {
+      expect(failureLine(code)).toContain('Ask the office');
+      expect(failureLine(code, true)).not.toMatch(/ask the office/i);
+    }
+    for (const state of ['no_address', 'not_configured'] as const) {
+      expect(stateLine(state, { online: true, closed: false })).toContain('Ask the office');
+      expect(stateLine(state, { online: true, closed: false, office: true })).not.toMatch(/ask the office/i);
+    }
+    expect(stateLine('no_address', { online: true, closed: false, office: true })).toContain("Add the street, town, state and ZIP to the job's address.");
   });
   it("puts a job's address on one line", () => {
     expect(jobAddressLine({ street: '4 Gable Test Ln', city: 'Newark', state: 'DE', zip: '19711' })).toBe('4 Gable Test Ln, Newark, DE 19711');

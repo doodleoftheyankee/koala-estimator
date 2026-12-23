@@ -78,6 +78,17 @@ describe('what an answer changes on the phone', () => {
     expect(wantsRoof({ roof: { state: 'none', stamp: null } }, null)).toBe(false);
     expect(wantsRoof({}, null)).toBe(false);
   });
+  it('asks once about a saved lookup that is the job’s no longer, and lets the old house’s card go', () => {
+    // The address was corrected: the server answers "none" (or why) about that stamp, and the phone keeps the stamp with it.
+    const moved = roofToKeep({ state: 'failed', stamp: 'l-1:new', failure: { code: 'address_changed', canRetry: true } }, done(), null, NOW)!;
+    expect(moved).toMatchObject({ state: 'failed', stamp: 'l-1:new' });
+    expect(moved.card).toBeUndefined();
+    expect(wantsRoof({ roof: { state: 'done', stamp: 'l-1:new' } }, moved)).toBe(false);
+    expect(haveStamp(moved)).toBeNull();
+    // The server shows none for the job any more: a phone that still keeps a card asks.
+    expect(wantsRoof({ roof: { state: 'failed', stamp: null } }, done())).toBe(true);
+    expect(wantsRoof({ roof: { state: 'pending', stamp: null } }, done())).toBe(false);
+  });
 });
 
 describe('the keys', () => {

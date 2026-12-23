@@ -53,7 +53,8 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
   const errors = [];
   let offline = false;
   const watch = (pg, who) => {
-    pg.on('console', (m) => m.type() === 'error' && !(offline && /ERR_INTERNET_DISCONNECTED|Failed to fetch/.test(m.text())) && errors.push(`${who}: ${m.text()} (${m.location().url})`));
+    // A 503 is only ever the one a step below answers on purpose.
+    pg.on('console', (m) => m.type() === 'error' && !/status of 503/.test(m.text()) && !(offline && /ERR_INTERNET_DISCONNECTED|Failed to fetch/.test(m.text())) && errors.push(`${who}: ${m.text()} (${m.location().url})`));
     pg.on('pageerror', (e) => errors.push(`${who} PAGEERROR ${e.message}`));
   };
   const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
@@ -190,7 +191,8 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     check((await pg.getByRole('button', { name: /^(Start|Start job|Complete|Complete job|Undo start)$/ }).count()) === 0, 'no Start, Complete or Undo start on the job');
     check((await pg.getByRole('checkbox').count()) === 0 && (await pg.getByTestId('load-truck').innerText()).includes('Ladders'), 'no box to tick, on the work order or the truck, which still says what to bring');
     check((await pg.getByTestId('look-only').count()) === 1, 'the job says they are looking only');
-    check((await pg.locator('fieldset:disabled').count()) >= 1 && (await pg.locator('input:enabled, textarea:enabled').count()) === 0, 'the actuals are shut: nothing can be typed');
+    check((await pg.locator('input:enabled, textarea:enabled').count()) === 0, 'nothing can be typed in the actuals');
+    check((await pg.getByTestId('no-actuals').innerText()) === 'No actuals entered yet.' && (await pg.getByText('Only the crew and the office enter actuals.', { exact: true }).count()) === 1 && (await pg.getByText('Needed to complete the job').count()) === 0, 'with none entered they say so, with no empty form and nothing asked for');
     check((await pg.getByRole('link', { name: /Blower door/ }).count()) === 0, 'no blower door reading to save to the job');
     check((await roof.getByRole('link', { name: 'Open in Roof lookup' }).count()) === 1, 'the Roof card has "Open in Roof lookup" for an estimator');
     check(!/cost|margin|crew pay/i.test(await pg.locator('[data-testid=tech-sheet]').innerText()), 'and nothing about costs, margins or pay');
@@ -389,6 +391,51 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     const now = await (await crew.c.request.post(`${BASE}/api/crew/jobs/${job[1]}/roof`, { data: {} })).json();
     check(again.ok() && newer !== shown && now.card?.lookupId === newer, "looked up again with the tool, the job's card follows the newer lookup");
     await c.close();
+  }
+
+  step('roof sheet: the job\'s address is corrected: the old house\'s roof goes, from the phone too, and the new address is looked up once');
+  {
+    const at = (street) => sql(`update properties set street = '${street}' where id = 'c7200000-0000-4000-8000-000000000008'`);
+    const was = paid().length;
+    const old = await (await crew.c.request.get(`${BASE}/api/crew/jobs/${job[8]}/roof`)).json();
+    check(old.state === 'done', 'the job shows the roof of its first address');
+    at('38 Corrected Roof Ct');
+    const read = await (await crew.c.request.get(`${BASE}/api/crew/jobs/${job[8]}/roof?have=${encodeURIComponent(old.stamp)}`)).json();
+    check(read.state === 'failed' && read.failure.code === 'address_changed' && read.failure.canRetry && !read.card, `reading it again no longer gives the old house (${JSON.stringify(read)})`);
+    let roof = await openJob(8);
+    await roof.getByText('The address of this job changed after its roof was looked up.').waitFor({ timeout: 30000 });
+    check(paid().length === was, 'its one automatic lookup is used, so nothing is paid by opening it');
+    await cardShot(cpg, roof, '08-roof-card-address-changed.png');
+    await roof.getByRole('button', { name: 'Try again' }).click();
+    await cpg.locator('[data-testid=sheet-roof][data-roof-state=done]').waitFor({ timeout: 40000 });
+    check(paid().length === was + 1 && paid(/38 Corrected Roof Ct/).length >= 1, 'Try again looks the corrected address up, once');
+    // The same house, its street written another way: still the same lookup.
+    at('38 Corrected Roof Court');
+    const same = await (await crew.c.request.post(`${BASE}/api/crew/jobs/${job[8]}/roof`, { data: {} })).json();
+    check(same.state === 'done' && paid().length === was + 1, 'the same address written another way keeps its lookup');
+    // A free link (never an automatic lookup) dropped for a corrected address: the one automatic lookup runs.
+    check(sql(`select auto_at is null from job_roof_lookups where job_id = '${job[1]}'`) === 't', "job 1 still has its automatic lookup (it showed the estimator's)");
+    sql(`update properties set street = '39 Corrected Roof Ct' where id = 'c7200000-0000-4000-8000-000000000001'`);
+    const two = await Promise.all([crew.c, est.c].map((c) => c.request.post(`${BASE}/api/crew/jobs/${job[1]}/roof`, { data: {} }).then((r) => r.json())));
+    check(two.some((r) => r.state === 'done') && paid(/39 Corrected Roof Ct/).length === 1, `one automatic lookup of the corrected address, with two phones asking at once (${two.map((r) => r.state).join(', ')})`);
+  }
+
+  step('roof sheet: two jobs at one house, one with a ZIP+4, opened together: one paid lookup');
+  {
+    sql(`update properties set street = '40 Zip Roof Ct', zip = case when id::text like '%4' then '19711-1234' else '19711' end where id in ('c7200000-0000-4000-8000-000000000004', 'c7200000-0000-4000-8000-000000000006')`);
+    const o = await open(OWNER, phone, 'owner zip');
+    const states = await Promise.all([4, 6].map((n) => o.c.request.post(`${BASE}/api/crew/jobs/${job[n]}/roof`, { data: {} }).then((r) => r.json())));
+    check(paid(/40 Zip Roof Ct/).length === 1, `one paid lookup (${states.map((r) => r.state).join(', ')})`);
+    const after = await Promise.all([4, 6].map((n) => o.c.request.post(`${BASE}/api/crew/jobs/${job[n]}/roof`, { data: {} }).then((r) => r.json())));
+    check(after.every((r) => r.state === 'done') && paid(/40 Zip Roof Ct/).length === 1, 'then both show it');
+    // The sheet when the server does not answer, and the tool's link when it does not: each says so.
+    await o.pg.route('**/api/crew/jobs/*/roof*', (r) => r.fulfill({ status: 503, json: { error: 'down' } }));
+    await o.pg.goto(`${BASE}/crew?j=${job[7]}`);
+    await o.pg.getByTestId('sheet-roof').getByText('The roof could not be loaded. Open this job again to try once more.').waitFor({ timeout: 30000 });
+    await o.pg.route('**/api/roof?id=*', (r) => r.fulfill({ status: 503, json: { error: 'The server is busy. Try again.', code: 'failed' } }));
+    await o.pg.goto(`${BASE}/field/roof?lookup=${savedLookup}&address=12+Elkton+Rd`);
+    check((await o.pg.getByTestId('roof-link-note').innerText({ timeout: 30000 })) === 'The server is busy. Try again.', "a link that does not open says the server's reason, not that someone else made it");
+    await o.c.close();
   }
 
   step('crew app: a crew member on no crew is told so');

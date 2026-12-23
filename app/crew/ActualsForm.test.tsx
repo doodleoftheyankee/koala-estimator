@@ -63,6 +63,28 @@ describe('ActualsForm after the office unlinked the quote', () => {
   });
 });
 
+describe('ActualsForm for someone who looks only (an estimator)', () => {
+  const look = (d: LocalActuals) => renderToStaticMarkup(<ActualsForm job={job} draft={d} values={valuesOf(d)} setRow={() => {}} readOnly />);
+  const EXPLAINED = 'Only the crew and the office enter actuals.';
+
+  it('with nothing entered says so, with no empty form', () => {
+    const none = draft(null);
+    const html = look({ ...none, rows: [emptyRow('33333333-3333-4333-8333-3333333333d2', null, null, null)] });
+    expect(html).toContain(EXPLAINED);
+    expect(html).toContain('No actuals entered yet.');
+    expect(html).not.toMatch(/<input|<textarea|<fieldset/);
+  });
+
+  it('with something entered shows it shut, the explanation first, and never what is needed to complete', () => {
+    const html = look(draft(null));
+    expect(html).toMatch(/<fieldset[^>]*disabled/);
+    expect(html.indexOf(EXPLAINED)).toBeGreaterThanOrEqual(0);
+    expect(html.indexOf(EXPLAINED)).toBeLessThan(html.indexOf('<fieldset'));
+    expect(html).toContain('value="20"');
+    expect(html).not.toMatch(/Needed to complete|Anything that made this job harder|No actuals entered yet|Clear these/);
+  });
+});
+
 describe('ActualsForm after the office linked a quote to a job the crew had entered the whole job’s person-hours on', () => {
   const linked: CrewJob = {
     ...job,

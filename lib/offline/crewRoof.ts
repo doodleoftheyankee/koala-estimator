@@ -17,14 +17,17 @@ const POLLS = 25;
 const PREFETCH_A_ROUND = 3;
 
 const looking = new Set<string>();
+/** The jobs whose open sheet asked and got no answer (not kept: the next open asks again). */
+const unreachable = new Set<string>();
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((fn) => fn());
-/** For useSyncExternalStore: the jobs whose roof is being looked up right now. */
+/** For useSyncExternalStore: the jobs whose roof is being looked up right now, or could not be loaded. */
 export function subscribeRoofLooking(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
 export const isRoofLooking = (jobId: string): boolean => looking.has(jobId);
+export const isRoofUnreachable = (jobId: string): boolean => unreachable.has(jobId);
 
 /** The person's kept roof of a job, or null. A Dexie promise, so a live query (useLive) follows it. */
 export function getSavedRoof(ownerId: string, jobId: string): Promise<SavedRoof | null> {
@@ -86,24 +89,29 @@ async function ask(jobId: string, init: { method: 'GET'; have: string | null } |
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const inFlight = new Map<string, Promise<void>>();
+const inFlight = new Map<string, { ensure: boolean; done: Promise<void> }>();
 
 /**
  * Brings a job's roof onto the phone. ensure: the sheet is open with signal, so the server may look
  * the house up (once for the job; `retry`: the person tapped "Try again"); otherwise only what is
- * saved for the job is read. While a lookup runs, asks again until it is done.
+ * saved for the job is read. While a lookup runs, asks again until it is done. `closed`: the job is
+ * completed or cancelled, so no lookup runs for it.
  */
-export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: boolean; retry?: boolean }): Promise<void> {
+export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: boolean; retry?: boolean; closed?: boolean }): Promise<void> {
   const key = roofKey(ownerId, jobId);
   const running = inFlight.get(key);
-  if (running) return running;
+  // A sheet opened while the background sync is only reading asks its own way after it.
+  if (running) return opts.ensure && !running.ensure ? running.done.then(() => refreshJobRoof(ownerId, jobId, opts)) : running.done;
   const run = (async () => {
     if (typeof navigator === 'undefined' || !navigator.onLine) return;
     const saved = await getSavedRoof(ownerId, jobId);
     const have = haveStamp(saved);
-    // "Looking up" shows only where a lookup may be starting: nothing kept yet, or Try again. A job
-    // whose last answer is kept (a failure, an address missing) keeps saying that while it is checked again.
-    if (opts.ensure && (saved === null || opts.retry === true)) {
+    if (unreachable.delete(jobId)) emit();
+    // "Looking up" shows wherever this ask may start a lookup: nothing kept yet, Try again, or a last
+    // answer that may not hold any more (no address, switched off, too many: the office may have put it
+    // right). A kept roof, a remembered failure and a finished job keep their words while they are checked.
+    const mayStart = saved === null || opts.retry === true || (!opts.closed && saved.state !== 'done' && saved.state !== 'failed');
+    if (opts.ensure && mayStart) {
       looking.add(jobId);
       emit();
     }
@@ -118,6 +126,7 @@ export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: b
       // is then given it; the server pays for at most one lookup however often it is asked.
       answer = await ask(jobId, opts.ensure ? { method: 'POST', have, retry: false } : { method: 'GET', have });
     }
+    if (opts.ensure && (!answer || answer.state === 'looking')) unreachable.add(jobId);
     if (!answer) return;
     const picture = answer.state === 'done' && answer.drawing ? await paintRoofPicture(answer.drawing) : null;
     const keep = roofToKeep(answer, saved, picture, new Date().toISOString());
@@ -127,9 +136,10 @@ export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: b
     .catch((e) => console.error('[roof] could not bring the roof of a job onto this phone', e))
     .finally(() => {
       inFlight.delete(key);
-      if (looking.delete(jobId)) emit();
+      looking.delete(jobId);
+      emit();
     });
-  inFlight.set(key, run);
+  inFlight.set(key, { ensure: opts.ensure, done: run });
   return run;
 }
 

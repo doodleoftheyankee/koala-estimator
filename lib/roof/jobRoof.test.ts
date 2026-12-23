@@ -4,7 +4,7 @@
 // proves those on Postgres). Roof Takeoff is a stand-in that counts its paid calls. Made-up addresses.
 import { describe, expect, it } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
-import { ensureJobRoof, readJobRoof, readJobRoofRow, type JobRoofRow, type JobRoofStore, type LinkSource } from './jobRoof';
+import { ensureJobRoof, houseKey, readJobRoof, readJobRoofRow, type FinishedLookup, type JobRoofRow, type JobRoofStore, type LinkSource } from './jobRoof';
 import { ROOF_RETRIES_A_DAY } from './jobCard';
 import { addressKey, compactTakeoff, LOOKUPS_PER_HOUR, takeoffSchema, type RoofResult } from './lookup';
 import { RoofLookupError } from './takeoff';
@@ -33,6 +33,12 @@ interface Lookup {
   matched?: string;
   /** A roof tapped on the photo, not an address. */
   pinned?: boolean;
+  /** The address as typed (default: the job's of these tests). */
+  typed?: string;
+  /** Someone said "Right house" on it. */
+  confirmed?: boolean;
+  /** Saved in a form this app no longer reads. */
+  unreadable?: boolean;
 }
 
 /** A small database: jobs the caller may read, lookups, and which lookup each job shows. */
@@ -41,6 +47,9 @@ function world(jobs: Array<Partial<JobRoofRow> & { jobId: string }>) {
   const lookups: Lookup[] = [];
   let clock = 0;
   const at = (l: Lookup) => new Date(Date.UTC(2026, 11, 1) + l.createdAt * 60_000).toISOString();
+  const readable = (l: Lookup) => l.status === 'done' && !l.unreadable;
+  const typedOf = (l: Lookup) => (l.pinned ? null : (l.typed ?? l.addressKey));
+  const said = (l: Lookup): FinishedLookup => ({ id: l.id, at: at(l), typed: typedOf(l), matched: l.matched ?? null, pinned: l.pinned === true, confirmed: l.confirmed === true });
   const rowOf = (jobId: string): JobRoofRow | null => {
     const j = jobs.find((x) => x.jobId === jobId);
     if (!j) return null;
@@ -56,7 +65,7 @@ function world(jobs: Array<Partial<JobRoofRow> & { jobId: string }>) {
       ...j,
       roofState: !l ? 'none' : l.state === 'done' && !shown ? 'none' : l.state,
       lookupId: shown?.id ?? null,
-      stamp: shown ? `${shown.id}:v1` : null,
+      stamp: shown ? `${shown.id}:v1${j.street && j.street !== '4 Gable Test Ln' ? `:${j.street}` : ''}` : null,
       failCode: l?.failCode ?? null,
       autoUsed: l?.autoUsed ?? false,
       retriesLeft: l?.autoUsed ? Math.max(0, ROOF_RETRIES_A_DAY - l.retries) : null,
@@ -65,40 +74,45 @@ function world(jobs: Array<Partial<JobRoofRow> & { jobId: string }>) {
   const link = (jobId: string) => links.get(jobId) ?? links.set(jobId, { state: 'none', lookupId: null, source: null, houseKey: null, autoUsed: false, retries: 0, failCode: null }).get(jobId)!;
   const store: JobRoofStore = {
     job: async (jobId) => rowOf(jobId),
-    finished: async (ids) => lookups.filter((l) => ids.includes(l.id) && l.status === 'done').map((l) => ({ id: l.id, at: at(l), matched: l.matched ?? null, pinned: l.pinned === true })),
-    sameHouse: async (keys) => {
-      const l = lookups.filter((x) => x.status === 'done' && (keys.includes(x.addressKey) || (!!x.matchedKey && keys.includes(x.matchedKey)))).sort((a, b) => b.createdAt - a.createdAt)[0];
-      return l ? { id: l.id, at: at(l) } : null;
-    },
-    running: async (keys) => lookups.some((l) => l.status === 'pending' && keys.includes(l.addressKey)),
+    finished: async (ids) => lookups.filter((l) => ids.includes(l.id) && readable(l)).map(said),
+    sameHouse: async (keys) =>
+      lookups.filter((x) => readable(x) && (keys.includes(x.addressKey) || (!!x.matchedKey && keys.includes(x.matchedKey)))).sort((a, b) => b.createdAt - a.createdAt).map(said),
+    running: async (house) => lookups.some((l) => l.status === 'pending' && houseKey(typedOf(l)!) === house),
     link: async (jobId, lookupId, source) => void Object.assign(link(jobId), { state: 'done', lookupId, source, failCode: null }),
     reserve: async (by, address) => {
       const id = `l-${lookups.length + 1}`;
-      lookups.push({ id, by, status: 'pending', addressKey: addressKey(address), createdAt: ++clock });
+      lookups.push({ id, by, status: 'pending', typed: address, addressKey: houseKey(address), createdAt: ++clock });
       return id;
     },
     lookupsLastHour: async (by) => lookups.filter((l) => l.by === by).length,
     release: async (id) => void lookups.splice(lookups.findIndex((l) => l.id === id && l.status === 'pending'), 1),
-    claim: async (jobId, houseKey, _by, retry) => {
+    claim: async (jobId, house, _by, retry, drop) => {
       const l = link(jobId);
       if (l.state === 'pending') return { claimed: false, state: 'pending' };
-      if (l.state === 'done' && l.lookupId) return { claimed: false, state: 'done' };
+      if (l.state === 'done' && l.lookupId && l.lookupId !== drop && lookups.some((x) => x.id === l.lookupId && x.status === 'done')) return { claimed: false, state: 'done' };
       if (l.autoUsed && (!retry || l.retries >= ROOF_RETRIES_A_DAY)) return { claimed: false, state: 'failed', retriesLeft: Math.max(0, ROOF_RETRIES_A_DAY - l.retries) };
-      if ([...links.values()].some((x) => x !== l && x.state === 'pending' && x.houseKey === houseKey)) return { claimed: false, state: 'pending' };
+      if ([...links.values()].some((x) => x !== l && x.state === 'pending' && x.houseKey === house)) return { claimed: false, state: 'pending' };
       if (l.autoUsed) l.retries += 1;
-      Object.assign(l, { state: 'pending', houseKey, autoUsed: true, failCode: null });
+      Object.assign(l, { state: 'pending', houseKey: house, lookupId: null, autoUsed: true, failCode: null });
       return { claimed: true };
     },
     lookupFailed: async (id) => void (lookups.find((l) => l.id === id)!.status = 'failed'),
-    lookupDone: async (id, result) => void Object.assign(lookups.find((l) => l.id === id)!, { status: 'done', result }),
+    lookupDone: async (id, result) => {
+      if (w.failSaves) return false;
+      Object.assign(lookups.find((l) => l.id === id)!, { status: 'done', result, matched: result.address });
+      return true;
+    },
     jobFailed: async (jobId, code) => void Object.assign(link(jobId), { state: 'failed', failCode: code }),
     jobDone: async (jobId, lookupId) => void Object.assign(link(jobId), { state: 'done', lookupId, source: 'automatic', failCode: null }),
     lookup: async (id) => {
-      const l = lookups.find((x) => x.id === id && x.status === 'done');
-      return l ? { result: l.result ?? RESULT, choices: null, check: null } : null;
+      const l = lookups.find((x) => x.id === id);
+      if (!l || !readable(l)) return null;
+      const check = l.confirmed ? { at: '2026-12-20T14:00:00.000Z', by: 'u-est', byName: 'Pat' } : null;
+      return { result: l.result ?? { ...RESULT, address: l.matched ?? RESULT.address }, choices: null, check, typed: typedOf(l), pinned: l.pinned === true };
     },
   };
-  return { store, links, lookups, addLookup: (l: Partial<Lookup> & { id: string }) => lookups.push({ by: 'u-est', status: 'done', addressKey: addressKey(ADDRESS), createdAt: ++clock, ...l }) };
+  const w = { failSaves: false, store, links, lookups, addLookup: (l: Partial<Lookup> & { id: string }) => lookups.push({ by: 'u-est', status: 'done', addressKey: addressKey(ADDRESS), createdAt: ++clock, ...l }) };
+  return w;
 }
 
 /** Roof Takeoff, counting what it is paid for. `gate`: held until the test lets it answer. */
@@ -336,6 +350,125 @@ describe('the roof lookup of a job', () => {
     expect(stateOf(await readJobRoof(w.store, { configured: true }, 'j1'))).toBe('none');
     expect(w.links.size).toBe(0);
     expect(w.lookups).toHaveLength(0);
+  });
+});
+
+describe('whose house a saved lookup is', () => {
+  const OLD = '4 Gable Test Ln, Newark, DE 19711';
+  const NEW = '77 Other Test Rd';
+  const cardOf = (r: Awaited<ReturnType<typeof ensureJobRoof>>) => (r.status === 200 ? r.body.card : undefined);
+  const lookupAt = (typed: string, matched: string) => ({ typed, addressKey: addressKey(typed), matched, matchedKey: addressKey(matched.replace(/, USA$/, '')) });
+
+  it('the address corrected after a free link: the old house is not shown, the new one has its automatic lookup', async () => {
+    const jobs = [{ jobId: 'j1', street: '4 Gable Test Ln' }];
+    const w = world(jobs);
+    w.addLookup({ id: 'l-old', ...lookupAt(OLD, `${OLD}, USA`), confirmed: true });
+    const t = takeoff(async () => ({ ...RESULT, address: '77 Other Test Rd, Newark, DE 19711, USA' }));
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'j1'))?.lookupId).toBe('l-old');
+    jobs[0]!.street = NEW;
+    // Only reading says there is none yet: never the old house.
+    expect(stateOf(await readJobRoof(w.store, { configured: true }, 'j1', 'an old stamp'))).toBe('none');
+    const r = await ensureJobRoof(w.store, ctx(t), 'j1');
+    expect(cardOf(r)?.lookupId).not.toBe('l-old');
+    expect(t.paid).toEqual(['77 Other Test Rd, Newark, DE 19711']);
+    expect(cardOf(r)?.address).toBe('77 Other Test Rd, Newark, DE 19711, USA');
+  });
+
+  it('the address corrected after the automatic lookup: says so, and Try again looks the new address up, within the limit', async () => {
+    const jobs = [{ jobId: 'j1', street: '4 Gable Test Ln' }];
+    const w = world(jobs);
+    const t = takeoff(async () => ({ ...RESULT, address: `${OLD}, USA` }));
+    await ensureJobRoof(w.store, ctx(t), 'j1');
+    jobs[0]!.street = NEW;
+    const r = await ensureJobRoof(w.store, ctx(t), 'j1');
+    expect(r.status === 200 && r.body).toMatchObject({ state: 'failed', failure: { code: 'address_changed', canRetry: true } });
+    expect(t.paid).toHaveLength(1);
+    const again = await ensureJobRoof(w.store, ctx(t), 'j1', { retry: true });
+    expect(stateOf(again)).toBe('done');
+    expect(t.paid).toEqual([OLD, '77 Other Test Rd, Newark, DE 19711']);
+    expect(w.links.get('j1')).toMatchObject({ autoUsed: true, retries: 1 });
+  });
+
+  it('the same house written another way keeps its lookup', async () => {
+    const jobs = [{ jobId: 'j1', street: '4 Gable Test Ln' }];
+    const w = world(jobs);
+    const t = takeoff(async () => ({ ...RESULT, address: `${OLD}, USA` }));
+    await ensureJobRoof(w.store, ctx(t), 'j1');
+    jobs[0]!.street = '4 Gable Test Lane';
+    expect(stateOf(await ensureJobRoof(w.store, ctx(t), 'j1'))).toBe('done');
+    expect(t.paid).toHaveLength(1);
+  });
+
+  it('an estimate’s own lookup of the old address stays, but never as the checked house', async () => {
+    const w = world([{ jobId: 'j1', street: NEW, estimateLookups: ['l-old'] }]);
+    w.addLookup({ id: 'l-old', ...lookupAt(OLD, `${OLD}, USA`), confirmed: true });
+    const card = cardOf(await ensureJobRoof(w.store, ctx(takeoff()), 'j1'));
+    expect(card?.lookupId).toBe('l-old');
+    expect(card?.house).toMatchObject({ checked: false, found: false });
+    expect(card?.confidence.reasons[0]).toBe('Google found 4 Gable Test Ln, not 77 Other Test Rd.');
+  });
+
+  it('Google matched only the road: a lookup of another house on that road is never this job’s', async () => {
+    const road = { matched: 'Elkton Rd, Newark, DE 19711, USA', matchedKey: 'elkton rd newark de 19711' };
+    const w = world([{ jobId: 'j1', street: '878 Elkton Rd' }]);
+    w.addLookup({ id: 'l-878', typed: '878 Elkton Rd, Newark, DE 19711', addressKey: '878 elkton rd newark de 19711', ...road });
+    const t = takeoff();
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'j1'))?.lookupId).toBe('l-878');
+    w.addLookup({ id: 'l-900', typed: '900 Elkton Rd, Newark, DE 19711', addressKey: '900 elkton rd newark de 19711', ...road, confirmed: true });
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'j1'))?.lookupId).toBe('l-878');
+    expect(t.paid).toEqual([]);
+  });
+
+  it('a lookup of the house next door that Google matched to this one, and someone confirmed, is next door’s', async () => {
+    const w = world([{ jobId: 'j14', street: '14 Oak Test Rd' }, { jobId: 'j12', street: '12 Oak Test Rd' }]);
+    w.addLookup({ id: 'l-12', ...lookupAt('12 Oak Test Rd, Newark, DE 19711', '14 Oak Test Rd, Newark, DE 19711, USA'), confirmed: true });
+    const t = takeoff(async () => ({ ...RESULT, address: '14 Oak Test Rd, Newark, DE 19711, USA' }));
+    const r = await ensureJobRoof(w.store, ctx(t), 'j14');
+    expect(cardOf(r)?.lookupId).not.toBe('l-12');
+    expect(cardOf(r)?.house.checked).toBe(false);
+    expect(t.paid).toEqual(['14 Oak Test Rd, Newark, DE 19711']);
+    // For number 12 it is the checked house, as the estimator said.
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'j12'))).toMatchObject({ lookupId: 'l-12', house: { checked: true, by: 'Pat' } });
+  });
+
+  it('two jobs at one house, one with a ZIP+4: never two paid lookups at once', async () => {
+    const w = world([{ jobId: 'j3', zip: '19711-1234' }, { jobId: 'j1' }]);
+    let release!: (r: RoofResult) => void;
+    const t = takeoff(() => new Promise((resolve) => (release = resolve)));
+    const first = ensureJobRoof(w.store, ctx(t), 'j3');
+    await new Promise((r) => setTimeout(r, 0));
+    const second = ensureJobRoof(w.store, ctx(t), 'j1');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.paid).toHaveLength(1);
+    expect(stateOf(await second)).toBe('looking');
+    release(RESULT);
+    await first;
+    expect(stateOf(await ensureJobRoof(w.store, ctx(t), 'j1'))).toBe('done');
+    expect(t.paid).toHaveLength(1);
+  });
+
+  it('a lookup that could not be saved fails the try, and Try again looks up again, within the limit', async () => {
+    const w = world([{ jobId: 'j1' }]);
+    const t = takeoff();
+    w.failSaves = true;
+    const r = await ensureJobRoof(w.store, ctx(t), 'j1');
+    expect(r.status === 200 && r.body).toMatchObject({ state: 'failed', failure: { code: 'not_saved', canRetry: true } });
+    await ensureJobRoof(w.store, ctx(t), 'j1', { retry: true });
+    await ensureJobRoof(w.store, ctx(t), 'j1', { retry: true });
+    const spent = await ensureJobRoof(w.store, ctx(t), 'j1', { retry: true });
+    expect(spent.status === 200 && spent.body.failure?.canRetry).toBe(false);
+    expect(t.paid).toHaveLength(3);
+  });
+
+  it('a saved lookup this app can no longer read: Try again looks the house up again', async () => {
+    const w = world([{ jobId: 'j1' }]);
+    const t = takeoff();
+    await ensureJobRoof(w.store, ctx(t), 'j1');
+    w.lookups[0]!.unreadable = true;
+    const r = await ensureJobRoof(w.store, ctx(t), 'j1');
+    expect(r.status === 200 && r.body).toMatchObject({ state: 'failed', failure: { code: 'gone', canRetry: true } });
+    expect(stateOf(await ensureJobRoof(w.store, ctx(t), 'j1', { retry: true }))).toBe('done');
+    expect(t.paid).toHaveLength(2);
   });
 });
 

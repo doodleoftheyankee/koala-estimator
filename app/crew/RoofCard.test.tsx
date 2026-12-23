@@ -85,6 +85,29 @@ describe('the Roof card', () => {
     expect(text(spent)).toContain('You can try again tomorrow.');
   });
 
+  it('asks to confirm the house until a person has, also when Google matched the address', () => {
+    const at = (house: RoofCard['house']) => view({ saved: { ...SAVED, card: { ...CARD, house } } });
+    const found = at({ checked: false, by: null, found: true });
+    expect(text(found)).toContain('Not checked on site: confirm this is the right house. Google matched the address to it, but nobody has looked.');
+    expect(found).toMatch(/bg-hivis-wash[^>]*data-testid="roof-house-check"/);
+    expect(at({ checked: true, by: 'Pat', found: false })).not.toMatch(/bg-hivis-wash[^>]*data-testid="roof-house-check"/);
+  });
+
+  it('says when the roof could not be loaded, and what to do, in place of "none yet" or an old answer', () => {
+    const line = 'The roof could not be loaded. Open this job again to try once more.';
+    expect(text(view({ saved: null, unreachable: true }))).toContain(line);
+    expect(text(view({ saved: { state: 'no_address', stamp: null, picture: null, savedAt: SAVED.savedAt }, unreachable: true }))).toContain(line);
+    // The kept roof stays, and with no signal the card says that instead.
+    expect(text(view({ unreachable: true }))).not.toContain(line);
+    expect(text(view({ saved: null, unreachable: true, online: false }))).toContain('No roof on this phone yet.');
+  });
+
+  it('tells the owner and the office what to do, never to ask the office', () => {
+    const at = (saved: SavedRoof) => text(view({ saved, office: true }));
+    expect(at({ state: 'no_address', stamp: null, picture: null, savedAt: SAVED.savedAt })).toContain("Add the street, town, state and ZIP to the job's address.");
+    expect(at({ state: 'failed', stamp: null, picture: null, failure: { code: 'not_found', canRetry: true }, savedAt: SAVED.savedAt })).toContain("Google could not find this house from the address. Check the job's address.");
+  });
+
   it('says the address is missing, that the lookup is not set up, or that there is nothing yet', () => {
     const at = (state: SavedRoof['state']) => text(view({ saved: { state, stamp: null, picture: null, savedAt: SAVED.savedAt } }));
     expect(at('no_address')).toContain('The address is missing, so the roof cannot be looked up.');

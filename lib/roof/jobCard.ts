@@ -6,13 +6,13 @@
 // phone keeps the card and the painted picture with the job (lib/offline/crewRoof.ts), so the sheet
 // shows the roof with no signal. Pure (no network, no DOM).
 import { z } from 'zod';
-import { roofConfidence, type ConfidenceLevel } from './confidence';
+import { roofConfidence, type ConfidenceLevel, type ConfidenceReason } from './confidence';
 import type { LookupCheck, LookupChoices } from './choices';
 import { structureHeights } from './extras';
 import { DEFAULT_OVERHANG_IN, EDGE_TYPES, imageryText, pitchText, roundFt, roundSqft, type RoofResult } from './lookup';
 import { openingNumbers } from './recent';
 import { edgeFeet, edgesMeasured, roofSurfaceSqft } from './roofing';
-import { roofStructures, startFaces, structureRoles } from './structures';
+import { openQuestions, roofStructures, startFaces, structureRoles } from './structures';
 import { withTrace } from './trace';
 
 /** Raised when the card's shape changes: a phone's saved copy from another version is fetched again. */
@@ -71,7 +71,7 @@ export const roofCardSchema = z.object({
     label: z.string().max(20),
     /** About how far off the sizes may be, percent either way. */
     bandPct: z.number().finite(),
-    /** Why, in the lookup's own words (at most two). */
+    /** Why, in the lookup's own words or a crew's (two, and a third when they leave out why it is Low). */
     reasons: z.array(z.string().max(300)).max(3),
   }),
   house: z.object({
@@ -79,7 +79,7 @@ export const roofCardSchema = z.object({
     checked: z.boolean(),
     /** Their first name; null when not known. */
     by: z.string().max(80).nullable(),
-    /** Google matched the address to the house itself, so nobody had to say. */
+    /** Google matched the address to the house itself; nobody has looked, so it is still to confirm. */
     found: z.boolean(),
   }),
 });
@@ -144,6 +144,35 @@ export function cardPitches(r: Pick<RoofResult, 'segments'>, main: number | null
   return distinct([...first, ...others]).slice(0, 3);
 }
 
+/** A sentence that tells the reader to use a control of the Roof lookup tool. */
+const TOOL_WORDS = /\btap\b|\bby hand\b|list of roof parts/i;
+
+/**
+ * A reason as the crew reads it on the card, or null to leave it out. The card has none of the tool's
+ * controls (no question to answer, no faces to pick, no list of roof parts), so what is said about
+ * those there is said here as what it means on site. The house check has its own line on the card.
+ */
+function crewReason(x: ConfidenceReason, lowerRoofs: number): string | null {
+  switch (x.code) {
+    case 'pin_unconfirmed':
+    case 'rough_placement':
+      return null;
+    case 'lower_unanswered':
+      return lowerRoofs > 1
+        ? `${lowerRoofs} lower roofs (a garage or porch?) are not counted in the attic floor. Check them on site.`
+        : 'A lower roof (a garage or porch?) is not counted in the attic floor. Check it on site.';
+    case 'no_faces':
+      return 'Google has no roof faces for this house. Measure the pitch on site.';
+  }
+  if (x.severity === 'info') return null;
+  if (x.code === 'no_shapes' && (x.warning === undefined || x.warning === 'ODD_LAYOUT')) return 'Not every part of this roof could be measured from the photo. Check it on site.';
+  const said = (x.text.match(/[^.?!]+[.?!]*\s*/g) ?? [x.text]).filter((t) => !TOOL_WORDS.test(t)).join('').trim();
+  return said || null;
+}
+
+/** Why the card says Check when only where Google placed the address does. */
+const PLACED_ROUGHLY = "Google placed this address roughly. The outline may be on a neighbour's house.";
+
 export interface RoofCardInput {
   lookupId: string;
   stamp: string;
@@ -153,6 +182,8 @@ export interface RoofCardInput {
   check: LookupCheck | null;
   /** The job's own address, as the server has it. */
   jobAddress: string | null;
+  /** The address the lookup was typed for, when that and Google's are both of another house than the job's now. */
+  lookedUpFor?: string | null;
   now?: Date;
 }
 
@@ -175,10 +206,20 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
   const ft = edgesMeasured(r) ? edgeFeet(r) : null;
   const length = (v: number | undefined) => (v && v > 0 ? roundFt(v) : null);
   const confidence = roofConfidence(r, { confirmed: check !== null, typed: input.jobAddress, now: input.now, structures, roles, overhangIn });
-  // The house check and a lower roof's question are the estimator's to answer; the card says the
-  // house check in its own line, so the reasons here are the ones about the photo and the sizes. One
-  // thing a crew must hear all the same: Google matched another house than the job's address.
-  const reasons = confidence.all.filter((x) => x.code === 'address_mismatch' || (!x.blocking && x.severity !== 'info')).map((x) => x.text);
+  // Another house than the job's address comes first: Google's match, else the address looked up.
+  const typed = input.lookedUpFor && !confidence.mismatch ? input.lookedUpFor.trim() : null;
+  const lowerRoofs = openQuestions(structures, roles).length;
+  const said = confidence.all.flatMap((x) => {
+    const text = crewReason(x, lowerRoofs);
+    return text === null ? [] : [{ text, low: x.severity === 'low' }];
+  });
+  if (typed) said.unshift({ text: `This roof was looked up for ${typed}, not for the address of this job.`, low: false });
+  // Never a Check or a Low without its reason.
+  if (!said.length && confidence.level !== 'high') said.push({ text: PLACED_ROUGHLY, low: false });
+  const why = said.slice(0, 2);
+  const low = said.find((x) => x.low);
+  if (low && !why.some((x) => x.low)) why.push(low);
+  const reasons = distinct(why.map((x) => x.text));
   const card: RoofCard = {
     v: ROOF_CARD_VERSION,
     lookupId: input.lookupId,
@@ -197,8 +238,8 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
       rakeFt: length(ft?.rake),
       stories: structureHeights(r)[0]?.stories ?? null,
     },
-    confidence: { level: confidence.level, label: confidence.label, bandPct: confidence.bandPct, reasons: distinct(reasons).slice(0, 2) },
-    house: { checked: check !== null, by: check?.byName ?? null, found: check === null && !confidence.needsConfirm },
+    confidence: { level: confidence.level, label: confidence.label, bandPct: confidence.bandPct, reasons },
+    house: { checked: check !== null, by: check?.byName ?? null, found: check === null && !confidence.needsConfirm && !typed },
   };
   const drawing: RoofDrawing = {
     center: r.center,
@@ -220,11 +261,11 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
 
 export const ROOF_ESTIMATES_LINE = 'These are satellite estimates. Check sizes on site.';
 
-/** The house check, in one line. */
+/** The house check: who looked, or that nobody has (Google matching the address is not someone looking). */
 export function houseLine(house: RoofCard['house']): string {
   if (house.checked) return house.by ? `Right house: checked by ${house.by}.` : 'Right house: checked.';
-  if (house.found) return 'Google matched this address to the house.';
-  return 'Not checked on site: confirm this is the right house.';
+  const open = 'Not checked on site: confirm this is the right house.';
+  return house.found ? `${open} Google matched the address to it, but nobody has looked.` : open;
 }
 
 export const CONFIDENCE_WORDS: Record<ConfidenceLevel, string> = {
@@ -236,34 +277,49 @@ export const CONFIDENCE_WORDS: Record<ConfidenceLevel, string> = {
 /** "Sizes may be about 10% off either way." */
 export const bandLine = (bandPct: number) => `Sizes may be about ${Math.round(bandPct)}% off either way.`;
 
-/** Why a lookup failed, in plain words (the code is lib/roof/takeoff's, or the database's "timeout"). */
-export function failureLine(code: string): string {
+/**
+ * Why a lookup failed, in plain words (the code is lib/roof/takeoff's, the database's "timeout", or
+ * lib/roof/jobRoof's own). `office`: the reader is the owner or the office, who fix it themselves; a
+ * crew and an estimator are told to ask them.
+ */
+export function failureLine(code: string, office = false): string {
+  const fixAddress = office ? "Check the job's address." : 'Ask the office to check the address.';
   switch (code) {
     case 'not_found':
-      return 'Google could not find this house from the address. Ask the office to check the address.';
+      return `Google could not find this house from the address. ${fixAddress}`;
     case 'no_roof_data':
       return 'Google has no roof data for this house.';
     case 'invalid':
-      return 'The address could not be used for a roof lookup. Ask the office to check the address.';
+      return `The address could not be used for a roof lookup. ${fixAddress}`;
     case 'refused':
     case 'not_configured':
-      return 'The roof lookup is not set up. Ask the office.';
+      return notSetUp(office);
     case 'gone':
       return 'The roof lookup saved for this job is no longer there.';
+    case 'address_changed':
+      return 'The address of this job changed after its roof was looked up. Look it up again for the new address.';
+    case 'not_saved':
+      return 'The roof was looked up but could not be saved.';
     default:
       return 'The roof lookup did not answer.';
   }
 }
 
-/** What the card says when there is no lookup to show. `saved`: the phone has nothing kept for the job. */
-export function stateLine(state: Exclude<JobRoofState, 'done'>, opts: { online: boolean; closed: boolean }): string {
+const notSetUp = (office: boolean) => (office ? 'The roof lookup is not set up yet, so no roof can be looked up.' : 'The roof lookup is not set up. Ask the office.');
+
+/**
+ * What the card says when there is no lookup to show. `unreachable`: the server did not answer when
+ * this sheet asked, so what the phone last heard may be old.
+ */
+export function stateLine(state: Exclude<JobRoofState, 'done'>, opts: { online: boolean; closed: boolean; office?: boolean; unreachable?: boolean }): string {
+  if (opts.unreachable && opts.online && state !== 'looking' && state !== 'failed') return 'The roof could not be loaded. Open this job again to try once more.';
   switch (state) {
     case 'looking':
       return 'Looking up the roof from the satellite photo. This can take a minute.';
     case 'no_address':
-      return 'The address is missing, so the roof cannot be looked up. Ask the office to add the street, town, state and ZIP.';
+      return `The address is missing, so the roof cannot be looked up. ${opts.office ? "Add the street, town, state and ZIP to the job's address." : 'Ask the office to add the street, town, state and ZIP.'}`;
     case 'not_configured':
-      return 'The roof lookup is not set up. Ask the office.';
+      return notSetUp(opts.office === true);
     case 'busy':
       return 'Too many roof lookups in the last hour. Open this job again later.';
     case 'failed':

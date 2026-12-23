@@ -598,7 +598,7 @@ create table if not exists job_roof_lookups (
 comment on table job_roof_lookups is
   'Which satellite roof lookup a job''s tech sheet shows, and the job''s one automatic lookup (auto_at, set once). Written by the server only; read through crew_job_roof_view.';
 comment on column job_roof_lookups.auto_at is 'When the job''s one automatic paid lookup was started. Never cleared: at most one per job, ever.';
-comment on column job_roof_lookups.house_key is 'The address key (lib/roof addressKey) of the house being looked up while pending: one lookup at a time per house.';
+comment on column job_roof_lookups.house_key is 'The key of the address (lib/roof/jobRoof houseKey: one for a house however its ZIP is written) of the house being looked up while pending: one lookup at a time per house.';
 
 -- One lookup at a time per house, whichever job asks.
 create unique index if not exists job_roof_lookups_one_per_house on job_roof_lookups (house_key) where state = 'pending';
@@ -626,7 +626,9 @@ grant execute on function job_roof_retries_a_day() to authenticated, service_rol
 -- just before it calls Roof Takeoff, and calls Roof Takeoff only when it answers claimed. In one step,
 -- under the job's row lock:
 --   * a lookup of the job already running (not stale): not claimed (pending);
---   * the job already shows a lookup: not claimed (done);
+--   * the job already shows a finished lookup: not claimed (done). p_drop: the lookup the server found
+--     to be the job's no longer (the job's address was corrected since, or it does not read): it does
+--     not count, and the claim lets go of it;
 --   * the automatic lookup: only when the job never had one (auto_at is null);
 --   * p_retry ("Try again"): only after the automatic one, and at most job_roof_retries_a_day() a
 --     New York day;
@@ -634,7 +636,7 @@ grant execute on function job_roof_retries_a_day() to authenticated, service_rol
 --     house (the unique index). The other job then shows the same lookup (same house), without paying.
 -- A claim older than job_roof_stale_after() whose server never answered counts as a failed try.
 -- -----------------------------------------------------------------------------
-create or replace function job_roof_claim(p_job uuid, p_house text, p_by uuid, p_retry boolean default false)
+create or replace function job_roof_claim(p_job uuid, p_house text, p_by uuid, p_retry boolean default false, p_drop uuid default null)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   v job_roof_lookups;
@@ -647,7 +649,8 @@ begin
   if v.state = 'pending' and v.started_at > now() - job_roof_stale_after() then
     return jsonb_build_object('claimed', false, 'state', 'pending');
   end if;
-  if v.state = 'done' and v.lookup_id is not null then
+  if v.state = 'done' and v.lookup_id is distinct from p_drop
+     and exists (select 1 from roof_lookups l where l.id = v.lookup_id and l.status = 'done') then
     return jsonb_build_object('claimed', false, 'state', 'done');
   end if;
   v_used := case when v.retry_day = v_day then v.retries else 0 end;
@@ -664,7 +667,7 @@ begin
    where house_key = p_house and state = 'pending' and job_id <> p_job and started_at <= now() - job_roof_stale_after();
   begin
     update job_roof_lookups
-       set state = 'pending', house_key = p_house, started_at = now(), started_by = p_by, fail_code = null, updated_at = now(),
+       set state = 'pending', lookup_id = null, house_key = p_house, started_at = now(), started_by = p_by, fail_code = null, updated_at = now(),
            retry_day = case when v.auto_at is not null then v_day else retry_day end,
            retries = case when v.auto_at is not null then v_used + 1 else retries end,
            auto_at = coalesce(auto_at, now())
@@ -674,10 +677,10 @@ begin
   end;
   return jsonb_build_object('claimed', true, 'automatic', v.auto_at is null);
 end $$;
-comment on function job_roof_claim(uuid, text, uuid, boolean) is
+comment on function job_roof_claim(uuid, text, uuid, boolean, uuid) is
   'Server only: claims a job''s paid roof lookup. At most one automatic lookup per job ever, Try again at most job_roof_retries_a_day() a day, one lookup at a time per job and per house.';
-revoke all on function job_roof_claim(uuid, text, uuid, boolean) from public, anon, authenticated;
-grant execute on function job_roof_claim(uuid, text, uuid, boolean) to service_role;
+revoke all on function job_roof_claim(uuid, text, uuid, boolean, uuid) from public, anon, authenticated;
+grant execute on function job_roof_claim(uuid, text, uuid, boolean, uuid) to service_role;
 
 -- -----------------------------------------------------------------------------
 -- crew_job_roof_view: one row per job the reader may open in the crew app, with where its roof
@@ -685,8 +688,9 @@ grant execute on function job_roof_claim(uuid, text, uuid, boolean) to service_r
 -- booked; words through the booking stripper, as the crew's job card has them). estimate_lookups: the
 -- lookups the job's estimate took a number from (client_doc roofSources), newest first. roof_state:
 -- none, pending (a lookup is running), done (lookup_id, stamp) or failed (fail_code); a claim whose
--- server never answered reads as failed. stamp changes when the lookup shown, its house check or its
--- saved choices change, so a phone knows its saved copy is old. retries_left: "Try again" taps left
+-- server never answered reads as failed. stamp changes when the lookup shown, its house check, its
+-- saved choices or the job's address change, so a phone knows its saved copy is old (once the address is
+-- corrected the server looks again whether the lookup is of that house: lib/roof/jobRoof.ts). retries_left: "Try again" taps left
 -- today (null before the automatic lookup). No figure, outline or photo of a lookup, and no price.
 -- -----------------------------------------------------------------------------
 create or replace view crew_job_roof_view with (security_barrier = true) as
@@ -706,7 +710,8 @@ select j.id as job_id, j.status,
        l.id as lookup_id,
        r.source,
        case when l.id is not null
-            then l.id::text || ':' || md5(coalesce(l.choices::text, '') || '|' || coalesce(l.confirmed_at::text, '') || '|' || coalesce(l.confirmed_by::text, ''))
+            then l.id::text || ':' || md5(coalesce(l.choices::text, '') || '|' || coalesce(l.confirmed_at::text, '') || '|' || coalesce(l.confirmed_by::text, '')
+                                         || '|' || concat_ws('|', coalesce(p.street, bk.street), coalesce(p.city, bk.city), coalesce(p.state, bk.state), coalesce(p.zip, bk.zip)))
        end as stamp,
        case when r.state = 'pending' and r.started_at <= now() - job_roof_stale_after() then 'timeout' else r.fail_code end as fail_code,
        r.auto_at is not null as auto_used,

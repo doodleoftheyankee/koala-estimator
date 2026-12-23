@@ -108,9 +108,9 @@ begin
   assert not has_table_privilege('authenticated', 'job_roof_lookups', 'select') and not has_table_privilege('authenticated', 'job_roof_lookups', 'insert')
      and not has_table_privilege('authenticated', 'job_roof_lookups', 'update') and not has_table_privilege('anon', 'job_roof_lookups', 'select'),
     'nobody signed in, nor the public, reads or writes job_roof_lookups';
-  assert not has_function_privilege('authenticated', 'job_roof_claim(uuid, text, uuid, boolean)', 'execute')
-     and not has_function_privilege('anon', 'job_roof_claim(uuid, text, uuid, boolean)', 'execute')
-     and has_function_privilege('service_role', 'job_roof_claim(uuid, text, uuid, boolean)', 'execute'),
+  assert not has_function_privilege('authenticated', 'job_roof_claim(uuid, text, uuid, boolean, uuid)', 'execute')
+     and not has_function_privilege('anon', 'job_roof_claim(uuid, text, uuid, boolean, uuid)', 'execute')
+     and has_function_privilege('service_role', 'job_roof_claim(uuid, text, uuid, boolean, uuid)', 'execute'),
     'only the server claims a job''s roof lookup';
 end $$;
 
@@ -306,6 +306,50 @@ begin
   update job_roof_lookups set state = 'done', lookup_id = 'd9000000-0000-0000-0000-000000000002', source = 'automatic' where job_id = current_setting('rs.job3')::uuid;
   r := job_roof_claim(current_setting('rs.job3')::uuid, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true);
   assert not (r->>'claimed')::boolean and r->>'state' = 'done', 'a job that shows a lookup claims no other';
+end $$;
+
+-- A lookup saved for the job that is not finished (its save failed) or is no longer the job's (p_drop:
+-- the address was corrected, or it does not read) never blocks Try again, and the limit still counts.
+do $$
+declare r jsonb; v_job uuid := current_setting('rs.job3')::uuid;
+begin
+  insert into roof_lookups (id, created_by, address, address_key, status) values
+    ('d9000000-0000-0000-0000-000000000009', '00000000-0000-0000-0000-000000a9b0c3', '4 Gable Test Ln, Newark, DE 19711', '4 gable test ln newark de 19711', 'pending');
+  update job_roof_lookups set state = 'done', lookup_id = 'd9000000-0000-0000-0000-000000000009', source = 'automatic' where job_id = v_job;
+  r := job_roof_claim(v_job, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5');
+  assert not (r->>'claimed')::boolean and r->>'state' = 'failed' and (r->>'retries_left')::int = 2, format('a lookup never saved: opening the sheet pays nothing, and says it failed (%s)', r);
+  r := job_roof_claim(v_job, '4 gable test ln newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true);
+  assert (r->>'claimed')::boolean and (select lookup_id from job_roof_lookups where job_id = v_job) is null, 'Try again looks up again, and lets go of the one never saved';
+
+  update job_roof_lookups set state = 'done', lookup_id = 'd9000000-0000-0000-0000-000000000002' where job_id = v_job;
+  r := job_roof_claim(v_job, '77 other test rd newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true, 'd9000000-0000-0000-0000-000000000001');
+  assert not (r->>'claimed')::boolean and r->>'state' = 'done', 'a job given another lookup meanwhile keeps it';
+  r := job_roof_claim(v_job, '77 other test rd newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', false, 'd9000000-0000-0000-0000-000000000002');
+  assert not (r->>'claimed')::boolean and r->>'state' = 'failed' and (r->>'retries_left')::int = 1, 'the automatic lookup is used: only Try again';
+  r := job_roof_claim(v_job, '77 other test rd newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true, 'd9000000-0000-0000-0000-000000000002');
+  assert (r->>'claimed')::boolean and (select lookup_id from job_roof_lookups where job_id = v_job) is null, 'Try again for the corrected address';
+  update job_roof_lookups set state = 'done', lookup_id = 'd9000000-0000-0000-0000-000000000002' where job_id = v_job;
+  r := job_roof_claim(v_job, '77 other test rd newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', true, 'd9000000-0000-0000-0000-000000000002');
+  assert not (r->>'claimed')::boolean and (r->>'retries_left')::int = 0, 'never past the two a day';
+
+  -- A free link dropped for a corrected address: the job still has its one automatic lookup.
+  update job_roof_lookups set auto_at = null, retries = 0, retry_day = null, source = 'same_house' where job_id = v_job;
+  r := job_roof_claim(v_job, '77 other test rd newark de 19711', '00000000-0000-0000-0000-000000a9b0c5', false, 'd9000000-0000-0000-0000-000000000002');
+  assert (r->>'claimed')::boolean and (r->>'automatic')::boolean, 'its automatic lookup, for the address it has now';
+  update job_roof_lookups set state = 'done', lookup_id = 'd9000000-0000-0000-0000-000000000002', source = 'automatic' where job_id = v_job;
+  delete from roof_lookups where id = 'd9000000-0000-0000-0000-000000000009';
+end $$;
+
+-- The stamp follows the job's address (a phone then asks again, and never keeps the old house).
+do $$
+declare s1 text; s2 text;
+begin
+  select stamp into s1 from crew_job_roof_view where job_id = current_setting('rs.job3')::uuid;
+  update properties set street = '77 Other Test Rd' where id = 'c9200000-0000-0000-0000-000000000001';
+  select stamp into s2 from crew_job_roof_view where job_id = current_setting('rs.job3')::uuid;
+  update properties set street = '4 Gable Test Ln' where id = 'c9200000-0000-0000-0000-000000000001';
+  assert s1 <> s2, 'the stamp changes when the job''s address is corrected';
+  assert s1 = (select stamp from crew_job_roof_view where job_id = current_setting('rs.job3')::uuid), 'and is the same again when it is put back';
 end $$;
 
 -- The stamp follows the lookup's house check and choices.

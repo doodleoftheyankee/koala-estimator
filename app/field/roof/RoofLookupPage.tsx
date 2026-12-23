@@ -28,6 +28,7 @@ import {
   fetchSavedLookup,
   houseLookup,
   keepRecentOnPhone,
+  linkedLookupNote,
   LookupFailed,
   recentOnPhone,
   savedLookupOnPhone,
@@ -254,9 +255,13 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
         setShown({ key: label, label, near: label });
         setTyped(label);
       },
-      () => setLinkNote(prefill ? 'This lookup was made by someone else. Tap Look up to see this roof.' : 'That lookup could not be opened.'),
+      (e) => {
+        // No answer: asked again when the signal comes back.
+        if (e instanceof LookupFailed && e.code === 'unreachable') linkedOnce.current = false;
+        setLinkNote(linkedLookupNote(e, profile.role, Boolean(prefill)));
+      },
     );
-  }, [linked, online, prefill]);
+  }, [linked, online, prefill, profile.role]);
 
   // The pencil (and a failed lookup's Edit address) opens the box with the cursor in it.
   const editAddress = () => setEditing(true);

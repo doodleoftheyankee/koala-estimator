@@ -21,6 +21,9 @@ Nobody sees Koala's costs, margins or crew pay in the crew app: it has none. An 
 customer's prices on a job as a crew does, and, like a crew, never a line ServiceMinder marks internal
 (where a franchise may write its crew's labor) nor a total that would show one.
 
+Under Actuals an estimator reads what was entered, or "No actuals entered yet.", never an empty form or
+what is still needed to complete the job.
+
 The empty list says why for each person: a crew member on no crew is told to ask the office; a crew with
 no job that jobs come once the office gives the crew one; everyone else that no crew has a job.
 
@@ -38,10 +41,18 @@ crew too). Read only:
 - the attic floor, the roof surface, the pitch (and a second pitch that covers a tenth of the roof or
   more), the number of roof faces, and the eaves, ridges, rakes and stories when the lookup has them;
 - the address Google matched and the month of the photo;
-- the confidence in the lookup's own words (High, Check or Low, with why) and about how far off the
-  sizes may be;
-- whether someone checked it is the right house ("Right house: checked by Pat." or "Not checked on
-  site: confirm this is the right house.").
+- the confidence in the lookup's own words (High, Check or Low, always with why) and about how far off
+  the sizes may be. What the Roof lookup tool says about its own controls (a question to answer, faces
+  to pick, the list of roof parts) is said here as what it means on site: "A lower roof (a garage or
+  porch?) is not counted in the attic floor. Check it on site.";
+- whether someone checked it is the right house: "Right house: checked by Pat.", or "Not checked on
+  site: confirm this is the right house." When Google matched the address to the house itself the card
+  adds that, and still asks to confirm it: Google matching an address is not a person looking.
+
+With no roof to show it says why: looking it up now, the address is missing, not set up, too many
+lookups in the last hour, why the last try failed, or that the server did not answer ("The roof could not
+be loaded. Open this job again to try once more."). The owner and the office are told what to put right;
+a crew and an estimator are told to ask the office.
 
 It says "These are satellite estimates. Check sizes on site." There is no price in it.
 
@@ -50,7 +61,7 @@ tool on that lookup (to look the house up again or correct it). When they look t
 the job's card follows the newer lookup. A crew has no such link (a crew cannot open that page). A
 lookup of a roof tapped on the photo has no address, so the card follows it only once an estimate uses it.
 An estimator opening a lookup someone else made finds its address in the box and taps Look up (a lookup
-from the last day comes back free).
+from the last day comes back free). A link that does not open for another reason says that reason.
 
 ### Which lookup a job shows
 
@@ -62,6 +73,22 @@ Decided on the server, each time the sheet is opened with signal (`lib/roof/jobR
 2. else the newest finished lookup of the same house by anyone (the address as typed, or as Google
    matched it: the same rule the tool uses to give a saved lookup back);
 3. else none yet: the job's address is looked up **once**, automatically.
+
+**Whose house a lookup is** (`forHouse`). A lookup is the job's when it was typed for the job's address, or
+when Google matched it to that address, house number and all. Two things it never is:
+
+- another house on the road: when Google matched only the road ("Elkton Rd, Newark"), that says nothing
+  about which house, so only the address as typed counts;
+- the house next door: when 12 was typed, Google found 14, and someone tapped Right house, the outline is
+  number 12's. A job at 14 does not get it.
+
+**When a job's address is corrected** the saved lookup is looked at again. If it is not of the new address,
+the old house's roof is no longer shown, on any phone (the stamp a phone compares follows the address). The
+job is then as one with no roof: another lookup of the new address is shown free; else its one automatic
+lookup runs, if it was never used; else the card says the address changed and offers Try again. The same
+address written another way (Road for Rd, a ZIP+4) keeps its lookup. A lookup the job's estimate used stays,
+unless there is one of the new address, but the card says which address it was found at and never calls it
+the checked house.
 
 The server saves which lookup belongs to the job (`job_roof_lookups`), so every phone shows the same one.
 
@@ -75,8 +102,11 @@ Each lookup is a paid request to the Roof Takeoff service. The rules are the ser
   phones opening the sheet together, a double tap, a retry, two jobs at one house are one paid call
   (`job_roof_claim`, under the job's row lock, with a unique index on the house being looked up). While
   someone looks the same house up with the Roof lookup tool, the sheet waits for that lookup.
-- A try that failed, or a house Google cannot find, is remembered. The sheet says why in plain words and
-  offers **Try again**, at most twice per job per day.
+- One house is one house however its ZIP is written: 19711 and 19711-1234 are never both looked up at once
+  (`houseKey`).
+- A try that failed, a lookup that could not be saved, or a house Google cannot find, is remembered. The sheet says why in plain words and
+  offers **Try again**, at most twice per job per day. So does a saved lookup this version of the app can no
+  longer read.
 - A lookup of the same house that exists already is shown instead of paying.
 - A job with no full address (street, town, state and ZIP) is not looked up: the card says the address is
   missing.

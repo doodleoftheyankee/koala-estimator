@@ -45,6 +45,7 @@ export type SavedRoofState = (typeof SAVED_ROOF_STATES)[number];
 /** What the phone keeps of a job's roof. */
 export interface SavedRoof {
   state: SavedRoofState;
+  /** The server's stamp this copy is about; with no card, of a saved lookup that is not the job's (its address changed). */
   stamp: string | null;
   /** With state done. */
   card?: RoofCard;
@@ -106,11 +107,16 @@ export function roofToKeep(answer: JobRoofAnswer, saved: SavedRoof | null, pictu
     if (!answer.card) return null;
     return { state: 'done', stamp: answer.card.stamp, card: answer.card, picture, savedAt: now };
   }
-  return { state: answer.state, stamp: null, picture: null, ...(answer.failure ? { failure: answer.failure } : {}), savedAt: now };
+  return { state: answer.state, stamp: answer.stamp ?? null, picture: null, ...(answer.failure ? { failure: answer.failure } : {}), savedAt: now };
 }
 
-/** The server has a roof for the job that is not the one the phone keeps (the sync then fetches it). */
+/**
+ * What the server has for the job is not what the phone keeps (the sync then reads it): another
+ * saved lookup, or none any more while the phone still keeps a card. Asked once for each: the answer
+ * is kept with the server's stamp, card or no card.
+ */
 export function wantsRoof(job: { roof?: { state: string; stamp: string | null } }, saved: SavedRoof | null): boolean {
   const stamp = job.roof?.stamp ?? null;
-  return stamp !== null && haveStamp(saved) !== stamp;
+  if (stamp !== null) return (saved?.stamp ?? null) !== stamp;
+  return saved?.state === 'done' && (job.roof?.state === 'none' || job.roof?.state === 'failed');
 }
