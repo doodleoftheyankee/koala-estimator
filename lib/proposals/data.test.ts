@@ -18,7 +18,13 @@ const C = '00000000-0000-4000-8000-0000000000a3';
 const D = '00000000-0000-4000-8000-0000000000a4';
 
 /** Just what the loaders ask of the database: select, then eq and in filters, one row, and the functions they call. */
-function fakeDb(given: Record<string, Array<Record<string, unknown>>>, rpcs: Record<string, unknown> = {}) {
+function fakeDb(
+  given: Record<string, Array<Record<string, unknown>>>,
+  rpcs: Record<string, unknown> = {},
+  /** Tables whose read fails, with the database's message; `asked` records every table read. */
+  failing: Record<string, string> = {},
+  asked: string[] = [],
+) {
   // serviceminder_job_revenue is a view over the summary (one row a job: the same sold price, what the
   // rebate program pays, the tax, the revenue). A test that gives only the summary gets the rows the
   // view would give: nothing from the program and no tax unless the summary row says so.
@@ -38,12 +44,15 @@ function fakeDb(given: Record<string, Array<Record<string, unknown>>>, rpcs: Rec
     from(table: string) {
       const filters: Array<(r: Record<string, unknown>) => boolean> = [];
       const rows = () => (tables[table] ?? []).filter((r) => filters.every((f) => f(r)));
+      asked.push(table);
+      const bad = failing[table];
       const q = {
         select: () => q,
         eq: (col: string, v: unknown) => (filters.push((r) => r[col] === v), q),
         in: (col: string, vs: unknown[]) => (filters.push((r) => vs.includes(r[col])), q),
-        maybeSingle: async () => ({ data: rows()[0] ?? null, error: null }),
-        then: (resolve: (v: { data: unknown[]; error: null }) => void) => resolve({ data: rows(), error: null }),
+        maybeSingle: async () => (bad ? { data: null, error: { message: bad } } : { data: rows()[0] ?? null, error: null }),
+        then: (resolve: (v: { data: unknown[] | null; error: { message: string } | null }) => void) =>
+          resolve(bad ? { data: null, error: { message: bad } } : { data: rows(), error: null }),
       };
       return q;
     },
@@ -62,7 +71,7 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [A, B, C, D]);
-    const plain = { countedOn: null, refused: null, linesRefused: null, notRead: null, overruled: null };
+    const plain = { countedOn: null, refused: null, linesRefused: null, notRead: null, overruled: null, revenueUnread: false };
     expect(out.get(A)).toEqual({ total: 1200, money: money(1200), title: 'Crawl space', toChoose: false, reading: false, none: false, ...plain });
     expect(out.get(B)).toEqual({ total: null, money: money(null), title: null, toChoose: true, reading: false, none: false, ...plain });
     expect(out.get(C)).toEqual({ total: 4510, money: money(4510), title: 'Attic, basement and crawl space', toChoose: false, reading: false, none: false, ...plain });
@@ -74,7 +83,7 @@ describe('loadJobsSold', () => {
       serviceminder_job_summary: [{ job_id: D, sold_total: null, reading: true, asks: false, no_proposal: null, title: 'Attic, basement and crawl space' }],
     });
     const out = await loadJobsSold(db as never, [D]);
-    expect(out.get(D)).toEqual({ total: null, money: money(null), title: 'Attic, basement and crawl space', toChoose: false, reading: true, none: false, countedOn: null, refused: null, linesRefused: null, notRead: null, overruled: null });
+    expect(out.get(D)).toEqual({ total: null, money: money(null), title: 'Attic, basement and crawl space', toChoose: false, reading: true, none: false, countedOn: null, refused: null, linesRefused: null, notRead: null, overruled: null, revenueUnread: false });
   });
 
   it("says where a job's proposal is counted when it counts on the customer's other job (sold, never 'no quote yet'), and names a root ServiceMinder refused", async () => {
@@ -85,8 +94,8 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [B, C]);
-    expect(out.get(B)).toEqual({ total: null, money: money(null), title: 'Attic and crawl space', toChoose: false, reading: false, none: false, countedOn: { jobId: A, day: '2026-12-13' }, refused: null, linesRefused: null, notRead: null, overruled: null });
-    expect(out.get(C)).toEqual({ total: 4510, money: money(4510), title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: 81009, linesRefused: null, notRead: null, overruled: null });
+    expect(out.get(B)).toEqual({ total: null, money: money(null), title: 'Attic and crawl space', toChoose: false, reading: false, none: false, countedOn: { jobId: A, day: '2026-12-13' }, refused: null, linesRefused: null, notRead: null, overruled: null, revenueUnread: false });
+    expect(out.get(C)).toEqual({ total: 4510, money: money(4510), title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: 81009, linesRefused: null, notRead: null, overruled: null, revenueUnread: false });
   });
 
   it("gives the part it knows of a job one of whose proposals' lines ServiceMinder refused, and names that proposal (never 'being read' for good)", async () => {
@@ -97,8 +106,8 @@ describe('loadJobsSold', () => {
       ],
     });
     const out = await loadJobsSold(db as never, [A, B]);
-    expect(out.get(A)).toEqual({ total: 2700, money: money(2700, true), title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510002, notRead: null, overruled: null });
-    expect(out.get(B)).toEqual({ total: null, money: money(null), title: 'Crawl space', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510003, notRead: null, overruled: null });
+    expect(out.get(A)).toEqual({ total: 2700, money: money(2700, true), title: 'Attic', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510002, notRead: null, overruled: null, revenueUnread: false });
+    expect(out.get(B)).toEqual({ total: null, money: money(null), title: 'Crawl space', toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: 510003, notRead: null, overruled: null, revenueUnread: false });
   });
 
   it('names a proposal on a job that no update will read (ServiceMinder disconnected before Koala read it): its price not known, never being read', async () => {
@@ -106,7 +115,7 @@ describe('loadJobsSold', () => {
       serviceminder_job_summary: [{ job_id: A, sold_total: null, reading: false, asks: false, no_proposal: null, title: null, links_reading: false, not_read: '640108' }],
     });
     const out = await loadJobsSold(db as never, [A]);
-    expect(out.get(A)).toEqual({ total: null, money: money(null), title: null, toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: null, notRead: 640108, overruled: null });
+    expect(out.get(A)).toEqual({ total: null, money: money(null), title: null, toChoose: false, reading: false, none: false, countedOn: null, refused: null, linesRefused: null, notRead: 640108, overruled: null, revenueUnread: false });
   });
 
   it("names an office choice ServiceMinder's own record puts on the customer's other job (its record wins: not counted here)", async () => {
@@ -130,6 +139,7 @@ describe('loadJobsSold', () => {
     expect(out.get(B)).toEqual({
       total: null,
       money: money(null),
+      revenueUnread: false,
       title: null,
       toChoose: false,
       reading: false,
@@ -169,6 +179,28 @@ describe('loadJobsSold', () => {
     expect(out.get(B)?.money).toEqual({ customerPays: 860, programPays: 200, salesTax: 60, revenue: 1000, partOnly: false });
     expect(out.get(C)?.money).toEqual({ customerPays: 1200, programPays: 300, salesTax: 0, revenue: null, partOnly: true });
     expect(out.get(D)?.money).toEqual({ customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false });
+  });
+
+  it("when what the rebate program pays cannot be read (the app live before its migration, a failed read), each job keeps its ServiceMinder price and says its revenue was not read", async () => {
+    const given = { serviceminder_job_summary: [{ job_id: A, sold_total: '4510.00', reading: false, asks: false, no_proposal: null, title: 'Attic' }] };
+    const out = await loadJobsSold(fakeDb(given, {}, { serviceminder_job_revenue: 'relation "public.serviceminder_job_revenue" does not exist' }) as never, [A]);
+    expect(out.get(A)).toEqual({
+      total: 4510,
+      money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false },
+      revenueUnread: true,
+      title: 'Attic',
+      toChoose: false,
+      reading: false,
+      none: false,
+      countedOn: null,
+      refused: null,
+      linesRefused: null,
+      notRead: null,
+      overruled: null,
+    });
+    // Rows the server sends that cannot be used are the same: the price stays.
+    const odd = await loadJobsSold(fakeDb({ ...given, serviceminder_job_revenue: [{ job_id: A, sold_total: 'x', program_rebates: 'y', sales_tax: 0, revenue: 0 }] }) as never, [A]);
+    expect(odd.get(A)).toMatchObject({ total: 4510, revenueUnread: true, money: { customerPays: 4510, revenue: null } });
   });
 
   it('a summary that cannot be read leaves the list as it is', async () => {
@@ -311,6 +343,40 @@ describe('loadJobSold: what the rebate program pays', () => {
     ]);
   });
 
+  it("when the revenue cannot be read, the card still loads: every proposal, line and the customer's total, with no revenue number, no tag, and the reason", async () => {
+    for (const table of ['serviceminder_job_revenue', 'serviceminder_rebate_lines']) {
+      const sold = await loadJobSold(fakeDb(tables({ payer: 'Energize Delaware', parts: {} }), { serviceminder_updates_read: true }, { [table]: `relation "public.${table}" does not exist` }) as never, JOB);
+      expect(sold.error).toBeNull();
+      expect(sold.soldTotal).toBe(3560);
+      expect(sold.entries.map((e) => e.id)).toEqual([70001, 70002, 70009]);
+      expect(sold.money).toEqual({ customerPays: 3560, programPays: null, salesTax: null, revenue: null, partOnly: false });
+      expect(sold.moneyError).toBe(`relation "public.${table}" does not exist`);
+      expect([...sold.rebateLines]).toEqual([]);
+    }
+    const odd = await loadJobSold(
+      fakeDb({ ...tables({ payer: 'Energize Delaware', parts: {} }), serviceminder_job_revenue: [{ job_id: JOB, sold_total: 'x', program_rebates: null, sales_tax: null, revenue: null }] }, { serviceminder_updates_read: true }) as never,
+      JOB,
+    );
+    expect(odd).toMatchObject({ error: null, soldTotal: 3560, moneyError: 'Unexpected revenue data from the server.', money: { customerPays: 3560, revenue: null } });
+    // Read as it should be: no error.
+    expect((await loadJobSold(fakeDb(tables({ payer: 'Energize Delaware', parts: {} }), { serviceminder_updates_read: true }) as never, JOB)).moneyError).toBeNull();
+  });
+
+  it("the customer's printed proposal asks for no revenue at all: it prints whether or not the revenue can be read", async () => {
+    const asked: string[] = [];
+    const failing = { serviceminder_job_revenue: 'does not exist', serviceminder_rebate_lines: 'does not exist', app_settings: 'does not exist' };
+    const sold = await loadJobSold(fakeDb(tables({ payer: 'Energize Delaware', parts: {} }), { serviceminder_updates_read: true }, failing, asked) as never, JOB, { revenue: false });
+    expect(sold.error).toBeNull();
+    expect(sold.moneyError).toBeNull();
+    expect(sold.soldTotal).toBe(3560);
+    expect(sold.entries.map((e) => e.id)).toEqual([70001, 70002, 70009]);
+    expect(sold.money).toEqual({ customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false });
+    expect([...sold.rebateLines]).toEqual([]);
+    expect(asked).not.toContain('serviceminder_job_revenue');
+    expect(asked).not.toContain('serviceminder_rebate_lines');
+    expect(asked).not.toContain('app_settings');
+  });
+
   it("uses the payer's name the owner typed, and \"the rebate program\" when the setting is missing", async () => {
     expect((await loadJobSold(fakeDb(tables({ payer: 'The utility program', parts: {} }), { serviceminder_updates_read: true }) as never, JOB)).payer).toBe('The utility program');
     expect((await loadJobSold(fakeDb(tables(undefined), { serviceminder_updates_read: true }) as never, JOB)).payer).toBe('the rebate program');
@@ -355,6 +421,7 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
     });
     expect(await loadRebateParts(db as never)).toEqual({
       payer: 'Energize Delaware',
+      payerKnown: true,
       parts: [
         { key: 'air seal rebate', name: 'Air Seal Rebate', proposals: 3, defaultPaidBy: 'program', choice: null, paidBy: 'program' },
         { key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, defaultPaidBy: 'program', choice: 'own', paidBy: 'own' },
@@ -366,8 +433,15 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
   });
 
   it('with nothing read yet: no line, the default payer; a failed read is said', async () => {
-    expect(await loadRebateParts(fakeDb({}) as never)).toEqual({ payer: 'the rebate program', parts: [], error: null });
+    expect(await loadRebateParts(fakeDb({}) as never)).toEqual({ payer: 'the rebate program', payerKnown: true, parts: [], error: null });
     const failing = { from: (t: string) => (t === 'app_settings' ? fakeDb({}).from(t) : { select: async () => ({ data: null, error: { message: 'permission denied' } }) }) };
-    expect(await loadRebateParts(failing as never)).toEqual({ payer: 'the rebate program', parts: [], error: 'permission denied' });
+    expect(await loadRebateParts(failing as never)).toEqual({ payer: 'the rebate program', payerKnown: true, parts: [], error: 'permission denied' });
+  });
+
+  it("when the name of who pays could not be read, says so: the page must not offer the fallback name to save over the owner's", async () => {
+    const parts = [{ part_key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, default_paid_by: 'program', choice: null, paid_by: 'program' }];
+    const out = await loadRebateParts(fakeDb({ serviceminder_rebate_parts: parts }, {}, { app_settings: 'timeout' }) as never);
+    expect(out).toMatchObject({ payer: 'the rebate program', payerKnown: false, error: 'The name of who pays you the rebates could not be read: timeout' });
+    expect(out.parts.map((p) => p.key)).toEqual(['r-30 rebate']);
   });
 });

@@ -4,7 +4,7 @@
 // owner's choices as they are saved. The owner's sample: the customer pays 4,510.00, Energize Delaware
 // pays 2,800.00, the job's revenue is 7,310.00. Made-up numbers only.
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PAYER, jobMoney, parseRebateSettings, partKey, programLine, revenueRows, sentenceStart, validateRebateChoices } from './rebates';
+import { costsRevenue, DEFAULT_PAYER, jobMoney, MAX_CHOICES, moneyUnread, parseRebateSettings, partKey, programLine, revenueRows, sentenceStart, validateRebateChoices } from './rebates';
 
 const row = (sold_total: number | null, program_rebates: number | null, sales_tax: number | null, revenue: number | null) => ({ sold_total, program_rebates, sales_tax, revenue });
 
@@ -23,6 +23,12 @@ describe('jobMoney: what a job sold in ServiceMinder comes to', () => {
 
   it('an internal line counts as it does in the total', () => {
     expect(jobMoney(row(2050, 350, 0, 2400), null)).toMatchObject({ customerPays: 2050, programPays: 350, revenue: 2400 });
+  });
+
+  it("a change order counted on another job than the proposal it changes: the rebate it takes back comes off here (below zero), so the two jobs together are right", () => {
+    // The proposal's job keeps 4,510 / 2,800 / 7,310; this one is the take-off (-1,850) with its rebate taken back (+900).
+    expect(jobMoney(row(-950, -900, 0, -1850), null)).toEqual({ customerPays: -950, programPays: -900, salesTax: 0, revenue: -1850, partOnly: false });
+    expect(jobMoney({ sold_total: -950, program_rebates: -900, sales_tax: 0 }, null).revenue).toBe(-1850);
   });
 
   it('sales tax is in what the customer pays and never in revenue', () => {
@@ -75,6 +81,20 @@ describe('revenueRows: the small summary under the sold price', () => {
     expect(revenueRows(money(1060, 0, 60, 1000), 'Energize Delaware')?.map((r) => r.key)).toEqual(['customer', 'tax', 'revenue']);
   });
 
+  it('a rebate taken back on this job (the program pays less): said in words, the amount below zero', () => {
+    expect(revenueRows(money(-950, -900, 0, -1850), 'Energize Delaware')).toEqual([
+      { key: 'customer', label: 'Customer pays', amount: -950 },
+      { key: 'program', label: 'Rebate taken back: Energize Delaware pays less', amount: -900 },
+      { key: 'revenue', label: 'Job revenue', amount: -1850 },
+    ]);
+  });
+
+  it("what the program pays could not be read: no summary (the card says so instead), never the customer's total passed off as revenue", () => {
+    expect(moneyUnread(4510)).toEqual({ customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false });
+    expect(moneyUnread(null)).toEqual({ customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false });
+    expect(revenueRows(moneyUnread(4510), 'Energize Delaware')).toBeNull();
+  });
+
   it('part only: what is known so far, and never a revenue number', () => {
     expect(revenueRows(money(1200, 300, 0, null, true), 'Energize Delaware')).toEqual([
       { key: 'customer', label: 'Customer pays, known so far', amount: 1200 },
@@ -122,17 +142,95 @@ describe("the owner's choices (app_settings rebate_revenue)", () => {
     expect(parseRebateSettings('x')).toEqual({ payer: 'the rebate program', parts: {} });
   });
 
-  it('saves the payer\'s name and each choice, keeping saved choices for parts not on the form', () => {
+  it('reads a saved name defensively too: markup signs and invisible characters are dropped, and a name with no letter or digit left is the fallback', () => {
+    expect(parseRebateSettings({ payer: '<b>Energize</b> Delaware' }).payer).toBe('bEnergize/b Delaware');
+    expect(parseRebateSettings({ payer: 'Energize\u200b Dela\u0007ware' }).payer).toBe('Energize Delaware');
+    expect(parseRebateSettings({ payer: '\u200b' }).payer).toBe(DEFAULT_PAYER);
+    expect(parseRebateSettings({ payer: '---' }).payer).toBe(DEFAULT_PAYER);
+  });
+
+  const known = ['air seal rebate', 'r-30 rebate', 'sales', 'utility incentive'];
+
+  it("saves the payer's name and each choice for a part the page lists, keeping saved choices for parts not on the form", () => {
     const saved = { payer: 'Energize Delaware', parts: { 'old incentive': 'program' as const, 'r-30 rebate': 'program' as const } };
-    const r = validateRebateChoices({ payer: '  Energize   Delaware  ', 'part:r-30 rebate': 'own', 'part:Sales': 'own', 'part:utility incentive': 'program', other: 'x' }, saved);
+    const r = validateRebateChoices({ payer: '  Energize   Delaware  ', 'part:r-30 rebate': 'own', 'part:Sales': 'own', 'part:utility incentive': 'program', other: 'x' }, saved, known);
     expect(r).toEqual({ ok: true, value: { payer: 'Energize Delaware', parts: { 'old incentive': 'program', 'r-30 rebate': 'own', sales: 'own', 'utility incentive': 'program' } } });
   });
 
   it('refuses an empty or overlong name, and a choice that is neither', () => {
     const saved = { payer: 'Energize Delaware', parts: {} };
-    expect(validateRebateChoices({ payer: ' ' }, saved)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
-    expect(validateRebateChoices({ payer: 'x'.repeat(61) }, saved)).toEqual({ ok: false, error: 'Keep the name of who pays the rebates to 60 characters or fewer.' });
-    expect(validateRebateChoices({ payer: 'Energize Delaware', 'part:sales': 'maybe' }, saved)).toEqual({ ok: false, error: 'Choose "The program pays us this" or "Our own discount" for each line.' });
-    expect(validateRebateChoices({ 'part:sales': 'own' }, saved)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
+    expect(validateRebateChoices({ payer: ' ' }, saved, known)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
+    expect(validateRebateChoices({ payer: 'x'.repeat(61) }, saved, known)).toEqual({ ok: false, error: 'Keep the name of who pays the rebates to 60 characters or fewer.' });
+    expect(validateRebateChoices({ payer: 'Energize Delaware', 'part:sales': 'maybe' }, saved, known)).toEqual({ ok: false, error: 'Choose "The program pays us this" or "Our own discount" for each line.' });
+    expect(validateRebateChoices({ 'part:sales': 'own' }, saved, known)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
+  });
+
+  it('refuses a name with markup signs, with characters that do not show, or with no letter or digit', () => {
+    const saved = { payer: 'Energize Delaware', parts: {} };
+    const plain = { ok: false, error: 'Use only letters, numbers, spaces and plain punctuation in the name of who pays the rebates (no < or >).' };
+    expect(validateRebateChoices({ payer: '<img src=x onerror=alert(1)>' }, saved, known)).toEqual(plain);
+    expect(validateRebateChoices({ payer: 'Energize > Delaware' }, saved, known)).toEqual(plain);
+    expect(validateRebateChoices({ payer: 'A\u0007B\u0000C' }, saved, known)).toEqual(plain);
+    expect(validateRebateChoices({ payer: 'Energize\u200bDelaware' }, saved, known)).toEqual(plain);
+    expect(validateRebateChoices({ payer: 'Energize\u202eDelaware' }, saved, known)).toEqual(plain);
+    const letters = { ok: false, error: 'Type who pays you the rebates: a name with at least one letter or number.' };
+    expect(validateRebateChoices({ payer: '\u200b' }, saved, known)).toEqual(plain);
+    expect(validateRebateChoices({ payer: '---' }, saved, known)).toEqual(letters);
+    expect(validateRebateChoices({ payer: '. .' }, saved, known)).toEqual(letters);
+    // Plain names pass: an ampersand, an apostrophe, a web address, letters of any alphabet.
+    for (const payer of ["Energize Delaware & Co.", "O'Brien's Program (DE)", 'www.example.org', 'Programme d\u2019énergie 2']) {
+      expect(validateRebateChoices({ payer }, saved, known)).toMatchObject({ ok: true, value: { payer } });
+    }
+  });
+
+  it('takes a choice only for a part the page lists or one saved before: a made-up part is not saved', () => {
+    const saved = { payer: 'Energize Delaware', parts: { 'old incentive': 'program' as const } };
+    const form: Record<string, string> = { payer: 'Energize Delaware', 'part:sales': 'own', 'part:old incentive': 'own' };
+    for (let i = 0; i < 2000; i += 1) form[`part:made up ${i}`] = 'program';
+    expect(validateRebateChoices(form, saved, known)).toEqual({ ok: true, value: { payer: 'Energize Delaware', parts: { 'old incentive': 'own', sales: 'own' } } });
+  });
+
+  it('keeps no more saved choices than a franchise could have parts', () => {
+    const many = Array.from({ length: MAX_CHOICES + 1 }, (_, i) => `rebate part ${i}`);
+    const form = Object.fromEntries([['payer', 'Energize Delaware'], ...many.map((k) => [`part:${k}`, 'program'])]);
+    expect(validateRebateChoices(form, { payer: 'Energize Delaware', parts: {} }, many)).toEqual({
+      ok: false,
+      error: `There are more than ${MAX_CHOICES} saved choices. Tell whoever set Koala up: this list should never be that long.`,
+    });
+  });
+
+  it('a form that posts the fallback name never replaces the name the owner saved (the page could not read it and showed the fallback)', () => {
+    const saved = { payer: 'Energize Delaware', parts: {} };
+    expect(validateRebateChoices({ payer: 'the rebate program', 'part:r-30 rebate': 'own' }, saved, known)).toEqual({
+      ok: true,
+      value: { payer: 'Energize Delaware', parts: { 'r-30 rebate': 'own' } },
+    });
+    expect(validateRebateChoices({ payer: 'The Rebate  Program' }, saved, known)).toMatchObject({ ok: true, value: { payer: 'Energize Delaware' } });
+    // With no name saved yet, the fallback is what there is.
+    expect(validateRebateChoices({ payer: 'the rebate program' }, { payer: DEFAULT_PAYER, parts: {} }, known)).toMatchObject({ ok: true, value: { payer: 'the rebate program' } });
+  });
+});
+
+describe('costsRevenue: the revenue the Costs card counts', () => {
+  const money = (customerPays: number | null, programPays: number | null, salesTax: number | null, revenue: number | null, partOnly = false) => ({ customerPays, programPays, salesTax, revenue, partOnly });
+
+  it('a price signed in Koala is the revenue, as before; nothing from the program', () => {
+    expect(costsRevenue(5200, money(4510, 2800, 0, 7310))).toEqual({ revenue: 5200, programPays: 0, notKnown: false, unread: null });
+  });
+
+  it("a job sold in ServiceMinder: the customer's total plus what the program pays", () => {
+    expect(costsRevenue(null, money(4510, 2800, 0, 7310))).toEqual({ revenue: 7310, programPays: 2800, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(-950, -900, 0, -1850))).toEqual({ revenue: -1850, programPays: -900, notKnown: false, unread: null });
+    expect(costsRevenue(null, null)).toEqual({ revenue: null, programPays: 0, notKnown: false, unread: null });
+  });
+
+  it('part only: no revenue, said as not known yet', () => {
+    expect(costsRevenue(null, money(1200, 300, 0, null, true))).toEqual({ revenue: null, programPays: 0, notKnown: true, unread: null });
+  });
+
+  it("what the program pays could not be read: no revenue and the reason, never the customer's total alone", () => {
+    expect(costsRevenue(null, moneyUnread(4510), 'relation does not exist')).toEqual({ revenue: null, programPays: 0, notKnown: false, unread: 'relation does not exist' });
+    // A price signed in Koala does not depend on that read.
+    expect(costsRevenue(5200, moneyUnread(4510), 'relation does not exist')).toEqual({ revenue: 5200, programPays: 0, notKnown: false, unread: null });
   });
 });

@@ -4,7 +4,7 @@
 // short note saying so. A quote signed in Koala is as before. Made-up numbers only.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { costsRevenue, type JobMoney } from '@/lib/proposals/rebates';
+import { costsRevenue, moneyUnread, type JobMoney } from '@/lib/proposals/rebates';
 import { CostsCard } from './CostsCard';
 
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ');
@@ -15,19 +15,19 @@ const render = (signed: number | null, m: JobMoney | null, c: Costs = costs, pay
 
 describe('costsRevenue: the revenue the Costs card counts', () => {
   it("a job sold in ServiceMinder: the job's revenue, and how much of it the program pays", () => {
-    expect(costsRevenue(null, money(4510, 2800, 7310))).toEqual({ revenue: 7310, programPays: 2800, notKnown: false });
-    expect(costsRevenue(null, money(1300, 0, 1300))).toEqual({ revenue: 1300, programPays: 0, notKnown: false });
+    expect(costsRevenue(null, money(4510, 2800, 7310))).toEqual({ revenue: 7310, programPays: 2800, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(1300, 0, 1300))).toEqual({ revenue: 1300, programPays: 0, notKnown: false, unread: null });
   });
 
   it('a price signed in Koala stays the revenue, whatever ServiceMinder says', () => {
-    expect(costsRevenue(5200, money(4510, 2800, 7310))).toEqual({ revenue: 5200, programPays: 0, notKnown: false });
-    expect(costsRevenue(5200, null)).toEqual({ revenue: 5200, programPays: 0, notKnown: false });
+    expect(costsRevenue(5200, money(4510, 2800, 7310))).toEqual({ revenue: 5200, programPays: 0, notKnown: false, unread: null });
+    expect(costsRevenue(5200, null)).toEqual({ revenue: 5200, programPays: 0, notKnown: false, unread: null });
   });
 
   it('no revenue built on a total that is not known, or known only in part', () => {
-    expect(costsRevenue(null, money(null, null, null))).toEqual({ revenue: null, programPays: 0, notKnown: false });
-    expect(costsRevenue(null, money(1200, 300, null, true))).toEqual({ revenue: null, programPays: 0, notKnown: true });
-    expect(costsRevenue(null, null)).toEqual({ revenue: null, programPays: 0, notKnown: false });
+    expect(costsRevenue(null, money(null, null, null))).toEqual({ revenue: null, programPays: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(1200, 300, null, true))).toEqual({ revenue: null, programPays: 0, notKnown: true, unread: null });
+    expect(costsRevenue(null, null)).toEqual({ revenue: null, programPays: 0, notKnown: false, unread: null });
   });
 });
 
@@ -62,6 +62,21 @@ describe('CostsCard', () => {
     expect(t).toContain('Gross margin —');
     expect(t).toContain('ServiceMinder has not sent every line of this job’s proposals, so its revenue is not known yet.');
     expect(t).not.toContain('$1,500');
+  });
+
+  it("a rebate counted on the customer's other job taken back on this one: the revenue is less by it, and the card says so", () => {
+    const t = render(null, money(-950, -900, -1850), { material: null, labor: null, other: null, total: null });
+    expect(t).toContain('Revenue -$1,850');
+    expect(t).toContain('This takes off $900 of rebates that Energize Delaware no longer pays.');
+    expect(t).not.toContain('Includes');
+  });
+
+  it("what the program pays could not be read: no revenue and no margin, said with the reason; never the customer's total passed off as the revenue", () => {
+    const t = text(renderToStaticMarkup(<CostsCard costs={costs} revenue={costsRevenue(null, moneyUnread(4510), 'relation serviceminder_job_revenue does not exist')} payer="Energize Delaware" />));
+    expect(t).toContain('Revenue Not read');
+    expect(t).toContain('Gross margin —');
+    expect(t).toContain('Koala could not read what Energize Delaware pays for this job, so its revenue is not shown: relation serviceminder_job_revenue does not exist');
+    expect(t).not.toContain('$4,510');
   });
 
   it('no revenue or no costs yet: a dash, as before', () => {

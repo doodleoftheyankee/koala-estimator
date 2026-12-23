@@ -6,7 +6,12 @@
 // with one choice each: "The program pays us this" or "Our own discount". The rule's answer is chosen
 // until the owner says otherwise (a part with "rebate" in its name is paid by the program; the part
 // named "Sales" and every other part is the business's own discount). The owner also names who pays
-// the rebates, as the app shows it. The owner saves; the office reads. Never shown to a crew.
+// the rebates, as the app shows it. The owner saves; the office reads (and sees a choice that differs
+// from the rule marked as the owner's, not its own). Never shown to a crew.
+// The lines under the part named "Sales" are one row, "Sales lines (your own discounts)"; once the
+// owner says the program pays them, the row drops those words and says what that counts.
+// When the saved name of who pays could not be read (payerKnown false), the card shows the reason and
+// offers nothing to save: a save would put a stand-in name in place of the one the owner typed.
 import { Card, Field, Input, Tag } from '@/components/daymark';
 import { plural } from '@/lib/format';
 import type { RebatePart } from '@/lib/proposals/data';
@@ -17,23 +22,26 @@ import { saveRebateLines } from './actions';
 const CHOICE =
   'flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-control border border-line bg-surface px-3 py-2 text-[16px] font-bold text-ink has-[:checked]:border-ink has-[:checked]:bg-sunken has-[:disabled]:cursor-not-allowed';
 
-function PartRow({ part }: { part: RebatePart }) {
+function PartRow({ part, readOnly }: { part: RebatePart; readOnly: boolean }) {
   const sales = part.key === 'sales';
   const field = `${PART_FIELD}${part.key}`;
   return (
     <fieldset className="min-w-0 border-t border-line pt-4 first:border-t-0 first:pt-0" data-rebate-part={part.key}>
       <legend className="float-left w-full">
         <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span className="text-[17px] font-extrabold text-ink [overflow-wrap:anywhere]">{sales ? 'Sales lines (your own discounts)' : part.name}</span>
+          <span className="text-[17px] font-extrabold text-ink [overflow-wrap:anywhere]">{sales ? (part.paidBy === 'own' ? 'Sales lines (your own discounts)' : 'Sales lines') : part.name}</span>
           <span className="text-[15px] font-medium text-ink-2">{`On ${plural(part.proposals, 'proposal')}`}</span>
           {part.choice !== null && part.choice !== part.defaultPaidBy ? (
             <Tag tone="info" wrap>
-              Your choice
+              {readOnly ? 'The owner’s choice' : 'Your choice'}
             </Tag>
           ) : null}
         </span>
         {sales ? (
-          <span className="mt-0.5 block text-[15px] font-medium text-ink-2">Lines written under the part named Sales that take money off, such as a bonus or a coupon.</span>
+          <span className="mt-0.5 block text-[15px] font-medium text-ink-2">
+            Lines written under the part named Sales that take money off, such as a bonus or a coupon.
+            {part.paidBy === 'program' ? ' They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you.' : ''}
+          </span>
         ) : null}
       </legend>
       <div className="clear-both flex flex-col gap-2 pt-2 @xl:flex-row">
@@ -50,7 +58,22 @@ function PartRow({ part }: { part: RebatePart }) {
   );
 }
 
-export function RebateLinesCard({ parts, payer, readOnly, error }: { parts: RebatePart[]; payer: string; readOnly: boolean; error: string | null }) {
+export function RebateLinesCard({
+  parts,
+  payer,
+  payerKnown,
+  readOnly: mayNotSave,
+  error,
+}: {
+  parts: RebatePart[];
+  payer: string;
+  /** The saved name was read (or none is saved yet). False: `payer` is only a stand-in, never offered to save. */
+  payerKnown: boolean;
+  readOnly: boolean;
+  error: string | null;
+}) {
+  // Nothing to save while the saved name is not known: the form would post a stand-in over it.
+  const readOnly = mayNotSave || !payerKnown;
   return (
     <Card aria-labelledby="rebate-lines-title" className="@container space-y-4">
       <div data-testid="rebate-lines">
@@ -63,14 +86,17 @@ export function RebateLinesCard({ parts, payer, readOnly, error }: { parts: Reba
         </p>
       </div>
       {error ? <p className="text-[16px] font-semibold text-bad [overflow-wrap:anywhere]">{`The rebate lines did not load: ${error}`}</p> : null}
+      {!payerKnown ? <p className="text-[16px] font-medium text-ink-2">Nothing can be saved here until it loads. Reload the page to try again.</p> : null}
       <ActionForm action={saveRebateLines} readOnly={readOnly} submitLabel="Save rebate lines">
-        <Field label="Who pays you the rebates" hint="This name shows beside the rebate amounts on Jobs and on each job’s page." className="max-w-md">
-          <Input name="payer" defaultValue={payer} maxLength={PAYER_MAX} required autoComplete="off" />
-        </Field>
+        {payerKnown ? (
+          <Field label="Who pays you the rebates" hint="This name shows beside the rebate amounts on Jobs and on each job’s page." className="max-w-md">
+            <Input name="payer" defaultValue={payer} maxLength={PAYER_MAX} required autoComplete="off" />
+          </Field>
+        ) : null}
         {parts.length ? (
           <div className="space-y-4 pt-2">
             {parts.map((p) => (
-              <PartRow key={p.key} part={p} />
+              <PartRow key={p.key} part={p} readOnly={mayNotSave} />
             ))}
           </div>
         ) : error ? null : (

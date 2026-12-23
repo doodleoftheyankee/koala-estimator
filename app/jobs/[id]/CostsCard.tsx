@@ -2,8 +2,10 @@
 // job's revenue and the gross margin on it. The revenue is the price signed in Koala when there is
 // one; for a job sold in ServiceMinder it is what the business earns: what the customer pays plus the
 // rebates the rebate program pays the business (lib/proposals/rebates.ts costsRevenue; the owner's
-// decision, 2026-12-23), and the card says how much of it the program pays. A ServiceMinder total
-// known only in part gives no revenue and no margin, said plainly.
+// decision, 2026-12-23), and the card says how much of it the program pays (or, on the job of a
+// change order that takes back a rebate counted on the customer's other job, how much less). A
+// ServiceMinder total known only in part gives no revenue and no margin, said plainly; so does a read
+// of what the program pays that failed (never the customer's total passed off as the revenue).
 import type { ReactNode } from 'react';
 import { Card } from '@/components/ui';
 import { formatMoney, pct } from '@/lib/format';
@@ -41,7 +43,7 @@ export function CostsCard({
         <Item label="Other">{costs.other !== null ? cents(costs.other) : '—'}</Item>
         <Item label="Total">{costs.total !== null ? cents(costs.total) : '—'}</Item>
         <Item label="Revenue">
-          <span data-testid="job-revenue">{revenue !== null ? formatMoney(revenue, { cents: 'never' }) : r.notKnown ? 'Not known yet' : '—'}</span>
+          <span data-testid="job-revenue">{revenue !== null ? formatMoney(revenue, { cents: 'never' }) : r.notKnown ? 'Not known yet' : r.unread !== null ? 'Not read' : '—'}</span>
         </Item>
         <Item label="Gross margin">
           {costs.total !== null && revenue !== null && revenue > 0 ? `${cents(revenue - costs.total)} (${pct((revenue - costs.total) / revenue, 1)})` : '—'}
@@ -50,6 +52,16 @@ export function CostsCard({
       {r.programPays > 0 ? (
         <p className="mt-2 text-sm text-slate-700 [overflow-wrap:anywhere]" data-testid="job-revenue-includes">
           {`Includes ${formatMoney(r.programPays)} that ${payer} pays.`}
+        </p>
+      ) : null}
+      {r.programPays < 0 ? (
+        <p className="mt-2 text-sm text-slate-700 [overflow-wrap:anywhere]" data-testid="job-revenue-taken-back">
+          {`This takes off ${formatMoney(-r.programPays)} of rebates that ${payer} no longer pays.`}
+        </p>
+      ) : null}
+      {r.unread !== null ? (
+        <p className="mt-2 text-sm text-slate-700 [overflow-wrap:anywhere]" data-testid="job-revenue-unread">
+          {`Koala could not read what ${payer} pays for this job, so its revenue is not shown: ${r.unread}`}
         </p>
       ) : null}
       {r.notKnown ? (

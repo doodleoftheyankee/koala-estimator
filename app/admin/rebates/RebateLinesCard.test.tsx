@@ -24,8 +24,10 @@ const PARTS = [
   part('veteran discount', 'Veteran Discount', 1, 'own'),
   part('sales', 'Sales', 4, 'own'),
 ];
-const render = (over: { parts?: RebatePart[]; payer?: string; readOnly?: boolean; error?: string | null } = {}) =>
-  renderToStaticMarkup(<RebateLinesCard parts={over.parts ?? PARTS} payer={over.payer ?? 'Energize Delaware'} readOnly={over.readOnly ?? false} error={over.error ?? null} />);
+const render = (over: { parts?: RebatePart[]; payer?: string; payerKnown?: boolean; readOnly?: boolean; error?: string | null } = {}) =>
+  renderToStaticMarkup(
+    <RebateLinesCard parts={over.parts ?? PARTS} payer={over.payer ?? 'Energize Delaware'} payerKnown={over.payerKnown ?? true} readOnly={over.readOnly ?? false} error={over.error ?? null} />,
+  );
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ');
 /** One part's block (its fieldset). */
 const rowOf = (html: string, key: string) => new RegExp(`<fieldset[^>]*data-rebate-part="${key}"[\\s\\S]*?</fieldset>`).exec(html)?.[0] ?? '';
@@ -61,6 +63,37 @@ describe('RebateLinesCard', () => {
     expect(text(sales)).toContain('Sales lines (your own discounts)');
     expect(text(sales)).toContain('Lines written under the part named Sales that take money off, such as a bonus or a coupon.');
     expect(checked(sales, 'own')).toBe(true);
+  });
+
+  it("the office reads the owner's choice as the owner's, never as its own", () => {
+    const r30 = text(rowOf(render({ readOnly: true }), 'r-30 rebate'));
+    expect(r30).toContain('The owner’s choice');
+    expect(r30).not.toContain('Your choice');
+    expect(text(rowOf(render({ readOnly: true }), 'air seal rebate'))).not.toContain('choice');
+  });
+
+  it('once the owner says the program pays the Sales lines, the row no longer calls them "your own discounts", and says what that counts', () => {
+    const flipped = PARTS.map((p) => (p.key === 'sales' ? part('sales', 'Sales', 4, 'own', 'program') : p));
+    const sales = text(rowOf(render({ parts: flipped }), 'sales'));
+    expect(sales).toContain('Sales lines');
+    expect(sales).not.toContain('your own discounts');
+    expect(sales).toContain('Your choice');
+    expect(sales).toContain('Lines written under the part named Sales that take money off, such as a bonus or a coupon. They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you.');
+    expect(checked(rowOf(render({ parts: flipped }), 'sales'), 'program')).toBe(true);
+    // Left as the business's own: the row says so, and no more.
+    expect(text(rowOf(render(), 'sales'))).not.toContain('They are set as paid by the program');
+  });
+
+  it("when the name of who pays could not be read: the reason, no name field holding a stand-in name, and no Save (a save would replace the owner's name)", () => {
+    const html = render({ payer: 'the rebate program', payerKnown: false, error: 'The name of who pays you the rebates could not be read: timeout' });
+    expect(text(html)).toContain('The rebate lines did not load: The name of who pays you the rebates could not be read: timeout');
+    expect(text(html)).toContain('Nothing can be saved here until it loads. Reload the page to try again.');
+    expect(html).not.toContain('name="payer"');
+    expect(html).not.toContain('the rebate program"');
+    expect(html).not.toContain('Save rebate lines');
+    expect(html).toMatch(/<fieldset[^>]*disabled=""/);
+    // The parts that did load are still shown, to read.
+    expect(text(rowOf(html, 'air seal rebate'))).toContain('On 3 proposals');
   });
 
   it('has a short field for who pays the rebates, holding the name saved (this franchise\'s is seeded by the migration)', () => {

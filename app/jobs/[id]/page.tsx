@@ -96,7 +96,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   // The revenue the Costs card counts: the price signed in Koala, else, for a booked job with no quote
   // in Koala, what was sold in ServiceMinder: what the customer pays plus the rebates the rebate
   // program pays the business (lib/proposals/rebates.ts).
-  const revenue = costsRevenue(option?.price ?? job.revenue, !job.quote ? sold?.money : null);
+  const revenue = costsRevenue(option?.price ?? job.revenue, !job.quote ? sold?.money : null, !job.quote ? (sold?.moneyError ?? null) : null);
   const crewOptions = crews.filter((c) => c.active || c.id === job.crewId);
   const phoneHref = job.customer.phone ? `tel:${job.customer.phone.replace(/[^\d+]/g, '')}` : null;
   const crewName = crews.find((c) => c.id === job.crewId)?.name ?? null;

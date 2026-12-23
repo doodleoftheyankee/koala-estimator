@@ -5,7 +5,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 vi.mock('next/cache', () => ({ revalidatePath: () => undefined }));
-const state = vi.hoisted(() => ({ value: { state: 'ok' } as unknown, writes: 0, saved: null as unknown, written: [] as Array<Record<string, unknown>> }));
+const state = vi.hoisted(() => ({
+  value: { state: 'ok' } as unknown,
+  writes: 0,
+  saved: null as unknown,
+  written: [] as Array<Record<string, unknown>>,
+  /** The parts Koala has seen (serviceminder_rebate_parts), and whether that read fails. */
+  parts: [] as string[],
+  partsError: null as string | null,
+}));
 vi.mock('@/lib/server/auth', () => ({
   getSessionState: async () => state.value,
   getSessionProfile: async () => {
@@ -15,9 +23,12 @@ vi.mock('@/lib/server/auth', () => ({
 }));
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({
-    from: () => ({
-      // The setting as it is saved now (the rebate lines' save reads it first).
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: state.saved === null ? null : { value: state.saved }, error: null }) }) }),
+    from: (table: string) => ({
+      // The setting as it is saved now (the rebate lines' save reads it first), and the parts the page lists.
+      select: () =>
+        table === 'serviceminder_rebate_parts'
+          ? Promise.resolve(state.partsError ? { data: null, error: { message: state.partsError } } : { data: state.parts.map((part_key) => ({ part_key })), error: null })
+          : { eq: () => ({ maybeSingle: async () => ({ data: state.saved === null ? null : { value: state.saved }, error: null }) }) },
       upsert: (row: Record<string, unknown>) => {
         state.writes += 1;
         state.written.push(row);
@@ -77,6 +88,8 @@ describe('saving the rebate lines from ServiceMinder', () => {
     state.writes = 0;
     state.written = [];
     state.saved = { payer: 'Energize Delaware', parts: { 'old incentive': 'program' } };
+    state.parts = ['air seal rebate', 'r-30 rebate', 'sales'];
+    state.partsError = null;
   });
 
   it('the owner saves the name and each choice; a choice saved before for a part not on the form is kept', async () => {
@@ -98,6 +111,32 @@ describe('saving the rebate lines from ServiceMinder', () => {
     state.value = { state: 'unreachable' };
     expect(await saveRebateLines(null, lines())).toMatchObject({ ok: false, error: "Can't reach Koala right now. Nothing was saved." });
     expect(state.writes).toBe(0);
+  });
+
+  it('a choice for a part Koala has never seen is not saved; one for a part the page lists, or saved before, is', async () => {
+    const r = await saveRebateLines(null, lines({ 'part:made up part': 'program', 'part:old incentive': 'own' }));
+    expect(r).toMatchObject({ ok: true });
+    expect(state.written[0]).toMatchObject({ value: { payer: 'Energize Delaware', parts: { 'air seal rebate': 'program', 'old incentive': 'own', sales: 'own' } } });
+    expect(Object.keys((state.written[0]?.value as { parts: object }).parts)).not.toContain('made up part');
+  });
+
+  it('when the parts cannot be read again, nothing is written and the owner is told', async () => {
+    state.partsError = 'timeout';
+    expect(await saveRebateLines(null, lines())).toMatchObject({ ok: false, error: 'Saving failed: timeout' });
+    expect(state.writes).toBe(0);
+  });
+
+  it('a name with markup signs or characters that do not show is refused in plain words, nothing written', async () => {
+    const plain = 'Use only letters, numbers, spaces and plain punctuation in the name of who pays the rebates (no < or >).';
+    expect(await saveRebateLines(null, lines({ payer: '<img src=x onerror=alert(1)>' }))).toMatchObject({ ok: false, error: plain });
+    expect(await saveRebateLines(null, lines({ payer: 'A\u0000B' }))).toMatchObject({ ok: false, error: plain });
+    expect(await saveRebateLines(null, lines({ payer: '\u200b' }))).toMatchObject({ ok: false, error: plain });
+    expect(state.writes).toBe(0);
+  });
+
+  it("a form that posts the stand-in name (the page could not read the saved one) never replaces the owner's name", async () => {
+    expect(await saveRebateLines(null, lines({ payer: 'the rebate program', 'part:r-30 rebate': 'own' }))).toMatchObject({ ok: true });
+    expect(state.written[0]).toMatchObject({ value: { payer: 'Energize Delaware', parts: { 'r-30 rebate': 'own' } } });
   });
 
   it('a name left empty, or a choice that is neither: said, nothing written', async () => {

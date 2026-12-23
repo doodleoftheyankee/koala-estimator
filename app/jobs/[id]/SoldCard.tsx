@@ -39,7 +39,11 @@
 // a small summary under the sold price: Customer pays / <payer> pays / Job revenue (the sales tax on its own line
 // when there is any). No summary when the program pays nothing, or while the total is not known; when
 // it is only the part Koala knows, the amounts say "known so far" and the revenue "Not known yet"; nor
-// on a job with a quote signed in Koala, whose revenue stays that signed price (signedInKoala). The
+// on a job with a quote signed in Koala, whose revenue stays that signed price (signedInKoala): there
+// one sentence says the rebates marked on the lines are not added to it. On the job of a change order
+// that takes back a rebate counted on the customer's other job, the summary says the program pays
+// less. When what the program pays could not be read (sold.moneyError), the card is as it was before
+// this was read (every line, the customer's total), with no tag and no revenue, and says why. The
 // owner and the office only: the crew's card and the customer's papers show the customer's prices,
 // as before.
 // The proposals sold on the job print in Koala's proposal design for the customer (Print proposal:
@@ -423,7 +427,7 @@ export function SoldFact({ sold, today }: { sold: JobSold | null; today: string 
  * What the business earns on the job, under the sold price: Customer pays / <payer> pays / Job
  * revenue (lib/proposals/rebates.ts revenueRows). The customer's total above it is unchanged.
  */
-function RevenueSummary({ rows, payer, programPays }: { rows: NonNullable<ReturnType<typeof revenueRows>>; payer: string; programPays: boolean }) {
+function RevenueSummary({ rows, payer, programPays }: { rows: NonNullable<ReturnType<typeof revenueRows>>; payer: string; programPays: number }) {
   return (
     <div className="mt-3 rounded-control border border-line bg-sunken p-3">
       <dl className="grid max-w-md grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 text-[15px]" data-testid="sold-revenue">
@@ -436,9 +440,14 @@ function RevenueSummary({ rows, payer, programPays }: { rows: NonNullable<Return
           </div>
         ))}
       </dl>
-      {programPays ? (
+      {programPays > 0 ? (
         <p className="mt-2 text-[14px] font-medium text-ink-2 [overflow-wrap:anywhere]">
           {`The customer pays the total after rebates. ${sentenceStart(payer)} pays you the rebates later, so they are part of what you earn on this job.`}
+        </p>
+      ) : null}
+      {programPays < 0 ? (
+        <p className="mt-2 text-[14px] font-medium text-ink-2 [overflow-wrap:anywhere]">
+          {`A rebate counted on this customer’s other job is taken back here, so ${payer} pays you that much less.`}
         </p>
       ) : null}
     </div>
@@ -487,6 +496,11 @@ export function SoldCard({
   // What the business earns: only when the rebate program pays something (or there is tax to leave out).
   const rebates: Rebates = { lines: sold.rebateLines, payer: sold.payer };
   const revenue = sold.error || signedInKoala ? null : revenueRows(sold.money, sold.payer);
+  // A quote signed in Koala is the job's revenue: the rebates the lines below are marked with are not in it.
+  const signedNote = !sold.error && signedInKoala && [...sold.rebateLines.values()].includes('program');
+  // What the program pays could not be read: said where the summary would be (nothing to say on a job
+  // whose revenue is the price signed in Koala).
+  const unread = !sold.error && !signedInKoala && sold.moneyError !== null && sold.money.customerPays !== null ? sold.moneyError : null;
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -520,7 +534,17 @@ export function SoldCard({
             {`ServiceMinder refused to send proposal #${sold.linesRefused}'s lines, so the sold price is not known yet.`}
           </p>
         ) : null}
-        {revenue ? <RevenueSummary rows={revenue} payer={sold.payer} programPays={(sold.money.programPays ?? 0) > 0} /> : null}
+        {revenue ? <RevenueSummary rows={revenue} payer={sold.payer} programPays={sold.money.programPays ?? 0} /> : null}
+        {signedNote ? (
+          <p className="mt-2 text-[15px] font-medium text-ink-2 [overflow-wrap:anywhere]" data-testid="signed-price-is-revenue">
+            {`This job’s revenue is the price signed in Koala, so the rebates marked “${sentenceStart(sold.payer)} pays us” below are not added to it.`}
+          </p>
+        ) : null}
+        {unread !== null ? (
+          <p className="mt-2 text-[15px] font-semibold text-bad [overflow-wrap:anywhere]" data-testid="revenue-unread">
+            {`Koala could not read what ${sold.payer} pays for this job, so its revenue is not shown here: ${unread}`}
+          </p>
+        ) : null}
       </div>
 
       {sold.error ? <p className="text-[15px] font-semibold text-bad">Could not load the proposals: {sold.error}</p> : null}

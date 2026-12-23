@@ -71,6 +71,7 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   noProposal: null,
   soldTotal: 4510,
   money: jobMoney({ sold_total: over.soldTotal === undefined ? 4510 : over.soldTotal }, over.linesRefused ?? null),
+  moneyError: null,
   payer: 'Energize Delaware',
   rebateLines: new Map(),
   reading: false,
@@ -627,6 +628,44 @@ describe('SoldCard: what the rebate program pays', () => {
     expect(html).not.toContain('Job revenue');
     expect(lineOf(html, 6)).toContain('Energize Delaware pays us');
     expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+  });
+
+  it('a job with a quote signed in Koala says its tagged rebates are not in its revenue; nothing is said when it has no such line', () => {
+    const html = text(renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sample()} today="2026-12-08" signedInKoala />));
+    expect(html).toContain("This job’s revenue is the price signed in Koala, so the rebates marked “Energize Delaware pays us” below are not added to it.");
+    const none = renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sold()} today="2026-12-08" signedInKoala />);
+    expect(none).not.toContain('price signed in Koala');
+    // And never on a job sold only in ServiceMinder.
+    expect(render(sample())).not.toContain('price signed in Koala');
+  });
+
+  it("the job of a change order that takes back a rebate counted on the customer's other job: the program pays less, said in words", () => {
+    const html = render(
+      sold({
+        soldTotal: -950,
+        money: { customerPays: -950, programPays: -900, salesTax: 0, revenue: -1850, partOnly: false },
+        rebateLines: new Map([['70001:6', 'reversal']]),
+      }),
+    );
+    expect(summaryOf(html)).toBe(' Customer pays -$950.00 Rebate taken back: Energize Delaware pays less -$900.00 Job revenue -$1,850.00 ');
+    expect(text(html)).toContain('A rebate counted on this customer’s other job is taken back here, so Energize Delaware pays you that much less.');
+    expect(text(html)).not.toContain('pays you the rebates later');
+  });
+
+  it("when what the program pays could not be read: every line and the customer's total as they are, no revenue number, no tag, and the reason", () => {
+    const html = render(
+      sold({ money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false }, moneyError: 'relation serviceminder_job_revenue does not exist' }),
+    );
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    expect(html).not.toContain('sold-revenue');
+    expect(html).not.toContain('pays us');
+    expect(html).not.toContain('Could not load the proposals');
+    expect(text(html)).toContain('Koala could not read what Energize Delaware pays for this job, so its revenue is not shown here: relation serviceminder_job_revenue does not exist');
+    // A job with a quote signed in Koala shows no revenue here anyway: nothing to say.
+    const signed = renderToStaticMarkup(
+      <SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sold({ moneyError: 'does not exist', money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false } })} today="2026-12-08" signedInKoala />,
+    );
+    expect(signed).not.toContain('could not read');
   });
 
   it("uses the payer's name the owner typed", () => {

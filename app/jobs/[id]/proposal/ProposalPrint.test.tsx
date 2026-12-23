@@ -87,6 +87,7 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   noProposal: null,
   soldTotal: 4510,
   money: jobMoney({ sold_total: over.soldTotal === undefined ? 4510 : over.soldTotal }, over.linesRefused ?? null),
+  moneyError: null,
   payer: 'Energize Delaware',
   rebateLines: new Map(),
   reading: false,
