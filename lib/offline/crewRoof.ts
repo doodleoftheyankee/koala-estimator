@@ -106,7 +106,9 @@ export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: b
     if (typeof navigator === 'undefined' || !navigator.onLine) return;
     const saved = await getSavedRoof(ownerId, jobId);
     const have = haveStamp(saved);
-    if (unreachable.delete(jobId)) emit();
+    // Only the sheet's own new ask takes back "no answer" before it has one: the background sync's read
+    // may get none either.
+    if (opts.ensure && unreachable.delete(jobId)) emit();
     // "Looking up" shows wherever this ask may start a lookup: nothing kept yet, Try again, or a last
     // answer that may not hold any more (no address, switched off, too many: the office may have put it
     // right). A kept roof, a remembered failure and a finished job keep their words while they are checked.
@@ -128,6 +130,7 @@ export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: b
     }
     if (opts.ensure && (!answer || answer.state === 'looking')) unreachable.add(jobId);
     if (!answer) return;
+    if (!opts.ensure && answer.state !== 'looking') unreachable.delete(jobId);
     const picture = answer.state === 'done' && answer.drawing ? await paintRoofPicture(answer.drawing) : null;
     const keep = roofToKeep(answer, saved, picture, new Date().toISOString());
     // Only for a job still on the phone for this person.

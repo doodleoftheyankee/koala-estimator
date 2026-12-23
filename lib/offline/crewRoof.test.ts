@@ -8,7 +8,7 @@ vi.mock('./crewDb', () => ({
   crewDb: () => ({ meta: { get: async (k: string) => (meta.has(k) ? { key: k, value: meta.get(k) } : undefined), put: async (r: { key: string; value: unknown }) => void meta.set(r.key, r.value) } }),
   getOwnCachedJob: async () => ({ id: 'j1' }),
 }));
-import { isRoofLooking, isRoofUnreachable, refreshJobRoof } from './crewRoof';
+import { isRoofLooking, isRoofUnreachable, refreshJobRoof, subscribeRoofLooking } from './crewRoof';
 
 const calls: Array<{ method: string; body: unknown }> = [];
 beforeEach(() => {
@@ -85,6 +85,20 @@ describe('asking for the roof of a job', () => {
     await vi.runAllTimersAsync();
     await done;
     expect(isRoofUnreachable('j1')).toBe(true);
+  });
+
+  it('a background read that gets no answer either does not take back what the open sheet says; one that does get an answer may', async () => {
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 503 }));
+    await refreshJobRoof('u', 'j1', { ensure: true });
+    const said: boolean[] = [];
+    const stop = subscribeRoofLooking(() => said.push(isRoofUnreachable('j1')));
+    await refreshJobRoof('u', 'j1', { ensure: false });
+    stop();
+    expect(isRoofUnreachable('j1')).toBe(true);
+    expect(said).not.toContain(false);
+    server(['none']);
+    await refreshJobRoof('u', 'j1', { ensure: false });
+    expect(isRoofUnreachable('j1')).toBe(false);
   });
 
   it('a sheet opened while the background sync is reading still asks the way a sheet does, after it', async () => {
