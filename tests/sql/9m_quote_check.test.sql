@@ -1,0 +1,212 @@
+-- Quote check (20261225000001_quote_check.sql, docs/quote-check.md): the owner checks ServiceMinder's
+-- quotes against the business's own cost. What this holds:
+--   1. Owner only: the office, an estimator, a crew and the public read no quote, no setting, no typed
+--      size and no note, and write none of them.
+--   2. A quote is read with its accepted change orders, and with the proposals bundled with it once
+--      both are accepted; one not accepted is listed and not counted. A change order whose original
+--      Koala does not have says so; a proposal ServiceMinder no longer has is not read.
+--   3. What the program pays is the one rule's answer (serviceminder_rebate_line_reads), with the owner's
+--      choices: a quote on no job reads as the same quote sold on a job (serviceminder_job_revenue).
+--   4. What the owner types is checked, kept, marked with who and when, and audited; nothing of
+--      ServiceMinder's proposals and nothing of Pricing changes.
+--   5. The migration again changes nothing; 5,000 proposals read quickly.
+-- Made-up customers, streets and 555 numbers. Every id here is new: bookings QC0x on a source of their
+-- own (serviceminder.pk9m), customers QC-7xx, proposals 681xxx.
+
+\set office '00000000-0000-0000-0000-0000000f1701'
+\set owner  '00000000-0000-0000-0000-0000000f1702'
+\set crewa  '00000000-0000-0000-0000-0000000f1703'
+\set crewb  '00000000-0000-0000-0000-0000000f1704'
+\set estim  '00000000-0000-0000-0000-0000000f1705'
+insert into auth.users (id) values (:'office'), (:'owner'), (:'crewa'), (:'crewb'), (:'estim');
+insert into profiles (id, role, full_name) values
+  (:'office', 'office', 'Office PK9M'), (:'owner', 'owner', 'Owner PK9M'), (:'crewa', 'crew', 'Crew Lead PK9M-A'), (:'crewb', 'crew', 'Crew Lead PK9M-B'),
+  (:'estim', 'estimator', 'Estimator PK9M');
+insert into crews (id, name, size, blended_hourly_cost) values
+  ('f1700000-0000-0000-0000-00000000000a', 'Crew PK9M-A', 2, 35), ('f1700000-0000-0000-0000-00000000000b', 'Crew PK9M-B', 2, 35);
+insert into app_settings (key, value) values ('schedule.source', '"serviceminder"') on conflict (key) do update set value = excluded.value;
+select set_config('px.source', 'serviceminder.pk9m', false), set_config('px.office', :'office', false), set_config('px.owner', :'owner', false),
+       set_config('px.crewa', :'crewa', false), set_config('px.crewb', :'crewb', false), set_config('px.estim', :'estim', false),
+       set_config('px.crew_a_id', 'f1700000-0000-0000-0000-00000000000a', false), set_config('px.crew_b_id', 'f1700000-0000-0000-0000-00000000000b', false) \gset
+\ir proposal_links_helpers.psql
+
+-- Pricing as it is, to prove nothing here moves it.
+create temp table px_before as
+select (select md5(string_agg(a::text, '|' order by a.key)) from app_settings a where a.key <> 'rebate_revenue') as settings,
+       (select md5(string_agg(c::text, '|' order by c.id)) from crews c) as crews,
+       (select md5(string_agg(m::text, '|' order by m.id)) from materials m) as materials;
+
+-- The quotes: the same sample sold on a job (681001) and on no job (681002); each with an accepted
+-- change order that takes the air sealing off and its rebate back; 681002 also with an open change
+-- order. 681010 is bundled with 681009: both accepted. 681012 with 681011: open. 681020 changes a
+-- proposal Koala does not have. 681030 is gone. 681040 is older.
+select pg_temp.book('QC01', 'QC-701', 5, '1 Made Up Lane') as booked \gset
+select pg_temp.sync() is not null as synced \gset
+create function pg_temp.change(p_id bigint, p_contact text, p_accepted date, p_for bigint) returns jsonb language sql as $$
+  select pg_temp.pr(p_id, p_contact, p_accepted, jsonb_build_array(pg_temp.ln(0, 'Home Air Sealing', -1850.00, 'Customer removed the air sealing'), pg_temp.ln(1, 'Air Seal Rebate', 900.00, 'Rebate reversed')),
+                    jsonb_build_object('change_order_for', p_for))
+$$;
+select pg_temp.apply(jsonb_build_array(
+  pg_temp.pr(681001, 'QC-701', current_date - 3, pg_temp.sample()),
+  pg_temp.change(681003, 'QC-701', current_date - 1, 681001),
+  pg_temp.pr(681002, 'QC-702', current_date - 3, pg_temp.sample(), '{"tax": 100.00, "total": 4610.00, "service_price": 0}'),
+  pg_temp.change(681004, 'QC-702', current_date - 1, 681002),
+  pg_temp.pr(681005, 'QC-702', null, pg_temp.one('Fiberglass', 500.00, 'Adding R-19 300SQFT'), '{"change_order_for": 681002}'),
+  pg_temp.pr(681009, 'QC-703', current_date - 3, pg_temp.one('Cellulose', 1500.00, 'Adding R-30 900SQFT')),
+  pg_temp.pr(681010, 'QC-703', current_date - 3, pg_temp.one('Closed Cell 2" LP', 700.00, '140LNFT'), '{"bundle_with": 681009}'),
+  pg_temp.pr(681011, 'QC-704', null, pg_temp.one('Cellulose', 1500.00, 'Adding R-30 900SQFT')),
+  pg_temp.pr(681012, 'QC-704', null, pg_temp.one('Closed Cell 2" LP', 700.00, '140LNFT'), '{"bundle_with": 681011}'),
+  pg_temp.pr(681020, 'QC-705', current_date - 3, pg_temp.one('Cellulose', 200.00, 'Adding R-13 200SQFT'), '{"change_order_for": 681999}'),
+  pg_temp.pr(681030, 'QC-706', null, pg_temp.one('Cellulose', 200.00, 'Adding R-13 200SQFT')),
+  pg_temp.pr(681040, 'QC-707', null, pg_temp.one('Cellulose', 200.00, 'Adding R-13 200SQFT'), jsonb_build_object('proposal_date', current_date - 400)))) is not null as saved \gset
+select pg_temp.roots('{"QC01": 681001}') is not null as rooted \gset
+update serviceminder_proposals set gone_at = now() where id = 681030;
+create function pg_temp.sm() returns text language sql as $$
+  select (select md5(string_agg(p::text, '|' order by p.id)) from serviceminder_proposals p) || (select md5(string_agg(l::text, '|' order by l.proposal_id, l.line_no)) from serviceminder_proposal_lines l)
+$$;
+select set_config('px.sm', pg_temp.sm(), false) \gset
+
+-- What p_profile reads of Quote check (this test's quotes only), keyed by Id.
+create function pg_temp.quotes(p_profile text, p_ids bigint[] default null) returns jsonb language plpgsql as $$
+declare v jsonb;
+begin
+  perform pg_temp.as_user(p_profile);
+  set local role authenticated;
+  select quote_check_read(current_date - 90, current_date, 2000, 0, p_ids) into v;
+  reset role;
+  return (select coalesce(jsonb_object_agg(q->>'id', q), '{}') from jsonb_array_elements(v->'quotes') q where (q->>'id')::bigint between 681000 and 681999);
+end $$;
+create function pg_temp.ids(q jsonb) returns text language sql as $$ select coalesce(string_agg(k, ',' order by k), '') from jsonb_object_keys(q) k $$;
+-- Runs p_sql as p_profile: how many rows it touched, or the error's code.
+create function pg_temp.try(p_profile text, p_sql text) returns text language plpgsql as $$
+declare n int;
+begin
+  perform pg_temp.as_user(p_profile);
+  begin
+    set local role authenticated;
+    execute p_sql;
+    get diagnostics n = row_count;
+    reset role;
+    return n::text;
+  exception when others then
+    reset role;
+    return sqlstate;
+  end;
+end $$;
+
+-- 2 and 3. What the owner reads.
+do $$
+declare o text := current_setting('px.owner'); q jsonb; r record; v jsonb;
+begin
+  q := pg_temp.quotes(o);
+  assert pg_temp.ids(q) = '681001,681002,681009,681011,681012,681020',
+    'one row a quote: change orders and accepted bundles with theirs; no gone or older one: ' || pg_temp.ids(q);
+  -- Sold on a job: what Koala's revenue says, to the cent.
+  select * into r from serviceminder_job_revenue(array[pg_temp.job_of('QC01')]);
+  assert r.sold_total = 3560.00 and r.program_rebates > 0, 'the job is sold with its change order: ' || coalesce(r.sold_total::text, 'none');
+  assert (q#>>'{681001,customer_pays}')::numeric = r.sold_total and (q#>>'{681001,program_pays}')::numeric = r.program_rebates and (q#>>'{681001,tax}')::numeric = r.sales_tax,
+    'a quote on a job reads as the job''s revenue does: ' || (q#>>'{681001,program_pays}') || ' and ' || r.program_rebates;
+  -- The same quote on no job, with tax: the same rebates.
+  assert (q#>>'{681002,customer_pays}')::numeric = 3660.00 and (q#>>'{681002,tax}')::numeric = 100.00 and (q#>>'{681002,program_pays}')::numeric = r.program_rebates,
+    'the same quote on no job: the same rebates: ' || (q#>>'{681002,program_pays}');
+  assert q#>'{681002,members}' @> '[{"id": 681004, "via": "change_order", "counted": true}, {"id": 681005, "via": "change_order", "counted": false}]',
+    'an open change order is listed, not counted: ' || (q#>>'{681002,members}');
+  assert jsonb_array_length(q#>'{681002,lines}') = 14 and not (q#>'{681002,lines}') @> '[{"proposal_id": 681005}]', 'its lines are those counted';
+  assert (q#>'{681002,lines}') @> '[{"line_no": 7, "part": "Air Seal Rebate", "reads": "program", "change_order": false}, {"proposal_id": 681004, "line_no": 1, "reads": "reversal", "change_order": true}]',
+    'each line says how it reads for revenue';
+  assert (q#>>'{681009,customer_pays}')::numeric = 2200.00 and jsonb_array_length(q#>'{681009,lines}') = 2, 'bundled, both accepted: one quote';
+  assert (q#>>'{681011,customer_pays}')::numeric = 1500.00 and q#>>'{681012,bundled_with}' = '681011', 'bundled, open: each on its own, and said';
+  assert q#>>'{681020,original_missing}' = '681999' and q#>>'{681001,original_missing}' is null, 'a change order whose original Koala does not have says so';
+  -- Asked for by Id: the quote a change order is part of, whatever its date.
+  assert pg_temp.ids(pg_temp.quotes(o, array[681004, 681040])) = '681002,681040', 'asked for by Id';
+  -- The owner's choice on Rebate programs moves it, as it moves a job's revenue.
+  update app_settings set value = jsonb_set(value, '{parts}', '{"r-30 rebate": "own"}') where key = 'rebate_revenue';
+  assert (pg_temp.quotes(o)#>>'{681002,program_pays}')::numeric = r.program_rebates - 1100, 'the owner''s choice for a part holds here';
+  update app_settings set value = jsonb_set(value, '{parts}', '{}') where key = 'rebate_revenue';
+  -- Pages, and how many there are in all.
+  perform pg_temp.as_user(o);
+  v := quote_check_read(current_date - 90, current_date, 1, 1);
+  assert jsonb_array_length(v->'quotes') = 1 and (v->>'total')::int >= 6, 'a page of one, and how many there are';
+end $$;
+
+-- 4. What the owner types.
+do $$
+declare o text := current_setting('px.owner'); q jsonb;
+begin
+  assert pg_temp.try(o, 'update quote_check_settings set crew_hourly = 32, keep_share = 0.45') = '1', 'the owner changes the settings';
+  assert pg_temp.try(o, 'insert into quote_check_lines (proposal_id, line_key, words_hash, size, unit, added_r) values (681009, ''id:770000'', md5(''x''), 900, ''sqft'', 30)') = '1', 'types a size';
+  assert pg_temp.try(o, 'insert into quote_check_quotes (id, note, left_out, reason) values (681011, ''Ask about this one'', true, ''A test quote'')') = '1', 'leaves a quote out';
+  assert pg_temp.try(o, 'insert into quote_check_quotes (id, left_out) values (681012, true)') = '23514', 'a quote left out needs a reason';
+  assert pg_temp.try(o, 'update quote_check_settings set keep_share = 1') = '23514' and pg_temp.try(o, 'update quote_check_settings set crew_hourly = 0') = '23514', 'numbers out of range are refused';
+  assert pg_temp.try(o, 'insert into quote_check_settings (id) values (''two'')') = '42501' and pg_temp.try(o, 'delete from quote_check_settings') = '42501', 'one row of settings, always';
+  q := pg_temp.quotes(o);
+  assert q#>'{681009,corrections}' @> '[{"proposal_id": 681009, "line_key": "id:770000", "size": 900, "unit": "sqft", "added_r": 30}]', 'the size comes with its quote';
+  assert q#>>'{681011,review,note}' = 'Ask about this one' and (q#>>'{681011,review,left_out}')::boolean, 'and so does the note';
+  assert (select bool_and(x.by::text = o) from (select updated_by as by from quote_check_settings union all select updated_by from quote_check_lines union all select updated_by from quote_check_quotes) x), 'who typed it';
+  assert (select count(distinct table_name) from audit_log where table_name like 'quote_check%' and actor_id::text = o) = 3, 'all three are audited';
+end $$;
+
+-- 1. Nobody else.
+do $$
+declare w text; t text;
+begin
+  foreach w in array array[current_setting('px.office'), current_setting('px.estim'), current_setting('px.crewa')] loop
+    assert pg_temp.quotes(w) = '{}' and pg_temp.quotes(w, array[681001]) = '{}', 'no quote for ' || w;
+    foreach t in array array['quote_check_settings', 'quote_check_lines', 'quote_check_quotes'] loop
+      assert pg_temp.try(w, format('select * from %I', t)) = '0', w || ' reads nothing of ' || t;
+    end loop;
+    assert pg_temp.try(w, 'select * from audit_log where table_name like ''quote_check%''') = '0', w || ' reads none of it in the audit log';
+    assert pg_temp.try(w, 'update quote_check_settings set crew_hourly = 1') = '0', w || ' changes no setting';
+    assert pg_temp.try(w, 'update quote_check_quotes set left_out = false') = '0' and pg_temp.try(w, 'delete from quote_check_lines') = '0', w || ' changes nothing';
+    assert pg_temp.try(w, 'insert into quote_check_quotes (id, note) values (681001, ''x'')') = '42501', w || ' adds nothing';
+  end loop;
+  foreach t in array array['quote_check_settings', 'quote_check_lines', 'quote_check_quotes'] loop
+    assert not has_table_privilege('anon', t, 'select') and not has_table_privilege('anon', t, 'insert') and not has_table_privilege('authenticated', t, 'truncate')
+       and (select relrowsecurity from pg_class where relname = t), 'the public has nothing on ' || t;
+  end loop;
+  assert not has_function_privilege('anon', 'quote_check_read(date, date, int, int, bigint[])', 'execute'), 'nor on the read';
+  assert (select provolatile = 's' and 'jit=off' = any(proconfig) from pg_proc where proname = 'quote_check_read'), 'the read only reads, with jit off';
+end $$;
+
+-- 5. The migration again; nothing of ServiceMinder's or of Pricing moved.
+create function pg_temp.kept() returns text language sql as $$
+  select md5((select string_agg(s::text, '') from quote_check_settings s) || (select string_agg(l::text, '') from quote_check_lines l) || (select string_agg(x::text, '') from quote_check_quotes x)
+             || (select count(*) from audit_log))
+$$;
+select set_config('px.kept', pg_temp.kept(), false) \gset
+\ir ../../supabase/migrations/20261225000001_quote_check.sql
+do $$
+begin
+  assert pg_temp.kept() = current_setting('px.kept'), 'the migration again changes nothing';
+  assert pg_temp.sm() = current_setting('px.sm'), 'no proposal and no line changed';
+  assert (select b.crews = (select md5(string_agg(c::text, '|' order by c.id)) from crews c) and b.materials = (select md5(string_agg(m::text, '|' order by m.id)) from materials m)
+                 and b.settings = (select md5(string_agg(a::text, '|' order by a.key)) from app_settings a where a.key <> 'rebate_revenue')
+            from px_before b), 'no crew cost, no material and no setting changed';
+end $$;
+-- Never fewer than 5,000 proposals (9l leaves as many when the whole suite runs).
+insert into serviceminder_proposals
+select (jsonb_populate_record(p, jsonb_build_object('id', 6000000 + i, 'contact_id', 'QCS-' || i, 'proposal_date', current_date - i % 80))).*
+  from serviceminder_proposals p, generate_series(1, greatest(0, 5000 - (select count(*)::int from serviceminder_proposals))) i where p.id = 681011;
+insert into serviceminder_proposal_lines
+select (jsonb_populate_record(l, jsonb_build_object('proposal_id', p.id))).* from serviceminder_proposal_lines l, serviceminder_proposals p where l.proposal_id = 681011 and p.id > 6000000;
+analyze serviceminder_proposals;
+analyze serviceminder_proposal_lines;
+do $$
+declare t0 timestamptz; took interval; v jsonb;
+begin
+  perform pg_temp.as_user(current_setting('px.owner'));
+  set local role authenticated;
+  t0 := clock_timestamp();
+  v := quote_check_read(current_date - 1000, current_date, 1000, 0);
+  took := clock_timestamp() - t0;
+  reset role;
+  raise notice 'a page of % of % quotes: %', jsonb_array_length(v->'quotes'), v->>'total', took;
+  assert jsonb_array_length(v->'quotes') = 1000 and took < interval '3 seconds', 'a page of 1,000 of 5,000 quotes reads quickly: ' || took;
+end $$;
+
+delete from serviceminder_proposals where id > 6000000;
+delete from quote_check_lines;
+delete from quote_check_quotes;
+update quote_check_settings set crew_hourly = 30, keep_share = 0.40;
+delete from app_settings where key = 'schedule.source';
+\echo '  ok'
