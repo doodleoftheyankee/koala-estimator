@@ -34,7 +34,7 @@ function engineCost(areas: Array<Partial<AreaInput> & { product: 'fiberglass_blo
     tierTemplates: areas.map((a) => ({ jobType: a.jobType ?? 'attic', tier: 'good' as const, label: 'x', primaryProduct: a.product, targetR: null, includeAirSealing: a.air ?? false, includeRemoval: false, bullets: [] })),
   };
   const r = priceEstimate(
-    { areas: areas.map(({ product: _p, air: _a, ...a }, i) => seededArea({ id: `a${i}`, accessLevel: 'moderate', ...a })), crewId: null, driveMinutesOneWay: 20, overrides: {} },
+    { areas: areas.map((a, i) => seededArea({ id: `a${i}`, accessLevel: 'moderate', jobType: a.jobType ?? 'attic', sqft: a.sqft, targetR: a.targetR, removalNeeded: a.removalNeeded ?? false })), crewId: null, driveMinutesOneWay: 20, overrides: {} },
     s, coefficientSet, { showAll: true },
   );
   return r.options[0]!.directCost;

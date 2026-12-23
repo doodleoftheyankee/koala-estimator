@@ -23,6 +23,7 @@ export type NavIcon =
   | 'appointments'
   | 'pricing'
   | 'rebates'
+  | 'quoteCheck'
   | 'business'
   | 'insights'
   | 'team'
@@ -78,6 +79,8 @@ const SCHEDULE: NavItem = { href: '/appointments', label: 'Schedule', icon: 'app
 const OFFICE_FIELD_APP: NavItem = { ...FIELD_APP, phone: 'more' };
 const PRICING: NavItem = { href: '/admin/pricing', label: 'Pricing', icon: 'pricing', phone: 'more', group: 'admin', hint: 'Prices, materials, crews and quote text' };
 const REBATES: NavItem = { href: '/admin/rebates', label: 'Rebate programs', icon: 'rebates', phone: 'more', group: 'admin', hint: 'Air sealing rebate tiers for the blower door tool' };
+// Every ServiceMinder quote next to its job cost: the owner's alone (docs/quote-check.md).
+const QUOTE_CHECK: NavItem = { href: '/admin/quote-check', label: 'Quote check', icon: 'quoteCheck', phone: 'more', group: 'admin', hint: 'What each ServiceMinder quote leaves you after job costs' };
 const BUSINESS: NavItem = { href: '/admin/business', label: 'Business profile', icon: 'business', phone: 'more', group: 'admin', hint: 'Optional: office phone, license, warranty and terms on quotes' };
 const INSIGHTS: NavItem = { href: '/admin/learning', label: 'Insights', icon: 'insights', phone: 'more', group: 'admin', hint: 'How finished jobs compare with their estimates' };
 const TEAM: NavItem = { href: '/admin/team', label: 'Team', icon: 'team', phone: 'more', group: 'admin', hint: 'Invite people and set their crews' };
@@ -86,7 +89,7 @@ const DESIGN: NavItem = { href: '/design', label: 'Design', icon: 'design', phon
 const MENUS: Record<Role, RoleMenu> = {
   owner: {
     roleLabel: ROLE_LABELS.owner,
-    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, SCHEDULE, PRICING, REBATES, BUSINESS, INSIGHTS, TEAM],
+    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, SCHEDULE, PRICING, REBATES, QUOTE_CHECK, BUSINESS, INSIGHTS, TEAM],
     account: [DESIGN],
     moreLabel: 'More',
   },

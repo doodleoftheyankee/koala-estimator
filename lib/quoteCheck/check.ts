@@ -70,7 +70,7 @@ export interface CheckedLine {
   correctable: boolean;
 }
 
-export interface CheckedQuote extends Omit<QuoteInput, 'lines' | 'corrections'> {
+export interface CheckedQuote extends Omit<QuoteInput, 'lines'> {
   sale: SaleStatus;
   lines: CheckedLine[];
   kinds: KindFilter[];
@@ -172,9 +172,8 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   if (waiting) notes.push(waiting === 1 ? 'One change order is not accepted, so it is not counted.' : `${waiting} change orders are not accepted, so they are not counted.`);
 
   const dollars = (c: number | null) => (c === null ? null : c / 100);
-  const { lines: _l, corrections: _c, ...rest } = q;
   return {
-    ...rest,
+    ...q,
     sale: q.acceptedOn ? 'sold' : q.open ? 'open' : 'not_sold',
     lines,
     kinds: [...new Set(lines.flatMap((l): KindFilter[] => (l.role === 'work' && l.reading.type === 'work' ? [l.reading.kind] : l.role === 'left_out' ? ['extra'] : [])))],
