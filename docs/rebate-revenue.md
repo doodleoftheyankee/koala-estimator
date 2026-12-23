@@ -386,6 +386,9 @@ One place reads which lines are rebates the program pays, and adds them up: the 
   `app/jobs/page.test.tsx`, `app/admin/rebates/RebateLinesCard.test.tsx`, and the "rebate revenue"
   step of `tests/e2e/run.mjs`.
 
+The steps on production, the checks and how to undo it:
+[docs/release/rebate-revenue/release-notes.txt](release/rebate-revenue/release-notes.txt).
+
 Release order: apply the migration before the app code goes live. The migration only adds (a setting
 row, one policy on that row, nine functions), so the code on main runs the same with it applied. The
 new code calls the new functions. Should the code go live first, nothing breaks: Jobs keeps

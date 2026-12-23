@@ -237,6 +237,46 @@ grant execute on function serviceminder_rebate_default(text) to authenticated, s
 -- Koala has not the lines of (ServiceMinder refused them, they are not read yet, or Koala never read
 -- the proposal at all): that proposal's Id. How the line reads is then not known: a rebate it takes back
 -- may be on that proposal. Null for every other line. For the functions below only.
+--
+-- Notes on its parts, kept here so that the function alone fits one part of the release (at most
+-- 24,000 bytes: scripts/split-migration.mjs).
+-- peer: The proposals each change order is read with (itself among them): its family, and everything in
+-- scope on a job it is listed on. A job's two proposals are two families: the office's "Also
+-- accepted" one and ServiceMinder's own, each with its bundles and change orders. An accepted change
+-- order is read with what it changes, followed up, and with those of its family that are accepted too
+-- (and still in ServiceMinder): another change order the customer never accepted is in no sold price,
+-- and says nothing of how this one reads. One that is not accepted itself counts nothing: it is read
+-- with its whole family, for the owner's list.
+-- pk: Each part among the proposals a change order is read with (the change order itself too):
+--   priced   one that is no change order prices it as work: its lines under the part add up to
+--            money added (work with a promotion under it is still work; a rebate with a line
+--            correcting it is not);
+--   added    one that is no change order has a line that adds money under it (for "Sales", which
+--            holds work and money side by side);
+--   taken    one that is no change order has a line that takes money off under it;
+--   money    the part holds money alone there, never work (a rebate, an incentive): none that is no
+--            change order prices it as work, and one has it taking money off on the whole (the
+--            rebate, and a line correcting it); or none that is no change order has a line under it
+--            at all, and the change order written first with a line under it (ServiceMinder numbers
+--            proposals as they are written: the lowest Id) has it taking money off on the whole (a
+--            rebate given on a change order; work or a fee a change order adds is no such part).
+-- The bonus rebates under "Sales" ("sales: rebate") are known by their words, never work: money
+-- whenever one takes money off there.
+-- v, takes_back: A line that adds money back under a part the program pays: a rebate taken back only when
+-- there is a rebate to take back.
+--   * Under "Sales", without saying "rebate": it is exactly the amount of a bonus rebate on a
+--     proposal it is read with, and it says "bonus" or nothing; or, when the owner said the
+--     program pays the other Sales lines, it fits one that takes money off on a proposal it is
+--     read with that is no change order (the same amount, or the same words). Any other is
+--     Sales work.
+--   * Under a part named a rebate, or a Sales line that says "rebate" and takes one back (sb): the
+--     part holds money alone among the proposals it is read with (the rebate given under this
+--     part, here or there); or a rebate was given among them under any part the program pays, and
+--     none that is no change order prices this part as work (a rebate taken back under another
+--     part than the one that gave it).
+--   * Under a part the owner chose: the part holds money alone there (an incentive), or the
+--     line fits a line that takes money off under that part on one of them that is no change
+--     order (a utility rebate written under a part of work). Any other is work added.
 -- -----------------------------------------------------------------------------
 create or replace function serviceminder_rebate_line_reads(p_proposals bigint[])
 returns table (proposal_id bigint, line_no integer, part_key text, part_name text, line_total numeric, paid_by text, reads_as text, amount numeric, asks boolean, waits_for bigint)
@@ -264,13 +304,7 @@ with recursive up(id, at, depth) as (
   -- Each live job's proposals (serviceminder_job_tree), read once for the two uses below.
   select x.job_id, x.proposal_id, x.in_scope, x.overruled from serviceminder_job_tree x
 ), peer as (
-  -- The proposals each change order is read with (itself among them): its family, and everything in
-  -- scope on a job it is listed on. A job's two proposals are two families: the office's "Also
-  -- accepted" one and ServiceMinder's own, each with its bundles and change orders. An accepted change
-  -- order is read with what it changes, followed up, and with those of its family that are accepted too
-  -- (and still in ServiceMinder): another change order the customer never accepted is in no sold price,
-  -- and says nothing of how this one reads. One that is not accepted itself counts nothing: it is read
-  -- with its whole family, for the owner's list.
+  -- The proposals each change order is read with (itself among them): the notes are above the function.
   select a.id, b.id as peer from fam a join fam b on b.family = a.family where a.change_order and (b.id = a.id or b.holds or not a.holds)
   union
   select up.id, b.id from up join fam a on a.id = up.id join fam b on b.id = up.at where a.change_order
@@ -379,21 +413,8 @@ with recursive up(id, at, depth) as (
    where l.peered
    group by l.change_order, l.proposal_id, l.part_key
 ), pk as (
-  -- Each part among the proposals a change order is read with (the change order itself too):
-  --   priced   one that is no change order prices it as work: its lines under the part add up to
-  --            money added (work with a promotion under it is still work; a rebate with a line
-  --            correcting it is not);
-  --   added    one that is no change order has a line that adds money under it (for "Sales", which
-  --            holds work and money side by side);
-  --   taken    one that is no change order has a line that takes money off under it;
-  --   money    the part holds money alone there, never work (a rebate, an incentive): none that is no
-  --            change order prices it as work, and one has it taking money off on the whole (the
-  --            rebate, and a line correcting it); or none that is no change order has a line under it
-  --            at all, and the change order written first with a line under it (ServiceMinder numbers
-  --            proposals as they are written: the lowest Id) has it taking money off on the whole (a
-  --            rebate given on a change order; work or a fee a change order adds is no such part).
-  -- The bonus rebates under "Sales" ("sales: rebate") are known by their words, never work: money
-  -- whenever one takes money off there.
+  -- Each part among the proposals a change order is read with (the change order itself too): the notes
+  -- on priced, added, taken and money are above the function.
   select k.id, k.part_key, k.priced and k.part_key <> 'sales: rebate' as priced, k.added, k.taken,
          case when k.part_key = 'sales: rebate' then k.any_takes
               else not k.priced and (k.rebate_only or coalesce(k.first_change_order_takes, false)) end as money
@@ -488,21 +509,7 @@ with recursive up(id, at, depth) as (
     ) x
 ), v as (
   select r.*, pk.priced, pk.added, pk.money, sb.back as sales_back, sb.work as sales_work,
-         -- A line that adds money back under a part the program pays: a rebate taken back only when
-         -- there is a rebate to take back.
-         --   * Under "Sales", without saying "rebate": it is exactly the amount of a bonus rebate on a
-         --     proposal it is read with, and it says "bonus" or nothing; or, when the owner said the
-         --     program pays the other Sales lines, it fits one that takes money off on a proposal it is
-         --     read with that is no change order (the same amount, or the same words). Any other is
-         --     Sales work.
-         --   * Under a part named a rebate, or a Sales line that says "rebate" and takes one back (sb): the
-         --     part holds money alone among the proposals it is read with (the rebate given under this
-         --     part, here or there); or a rebate was given among them under any part the program pays, and
-         --     none that is no change order prices this part as work (a rebate taken back under another
-         --     part than the one that gave it).
-         --   * Under a part the owner chose: the part holds money alone there (an incentive), or the
-         --     line fits a line that takes money off under that part on one of them that is no change
-         --     order (a utility rebate written under a part of work). Any other is work added.
+         -- A rebate taken back: the notes on takes_back are above the function.
          coalesce(r.line_total > 0 and r.part_key = 'sales' and r.bonus_paid_by = 'program'
            and position(E'\n' || r.line_total::numeric(14,2) || E'\n' in gs.bonuses) > 0
            and (serviceminder_part_key(r.description) = '' or r.description ~* '\mbonus(?!\s+rooms?\M)'), false)
