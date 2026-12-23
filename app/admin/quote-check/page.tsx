@@ -5,15 +5,15 @@ import { FilterChips, TABLE } from '@/components/office';
 import { PageHeader } from '@/components/shell';
 import { businessDate, calendarDay, formatDate, plural, usd } from '@/lib/format';
 import { loadQuotes } from '@/lib/quoteCheck/data';
-import { applyFilters, parseFilters, type Filters } from '@/lib/quoteCheck/filters';
-import { one, parsePeriod, PERIODS, periodQuery, type Params, type Period } from '@/lib/quoteCheck/period';
+import { applyFilters, listQuery, parseFilters, parsePage, type Filters } from '@/lib/quoteCheck/filters';
+import { parsePeriod, PERIODS, periodQuery, type Params, type Period } from '@/lib/quoteCheck/period';
 import { newestFirst, totalsOf, type ListedQuote } from '@/lib/quoteCheck/totals';
 import { KIND_LABELS, RESULT_LABELS, STATUS_LABELS, type QuoteCheckSettings } from '@/lib/quoteCheck/types';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { ActionForm } from '../pricing/ActionForm';
 import { saveQuoteCheckSettings } from './actions';
-import { extrasOut, ResultTag, share, TotalsView, Trust } from './parts';
+import { extrasOut, leftPct, ResultTag, TotalsView, Trust } from './parts';
 
 export const metadata: Metadata = { title: 'Quote check' };
 
@@ -30,14 +30,9 @@ export default async function QuoteCheckPage({ searchParams }: { searchParams: P
   const totals = totalsOf(quotes);
   const shown = applyFilters(quotes, filters).sort(newestFirst);
   const pages = Math.max(1, Math.ceil(shown.length / PER_PAGE));
-  const at = Math.min(pages, Math.max(1, Number.parseInt(one(sp, 'page') ?? '1', 10) || 1));
-  const href = (f: Partial<Filters>, page = 1) => {
-    const q = new URLSearchParams(periodQuery(period));
-    for (const [k, v] of Object.entries({ ...filters, ...f })) if (v) q.set(k, v);
-    if (page > 1) q.set('page', String(page));
-    // To the quotes, not to the top of a long page: a filter changes nothing up there.
-    return `/admin/quote-check?${q}#quotes`;
-  };
+  const at = Math.min(pages, parsePage(sp));
+  // To the quotes, not to the top of a long page: a filter changes nothing up there.
+  const href = (f: Partial<Filters>, page = 1) => `/admin/quote-check?${listQuery(period, { ...filters, ...f }, page)}#quotes`;
 
   return (
     <main className="@container mx-auto max-w-6xl space-y-6 px-4 py-6 md:px-6">
@@ -81,7 +76,7 @@ export default async function QuoteCheckPage({ searchParams }: { searchParams: P
                 </p>
                 <ul className={`${TABLE.plate} divide-y divide-solid divide-line`} data-testid="quotes">
                   {shown.slice((at - 1) * PER_PAGE, at * PER_PAGE).map((q) => (
-                    <Row key={q.id} q={q} period={period} />
+                    <Row key={q.id} q={q} from={listQuery(period, filters, at)} />
                   ))}
                 </ul>
                 {pages > 1 ? (
@@ -167,10 +162,11 @@ function SettingsCard({ settings: s }: { settings: QuoteCheckSettings }) {
   );
 }
 
-function Row({ q, period }: { q: ListedQuote; period: Period }) {
+/** from: the list it is on, so that the quote's own page leads back to it. */
+function Row({ q, from }: { q: ListedQuote; from: string }) {
   return (
     <li className="px-4 py-3.5" data-quote={q.id}>
-      <Link href={`/admin/quote-check/${q.id}?${periodQuery(period)}`} prefetch={false} className="block min-h-12 hover:bg-sunken">
+      <Link href={`/admin/quote-check/${q.id}?${from}`} prefetch={false} className="block min-h-12 hover:bg-sunken">
         <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="min-w-0 text-[17px] font-extrabold text-ink [overflow-wrap:anywhere]">{q.customer ?? 'No name'}</span>
           <ResultTag result={q.result} />
@@ -187,7 +183,7 @@ function Row({ q, period }: { q: ListedQuote; period: Period }) {
         </span>
         <span className="mt-1 block text-[16px] font-bold text-ink">
           {q.cost && q.received !== null && q.compared !== null && q.left !== null
-            ? `You receive ${usd(q.received)}. ${q.leftOutPrice ? `${extrasOut(q)}, so ${usd(q.compared)} is for the work checked. ` : ''}Job cost ${usd(q.cost.total)}. Left ${usd(q.left)} (${share(q.leftShare)}).`
+            ? `You receive ${usd(q.received)}. ${q.leftOutPrice ? `${extrasOut(q)}, so ${usd(q.compared)} is for the work checked. ` : ''}Job cost ${usd(q.cost.total)}. Left ${usd(q.left)} (${leftPct(q)}).`
             : (q.why ?? '')}
         </span>
         {q.earlier.map((e) => (

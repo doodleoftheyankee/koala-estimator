@@ -7083,6 +7083,12 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   await ap.waitForURL(/result=below/);
   await row(79001).waitFor({ state: 'detached' });
   check((await row(79002).count()) === 1, 'the filter shows only the quotes below job cost');
+  await row(79002).getByRole('link').click();
+  await ap.getByRole('heading', { name: 'Riley Pretend', level: 1 }).waitFor();
+  await ap.getByRole('main').getByRole('link', { name: 'Quote check' }).click();
+  await ap.waitForURL(/\/admin\/quote-check\?.*result=below#quotes$/);
+  await row(79002).waitFor();
+  check((await row(79001).count()) === 0, 'a quote leads back to the list as it was: the same filter');
   check(await ap.getByRole('heading', { name: 'The quotes' }).evaluate((e) => e.getBoundingClientRect().top >= 0 && e.getBoundingClientRect().top < innerHeight), 'and the quotes stay in sight after the tap');
   await ap.goto(BASE + '/admin/quote-check');
   await ap.getByLabel('Share left after job costs (%)').fill('70');
@@ -7124,6 +7130,14 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
     await qp.waitForURL(/result=below/);
     await qp.locator('li[data-quote="79001"]').waitFor({ state: 'detached' });
     check(await qp.getByRole('heading', { name: 'The quotes' }).evaluate((e) => e.getBoundingClientRect().top >= 0 && e.getBoundingClientRect().top < innerHeight / 2), `a filter tapped on a phone leaves the quotes in sight (${colorScheme})`);
+    await qp.locator('li[data-quote="79002"]').getByRole('link').click();
+    await qp.getByRole('heading', { name: 'Riley Pretend', level: 1 }).waitFor();
+    await qp.getByRole('main').getByRole('link', { name: 'Quote check' }).click();
+    await qp.waitForURL(/result=below#quotes$/);
+    const quotesAt = qp.getByRole('heading', { name: 'The quotes' });
+    await quotesAt.waitFor();
+    await qp.waitForFunction(() => { const h = [...document.querySelectorAll('h2')].find((x) => x.textContent === 'The quotes'); const y = h?.getBoundingClientRect().top ?? -1; return y >= 0 && y < innerHeight / 2; }, null, { timeout: 5000 }).catch(() => {});
+    check(await quotesAt.evaluate((e) => e.getBoundingClientRect().top >= 0 && e.getBoundingClientRect().top < innerHeight / 2), `the way back from a quote on a phone ends at the quotes, not at the top (${colorScheme})`);
     await qp.goto(BASE + '/admin/quote-check/79004');
     await qp.getByText('Change your size').click();
     check(await fitsPhone(qp), `one quote with its size form open fits too (${colorScheme})`);

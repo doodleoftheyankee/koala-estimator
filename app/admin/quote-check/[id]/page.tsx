@@ -8,15 +8,16 @@ import { loadRebateName } from '@/lib/proposals/data';
 import { sentenceStart } from '@/lib/proposals/rebates';
 import type { CheckedLine, CheckedQuote } from '@/lib/quoteCheck/check';
 import { loadQuotes } from '@/lib/quoteCheck/data';
+import { listQuery, parseFilters, parsePage } from '@/lib/quoteCheck/filters';
 import { OVERHEAD_NOTE } from '@/lib/quoteCheck/guesses';
-import { parsePeriod, periodQuery, type Params } from '@/lib/quoteCheck/period';
+import { parsePeriod, type Params } from '@/lib/quoteCheck/period';
 import { wordsHash } from '@/lib/quoteCheck/read';
 import { KIND_LABELS, STATUS_LABELS, type QuoteCheckSettings, type WorkReading } from '@/lib/quoteCheck/types';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { ActionForm, ToggleInput } from '../../pricing/ActionForm';
 import { clearSize, saveReview, saveSize } from '../actions';
-import { cents, keep, ResultTag, share, Trust } from '../parts';
+import { cents, keep, leftPct, ResultTag, Trust } from '../parts';
 
 export const metadata: Metadata = { title: 'Quote check' };
 
@@ -26,8 +27,10 @@ export default async function QuotePage({ params, searchParams }: { params: Prom
   await requireRole('owner');
   const { id } = await params;
   if (!/^[1-9]\d{0,14}$/.test(id)) notFound();
-  const period = parsePeriod(await searchParams, businessDate(new Date())!);
-  const back = { href: `/admin/quote-check?${periodQuery(period)}`, label: 'Quote check' };
+  const sp = await searchParams;
+  const period = parsePeriod(sp, businessDate(new Date())!);
+  // Back to the quotes the owner was going through: the same filter and page.
+  const back = { href: `/admin/quote-check?${listQuery(period, parseFilters(sp), parsePage(sp))}#quotes`, label: 'Quote check' };
   const db = await createClient();
   const [{ quotes, settings, guesses, assumed, error }, { payer }] = await Promise.all([loadQuotes(db, { id: Number(id), from: period.from, through: period.through }), loadRebateName(db)]);
   const q = quotes[0];
@@ -147,7 +150,7 @@ function Money({ q, settings: s, payer }: { q: CheckedQuote; settings: QuoteChec
             <MoneyRow strong label="Job cost" value={cents(c.total)} />
           </>
         ) : null}
-        <MoneyRow strong label="Left" value={q.left === null ? 'Can’t tell yet' : `${cents(q.left)}${q.leftShare === null ? '' : ` (${share(q.leftShare)})`}`} />
+        <MoneyRow strong label="Left" value={q.left === null ? 'Can’t tell yet' : `${cents(q.left)}${q.leftShare === null ? '' : ` (${leftPct(q)})`}`} />
         {q.needed ? <MoneyRow label={`More needed to leave ${keep(s)}`} value={cents(q.needed)} /> : null}
       </dl>
       <p className="mt-3 text-[16px] font-bold text-ink">{OVERHEAD_NOTE}</p>
@@ -208,12 +211,14 @@ function Line({ l, quote, payer }: { l: CheckedLine; quote: number; payer: strin
           <span className="font-bold text-ink">Costs you {cents(l.cost.total)} before driving and truck.</span>
         </p>
       ) : null}
-      {l.correctable && r ? <SizeForm l={l} r={r} quote={quote} mine={mine} /> : null}
+      {l.correctable ? <SizeForm l={l} r={r} quote={quote} mine={mine} /> : null}
     </Card>
   );
 }
 
-function SizeForm({ l, r, quote, mine }: { l: CheckedLine; r: WorkReading; quote: number; mine: boolean }) {
+function SizeForm({ l, r, quote, mine }: { l: CheckedLine; r: WorkReading | null; quote: number; mine: boolean }) {
+  // A free-form line ("Sales") that takes money off has no kind of work of its own: only a size.
+  const size = r?.size ?? l.typed;
   const ids = (
     <>
       <input type="hidden" name="quote" value={quote} />
@@ -230,20 +235,20 @@ function SizeForm({ l, r, quote, mine }: { l: CheckedLine; r: WorkReading; quote
           {ids}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Size" hint="Type 0 if there is no work on this line, only its price.">
-              <Input name="size" inputMode="decimal" required defaultValue={r.size?.value ?? ''} />
+              <Input name="size" inputMode="decimal" required defaultValue={size?.value ?? ''} />
             </Field>
             <Field label="Measured in">
-              <Select name="unit" defaultValue={r.size?.unit ?? 'sqft'}>
+              <Select name="unit" defaultValue={size?.unit ?? 'sqft'}>
                 <option value="sqft">Square feet</option>
                 <option value="lnft">Linear feet of rim joist</option>
               </Select>
             </Field>
-            {r.kind === 'blown' || r.kind === 'batts' ? (
+            {r?.kind === 'blown' || r?.kind === 'batts' ? (
               <Field label={r.kind === 'batts' ? 'R-value of the batts' : 'R-value added'}>
                 <Input name="added_r" inputMode="decimal" defaultValue={r.addedR?.value ?? ''} />
               </Field>
             ) : null}
-            {r.kind === 'foam' ? (
+            {r?.kind === 'foam' ? (
               <Field label="Inches of foam">
                 <Input name="inches" inputMode="decimal" defaultValue={r.inches?.value ?? ''} />
               </Field>

@@ -110,6 +110,35 @@ describe('the Quote check pages', () => {
     for (const [h] of html.matchAll(/href="[^"]*(?:result|status|kind)=[^"]*"/g)) expect(h).toMatch(/#quotes"$/);
     expect(html).toMatch(/result=below#quotes/);
   });
+  it('a quote leads back to the list the owner was on: the period, the filters, the page, at the quotes', async () => {
+    const coster = createCoster(seededBundle, DEFAULT_SETTINGS);
+    state.quotes = markReplaced(Array.from({ length: 60 }, (_, i) => checkQuote(quote(i + 1, {}, [['Insulation Removal and Disposal', 'Remove the old insulation 1380SQFT', 1200]]), coster)));
+    const asked = { period: 'all', result: 'below', status: 'open', kind: 'removal', page: '2' };
+    const html = renderToStaticMarkup(await ListPage({ searchParams: Promise.resolve(asked) }));
+    const to = /href="\/admin\/quote-check\/5\?([^"]*)"/.exec(html)![1]!.replace(/&amp;/g, '&');
+    expect(Object.fromEntries(new URLSearchParams(to))).toEqual(asked);
+    const own = renderToStaticMarkup(await OnePage({ params: Promise.resolve({ id: '5' }), searchParams: Promise.resolve(Object.fromEntries(new URLSearchParams(to))) }));
+    expect(own).toContain('href="/admin/quote-check?period=all&amp;result=below&amp;status=open&amp;kind=removal&amp;page=2#quotes"');
+    expect(renderToStaticMarkup(await OnePage({ params: Promise.resolve({ id: '5' }), searchParams: Promise.resolve({}) }))).toContain('href="/admin/quote-check?period=90#quotes"');
+  });
+  it('a Low quote just under the share never shows the share itself: list, quote and print view', async () => {
+    state.quotes = markReplaced([checkQuote(quote(1, {}, [['Fiberglass', 'Adding on average R-30 to existing. 1320SqFt total', 3020]]), createCoster(seededBundle, DEFAULT_SETTINGS))]);
+    expect(await list()).toContain('Left $1,207 (39.9%).');
+    expect(await one('1')).toContain('(39.9%)');
+    expect(await print()).toContain('$1,207 39.9%');
+  });
+  it('the extras left out name the work written under Sales first, on screen and on paper', async () => {
+    for (const t of [await list(), await print()]) expect(t).toContain('$200 of extras Koala has no cost for (work written under Sales, hatch covers, light covers, baffles and foam board) is left out of both sides.');
+  });
+  it('a Sales line a change order takes off asks how much work came off, with a form that has only a size', async () => {
+    const q = quote(1, {}, [['Fiberglass', 'Adding R-30 to attic 1200SQFT', 2400], ['Sales', 'Customer removed some insulation', -700, 'own']]);
+    q.lines[1]!.changeOrder = true;
+    state.quotes = markReplaced([checkQuote(q, createCoster(seededBundle, DEFAULT_SETTINGS))]);
+    const html = renderToStaticMarkup(await OnePage({ params: Promise.resolve({ id: '1' }), searchParams: Promise.resolve({}) }));
+    expect(text(html)).toContain('Type 0 here if only the price changed.');
+    const form = html.slice(html.lastIndexOf('<summary'));
+    expect([form.includes('name="size"'), form.slice(0, form.indexOf('name="note"')).includes('name="added_r"')]).toEqual([true, false]);
+  });
   it('the totals carry every column on a phone too: a block for each kind of quote', async () => {
     const html = renderToStaticMarkup(await ListPage({ searchParams: Promise.resolve({}) }));
     const block = text(html.slice(html.indexOf('data-total-block="all"')).split('data-total-block="sold"')[0]!);
