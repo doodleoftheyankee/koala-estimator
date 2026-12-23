@@ -51,21 +51,29 @@ than an easy job at the starting numbers).
 Koala never guesses. A line is read when its words (its description, else its notes) hold exactly one
 size with its unit: "1320SqFt total", "140LNFT", "70 LnFt". Any other number that Koala cannot explain
 ("382 and 1042SQFT") stops the line. With no size in the words, a quantity of 50 or more is the size in
-square feet, unless the words say it counts something else (CFM, bags, hours, pieces). The page shows
+square feet, unless the words say it counts something else (CFM, bags, hours, pieces, pounds, linear,
+board or cubic feet). The page shows
 the words each number was read from.
 
 - **R-value added**: from "adding ... R-30", with only words such as "on average" or "blown-in
   insulation" between the two. "To existing R-19" is what is there now and "to R-49" is where it ends:
-  neither is what is added. The same goes for inches. A batt's R-value and a foam's inches come from
+  neither is what is added. Nor is "R-49 total R-value" or "R-49 including existing". The same goes for
+  inches. A batt's R-value and a foam's inches come from
   the part's name, unless the words give another one: then the line is not read.
-- **Linear feet of foam** is a rim joist, at the height above, and the line says so. With a height
-  written, or walls or another place beside the rim joist, it is not read.
+- **Linear feet of foam** is a rim joist, at the height above, when the words name one, a sill or joist
+  ends, or name no place at all; the line says so. With a height written, or anything else named (walls,
+  windows, headers, top plates), it is not read.
 - **Not read**: two sizes (in the words or the notes), a range, "20x30", "on each side", "x 2", "two 600
-  SQFT attics", a size that is left out ("does not include the 300SQFT floored area"), dense pack (in
-  the words or the part's name), "multiple attic spaces", walls for blown-in, no size, no depth, or
-  words and part that do not match.
+  SQFT attics", "2 @ 600SQFT", an R-value put in "twice", a size that is left out or done by someone else
+  ("does not include the 300SQFT floored area", "stays as is", "by others"), the size of the house, "half
+  of the attic", dense pack (in the words or the part's name), "multiple attic spaces", a second place
+  joined on ("900SQFT and the garage", "900SQFT attic and 20x20 garage") unless the size is said to be the
+  total, walls for blown-in, no size, no depth, or words that name another product than the part.
+- **A part named after a rebate program or a promotion** that names real work and adds money is work,
+  unless the database reads the line as a rebate.
 - **Air sealing** has no size of its own: it uses the one attic size on the same quote, less what a
-  change order took off that attic.
+  change order took off that attic. Blown-in insulation is the attic's; batts and removal count only when
+  their words name the attic.
 
 ## Pricing the work (`lib/quoteCheck/cost.ts`)
 
@@ -80,19 +88,24 @@ Pricing; a quote whose words say high pressure foam carries a note.
 **Extras** Koala has no cost for (Sales lines that add money, hatch covers, can light covers, baffles,
 foam board) are left out of both sides, their price and their cost, and the page says so with the
 dollars. Money taken off an extra is left out with it. Under "Sales", money off is the extra's when it
-names the extra or a change order takes it off without calling it a discount; else it is off the job.
+names the extra (two of its own words, or all it has; words any line may have, such as "attic" or
+"customer", do not count) or a change order takes it off without calling it a discount; else it is off
+the job.
 
 ## What counts once
 
 - An accepted change order is taken with its quote. An open one is listed, not counted. It takes a line
-  off when the part and the whole amount match, or part of a line when it gives a smaller size. The
-  line's own size at a smaller amount may be only a lower price: the owner says which.
-- Two bundled proposals that are both accepted are one quote. A note or a "Leave out" the owner put on
+  off when the part and the whole amount match, or part of a line when it says that a smaller size came
+  off ("take off 110SQFT", "credit for 300SQFT"). A size that may be what is left ("now 900SQFT total"),
+  the line's own size at a smaller amount, and a discount of the whole amount are asked about: the owner
+  says what came off.
+- Two bundled proposals that are both accepted are one quote, also when each names the other (the lowest
+  number is the quote's). A note or a "Leave out" the owner put on
   the second one before that is shown on the joined quote, and the totals say so until the owner saves
   the joined quote's own note or "Leave out".
 - Two quotes for the same customer, the same address and the same kind of work in the period count
   once: the sold one, else the newest. The others stay on the list, marked, and the totals say how
-  many are not counted.
+  many are not counted. A replaced quote's own page says so too.
 
 ## What the owner can change
 

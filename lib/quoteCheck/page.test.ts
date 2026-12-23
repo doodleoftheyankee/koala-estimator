@@ -14,6 +14,7 @@ import { wordsHash } from './read';
 import { DEFAULT_SETTINGS } from './types';
 
 const TODAY = '2026-12-23';
+const ALL = { from: '2000-01-01', through: TODAY };
 const raw = (id: number, over: Record<string, unknown> = {}) => ({
   id, customer: 'Drew Sample', contact_id: String(id), address: '11 Madeup Blvd, Sampleton', date: '2026-12-01', status: 'Open', accepted_on: null, is_open: true, title: 'Attic',
   customer_pays: 3000, tax: 0, program_pays: 500, service_price: 0, lines_read: true, original_missing: null, bundled_with: null, members: [],
@@ -21,12 +22,13 @@ const raw = (id: number, over: Record<string, unknown> = {}) => ({
   corrections: [], review: null, ...over,
 });
 /** A stand-in for the database: `all` quotes, a page at a time; the settings row; the Pricing marks. */
-function db(all: unknown[], over: { rpcError?: string; settings?: unknown } = {}) {
+function db(all: unknown[], over: { rpcError?: string; settings?: unknown; same?: number[] } = {}) {
   const calls: Array<Record<string, unknown>> = [];
   const rows: Record<string, unknown> = {
     quote_check_settings: over.settings ?? { crew_hourly: 30, keep_share: 0.4, rim_height_ft: 1, drive_minutes: 20, },
     app_settings: [{ key: 'vehicle_cost_per_trip', description: 'Rig cost — PLACEHOLDER' }, { key: 'disposal_cost_per_sqft', description: 'Disposal' }],
     materials: [{ name: 'Blown fiberglass bag' }],
+    serviceminder_proposals: (over.same ?? []).map((id) => ({ id })),
   };
   const table = (t: string) => {
     const q: Record<string, unknown> = {};
@@ -41,7 +43,9 @@ function db(all: unknown[], over: { rpcError?: string; settings?: unknown } = {}
       calls.push(a);
       if (over.rpcError) return { data: null, error: { message: over.rpcError } };
       const [limit, offset] = [Number(a.p_limit), Number(a.p_offset)];
-      return { data: { total: all.length, quotes: all.slice(offset, offset + limit) }, error: null };
+      const asked = a.p_ids as number[] | null;
+      const found = over.same && asked ? all.filter((q) => asked.includes((q as { id: number }).id)) : all;
+      return { data: { total: found.length, quotes: found.slice(offset, offset + limit) }, error: null };
     },
   };
   return { db: client as unknown as Db, calls };
@@ -82,21 +86,35 @@ describe('reading the quotes', () => {
     const q = raw(1);
     const l = q.lines[0]!;
     const hash = wordsHash({ part: l.part, description: l.description, notes: null, quantity: 1 });
-    const cheap = await loadQuotes(db([q]).db, { ids: [1] });
-    const own = await loadQuotes(db([raw(1, { corrections: [{ proposal_id: 1, line_key: 'id:9', words_hash: hash, size: 660, unit: 'sqft', added_r: null, inches: null }] })], { settings: { crew_hourly: 60, keep_share: 0.4, rim_height_ft: 1, drive_minutes: 20 } }).db, { ids: [1] });
+    const cheap = await loadQuotes(db([q]).db, ALL);
+    const own = await loadQuotes(db([raw(1, { corrections: [{ proposal_id: 1, line_key: 'id:9', words_hash: hash, size: 660, unit: 'sqft', added_r: null, inches: null }] })], { settings: { crew_hourly: 60, keep_share: 0.4, rim_height_ft: 1, drive_minutes: 20 } }).db, ALL);
     expect(own.quotes[0]!.lines[0]!.correction).toBe('used');
     expect(own.quotes[0]!.cost!.materials).toBeLessThan(cheap.quotes[0]!.cost!.materials);
     expect(own.settings.crewHourly).toBe(60);
   });
+  it('one quote knows the quote that replaces it, as the list of the same period does', async () => {
+    const same = [raw(10, { contact_id: 'C', date: '2026-12-01' }), raw(11, { contact_id: 'C', date: '2026-12-10' }), raw(12, { contact_id: 'other', date: '2026-12-11' })];
+    const period = { from: '2026-09-25', through: TODAY };
+    const list = await loadQuotes(db(same).db, period);
+    expect(list.quotes.map((q) => q.replacedBy)).toEqual([11, null, null]);
+    const { db: client, calls } = db(same, { same: [10, 11] });
+    const one = await loadQuotes(client, { id: 10, ...period });
+    expect(one.quotes.map((q) => [q.id, q.replacedBy])).toEqual([[10, 11]]);
+    expect(calls.map((c) => c.p_ids)).toEqual([[10], [10, 11]]);
+    // The newer one outside the period chosen, or the quote itself: nothing is replaced there.
+    expect((await loadQuotes(db(same, { same: [10, 11] }).db, { id: 10, from: '2026-11-01', through: '2026-12-05' })).quotes[0]!.replacedBy).toBeNull();
+    expect((await loadQuotes(db(same, { same: [10, 11] }).db, { id: 10, from: '2026-12-05', through: TODAY })).quotes[0]!.replacedBy).toBeNull();
+    expect((await loadQuotes(db(same, { same: [] }).db, { id: 99, ...period })).quotes).toEqual([]);
+  });
   it('a read that fails is an error, never an empty check', async () => {
-    expect((await loadQuotes(db([], { rpcError: 'no answer' }).db, { ids: [1] })).error).toContain('no answer');
-    expect((await loadQuotes(db([{ id: 'x' }]).db, { ids: [1] })).error).not.toBeNull();
+    expect((await loadQuotes(db([], { rpcError: 'no answer' }).db, ALL)).error).toContain('no answer');
+    expect((await loadQuotes(db([{ id: 'x' }]).db, ALL)).error).not.toBeNull();
   });
 });
 
 describe('the filters', () => {
   it('narrow the list by result, status and kind of work', async () => {
-    const { quotes } = await loadQuotes(db([raw(1), raw(2, { accepted_on: '2026-12-02', is_open: false }), raw(3, { lines: [{ ...raw(3).lines[0], description: 'Dense pack 300SQFT', part: 'Cellulose' }] })]).db, { ids: [1] });
+    const { quotes } = await loadQuotes(db([raw(1), raw(2, { accepted_on: '2026-12-02', is_open: false }), raw(3, { lines: [{ ...raw(3).lines[0], description: 'Dense pack 300SQFT', part: 'Cellulose' }] })]).db, ALL);
     const ids = (p: Record<string, string>) => applyFilters(quotes, parseFilters(p)).map((q) => q.id);
     expect(ids({})).toEqual([1, 2, 3]);
     expect(ids({ status: 'sold' })).toEqual([2]);
@@ -108,7 +126,7 @@ describe('the filters', () => {
 
 describe('the CSV', () => {
   it('has one row a quote, says why it cannot tell, and never lets a spreadsheet run a cell', async () => {
-    const { quotes, settings } = await loadQuotes(db([raw(1, { customer: '=HYPERLINK("x")', address: '1 Main St, "Rear"' }), raw(2, { lines_read: false, customer_pays: null, lines: [] })]).db, { ids: [1] });
+    const { quotes, settings } = await loadQuotes(db([raw(1, { customer: '=HYPERLINK("x")', address: '1 Main St, "Rear"' }), raw(2, { lines_read: false, customer_pays: null, lines: [] })]).db, ALL);
     const csv = quotesCsv(quotes, settings, { guesses: [], assumed: [] });
     const rows = csv.replace(/^\uFEFF/, '').trimEnd().split('\r\n');
     expect(rows[3]).toBe('');
@@ -119,7 +137,7 @@ describe('the CSV', () => {
     expect(csv).not.toMatch(/profit|break-even|minimum/i);
   });
   it('says what the page says about its figures: overhead, today\'s costs, guesses, whose quotes', async () => {
-    const { quotes, settings, guesses, assumed } = await loadQuotes(db([raw(1)]).db, { ids: [1] });
+    const { quotes, settings, guesses, assumed } = await loadQuotes(db([raw(1)]).db, ALL);
     const csv = quotesCsv(quotes, settings, { guesses, assumed });
     const head = csv.split('\r\n')[0]!;
     expect(head).toContain('Job cost at today’s costs, overhead not included');
@@ -127,7 +145,7 @@ describe('the CSV', () => {
   });
   it('names each amount as the page does, and says which quotes are not in the dollars', async () => {
     const extra = { ...raw(1).lines[0], line_no: 2, line_id: 10, part: 'Sales', description: 'New bath fan', total: 200 };
-    const { quotes, settings } = await loadQuotes(db([raw(1, { address: null, customer_pays: 3200, lines: [raw(1).lines[0], extra] }), raw(2, { lines_read: false, customer_pays: null, lines: [] })]).db, { ids: [1] });
+    const { quotes, settings } = await loadQuotes(db([raw(1, { address: null, customer_pays: 3200, lines: [raw(1).lines[0], extra] }), raw(2, { lines_read: false, customer_pays: null, lines: [] })]).db, ALL);
     const [head, one, two] = quotesCsv(quotes, settings, { guesses: [], assumed: [] }).replace(/^\uFEFF/, '').split('\r\n');
     const at = (row: string, name: string) => row.split(',')[head!.split(',').indexOf(name)];
     expect([at(one!, 'You receive'), at(one!, 'Extras left out'), at(one!, 'For the work checked')]).toEqual(['3700.00', '200.00', '3500.00']);
@@ -135,7 +153,7 @@ describe('the CSV', () => {
     expect(two).toContain('Counted, but not in the dollars');
   });
   it('keeps a negative amount a number', async () => {
-    const { quotes, settings } = await loadQuotes(db([raw(1, { customer_pays: 100, program_pays: 0 })]).db, { ids: [1] });
+    const { quotes, settings } = await loadQuotes(db([raw(1, { customer_pays: 100, program_pays: 0 })]).db, ALL);
     expect(quotesCsv(quotes, settings, { guesses: [], assumed: [] })).toMatch(/,-\d+\.\d\d,/);
   });
 });

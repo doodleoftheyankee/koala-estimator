@@ -3,7 +3,7 @@ import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { Banner, Card, Field, Input, Select, Tag, Textarea } from '@/components/daymark';
 import { PageHeader } from '@/components/shell';
-import { businessDate, formatDate, formatMoney, num, personHours } from '@/lib/format';
+import { businessDate, calendarDay, formatDate, formatMoney, num, personHours } from '@/lib/format';
 import { loadRebateName } from '@/lib/proposals/data';
 import { sentenceStart } from '@/lib/proposals/rebates';
 import type { CheckedLine, CheckedQuote } from '@/lib/quoteCheck/check';
@@ -29,7 +29,7 @@ export default async function QuotePage({ params, searchParams }: { params: Prom
   const period = parsePeriod(await searchParams, businessDate(new Date())!);
   const back = { href: `/admin/quote-check?${periodQuery(period)}`, label: 'Quote check' };
   const db = await createClient();
-  const [{ quotes, settings, guesses, assumed, error }, { payer }] = await Promise.all([loadQuotes(db, { ids: [Number(id)] }), loadRebateName(db)]);
+  const [{ quotes, settings, guesses, assumed, error }, { payer }] = await Promise.all([loadQuotes(db, { id: Number(id), from: period.from, through: period.through }), loadRebateName(db)]);
   const q = quotes[0];
   if (!q && !error) notFound();
   if (!q) {
@@ -50,10 +50,20 @@ export default async function QuotePage({ params, searchParams }: { params: Prom
             <ResultTag result={q.result} />
             <Tag tone="line">{STATUS_LABELS[q.sale]}</Tag>
             {q.review?.leftOut ? <Tag tone="info">Left out</Tag> : null}
+            {q.replacedBy !== null ? (
+              <Tag tone="info" wrap>
+                Replaced by {q.replacedBy}
+              </Tag>
+            ) : null}
           </>
         }
-        description={[`Quote ${q.id}`, formatDate(q.date), q.address].filter(Boolean).join(' · ')}
+        description={[`Quote ${q.id}`, formatDate(calendarDay(q.date)), q.address].filter(Boolean).join(' · ')}
       />
+      {q.replacedBy !== null ? (
+        <Banner tone="info" live={false}>
+          {`Quote ${q.replacedBy} is counted instead: the same customer has a sold or newer quote for the same kind of work. This one is not in the totals.`}
+        </Banner>
+      ) : null}
       {q.reasons.length ? (
         <Banner tone="info" live={false} title="Koala can’t tell yet.">
           <ul className="list-disc pl-5">

@@ -48,9 +48,11 @@ const settingsRow = z.object({ crew_hourly: num, keep_share: num, rim_height_ft:
 
 const PAGE = 1000;
 
-export type Wanted = { from: string; through: string } | { ids: number[] };
+type Dates = { from: string; through: string };
+/** The quotes of a period, or one of them (id), with what the others of its customer say of it. */
+export type Wanted = Dates | ({ id: number } & Dates);
 
-export async function readQuotes(db: Db, want: Wanted): Promise<QuoteInput[]> {
+export async function readQuotes(db: Db, want: Dates | { ids: number[] }): Promise<QuoteInput[]> {
   const page = async (offset: number) => {
     const r = await db.rpc('quote_check_read', { p_from: 'from' in want ? want.from : null, p_through: 'from' in want ? want.through : null, p_limit: PAGE, p_offset: offset, p_ids: 'ids' in want ? want.ids : null });
     if (r.error) throw new Error(`Koala could not read the quotes: ${r.error.message}`);
@@ -60,6 +62,23 @@ export async function readQuotes(db: Db, want: Wanted): Promise<QuoteInput[]> {
   const rest = await Promise.all(Array.from({ length: Math.max(0, Math.ceil(first.total / PAGE) - 1) }, (_, i) => page((i + 1) * PAGE)));
   // An update from ServiceMinder between two pages can move a quote from one to the next: each once.
   return [...new Map([first, ...rest].flatMap((p) => p.quotes).map((q) => [q.id, q])).values()];
+}
+
+/**
+ * One quote and, when it is in the period, the customer's other quotes there: a sold or newer one can
+ * be counted instead (markReplaced), and its own page says so as the list does. Never the whole period.
+ */
+async function readOne(db: Db, want: { id: number } & Dates): Promise<{ id: number | null; rows: QuoteInput[] }> {
+  const [q] = await readQuotes(db, { ids: [want.id] });
+  if (!q) return { id: null, rows: [] };
+  const inPeriod = (o: QuoteInput) => o.date !== null && o.date >= want.from && o.date <= want.through;
+  const [column, value] = q.contactId !== null ? (['contact_id', q.contactId] as const) : (['customer_name', q.customer] as const);
+  if (!inPeriod(q) || !value) return { id: q.id, rows: [q] };
+  const r = await db.from('serviceminder_proposals').select('id').eq(column, value);
+  if (r.error) throw new Error(`Koala could not read the quotes: ${r.error.message}`);
+  const same = z.array(z.object({ id: z.number() })).parse(r.data).map((p) => p.id);
+  if (!same.some((id) => id !== q.id)) return { id: q.id, rows: [q] };
+  return { id: q.id, rows: [q, ...(await readQuotes(db, { ids: same })).filter((o) => o.id !== q.id && inPeriod(o))] };
 }
 
 export interface LoadedQuotes {
@@ -73,8 +92,8 @@ export interface LoadedQuotes {
 
 export async function loadQuotes(db: Db, want: Wanted): Promise<LoadedQuotes> {
   try {
-    const [rows, bundle, own, marks, materials] = await Promise.all([
-      readQuotes(db, want),
+    const [{ id, rows }, bundle, own, marks, materials] = await Promise.all([
+      'id' in want ? readOne(db, want) : readQuotes(db, want).then((all) => ({ id: null, rows: all })),
       loadPricingBundle(db),
       db.from('quote_check_settings').select('crew_hourly, keep_share, rim_height_ft, drive_minutes').maybeSingle(),
       db.from('app_settings').select('key, description').in('key', Object.keys(COST_SETTINGS)),
@@ -85,7 +104,7 @@ export async function loadQuotes(db: Db, want: Wanted): Promise<LoadedQuotes> {
     const settings: QuoteCheckSettings = { crewHourly: s.crew_hourly, keepShare: s.keep_share, rimHeightFt: s.rim_height_ft, driveMinutes: s.drive_minutes };
     const coster = createCoster(bundle, settings);
     return {
-      quotes: markReplaced(rows.map((q) => checkQuote(q, coster))),
+      quotes: markReplaced(rows.map((q) => checkQuote(q, coster))).filter((q) => id === null || q.id === id),
       settings,
       guesses: startingGuesses({
         settings: z.array(z.object({ key: z.string(), description: text })).parse(marks.data),

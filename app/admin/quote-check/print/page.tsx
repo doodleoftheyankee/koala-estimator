@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { PrintButton } from '@/app/jobs/[id]/proposal/PrintButton';
 import { Banner } from '@/components/daymark';
 import { PageHeader } from '@/components/shell';
-import { businessDate, formatDate, usd } from '@/lib/format';
+import { businessDate, calendarDay, formatDate, usd } from '@/lib/format';
 import { loadQuotes } from '@/lib/quoteCheck/data';
 import { parsePeriod, periodQuery, type Params } from '@/lib/quoteCheck/period';
 import { newestFirst, totalsOf } from '@/lib/quoteCheck/totals';
@@ -33,7 +33,7 @@ export default async function QuoteCheckPrintPage({ searchParams }: { searchPara
           <header>
             <h2 className="text-[26px] font-extrabold text-ink">Quote check</h2>
             <p className="text-[16px] font-medium text-ink-2">
-              {period.key === 'all' ? 'Every quote' : `Quotes from ${formatDate(period.from)} to ${formatDate(period.through)}`}. Printed {formatDate(today)}.
+              {period.key === 'all' ? 'Every quote' : `Quotes from ${formatDate(calendarDay(period.from))} to ${formatDate(calendarDay(period.through))}`}. Printed {formatDate(calendarDay(today))}.
             </p>
           </header>
           {/* On paper the wide table of totals is set small enough to fit the sheet. */}
@@ -41,7 +41,8 @@ export default async function QuoteCheckPrintPage({ searchParams }: { searchPara
             <TotalsView totals={totalsOf(quotes)} settings={settings} />
           </div>
           <Trust guesses={guesses} assumed={assumed} />
-          <div className="overflow-x-auto print:overflow-visible">
+          <p className="text-[16px] font-medium text-ink-2 @3xl:hidden print:hidden">Slide the table sideways to see the dollars.</p>
+          <div className="overflow-x-auto print:overflow-visible" tabIndex={0} role="region" aria-label="Every quote of the period">
             <table className="w-full border-collapse text-left text-[14px] print:text-[10px]" data-testid="print-table">
               <caption className="sr-only">Every quote of the period</caption>
               <thead>
@@ -56,7 +57,7 @@ export default async function QuoteCheckPrintPage({ searchParams }: { searchPara
               <tbody>
                 {[...quotes].sort(newestFirst).map((q) => (
                   <tr key={q.id} className="break-inside-avoid border-b border-line align-top">
-                    <td className="py-1.5 pr-3 whitespace-nowrap">{formatDate(q.date)}</td>
+                    <td className="py-1.5 pr-3 whitespace-nowrap">{formatDate(calendarDay(q.date))}</td>
                     <td className="py-1.5 pr-3">{q.id}</td>
                     <td className="py-1.5 pr-3 [overflow-wrap:anywhere]">
                       {q.customer}
@@ -68,7 +69,7 @@ export default async function QuoteCheckPrintPage({ searchParams }: { searchPara
                           {e}
                         </span>
                       ))}
-                      {q.reasons[0] ? <span className="block">{q.reasons[0].text}</span> : null}
+                      {q.why ? <span className="block">{q.why}</span> : null}
                     </td>
                     <td className="py-1.5 pr-3 whitespace-nowrap">{STATUS_LABELS[q.sale]}</td>
                     <td className="py-1.5 pr-3 whitespace-nowrap font-bold">{RESULT_LABELS[q.result]}</td>

@@ -6994,6 +6994,10 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   check(has(await flat(row(79002)), ['Riley Pretend', 'Below job cost', 'Open']), `a quote under its job cost: "${await flat(row(79002))}"`);
   check(has(await flat(row(79003)), ['Avery Madeup', 'Low', 'Open']), `a quote that leaves less than the owner's share: "${await flat(row(79003))}"`);
   check(has(await flat(row(79004)), ['Jordan Testcase', 'Can’t tell yet']) && !has(await flat(row(79004)), ['You receive']), `two sizes on a line: not guessed: "${await flat(row(79004))}"`);
+  const [y, m, d] = psql('select proposal_date::text from serviceminder_proposals where id = 79001').split('-').map(Number);
+  const day = `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]} ${d}, ${y}`;
+  check(has(await flat(row(79001)), [day]), `the quote has the day ServiceMinder gives, ${day}`);
+  check(has(await flat(row(79004)), ['Cellulose: the words give more than one size']), 'the reason names the part it is about');
   check((await ap.getByTestId('overhead-note').innerText()) === 'Overhead is not included, so what is left still has to pay for rent, office, insurance and advertising.', 'overhead is said to be left out, by the totals');
   check((await ap.getByTestId('guesses').locator('li').count()) > 0, 'the starting guesses in Pricing are listed by the totals');
   const words = await ap.locator('main').innerText();
@@ -7054,7 +7058,7 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
   await ap.goto(BASE + '/admin/quote-check/print');
   await ap.getByTestId('print-table').waitFor();
   await ap.emulateMedia({ media: 'print' });
-  check(!(await ap.getByRole('button', { name: /Print/ }).isVisible()) && has(await flat(ap.getByTestId('print-table')), ['Morgan Example', 'Jordan Testcase']), 'the print view has every quote and none of the buttons');
+  check(!(await ap.getByRole('button', { name: /Print/ }).isVisible()) && has(await flat(ap.getByTestId('print-table')), [day, 'Morgan Example', 'Jordan Testcase']), 'the print view has every quote and none of the buttons');
   check(has(await flat(ap.locator('main')), ['20 minute drive', 'moderately hard to reach', '$200 of extras is left out of this check.']) && (await total('all').isVisible()), 'on paper too: what every job is taken to be, the extras left out, and the table of totals');
   await ap.screenshot({ path: SHOTS + 'quote-check-print.png', fullPage: true });
   await ap.emulateMedia({ media: null });
@@ -7079,6 +7083,11 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
     await qp.getByText('Change your size').click();
     check(await fitsPhone(qp), `one quote with its size form open fits too (${colorScheme})`);
     await qp.screenshot({ path: SHOTS + `quote-check-one-phone-${colorScheme}.png`, fullPage: true });
+    await qp.goto(BASE + '/admin/quote-check/print');
+    const slide = qp.getByRole('region', { name: 'Every quote of the period' });
+    await slide.focus();
+    check((await fitsPhone(qp)) && (await qp.getByText('Slide the table sideways to see the dollars.').isVisible()) && (await slide.evaluate((e) => document.activeElement === e && e.scrollWidth > e.clientWidth)), `the print view says that its wide table slides, by hand or by keyboard (${colorScheme})`);
+    await qp.screenshot({ path: SHOTS + `quote-check-print-phone-${colorScheme}.png`, fullPage: true });
     await qx.close();
   }
 
@@ -7108,12 +7117,22 @@ step('quote check: the owner alone sees what each ServiceMinder quote leaves aft
     }
   }
 
-  // ServiceMinder joins the quote the owner left out to another one, both accepted: said, until the owner decides again.
+  // A newer quote for the same customer, house and work: the older one says so on its own page as on the list.
+  addQuote(79005, 'Avery Madeup', 0, false, [['Closed Cell 2" LP', 'Installed to basement rim joists 140LNFT', 900]]);
+  psql("update serviceminder_proposals n set contact_id = o.contact_id, street = o.street from serviceminder_proposals o where n.id = 79005 and o.id = 79003");
+  await ap.goto(BASE + '/admin/quote-check');
+  check(has(await flat(row(79003)), ['Replaced by 79005']), 'the list marks the quote a newer one replaces');
+  await ap.goto(BASE + '/admin/quote-check/79003');
+  check(has(await flat(ap.locator('main')), ['Replaced by 79005', 'This one is not in the totals.']), 'and so does its own page');
+  psql('delete from serviceminder_proposal_lines where proposal_id = 79005');
+  psql('delete from serviceminder_proposals where id = 79005');
+
+  // ServiceMinder joins the quote the owner left out to another one, each naming the other, both accepted: one quote, and said, until the owner decides again.
   psql('update serviceminder_proposals set accepted_on = current_date, is_open = false where id in (79002, 79004)');
-  psql('update serviceminder_proposals set bundle_with = 79002 where id = 79004');
+  psql('update serviceminder_proposals set bundle_with = case id when 79004 then 79002 else 79004 end where id in (79002, 79004)');
   await ap.goto(BASE + '/admin/quote-check');
   const lost = 'You left out quote 79004 (Test quote) before ServiceMinder joined it to this one.';
-  check((await row(79004).count()) === 0 && has(await flat(row(79002)), [lost]) && has(await flat(ap.locator('main')), ['1 quote in these totals holds one you left out before']), 'a quote left out and then joined to another is not dropped in silence');
+  check((await row(79004).count()) === 0 && has(await flat(row(79002)), [lost]) && has(await flat(ap.locator('main')), ['1 quote in these totals holds one you left out before']), 'a quote left out and then joined to another is not dropped in silence, nor are two that name each other');
   await row(79002).getByRole('link').click();
   await ap.getByText(lost).waitFor();
   await ap.locator('textarea[name="note"]').fill('Counted together.');

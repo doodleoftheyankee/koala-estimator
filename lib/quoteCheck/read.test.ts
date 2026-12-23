@@ -276,3 +276,145 @@ describe('foam: the depth and the height the words give', () => {
     expect([work(line('Closed Cell 2" LP', words)).problem, work(line('Closed Cell 2" LP', words)).place]).toEqual([null, 'rim_joist']),
   );
 });
+
+const code = (part: string, words: string, over: Partial<QuoteLine> = {}) => work(line(part, words, over)).problem?.code ?? null;
+const size = (part: string, words: string, over: Partial<QuoteLine> = {}) => [code(part, words, over), work(line(part, words, over)).size?.value];
+
+describe('a second place or a second size, however it is joined on', () => {
+  it.each([
+    ['Fiberglass', 'Adding R-30 to 900SQFT attic and 20x20 garage', 'size_not_clear'],
+    ['Fiberglass', "Adding R-30 to 900SQFT attic + 20'x20' garage", 'size_not_clear'],
+    ['Fiberglass', 'Adding R-30 to 900SQFT attic and 20 ft by 20 ft room', 'size_not_clear'],
+    ['Fiberglass', 'Adding R-30 900SQFT and the garage', 'many_areas'],
+    ['Fiberglass', 'Adding R-30 to 900SQFT open attic and floored section', 'many_areas'],
+    ['Fiberglass', 'Adding R-30 to 900SQFT attic, garage', 'many_areas'],
+    ['Fiberglass', 'Adding R-30 to 900SQFT attic + porch', 'many_areas'],
+    ['Fiberglass', 'Adding R-30 600SQFT front and same in back', 'many_areas'],
+    ['Closed Cell 2" LP', 'Crawl space 500SQFT and rim joist', 'many_areas'],
+    ['Closed Cell 2" LP', 'Walls 500SQFT and ceiling', 'many_areas'],
+    ['Fiberglass', 'Adding R-30 to 20x20 garage', 'size_not_clear'],
+  ])('%s, %s', (part, words, want) => expect(code(part, words)).toBe(want));
+  it.each([
+    ['Adding R-30 to the attic and garage, 1500SQFT total', 1500],
+    ['Adding R-30 to the attic and garage. Total of 1190SQFT', 1190],
+    ["Adding R-30 to a 30' x 44' attic, 1320SQFT", 1320],
+    ['Adding R-30 to existing, attic 900SQFT', 900],
+    ['Adding R-30 and air sealing the attic 900SQFT', 900],
+    ['Adding R-30 to attic and install baffles 900SQFT', 900],
+    ['Adding R-30 over 2x10 joists in the attic 900SQFT', 900],
+    ['Adding R-30 to the attic 900SQFT. Baffles at front and back soffits', 900],
+    ['Adding R-30 to the attic, no removal needed 900SQFT', 900],
+  ])('still read: %s', (words, want) => expect(size('Fiberglass', words)).toEqual([null, want]));
+});
+
+describe('a size that is not the work, or only part of it', () => {
+  it.each([
+    'Adding R-30 to attic. Floored area 300SQFT stays as is.',
+    'Adding R-30 to attic. No insulation in the 300SQFT floored area',
+    'Adding R-30 to open attic, customer will handle 300SQFT',
+    'Adding R-30 to attic. 500SQFT addition by others',
+    'Adding R-30 to attic. 300SQFT is already insulated',
+    'Adding R-30 to attic. 300SQFT existing deck',
+    'House 2400SQFT. Adding R-30 to attic',
+    'Adding R-30 to attic. 2400SQFT living area',
+    'Conditioned area 2400SQFT. Adding R-30',
+    'Adding R-30 to front half of attic 1200SQFT',
+    'Adding R-30 to a third of the attic, 1200SQFT',
+    'Adding R-30 to main attic only. Total attic 1200SQFT',
+  ])('%s', (words) => expect(code('Fiberglass', words)).toBe('size_not_clear'));
+  it.each(['House 2400SQFT. Seal', 'Conditioned area 2400SQFT'])('air sealing: %s', (words) => expect(code('Home Air Sealing', words)).toBe('size_not_clear'));
+  it.each([
+    'Adding R-30 to existing 900SQFT',
+    'Adding R-30 to attic only 900SQFT',
+    'Adding R-30 to the attic of the house 900SQFT',
+    'Adding R-30 over the living room 900SQFT',
+    'Adding R-30 to a story and a half house attic 900SQFT',
+    'Adding R-30 900SQFT. Customer will clear the attic. No removal.',
+  ])('still read: %s', (words) => expect(size('Fiberglass', words)).toEqual([null, 900]));
+});
+
+describe('a quantity in another measure', () => {
+  it.each([
+    ['Closed Cell 2" LP', 'Board feet of closed cell in crawl space', 1000],
+    ['Closed Cell 2" LP', 'Crawl space, bd ft', 1000],
+    ['Closed Cell 2" LP', 'Crawl space walls, linear feet', 140],
+    ['Closed Cell 2" LP', 'LNFT', 140],
+    ['Closed Cell 2" LP', 'Crawl space, LF', 140],
+    ['Fiberglass', 'Adding R-30, sold by the pound', 900],
+    ['Fiberglass', 'Adding R-30, cubic feet', 900],
+    ['Fiberglass', 'Adding R-30, priced each', 900],
+  ])('%s, %s', (part, words, quantity) => expect(size(part, words, { quantity })).toEqual(['size_not_clear', undefined]));
+  it('square feet is still square feet', () => expect(size('Fiberglass', 'Adding R-30 to the attic', { quantity: 900 })).toEqual([null, 900]));
+});
+
+describe('a size or an R-value taken more than once', () => {
+  it.each([
+    ['Fiberglass', 'Adding R-30 2 @ 600SQFT', 'size_not_clear'],
+    ['Fiberglass', 'Adding R-30, three at 400SQFT', 'size_not_clear'],
+    ['Fiberglass', 'Adding R-30 1320SQFT ea.', 'size_not_clear'],
+    ['Fiberglass', 'Adding R-19 twice 1200SQFT', 'depth_not_clear'],
+    ['Fiberglass Batt R-30', 'Double R-30 400SQFT', 'depth_not_clear'],
+    ['Fiberglass Batt R-30', 'Two rows R-30 400SQFT', 'depth_not_clear'],
+  ])('%s, %s', (part, words, want) => expect(code(part, words)).toBe(want));
+  it('a depth or an R-value "at" a size is no count', () => expect(size('Fiberglass', 'Adding R-30 at 900SQFT')).toEqual([null, 900]));
+});
+
+describe('the R-value it ends at, said after the figure', () => {
+  it.each([
+    'Adding average R-49 including existing R-19 900SQFT',
+    'Adding R-49 inclusive of the existing R-19 900SQFT',
+    'Adding R-49 total R value 900SQFT',
+    'Adding average R-49 overall 900SQFT',
+    'Adding insulation, average R-49 when complete 900SQFT',
+    'Adding R-49 of insulation final value 900SQFT',
+    'Adding 16 inches including existing 900SQFT',
+  ])('%s', (words) => {
+    const x = work(line('Fiberglass', words));
+    expect([x.problem?.code, x.addedR, x.inches]).toEqual(['no_depth', null, null]);
+  });
+  it.each(['Adding R-30 total 900SQFT', 'Adding R-30 to existing. 900SQFT total', 'Adding R-30 to the finished attic 900SQFT'])('still read: %s', (words) =>
+    expect([code('Fiberglass', words), work(line('Fiberglass', words)).addedR?.value]).toEqual([null, 30]),
+  );
+});
+
+describe('linear feet of foam: a rim joist only when the words name nothing else', () => {
+  it.each(['Installed around windows 200LNFT', 'Seal duct boots 40LNFT', 'Installed to headers 40LNFT', 'Seal top plates 200LNFT', 'Rim joist 140LNFT plus headers', 'Rim joist and bay window 140LNFT'])('%s', (words) =>
+    expect(code('Closed Cell 2" LP', words)).toBe('no_height'),
+  );
+  it.each(['70 LnFt', 'Installed closed cell spray foam, approx. 70 LnFt total', 'Applied 2" 70 linear feet', 'High pressure spray foam 70 LNFT', 'Sill plate 70 LNFT', 'Box sill 70 LNFT', 'Joist ends 70 LNFT'])('still a rim joist: %s', (words) =>
+    expect([code('Closed Cell 2" LP', words), work(line('Closed Cell 2" LP', words)).place]).toEqual([null, 'rim_joist']),
+  );
+  it('says no place was named only when none was', () => {
+    expect(work(line('Closed Cell 2" LP', '70 LnFt')).assumed).toEqual(['Linear feet of foam with no place named: read as a rim joist.']);
+    expect(work(line('Closed Cell 2" LP', 'Sill plate 70 LNFT')).assumed).toEqual(['Linear feet of foam along the sill or the joists: read as a rim joist.']);
+  });
+});
+
+describe('words that name another product than the part', () => {
+  it.each([
+    ['Fiberglass', 'Adding R-30 fiberglass batts 900SQFT'],
+    ['Fiberglass', 'Adding cellulose R-30 900SQFT'],
+    ['Fiberglass', 'Adding R-30 open cell 900SQFT'],
+    ['Cellulose', 'Adding fiberglass R-30 900SQFT'],
+    ['Closed Cell 2" LP', 'Install open cell foam to crawl space 500SQFT'],
+    ['Fiberglass Batt R-30', 'Install R-30 cellulose 400SQFT'],
+  ])('%s, %s', (part, words) => expect(code(part, words)).toBe('part_and_words_differ'));
+  it.each([
+    ['Fiberglass', 'Adding R-30 over existing cellulose 900SQFT'],
+    ['Fiberglass', 'Adding R-30 to old batts 900SQFT'],
+    ['Cellulose', `${BOILER}Adding R-30 900SQFT`],
+    ['Closed Cell 2" LP', 'Install closed cell foam to crawl space 500SQFT'],
+  ])('still read: %s, %s', (part, words) => expect(code(part, words)).toBeNull());
+});
+
+describe('work with "rebate" or "promo" in its part name', () => {
+  it('is work when the line adds money and the database reads no rebate', () => {
+    for (const part of ['Home Air Sealing - Rebate Program', 'Air Sealing (promo)', 'Closed Cell 2" - credit program']) expect(readLine(line(part, 'x', { total: 1850 })).type).toBe('work');
+  });
+  it('and money when it takes money off, moves none, or names no work', () => {
+    expect(readLine(line('Home Air Sealing - Rebate Program', 'x', { total: -900 })).type).toBe('money');
+    expect(readLine(line('Air Seal Rebate', 'x', { total: 0 })).type).toBe('money');
+    expect(readLine(line('Air Seal Rebate', 'x', { total: 900, reads: 'reversal' })).type).toBe('money');
+    expect(readLine(line('Promo Fee', 'x', { total: 90 })).type).toBe('money');
+  });
+});

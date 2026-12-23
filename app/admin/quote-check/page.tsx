@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { Banner, Button, ButtonLink, Card, Download, EmptyState, Field, Input, Printer, Search, Tag } from '@/components/daymark';
 import { FilterChips, TABLE } from '@/components/office';
 import { PageHeader } from '@/components/shell';
-import { businessDate, formatDate, plural, usd } from '@/lib/format';
+import { businessDate, calendarDay, formatDate, plural, usd } from '@/lib/format';
 import { loadQuotes } from '@/lib/quoteCheck/data';
 import { applyFilters, parseFilters, type Filters } from '@/lib/quoteCheck/filters';
 import { one, parsePeriod, PERIODS, periodQuery, type Params, type Period } from '@/lib/quoteCheck/period';
@@ -183,12 +183,12 @@ function Row({ q, period }: { q: ListedQuote; period: Period }) {
           ) : null}
         </span>
         <span className="mt-1 block text-[15px] font-medium text-ink-2 [overflow-wrap:anywhere]">
-          {[formatDate(q.date), `Quote ${q.id}`, q.address, q.kinds.map((k) => KIND_LABELS[k]).join(', ')].filter(Boolean).join(' · ')}
+          {[formatDate(calendarDay(q.date)), `Quote ${q.id}`, q.address, q.kinds.map((k) => KIND_LABELS[k]).join(', ')].filter(Boolean).join(' · ')}
         </span>
         <span className="mt-1 block text-[16px] font-bold text-ink">
           {q.cost && q.received !== null && q.compared !== null && q.left !== null
             ? `You receive ${usd(q.received)}. ${q.leftOutPrice ? `${extrasOut(q)}, so ${usd(q.compared)} is for the work checked. ` : ''}Job cost ${usd(q.cost.total)}. Left ${usd(q.left)} (${share(q.leftShare)}).`
-            : (q.reasons[0]?.text ?? '')}
+            : (q.why ?? '')}
         </span>
         {q.earlier.map((e) => (
           <span key={e} className="mt-1 block text-[15px] font-bold text-ink [overflow-wrap:anywhere]">

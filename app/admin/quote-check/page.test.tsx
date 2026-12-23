@@ -29,10 +29,10 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({}) }));
 vi.mock('@/lib/proposals/data', () => ({ loadRebateName: async () => ({ payer: 'Energize Delaware' }) }));
 vi.mock('@/lib/quoteCheck/data', () => ({
   readQuotes: async () => [],
-  loadQuotes: async (_db: unknown, want: { ids?: number[] }) => {
+  loadQuotes: async (_db: unknown, want: { id?: number }) => {
     state.loads += 1;
     const all = state.quotes as Array<{ id: number }>;
-    return { quotes: want.ids ? all.filter((q) => want.ids!.includes(q.id)) : all, settings: DEFAULT_SETTINGS, guesses: ['The price of Made-up foam on Pricing.'], assumed: ['Every job is taken as moderately hard to reach.'], error: null };
+    return { quotes: want.id ? all.filter((q) => q.id === want.id) : all, settings: DEFAULT_SETTINGS, guesses: ['The price of Made-up foam on Pricing.'], assumed: ['Every job is taken as moderately hard to reach.'], error: null };
   },
 }));
 
@@ -119,6 +119,40 @@ describe('the Quote check pages', () => {
     state.quotes = markReplaced([checkQuote(quote(1, { members: [{ id: 9, via: 'bundled', counted: true, title: null, review: { note: null, leftOut: true, reason: 'why' } }] }, [['Fiberglass', 'Adding R-30 1320SqFt', 4100]]), createCoster(seededBundle, DEFAULT_SETTINGS))]);
     for (const t of [await list(), await one('1'), await print()]) expect(t).toContain('You left out quote 9 (why) before ServiceMinder joined it to this one.');
     expect(await list()).toContain('1 quote in these totals holds one you left out before');
+  });
+  it('every date is the day ServiceMinder gives, on the list, the quote, the print view and its period', async () => {
+    for (const t of [await list(), await one('1'), await print()]) {
+      expect(t).toContain('Dec 1, 2026');
+      expect(t).not.toContain('Nov 30, 2026');
+    }
+    vi.useFakeTimers({ now: new Date('2026-12-23T17:00:00Z') });
+    try {
+      const t = text(renderToStaticMarkup(await PrintPage({ searchParams: Promise.resolve({ period: 'dates', from: '2026-12-01', through: '2026-12-22' }) })));
+      expect(t).toMatch(/Quotes from Dec 1, 2026 to Dec 22, 2026 ?\. Printed Dec 23, 2026/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('a replaced quote says so on its own page too', async () => {
+    const rows = state.quotes as Array<{ id: number; replacedBy: number | null }>;
+    rows.find((q) => q.id === 2)!.replacedBy = 3;
+    const t = await one('2');
+    expect(t).toContain('Replaced by 3');
+    expect(t).toContain('Quote 3 is counted instead: the same customer has a sold or newer quote for the same kind of work. This one is not in the totals.');
+    expect(await one('1')).not.toContain('Replaced by');
+  });
+  it('why Koala cannot tell names the part, and says how many more lines there are, on the list and the print view', async () => {
+    state.quotes = markReplaced([checkQuote(quote(1, {}, [['Fiberglass', 'Adding R-30', 900], ['Closed Cell 3"', '', 900], ['Insulation Removal and Disposal', '', 900]]), createCoster(seededBundle, DEFAULT_SETTINGS))]);
+    for (const t of [await list(), await print()]) {
+      expect(t).toContain('Fiberglass: no size is written. 2 more lines could not be checked.');
+      expect(t).not.toContain('on this line');
+    }
+    expect(await one('1')).toContain('Closed Cell 3": no size is written.');
+  });
+  it('the print view’s wide table can be slid by hand or by keyboard on a phone, and says so', async () => {
+    const html = renderToStaticMarkup(await PrintPage({ searchParams: Promise.resolve({}) }));
+    expect(html).toMatch(/<div(?=[^>]*tabindex="0")(?=[^>]*role="region")(?=[^>]*aria-label="Every quote of the period")[^>]*>/i);
+    expect(text(html)).toContain('Slide the table sideways to see the dollars.');
   });
   it('never use the words the owner dropped, nor a word about the person', async () => {
     const all = [await list(), await one('1'), await one('2'), await one('4'), await print()].join(' ');

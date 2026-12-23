@@ -87,7 +87,7 @@ grant select, insert, update, delete on quote_check_lines, quote_check_quotes to
 -- The quotes to check: those dated p_from to p_through (newest first, p_limit from p_offset), or, with
 -- p_ids, those of the proposals asked for (a change order's Id gives the quote it is part of).
 -- A quote is a proposal with what hangs on it: its change orders (and theirs), and the proposals
--- bundled with it once both are accepted. Only accepted ones besides the quote itself are counted.
+-- bundled with it once both are accepted. Proposals that name each other are one quote. Only accepted ones besides the quote itself are counted.
 -- Its money: the counted proposals' totals (what the customer pays, sales tax in), their tax, and what
 -- the rebate program pays for them together (never below zero, as serviceminder_job_revenue has it).
 -- A quote's date: ServiceMinder's, else the day it was accepted, else the day Koala first saw it.
@@ -109,9 +109,18 @@ with recursive p as materialized (
 ), up(id, at, depth) as (
   select h.id, h.at, 1 from hangs h
   union all
-  select up.id, h.at, up.depth + 1 from up join hangs h on h.id = up.at where up.depth < 8 and h.at <> up.id
+  select up.id, h.at, up.depth + 1 from up join hangs h on h.id = up.at where up.depth < 8 and up.at <> up.id
+), ring as (
+  -- Proposals that lead back to themselves (each bundled with the other): the lowest Id is their quote.
+  select up.id, min(up.at) as quote from up group by up.id having bool_or(up.at = up.id)
+), led as materialized (
+  select distinct on (up.id) up.id, coalesce(r.quote, up.at) as quote
+    from up left join ring r on r.id = up.at order by up.id, up.depth desc
 ), top as (
-  select distinct on (up.id) up.id, up.at as quote from up order by up.id, up.depth desc
+  -- Only onto a proposal that is a quote itself, so nothing is ever on no quote: one led to a proposal
+  -- that hangs on yet another (a ring too long to follow) stays on its own.
+  select l.id, l.quote from led l
+   where l.quote <> l.id and not exists (select 1 from led o where o.id = l.quote and o.quote <> o.id)
 ), member as materialized (
   select p.id, coalesce(t.quote, p.id) as quote, p.accepted_on is not null or t.quote is null as counted,
          case when t.quote is null then null when h.change_order then 'change_order' else 'bundled' end as via
@@ -164,8 +173,9 @@ select jsonb_build_object(
       'address', nullif(concat_ws(', ', nullif(btrim(g.street), ''), nullif(btrim(g.street2), ''), nullif(btrim(g.city), '')), ''),
       'date', g.dated, 'status', g.status, 'accepted_on', g.accepted_on, 'is_open', g.is_open, 'title', g.title,
       'customer_pays', case when mo.lines_read then mo.total end, 'tax', mo.tax, 'program_pays', coalesce(pa.program, 0), 'service_price', mo.service_price, 'lines_read', mo.lines_read,
-      'original_missing', case when g.change_order_for is not null then g.change_order_for end,
-      'bundled_with', case when g.change_order_for is null then g.bundle_with end,
+      -- What it hangs on, when that is not counted here: not Koala's to read, or not accepted yet.
+      'original_missing', case when g.change_order_for is not null and not exists (select 1 from hangs x where x.id = g.id) then g.change_order_for end,
+      'bundled_with', case when g.change_order_for is null and not exists (select 1 from hangs x where x.id = g.id and exists (select 1 from member m where m.id = x.at and m.quote = g.id)) then g.bundle_with end,
       'members', coalesce(o.members, '[]'::jsonb), 'lines', coalesce(li.lines, '[]'::jsonb), 'corrections', coalesce(s.sizes, '[]'::jsonb),
       'review', case when v.id is not null then jsonb_build_object('note', v.note, 'left_out', v.left_out, 'reason', v.reason) end)
     order by g.dated desc, g.id desc)

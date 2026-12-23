@@ -4,7 +4,7 @@
 --      size and no note, and write none of them.
 --   2. A quote is read with its accepted change orders, and with the proposals bundled with it once
 --      both are accepted; one not accepted is listed and not counted. A change order whose original
---      Koala does not have says so; a proposal ServiceMinder no longer has is not read.
+--      Koala does not have says so; proposals that name each other are one quote; a proposal ServiceMinder no longer has is not read.
 --   3. What the program pays is the one rule's answer (serviceminder_rebate_line_reads), with the owner's
 --      choices: a quote on no job reads as the same quote sold on a job (serviceminder_job_revenue).
 --   4. What the owner types is checked, kept, marked with who and when, and audited; nothing of
@@ -167,6 +167,40 @@ begin
     assert q#>'{681011,members}' @> '[{"id": 681012, "via": "bundled", "review": {"note": "my note", "left_out": true, "reason": "why"}}]',
       'what the owner said of the joined quote is not lost: ' || (q#>>'{681011,members}');
     assert q#>'{681002,members,0,review}' = 'null', 'a part the owner said nothing of says nothing';
+    raise exception using errcode = 'P0777';
+  exception when sqlstate 'P0777' then null;
+  end;
+end $$;
+
+-- Proposals that name each other, all accepted: one quote on the lowest Id, whatever the loop is made
+-- of, with everything that hangs on it. Never a sale that is on no quote. (Put back in one step.)
+do $$
+declare o text := current_setting('px.owner'); q jsonb;
+begin
+  begin
+    update serviceminder_proposals set accepted_on = current_date, bundle_with = case id when 681011 then 681012 else 681011 end where id in (681011, 681012);
+    q := pg_temp.quotes(o);
+    assert q ? '681011' and not q ? '681012' and (q#>>'{681011,customer_pays}')::numeric = 2200.00, 'two bundled with each other: one quote: ' || pg_temp.ids(q);
+    assert (q#>'{681011,members}') @> '[{"id": 681012, "via": "bundled", "counted": true}]' and jsonb_array_length(q#>'{681011,members}') = 1 and q#>>'{681011,bundled_with}' is null,
+      'the other one is part of it, and nothing says it is checked on its own';
+    assert pg_temp.ids(pg_temp.quotes(o, array[681012])) = '681011', 'asked for by the other Id: the same quote';
+    -- A loop of three, one of them through a change order, and one more bundled with a part of it.
+    update serviceminder_proposals set bundle_with = 681009 where id = 681012;
+    update serviceminder_proposals set change_order_for = 681011 where id = 681009;
+    q := pg_temp.quotes(o);
+    assert q ? '681009' and not q ?| array['681010', '681011', '681012'] and (q#>>'{681009,customer_pays}')::numeric = 4400.00 and jsonb_array_length(q#>'{681009,members}') = 3,
+      'a loop of three and what hangs on it: one quote: ' || pg_temp.ids(q);
+    assert q#>>'{681009,original_missing}' is null, 'Koala has the quote it changes, so it is not said to be missing';
+    raise exception using errcode = 'P0777';
+  exception when sqlstate 'P0777' then null;
+  end;
+  -- Nine that name one another in a ring, more than are followed up: each is still on some quote.
+  begin
+    insert into serviceminder_proposals select (jsonb_populate_record(p, jsonb_build_object('id', 681100 + i, 'accepted_on', current_date, 'bundle_with', 681100 + i % 9 + 1))).*
+      from serviceminder_proposals p, generate_series(1, 9) i where p.id = 681011;
+    q := pg_temp.quotes(o);
+    assert (select count(*) from (select k from jsonb_object_keys(q) k where k like '6811%' union select m->>'id' from jsonb_each(q) e, jsonb_array_elements(e.value->'members') m where m->>'id' like '6811%') x) = 9,
+      'a long ring loses none: ' || pg_temp.ids(q);
     raise exception using errcode = 'P0777';
   exception when sqlstate 'P0777' then null;
   end;
