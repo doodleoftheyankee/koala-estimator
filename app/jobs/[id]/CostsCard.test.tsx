@@ -1,0 +1,84 @@
+// The Costs card on a job's page (owner and office): the office-entered costs, the job's revenue and
+// its gross margin. For a job sold in ServiceMinder the revenue is what the business earns: what the
+// customer pays plus the rebates the rebate program pays (the owner's decision, 2026-12-23), with a
+// short note saying so. A quote signed in Koala is as before. Made-up numbers only.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { costsRevenue, type JobMoney } from '@/lib/proposals/rebates';
+import { CostsCard } from './CostsCard';
+
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ');
+type Costs = { material: number | null; labor: number | null; other: number | null; total: number | null };
+const costs: Costs = { material: 1800, labor: 1000, other: 200, total: 3000 };
+const money = (customerPays: number | null, programPays: number | null, revenue: number | null, partOnly = false, salesTax = 0): JobMoney => ({ customerPays, programPays, salesTax: customerPays === null ? null : salesTax, revenue, partOnly });
+const render = (signed: number | null, m: JobMoney | null, c: Costs = costs, payer = 'Energize Delaware') => text(renderToStaticMarkup(<CostsCard costs={c} revenue={costsRevenue(signed, m)} payer={payer} />));
+
+describe('costsRevenue: the revenue the Costs card counts', () => {
+  it("a job sold in ServiceMinder: the job's revenue, and how much of it the program pays", () => {
+    expect(costsRevenue(null, money(4510, 2800, 7310))).toEqual({ revenue: 7310, programPays: 2800, notKnown: false });
+    expect(costsRevenue(null, money(1300, 0, 1300))).toEqual({ revenue: 1300, programPays: 0, notKnown: false });
+  });
+
+  it('a price signed in Koala stays the revenue, whatever ServiceMinder says', () => {
+    expect(costsRevenue(5200, money(4510, 2800, 7310))).toEqual({ revenue: 5200, programPays: 0, notKnown: false });
+    expect(costsRevenue(5200, null)).toEqual({ revenue: 5200, programPays: 0, notKnown: false });
+  });
+
+  it('no revenue built on a total that is not known, or known only in part', () => {
+    expect(costsRevenue(null, money(null, null, null))).toEqual({ revenue: null, programPays: 0, notKnown: false });
+    expect(costsRevenue(null, money(1200, 300, null, true))).toEqual({ revenue: null, programPays: 0, notKnown: true });
+    expect(costsRevenue(null, null)).toEqual({ revenue: null, programPays: 0, notKnown: false });
+  });
+});
+
+describe('CostsCard', () => {
+  it("the owner's sample: revenue $7,310 and the margin on it, with \"Includes $2,800 that Energize Delaware pays.\"", () => {
+    const t = render(null, money(4510, 2800, 7310));
+    expect(t).toContain('Revenue $7,310');
+    expect(t).toContain('Gross margin $4,310.00 (59.0%)');
+    expect(t).toContain('Includes $2,800 that Energize Delaware pays.');
+    // Never the customer's total passed off as the revenue.
+    expect(t).not.toContain('Revenue $4,510');
+  });
+
+  it('nothing from the program: the customer total is the revenue, and no note', () => {
+    const t = render(null, money(1300, 0, 1300), { material: 500, labor: 300, other: null, total: 800 });
+    expect(t).toContain('Revenue $1,300');
+    expect(t).toContain('Gross margin $500.00 (38.5%)');
+    expect(t).not.toContain('Includes');
+  });
+
+  it('a quote signed in Koala: its price, as before, and no note', () => {
+    const t = render(5200, money(4510, 2800, 7310));
+    expect(t).toContain('Revenue $5,200');
+    expect(t).toContain('Gross margin $2,200.00 (42.3%)');
+    expect(t).not.toContain('Includes');
+    expect(t).not.toContain('Energize Delaware');
+  });
+
+  it('a ServiceMinder total known only in part: "Not known yet", no margin, and why', () => {
+    const t = render(null, money(1200, 300, null, true));
+    expect(t).toContain('Revenue Not known yet');
+    expect(t).toContain('Gross margin —');
+    expect(t).toContain('ServiceMinder has not sent every line of this job’s proposals, so its revenue is not known yet.');
+    expect(t).not.toContain('$1,500');
+  });
+
+  it('no revenue or no costs yet: a dash, as before', () => {
+    expect(render(null, null)).toContain('Revenue —');
+    expect(render(null, null)).toContain('Gross margin —');
+    const noCosts = render(null, money(4510, 2800, 7310), { material: null, labor: null, other: null, total: null });
+    expect(noCosts).toContain('Revenue $7,310');
+    expect(noCosts).toContain('Gross margin —');
+    expect(noCosts).toContain('Total —');
+  });
+
+  it("uses the payer's name the owner typed, and cents when the amount has them", () => {
+    const t = render(null, money(4510.5, 2800.25, 7310.75), costs, 'The utility program');
+    expect(t).toContain('Includes $2,800.25 that The utility program pays.');
+  });
+
+  it('keeps saying where the costs come from and who sees them', () => {
+    expect(render(null, null)).toContain('From invoices and payroll, entered per row below. Office and owner only.');
+  });
+});

@@ -10,6 +10,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JobSoldSummary } from '@/lib/proposals/data';
+import { jobMoney } from '@/lib/proposals/rebates';
 import type { JobListItem } from './data';
 
 vi.mock('server-only', () => ({}));
@@ -19,13 +20,13 @@ vi.mock('@/lib/server/auth', () => ({
 }));
 vi.mock('@/lib/supabase/server', () => ({ createClient: async () => ({}) }));
 
-const state = vi.hoisted(() => ({ jobs: [] as unknown[], sold: new Map<string, unknown>() }));
+const state = vi.hoisted(() => ({ jobs: [] as unknown[], sold: new Map<string, unknown>(), payer: 'Energize Delaware' }));
 vi.mock('./data', () => ({
   loadJobList: async () => ({ jobs: state.jobs, partial: {}, error: null }),
   loadWaiting: async () => ({ followsServiceMinder: true, quotes: [], jobs: [], error: null }),
 }));
 vi.mock('./Waiting', () => ({ WaitingSection: () => null }));
-vi.mock('@/lib/proposals/data', () => ({ loadJobsSold: async () => state.sold }));
+vi.mock('@/lib/proposals/data', () => ({ loadJobsSold: async () => state.sold, loadRebatePayer: async () => state.payer }));
 
 const { default: JobsPage } = await import('./page');
 
@@ -54,8 +55,10 @@ const job = (id: string, customer: string, start: string): JobListItem => ({
   service: 'Attic Insulation',
   bookingFlag: null,
 });
-const summary = (over: Partial<JobSoldSummary>): JobSoldSummary => ({
+/** A job's ServiceMinder sale; program: what the rebate program pays the business for it (none unless said). */
+const summary = (over: Partial<JobSoldSummary>, program = 0): JobSoldSummary => ({
   total: null,
+  money: jobMoney({ sold_total: over.total ?? null, program_rebates: program }, over.linesRefused ?? null),
   title: null,
   toChoose: false,
   reading: false,
@@ -142,6 +145,82 @@ describe('/jobs: booked jobs sold in ServiceMinder', () => {
     expect(row).toContain('ServiceMinder booked proposal #670101 for an install no longer booked');
     expect(row).toContain('$1,200');
     expect(row).not.toContain('for the job of');
+  });
+});
+
+// Rebate revenue (the owner's decision, 2026-12-23): Energize Delaware pays the business the rebates.
+// The row keeps the customer's price and adds what the program pays beside it; the figures count the
+// job at its revenue and say how much of it comes from the program.
+describe('/jobs: what the rebate program pays', () => {
+  const KOALA = '00000000-0000-4000-8000-0000000000a9';
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-08T15:00:00Z'));
+    state.payer = 'Energize Delaware';
+    state.jobs = [
+      job(FIRST, 'Riley Madeup', '2026-12-13'),
+      job(SECOND, 'Sam Imaginary', '2026-12-20'),
+      job(PART, 'Jo Fictional', '2026-12-21'),
+      // A quote signed in Koala: its own price, as before.
+      { ...job(KOALA, 'Lee Pretend', '2026-12-22'), booked: false, noQuote: false, signedTier: 'better', signedPrice: 5200, docOptions: [{ tier: 'better', label: 'Better', price: 5200 }] },
+    ];
+    state.sold = new Map([
+      // The owner's sample: the customer pays 4,510, the program pays 2,800.
+      [FIRST, summary({ total: 4510, title: 'Attic and crawl space' }, 2800)],
+      // Only a Sales bonus: nothing from the program.
+      [SECOND, summary({ total: 1300, title: 'Attic' })],
+      // Part only: the part Koala knows, the program's part of it too.
+      [PART, summary({ total: 1200, title: 'Attic', linesRefused: 510002 }, 300)],
+    ]);
+  });
+  afterEach(() => vi.useRealTimers());
+  const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ');
+
+  it("the row keeps the customer's price and adds \"+ $2,800 Energize Delaware\" beside it", async () => {
+    const html = renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) }));
+    const first = text(rowOf(html, FIRST));
+    expect(first).toContain('Sold in ServiceMinder for $4,510');
+    expect(first).toContain('+ $2,800 Energize Delaware');
+    expect(rowOf(html, FIRST)).toContain('Energize Delaware pays you $2,800 more for this job.');
+    // The customer's price is never replaced by the revenue.
+    expect(first).not.toContain('$7,310');
+  });
+
+  it('nothing is added where the program pays nothing, nor to a price signed in Koala', async () => {
+    const html = renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) }));
+    expect(text(rowOf(html, SECOND))).toContain('$1,300');
+    expect(rowOf(html, SECOND)).not.toContain('Energize Delaware');
+    expect(text(rowOf(html, KOALA))).toContain('Signed price $5,200');
+    expect(rowOf(html, KOALA)).not.toContain('Energize Delaware');
+  });
+
+  it('the figures count each job at its revenue and say how much of it comes from the program', async () => {
+    const html = text(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })));
+    // 4,510 + 2,800 + 1,300 + 1,200 + 300 + 5,200 = 15,310, of which 2,800 + 300 from the program.
+    expect(html).toContain('$15,310 signed work, $3,100 of it from Energize Delaware');
+    expect(html).toContain('a job booked in ServiceMinder counts what its customer pays for its ServiceMinder proposal (counted once) plus the rebates Energize Delaware pays you for it, until a quote signed in Koala is on it');
+  });
+
+  it('a part-only row adds the part of the program\'s rebates Koala knows, still marked Part only', async () => {
+    const part = text(rowOf(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })), PART));
+    expect(part).toContain('$1,200');
+    expect(part).toContain('Part only');
+    expect(part).toContain('+ $300 Energize Delaware');
+  });
+
+  it("uses the payer's name the owner typed", async () => {
+    state.payer = 'The utility program';
+    const html = text(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })));
+    expect(html).toContain('+ $2,800 The utility program');
+    expect(html).toContain('$3,100 of it from The utility program');
+    expect(html).not.toContain('Energize Delaware');
+  });
+
+  it('with no rebate from the program anywhere, the figures say what they said before', async () => {
+    state.sold = new Map([[FIRST, summary({ total: 4510, title: 'Attic' })]]);
+    const html = text(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })));
+    expect(html).toContain('$9,710 signed work ·');
+    expect(html).not.toContain('of it from');
   });
 });
 

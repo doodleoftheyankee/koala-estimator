@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobSold, SoldEntry, SoldLine } from './data';
 import { printMoney, printProposal, scopeKey, type PrintModel, type ScopeKind } from './print';
+import { jobMoney } from './rebates';
 
 vi.mock('server-only', () => ({}));
 vi.mock('@/app/jobs/actions', () => ({ useProposal: async () => null, removeProposalChoice: async () => null }));
@@ -81,6 +82,9 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   also: [],
   noProposal: null,
   soldTotal: 4510,
+  money: jobMoney({ sold_total: over.soldTotal === undefined ? 4510 : over.soldTotal }, over.linesRefused ?? null),
+  payer: 'Energize Delaware',
+  rebateLines: new Map(),
   reading: false,
   linksReading: false,
   customerLinksReading: false,

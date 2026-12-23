@@ -32,6 +32,15 @@
 // nothing back (the job asks again) and the office can Remove it (e.overruledOn);
 // one ServiceMinder also names on this job shows as ServiceMinder's, with the office's choice beside it
 // to Remove.
+// What the business earns (the owner's decision, 2026-12-23; lib/proposals/rebates.ts): the rebate
+// program (Energize Delaware) pays the business the rebates. The card keeps every line and the
+// customer's total exactly as they are, marks each rebate line the program pays ("Energize Delaware
+// pays us"; a change order's line that takes a rebate back says so), and adds a small summary under
+// the sold price: Customer pays / Energize Delaware pays / Job revenue (the sales tax on its own line
+// when there is any). No summary when the program pays nothing, or while the total is not known; when
+// it is only the part Koala knows, the amounts say "known so far" and the revenue "Not known yet". The
+// owner and the office only: the crew's card and the customer's papers show the customer's prices,
+// as before.
 // The proposals sold on the job print in Koala's proposal design for the customer (Print proposal:
 // app/jobs/[id]/proposal, the same lines and prices, never a line ServiceMinder marks internal).
 // Before the owner connects ServiceMinder, after a disconnect and while automatic updates are off, a
@@ -41,6 +50,8 @@ import { ButtonLink, Card, FileText, Icon, Printer, Tag, buttonClass } from '@/c
 import { formatMoney, plural } from '@/lib/format';
 import { formatYmd } from '@/lib/jobs/dates';
 import type { JobSold, ProposalView, SoldEntry, UnreadEntry } from '@/lib/proposals/data';
+import { scopeKey } from '@/lib/proposals/print';
+import { revenueRows } from '@/lib/proposals/rebates';
 import { ActionForm } from '../../admin/pricing/ActionForm';
 import { removeProposalChoice, useProposal } from '../actions';
 
@@ -76,11 +87,28 @@ function DescriptionGap() {
   return <td aria-hidden="true" className="hidden @2xl:table-cell" />;
 }
 
+/** Which lines the rebate program pays the business for (or takes back), and the program's name. */
+interface Rebates {
+  lines: ReadonlyMap<string, 'program' | 'reversal'>;
+  payer: string;
+}
+
 /** One proposal's lines: the service line, each part line, the tax and the total. */
-function Lines({ p, updating }: { p: ProposalView; updating: boolean }) {
+function Lines({ p, updating, rebates }: { p: ProposalView; updating: boolean; rebates: Rebates }) {
   const rows = [
-    ...(p.serviceName ? [{ key: 'service', item: p.serviceName, description: p.description, price: p.servicePrice, counted: true, internal: false, option: null as string | null }] : []),
-    ...p.lines.map((l) => ({ key: `l${l.lineNo}`, item: l.part ?? '—', description: [l.description, l.notes].filter(Boolean).join(' · ') || null, price: l.total, counted: l.counted, internal: l.internal, option: l.option })),
+    ...(p.serviceName
+      ? [{ key: 'service', item: p.serviceName, description: p.description, price: p.servicePrice, counted: true, internal: false, option: null as string | null, rebate: null as 'program' | 'reversal' | null }]
+      : []),
+    ...p.lines.map((l) => ({
+      key: `l${l.lineNo}`,
+      item: l.part ?? '—',
+      description: [l.description, l.notes].filter(Boolean).join(' · ') || null,
+      price: l.total,
+      counted: l.counted,
+      internal: l.internal,
+      option: l.option,
+      rebate: rebates.lines.get(scopeKey(p.id, l.lineNo)) ?? null,
+    })),
   ];
   return (
     <table className="mt-3 w-full table-fixed text-left text-[15px]">
@@ -104,8 +132,13 @@ function Lines({ p, updating }: { p: ProposalView; updating: boolean }) {
             <td className="py-2 pr-3">
               <span className="block font-bold text-ink [overflow-wrap:anywhere]">{r.item}</span>
               {r.description ? <span className="mt-0.5 block font-medium text-ink-2 [overflow-wrap:anywhere] @2xl:hidden">{r.description}</span> : null}
-              {r.internal || !r.counted || r.option ? (
+              {r.internal || !r.counted || r.option || r.rebate ? (
                 <span className="mt-1 flex min-w-0 flex-wrap gap-1">
+                  {r.rebate ? (
+                    <Tag tone="line" wrap>
+                      {r.rebate === 'program' ? `${rebates.payer} pays us` : `Rebate taken back: ${rebates.payer} pays us less`}
+                    </Tag>
+                  ) : null}
                   {r.option ? (
                     <Tag tone="line" wrap>
                       {`Option: ${r.option}`}
@@ -201,7 +234,7 @@ function notCounted(e: SoldEntry): string | null {
   return 'Not accepted yet: not in the sold price';
 }
 
-function ProposalBlock({ jobId, e, today, updating }: { jobId: string; e: SoldEntry; today: string; updating: boolean }) {
+function ProposalBlock({ jobId, e, today, updating, rebates }: { jobId: string; e: SoldEntry; today: string; updating: boolean; rebates: Rebates }) {
   const why = e.inTotal ? null : notCounted(e);
   return (
     <article className="border-t border-line pt-4 first:border-t-0 first:pt-0" data-proposal={e.id} data-via={e.via} aria-label={name(e)}>
@@ -270,7 +303,7 @@ function ProposalBlock({ jobId, e, today, updating }: { jobId: string; e: SoldEn
           </a>
         </p>
       ) : null}
-      <Lines p={e} updating={updating} />
+      <Lines p={e} updating={updating} rebates={rebates} />
       <div className="mt-3 flex flex-wrap items-center gap-3">
         {/* A proposal ServiceMinder no longer has: its link would open nothing. */}
         {e.clientUrl && !e.gone ? (
@@ -385,6 +418,32 @@ export function SoldFact({ sold, today }: { sold: JobSold | null; today: string 
   return 'No quote on this job yet';
 }
 
+/**
+ * What the business earns on the job, under the sold price: Customer pays / <payer> pays / Job
+ * revenue (lib/proposals/rebates.ts revenueRows). The customer's total above it is unchanged.
+ */
+function RevenueSummary({ rows, payer, programPays }: { rows: NonNullable<ReturnType<typeof revenueRows>>; payer: string; programPays: boolean }) {
+  return (
+    <div className="mt-3 rounded-control border border-line bg-sunken p-3">
+      <dl className="grid max-w-md grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 text-[15px]" data-testid="sold-revenue">
+        {rows.map((r) => (
+          <div key={r.key} className={`contents ${r.key === 'revenue' ? 'text-[17px] font-extrabold text-ink' : 'font-semibold text-ink-2'}`}>
+            <dt className="[overflow-wrap:anywhere]">{r.label}</dt>
+            <dd className="text-right whitespace-nowrap tabular-nums text-ink" data-revenue-row={r.key}>
+              {r.amount === null ? 'Not known yet' : price(r.amount)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {programPays ? (
+        <p className="mt-2 text-[14px] font-medium text-ink-2 [overflow-wrap:anywhere]">
+          {`The customer pays the total after rebates. ${payer} pays you the rebates later, so they are part of what you earn on this job.`}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold; today: string }) {
   // No update reads ServiceMinder (not connected yet, disconnected, automatic updates off): a job
   // Koala read nothing for is as it was before proposals were read: one plain line, or nothing for a
@@ -410,6 +469,9 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
   // offered may be that install's, so it waits too (serviceminder_jobs_waiting) and asks nothing yet.
   const customerWait = waiting && sold.customerLinksReading;
   const asking = waiting && !sold.customerLinksReading;
+  // What the business earns: only when the rebate program pays something (or there is tax to leave out).
+  const rebates: Rebates = { lines: sold.rebateLines, payer: sold.payer };
+  const revenue = sold.error ? null : revenueRows(sold.money, sold.payer);
   return (
     <Card aria-labelledby="sold-title" className="space-y-4">
       <div data-testid="sold-in-serviceminder">
@@ -443,6 +505,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
             {`ServiceMinder refused to send proposal #${sold.linesRefused}'s lines, so the sold price is not known yet.`}
           </p>
         ) : null}
+        {revenue ? <RevenueSummary rows={revenue} payer={sold.payer} programPays={(sold.money.programPays ?? 0) > 0} /> : null}
       </div>
 
       {sold.error ? <p className="text-[15px] font-semibold text-bad">Could not load the proposals: {sold.error}</p> : null}
@@ -506,7 +569,7 @@ export function SoldCard({ jobId, sold, today }: { jobId: string; sold: JobSold;
       {sold.entries.length ? (
         <div className="space-y-4">
           {sold.entries.map((e) => (
-            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} updating={sold.updating} />
+            <ProposalBlock key={e.id} jobId={jobId} e={e} today={today} updating={sold.updating} rebates={rebates} />
           ))}
         </div>
       ) : null}

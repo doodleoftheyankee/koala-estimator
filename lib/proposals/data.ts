@@ -9,6 +9,7 @@ import 'server-only';
 import { z } from 'zod';
 import type { createClient } from '@/lib/supabase/server';
 import { scopeKey, type ScopeKind } from './print';
+import { DEFAULT_PAYER, jobMoney, parseRebateSettings, REBATE_SETTINGS_KEY, type JobMoney, type PaidBy } from './rebates';
 import { PROPOSAL_SYNC_COLUMNS, parseProposalStatus, type ProposalStatus } from './status';
 
 type Db = Awaited<ReturnType<typeof createClient>>;
@@ -229,6 +230,20 @@ export interface JobSold {
    * linesRefused, the part Koala knows (or null when it knows none).
    */
   soldTotal: number | null;
+  /**
+   * What the job comes to for the business (lib/proposals/rebates.ts): what the customer pays (soldTotal),
+   * the rebates the rebate program pays the business for the proposals counted here, the sales tax, and
+   * the revenue (the customer's total plus the program's rebates, less the tax). Owner and office only.
+   */
+  money: JobMoney;
+  /** Who pays the rebates, as the owner named them (Admin > Rebate programs): "Energize Delaware". */
+  payer: string;
+  /**
+   * The lines of the proposals counted here that the program pays the business for (program) or that
+   * take a rebate back (reversal), by proposal and line (scopeKey), as the database reads them
+   * (serviceminder_rebate_lines): the lines the program's amount is made of.
+   */
+  rebateLines: ReadonlyMap<string, 'program' | 'reversal'>;
   /** A proposal on it, or which proposal a booking of it was booked from, is being read: its price is not known yet. */
   reading: boolean;
   /**
@@ -296,6 +311,9 @@ const offerRow = z.object({ proposal_id: bigId, kind: z.enum(['possible', 'also'
 const summaryRow = z.object({
   job_id: z.guid(),
   sold_total: money,
+  program_rebates: money,
+  sales_tax: money,
+  revenue: money,
   reading: z.boolean(),
   asks: z.boolean(),
   no_proposal: z.guid().nullable().optional(),
@@ -315,7 +333,21 @@ const summaryRow = z.object({
 });
 const SUMMARY_SELECT =
   'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read, customer_links_reading, links_not_read, ' +
-  'overruled_proposal, overruled_on, overruled_on_day, customer_links_not_read';
+  'overruled_proposal, overruled_on, overruled_on_day, customer_links_not_read, program_rebates, sales_tax, revenue';
+const rebateLineRow = z.object({ proposal_id: bigId, line_no: z.coerce.number().int(), reads_as: z.enum(['program', 'reversal']) });
+
+/**
+ * Who pays the rebates, as the owner named them (app_settings rebate_revenue; the owner and the office
+ * read it). The default name when it cannot be read: a name is only ever a label beside an amount.
+ */
+export async function loadRebatePayer(db: Db): Promise<string> {
+  try {
+    const r = await db.from('app_settings').select('value').eq('key', REBATE_SETTINGS_KEY).maybeSingle();
+    return r.error ? DEFAULT_PAYER : parseRebateSettings((r.data as { value?: unknown } | null)?.value ?? null).payer;
+  } catch {
+    return DEFAULT_PAYER;
+  }
+}
 /** Where a job's proposals count when none counts on it. */
 const countedOnOf = (r: z.infer<typeof summaryRow> | null) => (r?.counted_on ? { jobId: r.counted_on, day: r.counted_on_day } : null);
 /** An office choice on the job ServiceMinder's own record overrules (jobId null: the install it was booked for is no longer booked). */
@@ -334,6 +366,9 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     also: [],
     noProposal: null,
     soldTotal: null,
+    money: jobMoney(null, null),
+    payer: DEFAULT_PAYER,
+    rebateLines: new Map(),
     reading: false,
     linksReading: false,
     customerLinksReading: false,
@@ -347,7 +382,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     error: null,
   };
   try {
-    const [listed, offers, summary, updates] = await Promise.all([
+    const [listed, offers, summary, updates, payer] = await Promise.all([
       db
         .from('serviceminder_job_listed')
         .select('proposal_id, parent_id, via, choice_id, depth, is_read, gone, refused, in_scope, in_total, counted_on, counted_on_day, overruled_on, overruled_on_day, overruled')
@@ -355,6 +390,7 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       db.from('serviceminder_job_offers').select('proposal_id, kind').eq('job_id', jobId),
       db.from('serviceminder_job_summary').select(SUMMARY_SELECT).eq('job_id', jobId).maybeSingle(),
       loadUpdatesRead(db),
+      loadRebatePayer(db),
     ]);
     const bad = [listed, offers, summary].find((r) => r.error);
     if (bad?.error) return { ...empty, error: bad.error.message };
@@ -364,10 +400,19 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
     const sm = summaryRow.nullable().safeParse(summary.data ?? null);
     if (!l.success || !o.success || !sm.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
     const ids = [...new Set([...l.data.filter((x) => x.is_read).map((x) => x.proposal_id), ...o.data.map((x) => x.proposal_id)])];
-    const got = ids.length ? await db.from('serviceminder_proposals').select(PROPOSAL_SELECT).in('id', ids) : { data: [], error: null };
+    // The lines the program's amount is made of: those of the proposals counted here.
+    const countedIds = l.data.filter((x) => x.is_read && x.in_total).map((x) => x.proposal_id);
+    const [got, rebates] = await Promise.all([
+      ids.length ? db.from('serviceminder_proposals').select(PROPOSAL_SELECT).in('id', ids) : { data: [], error: null },
+      countedIds.length
+        ? db.from('serviceminder_rebate_lines').select('proposal_id, line_no, reads_as').in('proposal_id', countedIds).in('reads_as', ['program', 'reversal'])
+        : { data: [], error: null },
+    ]);
     if (got.error) return { ...empty, error: got.error.message };
+    if (rebates.error) return { ...empty, error: rebates.error.message };
     const rows = z.array(proposalRow).safeParse(got.data ?? []);
-    if (!rows.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
+    const rl = z.array(rebateLineRow).safeParse(rebates.data ?? []);
+    if (!rows.success || !rl.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
     const byId = new Map(rows.data.map((r) => [r.id, toView(r)]));
     // Mains in ServiceMinder's order first, then the office's; each followed by what goes with it.
     const mainRank = new Map(
@@ -413,6 +458,14 @@ export async function loadJobSold(db: Db, jobId: string): Promise<JobSold> {
       also: offered('also'),
       noProposal: sm.data?.no_proposal ?? null,
       soldTotal: sm.data?.sold_total ?? null,
+      money: jobMoney(sm.data, sm.data?.lines_refused ?? null),
+      payer,
+      rebateLines: new Map(
+        rl.data
+          .filter((x) => countedIds.includes(x.proposal_id))
+          .sort((a, b) => a.proposal_id - b.proposal_id || a.line_no - b.line_no)
+          .map((x) => [scopeKey(x.proposal_id, x.line_no), x.reads_as]),
+      ),
       reading: sm.data?.reading ?? false,
       linksReading: sm.data?.links_reading ?? false,
       customerLinksReading: sm.data?.customer_links_reading ?? false,
@@ -458,6 +511,11 @@ export async function loadJobTakenOff(db: Db, jobId: string): Promise<{ kinds: M
 export interface JobSoldSummary {
   /** What was sold, all told (null while a proposal on it is being read, or none counts; with linesRefused, the part Koala knows). */
   total: number | null;
+  /**
+   * What the job comes to for the business: the customer's total (total), the rebates the rebate
+   * program pays the business, the sales tax, and the revenue (lib/proposals/rebates.ts).
+   */
+  money: JobMoney;
   /** The job's proposal's title or service, for the row. */
   title: string | null;
   /** No proposal on the job and the customer has accepted ones: the office chooses ("Choose the proposal"). */
@@ -494,6 +552,7 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
       for (const r of rows.data) {
         out.set(r.job_id, {
           total: r.sold_total,
+          money: jobMoney(r, r.lines_refused ?? null),
           title: r.title,
           toChoose: r.asks,
           reading: r.reading,
@@ -510,6 +569,56 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
     // The list shows the jobs without their ServiceMinder sale.
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Admin > Rebate programs: "Rebate lines from ServiceMinder"
+// ---------------------------------------------------------------------------
+
+export interface RebatePart {
+  /** The part's name as the choices are kept by (small letters, single spaces). */
+  key: string;
+  /** Its most usual spelling. */
+  name: string;
+  /** On how many proposals it takes money off. */
+  proposals: number;
+  /** The rule's answer: a part with "rebate" in its name (not "Sales") is paid by the program. */
+  defaultPaidBy: PaidBy;
+  /** The owner's saved choice, or null when the rule decides. */
+  choice: PaidBy | null;
+  /** What holds: the owner's choice, else the rule's answer. */
+  paidBy: PaidBy;
+}
+
+const paidBy = z.enum(['program', 'own']);
+const rebatePartRow = z.object({
+  part_key: z.string().min(1),
+  name: text,
+  proposals: z.coerce.number().int(),
+  default_paid_by: paidBy,
+  choice: paidBy.nullable().optional(),
+  paid_by: paidBy,
+});
+
+/**
+ * Each rebate or discount part Koala has seen on a ServiceMinder line that takes money off
+ * (serviceminder_rebate_parts; the owner and the office), by name with the part named "Sales" last,
+ * and who pays the rebates. A read that fails is said, never shown as an empty list.
+ */
+export async function loadRebateParts(db: Db): Promise<{ payer: string; parts: RebatePart[]; error: string | null }> {
+  const payer = await loadRebatePayer(db);
+  try {
+    const r = await db.from('serviceminder_rebate_parts').select('part_key, name, proposals, default_paid_by, choice, paid_by');
+    if (r.error) return { payer, parts: [], error: r.error.message };
+    const rows = z.array(rebatePartRow).safeParse(r.data ?? []);
+    if (!rows.success) return { payer, parts: [], error: 'Unexpected rebate data from the server.' };
+    const parts = rows.data
+      .map((x) => ({ key: x.part_key, name: x.name ?? x.part_key, proposals: x.proposals, defaultPaidBy: x.default_paid_by, choice: x.choice ?? null, paidBy: x.paid_by }))
+      .sort((a, b) => Number(a.key === 'sales') - Number(b.key === 'sales') || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+    return { payer, parts, error: null };
+  } catch (e) {
+    return { payer, parts: [], error: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 // ---------------------------------------------------------------------------
