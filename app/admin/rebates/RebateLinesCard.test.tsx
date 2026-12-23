@@ -146,6 +146,41 @@ describe('RebateLinesCard', () => {
     expect(html).toContain('name="payer"');
   });
 
+  it('with no line to choose for, the card never points at rows that are not there, nor asks for a choice there is none to make', () => {
+    for (const readOnly of [false, true]) {
+      const t = text(render({ parts: [], readOnly }));
+      expect(t).not.toContain('Each row below');
+      expect(t).not.toContain('which lines are which');
+      expect(t).not.toContain('The choice is for those lines only');
+      // What the card is for is still said, and so is what Koala does not do.
+      expect(t).toContain('Koala adds the rebates the program pays you to each job’s revenue on Jobs and on the job’s page.');
+      expect(t).toContain('Koala has not read a ServiceMinder proposal with a rebate or a discount line yet.');
+      expect(t).toContain('Koala does not track whether the program has paid you yet.');
+    }
+    // Nor above "The rebate lines did not load": there is no row below that either.
+    const failed = text(render({ parts: [], error: 'permission denied' }));
+    expect(failed).not.toContain('Each row below');
+    expect(failed).not.toContain('which lines are which');
+  });
+
+  it('with lines to choose for: the owner is asked to say which are which; the office, who saves nothing here, is told the owner does', () => {
+    const owner = text(render());
+    expect(owner).toContain('Tell it here which lines are which.');
+    expect(owner).toContain('Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.');
+    const office = text(render({ readOnly: true }));
+    expect(office).toContain('The owner says here which lines are which.');
+    expect(office).not.toContain('Tell it here');
+    expect(office).toContain('Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.');
+    // The owner, while the saved name could not be read (nothing can be saved yet): not asked to do what the card will not take.
+    const unread = text(render({ payer: 'the rebate program', payerError: 'timeout' }));
+    expect(unread).not.toContain('Tell it here');
+    expect(unread).toContain('This card is where you say which lines are which.');
+  });
+
+  it('says what a change order does: work added or taken off is never a rebate, a rebate taken back comes off', () => {
+    expect(text(render())).toContain('On a change order, work added or taken off is never counted as a rebate, and a rebate taken back comes off what the program pays.');
+  });
+
   it('a list that could not be read is said, never shown as empty', () => {
     const html = render({ parts: [], error: 'permission denied' });
     expect(text(html)).toContain('The rebate lines did not load: permission denied');

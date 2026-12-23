@@ -17,6 +17,9 @@
 // load") and the saved name of who pays (payerError). When the name could not be read, the card says
 // so, shows the lines it did load, and offers nothing to save: a save would put a stand-in name in
 // place of the one the owner typed.
+// The opening words follow what the card holds: "Tell it here which lines are which" and "Each row
+// below ..." are said only when there are rows (never above "has not read a proposal yet" or "did not
+// load"), and the office, who saves nothing here, reads "The owner says here which lines are which".
 import { Card, Field, Input, Tag } from '@/components/daymark';
 import { plural } from '@/lib/format';
 import type { RebatePart } from '@/lib/proposals/data';
@@ -83,6 +86,16 @@ export function RebateLinesCard({
   const payerKnown = payerError === null;
   // Nothing to save while the saved name is not known: the form would post a stand-in over it.
   const readOnly = mayNotSave || !payerKnown;
+  // Who says which lines are which, said only when there is a line to choose for: the owner is asked
+  // to; the office, who saves nothing here, is told the owner does; the owner while nothing can be
+  // saved (the name could not be read) is told what the card is for, not asked to use it.
+  const whoSays = !parts.length
+    ? null
+    : mayNotSave
+      ? 'The owner says here which lines are which.'
+      : payerKnown
+        ? 'Tell it here which lines are which.'
+        : 'This card is where you say which lines are which.';
   return (
     <Card aria-labelledby="rebate-lines-title" className="@container space-y-4">
       <div data-testid="rebate-lines">
@@ -91,11 +104,13 @@ export function RebateLinesCard({
         </h2>
         <p className="mt-1 text-[16px] font-medium text-ink-2">
           The customer pays the proposal’s total after rebates. When the rebate program pays you the rebate later, that money is part of what you earn on the job. A discount of your own is
-          not. Koala adds the rebates the program pays you to each job’s revenue on Jobs and on the job’s page. Tell it here which lines are which.
+          not. Koala adds the rebates the program pays you to each job’s revenue on Jobs and on the job’s page.{whoSays ? ` ${whoSays}` : ''}
         </p>
-        <p className="mt-1 text-[16px] font-medium text-ink-2">
-          Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.
-        </p>
+        {parts.length ? (
+          <p className="mt-1 text-[16px] font-medium text-ink-2">
+            Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.
+          </p>
+        ) : null}
       </div>
       {error ? <p className="text-[16px] font-semibold text-bad [overflow-wrap:anywhere]">{`The rebate lines did not load: ${error}`}</p> : null}
       {payerError !== null ? (
@@ -122,8 +137,8 @@ export function RebateLinesCard({
         )}
       </ActionForm>
       <p className="text-[15px] font-medium text-ink-2">
-        A line with “rebate” in its part’s name starts as paid by the program; a Sales line and any other discount start as your own. On a change order, work taken off is never counted as a
-        rebate, and a rebate taken back comes off what the program pays. Koala does not track whether the program has paid you yet.
+        A line with “rebate” in its part’s name starts as paid by the program; a Sales line and any other discount start as your own. On a change order, work added or taken off is never
+        counted as a rebate, and a rebate taken back comes off what the program pays. Koala does not track whether the program has paid you yet.
       </p>
     </Card>
   );
