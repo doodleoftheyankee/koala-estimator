@@ -54,7 +54,7 @@ export default async function RebatesPage() {
         </Banner>
       ) : null}
       {!error ? <RebatesEditor initial={toStored(settings)} readOnly={readOnly} /> : null}
-      <RebateLinesCard parts={lines.parts} payer={lines.payer} payerKnown={lines.payerKnown} readOnly={readOnly} error={lines.error} />
+      <RebateLinesCard parts={lines.parts} payer={lines.payer} payerError={lines.payerError} readOnly={readOnly} error={lines.error} />
     </main>
   );
 }

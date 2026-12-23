@@ -54,7 +54,9 @@ const LINES_NOT_OWNER = 'Only the owner can change which rebate lines the progra
  * choice saved before for a part that is not on the form is kept. A choice is taken only for a part
  * Koala has seen on a ServiceMinder line (serviceminder_rebate_parts, read again here) or one saved
  * before, and the name must be plain text: nothing posted to this action can fill the setting with
- * made-up parts or markup. Written with the signed-in user's client, so RLS applies (only the owner
+ * made-up parts or markup. The name is saved as the owner typed it; a form with no name (the page
+ * could not read the saved one, so it showed no name field) is refused, so the saved name is never
+ * replaced by a stand-in. Written with the signed-in user's client, so RLS applies (only the owner
  * writes a setting) and the audit trigger records the owner.
  */
 export async function saveRebateLines(_prev: ActionResult | null, fd: FormData): Promise<ActionResult> {

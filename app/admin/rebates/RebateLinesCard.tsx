@@ -8,10 +8,15 @@
 // named "Sales" and every other part is the business's own discount). The owner also names who pays
 // the rebates, as the app shows it. The owner saves; the office reads (and sees a choice that differs
 // from the rule marked as the owner's, not its own). Never shown to a crew.
+// Each row is a part with lines that take money off, and says on how many proposals it does: a part
+// of work that once carried a promotion is listed too, and the choice is for those lines only.
 // The lines under the part named "Sales" are one row, "Sales lines (your own discounts)"; once the
-// owner says the program pays them, the row drops those words and says what that counts.
-// When the saved name of who pays could not be read (payerKnown false), the card shows the reason and
-// offers nothing to save: a save would put a stand-in name in place of the one the owner typed.
+// owner says the program pays them, the row drops those words and says what that counts (and what it
+// does not: on a change order, a Sales line when there is Sales work it could be taking off).
+// The two things the card reads fail apart and are said apart: the list ("The rebate lines did not
+// load") and the saved name of who pays (payerError). When the name could not be read, the card says
+// so, shows the lines it did load, and offers nothing to save: a save would put a stand-in name in
+// place of the one the owner typed.
 import { Card, Field, Input, Tag } from '@/components/daymark';
 import { plural } from '@/lib/format';
 import type { RebatePart } from '@/lib/proposals/data';
@@ -30,7 +35,7 @@ function PartRow({ part, readOnly }: { part: RebatePart; readOnly: boolean }) {
       <legend className="float-left w-full">
         <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <span className="text-[17px] font-extrabold text-ink [overflow-wrap:anywhere]">{sales ? (part.paidBy === 'own' ? 'Sales lines (your own discounts)' : 'Sales lines') : part.name}</span>
-          <span className="text-[15px] font-medium text-ink-2">{`On ${plural(part.proposals, 'proposal')}`}</span>
+          <span className="text-[15px] font-medium text-ink-2">{`Takes money off on ${plural(part.proposals, 'proposal')}`}</span>
           {part.choice !== null && part.choice !== part.defaultPaidBy ? (
             <Tag tone="info" wrap>
               {readOnly ? 'The owner’s choice' : 'Your choice'}
@@ -40,7 +45,9 @@ function PartRow({ part, readOnly }: { part: RebatePart; readOnly: boolean }) {
         {sales ? (
           <span className="mt-0.5 block text-[15px] font-medium text-ink-2">
             Lines written under the part named Sales that take money off, such as a bonus or a coupon.
-            {part.paidBy === 'program' ? ' They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you.' : ''}
+            {part.paidBy === 'program'
+              ? ' They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you. On a change order, a Sales line that takes money off is counted only when the proposal has no Sales work it could be taking off.'
+              : ''}
           </span>
         ) : null}
       </legend>
@@ -61,17 +68,19 @@ function PartRow({ part, readOnly }: { part: RebatePart; readOnly: boolean }) {
 export function RebateLinesCard({
   parts,
   payer,
-  payerKnown,
+  payerError,
   readOnly: mayNotSave,
   error,
 }: {
   parts: RebatePart[];
   payer: string;
-  /** The saved name was read (or none is saved yet). False: `payer` is only a stand-in, never offered to save. */
-  payerKnown: boolean;
+  /** Why the saved name could not be read (null: it was read, or none is saved yet). With it, `payer` is only a stand-in, never offered to save. */
+  payerError: string | null;
   readOnly: boolean;
+  /** Why the list of rebate lines did not load (null: it did). */
   error: string | null;
 }) {
+  const payerKnown = payerError === null;
   // Nothing to save while the saved name is not known: the form would post a stand-in over it.
   const readOnly = mayNotSave || !payerKnown;
   return (
@@ -84,9 +93,16 @@ export function RebateLinesCard({
           The customer pays the proposal’s total after rebates. When the rebate program pays you the rebate later, that money is part of what you earn on the job. A discount of your own is
           not. Koala adds the rebates the program pays you to each job’s revenue on Jobs and on the job’s page. Tell it here which lines are which.
         </p>
+        <p className="mt-1 text-[16px] font-medium text-ink-2">
+          Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.
+        </p>
       </div>
       {error ? <p className="text-[16px] font-semibold text-bad [overflow-wrap:anywhere]">{`The rebate lines did not load: ${error}`}</p> : null}
-      {!payerKnown ? <p className="text-[16px] font-medium text-ink-2">Nothing can be saved here until it loads. Reload the page to try again.</p> : null}
+      {payerError !== null ? (
+        <p className="text-[16px] font-semibold text-bad [overflow-wrap:anywhere]" data-testid="rebate-name-unread">
+          {`The name of who pays you the rebates could not be read, so nothing can be saved here yet: ${payerError.replace(/[.\s]+$/, '')}. Reload the page to try again.${parts.length ? ' The lines below are as saved.' : ''}`}
+        </p>
+      ) : null}
       <ActionForm action={saveRebateLines} readOnly={readOnly} submitLabel="Save rebate lines">
         {payerKnown ? (
           <Field label="Who pays you the rebates" hint="This name shows beside the rebate amounts on Jobs and on each job’s page." className="max-w-md">

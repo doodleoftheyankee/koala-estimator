@@ -219,15 +219,20 @@ describe("the owner's choices (app_settings rebate_revenue)", () => {
     });
   });
 
-  it('a form that posts the fallback name never replaces the name the owner saved (the page could not read it and showed the fallback)', () => {
-    const saved = { payer: 'Energize Delaware', parts: {} };
-    expect(validateRebateChoices({ payer: 'the rebate program', 'part:r-30 rebate': 'own' }, saved, known)).toEqual({
+  it('a name the owner types is saved as typed, the generic "The rebate program" too: never "Saved" with the old name kept', () => {
+    const saved = parseRebateSettings({ payer: 'Energize Delaware', parts: {} });
+    // An owner whose rebates come from more than one program names none of them.
+    expect(validateRebateChoices({ payer: 'The rebate program' }, saved, ['sales'])).toEqual({ ok: true, value: { payer: 'The rebate program', parts: {} } });
+    expect(validateRebateChoices({ payer: 'THE REBATE PROGRAM', 'part:r-30 rebate': 'own' }, saved, known)).toEqual({
       ok: true,
-      value: { payer: 'Energize Delaware', parts: { 'r-30 rebate': 'own' } },
+      value: { payer: 'THE REBATE PROGRAM', parts: { 'r-30 rebate': 'own' } },
     });
-    expect(validateRebateChoices({ payer: 'The Rebate  Program' }, saved, known)).toMatchObject({ ok: true, value: { payer: 'Energize Delaware' } });
-    // With no name saved yet, the fallback is what there is.
     expect(validateRebateChoices({ payer: 'the rebate program' }, { payer: DEFAULT_PAYER, parts: {} }, known)).toMatchObject({ ok: true, value: { payer: 'the rebate program' } });
+  });
+
+  it('a form with no name field (the page could not read the saved name, so it shows none) is refused: nothing replaces the name the owner saved', () => {
+    const saved = parseRebateSettings({ payer: 'Energize Delaware', parts: {} });
+    expect(validateRebateChoices({ 'part:r-30 rebate': 'own' }, saved, known)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
   });
 });
 

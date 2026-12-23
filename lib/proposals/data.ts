@@ -654,26 +654,26 @@ const rebatePartRow = z.object({
 /**
  * Each rebate or discount part Koala has seen on a ServiceMinder line that takes money off
  * (serviceminder_rebate_parts; the owner and the office), by name with the part named "Sales" last,
- * and who pays the rebates. A read that fails is said, never shown as an empty list. payerKnown: the
- * name was read (or none is saved yet); when it was not, the name here is only the fallback, the error
- * says so, and the page must not offer it to save (it would replace the name the owner typed).
+ * and who pays the rebates. A read that fails is said, never shown as an empty list, and the two
+ * reads are kept apart: error is why the list did not load; payerError is why the saved name could
+ * not be read (null: it was read, or none is saved yet). With a payerError the name here is only the
+ * fallback, and the page must not offer it to save (it would replace the name the owner typed).
  */
-export async function loadRebateParts(db: Db): Promise<{ payer: string; payerKnown: boolean; parts: RebatePart[]; error: string | null }> {
+export async function loadRebateParts(db: Db): Promise<{ payer: string; payerError: string | null; parts: RebatePart[]; error: string | null }> {
   const name = await loadRebateName(db);
   const payer = name.payer;
-  const payerKnown = name.error === null;
-  const nameError = name.error === null ? null : `The name of who pays you the rebates could not be read: ${name.error}`;
+  const payerError = name.error;
   try {
     const r = await db.from('serviceminder_rebate_parts').select('part_key, name, proposals, default_paid_by, choice, paid_by');
-    if (r.error) return { payer, payerKnown, parts: [], error: r.error.message };
+    if (r.error) return { payer, payerError, parts: [], error: r.error.message };
     const rows = z.array(rebatePartRow).safeParse(r.data ?? []);
-    if (!rows.success) return { payer, payerKnown, parts: [], error: 'Unexpected rebate data from the server.' };
+    if (!rows.success) return { payer, payerError, parts: [], error: 'Unexpected rebate data from the server.' };
     const parts = rows.data
       .map((x) => ({ key: x.part_key, name: x.name ?? x.part_key, proposals: x.proposals, defaultPaidBy: x.default_paid_by, choice: x.choice ?? null, paidBy: x.paid_by }))
       .sort((a, b) => Number(a.key === 'sales') - Number(b.key === 'sales') || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
-    return { payer, payerKnown, parts, error: nameError };
+    return { payer, payerError, parts, error: null };
   } catch (e) {
-    return { payer, payerKnown, parts: [], error: e instanceof Error ? e.message : String(e) };
+    return { payer, payerError, parts: [], error: e instanceof Error ? e.message : String(e) };
   }
 }
 

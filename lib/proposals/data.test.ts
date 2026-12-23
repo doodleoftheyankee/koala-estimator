@@ -421,7 +421,7 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
     });
     expect(await loadRebateParts(db as never)).toEqual({
       payer: 'Energize Delaware',
-      payerKnown: true,
+      payerError: null,
       parts: [
         { key: 'air seal rebate', name: 'Air Seal Rebate', proposals: 3, defaultPaidBy: 'program', choice: null, paidBy: 'program' },
         { key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, defaultPaidBy: 'program', choice: 'own', paidBy: 'own' },
@@ -433,15 +433,21 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
   });
 
   it('with nothing read yet: no line, the default payer; a failed read is said', async () => {
-    expect(await loadRebateParts(fakeDb({}) as never)).toEqual({ payer: 'the rebate program', payerKnown: true, parts: [], error: null });
+    expect(await loadRebateParts(fakeDb({}) as never)).toEqual({ payer: 'the rebate program', payerError: null, parts: [], error: null });
     const failing = { from: (t: string) => (t === 'app_settings' ? fakeDb({}).from(t) : { select: async () => ({ data: null, error: { message: 'permission denied' } }) }) };
-    expect(await loadRebateParts(failing as never)).toEqual({ payer: 'the rebate program', payerKnown: true, parts: [], error: 'permission denied' });
+    expect(await loadRebateParts(failing as never)).toEqual({ payer: 'the rebate program', payerError: null, parts: [], error: 'permission denied' });
   });
 
-  it("when the name of who pays could not be read, says so: the page must not offer the fallback name to save over the owner's", async () => {
+  it("when only the name of who pays could not be read, says so apart from the list: the page must not offer the fallback name to save over the owner's", async () => {
     const parts = [{ part_key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, default_paid_by: 'program', choice: null, paid_by: 'program' }];
     const out = await loadRebateParts(fakeDb({ serviceminder_rebate_parts: parts }, {}, { app_settings: 'timeout' }) as never);
-    expect(out).toMatchObject({ payer: 'the rebate program', payerKnown: false, error: 'The name of who pays you the rebates could not be read: timeout' });
+    // The list loaded: its own error is none. The name's failure is kept apart (the card says each in its own words).
+    expect(out).toMatchObject({ payer: 'the rebate program', payerError: 'timeout', error: null });
     expect(out.parts.map((p) => p.key)).toEqual(['r-30 rebate']);
+  });
+
+  it('when the name and the list both could not be read, both reasons are kept', async () => {
+    const failing = { from: (t: string) => (t === 'app_settings' ? fakeDb({}, {}, { app_settings: 'timeout' }).from(t) : { select: async () => ({ data: null, error: { message: 'permission denied' } }) }) };
+    expect(await loadRebateParts(failing as never)).toEqual({ payer: 'the rebate program', payerError: 'timeout', parts: [], error: 'permission denied' });
   });
 });

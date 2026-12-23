@@ -134,9 +134,17 @@ describe('saving the rebate lines from ServiceMinder', () => {
     expect(state.writes).toBe(0);
   });
 
-  it("a form that posts the stand-in name (the page could not read the saved one) never replaces the owner's name", async () => {
-    expect(await saveRebateLines(null, lines({ payer: 'the rebate program', 'part:r-30 rebate': 'own' }))).toMatchObject({ ok: true });
-    expect(state.written[0]).toMatchObject({ value: { payer: 'Energize Delaware', parts: { 'r-30 rebate': 'own' } } });
+  it('the owner types the generic name "The rebate program" over a saved one: it is saved as typed, never "Saved" with the old name kept', async () => {
+    const r = await saveRebateLines(null, lines({ payer: 'The rebate program', 'part:r-30 rebate': 'own' }));
+    expect(r).toMatchObject({ ok: true, message: 'Saved. Job revenue on Jobs and on each job follows these choices from now on.' });
+    expect(state.written[0]).toMatchObject({ value: { payer: 'The rebate program', parts: { 'r-30 rebate': 'own' } } });
+  });
+
+  it("a form with no name field (the page could not read the saved name, so it offers none to save) is refused: the owner's name is never replaced", async () => {
+    const fd = lines({ 'part:r-30 rebate': 'own' });
+    fd.delete('payer');
+    expect(await saveRebateLines(null, fd)).toMatchObject({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
+    expect(state.writes).toBe(0);
   });
 
   it('a name left empty, or a choice that is neither: said, nothing written', async () => {

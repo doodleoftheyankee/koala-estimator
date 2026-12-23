@@ -24,9 +24,9 @@ const PARTS = [
   part('veteran discount', 'Veteran Discount', 1, 'own'),
   part('sales', 'Sales', 4, 'own'),
 ];
-const render = (over: { parts?: RebatePart[]; payer?: string; payerKnown?: boolean; readOnly?: boolean; error?: string | null } = {}) =>
+const render = (over: { parts?: RebatePart[]; payer?: string; payerError?: string | null; readOnly?: boolean; error?: string | null } = {}) =>
   renderToStaticMarkup(
-    <RebateLinesCard parts={over.parts ?? PARTS} payer={over.payer ?? 'Energize Delaware'} payerKnown={over.payerKnown ?? true} readOnly={over.readOnly ?? false} error={over.error ?? null} />,
+    <RebateLinesCard parts={over.parts ?? PARTS} payer={over.payer ?? 'Energize Delaware'} payerError={over.payerError ?? null} readOnly={over.readOnly ?? false} error={over.error ?? null} />,
   );
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ');
 /** One part's block (its fieldset). */
@@ -39,7 +39,7 @@ describe('RebateLinesCard', () => {
     expect(text(html)).toContain('Rebate lines from ServiceMinder');
     const air = rowOf(html, 'air seal rebate');
     expect(text(air)).toContain('Air Seal Rebate');
-    expect(text(air)).toContain('On 3 proposals');
+    expect(text(air)).toContain('Takes money off on 3 proposals');
     expect(text(air)).toContain('The program pays us this');
     expect(text(air)).toContain('Our own discount');
     expect(air).toContain('name="part:air seal rebate"');
@@ -47,7 +47,17 @@ describe('RebateLinesCard', () => {
     expect(checked(air, 'own')).toBe(false);
     // A discount part: our own discount by the rule.
     expect(checked(rowOf(html, 'veteran discount'), 'own')).toBe(true);
-    expect(text(rowOf(html, 'veteran discount'))).toContain('On 1 proposal');
+    expect(text(rowOf(html, 'veteran discount'))).toContain('Takes money off on 1 proposal');
+  });
+
+  it('a part of work that once carried a discount: the row says it is about the lines that take money off, and so does the card', () => {
+    // "Fiberglass" is on most proposals as work; on one, a promotion was written under it.
+    const html = render({ parts: [...PARTS, part('fiberglass', 'Fiberglass', 1, 'own')] });
+    const row = text(rowOf(html, 'fiberglass'));
+    expect(row).toContain('Fiberglass');
+    expect(row).toContain('Takes money off on 1 proposal');
+    expect(row).not.toMatch(/(^| )On 1 proposal/);
+    expect(text(html)).toContain('Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.');
   });
 
   it("shows the owner's own choice, and says it is theirs", () => {
@@ -78,22 +88,33 @@ describe('RebateLinesCard', () => {
     expect(sales).toContain('Sales lines');
     expect(sales).not.toContain('your own discounts');
     expect(sales).toContain('Your choice');
-    expect(sales).toContain('Lines written under the part named Sales that take money off, such as a bonus or a coupon. They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you.');
+    expect(sales).toContain(
+      'Lines written under the part named Sales that take money off, such as a bonus or a coupon. They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you. On a change order, a Sales line that takes money off is counted only when the proposal has no Sales work it could be taking off.',
+    );
     expect(checked(rowOf(render({ parts: flipped }), 'sales'), 'program')).toBe(true);
     // Left as the business's own: the row says so, and no more.
     expect(text(rowOf(render(), 'sales'))).not.toContain('They are set as paid by the program');
   });
 
-  it("when the name of who pays could not be read: the reason, no name field holding a stand-in name, and no Save (a save would replace the owner's name)", () => {
-    const html = render({ payer: 'the rebate program', payerKnown: false, error: 'The name of who pays you the rebates could not be read: timeout' });
-    expect(text(html)).toContain('The rebate lines did not load: The name of who pays you the rebates could not be read: timeout');
-    expect(text(html)).toContain('Nothing can be saved here until it loads. Reload the page to try again.');
+  it("when only the name of who pays could not be read: said as that, never as the lines not loading; no name field holding a stand-in name, and no Save (a save would replace the owner's name)", () => {
+    const html = render({ payer: 'the rebate program', payerError: 'timeout' });
+    const t = text(html);
+    expect(t).toContain('The name of who pays you the rebates could not be read, so nothing can be saved here yet: timeout. Reload the page to try again. The lines below are as saved.');
+    // The lines did load and are shown: the card never says they did not.
+    expect(t).not.toContain('The rebate lines did not load');
+    expect(t).not.toContain('Nothing can be saved here until it loads');
     expect(html).not.toContain('name="payer"');
     expect(html).not.toContain('the rebate program"');
     expect(html).not.toContain('Save rebate lines');
     expect(html).toMatch(/<fieldset[^>]*disabled=""/);
-    // The parts that did load are still shown, to read.
-    expect(text(rowOf(html, 'air seal rebate'))).toContain('On 3 proposals');
+    expect(text(rowOf(html, 'air seal rebate'))).toContain('Takes money off on 3 proposals');
+  });
+
+  it('when the name and the list both could not be read: each said in its own sentence', () => {
+    const t = text(render({ payer: 'the rebate program', parts: [], payerError: 'timeout.', error: 'permission denied' }));
+    expect(t).toContain('The rebate lines did not load: permission denied');
+    expect(t).toContain('The name of who pays you the rebates could not be read, so nothing can be saved here yet: timeout. Reload the page to try again.');
+    expect(t).not.toContain('The lines below are as saved');
   });
 
   it('has a short field for who pays the rebates, holding the name saved (this franchise\'s is seeded by the migration)', () => {

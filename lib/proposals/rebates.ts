@@ -82,9 +82,10 @@ export type RebateChoices = { ok: true; value: RebateSettings } | { ok: false; e
  * (nobody can fill the setting with made-up parts). A choice saved before for a part that is not on
  * the form is kept: a part Koala no longer sees on any proposal keeps the owner's answer for when it
  * comes back.
- * The name: plain text with at least one letter or digit. A form that posts the fallback name while
- * another is saved keeps the saved one: the page shows the fallback only when it could not read the
- * name, and a save of that page must never replace what the owner typed.
+ * The name: plain text with at least one letter or digit, saved as the owner typed it (a generic one
+ * too: an owner paid by more than one program may want "The rebate program"). A form with no name is
+ * refused: when the page could not read the saved name it shows no name field and no Save, so a
+ * stand-in name is never posted over what the owner typed.
  */
 export function validateRebateChoices(form: Record<string, string>, saved: RebateSettings, known: readonly string[]): RebateChoices {
   const raw = typeof form.payer === 'string' ? form.payer : '';
@@ -93,7 +94,6 @@ export function validateRebateChoices(form: Record<string, string>, saved: Rebat
   if (!typed) return { ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' };
   if (typed.length > PAYER_MAX) return { ok: false, error: `Keep the name of who pays the rebates to ${PAYER_MAX} characters or fewer.` };
   if (!HAS_LETTER_OR_DIGIT.test(typed)) return { ok: false, error: 'Type who pays you the rebates: a name with at least one letter or number.' };
-  const payer = typed.toLowerCase() === DEFAULT_PAYER.toLowerCase() && saved.payer !== DEFAULT_PAYER ? saved.payer : typed;
   const allowed = new Set([...known.map(partKey), ...Object.keys(saved.parts)]);
   const parts: Record<string, PaidBy> = { ...saved.parts };
   for (const [field, choice] of Object.entries(form)) {
@@ -106,7 +106,7 @@ export function validateRebateChoices(form: Record<string, string>, saved: Rebat
   if (Object.keys(parts).length > MAX_CHOICES) {
     return { ok: false, error: `There are more than ${MAX_CHOICES} saved choices. Tell whoever set Koala up: this list should never be that long.` };
   }
-  return { ok: true, value: { payer, parts: Object.fromEntries(Object.entries(parts).sort(([a], [b]) => a.localeCompare(b))) } };
+  return { ok: true, value: { payer: typed, parts: Object.fromEntries(Object.entries(parts).sort(([a], [b]) => a.localeCompare(b))) } };
 }
 
 // ---------------------------------------------------------------------------
