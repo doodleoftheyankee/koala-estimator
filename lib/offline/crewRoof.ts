@@ -101,7 +101,9 @@ export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: b
     if (typeof navigator === 'undefined' || !navigator.onLine) return;
     const saved = await getSavedRoof(ownerId, jobId);
     const have = haveStamp(saved);
-    if (opts.ensure && saved?.state !== 'done') {
+    // "Looking up" shows only where a lookup may be starting: nothing kept yet, or Try again. A job
+    // whose last answer is kept (a failure, an address missing) keeps saying that while it is checked again.
+    if (opts.ensure && (saved === null || opts.retry === true)) {
       looking.add(jobId);
       emit();
     }
