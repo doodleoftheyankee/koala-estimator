@@ -154,7 +154,8 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     const r = await est.c.request.post(BASE + '/api/roof', { data: { address: addressOf(1) } });
     check(r.ok(), `the estimator's lookup of ${addressOf(1)} answers ${r.status()}`);
   }
-  const savedLookup = sql(`select id from roof_lookups where status = 'done' and address_key = '12 elkton rd newark de 19711' order by created_at desc limit 1`);
+  // The newest finished lookup of the house: looked up by its address, or matched to it by Google.
+  const savedLookup = sql(`select id from roof_lookups where status = 'done' and (address_key = '12 elkton rd newark de 19711' or matched_key = '12 elkton rd newark de 19711') order by created_at desc limit 1`);
   check(/^[0-9a-f-]{36}$/.test(savedLookup), 'a finished lookup of that house is saved');
   const paidBeforeSheets = paid().length;
   check(paidBeforeSheets - before <= 1, 'at most one paid lookup for it');

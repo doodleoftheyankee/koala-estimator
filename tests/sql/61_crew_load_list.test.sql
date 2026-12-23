@@ -202,7 +202,11 @@ end $$;
 select set_config('request.jwt.claim.sub', '', false);
 set role anon;
 do $$ begin
-  assert (select count(*) from crew_job_view) = 0, 'the public reads no crew job, no notes';
+  -- No row, or no right on the view at all (20261210000001 took the public's, and 20261224000001 keeps it so).
+  begin
+    assert (select count(*) from crew_job_view) = 0, 'the public reads no crew job, no notes';
+  exception when insufficient_privilege then null;
+  end;
   assert (select count(*) from app_settings) = 0, 'and no setting, the load list included';
   assert (select count(*) from jobs) = 0, 'and no job';
 end $$;

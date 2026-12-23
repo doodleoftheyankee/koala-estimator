@@ -8,3 +8,6 @@
 \ir ../../supabase/migrations/20261205000001_booked_jobs.sql
 \ir ../../supabase/migrations/20261205000002_visit_links.sql
 \ir ../../supabase/migrations/20261206000001_serviceminder_sync.sql
+-- And the crew app for every role (20261224000001): the crew views are its definitions now (an estimator
+-- reads them, to look only), with the roof lookup a job shows. Idempotent too.
+\ir ../../supabase/migrations/20261224000001_crew_app_roof_sheet.sql

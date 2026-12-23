@@ -514,6 +514,8 @@ create function pg_temp.pr_state() returns text language sql as $$
 $$;
 select set_config('pr.before', pg_temp.pr_state(), false);
 \ir ../../supabase/migrations/20261210000001_serviceminder_proposals_fixes.sql
+-- The crew views are the crew app migration's now (an estimator reads them): a release runs it after the fixes.
+\ir ../../supabase/migrations/20261224000001_crew_app_roof_sheet.sql
 do $$ begin
   assert pg_temp.pr_state() = current_setting('pr.before'), 'running the migration again changes nothing (columns, grants, RLS, policies, functions, rows, audit log)';
   assert pg_temp.rows_md5() = current_setting('pr.rows'), 'no quote, appointment, job or booking changed (md5 of every row)';
