@@ -59,6 +59,9 @@ The rule, until the owner says otherwise:
   part is not "Sales", is paid by the program: "Air Seal Rebate", "R-30 Rebate".
 - **Every other line that takes money off is the business's own discount**: a line under "Sales" (a
   bonus, a coupon), a discount, a "20% Reduction".
+- One exception to the first: a part whose **name says it is a fee** (the word "fee" or "fees", as
+  in "Rebate Paperwork Fee") is a charge of the business's, not a rebate, though "rebate" is in its
+  name. A line that takes money off under it is a fee waived: the business's own.
 
 On a change order, each line is read with the other proposals counted with it: the proposal it
 changes, the proposals bundled with that one, their other change orders, and the job's other
@@ -83,11 +86,22 @@ proposal when the office added one ("Also accepted").
   and nothing else. A rebate part is not a part of work even when the proposal also has a line
   adding some of the rebate back under it.
 - A line that **adds money** is a rebate taken back only when there is a rebate to take back:
-  - Under a part with "rebate" in its name: when the part holds money alone there. "Air Seal Rebate"
-    at +900.00, where the proposal has "Air Seal Rebate" at -900.00, takes 900.00 off what the
-    program pays. A "Rebate Paperwork Fee" at +50.00 that a change order adds is a fee: it changes
-    what the customer pays and nothing else, and so does a later change order's line that takes the
-    fee off again.
+  - Under a part with "rebate" in its name that the program pays (by the rule, or because the owner
+    said so): when the part holds money alone there, or when a rebate was given among those
+    proposals under any part the program pays and none of them (one that is no change order) prices
+    this part as work. "Air Seal Rebate" at +900.00, where the proposal has "Air Seal Rebate" at
+    -900.00, takes 900.00 off what the program pays. So does a line under a part of its own,
+    "Rebate Reversal" at +900.00, and a line under another rebate's part, "Attic Rebate" at
+    +1,100.00 where the proposal gave "R-30 Rebate" at -1,100.00. With no rebate given among those
+    proposals there is nothing to take back, and the line is a charge. A part the proposal itself
+    prices as a charge ("Rebate Processing" at +75.00 on the proposal) is a charge on the change
+    order too.
+  - A "Rebate Paperwork Fee" at +50.00 that a change order adds is a fee, because its name says so:
+    it changes what the customer pays and nothing else, and so does a later change order's line
+    that takes the fee off again.
+  - Each part with "rebate" in its name that a change order adds money under this way is a row on
+    the owner's card, where the owner says which it is: "This takes a rebate back" or "This is a
+    fee we charge".
   - Under a part the owner set to "The program pays us this" that has no "rebate" in its name: when
     the part holds money alone there (a "Program Incentive" at +200.00, where the proposal or an
     earlier change order gave "Program Incentive" at -500.00, takes 200.00 back); or, for a part of
@@ -148,6 +162,22 @@ is counted only when the proposal has no Sales work it could be taking off). Eac
 - **The program pays us this**: the line is added to the job's revenue.
 - **Our own discount**: it is not.
 
+The card also lists each part with "rebate" in its name that no line takes money off under, but a
+change order adds money under: "Rebate Reversal, Adds money on 2 change orders". Such a line is
+either a rebate taken back under a part of its own or a fee the business charges, and only the owner
+can tell which. The row's choice reads:
+
+- **This takes a rebate back**: the line comes off what the program pays for the job (when the job
+  has a rebate to take back).
+- **This is a fee we charge**: the line changes what the customer pays and nothing else.
+
+It starts as "This takes a rebate back", or as "This is a fee we charge" when the part's name says
+it is a fee. When the card holds rows of both kinds, it says which is which: a row that says "Takes
+money off" and a row that says "Adds money". The answer is kept for the part, like every row's:
+should a line later take money off under it, the row then reads "Takes money off", with "The
+program pays us this" chosen where the owner had said it takes a rebate back and "Our own discount"
+where the owner had said it is a fee.
+
 The rule's answer is chosen until the owner saves another. A choice that differs from the rule is
 marked "Your choice" for the owner and "The owner's choice" for the office; a choice that is the same
 as the rule carries no mark.
@@ -175,7 +205,9 @@ refused) sits under the button when there is no room for a sentence beside it.
   Under the sold price, a small summary: Customer pays / Energize Delaware pays / Job revenue. The
   summary is hidden when the program pays nothing (revenue is the customer's total).
 - **A job's page, Costs**: Revenue and Gross margin use the job's revenue, with "Includes $2,800 that
-  Energize Delaware pays." under them. Where the price carries sales tax, the card also says how
+  Energize Delaware pays." under them. The revenue shows its cents when it has any ("$6,109.75"), so
+  it is the "Job revenue" of the Sold card and the Jobs figures to the cent, and the card's total
+  cost plus its margin add up to it. Where the price carries sales tax, the card also says how
   much it leaves out ("Sales tax of $24.50 in the customer's price is left out: tax is not
   revenue."), so the customer's total, plus what the program pays, less the tax, is the revenue it
   shows.
@@ -229,12 +261,15 @@ refused) sits under the button when there is no room for a sentence beside it.
   has Sales work (it could be that work taken off), and a bonus taken back only in part, in other
   words and at another amount than the bonus itself, is not read as taken back. Write a program
   rebate under a rebate part in ServiceMinder and none of this applies.
-- **A rebate taken back under another part than the one that gave it.** A change order's line that
-  adds money under a rebate part takes a rebate back only when that same part gave a rebate
-  somewhere on the job (it is not matched to one line: what the program pays is added up for
-  everything counted on the job). A rebate given under "Air Seal Rebate" and taken back under a
-  part that never gave one reads as a fee added, and the program's amount stays too high. Take a
-  rebate back under the part that gave it.
+- **A charge with "rebate" in its name that does not say "fee".** A change order's line that adds
+  money under a part with "rebate" in its name starts as a rebate taken back whenever the job has a
+  rebate to take back (it is not matched to one line: what the program pays is added up for
+  everything counted on the job). So a charge written under "Rebate Processing" on a change order
+  takes that much off what the program pays, until the owner sets that part to "This is a fee we
+  charge" on the card. Only the word "fee" (or "fees") in the name makes a part start as a fee.
+- **A rebate taken back under a part with no "rebate" in its name.** A change order's line that adds
+  money under "Program Adjustment" is work or a charge added. The rule reads the part's name, and
+  such a part is not on the card. Take a rebate back under a part with "rebate" in its name.
 - **Change orders written out of order.** When a part is on change orders only, the one with the
   lowest ServiceMinder number says what the part is: money alone (it takes money off) or work (it
   adds money). A rebate first written as a line that adds money, and only later given, is read as
@@ -244,22 +279,28 @@ refused) sits under the button when there is no room for a sentence beside it.
 
 One place reads which lines are rebates the program pays, and adds them up: the database.
 
-- `supabase/migrations/20261223000001_rebate_revenue.sql`
-  - `serviceminder_rebate_line_reads` (server only): the rule, line by line. A change order's lines
-    are read with the proposals it is read with: its family (`family`: what a proposal hangs on,
-    followed up through change orders and bundles) and everything in scope on a job it is listed on
-    (`serviceminder_job_tree`), so a job's two proposals read each other's work and rebates.
-  - `serviceminder_job_revenue` (owner and office): one row a job, beside `serviceminder_job_summary`
-    and under its rules: `sold_total` (read from the summary itself), `program_rebates`, `sales_tax`,
-    `revenue`. What the program pays is added up for everything counted on a job and never goes
-    below zero for the jobs read together (a job alone, or the jobs tied by a proposal that hangs on
-    one and is counted on the other). The Jobs list and the job page read the same row, so they
-    agree to the cent. It is a
-    view of its own, not new columns on the summary: Postgres lets no older migration take a column
-    back off a view, so adding columns there would stop the earlier proposals migration from running
-    again (the release rehearsal and the tests run it again), and nothing production has is altered.
-  - `serviceminder_rebate_lines` (owner and office): the lines for the job page's tags.
-  - `serviceminder_rebate_parts` (owner and office): the owner's list.
+- `supabase/migrations/20261223000001_rebate_revenue.sql`. The four reads are database functions,
+  not views (see "Speed" below for why):
+  - `serviceminder_rebate_line_reads(proposals)` (server only): the rule, line by line, for the
+    proposals asked for (null: every proposal). A change order's lines are read with the proposals
+    it is read with: its family (what a proposal hangs on, followed up through change orders and
+    bundles) and everything in scope on a job it is listed on (`serviceminder_job_tree`), so a job's
+    two proposals read each other's work and rebates. Any other proposal's lines read by themselves.
+  - `serviceminder_job_revenue(jobs)` (owner and office): one row for each job asked for, beside
+    `serviceminder_job_summary` and under its rules: `sold_total` (read from the summary itself),
+    `program_rebates`, `sales_tax`, `revenue`. What the program pays is added up for everything
+    counted on a job and never goes below zero for the jobs read together (a job alone, or the jobs
+    tied by a proposal that hangs on one and is counted on the other). The Jobs list and the job
+    page call the same function, so they agree to the cent. It stands beside the summary rather
+    than adding columns to it: Postgres lets no older migration take a column back off a view, so
+    adding columns there would stop the earlier proposals migration from running again (the release
+    rehearsal and the tests run it again), and nothing production has is altered.
+  - `serviceminder_rebate_lines(proposals)` (owner and office): the lines for the job page's tags.
+  - `serviceminder_rebate_parts()` (owner and office): the owner's list, with `adds_only` for a part
+    listed because a change order adds money under it.
+  - The three the app calls run as their owner and say themselves who reads: the owner and the
+    office get rows, anyone else signed in gets none, the public cannot call them. All four are
+    marked `stable` (they can write nothing).
   - `app_settings` key `rebate_revenue`: `{"payer": "Energize Delaware", "parts": {"<part name in
     small letters>": "program" | "own"}}`. The owner writes it and the office reads it. A crew does
     not read it, and neither does an estimator: the policy `app_settings_rebate_revenue_read`
@@ -268,23 +309,55 @@ One place reads which lines are rebates the program pays, and adds them up: the 
 - `lib/proposals/rebates.ts`: what the screens work out from those numbers (when a total is known,
   the summary's rows, the Costs card's revenue) and the owner's form.
 - Tests: `tests/sql/9k_rebate_revenue.test.sql` (the rule, the sums and who reads and writes what),
-  `lib/proposals/rebates.test.ts`, `app/jobs/[id]/SoldCard.test.tsx`, `app/jobs/[id]/CostsCard.test.tsx`,
+  `tests/sql/9l_rebate_revenue_speed.test.sql` (every read under 2 seconds with 5,000 proposals),
+  `lib/proposals/rebates.test.ts`, `lib/proposals/data.test.ts`, `app/jobs/[id]/SoldCard.test.tsx`, `app/jobs/[id]/CostsCard.test.tsx`,
   `app/jobs/page.test.tsx`, `app/admin/rebates/RebateLinesCard.test.tsx`, and the "rebate revenue"
   step of `tests/e2e/run.mjs`.
 
 Release order: apply the migration before the app code goes live. The migration only adds (a setting
-row, one policy on that row, two functions, five views), so the code on main runs the same with it
-applied. The new code reads the new views. Should the code go live first, nothing breaks: Jobs keeps
+row, one policy on that row, six functions), so the code on main runs the same with it applied. The
+new code calls the new functions. Should the code go live first, nothing breaks: Jobs keeps
 each ServiceMinder price and counts what the customers pay, the job's page keeps its proposals and
 says the revenue could not be read, the Costs card shows "Not read", and the customer's printed
 proposal (`/jobs/[id]/proposal`) prints as before, since it never asks for the revenue.
 
-Speed: `serviceminder_job_revenue` reads every counted line and every live job's proposals to answer
-for one job, since a change order's rebate may be counted on another job and its lines are read with
-everything counted on its job. Measured on a scratch database with 800 jobs, 1,600 proposals and
-11,200 lines, with Postgres's settings at their defaults: one job's row took about 0.25 seconds, all
-800 rows 0.2 to 0.25 seconds, and one job's tagged lines about 0.15 seconds. The job page and Jobs
-pay that; the printed proposal does not. It has not been measured on the production database. If it
-is slow there, the first thing to try is Postgres's `jit` setting off for the API's database role (an
-earlier shape of this view spent most of its time compiling its query plan); the next is to keep the
-per-proposal amounts in a table of their own, filled when proposals are saved.
+## Speed
+
+The reads are functions for two reasons, both found by timing them with a few thousand proposals in
+the database (the fourth review).
+
+- **Each reads only what it is asked about.** A job's revenue reads the proposals counted on that
+  job and on the jobs read together with it, and the proposals their change orders are read with.
+  The lines of every other proposal Koala holds (every open, declined and old one ServiceMinder
+  lists) are never touched. The first shape, views, read every line Koala held to answer for one
+  job.
+- **Each carries `jit = off`.** Postgres compiles the plan of a query before running it ("jit")
+  once its cost estimate passes a threshold. For these queries that compile took 13 to 17 seconds,
+  where the query itself runs in well under one; the threshold was crossed between 3,000 and 4,000
+  proposals. That is past the 8 seconds the API allows a signed-in user, so Jobs lost its rebate
+  amounts, the job page said the revenue could not be read, and the owner's list did not load. A
+  view cannot carry a setting; a function can, so the setting travels with the migration and does
+  not depend on how the production database is configured.
+
+Measured on a scratch database with 300 jobs (half with a change order), as the owner, with
+Postgres's settings at their defaults (jit on): the views with 4,150 proposals and 48,300 lines, the
+functions with 5,150 proposals and 60,300 lines.
+
+| Read | Views (before) | Functions (now) |
+|---|---|---|
+| Jobs: the revenue of 200 jobs | 16 s | 0.13 s |
+| A job's page: its revenue | 17 s | 0.08 s |
+| A job's page: its rebate lines | 8 s | 0.03 s |
+| Admin > Rebate programs: the owner's list | 8 s | 0.3 to 0.5 s |
+
+The owner's list is the one read that still looks at every proposal (it lists every part ever
+seen); it grows with the number of proposals, about 0.1 second for each 1,000 on that machine.
+`tests/sql/9l_rebate_revenue_speed.test.sql` builds that database and fails if any of the four takes
+2 seconds.
+
+It has not been measured on the production database (nothing here reads production). After the
+migration is applied there, and before the app code goes live, time one call of each as the owner:
+`select count(*) from serviceminder_job_revenue((select array_agg(job_id) from serviceminder_job_summary));`
+and `select count(*) from serviceminder_rebate_parts();`. Each should answer in about a second or
+less. If the owner's list ever grows slow, the next step is to keep each part's count in a table of
+its own, filled when proposals are saved.

@@ -6638,7 +6638,7 @@ step("proposals: the owner sees what was sold on the job: every line, rebates as
 // business's own discount). The owner says which lines the program pays on Admin > Rebate programs.
 /** Where the screenshots for the owner go (made-up data only), beside the run's own. */
 const REBATE_SHOTS = (process.env.REBATE_SHOTS ?? SHOTS).replace(/\/?$/, '/');
-const jobMoneyNow = (job) => psql(`select sold_total || '|' || program_rebates || '|' || sales_tax || '|' || revenue from serviceminder_job_revenue where job_id = '${job}'`);
+const jobMoneyNow = (job) => psql(`select sold_total || '|' || program_rebates || '|' || sales_tax || '|' || revenue from serviceminder_job_revenue(array['${job}']::uuid[])`);
 step("rebate revenue: the job page and Jobs count what Energize Delaware pays on top of the customer's 4,510.00; the owner says which lines the program pays");
 {
   const job = jobOf('90006');
@@ -6759,7 +6759,7 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   {
     psql('create table e2e_lines_set_aside as select proposal_id, line_no from serviceminder_proposal_lines where line_total < 0 and counted');
     psql('update serviceminder_proposal_lines l set counted = false from e2e_lines_set_aside x where x.proposal_id = l.proposal_id and x.line_no = l.line_no');
-    check(psql('select count(*) from serviceminder_rebate_parts') === '0', 'no rebate or discount line is left to list');
+    check(psql('select count(*) from serviceminder_rebate_parts()') === '0', 'no rebate or discount line is left to list');
     for (const [who, pg, card] of [['the owner', ap, lines], ['the office', of, ofLines]]) {
       await pg.reload();
       await card.waitFor();
@@ -7026,9 +7026,28 @@ step("proposals: the crew sees the scope on its phone at the customer's prices, 
   await cpg.emulateMedia({ colorScheme: 'light' });
   await cpg.getByRole('button', { name: 'Back to jobs', exact: true }).click();
   const rest = (path, sub) => fetch(`http://localhost:${process.env.MOCK_PORT}/rest/v1/${path}`, { headers: { apikey: 'anon', Authorization: `Bearer ${sign({ sub, role: 'authenticated', aud: 'authenticated' })}` } });
-  for (const t of ['serviceminder_proposals', 'serviceminder_proposal_lines', 'serviceminder_proposal_urls', 'serviceminder_job_listed', 'serviceminder_job_offers', 'serviceminder_job_summary', 'serviceminder_job_revenue', 'serviceminder_rebate_lines', 'serviceminder_rebate_parts', 'app_settings?key=eq.rebate_revenue&']) {
+  for (const t of ['serviceminder_proposals', 'serviceminder_proposal_lines', 'serviceminder_proposal_urls', 'serviceminder_job_listed', 'serviceminder_job_offers', 'serviceminder_job_summary', 'app_settings?key=eq.rebate_revenue&']) {
     const r = await rest(t.includes('?') ? `${t}select=*` : `${t}?select=*`, CREW.id);
     check(r.ok && JSON.stringify(await r.json()) === '[]', `a crew member reads nothing of ${t} through the API`);
+  }
+  // What the business earns is read through three database functions. A crew member who calls them
+  // through the API gets no row; the office gets its rows; nobody signed out can call them.
+  const call = (fn, args, sub) =>
+    fetch(`http://localhost:${process.env.MOCK_PORT}/rest/v1/rpc/${fn}`, {
+      method: 'POST',
+      headers: { apikey: 'anon', 'Content-Type': 'application/json', ...(sub ? { Authorization: `Bearer ${sign({ sub, role: 'authenticated', aud: 'authenticated' })}` } : {}) },
+      body: JSON.stringify(args),
+    });
+  for (const [fn, args] of [
+    ['serviceminder_job_revenue', { p_jobs: [jobOf('90006')] }],
+    ['serviceminder_rebate_lines', { p_proposals: [70001] }],
+    ['serviceminder_rebate_parts', {}],
+  ]) {
+    const asCrew = await call(fn, args, CREW.id);
+    check(asCrew.ok && JSON.stringify(await asCrew.json()) === '[]', `a crew member who calls ${fn} through the API gets no row`);
+    const asOffice = await call(fn, args, OFFICE.id);
+    check(asOffice.ok && (await asOffice.json()).length > 0, `the office gets its rows from ${fn}`);
+    check(!(await call(fn, args, null)).ok, `and nobody signed out can call ${fn}`);
   }
   noConsoleErrors('the crew scope');
 }
@@ -7272,6 +7291,86 @@ step('proposals: an accepted change order takes the crawl space walls off: the o
     await ap.reload();
     await ap.getByTestId('sold-revenue').waitFor();
     check((await ap.getByTestId('job-revenue-tax').count()) === 0, 'and with no tax the Costs card says nothing about tax again');
+  }
+  // A rebate taken back under a part of its own, and a revenue with cents (the fourth review). For
+  // this check alone the change order takes 25 cents more off and gets a second line, "Rebate
+  // Reversal" +600.00 (the foundation wall rebate taken back with the walls), written straight to the
+  // database as an update would save it; then both are put back. The customer pays 3,909.75, the
+  // program 600.00 less, and the revenue has cents: every screen shows the same 6,109.75.
+  {
+    psql("update serviceminder_proposal_lines set line_total = -1200.25, unit_price = -1200.25 where proposal_id = 70005 and line_no = 0");
+    psql(
+      `insert into serviceminder_proposal_lines select (jsonb_populate_record(l, '{"line_no": 1, "line_id": null, "part_name": "Rebate Reversal", "description": "Foundation wall rebate taken back", "line_total": 600.00, "unit_price": 600.00}')).* from serviceminder_proposal_lines l where l.proposal_id = 70005 and l.line_no = 0`,
+    );
+    psql('update serviceminder_proposals set total = -600.25 where id = 70005');
+    check(jobMoneyNow(job) === '3909.75|2200.00|0.00|6109.75', `a rebate taken back under a part of its own comes off what the program pays: 2,800.00 - 600.00 (${jobMoneyNow(job)})`);
+    check(
+      psql("select string_agg(line_no || ':' || reads_as || ':' || amount, ',' order by line_no) from serviceminder_rebate_lines(array[70005]::bigint[])") === '1:reversal:-600.00',
+      "the change order's line under Rebate Reversal reads as a rebate taken back; its take-off is work",
+    );
+    await ap.goto(BASE + `/jobs/${job}`);
+    await ap.getByTestId('sold-revenue').waitFor();
+    const withCents = (await ap.getByTestId('sold-revenue').innerText()).replace(/\s+/g, ' ');
+    check(withCents === 'Customer pays $3,909.75 Energize Delaware pays $2,200.00 Job revenue $6,109.75', `the Sold card: "${withCents}"`);
+    check(
+      has(await ap.locator('article[data-proposal="70005"]').innerText(), ['Rebate Reversal', 'Rebate taken back: Energize Delaware pays us less']),
+      'the line under Rebate Reversal is marked "Rebate taken back: Energize Delaware pays us less"',
+    );
+    check((await ap.getByTestId('job-revenue').innerText()) === '$6,109.75', 'the Costs card shows the same revenue to the cent: $6,109.75, never rounded to $6,110');
+    check((await ap.getByTestId('job-revenue-includes').innerText()) === 'Includes $2,200 that Energize Delaware pays.', 'and what of it the program pays');
+    await ap.getByTestId('job-costs').locator('xpath=..').screenshot({ path: REBATE_SHOTS + 'rebate-job-costs-with-cents-desktop-light.png' });
+    await ap.goto(BASE + '/jobs');
+    await ap.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+    check(has(await ap.locator(`table a[href="/jobs/${job}"]`).locator('xpath=ancestor::tr').innerText(), ['$3,909.75', '+ $2,200 Energize Delaware']), 'the Jobs row: the customer\'s $3,909.75 and "+ $2,200 Energize Delaware"');
+    // The owner's list shows the part a change order adds money under, with its own two answers.
+    await ap.goto(BASE + '/admin/rebates');
+    const lines = ap.locator('section[aria-labelledby="rebate-lines-title"]');
+    await lines.waitFor();
+    const reversal = lines.locator('fieldset[data-rebate-part="rebate reversal"]');
+    const reversalRow = (await reversal.innerText()).replace(/\s+/g, ' ');
+    check(
+      has(reversalRow, ['Rebate Reversal', 'Adds money on 1 change order', 'This takes a rebate back', 'This is a fee we charge']) && !has(reversalRow, ['Our own discount']) &&
+        (await reversal.locator('input[type=radio]:checked').getAttribute('value')) === 'program',
+      `the card lists Rebate Reversal as a part a change order adds money under, "This takes a rebate back" chosen: "${reversalRow}"`,
+    );
+    check(
+      has((await lines.innerText()).replace(/\s+/g, ' '), ['A row that says “Adds money” is a part a change order adds money under: its choice says whether that line takes a rebate back or is a fee you charge.']),
+      'and says what such a row is',
+    );
+    await reversal.scrollIntoViewIfNeeded();
+    await lines.screenshot({ path: REBATE_SHOTS + 'rebate-programs-adds-money-row-desktop-light.png' });
+    {
+      const rx = await browser.newContext({ ...phone, colorScheme: 'light' });
+      await rx.addCookies([sessionCookie(OWNER)]);
+      const rp = await rx.newPage();
+      watchErrors(rp, 'OWNER-PHONE');
+      await rp.goto(BASE + '/admin/rebates');
+      const rc = rp.locator('section[aria-labelledby="rebate-lines-title"]');
+      await rc.waitFor();
+      check(await fitsPhone(rp), 'the card with that row fits a 390 px phone');
+      await rc.locator('fieldset[data-rebate-part="rebate reversal"]').screenshot({ path: REBATE_SHOTS + 'rebate-programs-adds-money-row-390-light.png' });
+      await rx.close();
+    }
+    // The owner says it is a fee: the line takes nothing back, and the job follows at once. Then back.
+    await reversal.getByText('This is a fee we charge', { exact: true }).click();
+    await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+    await waitForDb("select value->'parts'->>'rebate reversal' from app_settings where key = 'rebate_revenue'", 'own', 'the owner says Rebate Reversal is a fee the business charges');
+    check(jobMoneyNow(job) === '3909.75|2800.00|0.00|6709.75', `a fee takes no rebate back: the program pays the whole 2,800.00 again (${jobMoneyNow(job)})`);
+    await ap.reload();
+    await lines.waitFor();
+    await reversal.getByText('This takes a rebate back', { exact: true }).click();
+    await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+    await waitForDb("select value->'parts'->>'rebate reversal' from app_settings where key = 'rebate_revenue'", 'program', 'and puts it back to "This takes a rebate back"');
+    check(jobMoneyNow(job) === '3909.75|2200.00|0.00|6109.75', 'the rebate taken back comes off again');
+    // The crew reads prices only: no revenue and no word of who pays reaches a crew phone while the
+    // line is there.
+    const crewNow = await cpg.evaluate(async () => (await fetch('/api/crew/jobs', { headers: { 'x-koala-crew-app': 'bookings', 'x-koala-crew-scope': 'serviceminder', 'x-koala-crew-prices': 'customer' } })).text());
+    check(!/revenue|pays us|Energize Delaware|program_rebates|programPays|reads_as/i.test(crewNow), 'what the crew app downloads has no revenue, no word of who pays a rebate and no payer name');
+    psql('delete from serviceminder_proposal_lines where proposal_id = 70005 and line_no = 1');
+    psql("update serviceminder_proposal_lines set line_total = -1200.00, unit_price = -1200.00 where proposal_id = 70005 and line_no = 0");
+    psql('update serviceminder_proposals set total = -1200.00 where id = 70005');
+    check(jobMoneyNow(job) === '3310.00|2800.00|0.00|6110.00', 'the change order is put back as it was');
+    check(psql("select count(*) from serviceminder_rebate_parts() where part_key = 'rebate reversal'") === '0', 'and Rebate Reversal is off the list again');
   }
   // The crew's phone: the crawl space walls are no longer work; it reads what was taken off (an app from
   // before prices: no amount).
