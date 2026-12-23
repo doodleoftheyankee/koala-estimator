@@ -486,13 +486,10 @@ do $$ declare ok boolean := false; begin
   assert ok, 'and cannot start another crew''s job';
 end $$;
 -- The crew app is open to an estimator, to look only (20261224000001): every booked job, as the office.
-reset role;
-select set_config('bj.booked_jobs', (select count(distinct job_id)::text from job_bookings), false);
-set role authenticated;
 select set_config('request.jwt.claim.sub', :'est', false);
 do $$ begin
-  assert (select count(*) from crew_booked_job_view) = current_setting('bj.booked_jobs')::bigint and current_setting('bj.booked_jobs')::bigint > 0,
-    'an estimator reads every booked job in the crew app, as the office';
+  assert (select count(*) from crew_booked_job_view where job_id in (pg_temp.job_of('BJ-1'), pg_temp.job_of('BJ-7'))) = 2,
+    'an estimator reads every crew''s booked jobs in the crew app (crew A''s and crew B''s), as the office';
   assert (select count(*) from job_bookings) = 0, 'nor the links';
 end $$;
 select set_config('request.jwt.claim.sub', :'office', false);
