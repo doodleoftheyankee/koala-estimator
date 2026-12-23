@@ -41,6 +41,21 @@
 --      a line that adds back what a Sales line took off there (the same amount or the same words) is
 --      a rebate taken back; Sales work added is nothing; with no Sales work to take off, a change
 --      order's Sales line that takes money off is the program's, as the owner chose.
+--   P. a line that adds money on a change order is a rebate taken back only when there is a rebate to
+--      take back: under a part named a rebate, when a line under that part takes money off among the
+--      proposals read with it (a fee with "rebate" in its name that a change order adds takes nothing
+--      back); under a part of work the owner says the program pays (a utility rebate written under
+--      "Home Air Sealing"), only when it fits a rebate written under that part there (the same amount
+--      or the same words), so work a change order adds under that part is work, and a rebate it adds
+--      beside the work is the program's; a part that holds money alone there, never work (an
+--      incentive), is taken back by any line that adds money under it, as before, and that holds
+--      when the incentive itself was given on a change order (the change order written first with a
+--      line under the part takes money off: a later one that adds some back takes that much back);
+--      a fee with "rebate" in its name that one change order adds and a later one takes off is a fee
+--      both times, never a rebate taken back and a rebate;
+--   Q. work a change order takes off is never a rebate, wherever the work was priced among what is
+--      counted on the job with it and whatever the owner chose: on the job's other proposal (the one
+--      the office added), or added by an earlier change order.
 -- Driven through the real paths, as tests 93 to 9j drive them. Made-up customers, streets and 555
 -- numbers. Every id here is new: bookings RV0x on a source of their own (serviceminder.pk9k),
 -- customers RV-7xx, proposals 6790xx.
@@ -149,6 +164,18 @@ select pg_temp.book('RV23', 'RV-719', 28, '96 Sample Court');
 select pg_temp.book('RV24', 'RV-720', 20, '98 Sample Court');
 select pg_temp.book('RV25', 'RV-721', 21, '100 Sample Court');
 select pg_temp.book('RV26', 'RV-722', 22, '102 Sample Court');
+-- P
+select pg_temp.book('RV27', 'RV-723', 23, '104 Sample Court');
+select pg_temp.book('RV28', 'RV-724', 24, '106 Sample Court');
+select pg_temp.book('RV29', 'RV-725', 29, '108 Sample Court');
+select pg_temp.book('RV30', 'RV-726', 30, '110 Sample Court');
+select pg_temp.book('RV31', 'RV-727', 31, '112 Sample Court');
+select pg_temp.book('RV32', 'RV-728', 32, '114 Sample Court');
+select pg_temp.book('RV35', 'RV-731', 35, '120 Sample Court');
+select pg_temp.book('RV36', 'RV-732', 36, '122 Sample Court');
+-- Q
+select pg_temp.book('RV33', 'RV-729', 33, '116 Sample Court');
+select pg_temp.book('RV34', 'RV-730', 34, '118 Sample Court');
 select pg_temp.sync() is not null as booked \gset
 select pg_temp.apply(jsonb_build_array(
   -- A
@@ -238,16 +265,61 @@ select pg_temp.apply(jsonb_build_array(
              '{"change_order_for": 679241}'),
   -- O: no Sales work on the proposal: a coupon under Sales, and a second coupon on the change order.
   pg_temp.pr(679251, 'RV-722', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 2000.00, 'Attic 800SQFT'), pg_temp.ln(1, 'Sales', -200.00, 'Coupon'))),
-  pg_temp.pr(679252, 'RV-722', current_date - 1, pg_temp.one('Sales', -100.00, 'Second coupon'), '{"change_order_for": 679251}')))
+  pg_temp.pr(679252, 'RV-722', current_date - 1, pg_temp.one('Sales', -100.00, 'Second coupon'), '{"change_order_for": 679251}'),
+  -- P: a utility rebate written under a part of work (this is what puts "Home Air Sealing" on the owner's list).
+  pg_temp.pr(679301, 'RV-723', current_date - 10,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 2000.00, 'Attic 800SQFT'), pg_temp.ln(1, 'Home Air Sealing', 1850.00, 'Air seal the attic floor'),
+                               pg_temp.ln(2, 'Home Air Sealing', -370.00, 'Utility rebate, paid by the program'), pg_temp.ln(3, 'R-30 Rebate', -500.00))),
+  -- P: another customer's job; the change order adds air sealing the proposal never had.
+  pg_temp.pr(679311, 'RV-724', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00))),
+  pg_temp.pr(679312, 'RV-724', current_date - 1, pg_temp.one('Home Air Sealing', 1850.00, 'Air seal the attic floor'), '{"change_order_for": 679311}'),
+  -- P: the change order adds the work and its utility rebate under the same part.
+  pg_temp.pr(679321, 'RV-725', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00))),
+  pg_temp.pr(679322, 'RV-725', current_date - 1,
+             jsonb_build_array(pg_temp.ln(0, 'Home Air Sealing', 1850.00, 'Air seal the attic floor'), pg_temp.ln(1, 'Home Air Sealing', -370.00, 'Utility rebate, paid by the program')),
+             '{"change_order_for": 679321}'),
+  -- P: the change order adds a fee with "rebate" in its name.
+  pg_temp.pr(679331, 'RV-726', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00))),
+  pg_temp.pr(679332, 'RV-726', current_date - 1, pg_temp.one('Rebate Paperwork Fee', 50.00, 'Filing the rebate forms'), '{"change_order_for": 679331}'),
+  -- P: the work and its utility rebate under one part; the change order takes the rebate back (the same words) and adds more work.
+  pg_temp.pr(679341, 'RV-727', current_date - 10,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 2000.00, 'Attic 800SQFT'), pg_temp.ln(1, 'Home Air Sealing', 1850.00, 'Air seal the attic floor'),
+                               pg_temp.ln(2, 'Home Air Sealing', -370.00, 'Utility rebate, paid by the program'))),
+  pg_temp.pr(679342, 'RV-727', current_date - 1,
+             jsonb_build_array(pg_temp.ln(0, 'Home Air Sealing', 370.00, 'Utility rebate, paid by the program'), pg_temp.ln(1, 'Home Air Sealing', 400.00, 'Air seal the knee walls too')),
+             '{"change_order_for": 679341}'),
+  -- P: a part that only ever takes money off (an incentive); the change order takes some of it back.
+  pg_temp.pr(679351, 'RV-728', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'Program Incentive', -500.00))),
+  pg_temp.pr(679352, 'RV-728', current_date - 1, pg_temp.one('Program Incentive', 200.00, 'Part of the incentive taken back'), '{"change_order_for": 679351}'),
+  -- P: the incentive is given on a change order; a later change order takes some of it back.
+  pg_temp.pr(679361, 'RV-731', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00))),
+  pg_temp.pr(679362, 'RV-731', current_date - 3, pg_temp.one('Program Incentive', -500.00, 'Incentive added'), '{"change_order_for": 679361}'),
+  pg_temp.pr(679363, 'RV-731', current_date - 1, pg_temp.one('Program Incentive', 200.00, 'Part of the incentive taken back'), '{"change_order_for": 679361}'),
+  -- P: one change order adds a fee with "rebate" in its name, a later one takes the fee off.
+  pg_temp.pr(679371, 'RV-732', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00))),
+  pg_temp.pr(679372, 'RV-732', current_date - 3, pg_temp.one('Rebate Paperwork Fee', 50.00, 'Filing the rebate forms'), '{"change_order_for": 679371}'),
+  pg_temp.pr(679373, 'RV-732', current_date - 1, pg_temp.one('Rebate Paperwork Fee', -50.00, 'Fee waived'), '{"change_order_for": 679371}'),
+  -- Q: the air sealing is priced on the job's other proposal (the office adds it); a change order of the first takes it off.
+  pg_temp.pr(679401, 'RV-729', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00))),
+  pg_temp.pr(679402, 'RV-729', current_date - 8, pg_temp.one('Home Air Sealing', 1850.00, 'Air seal the attic floor')),
+  pg_temp.pr(679403, 'RV-729', current_date - 1, pg_temp.one('Home Air Sealing', -1850.00, 'Customer removed the air sealing'), '{"change_order_for": 679401}'),
+  -- Q: one change order adds the air sealing, a later one takes it off.
+  pg_temp.pr(679411, 'RV-730', current_date - 10, pg_temp.one('Fiberglass', 3000.00, 'Attic 1200SQFT')),
+  pg_temp.pr(679412, 'RV-730', current_date - 3, pg_temp.one('Home Air Sealing', 1850.00, 'Air seal the attic floor'), '{"change_order_for": 679411}'),
+  pg_temp.pr(679413, 'RV-730', current_date - 1, pg_temp.one('Home Air Sealing', -1850.00, 'Customer removed the air sealing'), '{"change_order_for": 679411}')))
   is not null as saved \gset
 -- F names a proposal Koala has not read.
 select pg_temp.roots('{"RV01": 679001, "RV02": 679011, "RV03": 679021, "RV04": 679031, "RV05": 679041, "RV06": 679051, "RV07": 679061, "RV08": 679071, "RV09": 679081,
                        "RV10": 679101, "RV11": 679102, "RV12": 679111, "RV13": 679112, "RV14": 679121, "RV15": 679122,
                        "RV16": 679131, "RV17": 679141, "RV18": 679151, "RV19": 679161,
-                       "RV20": 679201, "RV21": 679211, "RV22": 679221, "RV23": 679223, "RV24": 679231, "RV25": 679241, "RV26": 679251}')
+                       "RV20": 679201, "RV21": 679211, "RV22": 679221, "RV23": 679223, "RV24": 679231, "RV25": 679241, "RV26": 679251,
+                       "RV27": 679301, "RV28": 679311, "RV29": 679321, "RV30": 679331, "RV31": 679341, "RV32": 679351, "RV33": 679401, "RV34": 679411,
+                       "RV35": 679361, "RV36": 679371}')
   is not null as r1 \gset
 -- N: the office adds the customer's other accepted proposal to the job.
 select pg_temp.use('RV21', 679212) is not null as added \gset
+-- Q: and here.
+select pg_temp.use('RV33', 679402) is not null as added_q \gset
 select set_config('px.rows', pg_temp.rows_md5(), false) \gset
 select pg_temp.scope('RV01') as crew_scope_before \gset
 select set_config('px.crew_scope', :'crew_scope_before', false) \gset
@@ -334,9 +406,40 @@ begin
     'O: a bonus of the business''s own taken back is no rebate taken back: ' || pg_temp.money('RV25', office) || ' / ' || pg_temp.rebate_lines(679242, office);
   assert pg_temp.money('RV26', office) = '1700.00 | 0.00 | 0.00 | 1700.00' and pg_temp.rebate_lines(679252, office) = '0:own:100.00',
     'O: a second coupon is the business''s own: ' || pg_temp.money('RV26', office) || ' / ' || pg_temp.rebate_lines(679252, office);
+  -- P, by the rule alone. A utility rebate written under a part of work is the business's own until
+  -- the owner says otherwise; work a change order adds is work.
+  assert pg_temp.money('RV27', office) = '2980.00 | 500.00 | 0.00 | 3480.00' and pg_temp.rebate_lines(679301, office) = '2:own:370.00,3:program:500.00',
+    'P: by the rule a discount under a part of work is the business''s own: ' || pg_temp.money('RV27', office) || ' / ' || pg_temp.rebate_lines(679301, office);
+  assert pg_temp.money('RV28', office) = '3750.00 | 1100.00 | 0.00 | 4850.00' and pg_temp.rebate_lines(679312, office) = '(none)',
+    'P: work a change order adds is work: ' || pg_temp.money('RV28', office) || ' / ' || pg_temp.rebate_lines(679312, office);
+  assert pg_temp.money('RV29', office) = '3380.00 | 1100.00 | 0.00 | 4480.00' and pg_temp.rebate_lines(679322, office) = '1:own:370.00',
+    'P: by the rule the discount beside the work a change order adds is the business''s own: ' || pg_temp.money('RV29', office) || ' / ' || pg_temp.rebate_lines(679322, office);
+  -- A fee with "rebate" in its name that a change order adds takes nothing back: no line under that
+  -- part takes money off among the proposals read with it. 3,000 - 1,100 + 50 from the customer.
+  assert pg_temp.money('RV30', office) = '1950.00 | 1100.00 | 0.00 | 3050.00' and pg_temp.rebate_lines(679332, office) = '(none)',
+    'P: a fee with rebate in its name that a change order adds takes no rebate back: ' || pg_temp.money('RV30', office) || ' / ' || pg_temp.rebate_lines(679332, office);
+  assert pg_temp.money('RV31', office) = '4250.00 | 0.00 | 0.00 | 4250.00' and pg_temp.rebate_lines(679342, office) = '(none)',
+    'P: by the rule nothing under a part of work is the program''s: ' || pg_temp.money('RV31', office) || ' / ' || pg_temp.rebate_lines(679342, office);
+  assert pg_temp.money('RV32', office) = '2700.00 | 0.00 | 0.00 | 2700.00', 'P: by the rule an incentive is the business''s own: ' || pg_temp.money('RV32', office);
+  -- The incentive given on a change order (3,000 - 1,100 - 500 + 200 from the customer): by the rule
+  -- the business's own discount, and the line that adds some of it back is nothing.
+  assert pg_temp.listed('RV35') = '679361:root:counted,679362:change_order:counted,679363:change_order:counted', 'P: all three count on the job: ' || pg_temp.listed('RV35');
+  assert pg_temp.money('RV35', office) = '1600.00 | 1100.00 | 0.00 | 2700.00' and pg_temp.rebate_lines(679362, office) = '0:own:500.00' and pg_temp.rebate_lines(679363, office) = '(none)',
+    'P: by the rule an incentive given on a change order is the business''s own: ' || pg_temp.money('RV35', office) || ' / ' || pg_temp.rebate_lines(679362, office) || ' / ' || pg_temp.rebate_lines(679363, office);
+  -- A fee with "rebate" in its name that one change order adds and a later one takes off: a fee both
+  -- times (3,000 - 1,100 + 50 - 50 from the customer), never a rebate taken back and a rebate.
+  assert pg_temp.money('RV36', office) = '1900.00 | 1100.00 | 0.00 | 3000.00' and pg_temp.rebate_lines(679372, office) = '(none)' and pg_temp.rebate_lines(679373, office) = '(none)',
+    'P: a fee one change order adds and a later one takes off is a fee both times: ' || pg_temp.money('RV36', office) || ' / ' || pg_temp.rebate_lines(679372, office) || ' / ' || pg_temp.rebate_lines(679373, office);
+  -- Q, by the rule alone: the take-off is work taken off, never a discount of the business's either
+  -- (the work is priced on the job's other proposal; an earlier change order added it).
+  assert pg_temp.listed('RV33') = '679401:root:counted,679402:office:counted,679403:change_order:counted', 'Q: all three count on the job: ' || pg_temp.listed('RV33');
+  assert pg_temp.money('RV33', office) = '1900.00 | 1100.00 | 0.00 | 3000.00' and pg_temp.rebate_lines(679403, office) = '(none)',
+    'Q: work priced on the job''s other proposal and taken off by a change order is neither a rebate nor a discount: ' || pg_temp.money('RV33', office) || ' / ' || pg_temp.rebate_lines(679403, office);
+  assert pg_temp.money('RV34', office) = '3000.00 | 0.00 | 0.00 | 3000.00' and pg_temp.rebate_lines(679412, office) = '(none)' and pg_temp.rebate_lines(679413, office) = '(none)',
+    'Q: work one change order adds and a later one takes off is neither: ' || pg_temp.money('RV34', office) || ' / ' || pg_temp.rebate_lines(679412, office) || ' / ' || pg_temp.rebate_lines(679413, office);
   -- The owner reads the same, to the cent; and what the customer pays is the sold price the Jobs list
   -- has always read (serviceminder_job_summary, untouched), for every job.
-  for e in 1..26 loop
+  for e in 1..36 loop
     x := 'RV' || lpad(e::text, 2, '0');
     assert pg_temp.money(x, owner) = pg_temp.money(x, office), 'the owner reads what the office reads: ' || x;
     assert split_part(pg_temp.money(x, office), ' | ', 1) = split_part(pg_temp.jobs_row(x), ' ', 1)
@@ -349,8 +452,13 @@ begin
   -- The owner's list: each rebate or discount part seen on a line that takes money off, the rule's
   -- answer, and on how many proposals; never a part of work a change order took off or reduced.
   t := pg_temp.parts(owner);
-  assert t = 'air seal rebate:program,fiberglass:own,foundation wall rebate:program,r-30 rebate:program,rim joist rebate:program,sales:own,utility incentive:own,veteran discount:own,wall rebate:program',
-    'the owner''s list (never Cellulose: a change order took a bundled proposal''s walls off): ' || t;
+  assert t = 'air seal rebate:program,fiberglass:own,foundation wall rebate:program,home air sealing:own,program incentive:own,r-30 rebate:program,rim joist rebate:program,sales:own,utility incentive:own,veteran discount:own,wall rebate:program',
+    'the owner''s list (never Cellulose: a change order took a bundled proposal''s walls off; never the fee a change order added): ' || t;
+  perform pg_temp.as_user(owner);
+  set local role authenticated;
+  select p.proposals::text into x from serviceminder_rebate_parts p where p.part_key = 'home air sealing';
+  reset role;
+  assert x = '3', 'Home Air Sealing is on the list for the three proposals with a discount written under it, never for the air sealing a change order took off (Q): ' || x;
   assert pg_temp.parts(office) = t, 'the office reads the same list';
   perform pg_temp.as_user(owner);
   set local role authenticated;
@@ -375,6 +483,36 @@ begin
   assert pg_temp.choose(owner, '{"fiberglass": "program"}') = 1, 'the owner marks a part of work';
   assert pg_temp.rebate_lines(679152, office) = '(none)' and pg_temp.money('RV18', office) = '1900.00 | 600.00 | 0.00 | 2500.00',
     'M: a take-off under a part of work with a promotion under it is never a rebate: ' || pg_temp.rebate_lines(679152, office) || ' / ' || pg_temp.money('RV18', office);
+  -- P. The owner says the program pays the lines that take money off under Home Air Sealing (the
+  -- utility rebate written under the work's own part) and under the incentive.
+  assert pg_temp.choose(owner, '{"home air sealing": "program", "program incentive": "program"}') = 1, 'the owner says the program pays those lines';
+  assert pg_temp.money('RV27', office) = '2980.00 | 870.00 | 0.00 | 3850.00' and pg_temp.rebate_lines(679301, office) = '2:program:370.00,3:program:500.00',
+    'P: the utility rebate under the part of work is the program''s now: ' || pg_temp.money('RV27', office) || ' / ' || pg_temp.rebate_lines(679301, office);
+  -- Work a change order adds under that part is still work: the job's R-30 rebate stays whole.
+  assert pg_temp.rebate_lines(679312, office) = '(none)' and pg_temp.money('RV28', office) = '3750.00 | 1100.00 | 0.00 | 4850.00',
+    'P: work a change order adds under a part the owner marked is no rebate taken back: ' || pg_temp.rebate_lines(679312, office) || ' / ' || pg_temp.money('RV28', office);
+  -- The work and its utility rebate on the change order: 1,100 + 370 from the program.
+  assert pg_temp.rebate_lines(679322, office) = '1:program:370.00' and pg_temp.money('RV29', office) = '3380.00 | 1470.00 | 0.00 | 4850.00',
+    'P: a change order''s work and the rebate beside it: the work is work, the rebate the program''s: ' || pg_temp.rebate_lines(679322, office) || ' / ' || pg_temp.money('RV29', office);
+  assert pg_temp.money('RV30', office) = '1950.00 | 1100.00 | 0.00 | 3050.00', 'P: the fee still takes nothing back: ' || pg_temp.money('RV30', office);
+  -- The rebate under the part of work taken back by the change order (the same words): 370 - 370; the
+  -- work it adds beside it is work.
+  assert pg_temp.rebate_lines(679342, office) = '0:reversal:-370.00' and pg_temp.money('RV31', office) = '4250.00 | 0.00 | 0.00 | 4250.00',
+    'P: a line that fits the rebate written under a part of work takes it back, the work added beside it does not: ' || pg_temp.rebate_lines(679342, office) || ' / ' || pg_temp.money('RV31', office);
+  -- A part that holds money alone there, never work: any line that adds money under it takes the rebate back (500 - 200).
+  assert pg_temp.rebate_lines(679352, office) = '0:reversal:-200.00' and pg_temp.money('RV32', office) = '2700.00 | 300.00 | 0.00 | 3000.00',
+    'P: an incentive the program pays, part of it taken back by the change order: ' || pg_temp.rebate_lines(679352, office) || ' / ' || pg_temp.money('RV32', office);
+  -- The same when the incentive itself was given on a change order: 1,100 + 500 - 200 from the program.
+  assert pg_temp.rebate_lines(679362, office) = '0:program:500.00' and pg_temp.rebate_lines(679363, office) = '0:reversal:-200.00' and pg_temp.money('RV35', office) = '1600.00 | 1400.00 | 0.00 | 3000.00',
+    'P: an incentive given on a change order is the program''s, and a later change order takes part of it back: ' || pg_temp.rebate_lines(679362, office) || ' / ' || pg_temp.rebate_lines(679363, office)
+    || ' / ' || pg_temp.money('RV35', office);
+  assert pg_temp.rebate_lines(679372, office) = '(none)' and pg_temp.rebate_lines(679373, office) = '(none)' and pg_temp.money('RV36', office) = '1900.00 | 1100.00 | 0.00 | 3000.00',
+    'P: the fee added and taken off is still a fee both times: ' || pg_temp.rebate_lines(679372, office) || ' / ' || pg_temp.rebate_lines(679373, office) || ' / ' || pg_temp.money('RV36', office);
+  -- Q. Work a change order takes off is never a rebate, wherever the work was priced on the job.
+  assert pg_temp.rebate_lines(679403, office) = '(none)' and pg_temp.money('RV33', office) = '1900.00 | 1100.00 | 0.00 | 3000.00',
+    'Q: work priced on the job''s other proposal, taken off by a change order, is never a rebate, whatever the owner marked: ' || pg_temp.rebate_lines(679403, office) || ' / ' || pg_temp.money('RV33', office);
+  assert pg_temp.rebate_lines(679412, office) = '(none)' and pg_temp.rebate_lines(679413, office) = '(none)' and pg_temp.money('RV34', office) = '3000.00 | 0.00 | 0.00 | 3000.00',
+    'Q: work one change order adds and a later one takes off is neither a rebate taken back nor a rebate: ' || pg_temp.rebate_lines(679412, office) || ' / ' || pg_temp.rebate_lines(679413, office) || ' / ' || pg_temp.money('RV34', office);
   -- O. The owner says the program pays the lines under Sales: the sample's bonus is the program's now.
   assert pg_temp.choose(owner, '{"sales": "program"}') = 1, 'the owner says the program pays Sales lines';
   assert pg_temp.money('RV01', office) = '4510.00 | 3500.00 | 0.00 | 8010.00', 'O: the Sales bonus is the program''s: ' || pg_temp.money('RV01', office);

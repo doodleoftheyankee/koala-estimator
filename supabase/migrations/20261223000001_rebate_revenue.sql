@@ -13,21 +13,38 @@
 --     has "rebate" in it and it is not the part named "Sales" (serviceminder_rebate_default). Every
 --     other line that takes money off is the business's own discount: a "Sales" line (a bonus, a
 --     coupon), a discount, a reduction.
---     On a change order: a line under a part of work is never a rebate, whatever the owner chose: it
---     is work taken off or a price cut. A part of work is one whose lines add up to money added on
---     the proposal the change order changes or on a proposal bundled with it (its family: what it
---     hangs on, followed up through change orders and bundles). A line that adds money back under a
---     part the program pays (a rebate reversed) takes that much off what the program pays. On any
---     other proposal, a line that adds money back under a part the program pays does the same when
---     that part takes money off there on the whole (the rebate, and a line correcting it); a part
---     that only adds money is nothing.
+--     A change order's lines are read with the proposals it is read with: its family (what it hangs
+--     on, followed up through change orders and bundles, and everything else that hangs on that) and
+--     everything in scope on a job it is listed on (the job's other proposal, the one the office
+--     added, with its bundles and change orders).
+--     A part holds money alone among those proposals, never work (a rebate, an incentive), when none
+--     of them that is no change order prices it as work (its lines under the part add up to money
+--     added) and one has it taking money off on the whole; or, when none that is no change order has
+--     a line under it at all, when the change order written first with a line under it (ServiceMinder
+--     numbers proposals as they are written: the lowest Id) has it taking money off on the whole (a
+--     rebate given on a change order; a fee or work a change order adds is no such part).
+--     A change order's line that takes money off under a part of work is never a rebate, whatever
+--     the owner chose: it is work taken off or a price cut. A part of work is one that another of
+--     those proposals prices as work (one that is no change order) or, unless the part holds money
+--     alone, that another change order adds work under.
+--     A change order's line that adds money is a rebate taken back only when there is a rebate to
+--     take back. Under a part with "rebate" in its name: when the part holds money alone among those
+--     proposals (else it is a fee or work added: nothing). Under a part the owner chose: when the
+--     part holds money alone there (an incentive), or, for a part of work with a utility rebate
+--     written under it, when the line fits a line that takes money off under that part on one of
+--     those proposals that is no change order (the same amount, or the same words); any other is work
+--     added: nothing. So work a change order adds under a part the owner marked is work, and the
+--     rebate written beside it is the program's.
+--     On any other proposal, a line that adds money back under a part the program pays is a rebate
+--     taken back when that part takes money off there on the whole (the rebate, and a line
+--     correcting it); a part that only adds money is nothing.
 --     The part named "Sales" holds work and money side by side (the baffles, a bonus), so on a change
---     order its lines are read with what is under Sales on the rest of the family: a line that takes
---     money off is never a rebate when there is Sales work it can be taking off (a Sales line that
---     adds money there), whatever the owner chose; with none, it follows the owner's choice. A line
---     that adds money is a rebate taken back only when the owner said the program pays Sales lines
---     and it fits a Sales line that takes money off there (the same amount, or the same words); any
---     other is Sales work added: nothing.
+--     order its lines are read with what is under Sales on those proposals: a line that takes money
+--     off is never a rebate when there is Sales work it can be taking off (a Sales line that adds
+--     money there), whatever the owner chose; with none, it follows the owner's choice. A line that
+--     adds money is a rebate taken back only when the owner said the program pays Sales lines and it
+--     fits a Sales line that takes money off there (the same amount, or the same words); any other
+--     is Sales work added: nothing.
 --     What the program pays is never below zero for everything counted on a job together (a
 --     proposal, its bundled proposals, the office's other proposal and all their change orders): a
 --     rebate taken back that was never given takes nothing back, and a rebate given on one of them
@@ -111,8 +128,10 @@ grant execute on function serviceminder_rebate_default(text) to authenticated, s
 -- reads_as: program (a rebate the program pays the business: amount, positive), reversal (a line that
 -- takes a rebate back: amount, negative), own (the business's own discount: amount, positive), null
 -- (work, a fee, a line under a part of work on a change order: nothing). family: what the proposal
--- hangs on, followed up through change orders and bundles (itself when it hangs on nothing): a change
--- order's lines are read with the rest of its family. For the views below and the server only.
+-- hangs on, followed up through change orders and bundles (itself when it hangs on nothing).
+-- A change order's lines are read with the proposals it is read with: its family, and everything in
+-- scope on a job it is listed on (the job's other proposal, its bundles, every change order of them).
+-- For the views below and the server only.
 -- -----------------------------------------------------------------------------
 create or replace view serviceminder_rebate_line_reads as
 with recursive up(id, at, depth) as (
@@ -130,6 +149,17 @@ with recursive up(id, at, depth) as (
   -- Every proposal's family, and whether it is a change order.
   select p.id, p.change_order_for is not null as change_order, coalesce(t.family, p.id) as family
     from serviceminder_proposals p left join top t on t.id = p.id
+), tree as materialized (
+  -- Each live job's proposals (serviceminder_job_tree), read once for the two uses below.
+  select x.job_id, x.proposal_id, x.in_scope, x.overruled from serviceminder_job_tree x
+), peer as (
+  -- The proposals a proposal is read with (itself among them): its family, and everything in scope on
+  -- a job it is listed on. A job's two proposals are two families: the office's "Also accepted" one
+  -- and ServiceMinder's own, each with its bundles and change orders.
+  select a.id, b.id as peer from fam a join fam b on b.family = a.family
+  union
+  select a.proposal_id, b.proposal_id from tree a join tree b on b.job_id = a.job_id
+   where not a.overruled and b.in_scope
 ), s as (
   select coalesce((select a.value -> 'parts' from app_settings a where a.key = 'rebate_revenue' and jsonb_typeof(a.value -> 'parts') = 'object'), '{}'::jsonb) as parts
 ), l as (
@@ -142,67 +172,106 @@ with recursive up(id, at, depth) as (
    where l.counted and l.line_total is not null and l.line_total <> 0 and serviceminder_part_key(l.part_name) <> ''
 ), pp as (
   -- Each part on each proposal: what its lines add up to, and whether any adds money or takes money off.
-  select l.family, l.change_order, l.proposal_id, l.part_key,
+  select l.change_order, l.proposal_id, l.part_key,
          sum(l.line_total) as total, bool_or(l.line_total > 0) as adds, bool_or(l.line_total < 0) as takes
-    from l group by l.family, l.change_order, l.proposal_id, l.part_key
-), fp as (
-  -- Each part in each family: priced as work on a proposal that is no change order (its lines there
-  -- add up to money added), and the proposals (all; the change orders) with a line that adds money
-  -- under it (how many, and one of them: "another than this one" is more than one, or one that is
-  -- not this one).
-  select pp.family, pp.part_key,
-         coalesce(bool_or(not pp.change_order and pp.total > 0), false) as work,
-         count(*) filter (where pp.adds) as adds_n, min(pp.proposal_id) filter (where pp.adds) as adds_one,
-         count(*) filter (where pp.adds and pp.change_order) as co_adds_n, min(pp.proposal_id) filter (where pp.adds and pp.change_order) as co_adds_one
-    from pp group by pp.family, pp.part_key
+    from l group by l.change_order, l.proposal_id, l.part_key
+), pk as (
+  -- Each part among the proposals a proposal is read with (the proposal itself too):
+  --   priced   one that is no change order prices it as work: its lines under the part add up to
+  --            money added (work with a promotion under it is still work; a rebate with a line
+  --            correcting it is not);
+  --   added    one that is no change order has a line that adds money under it (for "Sales", which
+  --            holds work and money side by side);
+  --   money    the part holds money alone there, never work (a rebate, an incentive): none that is no
+  --            change order prices it as work, and one has it taking money off on the whole (the
+  --            rebate, and a line correcting it); or none that is no change order has a line under it
+  --            at all, and the change order written first with a line under it (ServiceMinder numbers
+  --            proposals as they are written: the lowest Id) has it taking money off on the whole (a
+  --            rebate given on a change order; work or a fee a change order adds is no such part).
+  select k.id, k.part_key, k.priced, k.added,
+         not k.priced and (k.rebate_only or coalesce(k.first_change_order_takes, false)) as money
+    from (
+      select e.id, pp.part_key,
+             bool_or(not pp.change_order and pp.total > 0) as priced,
+             bool_or(not pp.change_order and pp.adds) as added,
+             bool_or(not pp.change_order and pp.takes and pp.total <= 0) as rebate_only,
+             (array_agg(pp.takes and pp.total <= 0 order by pp.proposal_id) filter (where pp.change_order))[1] as first_change_order_takes
+        from peer e join pp on pp.proposal_id = e.peer
+       group by e.id, pp.part_key
+    ) k
 ), r as (
+  -- named: the rule itself calls the part a rebate (its name says so). Any other part the program
+  -- pays is one the owner chose: a part that can hold work and rebates side by side, as "Sales" does.
   select l.*,
-         coalesce(case when s.parts ->> l.part_key in ('program', 'own') then s.parts ->> l.part_key end, serviceminder_rebate_default(l.part_key)) as paid_by
+         coalesce(case when s.parts ->> l.part_key in ('program', 'own') then s.parts ->> l.part_key end, serviceminder_rebate_default(l.part_key)) as paid_by,
+         serviceminder_rebate_default(l.part_key) = 'program' as named
     from l cross join s
-), w as (
-  select r.*,
-         -- On a change order, under a part of work. A part other than "Sales": a proposal of the
-         -- family that is no change order (the one it changes, one bundled with it) prices the part
-         -- as work (its lines under the part add up to money added: work with a promotion under it is
-         -- still work; a rebate with a line correcting it is not), or, for a part the program does not
-         -- pay, another change order of the family added it (work added, then taken off). "Sales",
-         -- which holds work and money side by side: a line that takes money off, when the rest of the
-         -- family has Sales work it can be taking off (a Sales line that adds money).
-         case when not r.change_order then false
-              when r.part_key = 'sales' then r.line_total < 0 and (fp.adds_n > 1 or (fp.adds_n = 1 and fp.adds_one <> r.proposal_id))
-              else fp.work or (r.paid_by = 'own' and (fp.co_adds_n > 1 or (fp.co_adds_n = 1 and fp.co_adds_one <> r.proposal_id)))
-         end as under_work,
-         -- A line that adds money back under a part the program pays: a rebate taken back.
-         --   * On a change order, under a part other than "Sales": always (when it is no part of work).
-         --   * On a change order, under "Sales": only when it fits a Sales line that takes money off
-         --     on a proposal of the family that is no change order (the same amount, or the same
-         --     words): the bonus taken back. Any other is Sales work added.
-         --   * On a proposal that is no change order, under a part other than "Sales": when the part
-         --     takes money off there on the whole (the rebate, and a line correcting it); nothing when
-         --     the part only adds money (a fee, work). Under "Sales" there: never (Sales work).
-         case when r.line_total < 0 or r.paid_by <> 'program' then false
-              when r.change_order and r.part_key = 'sales' then exists (
-                select 1 from l x
-                 where x.family = r.family and not x.change_order and x.part_key = 'sales' and x.line_total < 0
-                   and (x.line_total = -r.line_total or (r.words_key <> '' and x.words_key = r.words_key)))
-              when r.change_order then true
-              when r.part_key = 'sales' then false
-              else own.takes and own.total <= 0
-         end as takes_back
+), fit as (
+  -- A change order's line that adds money under a part the owner chose (or "Sales") and fits a line
+  -- that takes money off under that part on a proposal it is read with that is no change order: the
+  -- same amount, or the same words.
+  select distinct r.proposal_id, r.line_no
     from r
-    join fp on fp.family = r.family and fp.part_key = r.part_key
-    join pp own on own.proposal_id = r.proposal_id and own.part_key = r.part_key
+    join peer e on e.id = r.proposal_id
+    join l x on x.proposal_id = e.peer and x.part_key = r.part_key
+   where r.change_order and r.line_total > 0 and r.paid_by = 'program' and not r.named
+     and not x.change_order and x.line_total < 0
+     and (x.line_total = -r.line_total or (r.words_key <> '' and x.words_key = r.words_key))
+), v as (
+  select r.*, pk.priced, pk.added, pk.money,
+         -- A change order's line that adds money back under a part the program pays: a rebate taken
+         -- back only when there is a rebate to take back.
+         --   * Under "Sales": it fits a Sales line that takes money off on a proposal it is read with
+         --     that is no change order (the same amount, or the same words). Any other is Sales work.
+         --   * Under a part named a rebate: the part holds money alone among the proposals it is read
+         --     with (the rebate given, here or there). Else it is a fee or work added.
+         --   * Under a part the owner chose: the part holds money alone there (an incentive), or the
+         --     line fits a line that takes money off under that part on one of them that is no change
+         --     order (a utility rebate written under a part of work). Any other is work added.
+         r.change_order and r.line_total > 0 and r.paid_by = 'program'
+           and case when r.part_key = 'sales' then fit.proposal_id is not null
+                    when r.named then pk.money
+                    else pk.money or fit.proposal_id is not null
+               end as takes_back
+    from r
+    join pk on pk.id = r.proposal_id and pk.part_key = r.part_key
+    left join fit on fit.proposal_id = r.proposal_id and fit.line_no = r.line_no
+), cw as (
+  -- The change orders that add work under a part: a line that adds money and takes no rebate back.
+  select distinct v.proposal_id, v.part_key from v where v.change_order and v.line_total > 0 and not v.takes_back
+), cwk as (
+  -- Each part another change order read with the proposal adds work under.
+  select distinct e.id, cw.part_key from peer e join cw on cw.proposal_id = e.peer where e.peer <> e.id
+), w as (
+  select v.*, own.total as own_total, own.takes as own_takes,
+         -- On a change order, under a part of work, whatever the owner chose: among the other
+         -- proposals it is read with, one that is no change order prices the part as work, or, unless
+         -- the part holds money alone there, a change order adds work under it. "Sales", which holds
+         -- work and money side by side: one that is no change order has a Sales line that adds money,
+         -- or a change order adds Sales work.
+         v.change_order and case when v.part_key = 'sales' then v.added or cwk.id is not null
+                                 else v.priced or (not v.money and cwk.id is not null) end as under_work
+    from v
+    join pp own on own.proposal_id = v.proposal_id and own.part_key = v.part_key
+    left join cwk on cwk.id = v.proposal_id and cwk.part_key = v.part_key
 )
 select w.proposal_id, w.line_no, w.part_key, w.part_name, w.line_total, w.paid_by,
-       case when w.under_work then null
+       case -- A change order's line that takes money off: work taken off or a price cut under a part of
+            -- work (nothing); else a rebate or a discount, as the part is paid.
+            when w.change_order and w.line_total < 0 then case when not w.under_work then w.paid_by end
+            -- A change order's line that adds money: a rebate taken back, else work or a fee.
+            when w.change_order then case when w.takes_back then 'reversal' end
+            -- Any other proposal: a line that takes money off is a rebate or a discount, as the part is
+            -- paid; a line that adds money back under a part the program pays is a rebate taken back
+            -- when that part takes money off there on the whole (never under "Sales": Sales work).
             when w.line_total < 0 then w.paid_by
-            when w.takes_back then 'reversal'
+            when w.paid_by = 'program' and w.part_key <> 'sales' and w.own_takes and w.own_total <= 0 then 'reversal'
        end as reads_as,
        -w.line_total as amount,
        w.family
   from w;
 comment on view serviceminder_rebate_line_reads is
-  'How each counted ServiceMinder proposal line that moves money reads for revenue (the one place the rule lives): program (a rebate the program pays the business: its part is one the owner said the program pays, app_settings rebate_revenue, else one with "rebate" in its name that is not "Sales"), reversal (a line that adds money back under such a part: the rebate taken back; on a change order, or on a proposal where that part takes money off on the whole; under "Sales" on a change order only when it fits a Sales line that takes money off on the proposal it changes or one bundled with it: the same amount or the same words), own (any other line that takes money off: the business''s own discount), null (nothing: work, a fee, or a change order''s line under a part of work: a take-off or a price cut, never a rebate; a part of work is one whose lines add up to money added on the proposal the change order changes or one bundled with it; under "Sales", a change order''s line that takes money off when the rest of its family has a Sales line that adds money: Sales work it can be taking off). amount: the line''s total with its sign turned (what the program pays; negative for a reversal). family: what the proposal hangs on, followed up through change orders and bundles; itself when it hangs on nothing. For the views below and the server only.';
+  'How each counted ServiceMinder proposal line that moves money reads for revenue (the one place the rule lives): program (a rebate the program pays the business: a line that takes money off whose part is one the owner said the program pays, app_settings rebate_revenue, else one with "rebate" in its name that is not "Sales"), reversal (a line that adds money back under such a part: the rebate taken back), own (any other line that takes money off: the business''s own discount), null (nothing: work, a fee). A change order''s lines are read with the proposals it is read with (its family, and everything in scope on a job it is listed on). A part holds money alone among those proposals, never work, when none that is no change order prices it as work (its lines under the part add up to money added) and one has it taking money off on the whole, or, when none that is no change order has a line under it, when the change order written first with a line under it (the lowest Id) has it taking money off on the whole. A change order''s line that takes money off under a part of work is nothing, whatever the owner chose (a take-off or a price cut, never a rebate): a part of work is one that another of those proposals prices as work (one that is no change order; under "Sales": a Sales line that adds money) or, unless the part holds money alone, that another change order adds work under. Its line that adds money is a reversal only when there is a rebate to take back: under a part with "rebate" in its name, when the part holds money alone there; under a part the owner chose, when the part holds money alone there or the line fits a line that takes money off under that part on one of them that is no change order (the same amount or the same words); under "Sales", only when it fits so; any other is work or a fee added. On a proposal that is no change order, a line that adds money back under a part the program pays is a reversal when that part takes money off there on the whole. amount: the line''s total with its sign turned (what the program pays; negative for a reversal). family: what the proposal hangs on, followed up through change orders and bundles; itself when it hangs on nothing. For the views below and the server only.';
 revoke all on table serviceminder_rebate_line_reads from public, anon, authenticated;
 
 -- What the program pays the business for each proposal (a change order with a rebate reversed: negative).
