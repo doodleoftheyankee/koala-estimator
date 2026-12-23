@@ -458,7 +458,9 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     sql(`update properties set street = '12 Elkton Rd Apt B' where id = 'c7200000-0000-4000-8000-000000000007'`);
     const ask = async () => (await crew.c.request.post(`${BASE}/api/crew/jobs/${job[7]}/roof`, { data: { retry: true } })).json();
     const own = await ask();
-    check(own.state === 'done' && paid(/12 Elkton Rd Apt B/).length === 1, `Apt B is looked up at its own address (${own.state})`);
+    // The building is already looked up without a unit: used, not paid for again, but never as this unit's checked house.
+    check(own.state === 'done' && paid(/Apt B/).length === 0, `Apt B shows the building's own lookup, not paid for again (${own.state})`);
+    check(own.card.house.checked === false && /right unit/.test(JSON.stringify(own.card)), 'not as checked: the card asks to check the unit on site');
     const a = await (await est.c.request.post(`${BASE}/api/roof`, { data: { address: '12 Elkton Rd Apt A, Newark, DE 19711', fresh: true } })).json();
     sql(`update roof_lookups set confirmed_at = now(), confirmed_by = '${EST.id}' where id = '${a.lookupId}'`);
     const after = await ask();
