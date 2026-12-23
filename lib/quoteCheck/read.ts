@@ -8,7 +8,7 @@ import { num } from '@/lib/format';
 import type { JobType, ProductCode } from '@/lib/pricing';
 import type { Correction, Depth, Problem, ProblemCode, QuoteLine, Reading, Size, SizeUnit, WorkKind, WorkReading } from './types';
 
-const problem = (code: ProblemCode, text: string): Problem => ({ code, text });
+const problem = (code: ProblemCode, text: string, how?: string): Problem => ({ code, text, ...(how ? { how } : {}) });
 
 /** The line's own key for a correction: ServiceMinder's line Id, else its place in the quote. */
 export const lineKey = (l: Pick<QuoteLine, 'lineId' | 'lineNo'>): string => (l.lineId !== null ? `id:${l.lineId}` : `no:${l.lineNo}`);
@@ -126,6 +126,12 @@ const NOT_A_SIZE_BEFORE =
 /** What stands after a number that is only one part of the size, or the size of the house. */
 const NOT_A_SIZE_AFTER =
   /^(?:[\s,()-]*(?:[x×*]\s*\(?\d|\d+\s*[x×]|(?:x\s*|times\s+)(?:two|three|four)\b|times\b|twice\b|doubled?\b)|\s*(?:house|home|building|property)\b|[^.;\n]{0,30}\b(?:(?:each|every|per)\b(?!\s+(?:(?:\w+\s+)?bays?|code|specs?|plans?|manufacturer)\b)|apiece\b|ea\b))/i;
+/** "600SQFT attic (x2)", "2x", "times 2", "qty 2", "(2)": the size is taken more than once. Never "2x6" or "hatch cover x2". */
+const THINGS = String.raw`(?:hatch\w*|baffles?|covers?|lights?|fans?|vents?|cans?|doors?|dams?|chutes?|rulers?|bags?)`;
+const TIMES = String.raw`(?:(?<![\d.]\s*)[x×*]\s*\(?[2-9]\b(?!\s*["”'’~\d.])|(?<![\d.])\b[2-9]\s*[x×](?!\s*[\d~]|\w)|\btimes\s+(?:[2-9]\b|two|three|four)|\b(?:qty|quantity|count)\b[.:=\s]*(?:of\s+)?[2-9]\b|\(\s*[2-9]\s*\))`;
+const MULTIPLIED = new RegExp(String.raw`(?<!\b${THINGS}[\s,(]*)${TIMES}(?!\)?\s*(?:[a-z]+\s+)?${THINGS}\b)|\b(?:either|opposite)\s+(?:side|end)\b|\b(?:mirror|duplicat)\w*|\btwins?\b`, 'i');
+/** The next sentence starts with it: "600SQFT attic. (x2)". */
+const MULTIPLIED_NEXT = new RegExp(String.raw`^[^.;\n]*[.;\n]\s*\(?${TIMES}(?!\)?\s*(?:[a-z]+\s+)?${THINGS}\b)`, 'i');
 /** In the same sentence as the size, these make it (or may make it) work that is not done. */
 const LEFT_OUT = /(?:\bnot|n[’']t)\s+(?:be(?:ing)?\s+)?(?:includ|cover|count)|\bexclud|\bexcept|\bother than\b|\ball but\b|\bapart from\b|\baside from\b/i;
 const MAYBE_LEFT_OUT = /\bnot\b|n[’']t\b|\bless\b|\bminus\b|\bwithout\b|\bskip|\bomit|\bleav(?:e|ing)\b|\bbesides\b|\boutside of\b|\bno\b(?!\s+(?:removal|storage|charge|cost|extra|access|vent|baffle))|\bby (?:others?|owner|customer|homeowner)\b|\b(?:customer|homeowner|owner|client|others)\s+(?:will|to|is|does|did|has)\b|\b(?:stays?|staying|remains?)\b|\bas[\s-]is\b|\balready\s+(?:been\s+)?(?:insulat|done|complet|foam|seal|finish|cover|has\b)|\bexisting\s+(?:\w+\s+)?(?:deck|floor(?!\s+joist)|platform|plywood|storage)/i;
@@ -165,6 +171,7 @@ function sizesIn(raw: string, takesOff: boolean): { sizes: SaidSize[]; unclear: 
     const said = raw.slice(m.index, end).trim();
     if (value < SANE[unit][0] || value > SANE[unit][1] || NOT_A_SIZE_BEFORE.test(before) || NOT_A_SIZE_AFTER.test(after)) unclear ??= said;
     else if (LEFT_OUT.test(sentence) || OF_THE_HOUSE.test(sentence) || PART_OF_IT.test(sentence) || (!takesOff && MAYBE_LEFT_OUT.test(sentence))) unclear ??= said;
+    else if (MULTIPLIED.test(sentence) || MULTIPLIED_NEXT.test(after) || (/\battics\b/i.test(sentence) && !/\btotal/i.test(sentence))) unclear ??= said;
     else if (WHOLE_ATTIC_BEFORE.test(before) && /\b(?:only|main|just)\b/i.test(before)) unclear ??= said;
     total ||= /\btotal(?:s|ing)?\b[\s:,-]*(?:of|is|area|size)?[\s:,-]*$/i.test(before) || /^[\s,(-]*(?:in\s+)?total\b/i.test(after);
     sizes.push({ value, unit, words: said });
@@ -179,9 +186,32 @@ function sizesIn(raw: string, takesOff: boolean): { sizes: SaidSize[]; unclear: 
 
 const DENSE = /dense[\s-]*pack/i;
 /** A second place joined on after a place or a size: "attic and garage", "900SQFT and the garage", "front, same in back". */
-const A_PLACE = String.raw`(?:attics?|crawl\w*|garages?|basements?|walls?|ceilings?|(?:rim|band)[\s-]*(?:joists?|boards?)?|porch(?:es)?|additions?|dormers?|slopes?|bedrooms?|rooms?|hall(?:way)?s?|closets?|front|back|rear|upstairs|downstairs|cantilevers?|(?:areas?|sections?|portions?|spaces?|sides?|floors?))`;
+const ROOMS = String.raw`(?:sun\s?rooms?|breezeways?|mud\s?rooms?|kneewalls?|sheds?|bump[\s-]?outs?|lofts?)`;
+const A_PLACE = String.raw`(?:${ROOMS}|kitchens?|foyers?|laundry|offices?|dens?|attics?|crawl\w*|garages?|basements?|walls?|ceilings?|(?:rim|band)[\s-]*(?:joists?|boards?)?|porch(?:es)?|additions?|dormers?|slopes?|bedrooms?|rooms?|hall(?:way)?s?|closets?|front|back|rear|upstairs|downstairs|cantilevers?|(?:areas?|sections?|portions?|spaces?|sides?|floors?))`;
 const PLACE_WORDS = String.raw`(?:(?:the|a|an|its|same|in|for|on|upper|lower|main|open|floored|unfloored|flat|sloped|small|large|other|another|second|new|front|back|rear|left|right|side|attached|exterior|interior|knee|crawl|attic|garage|basement|bonus|living|bed)\s+)*`;
 const ANOTHER_PLACE = new RegExp(String.raw`(?:\b${A_PLACE}\b|\d${UNIT})[^.;\n]*?(?:\band\b|&|\+|,|\/|\bplus\b|\bthen\b)\s*${PLACE_WORDS}${A_PLACE}\b(?!\s*(?:access|hatch|door|soffit|vent|eave|edge|joist|(?:top\s+)?plate))|\b${A_PLACE}\s+(?:too|as well)\b`, 'i');
+/** "900SQFT attic and butler pantry": what is joined on is a second place, unless it is one of the things that go with the work or a verb. */
+const JOINED_ON = new RegExp(String.raw`(?:\band\b|&|\+|\bplus\b)\s*([a-z][a-z'’-]*)((?:\s+[a-z][a-z'’-]*){0,2})`, 'gi');
+const HAS_A_PLACE = new RegExp(String.raw`\b${A_PLACE}\b|\d${UNIT}`, 'i');
+const NO_PLACE_WORD =
+  /^(?:\w+ing|\w+ed|\w+ly|adds?|install|remov\w*|seals?|blow|apply|spray|covers?|protect|leave|clean\w*|haul\w*|dispos\w*|replace|build|cut|make|provide|includes?|keep|level|rake|fluff|treat|bring|meet|achieve|reach|finish|get|put|set|reset|move|prep\w*|check|we|will|crew|customer|homeowner|owner|is|are|has|have|not|no|then|baffles?|rulers?|hatch\w*|access|doors?|vents?|chutes?|dams?|lights?|cans?|boxes|fans?|soffits?|eaves?|edges?|joists?|plates?|penetrations?|gaps?|cracks?|by-?pass\w*|chases?|plumbing|wir\w*|ducts?|flues?|chimney\w*|studs?|rafters?|bays?|storage|floors?|deck|platform|walkway|air|insul\w*|fiberglass|cellulose|batts?|foam|caulk|poly|vapor|barrier|materials?|labor|trash|debris|warranty|permits?|fees?|tax|photos?|inspection|test|top|one|two|three|days?|hours?|depth|markers?|rebates?|paperwork|walkways?|up|down|over|under|around|out|above|below|between|behind|through|to|at|on|in|for|with|of|from|by|r-?|so|also|extra|more|existing|old|current)$/i;
+const PLACE_WORDS_ONLY = /^(?:the|a|an|its|all|any|new|same|other|another|small|large|big|front|back|rear|left|right|side|upper|lower|main|open|second|attached|interior|exterior|adjoining|adjacent|\d+)$/i;
+/** In the sentence that gives the size or the R-value, something joined on a place or a size that is no thing and no verb. "Ceiling", "landing" and the like are places. */
+function joinsAPlace(words: string): boolean {
+  return plainWords(words)
+    .split(/[;\n]|\.(?=\s|$)/)
+    .filter((t) => new RegExp(SIZE, 'i').test(t) || /\bR[\s-]?\d/i.test(t))
+    .some((t) =>
+      [...t.matchAll(JOINED_ON)].some((m) => {
+        if (!HAS_A_PLACE.test(t.slice(0, m.index))) return false;
+        const noun = [m[1]!, ...m[2]!.trim().split(/\s+/)].find((w) => w && !PLACE_WORDS_ONLY.test(w));
+        return noun !== undefined && (/^(?:ceiling|landing|building|wing)s?$/i.test(noun) || !NO_PLACE_WORD.test(noun));
+      }),
+    );
+}
+/** "Attic A ... Attic B", "unit 1 and unit 2", "units A & B": two of them, by letter or number. */
+const LETTERED = /\b(attic|unit|area|section|zone|building|bldg|apartment|apt|space)s?\s*#?\s*([a-h]|\d)\b(?!\s*(?:sq|ln|lin|sf|lf|ft|total|["'”]))(?:\s*(?:,|and|&|\+|\/)\s*(?:(?:attic|unit|area|section|zone|building|bldg|apartment|apt|space)s?\s*#?\s*)?([a-h]|\d)\b(?!\s*(?:sq|ln|lin|sf|lf|ft|["'”])))?/gi;
+const lettered = (words: string): Set<string> => new Set([...words.matchAll(LETTERED)].flatMap((m) => [m[2], m[3]]).flatMap((x) => (x ? [x.toLowerCase()] : [])));
 const SPACES = String.raw`attics?|crawl\w*|spaces?|areas?|sections?|sides?|slopes?|dormers?|rooms?|bedrooms?|walls?|floors?|levels?|houses?|units?|buildings?|garages?|additions?|zones?|layers?|joists?`;
 const MANY = new RegExp(
   // "two 600 SQFT attics", "both sides", "(2) attics", "multiple attic spaces"; never "two car garage" or "2x4 walls".
@@ -192,7 +222,7 @@ const MANY = new RegExp(
   'i',
 );
 /** One size, said to be done again somewhere else: "same on other side", "ditto rear", "repeat for the other attic". */
-const SAME_AGAIN = /\b(?:same|identical|similar)\b(?!\s+(?:day|visit|time|trip|price|crew|type|material|product|as\s+(?:existing|before)))|\bditto\b|\blikewise\b|\brepeat(?:ed|ing)?\b(?!\s+(?:customer|client))|\bother\s+(?:side|end|half|attic|crawl\w*|garage|area|section|space|room|wall|one)s?\b/i;
+const SAME_AGAIN = /\b(?:same|identical|similar)\b(?!\s+(?:day|visit|time|trip|price|crew|type|material|product|r[\s-]?values?|as\s+(?:existing|before|last|quoted|the\s+other\s+quote)))|\bditto\b|\blikewise\b|\brepeat(?:ed|ing)?\b(?!\s+(?:customer|client))|\bother\s+(?:side|end|half|attic|crawl\w*|garage|area|section|space|room|wall|one)s?\b/i;
 /** Only some of the size is worked on, and Koala does not know how much. */
 const ONLY_SOME =
   /\bpartial(?:ly)?\b(?!\s+(?:floor|finish|deck|insulat))|\bspots?\b(?![\s-]*light)|\bperimeter\s+only\b|\bonly\s+(?:\w+\s+){0,3}perimeter\b|\b(?:remov\w*|replac\w*|insulat\w*|adding|add)\b[^.,;\n]*\b(?:as|where|if)\s+(?:needed|required|necessary)\b/i;
@@ -206,6 +236,7 @@ const OWN_PLACES: ReadonlyArray<[string, RegExp]> = [
   ['addition', /\b(?:an?|the|new|rear|back|side)\s+additions?\b|^\W*addition\b/i],
   ['dormer', /\bdormers?\b/i],
   ['bonus', /\bbonus\s+room\b/i],
+  ['room', new RegExp(String.raw`\b${ROOMS}\b`, 'i')],
   ['second', /\b(?:second|2nd|third|3rd)[\s-]+(?:floor|story|level|attic)\b|\bupstairs\b/i],
   ['upper', /\bupper\b/i],
   ['lower', /\blower\b(?!\s+(?:price|cost|r-))/i],
@@ -214,8 +245,8 @@ const OWN_PLACES: ReadonlyArray<[string, RegExp]> = [
 ];
 /** What a sentence may say of a place without work there. */
 const NO_WORK_THERE = /\baccess|\bhatch|\bdoor|\bpark|\bstor(?:e|ed|age)\b|\bhoses?\b|\bthrough\b|\bvia\b|\b(?:over|above|below|under|beneath|behind)\s+(?:the\s+|an?\s+)?(?:[\w-]+\s+)?(?:garage|porch|basement|crawl|addition|attic|bonus|second|2nd|third|3rd|upper|lower|floor)|\bclear|\bcustomer|\bhomeowner|\bpower\b|\boutlet|\bequipment|\btruck|\bbaffles?|\bvents?\b|\bsoffit|\bno\b|\bnot\b/i;
-const NARROW = String.raw`(?:the\s+|an?\s+|attached\s+|rear\s+|back\s+|front\s+|small\s+)*(?:garage|porch|crawl|basement|addition|dormer|bonus|closet|(?:second|2nd|other|lower|upper)\s)`;
-const WITH_A_PLACE = new RegExp(String.raw`(?:\bwith\s+|\d${UNIT}\s*[-–—(]\s*)${NARROW}`, 'i');
+const NARROW = String.raw`(?:the\s+|an?\s+|attached\s+|rear\s+|back\s+|front\s+|small\s+)*(?:${ROOMS}|garage|porch|crawl|basement|addition|dormer|bonus|closet|(?:second|2nd|other|lower|upper)\s)`;
+const WITH_A_PLACE = new RegExp(String.raw`(?:\b(?:with|w\/)\s*|\d${UNIT}\s*[-–—(]\s*)${NARROW}`, 'i');
 function placeOfItsOwn(words: string): boolean {
   if (WITH_A_PLACE.test(words)) return true;
   const sentences = plainWords(words).split(/[;\n]|\.(?=\s|$)/);
@@ -227,11 +258,32 @@ function placeOfItsOwn(words: string): boolean {
   return sentences.some((t) => t !== first && !NO_WORK_THERE.test(t) && placesIn(t).some((p) => !here.includes(p)));
 }
 
+/** After a size said to be the total: the work done again elsewhere, or a place of its own with its own R-value, is not in that total. */
+function moreAfterTotal(words: string, size: string): boolean {
+  const at = words.indexOf(size) + size.length;
+  const [before, after] = [plainWords(words.slice(0, at)), plainWords(words.slice(at))];
+  if (SAME_AGAIN.test(after)) return true;
+  const [rest, ...later] = after.split(/[;\n]|\.(?=\s|$)/);
+  const covered = `${before}${rest ?? ''}`;
+  return later.some(
+    (t) =>
+      /\bR[\s-]?\d{1,2}\b/i.test(t) && !NO_WORK_THERE.test(t) &&
+      (OWN_PLACES.some(([, re]) => re.test(t) && !re.test(covered)) || [...lettered(t)].some((x) => !lettered(covered).has(x))),
+  );
+}
+
 /** Words that say a quantity counts something other than square feet. */
 const COUNTED_IN = /\bcfm|\bbags?\b|\bhours?\b|\bhrs?\b|\bpieces?\b|\bpcs\b|\brolls\b|\bboxes\b|\bpounds?\b|\blbs?\b|\b(?:ea|each)\b(?!\s+(?:\w+\s+)?bays?\b)|\b(?:linear|lineal|board|cubic|running)\b(?!\s+foam)|\b(?:l\.?f|b\.?f|c\.?f|lnr?\.?\s*f(?:ee|oo)?t|lin\.?\s*f(?:ee|oo)?t|bd\.?\s*f(?:ee|oo)?t|cu\.?\s*f(?:ee|oo)?t)\b|\b(?:by the|per) foot\b/i;
 
-/** The words give a size in square or linear feet, clear or not. */
-export const givesSize = (words: string): boolean => sizesIn(words, true).sizes.length > 0;
+/** Every size, R-value and inch figure the words give, clear or not. */
+export const figuresIn = (words: string): { sizes: number[]; rs: number[]; inches: number[] } => ({
+  sizes: sizesIn(words, true).sizes.map((s) => s.value),
+  rs: [...words.matchAll(/\bR[\s-]?(\d{1,2}(?:\.\d)?)\b/gi)].map((m) => Number(m[1])),
+  inches: inchesIn(plainWords(words)).depths.map((d) => d.value),
+});
+/** The words name a place under the attic besides it: a basement, a crawl space or a rim joist, and not only as the way in. */
+export const namesBesidesAttic = (words: string): boolean =>
+  /(?<!\b(?:through|via|access\w*|over|above|below|under|beneath|behind|from|no|not|without)\s+(?:[\w-]+\s+){0,2})\b(?:basements?|crawl\w*|(?:rim|band)[\s-]*(?:joists?|boards?)|foundation)\b/i.test(words);
 
 /** The size a line covers: from its words (its notes when its description says none), else its quantity. */
 function readSize(l: QuoteLine, kind: WorkKind): { size: Size | null; problem: Problem | null } {
@@ -251,7 +303,8 @@ function readSize(l: QuoteLine, kind: WorkKind): { size: Size | null; problem: P
     if (given.length > 1 && !read.unclear) return none(problem('more_than_one_size', `The words give more than one size: ${given.map((s) => `“${s.words}”`).join(' and ')}.`));
     if (many) return none(many);
     // "900SQFT and the garage": one size, a second place, and no word that the size is the total.
-    if (read.sizes[0]!.unit === 'sqft' && !read.unclear && !read.bare && !read.total && (ANOTHER_PLACE.test(all) || SAME_AGAIN.test(all) || placeOfItsOwn(all))) return none(problem('many_areas', 'The words name more than one space, and Koala cannot tell what the size covers.'));
+    const elsewhere = () => (read.total ? moreAfterTotal(all, read.sizes[0]!.words) : ANOTHER_PLACE.test(all) || SAME_AGAIN.test(all) || lettered(all).size > 1 || placeOfItsOwn(all) || joinsAPlace(all));
+    if (read.sizes[0]!.unit === 'sqft' && !read.unclear && !read.bare && elsewhere()) return none(problem('many_areas', 'The words name more than one space, and Koala cannot tell what the size covers.'));
     if (partly) return none(partly);
     if (read.unclear) return none(problem('size_not_clear', `“${read.unclear}” may not be the whole size of the work.`));
     const said = read.sizes[0]!;
@@ -298,11 +351,11 @@ const anotherR = (text: string, value: number): string | null =>
 /** After an added figure: it is where the attic ends, the old insulation in it ("R-49 including existing", "R-49 total R-value"). */
 const FILL = String.raw`(?:(?:of|fiberglass|cellulose|blown|blown-in|loose|fill|insulation|in|to|the|attic|average|r[\s-]?value|value)\b[\s,-]*)*`;
 const IT_ENDS_AT = new RegExp(
-  String.raw`^[\s,(:-]*(?:with\s+(?:the\s+)?(?:existing|current|old)\b|${FILL}(?:total\b(?!\s*(?:of\s+|area\s+|size\s+)?(?:\d|sq))|overall\b|altogether\b|final\b|finish(?:ed)?\b(?!\s+(?:attic|space|area|room))` +
-    String.raw`|(?:when|once|upon|after|at)\s+(?:it\s+is\s+|we\s+are\s+)?(?:complet|done|finish)|(?:includ\w*|inclusive|counting|combined|together)\s+(?:of\s+|with\s+)?(?:the\s+|what\s+|all\s+|any\s+)?(?:existing|current|old|already|is\b)))`,
+  String.raw`^[\s,(:-]*(?:(?:with|w\/)\s*(?:the\s+|what(?:['’]s|\s+is)\s+)?(?:existing|current|old|already|there)\b|(?<=^\s*)(?:in\s+total|combined|all\s+together)\b|(?:to|per|for|meets?)\s+(?:\w+\s+)?code\b|${FILL}(?:total\b(?!\s*(?:of\s+|area\s+|size\s+)?(?:\d|sq))|overall\b|altogether\b|final\b|finish(?:ed)?\b(?!\s+(?:attic|space|area|room))` +
+    String.raw`|(?:when|once|upon|after|at)\s+(?:it\s+is\s+|we\s+are\s+)?(?:complet|done|finish)|(?:(?:which|that)\s+)?(?:incl\w*\.?|counting|combined|together)\s+(?:of\s+|with\s+)?(?:the\s+|what\s+|all\s+|any\s+)?(?:existing|current|old|already|is\b|R[\s-]?\d)))|^\s*\(\s*(?:has\s+|now\s+)?(?:existing|current\w*|already|now|has)\b`,
   'i',
 );
-const endsAt = (words: string): ReadDepth => ({ depth: null, problem: problem('no_depth', `“${words}” is where the insulation ends, and the words do not say how much was added.`) });
+const endsAt = (words: string): ReadDepth => ({ depth: null, problem: problem('no_depth', `“${words}” may be where the insulation ends, with what is there now, and the words do not say how much was added.`) });
 
 type ReadDepth = { depth: Depth | null; problem: Problem | null };
 const twoDepths = (a: string, b: string): ReadDepth => ({ depth: null, problem: problem('depth_not_clear', `The words give more than one figure for what was added: “${a}” and “${b}”.`) });
@@ -352,6 +405,21 @@ function addedInches(raw: string): ReadDepth & { r?: Depth | null } {
   const another = anotherR(text, r ? Number(r[1]) : 0);
   if (another) return twoDepths(words ?? depth.words, another);
   return { depth, problem: null, r: r ? { value: Number(r[1]), words: raw.slice(m.index, end + r[0].length).trim(), from: 'words' } : null };
+}
+
+/** Between an added R-value and its inches: "R-30 (4")", "R-30, about 4 inches". */
+const BESIDE = /^[\s,.(=:/-]*(?:(?:or|at|approx\w*|about|around|avg|average|is|of|blown|blown-in|insulation|fiberglass|cellulose)\b[\s,.(=:/-]*)*$/i;
+/** Further on, only inches that say they are the depth, and not a gap that is kept. */
+const DEEP = /^\s*(?:deep|thick|of\s+(?:new\s+)?(?:insul|fiberglass|cellulose|blown)|(?:in\s+)?depth|average\b|avg\b)/i;
+/** The inches the words give with an added R-value: Pricing's R per inch says whether they agree. A range counts as its middle. */
+function inchesWith(raw: string, r: Depth): Depth | null {
+  const text = plainWords(raw);
+  const end = raw.indexOf(r.words) + r.words.length;
+  const { depths } = inchesIn(text);
+  const said = depths.find((d) => isAnother(text, d.at, d.end) && ((d.at >= end && BESIDE.test(text.slice(end, d.at))) || DEEP.test(text.slice(d.end))));
+  if (!said) return null;
+  const same = depths.filter((d) => d.at === said.at);
+  return { value: same.reduce((a, d) => a + d.value, 0) / same.length, words: said.words, from: 'words' };
 }
 
 const PART_INCHES = /(\d+(?:\.\d+)?)[\s-]*(?:"|”|''|in\b|inch)/i;
@@ -412,12 +480,20 @@ const INSULATES: ReadonlyArray<WorkKind> = ['blown', 'batts', 'foam'];
 const NOT_DONE = /(?:\b(?:no|not|without|already|previously|was|were|been)|n[’']t)\b[^.,;\n]{0,25}$/i;
 /** Someone else's, or sold apart. */
 const NOT_OURS = /\bby\s+(?:the\s+)?(?:others?|owner|customer|homeowner|client)\b|\b(?:customer|homeowner|owner|client|others)\s+(?:will|to|is|has|did|does|remov|already)|\bseparate|\bnot\s+(?:included|needed)/i;
-const TAKES_OUT = /\b(?:remov(?:e|es|ed|ing|al)|dispos(?:e|es|al|ing)|(?:tear|rip|suck|vacuum)(?:ing)?[\s-]*out|haul(?:ing)?\s+(?:away|off))\b/gi;
+const TAKES_OUT = new RegExp(
+  String.raw`\b(?:remov(?:e|es|ed|ing|al)|dispos(?:e|es|al|ing)|extract(?:s|ed|ing|ion)?|demo(?:s|ed|ing|lish\w*|lition)?(?!\s+(?:day|unit))|haul(?:ed|ing)?\s+(?:away|off)|get(?:ting)?\s+rid\s+of` +
+    String.raw`|(?:tear(?:ing)?|torn|tore|rip(?:s|ped|ping)?|suck(?:s|ed|ing)?|vacuum(?:s|ed|ing)?|pull(?:s|ed|ing)?|strip(?:s|ped|ping)?|tak(?:e|es|en|ing)|took)[\s-]*out|(?<=\b(?:insulation|batts?|fiberglass|cellulose)\s+)(?:comes?|coming)\s+out` +
+    String.raw`|(?:vacuum|pull|strip|tear|gut|bag|suck)(?:s|p?ed|p?ing)?\s+(?:up\s+)?(?:the\s+|all\s+|of\s+)*(?:existing|old|current))\b`,
+  'gi',
+);
 /** "Adding R-49 to removed attic space": where the old insulation is gone. */
 const REMOVED_SPACE = /^removed\s+(?:attics?|crawl\s?space|areas?|spaces?|sections?|floor)\b\s*(?:space|area|section|floor)?\b(?!\s*(?:insulat|batts?|fiberglass|cellulose|foam))/i;
 /** Removing these is not the insulation's removal. */
-const NOT_INSULATION = /^\S+\s+(?:and\s+(?:replace|reinstall|reset|dispose\s+of)\s+)?(?:(?:of|the|all|any|old|existing|some|stored|customer\S*|homeowner\S*)\s+)*(?:storage|items?|belongings|boxes|contents|floor(?:ing|s|boards?)?|deck(?:ing)?|plywood|hatch\w*|lights?|fans?|vents?|doors?|covers?|trim|nails?|shelv\w*|debris|trash)\b/i;
+const NOT_INSULATION = /^\S+\s+(?:(?:out|away|off|rid)\s+)?(?:and\s+(?:replace|reinstall|reset|dispose\s+of)\s+)?(?:(?:of|the|all|any|old|existing|some|stored|customer\S*|homeowner\S*)\s+)*(?:storage|items?|belongings|boxes|contents|floor(?:ing|s|boards?)?|deck(?:ing)?|plywood|hatch\w*|lights?|fans?|vents?|doors?|covers?|trim|nails?|shelv\w*|debris|trash)\b/i;
 const SEALS_AIR = /\bair[\s-]*seal(?:s|ing)?\b|\bair[\s-]*sealed\b(?!\s+(?:attic|space|area)\b)|\bseal(?:s|ed|ing)?\s+(?:(?:all|the|attic|air)\s+)*(?:top\s+plates|by-?pass(?:es)?|penetrations?|air\s+leaks?|leaks?|gaps?)\b/gi;
+/** Foam named beside blown-in insulation or batts: work of its own, unless it is there already. */
+const FOAMS = /\b(?:closed[\s-]*cell|open[\s-]*cell|spray(?:ed)?[\s-]*foam(?:ed|ing)?)\b/gi;
+const FOAM_THERE = /\b(?:existing|old|over|already|around|on\s+top\s+of|under|current\w*|previous\w*|next\s+to)\b[^.,;\n]{0,25}$/i;
 const PUTS_IN = /\bre-?insulat\w*|\breplac\w*\s+(?:it\s+)?with\b|\bremov\w*\s*(?:and|&|\/)\s*replac\w*|\b(?:add|install|blow|put|lay|spray|appl)(?:s|ed|ing|y|ies|ied|ying)?\b[^.;\n]{0,60}?(?:\bR[\s-]?\d{1,2}\b|\bbatts?\b(?!\s+(?:dam|baffle))|\b(?:insulation|fiberglass|cellulose)\b(?!\s+(?:dam|baffle|guard|cover|ruler|marker|stop))|\bfoam\b(?!\s*board))/gi;
 /** "Ready for new insulation", "before installing R-30", "remove previously installed batts". */
 const PUT_IN_LATER = /\b(?:before|prior\s+to|prep\w*|ready|allow\w*)\b[^.;\n]{0,30}$|\b(?:existing|old|previously|currently)\s*$/i;
@@ -435,6 +511,8 @@ function otherWork(kind: WorkKind, raw: string): WorkKind[] {
   if (kind !== 'removal' && said(TAKES_OUT, (_b, from) => REMOVED_SPACE.test(from) || NOT_INSULATION.test(from))) also.push('removal');
   // Closed cell foam seals the air by itself.
   if (kind !== 'air_sealing' && kind !== 'foam' && said(SEALS_AIR, () => false)) also.push('air_sealing');
+  // Top plates sealed with spray foam are air sealing.
+  if ((kind === 'blown' || kind === 'batts') && said(FOAMS, (before, from, words) => FOAM_THERE.test(before) || /^[^.,;\n]{0,30}\b(?:existing|already)\b/i.test(from) || (/spray/i.test(words) && also.includes('air_sealing')))) also.push('foam');
   // Air sealing is done with foam and caulk: only insulation counts there.
   if (!INSULATES.includes(kind) && said(PUTS_IN, (before, _f, words) => PUT_IN_LATER.test(before) || (kind === 'air_sealing' && /foam$/i.test(words)))) also.push('blown');
   return also;
@@ -468,7 +546,10 @@ export function readLine(l: QuoteLine): Reading {
     const r = readAddedR(words);
     out.addedR = r.depth;
     depthProblem = r.problem;
-    if (!r.depth && !r.problem) {
+    if (r.depth) {
+      out.inches = inchesWith(words, r.depth);
+      out.saysR = out.inches ? [r.depth] : [];
+    } else if (!r.problem) {
       const inches = readAddedInches(words);
       out.inches = inches.depth;
       out.addedR = inches.r;
@@ -523,7 +604,7 @@ function lengthProblem(r: WorkReading, size: Size, words: string): Problem | nul
   if (size.unit !== 'lnft') return null;
   const text = plainWords(words);
   const feet = text.match(FEET_FIGURE)?.[0];
-  if (feet || inchesIn(text).height) return problem('no_height', `The line gives a height${feet ? ` (“${feet.trim()}”)` : ''} besides “${size.words}”. Type the size in square feet.`);
+  if (feet || inchesIn(text).height) return problem('no_height', `The line gives a height${feet ? ` (“${feet.trim()}”)` : ''} besides “${size.words}”.`, 'Type the size in square feet.');
   if (r.place === 'rim_joist' && !BESIDES_RIM.test(words) && !OTHER_LENGTHS.test(words)) return null;
   if (r.kind === 'foam' && !r.placeNamed && !OTHER_LENGTHS.test(words)) {
     const left = (text.replace(new RegExp(SIZE, 'gi'), ' ').match(/[a-z]+/gi) ?? []).filter((w) => !NO_PLACE.test(w));
@@ -551,13 +632,14 @@ export function corrected(l: QuoteLine, read: WorkReading, c: Correction): WorkR
   if (c.unit === 'lnft') out.place = 'rim_joist';
   if (c.size === 0) return out;
   const needs = needsDepth(out);
-  if (needs) out.problem = problem('no_depth', needs);
+  if (needs) out.problem = problem('no_depth', ...needs);
   return out;
 }
 
-function needsDepth(r: WorkReading): string | null {
-  if (r.kind === 'foam') return r.inches ? null : 'Type how many inches of foam too.';
-  if (r.kind === 'blown') return r.addedR || r.inches ? null : 'Type the R-value added too.';
-  if (r.kind === 'batts') return r.addedR ? null : 'Type the R-value of the batts too.';
+/** What the owner's size still lacks, and what to type. */
+function needsDepth(r: WorkReading): [string, string] | null {
+  if (r.kind === 'foam') return r.inches ? null : ['Your size has no inches of foam.', 'Type how many inches of foam too.'];
+  if (r.kind === 'blown') return r.addedR || r.inches ? null : ['Your size has no R-value added.', 'Type the R-value added too.'];
+  if (r.kind === 'batts') return r.addedR ? null : ['Your size has no R-value of the batts.', 'Type the R-value of the batts too.'];
   return null;
 }

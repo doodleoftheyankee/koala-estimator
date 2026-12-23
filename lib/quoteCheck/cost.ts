@@ -28,6 +28,8 @@ export interface JobCost {
   materials: number;
   hours: number;
   labor: number;
+  /** How many people drive to the job. */
+  people: number;
   driveHours: number;
   driving: number;
   trips: number;
@@ -41,6 +43,8 @@ export interface Coster {
   /** Pricing's R-value for one inch of the product. */
   rPerInch(product: string): number | null;
   /** firstOfKind: this line carries the setup of its kind of work. */
+  /** How many people a job's crew has. */
+  people: number;
   line(r: WorkReading, sqft: number, firstOfKind: boolean): { cost: LineCost } | { problem: Problem };
   job(lines: readonly LineCost[]): JobCost;
 }
@@ -108,9 +112,11 @@ export function createCoster(bundle: PricingBundle, settings: QuoteCheckSettings
     }
   }
 
+  const crew = pickCrew(snapshot, null);
   return {
     settings,
     rPerInch,
+    people: crew.size,
     line(r, sqft, first) {
       const key = [r.product, r.place, r.addedR?.value, r.inches?.value, sqft, first].join('|');
       let c = known.get(key);
@@ -119,12 +125,11 @@ export function createCoster(bundle: PricingBundle, settings: QuoteCheckSettings
     },
     job(lines) {
       const hours = sum(lines.map((l) => l.hours));
-      const crew = pickCrew(snapshot, null);
       const t = jobTravel(hours, crew, settings.driveMinutes, snapshot.settings, withSetup);
       const truck = money(t.trips * snapshot.settings.vehicleCostPerTrip);
       const [materials, labor, disposal] = [sum(lines.map((l) => l.materials)), sum(lines.map((l) => l.labor)), sum(lines.map((l) => l.disposal))];
       return {
-        materials, hours, labor, disposal, truck, trips: t.trips,
+        materials, hours, labor, disposal, truck, trips: t.trips, people: crew.size,
         driveHours: Math.round(t.personHours * 100) / 100,
         driving: money(t.cost - truck),
         total: money(materials + labor + disposal + t.cost),

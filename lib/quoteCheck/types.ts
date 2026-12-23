@@ -61,6 +61,7 @@ export type ProblemCode =
   | 'two_jobs'
   | 'adds_or_replaces'
   | 'take_off'
+  | 'price_elsewhere'
   | 'not_in_pricing'
   | 'lines_not_read'
   | 'original_missing'
@@ -69,7 +70,10 @@ export type ProblemCode =
 
 export interface Problem {
   code: ProblemCode;
+  /** The reason, said the same on the list, on paper and in the download. */
   text: string;
+  /** What the owner can type on the line, said beside its form only. */
+  how?: string;
 }
 
 export interface Size {
@@ -100,7 +104,7 @@ export interface WorkReading {
   addedR: Depth | null;
   /** Spray foam (and blown-in when only inches are written). */
   inches: Depth | null;
-  /** R-values the words give next to the inches: the check holds one against the other at Pricing's R per inch. */
+  /** R-values the words give next to inches: the check holds one against the other at Pricing's R per inch. */
   saysR: Depth[];
   /** Other kinds of work the words name (blown: insulation of any kind): costed only if another line holds them. */
   also: WorkKind[];

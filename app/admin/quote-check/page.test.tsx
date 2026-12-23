@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { seededBundle } from '@/lib/pricing/__fixtures__/seeded';
 import { checkQuote, type QuoteInput } from '@/lib/quoteCheck/check';
 import { createCoster } from '@/lib/quoteCheck/cost';
+import { wordsHash } from '@/lib/quoteCheck/read';
 import { markReplaced } from '@/lib/quoteCheck/totals';
 import { DEFAULT_SETTINGS } from '@/lib/quoteCheck/types';
 
@@ -183,6 +184,40 @@ describe('the Quote check pages', () => {
     expect(html).toMatch(/<div(?=[^>]*tabindex="0")(?=[^>]*role="region")(?=[^>]*aria-label="Every quote of the period")[^>]*>/i);
     expect(text(html)).toContain('Slide the table sideways to see the dollars.');
   });
+  it('a cost Koala knows is missing is said on the list, at the top of the quote, beside its money, on paper and by the totals', async () => {
+    const q = quote(1, {}, [['Fiberglass', 'Remove existing insulation and adding R-49. 1200SQFT total', 4400]]);
+    q.corrections = [{ proposalId: 1, lineKey: 'id:1', wordsHash: wordsHash(q.lines[0]!), size: 1200, unit: 'sqft', addedR: 49, inches: null }];
+    state.quotes = markReplaced([checkQuote(q, createCoster(seededBundle, DEFAULT_SETTINGS))]);
+    const missing = 'The cost of removing the old insulation is not in this check, so less is left than shown.';
+    for (const t of [await list(), await print()]) {
+      expect(t).toContain(missing);
+      expect(t).toContain('1 quote in these totals lacks a cost Koala knows of');
+    }
+    const own = await one('1');
+    expect(own.split(missing).length - 1).toBe(2);
+    expect(own.indexOf(missing)).toBeLessThan(own.indexOf('You receive'));
+  });
+  it('the reason is on the list, on paper and at the top; what to type is only beside the form', async () => {
+    const q = quote(1, {}, [['Fiberglass', 'Adding R-30 to attic 1200SQFT', 2400], ['Fiberglass', 'Now 1500SQFT total, adding R-30', 700]]);
+    q.lines[1]!.changeOrder = true;
+    q.lines[1]!.proposalId = 5;
+    state.quotes = markReplaced([checkQuote(q, createCoster(seededBundle, DEFAULT_SETTINGS))]);
+    for (const t of [await list(), await print()]) {
+      expect(t).toContain('Koala cannot tell if a change order for $700.00 adds to the “Fiberglass” line for $2,400.00 or takes its place.');
+      expect(t).not.toMatch(/type 0|save the size/i);
+    }
+    expect(await list()).toContain('Open the quote to answer.');
+    const own = await one('1');
+    expect(own.split('type 0 as the size on the “Fiberglass” line for $2,400.00').length - 1).toBe(1);
+  });
+  it('a discount on the whole job says how it is shared with the extras left out', async () => {
+    state.quotes = markReplaced([checkQuote(quote(1, {}, [['Fiberglass', 'Adding on average R-30 to existing. 1320SqFt total', 3500], ['Sales', 'Garage shelving', 5000], ['Sales', '10% discount on the whole job', -850, 'own']]), createCoster(seededBundle, DEFAULT_SETTINGS))]);
+    const t = await one('1');
+    expect(t).toContain('For the work checked $3,150.00');
+    expect(t).toContain('$350.00 comes off the work checked and $500.00 off the extras left out, by their prices.');
+    expect(t).toContain('Their price, less their share of a discount on the whole job, and their cost are both left out.');
+  });
+  it('the driving row says how many people drive', async () => expect(await one('1')).toMatch(/Driving 1\.5 person-hours, 2 people, 20 minutes each way/));
   it('never use the words the owner dropped, nor a word about the person', async () => {
     const all = [await list(), await one('1'), await one('2'), await one('4'), await print()].join(' ');
     expect(all).not.toMatch(/profit|break-?even|Koala[’']s price|minimum|margin|underbid|estimator|too low/i);

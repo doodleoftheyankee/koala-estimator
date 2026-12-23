@@ -5,7 +5,7 @@
 // share. OK: at or over it. Can't tell yet: a line of work could not be read, and the reason. Pure.
 import { num, usd } from '@/lib/format';
 import type { Coster, JobCost, LineCost } from './cost';
-import { corrected, givesSize, isExtra, lineKey, placeOf, readLine, wordsHash } from './read';
+import { corrected, figuresIn, isExtra, lineKey, namesBesidesAttic, placeOf, readLine, wordsHash } from './read';
 import type { Correction, KindFilter, Problem, QuoteLine, Reading, Result, SaleStatus, Size, WorkKind, WorkReading } from './types';
 
 export interface Review {
@@ -55,8 +55,8 @@ export interface QuoteInput {
 
 /**
  * What a line is in the check. work: costed. left_out: an extra with no Koala cost, its price left out
- * too. extra_off: money taken off such an extra. money: a rebate, a discount, a fee. taken_off / takes_off: work a change order took off, and the
- * line that did. no_work: the owner said it is only a price.
+ * too. extra_off: money taken off such an extra. money: a rebate, a discount, a fee. taken_off / takes_off: work a change order (or a line of
+ * the quote itself) took off, and the line that did. no_work: the owner said it is only a price.
  */
 export type LineRole = 'work' | 'left_out' | 'extra_off' | 'money' | 'taken_off' | 'takes_off' | 'no_work';
 
@@ -84,6 +84,8 @@ export interface CheckedQuote extends Omit<QuoteInput, 'lines'> {
   received: number | null;
   /** The price of the extras left out on both sides. */
   leftOutPrice: number;
+  /** The part of a discount on the whole job that left with the extras. */
+  discountOnExtras: number;
   /** received less leftOutPrice: what the job cost is held against. */
   compared: number | null;
   cost: JobCost | null;
@@ -100,6 +102,8 @@ export interface CheckedQuote extends Omit<QuoteInput, 'lines'> {
   /** The first reason, and how many more lines there are: for a list. */
   why: string | null;
   notes: string[];
+  /** Costs Koala knows are missing from the figures: said wherever they are shown. */
+  missing: string[];
   /** What the owner said of a quote ServiceMinder has since joined to this one. */
   earlier: string[];
   /** The joined quotes the owner had left out and that count here now: the owner decides again. */
@@ -112,12 +116,15 @@ const partKey = (p: string) => p.trim().toLowerCase().replace(/\s+/g, ' ');
 const midSentence = (t: string) => t.replace(' on this line.', '.').replace(/^(?!Koala|Pricing|R-)[A-Z](?=[a-z ])/, (c) => c.toLowerCase());
 const sameKind = (a: QuoteLine, b: QuoteLine) => partKey(a.part) === partKey(b.part);
 
+/** "The “Fiberglass” line for $3,000.00": two lines can have one part name. */
+const lineName = (l: CheckedLine) => `“${l.line.part.trim()}” line for ${usd(l.line.total, true)}`;
+
 /** A lower price, never a word about work; a credit, a refund or a reduction can be either. */
 const DISCOUNT = /\d\s*%|discount|promo|coupon|price/i;
 const PRICE_CUT = new RegExp(`${DISCOUNT.source}|reduc|credit|refund`, 'i');
 const TAKES_WORK_OFF = /remov|tak(e|en|ing)\s+(\w+\s+)?off|delet|cancel|declin|omit|no longer|without|\bnot\b/i;
 /** Before or after a size on a line that takes money off: that much came off ... */
-const COMES_OFF_BEFORE = /\b(?:remov\w*|take|taken|taking|took|less|minus|reduc\w*\s+(?:by|of)|delet\w*|cancel\w*|credit\w*|refund\w*|omit\w*|declin\w*|drop\w*|cut|without|not|no longer)\b[^.;\n]*$/i;
+const COMES_OFF_BEFORE = /\b(?:remov\w*|take|taken|taking|took|less|minus|reduc\w*\s+(?:[\w-]+\s+){0,3}(?:by|of)|deduct\w*|subtract\w*|skip\w*|delet\w*|cancel\w*|credit\w*|refund\w*|omit\w*|declin\w*|drop\w*|cut|without|not|no longer)\b[^.;\n]*$/i;
 const COMES_OFF_AFTER = /^[^.;\n]{0,25}\b(?:removed|taken off|off|less|deleted|cancell?ed|omitted|declined|dropped|not (?:needed|wanted|done))\b/i;
 /** ... or that much is what is left, or what there was: never the size that came off. */
 const IS_LEFT_BEFORE = /\b(?:now|total\w*|instead|only|remain\w*|leav\w*|left|new|revised|final|becomes?|keep\w*|still|down|from|was)\b[^.;\n]{0,25}$|\bto\s+(?:about\s+|approx\w*\.?\s+|just\s+|an?\s+)?$/i;
@@ -130,16 +137,45 @@ function comesOff(words: string, size: string): boolean {
   return !IS_LEFT_BEFORE.test(before) && !IS_LEFT_AFTER.test(after) && !DISCOUNT.test(words) && (COMES_OFF_BEFORE.test(before) || COMES_OFF_AFTER.test(after));
 }
 
+const work = (l: CheckedLine): WorkReading | null => (l.role === 'work' && l.reading.type === 'work' ? l.reading : null);
+/** The words give a size or a depth: less of it, or a lower price for it. A discount says neither when no line has another figure. */
+function givesFigures(words: string, lines: readonly CheckedLine[]): boolean {
+  const f = figuresIn(words);
+  if (!f.sizes.length && !f.rs.length && !f.inches.length) return false;
+  if (!DISCOUNT.test(words)) return true;
+  const has = (of: (r: WorkReading) => number | undefined, n: number) => lines.some((l) => { const r = work(l); return r !== null && of(r) === n; });
+  return IN_ITS_PLACE.test(words) || f.sizes.some((n) => !has((r) => r.size?.value, n)) || f.rs.some((n) => !has((r) => r.addedR?.value, n)) || f.inches.some((n) => !has((r) => r.inches?.value, n));
+}
+/** Up to "for", "by", "not" and the like, a phrase that takes work off: "Remove rim joist foam" of "Remove rim joist foam, not covered by rebate". */
+const REMOVES = /\b(?:remov\w*|delet\w*|cancel\w*|declin\w*|omit\w*|drop\w*|tak(?:e|en|ing)\s+(?:\w+\s+)?off)\b/i;
+const removesWork = (words: string): boolean =>
+  words.split(/[.,;:\n]|\b(?:by|not?|without|for|from|under|because|since|as)\b/i).some((t) => REMOVES.test(t) && !/\brebate/i.test(t) && (placeOf(t) !== null || KIND_WORDS.some(([re]) => re.test(t))));
+
+/**
+ * On the quote itself, money off is money, unless the line gives back the whole price of another line of
+ * its part ("Rim joists removed from scope") or its words take work off.
+ */
+export function mayTakeOff(l: QuoteLine, lines: readonly QuoteLine[]): boolean {
+  if (l.total >= 0) return false;
+  if (l.changeOrder) return true;
+  const words = `${l.description ?? ''} ${l.notes ?? ''}`;
+  if (l.reads === 'program' || l.reads === 'reversal') return false;
+  const sales = partKey(l.part) === 'sales';
+  if (!sales && isExtra(l.part)) return false;
+  return (!DISCOUNT.test(words) && !/remov|disposal/i.test(l.part) && removesWork(`${sales ? '' : `${l.part} `}${words}`) && REMOVES.test(words)) || (!sales && lines.some((o) => sameKind(o, l) && cents(o.total) === -cents(l.total)));
+}
+
 export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   const corrections = new Map(q.corrections.map((c) => [`${c.proposalId}|${c.lineKey}`, c]));
   const lines = q.lines.map((l): CheckedLine => {
     const key = lineKey(l);
-    const read = readLine(l);
+    const takes = mayTakeOff(l, q.lines);
+    const read = readLine(takes ? { ...l, changeOrder: true } : l);
     const c = corrections.get(`${l.proposalId}|${key}`);
     const current = c !== undefined && c.wordsHash === wordsHash(l);
     const out: CheckedLine = { line: l, key, role: 'money', reading: read, cost: null, problem: null, notes: [], correction: null, typed: c && current ? { value: c.size, unit: c.unit, words: 'Your size', from: 'owner' } : null, correctable: false };
-    // A line that takes money off is money, unless a change order takes work off with it.
-    if (read.type === 'money' || (l.total < 0 && !l.changeOrder)) return { ...out, reading: { type: 'money' } };
+    // A line that takes money off is money, unless it may take work off.
+    if (read.type === 'money' || (l.total < 0 && !takes)) return { ...out, reading: { type: 'money' } };
     if (read.type === 'extra' && l.total >= 0) return { ...out, role: 'left_out' };
     // Free-form money off can hold a size of the owner's too: how much work came off.
     out.correctable = read.type === 'work' || c !== undefined;
@@ -156,7 +192,7 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   const less = takeOffs(lines);
   takeOffExtras(lines);
   addsOrReplaces(lines);
-  twoJobs(lines);
+  const missing = twoJobs(lines);
   sizeAirSealing(lines, less);
 
   // The cost of each line of work: the first of a kind carries its setup.
@@ -169,7 +205,7 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
     const high = coster.settings.rimHeightFt;
     l.notes.push(...r.assumed);
     if (unit === 'lnft') l.notes.push(`${num(measured, 1)} linear ft of rim joist, taken as ${num(high, 2)} ft high: ${num(measured * high, 1)} sq ft.`);
-    if (less.has(l)) l.notes.push(`A change order took ${num(less.get(l)!, 1)} ${unit === 'lnft' ? 'linear ft' : 'sq ft'} off.`);
+    if (less.has(l)) l.notes.push(`${lines.some((t) => t.role === 'takes_off' && t.line.changeOrder) ? 'A change order' : 'Another line'} took ${num(less.get(l)!, 1)} ${unit === 'lnft' ? 'linear ft' : 'sq ft'} off.`);
     const differ = rDiffers(r, coster.rPerInch(r.product));
     if (differ) {
       l.problem = differ;
@@ -197,7 +233,7 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   const alike = (a: (typeof stuck)[number], b: (typeof stuck)[number]) => a.code === b.code && a.text === b.text && partKey(a.part) === partKey(b.part);
   for (const p of stuck) {
     const n = stuck.filter((o) => alike(p, o)).length;
-    say({ code: p.code, text: p.code === 'take_off' ? p.text : `${p.part}${n > 1 ? ` (${n} lines)` : ''}: ${midSentence(p.text)}` });
+    say({ code: p.code, text: p.code === 'take_off' || p.code === 'adds_or_replaces' ? p.text : `${p.part}${n > 1 ? ` (${n} lines)` : ''}: ${midSentence(p.text)}` });
   }
   const saidFirst = reasons.length && stuck[0]?.code === reasons[0]!.code ? stuck.filter((o) => alike(stuck[0]!, o)).length : 0;
   const more = stuck.length - saidFirst;
@@ -207,7 +243,13 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
   // Money off an extra comes off that extra; more than the extra cost is off the job.
   const extras = new Map<string, number>();
   for (const l of lines) if (l.role === 'left_out' || l.role === 'extra_off') extras.set(partKey(l.line.part), (extras.get(partKey(l.line.part)) ?? 0) + cents(l.line.total));
-  const leftOut = [...extras.values()].reduce((a, c) => a + Math.max(0, c), 0);
+  const extraPrice = [...extras.values()].reduce((a, c) => a + Math.max(0, c), 0);
+  const works = lines.filter((l) => l.role === 'work');
+  if (!reasons.length && extraPrice > 0 && works.every((l) => cents(l.line.total) === 0)) {
+    say({ code: 'price_elsewhere', text: `Every line of work on this quote is $0, so its price may be on the ${usd(extraPrice / 100)} of extras Koala has no cost for.` });
+  }
+  const discountOnExtras = shareDiscounts(lines, extraPrice, cents(q.servicePrice));
+  const leftOut = extraPrice - discountOnExtras;
   const received = q.customerPays === null || q.programPays === null ? null : cents(q.customerPays) - cents(q.tax) + cents(q.programPays);
   const compared = received === null ? null : received - leftOut;
   const cost = reasons.length ? null : coster.job(costed);
@@ -247,6 +289,7 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
     kinds: [...new Set(lines.flatMap((l): KindFilter[] => (l.role === 'work' && l.reading.type === 'work' ? [l.reading.kind] : l.role === 'left_out' ? ['extra'] : [])))],
     received: dollars(received),
     leftOutPrice: leftOut / 100,
+    discountOnExtras: discountOnExtras / 100,
     compared: dollars(compared),
     cost,
     left: dollars(left),
@@ -257,13 +300,14 @@ export function checkQuote(q: QuoteInput, coster: Coster): CheckedQuote {
     reasons,
     why: reasons[0] ? `${reasons[0].text}${more ? ` ${more === 1 ? '1 more line' : `${more} more lines`} could not be checked.` : ''}` : null,
     notes,
+    missing,
     earlier,
     joinedLeftOut,
   };
 }
 
 /**
- * What the change orders take off: a whole line (the same part and amount), or part of one (a smaller
+ * What the change orders (and lines of the quote itself: mayTakeOff) take off: a whole line (the same part and amount), or part of one (a smaller
  * size on the line that takes it off, when the words say it is what came off: "now 900SQFT" is what is
  * left). A price cut leaves the work. Anything else is not guessed: the
  * line's own size at a smaller amount may be a lower price or less work, so the owner says which. Returns how
@@ -283,14 +327,16 @@ function takeOffs(lines: CheckedLine[]): Map<CheckedLine, number> {
     const whole = t.correction === 'used' ? [] : same.filter((l) => cents(l.line.total) === -cents(t.line.total));
     // A lower price only: no size, and not the whole of a line ("Credit for the attic", all of it, is the work gone).
     const lower = t.correction !== 'used' && PRICE_CUT.test(words) && !TAKES_WORK_OFF.test(words);
-    if ((t.correction === 'used' && size?.value === 0) || (lower && ((r.type === 'extra' && !free) || (!whole.length && !givesSize(words))))) {
+    const figures = /\brebates?\b/i.test(words) ? figuresIn(words).sizes.length > 0 : givesFigures(words, lines) || figuresIn(words).sizes.length > 0;
+    if ((t.correction === 'used' && size?.value === 0) || (lower && ((r.type === 'extra' && !free) || (!whole.length && !figures)))) {
       t.role = 'money';
       continue;
     }
     let fits = whole.length > 1 && size ? whole.filter((l) => l.reading.type === 'work' && l.reading.size?.value === size.value) : whole;
     if (fits.length > 1) fits = fits.filter((l) => sameKind(l.line, t.line));
     if (free && !free.insulation) fits = fits.filter((l) => l.role === 'left_out');
-    if (fits.length === 1 && !(lower && DISCOUNT.test(words))) {
+    // On the quote itself, the whole price given back with no word that the work goes may be work given away.
+    if (fits.length === 1 && !(lower && DISCOUNT.test(words)) && (t.line.changeOrder || TAKES_WORK_OFF.test(words))) {
       fits[0]!.role = 'taken_off';
       fits[0]!.problem = null;
       continue;
@@ -311,7 +357,11 @@ function takeOffs(lines: CheckedLine[]): Map<CheckedLine, number> {
       }
       if (!all || t.correction === 'used') continue;
     }
-    t.problem = { code: 'take_off', text: `A change order takes ${usd(-t.line.total, true)} off “${t.line.part}”, and Koala cannot tell how much work came off. ${same.length && !free ? 'Type the size taken off, or 0 if only the price changed.' : 'Type 0 here if only the price changed. If work came off, first correct the size on the line it came off (0 if all of it), then type 0 here.'}` };
+    t.problem = {
+      code: 'take_off',
+      text: `${t.line.changeOrder ? 'A change order' : 'A line of this quote'} takes ${usd(-t.line.total, true)} off “${t.line.part}”, and Koala cannot tell how much work came off.`,
+      how: same.length && !free ? 'Type the size taken off, or 0 if only the price changed.' : 'Type 0 here if only the price changed. If work came off, first correct the size on the line it came off (0 if all of it), then type 0 here.',
+    };
     t.correctable = true;
   }
   return less;
@@ -337,7 +387,8 @@ const KIND_WORDS: ReadonlyArray<[RegExp, readonly WorkKind[]]> = [
  * words say so. null: it is only money, or it is off an extra. insulation: the words name a kind of work.
  */
 function workItNames(t: CheckedLine, words: string, lines: CheckedLine[]): { of: CheckedLine[]; size: Size | null; insulation: boolean } | null {
-  if (t.correction !== 'used' && (DISCOUNT.test(words) || /\brebates?\b/i.test(words))) return null;
+  const figures = givesFigures(words, lines);
+  if (t.correction !== 'used' && ((DISCOUNT.test(words) && !figures) || (/\brebates?\b/i.test(words) && !removesWork(words)))) return null;
   const extras = lines.filter((l) => l.role === 'left_out' && sameKind(l.line, t.line));
   if (partKey(t.line.part) !== 'sales' || extras.some((l) => names(t.line, l.line))) return null;
   const kinds = KIND_WORDS.find(([re]) => re.test(words))?.[1] ?? null;
@@ -347,7 +398,7 @@ function workItNames(t: CheckedLine, words: string, lines: CheckedLine[]): { of:
     return l.role === 'work' && r.type === 'work' && (!kinds || kinds.includes(r.kind)) && (!place || !(r.placeNamed || r.kind === 'blown') || r.place === place);
   });
   const whole = kinds !== null && of.some((l) => cents(l.line.total) === -cents(t.line.total));
-  const takes = TAKES_WORK_OFF.test(words) ? kinds !== null || place !== null || !extras.length : kinds !== null && (whole || givesSize(words));
+  const takes = figures || (TAKES_WORK_OFF.test(words) ? kinds !== null || place !== null || !extras.length : whole);
   if (t.correction !== 'used' && !takes) return null;
   const as = of[0] ? readLine({ ...t.line, part: of[0].line.part, reads: null }) : null;
   return { of, size: as?.type === 'work' ? as.size : null, insulation: kinds !== null };
@@ -383,15 +434,18 @@ function addsOrReplaces(lines: CheckedLine[]): void {
     if (before) {
       l.problem = {
         code: 'adds_or_replaces',
-        text: `Koala cannot tell if this change order adds to the “${before.line.part.trim()}” work on the quote or takes its place. If it adds, save the size it adds here. If it takes its place, type 0 as the size on the “${before.line.part.trim()}” line it replaces.`,
+        text: `Koala cannot tell if a change order for ${usd(l.line.total, true)} adds to the ${lineName(before)} or takes its place.`,
+        how: `If it adds, save the size it adds here. If it takes its place, type 0 as the size on the ${lineName(before)}.`,
       };
     }
   }
 }
 
-const ALSO_WORDS: Record<WorkKind, string> = { removal: 'old insulation is removed', air_sealing: 'the air is sealed', blown: 'new insulation goes in', batts: 'new insulation goes in', foam: 'new insulation goes in' };
-/** A line whose words name a second kind of work that no other line on the quote holds: its cost would be missing. */
-function twoJobs(lines: CheckedLine[]): void {
+const ALSO_WORDS: Record<WorkKind, string> = { removal: 'old insulation is removed', air_sealing: 'the air is sealed', blown: 'new insulation goes in', batts: 'new insulation goes in', foam: 'spray foam goes in' };
+const MISSING_COST: Record<WorkKind, string> = { removal: 'removing the old insulation', air_sealing: 'sealing the air', blown: 'the new insulation', batts: 'the new insulation', foam: 'the spray foam' };
+/** A line whose words name a second kind of work that no other line on the quote holds: its cost would be missing. Returns what is missing all the same, once the owner saved a size. */
+function twoJobs(lines: CheckedLine[]): string[] {
+  const missing = new Set<string>();
   for (const l of lines) {
     const r = l.reading;
     if (l.role !== 'work' || r.type !== 'work' || (l.problem && l.problem.code !== 'no_size')) continue;
@@ -399,13 +453,15 @@ function twoJobs(lines: CheckedLine[]): void {
       const held = lines.some((o) => {
         const w = o.reading;
         if (o === l || w.type !== 'work' || o.role === 'takes_off') return false;
-        return (kind === 'blown' ? INSULATION.includes(w.kind) : w.kind === kind) && (w.place === r.place || !w.placeNamed || !r.placeNamed);
+        return (kind === 'blown' ? INSULATION.includes(w.kind) : w.kind === kind) && (kind === 'foam' || w.place === r.place || !w.placeNamed || !r.placeNamed);
       });
       if (held) continue;
+      if (l.correction === 'used') missing.add(`The cost of ${MISSING_COST[kind]} is not in this check, so less is left than shown.`);
       if (l.correction === 'used') l.notes.push(`The words also say that ${ALSO_WORDS[kind]}. That cost is not in this check.`);
-      else if (l.problem?.code !== 'no_size' || r.kind === 'air_sealing') l.problem = { code: 'two_jobs', text: `The words also say that ${ALSO_WORDS[kind]}, and no other line on the quote has that work, so its cost would be missing.` };
+      else if (l.problem?.code !== 'no_size' || r.kind === 'air_sealing') l.problem = { code: 'two_jobs', text: `The words also say that ${ALSO_WORDS[kind]}, and no other line on the quote has that work, so its cost would be missing.`, how: 'If you save a size here, Koala checks the quote without that cost, and says so next to the figures.' };
     }
   }
+  return [...missing];
 }
 
 /** The words give an R-value that is not what the inches come to at Pricing's R per inch. Blown-in insulation varies more than foam. */
@@ -445,6 +501,29 @@ function takeOffExtras(lines: CheckedLine[]): void {
 }
 
 /**
+ * A discount on the whole job is shared between the work and the extras left out, by their prices: the
+ * extras' part leaves with them. One that names the insulation, a rebate or a discount under a work part is
+ * the work's alone. Returns the extras' part, in cents.
+ */
+function shareDiscounts(lines: CheckedLine[], extraPrice: number, servicePrice: number): number {
+  if (extraPrice <= 0) return 0;
+  const ofAll = lines.filter((l) => {
+    const said = `${l.line.part} ${l.line.description ?? ''} ${l.line.notes ?? ''}`;
+    return l.role === 'money' && l.line.total < 0 && l.line.reads !== 'program' && l.line.reads !== 'reversal' && !/\brebates?\b/i.test(said) && placeOf(said) === null && !KIND_WORDS.some(([re]) => re.test(said));
+  });
+  const workPrice = servicePrice + lines.filter((l) => l.role !== 'left_out' && l.role !== 'extra_off' && !ofAll.includes(l) && l.line.reads !== 'program' && l.line.reads !== 'reversal').reduce((a, l) => a + cents(l.line.total), 0);
+  if (workPrice <= 0) return 0;
+  let shared = 0;
+  for (const l of ofAll) {
+    const off = -cents(l.line.total);
+    const theirs = Math.min(Math.round((off * extraPrice) / (extraPrice + workPrice)), extraPrice - shared);
+    shared += theirs;
+    l.notes.push(`This is off the whole job: ${usd((off - theirs) / 100, true)} comes off the work checked and ${usd(theirs / 100, true)} off the extras left out, by their prices.`);
+  }
+  return shared;
+}
+
+/**
  * Air sealing sold at a flat price covers what is left of the attic on the same quote, when the quote
  * gives one attic size. Two lines of the same kind are two attics, or two parts of one, even at the same
  * size; the same size on lines of two kinds (removal and blown-in) is one attic. Blown-in insulation is the attic's; batts and removal only when they name it.
@@ -453,6 +532,16 @@ function sizeAirSealing(lines: CheckedLine[], less: ReadonlyMap<CheckedLine, num
   const attic = lines.filter((l) => l.role === 'work' && l.reading.type === 'work' && l.reading.kind !== 'air_sealing' && l.reading.kind !== 'foam' && l.reading.place === 'attic' && (l.reading.placeNamed || l.reading.kind === 'blown'));
   for (const l of lines) {
     if (l.role !== 'work' || l.reading.type !== 'work' || l.reading.kind !== 'air_sealing' || l.problem?.code !== 'no_size' || l.reading.place !== 'attic' || !attic.length) continue;
+    // The attic is sealed once: a second line may be another part of the same job.
+    const other = lines.find((o) => o !== l && work(o)?.kind === 'air_sealing' && work(o)!.place === 'attic' && work(o)!.size);
+    if (other) {
+      l.problem = { code: 'attic_size', text: `The ${lineName(other)} already covers the attic, and this one gives no size of its own.`, how: 'Type the size only this line covers, or 0 if it is part of the same air sealing.' };
+      continue;
+    }
+    if (namesBesidesAttic(`${l.line.description ?? ''} ${l.line.notes ?? ''}`)) {
+      l.problem = { code: 'attic_size', text: 'The words name more than the attic, and the line does not say how big the rest is.' };
+      continue;
+    }
     const known = new Set(
       attic.map((a) => {
         const { size } = a.reading as WorkReading;

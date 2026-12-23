@@ -6,6 +6,7 @@
 import { revalidatePath } from 'next/cache';
 import { failure, formToObject, success, type ActionResult } from '@/lib/admin/forms';
 import { readQuotes } from '@/lib/quoteCheck/data';
+import { mayTakeOff } from '@/lib/quoteCheck/check';
 import { validateReview, validateSettings, validateSize } from '@/lib/quoteCheck/forms';
 import { corrected, lineKey, readLine, wordsHash } from '@/lib/quoteCheck/read';
 import { actionRefusal } from '@/lib/server/actionAuth';
@@ -48,20 +49,21 @@ export async function saveSize(_prev: ActionResult | null, fd: FormData): Promis
   if (!r.ok) return failure(r.error);
   const db = await createClient();
   let line;
+  let takesOff = false;
   try {
     const [q] = await readQuotes(db, { ids: [quote] });
     line = q?.lines.find((l) => l.proposalId === proposal && lineKey(l) === raw.line);
+    // What takes work off needs its size only, also under "Sales".
+    takesOff = line !== undefined && mayTakeOff(line, q!.lines);
   } catch (e) {
     return failure(e instanceof Error ? e.message : String(e));
   }
   if (!line || wordsHash(line) !== raw.words) return failure('ServiceMinder changed this line since you opened the page. Reload the page and look at it again.');
-  const read = readLine(line);
-  // What a change order takes off needs its size only, also under "Sales".
-  const takesOff = line.changeOrder && line.total < 0;
+  const read = readLine(takesOff ? { ...line, changeOrder: true } : line);
   if (read.type === 'money' || (read.type === 'extra' && !takesOff)) return failure('This line is not work, so it has no size.');
   if (read.type === 'work' && !takesOff) {
     const now = corrected(line, read, { proposalId: proposal, lineKey: raw.line!, wordsHash: raw.words!, size: r.value.size, unit: r.value.unit, addedR: r.value.added_r, inches: r.value.inches });
-    if (now.problem) return failure(now.problem.text);
+    if (now.problem) return failure(now.problem.how ?? now.problem.text);
   }
   const row = { proposal_id: proposal, line_key: raw.line, words_hash: raw.words, ...r.value };
   return outcome(await db.from('quote_check_lines').upsert(row, { onConflict: 'proposal_id,line_key' }).select('id'), 'Saved. This line is checked with your size.');

@@ -112,7 +112,7 @@ export async function loadQuotes(db: Db, want: Wanted): Promise<LoadedQuotes> {
         coefficients: bundle.coefficientSet.coefficients,
         own: settings,
       }),
-      assumed: assumptions(settings, bundle.coefficientSet.coefficients),
+      assumed: assumptions(settings, bundle.coefficientSet.coefficients, coster.people),
       error: null,
     };
   } catch (e) {

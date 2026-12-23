@@ -83,6 +83,13 @@ export default async function QuotePage({ params, searchParams }: { params: Prom
           ))}
         </Banner>
       ) : null}
+      {q.cost && q.missing.length ? (
+        <Banner tone="warn" live={false}>
+          {q.missing.map((m) => (
+            <p key={m}>{m}</p>
+          ))}
+        </Banner>
+      ) : null}
       {q.notes.length ? (
         <Banner tone="info" live={false}>
           {q.notes.map((n) => (
@@ -138,13 +145,13 @@ function Money({ q, settings: s, payer }: { q: CheckedQuote; settings: QuoteChec
         {q.tax ? <MoneyRow label="Sales tax" value={cents(-q.tax)} /> : null}
         <MoneyRow label={`${sentenceStart(payer)} pays you`} value={cents(q.programPays)} />
         <MoneyRow strong label="You receive" value={cents(q.received)} />
-        {q.leftOutPrice ? <MoneyRow label="Extras Koala has no cost for" detail="Their price and their cost are both left out." value={cents(-q.leftOutPrice)} /> : null}
+        {q.leftOutPrice ? <MoneyRow label="Extras Koala has no cost for" detail={q.discountOnExtras ? 'Their price, less their share of a discount on the whole job, and their cost are both left out.' : 'Their price and their cost are both left out.'} value={cents(-q.leftOutPrice)} /> : null}
         {q.leftOutPrice ? <MoneyRow strong label="For the work checked" value={cents(q.compared)} /> : null}
         {c ? (
           <>
             <MoneyRow label="Materials" value={cents(c.materials)} />
             <MoneyRow label="Crew" detail={`${personHours(c.hours)} at ${formatMoney(s.crewHourly)} an hour`} value={cents(c.labor)} />
-            <MoneyRow label="Driving" detail={`${personHours(c.driveHours)}, ${num(s.driveMinutes)} minutes each way`} value={cents(c.driving)} />
+            <MoneyRow label="Driving" detail={`${personHours(c.driveHours)}, ${c.people === 1 ? '1 person' : `${c.people} people`}, ${num(s.driveMinutes)} minutes each way`} value={cents(c.driving)} />
             <MoneyRow label="Truck" detail={c.trips === 1 ? '1 trip' : `${c.trips} trips`} value={cents(c.truck)} />
             {c.disposal ? <MoneyRow label="Disposal" value={cents(c.disposal)} /> : null}
             <MoneyRow strong label="Job cost" value={cents(c.total)} />
@@ -153,6 +160,13 @@ function Money({ q, settings: s, payer }: { q: CheckedQuote; settings: QuoteChec
         <MoneyRow strong label="Left" value={q.left === null ? 'Can’t tell yet' : `${cents(q.left)}${q.leftShare === null ? '' : ` (${leftPct(q)})`}`} />
         {q.needed ? <MoneyRow label={`More needed to leave ${keep(s)}`} value={cents(q.needed)} /> : null}
       </dl>
+      {c
+        ? q.missing.map((m) => (
+            <p key={m} className="mt-3 text-[16px] font-bold text-warn">
+              {m}
+            </p>
+          ))
+        : null}
       <p className="mt-3 text-[16px] font-bold text-ink">{OVERHEAD_NOTE}</p>
     </Card>
   );
@@ -182,8 +196,8 @@ function Line({ l, quote, payer }: { l: CheckedLine; quote: number; payer: strin
     left_out: 'Koala has no cost for this, so its price and its cost are both left out.',
     extra_off: 'This is money off an extra, so it is left out with that extra.',
     money: l.line.reads === 'program' ? `${sentenceStart(payer)} pays you this rebate.` : l.line.reads === 'reversal' ? `A rebate taken back: ${payer} pays you less.` : 'Money only. No work to measure.',
-    taken_off: 'A change order took this off, so it costs nothing.',
-    takes_off: 'This change order takes work off.',
+    taken_off: 'Another line took this work off, so it costs nothing.',
+    takes_off: l.line.changeOrder ? 'This change order takes work off.' : 'This line takes work off.',
     no_work: 'You said there is no work on this line, only its price.',
   };
   return (
@@ -199,7 +213,11 @@ function Line({ l, quote, payer }: { l: CheckedLine; quote: number; payer: strin
       {l.line.notes ? <p className="text-[15px] font-medium text-ink-3 [overflow-wrap:anywhere]">{l.line.notes}</p> : null}
       {mine ? <Tag tone="info">Your size</Tag> : null}
       {l.role === 'work' && r ? <Read r={r} /> : l.role !== 'work' ? <p className="text-[16px] font-medium text-ink-2">{said[l.role]}</p> : null}
-      {l.problem ? <p className="text-[16px] font-bold text-warn">{l.problem.text}</p> : null}
+      {l.problem ? (
+        <p className="text-[16px] font-bold text-warn">
+          {l.problem.text} {l.problem.how}
+        </p>
+      ) : null}
       {l.notes.map((n) => (
         <p key={n} className="text-[16px] font-medium text-ink-2">
           {n}

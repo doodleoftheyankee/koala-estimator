@@ -104,6 +104,12 @@ describe('what the owner saves', () => {
     expect(await save({ part: 'Sales', change_order: true, total: -900, reads: 'own' })).toMatchObject({ ok: true });
     for (const l of [{ part: 'Sales' }, { part: 'Sales', total: -900, reads: 'own' }, { part: 'Sales', change_order: true, total: -900, reads: 'program' }]) expect(await save(l)).toMatchObject({ ok: false, error: 'This line is not work, so it has no size.' });
   });
+  it('a line of the quote itself that takes another one off takes a size as well', async () => {
+    const off = { ...LINE, line_no: 7, line_id: 77, description: 'No charge', total: -Number(LINE.total) };
+    state.quote = { ...(state.quote as object), lines: [LINE, off] };
+    expect(await saveSize(null, form({ ...SIZE, line: 'id:77', words: wordsHash(off), size: '0', added_r: '' }))).toMatchObject({ ok: true });
+    expect(await saveSize(null, form({ ...SIZE, line: 'id:77', words: wordsHash(off), size: '100', added_r: '' }))).toMatchObject({ ok: true });
+  });
   it('once the owner decides on a joined quote, the earlier Leave out on its parts has been answered', async () => {
     state.quote = { ...(state.quote as object), members: [{ id: 70002, via: 'bundled', counted: true, title: null, review: { note: null, left_out: true, reason: 'why' } }, { id: 70003, via: 'bundled', counted: true, title: null, review: null }] };
     expect(await saveReview(null, form({ ...REVIEW, left_out: 'false', reason: '' }))).toMatchObject({ ok: true });

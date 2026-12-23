@@ -15,12 +15,15 @@ export const ALWAYS_TRUE: readonly string[] = [
 ];
 
 /** What the check takes every job to be, because a quote does not say it, with the numbers in use. */
-export function assumptions(own: QuoteCheckSettings, coefficients: readonly Coefficient[]): string[] {
+export function assumptions(own: QuoteCheckSettings, coefficients: readonly Coefficient[], people: number): string[] {
   const access = (level: string) => coefficients.find((c) => c.kind === 'access_mult' && c.accessLevel === level)?.value ?? 1;
   const more = Math.round((access(ACCESS) / access('easy') - 1) * 100);
+  const longer = Math.round(((coefficients.find((c) => c.kind === 'drive_time_factor')?.value ?? 1) - 1) * 100);
   return [
     `The crew costs ${usd(own.crewHourly, !Number.isInteger(own.crewHourly))} an hour for each person, working or driving.`,
     `Every job has a ${num(own.driveMinutes)} minute drive each way, because a quote does not say how far the house is.`,
+    `Each job is done by a crew of ${num(people)}, and everyone drives there and back each day.`,
+    ...(longer > 0 ? [`Koala adds ${num(longer)} percent to the drive time.`] : []),
     `A rim joist is taken as ${num(own.rimHeightFt, 2)} ft high, because a quote gives only its length.`,
     `Every job is taken as moderately hard to reach, because a quote does not say.${more > 0 ? ` That is ${num(more)} percent more crew time than an easy one.` : ''}`,
   ];
@@ -46,7 +49,7 @@ export function startingGuesses(x: {
   if (x.materials.length) out.push(`The price of ${x.materials.join(', ')} on Pricing.`);
   const times = x.coefficients.filter((c) => TIME_KINDS.includes(c.kind));
   const started = times.filter((c) => !c.sampleSize).length;
-  if (started) out.push(`How long work takes, setup time and waste: ${started === times.length ? 'all' : `${num(started)} of ${num(times.length)}`} are Koala’s starting numbers, not measured on your finished jobs yet.`);
+  if (started) out.push(`How long work takes, setup time, waste and the time added to a drive: ${started === times.length ? 'all' : `${num(started)} of ${num(times.length)}`} are Koala’s starting numbers, not measured on your finished jobs yet.`);
   // Each by itself. The crew's cost and the share are the owner's own rule, not a guess of Koala's.
   if (x.own.driveMinutes === DEFAULT_SETTINGS.driveMinutes) out.push(`The ${num(x.own.driveMinutes)} minute drive each way, in the numbers for this check.`);
   if (x.own.rimHeightFt === DEFAULT_SETTINGS.rimHeightFt) out.push(`The rim joist ${num(x.own.rimHeightFt, 2)} ft high, in the numbers for this check.`);

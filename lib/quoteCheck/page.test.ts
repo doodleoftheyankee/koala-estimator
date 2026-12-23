@@ -172,7 +172,7 @@ describe('the numbers Koala still guesses', () => {
     expect(own({ driveMinutes: 25 })).toContain('1 ft');
   });
   it('what every job is taken to be is always said, with the numbers in use', () => {
-    const t = assumptions({ ...DEFAULT_SETTINGS, crewHourly: 32, driveMinutes: 25, rimHeightFt: 0.8 }, seededBundle.coefficientSet.coefficients).join('\n');
+    const t = assumptions({ ...DEFAULT_SETTINGS, crewHourly: 32, driveMinutes: 25, rimHeightFt: 0.8 }, seededBundle.coefficientSet.coefficients, 2).join('\n');
     for (const s of ['$32 an hour', '25 minute drive', '0.8 ft high', 'moderately hard to reach', '15 percent more crew time']) expect(t).toContain(s);
   });
 });
@@ -192,4 +192,27 @@ describe('the owner\'s forms', () => {
     expect(validateReview({ note: ' Ask ', left_out: 'false', reason: '' })).toEqual({ ok: true, value: { note: 'Ask', left_out: false, reason: null } });
     expect(validateReview({ note: '', left_out: 'true', reason: '' })).toEqual({ ok: false, error: 'Type why this quote is left out.' });
   });
+});
+
+it('the driving cost can be worked out from the words: how many people, and the time added to the drive', () => {
+  const k = seededBundle.coefficientSet.coefficients;
+  const said = assumptions(DEFAULT_SETTINGS, k, 2);
+  expect(said).toContain('Each job is done by a crew of 2, and everyone drives there and back each day.');
+  expect(said).toContain('Koala adds 10 percent to the drive time.');
+  expect(assumptions(DEFAULT_SETTINGS, k.map((c) => (c.kind === 'drive_time_factor' ? { ...c, value: 1 } : c)), 3).join(' ')).toMatch(/crew of 3(?!.*percent to the drive)/);
+  expect(startingGuesses({ settings: [], materials: [], coefficients: k, own: DEFAULT_SETTINGS }).join(' ')).toContain('How long work takes, setup time, waste and the time added to a drive');
+});
+it('the loaded quotes say the crew in use, and the download says which cost is missing and never what to type', async () => {
+  const words = 'Remove existing insulation and adding R-49. 1200SQFT total';
+  const l = { ...raw(1).lines[0]!, description: words };
+  const hash = wordsHash({ part: l.part, description: words, notes: null, quantity: 1 });
+  const typed = { proposal_id: 1, line_key: 'id:9', words_hash: hash, size: 1200, unit: 'sqft', added_r: 49, inches: null };
+  const off = { proposal_id: 3, line_no: 1, line_id: 1, part: 'Fiberglass', description: 'Now 1500SQFT total, adding R-30', notes: null, quantity: 1, total: 700, reads: null, change_order: true };
+  const { quotes, settings, assumed } = await loadQuotes(db([raw(1, { lines: [l], corrections: [typed] }), raw(2, { lines: [...raw(2).lines, off] })]).db, ALL);
+  expect(assumed.join(' ')).toContain('a crew of 2');
+  const [head, one, two] = quotesCsv(quotes, settings, { guesses: [], assumed: [] }).split('\r\n');
+  expect(head).toContain('Cost missing from the check');
+  expect(one).toContain('The cost of removing the old insulation is not in this check');
+  expect(two).toContain('adds to the “Fiberglass” line for $3,000.00 or takes its place.');
+  expect(two).not.toMatch(/type 0|save the size/i);
 });

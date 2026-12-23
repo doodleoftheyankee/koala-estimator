@@ -140,7 +140,7 @@ describe('the result', () => {
   });
   it('an extra Koala has no cost for is out on both sides, and said', () => {
     const c = check(quote([ATTIC, line(1, 'Attic-Hatch Master', 'Hatch cover', 350), line(2, 'Sales', 'Bonus', -200)]));
-    expect([c.received, c.leftOutPrice, c.compared]).toEqual([3150, 350, 2800]);
+    expect([c.received, c.leftOutPrice, c.compared]).toEqual([3150, 329.1, 2820.9]); // $20.90 of the $200 off the whole job is the hatch cover's
     expect(c.lines[1]!.role).toBe('left_out');
     expect(c.cost).toEqual(check(quote([ATTIC])).cost);
     expect(check(quote([line(0, 'Can Light Cover', null, 90)])).reasons[0]!.code).toBe('nothing_to_check');
@@ -175,7 +175,7 @@ describe('the owner\'s corrections', () => {
     expect(c.result).not.toBe('unknown');
   });
   it('without an R-value it still cannot be priced', () => {
-    expect(check(quote([dense], { corrections: [fix(dense, { size: 300 })] })).reasons[0]!.text).toBe('Cellulose: type the R-value added too.');
+    expect(check(quote([dense], { corrections: [fix(dense, { size: 300 })] })).reasons[0]!.text).toBe('Cellulose: your size has no R-value added.');
   });
   it('is not used once ServiceMinder changed the line, and says so', () => {
     const now = { ...dense, description: 'Dense pack slopes 500SQFT' };
@@ -240,8 +240,8 @@ describe('change orders', () => {
     expect(check(quote([ATTIC, FAN, co(0, 'Sales', 'Fan without the ducting', -600)]))).toMatchObject({ leftOutPrice: 200, compared: 3000 });
     // More than the extras cost: the rest is off the job.
     expect(check(quote([ATTIC, FAN, co(0, 'Sales', 'Fan without the ducting', -1000)]))).toMatchObject({ leftOutPrice: 0, compared: 2800 });
-    // Free-form money off the whole job is still that.
-    expect(check(quote([ATTIC, FAN, line(2, 'Sales', 'Spring discount', -200)]))).toMatchObject({ leftOutPrice: 800, compared: 2800 });
+    // Free-form money off the whole job is shared by price.
+    expect(check(quote([ATTIC, FAN, line(2, 'Sales', 'Spring discount', -200)]))).toMatchObject({ leftOutPrice: 757.89, compared: 2842.11 });
     // A rebate the program pays is never an extra's.
     expect(check(quote([ATTIC, FAN, line(2, 'Sales', 'Bonus Rebate', -200, { reads: 'program' })], { programPays: 200 }))).toMatchObject({ leftOutPrice: 800, compared: 3000 });
   });
@@ -285,10 +285,10 @@ describe('a discount under Sales', () => {
   const A = line(0, 'Fiberglass', 'Adding R-30 to attic 1200SQFT', 2400);
   const sales = (n: number, words: string, total: number) => line(n, 'Sales', words, total);
   it.each([
-    ['Bath fan duct for customer', 500, 'Discount for customer', -500, 500, 1900],
+    ['Bath fan duct for customer', 500, 'Discount for customer', -500, 413.79, 1986.21],
     ['Attic flooring platform', 500, 'Discount on attic insulation', -800, 500, 1600],
     ['Additional insulation work', 500, 'Veteran discount all insulation work', -300, 500, 2100],
-    ['Bath fan duct', 500, 'Spring discount', -500, 500, 1900],
+    ['Bath fan duct', 500, 'Spring discount', -500, 413.79, 1986.21],
     ['Bath fan duct', 500, 'Discount on the bath fan', -100, 400, 2400],
     ['Install baffles', 500, 'Discount on baffles', -100, 400, 2400],
   ])('%s %d, %s %d', (extra, price, words, off, leftOutPrice, compared) =>
@@ -391,7 +391,7 @@ describe('a change order that adds money', () => {
   ])('that may give the new whole is asked about, never costed beside the first: %s', (words) => {
     const c = check(quote([A, co(words, 500)]));
     expect([c.result, c.cost, c.reasons.map((r) => r.code), c.lines[1]!.correctable]).toEqual(['unknown', null, ['adds_or_replaces'], true]);
-    expect(c.reasons[0]!.text).toContain('adds to the “Fiberglass” work on the quote or takes its place');
+    expect(c.reasons[0]!.text).toContain('adds to the “Fiberglass” line for $2,400.00 or takes its place');
   });
   it('0 on the first line, and the change order is the whole of the work', () => {
     const c = check(quote([A, co('Attic is now 1500SQFT total, adding R-30', 500)], { corrections: [fix(A, { size: 0 })] }));
@@ -523,4 +523,145 @@ it('a Low quote never shows the owner\'s share itself as what is left', () => {
   expect([near.result, near.leftPct]).toEqual(['low', 39.9]);
   expect(check(quote([{ ...ATTIC, total: 3022 }]))).toMatchObject({ result: 'ok', leftPct: 40 });
   expect(check(quote([{ ...ATTIC, total: 2500 }])).leftPct).toBe(27.5);
+});
+
+describe('a change order that makes the work smaller, by its size or its R-value', () => {
+  const co = (part: string, words: string, total: number, over: Partial<QuoteLine> = {}) => line(0, part, words, total, { proposalId: 70005, changeOrder: true, reads: 'own', lineId: 50, ...over });
+  const A = { ...ATTIC, total: 3300 };
+  it.each(['Attic reduced to 900SQFT', 'Attic was 1320SQFT, actual 1000SQFT', 'Only did 1000SQFT', 'Skip 320SQFT over garage', 'Changed R-30 to R-19 1320SQFT', 'Went with R-19', 'Discount: R-19 instead of R-30', 'New price, attic 900SQFT'])(
+    'under Sales, with no material named, is asked about: %s', (words) => {
+      const c = check(quote([A, co('Sales', words, -1000)]));
+      expect([c.result, c.reasons.map((r) => r.code), c.lines[1]!.correctable]).toEqual(['unknown', ['take_off'], true]);
+    });
+  it.each(['Reduce attic by 320SQFT', 'Deduct 320SQFT', 'Skip 320SQFT of the attic'])('and a size said to come off comes off: %s', (words) => {
+    const c = check(quote([A, co('Sales', words, -1000)]));
+    expect([c.reasons, c.cost]).toEqual([[], check(quote([{ ...A, description: 'Adding R-30 1000SQFT' }])).cost]);
+  });
+  it.each(['10% discount', 'Discount on the 1320SQFT attic', '10% off R-30 insulation', 'Bonus Rebate R-30', 'Goodwill'])('a discount is still only money: %s', (words) => {
+    const c = check(quote([A, co('Sales', words, -300)]));
+    expect([c.reasons, c.received, c.cost]).toEqual([[], 3000, check(quote([A])).cost]);
+  });
+  it.each(['Credit: went with R-30', 'Reduce to R-30', 'Reduction: R-30 rather than R-49', 'Credit, 10 inches in the end'])('a credit that gives another depth is asked about: %s', (words) => {
+    const B = line(0, 'Fiberglass', 'Adding on average R-49 1320SqFt total', 4600);
+    expect(check(quote([B, co('Fiberglass', words, -900)])).reasons.map((r) => r.code)).toEqual(['take_off']);
+  });
+});
+
+describe('work taken off with the rebate named, or on the quote itself', () => {
+  const RIM = line(1, 'Closed Cell 2" LP', 'Rim joists 140LNFT', 900);
+  const alone = check(quote([ATTIC])).cost;
+  const co = (words: string) => line(0, 'Sales', words, -900, { proposalId: 70005, changeOrder: true, reads: 'own', lineId: 50 });
+  it.each(['Remove rim joist foam, not covered by rebate', 'Remove rim joist foam not covered by the rebate'])('%s: the work is gone', (words) => {
+    const c = check(quote([ATTIC, RIM, co(words)]));
+    expect([c.reasons, c.cost, c.lines[1]!.role]).toEqual([[], alone, 'taken_off']);
+  });
+  it.each(['Bonus Rebate for rim joist foam', 'Rebate removed for rim joist foam', 'Remove foam rebate'])('%s: only money', (words) =>
+    expect(check(quote([ATTIC, RIM, co(words)])).lines.map((l) => l.role)).toEqual(['work', 'work', 'money']));
+  it('a line of the quote takes another one off', () => {
+    const c = check(quote([ATTIC, RIM, line(2, 'Closed Cell 2" LP', 'Rim joists removed from scope', -900)]));
+    expect([c.reasons, c.cost, c.lines.map((l) => l.role)]).toEqual([[], alone, ['work', 'taken_off', 'takes_off']]);
+    expect(check(quote([ATTIC, RIM, line(2, 'Sales', 'Rim joist foam removed from scope', -900)])).cost).toEqual(alone);
+  });
+  it('the whole amount with no word of why, or part of it taken off, is asked about, and never called a change order', () => {
+    for (const [words, total] of [['No charge', -900], ['Rim joists removed in part', -300]] as const) {
+      const t = line(2, 'Closed Cell 2" LP', words, total);
+      const c = check(quote([ATTIC, RIM, t]));
+      expect([c.reasons.map((r) => r.code), c.lines[2]!.correctable]).toEqual([['take_off'], true]);
+      expect(c.reasons[0]!.text).not.toContain('change order');
+      expect(check(quote([ATTIC, RIM, t], { corrections: [fix(t, { size: 0 })] })).cost).toEqual(check(quote([ATTIC, RIM])).cost);
+    }
+  });
+  it('a discount on the quote is still only money', () => {
+    for (const [part, words] of [['Closed Cell 2" LP', 'Spring promotion'], ['Fiberglass', '10% discount'], ['Sales', 'Discount']] as const) expect(check(quote([ATTIC, RIM, line(2, part, words, -200)])).reasons).toEqual([]);
+  });
+});
+
+it('work at $0 with its price on a Sales line is not called below job cost', () => {
+  const free = { ...ATTIC, total: 0 };
+  const c = check(quote([free, line(1, 'Sales', 'Attic insulation package', 4000)]));
+  expect([c.result, c.cost, c.reasons.map((r) => r.code)]).toEqual(['unknown', null, ['price_elsewhere']]);
+  expect(c.reasons[0]!.text).toBe('Every line of work on this quote is $0, so its price may be on the $4,000 of extras Koala has no cost for.');
+  // Given away, or one of the lines at $0: as before.
+  expect(check(quote([free])).result).toBe('below');
+  expect(check(quote([{ ...ATTIC, total: 4000 }, line(2, 'Closed Cell 2" LP', 'Rim joist 70LNFT', 0), line(1, 'Sales', 'New bath fan', 300)])).result).toBe('ok');
+});
+
+describe('flat air sealing, once for an attic', () => {
+  const A = { ...ATTIC, total: 2400 };
+  const air = (n: number, words: string, total = 900) => line(n, 'Home Air Sealing', words, total);
+  it('a second flat line asks what it covers; 0 says it is part of the first', () => {
+    const two = air(2, 'Seal bypasses and chases', 600);
+    const c = check(quote([A, air(1, 'Seal top plates'), two]));
+    expect([c.result, c.reasons.map((r) => r.code), c.lines[1]!.problem, c.lines[2]!.problem?.code]).toEqual(['unknown', ['attic_size'], null, 'attic_size']);
+    expect(check(quote([A, air(1, 'Seal top plates'), two], { corrections: [fix(two, { size: 0 })] })).cost).toEqual(check(quote([A, air(1, 'Seal top plates')])).cost);
+    expect(check(quote([A, air(1, 'Seal the attic 1320SQFT'), two])).reasons.map((r) => r.code)).toEqual(['attic_size']);
+  });
+  it.each(['Seal attic and basement', 'Air seal attic. Crawl space too', 'Seal attic vents, pipes and basement'])('more than the attic is asked about: %s', (words) =>
+    expect(check(quote([A, air(1, words)])).reasons.map((r) => r.code)).toEqual(['attic_size']));
+  it.each(['Seal attic, access through the basement', 'Seal attic over the garage', 'Seal attic and top plates', 'Seal attic, not the basement'])('the attic only: %s', (words) => expect(check(quote([A, air(1, words)])).reasons).toEqual([]));
+});
+
+it('inches after the R-value that need another depth are not guessed', () => {
+  const codes = (words: string) => check(quote([line(0, 'Fiberglass', words, 3400)])).reasons.map((r) => r.code);
+  for (const words of ['Adding avg R-30 (4") 1380SQFT', 'Adding R-30, 4 inches, 1320SqFt']) expect(codes(words)).toEqual(['depth_not_clear']);
+  for (const words of ['Adding R-30 (10-12") 1380SQFT', 'Adding R-30, 11 inches, 1320SqFt']) expect(codes(words)).toEqual([]);
+});
+
+describe('a cost Koala knows is missing', () => {
+  const l = line(0, 'Fiberglass', 'Remove existing insulation and adding R-49. 1200SQFT total', 4400);
+  const saved = check(quote([l], { corrections: [fix(l, { size: 1200, addedR: 49 })] }));
+  it('is said for the whole quote once the owner saves the size, and counted by the totals', () => {
+    expect(saved.missing).toEqual(['The cost of removing the old insulation is not in this check, so less is left than shown.']);
+    expect(totalsOf(markReplaced([saved, { ...check(quote([ATTIC])), id: 2, contactId: 'z' }])).missingCost).toBe(1);
+    expect(check(quote([ATTIC])).missing).toEqual([]);
+  });
+  it('the reason says what is wrong, and the line what saving the size does', () => {
+    const c = check(quote([l]));
+    expect(c.reasons[0]!.text).toBe('Fiberglass: the words also say that old insulation is removed, and no other line on the quote has that work, so its cost would be missing.');
+    expect(c.lines[0]!.problem?.how).toBe('If you save a size here, Koala checks the quote without that cost, and says so next to the figures.');
+  });
+  it('foam named on a blown-in line is held by any foam line', () => {
+    const f = line(0, 'Fiberglass', 'Adding R-30 to attic 1380SQFT; includes 2" closed cell at rim', 3400);
+    expect(check(quote([f])).reasons.map((r) => r.code)).toEqual(['two_jobs']);
+    expect(check(quote([f, line(1, 'Closed Cell 2" LP', 'Rim joists 140LNFT', 900)])).reasons).toEqual([]);
+  });
+});
+
+describe('a discount on the whole job, with extras left out', () => {
+  const A = { ...ATTIC, total: 3500 };
+  const SHELF = line(1, 'Sales', 'Garage shelving', 5000);
+  it('is shared by price between the work and the extras, and said', () => {
+    const c = check(quote([A, SHELF, line(2, 'Sales', '10% discount on the whole job', -850)]));
+    expect([c.received, c.leftOutPrice, c.compared, c.result, c.leftPct]).toEqual([7650, 4500, 3150, 'ok', 42.4]);
+    expect(c.lines[2]!.notes).toEqual(['This is off the whole job: $350.00 comes off the work checked and $500.00 off the extras left out, by their prices.']);
+  });
+  it('a discount part does the same; one on the insulation, a rebate, or no extras does not', () => {
+    expect(check(quote([A, SHELF, line(2, 'Discount', null, -850)]))).toMatchObject({ leftOutPrice: 4500, compared: 3150 });
+    expect(check(quote([A, SHELF, line(2, 'Sales', '10% discount on attic insulation', -350)]))).toMatchObject({ leftOutPrice: 5000, compared: 3150 });
+    expect(check(quote([A, SHELF, line(2, 'Fiberglass', '10% discount', -350)]))).toMatchObject({ leftOutPrice: 5000, compared: 3150 });
+    expect(check(quote([A, SHELF, line(2, 'Bonus Rebate', null, -850)]))).toMatchObject({ leftOutPrice: 5000, compared: 2650 });
+    const none = check(quote([A, line(2, 'Sales', '10% discount', -350)]));
+    expect([none.leftOutPrice, none.compared, none.lines[1]!.notes]).toEqual([0, 3150, []]);
+  });
+});
+
+describe('a reason away from its line', () => {
+  const co = (part: string, words: string, total: number) => line(0, part, words, total, { proposalId: 70005, changeOrder: true, lineId: 50 });
+  it('gives the reason and the line it means; what to type is said on the line only', () => {
+    const adds = check(quote([ATTIC, co('Fiberglass', 'Now 1500SQFT total R-30, adding R-30', 700)]));
+    expect(adds.why).toBe('Koala cannot tell if a change order for $700.00 adds to the “Fiberglass” line for $3,000.00 or takes its place.');
+    expect(adds.lines[1]!.problem?.how).toBe('If it adds, save the size it adds here. If it takes its place, type 0 as the size on the “Fiberglass” line for $3,000.00.');
+    const off = check(quote([ATTIC, line(1, 'Home Air Sealing', 'Seal the attic', 900), co('Sales', 'Removed air sealing in part', -400)]));
+    expect(off.why).toBe('A change order takes $400.00 off “Sales”, and Koala cannot tell how much work came off.');
+    expect(off.lines[2]!.problem?.how).toContain('Type 0 here if only the price changed.');
+    const half = check(quote([ATTIC], { corrections: [fix(ATTIC, { size: 0 })] }));
+    for (const c of [adds, off, half]) for (const r of c.reasons) expect(r.text).not.toMatch(/\btype\b|\bhere\b|\bsave\b/i);
+  });
+  it('the same for a size with no R-value, and a length with a height', () => {
+    const dense = line(0, 'Cellulose', 'Dense pack slopes 300SQFT', 3000);
+    const c = check(quote([dense], { corrections: [fix(dense, { size: 300 })] }));
+    expect([c.why, c.lines[0]!.problem?.how]).toEqual(['Cellulose: your size has no R-value added.', 'Type the R-value added too.']);
+    const high = check(quote([line(0, 'Closed Cell 2" LP', 'Rim joist 140LNFT 2 ft high', 700)]));
+    expect([high.why!.includes('Type'), high.lines[0]!.problem?.how]).toEqual([false, 'Type the size in square feet.']);
+  });
 });

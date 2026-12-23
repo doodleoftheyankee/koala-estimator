@@ -184,8 +184,15 @@ function Row({ q, from }: { q: ListedQuote; from: string }) {
         <span className="mt-1 block text-[16px] font-bold text-ink">
           {q.cost && q.received !== null && q.compared !== null && q.left !== null
             ? `You receive ${usd(q.received)}. ${q.leftOutPrice ? `${extrasOut(q)}, so ${usd(q.compared)} is for the work checked. ` : ''}Job cost ${usd(q.cost.total)}. Left ${usd(q.left)} (${leftPct(q)}).`
-            : (q.why ?? '')}
+            : `${q.why ?? ''}${q.lines.some((l) => l.problem?.how) ? ' Open the quote to answer.' : ''}`}
         </span>
+        {q.cost
+          ? q.missing.map((m) => (
+              <span key={m} className="mt-1 block text-[15px] font-bold text-warn">
+                {m}
+              </span>
+            ))
+          : null}
         {q.earlier.map((e) => (
           <span key={e} className="mt-1 block text-[15px] font-bold text-ink [overflow-wrap:anywhere]">
             {e}

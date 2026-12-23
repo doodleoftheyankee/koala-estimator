@@ -32,6 +32,8 @@ export type Totals = Record<TotalKey, TotalRow> & {
   replaced: number;
   /** Counted quotes that hold one the owner left out before ServiceMinder joined them. */
   joinedLeftOut: number;
+  /** Counted quotes in the dollars whose cost is known to be short (missing). */
+  missingCost: number;
   /** How many quotes each reason stops, most first (a quote can have more than one). */
   reasons: Array<{ code: ProblemCode; quotes: number }>;
 };
@@ -93,6 +95,7 @@ export function totalsOf(rows: readonly ListedQuote[]): Totals {
     leftOut: rows.filter((q) => q.review?.leftOut).length,
     replaced: rows.filter((q) => !q.review?.leftOut && q.replacedBy !== null).length,
     joinedLeftOut: counted.filter((q) => q.joinedLeftOut.length > 0).length,
+    missingCost: counted.filter((q) => q.result !== 'unknown' && q.missing.length > 0).length,
     reasons: [...reasons].map(([code, quotes]) => ({ code, quotes })).sort((a, b) => b.quotes - a.quotes || a.code.localeCompare(b.code)),
   };
 }

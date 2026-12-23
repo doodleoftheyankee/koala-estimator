@@ -64,6 +64,7 @@ export default async function QuoteCheckPrintPage({ searchParams }: { searchPara
                       {q.review?.leftOut ? <span className="block">Left out: {q.review.reason}</span> : null}
                       {q.replacedBy !== null ? <span className="block">Replaced by {q.replacedBy}, not in the totals</span> : null}
                       {q.leftOutPrice ? <span className="block">{extrasOut(q)}.</span> : null}
+                      {q.cost ? q.missing.map((m) => <span key={m} className="block font-bold">{m}</span>) : null}
                       {q.earlier.map((e) => (
                         <span key={e} className="block">
                           {e}
