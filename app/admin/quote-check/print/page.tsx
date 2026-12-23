@@ -59,7 +59,7 @@ export default async function QuoteCheckPrintPage({ searchParams }: { searchPara
                   <tr key={q.id} className="break-inside-avoid border-b border-line align-top">
                     <td className="py-1.5 pr-3 whitespace-nowrap">{formatDate(calendarDay(q.date))}</td>
                     <td className="py-1.5 pr-3">{q.id}</td>
-                    <td className="py-1.5 pr-3 [overflow-wrap:anywhere]">
+                    <td className="min-w-56 py-1.5 pr-3 [overflow-wrap:anywhere] print:min-w-0">
                       {q.customer}
                       {q.review?.leftOut ? <span className="block">Left out: {q.review.reason}</span> : null}
                       {q.replacedBy !== null ? <span className="block">Replaced by {q.replacedBy}, not in the totals</span> : null}
