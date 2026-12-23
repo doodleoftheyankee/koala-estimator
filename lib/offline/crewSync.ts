@@ -183,13 +183,14 @@ export async function pullAppointments(ownerId: string): Promise<boolean> {
 
 /**
  * Full cycle: push edits, pull jobs and the booked installs, and push again if a conflict or merge
- * left rows to send, then bring the saved roofs of a few jobs onto the phone. The blower door tool's programs are cached and its saved readings (test-outs)
+ * left rows to send. Once it has ended, the saved roofs of a few jobs are brought onto the phone beside
+ * it (their photos are large: no actuals and no Sync now wait for them). The blower door tool's programs are cached and its saved readings (test-outs)
  * sent here too, so a reading taken with no signal goes out on the crew app's next sync (neither
  * ever throws).
  */
 export function crewSyncAll(ownerId: string): Promise<void> {
   if (running) return running;
-  running = (async () => {
+  const cycle = (async () => {
     if (!navigator.onLine) return;
     const again = await pushAll(ownerId);
     await refreshBlowerDoorSettings();
@@ -197,14 +198,19 @@ export function crewSyncAll(ownerId: string): Promise<void> {
     await pullJobs(ownerId);
     await pullAppointments(ownerId);
     if (again) await pushAll(ownerId);
-    // The roofs saved for the jobs (the tech sheet's Roof card), a few a round; never a lookup.
-    await prefetchRoofs(ownerId).catch(() => undefined);
   })().finally(() => {
     running = null;
     emit();
   });
+  running = cycle;
   emit();
-  return running;
+  // The roofs saved for the jobs (the tech sheet's Roof card), a few a round; never a lookup, and not
+  // after a cycle that failed (signed out).
+  cycle.then(
+    () => (navigator.onLine ? prefetchRoofs(ownerId) : undefined),
+    () => undefined,
+  );
+  return cycle;
 }
 
 const statusResponse = z.object({

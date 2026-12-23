@@ -13,10 +13,14 @@ import { haveStamp, pictureWithin, readSavedRoof, roofKey, roofToKeep, staleRoof
 /** While a lookup another phone (or this one) started is running, ask again this often, this many times. */
 const POLL_MS = 4000;
 const POLLS = 25;
+/** A background read of a roof is given up after this long, so one stuck on weak signal never holds the later ones. */
+const READ_TIMEOUT_MS = 90_000;
 /** Roofs the background sync fetches in one round (each brings the lookup's photo once). */
 const PREFETCH_A_ROUND = 3;
 
 const looking = new Set<string>();
+/** The jobs whose "Try again" was tapped while another ask was still out: it goes out after that one. */
+const retryNext = new Set<string>();
 /** The jobs whose open sheet asked and got no answer (not kept: the next open asks again). */
 const unreachable = new Set<string>();
 const listeners = new Set<() => void>();
@@ -26,7 +30,7 @@ export function subscribeRoofLooking(fn: () => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
-export const isRoofLooking = (jobId: string): boolean => looking.has(jobId);
+export const isRoofLooking = (jobId: string): boolean => looking.has(jobId) || retryNext.has(jobId);
 export const isRoofUnreachable = (jobId: string): boolean => unreachable.has(jobId);
 
 /** The person's kept roof of a job, or null. A Dexie promise, so a live query (useLive) follows it. */
@@ -75,21 +79,32 @@ export async function paintRoofPicture(d: RoofDrawing): Promise<string | null> {
 
 async function ask(jobId: string, init: { method: 'GET'; have: string | null } | { method: 'POST'; have: string | null; retry: boolean }): Promise<JobRoofAnswer | null> {
   const url = `/api/crew/jobs/${encodeURIComponent(jobId)}/roof`;
+  const stop = new AbortController();
+  const timer = init.method === 'GET' ? setTimeout(() => stop.abort(), READ_TIMEOUT_MS) : undefined;
   try {
     const res =
       init.method === 'GET'
-        ? await fetch(init.have ? `${url}?have=${encodeURIComponent(init.have)}` : url, { cache: 'no-store' })
+        ? await fetch(init.have ? `${url}?have=${encodeURIComponent(init.have)}` : url, { cache: 'no-store', signal: stop.signal })
         : await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ have: init.have, ...(init.retry ? { retry: true } : {}) }) });
     if (!res.ok) return null;
     const parsed = jobRoofAnswerSchema.safeParse(await res.json().catch(() => null));
     return parsed.success ? parsed.data : null;
   } catch {
     return null; // no signal: the next open tries again
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const inFlight = new Map<string, { ensure: boolean; done: Promise<void> }>();
+/** `looked`: the server said a lookup was running while this ask was out. */
+interface Ask {
+  ensure: boolean;
+  retry: boolean;
+  looked: boolean;
+  done: Promise<void>;
+}
+const inFlight = new Map<string, Ask>();
 
 /**
  * Brings a job's roof onto the phone. ensure: the sheet is open with signal, so the server may look
@@ -100,9 +115,22 @@ const inFlight = new Map<string, { ensure: boolean; done: Promise<void> }>();
 export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: boolean; retry?: boolean; closed?: boolean }): Promise<void> {
   const key = roofKey(ownerId, jobId);
   const running = inFlight.get(key);
+  if (running && opts.retry && !running.retry) {
+    // "Try again" tapped while the sheet's opening check (or a background read) is still out: said to
+    // be looking at once, and sent after it. When a lookup ran meanwhile, that was the try asked for.
+    retryNext.add(jobId);
+    emit();
+    return running.done
+      .then(() => refreshJobRoof(ownerId, jobId, { ...opts, retry: !running.looked }))
+      .finally(() => {
+        retryNext.delete(jobId);
+        emit();
+      });
+  }
   // A sheet opened while the background sync is only reading asks its own way after it.
   if (running) return opts.ensure && !running.ensure ? running.done.then(() => refreshJobRoof(ownerId, jobId, opts)) : running.done;
-  const run = (async () => {
+  const mine: Ask = { ensure: opts.ensure, retry: opts.retry === true, looked: false, done: Promise.resolve() };
+  mine.done = (async () => {
     if (typeof navigator === 'undefined' || !navigator.onLine) return;
     const saved = await getSavedRoof(ownerId, jobId);
     const have = haveStamp(saved);
@@ -119,6 +147,7 @@ export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: b
     }
     let answer = await ask(jobId, opts.ensure ? { method: 'POST', have, retry: opts.retry === true } : { method: 'GET', have });
     for (let i = 0; answer?.state === 'looking' && i < POLLS && navigator.onLine; i++) {
+      mine.looked = true;
       if (!looking.has(jobId)) {
         looking.add(jobId);
         emit();
@@ -142,17 +171,28 @@ export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: b
       looking.delete(jobId);
       emit();
     });
-  inFlight.set(key, { ensure: opts.ensure, done: run });
-  return run;
+  inFlight.set(key, mine);
+  return mine.done;
 }
 
 /**
  * The background sync's part: the roofs the server has saved for the person's jobs that the phone
  * does not keep yet (the job's stamp, from GET /api/crew/jobs), the soonest jobs first, a few a
  * round, so the sheets show the roof with no signal without each being opened first. Reads only:
- * never causes a lookup. Drops the kept roofs of jobs no longer on the phone.
+ * never causes a lookup. Drops the kept roofs of jobs no longer on the phone. One round at a time,
+ * beside the sync and never part of it (crewSyncAll): a picture is large, and hours never wait for it.
  */
-export async function prefetchRoofs(ownerId: string): Promise<void> {
+export function prefetchRoofs(ownerId: string): Promise<void> {
+  round ??= bringRoofs(ownerId)
+    .catch((e) => console.error('[roof] could not bring the roofs of the jobs onto this phone', e))
+    .finally(() => {
+      round = null;
+    });
+  return round;
+}
+let round: Promise<void> | null = null;
+
+async function bringRoofs(ownerId: string): Promise<void> {
   const db = crewDb();
   const jobs = await db.jobs.where('ownerId').equals(ownerId).toArray();
   const stale = staleRoofKeys((await db.meta.toCollection().primaryKeys()) as string[], ownerId, jobs.map((j) => j.id));
