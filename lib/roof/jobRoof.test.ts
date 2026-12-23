@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import fixture from './__fixtures__/takeoff.json';
 import { ensureJobRoof, houseKey, readJobRoof, readJobRoofRow, type FinishedLookup, type JobRoofRow, type JobRoofStore, type LinkSource } from './jobRoof';
-import { ROOF_RETRIES_A_DAY } from './jobCard';
+import { ROOF_RETRIES_A_DAY, roofToolHref } from './jobCard';
 import { addressKey, compactTakeoff, LOOKUPS_PER_HOUR, takeoffSchema, type RoofResult } from './lookup';
 import { RoofLookupError } from './takeoff';
 
@@ -469,6 +469,98 @@ describe('whose house a saved lookup is', () => {
     expect(r.status === 200 && r.body).toMatchObject({ state: 'failed', failure: { code: 'gone', canRetry: true } });
     expect(stateOf(await ensureJobRoof(w.store, ctx(t), 'j1', { retry: true }))).toBe('done');
     expect(t.paid).toHaveLength(2);
+  });
+});
+
+describe('the units of one building (Google often answers a unit with the building, no unit named)', () => {
+  const B = '12 Main Test St Apt B, Newark, DE 19711';
+  const A = '12 Main Test St Apt A, Newark, DE 19711';
+  const BUILDING = '12 Main Test St, Newark, DE 19711, USA';
+  const google = { matched: BUILDING, matchedKey: '12 main test st newark de 19711' };
+  const at = (typed: string) => ({ typed, addressKey: addressKey(typed), ...google });
+  const cardOf = (r: Awaited<ReturnType<typeof ensureJobRoof>>) => (r.status === 200 ? r.body.card : undefined);
+  const paidFor = () => takeoff(async () => ({ ...RESULT, address: BUILDING }));
+
+  it('an automatic lookup of Apt B stays the job’s when Apt A is looked up and confirmed later', async () => {
+    const w = world([{ jobId: 'jB', street: '12 Main Test St Apt B' }]);
+    const t = paidFor();
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'jB'))?.lookupId).toBe('l-1');
+    w.addLookup({ id: 'unitA', ...at(A), confirmed: true });
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'jB'))).toMatchObject({ lookupId: 'l-1', house: { checked: false } });
+    // Its own unit, looked up again and checked, is followed, however the unit is written.
+    w.addLookup({ id: 'unitB', ...at('12 Main Test St #B, Newark, DE 19711'), confirmed: true });
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'jB'))).toMatchObject({ lookupId: 'unitB', house: { checked: true, by: 'Pat' } });
+    expect(t.paid).toEqual([B]);
+  });
+
+  it('the lookup the estimate of Apt B used stays too', async () => {
+    const w = world([{ jobId: 'jB', street: '12 Main Test St, Apt B', estimateLookups: ['unitB'] }]);
+    w.addLookup({ id: 'unitB', ...at(B), confirmed: true });
+    w.addLookup({ id: 'unitA', ...at(A), confirmed: true });
+    w.addLookup({ id: 'building', ...at('12 Main Test St, Newark, DE 19711'), confirmed: true });
+    expect(cardOf(await ensureJobRoof(w.store, ctx(paidFor()), 'jB'))).toMatchObject({ lookupId: 'unitB', house: { checked: true } });
+  });
+
+  it('a lookup of the building with no unit never replaces the one typed for the unit', async () => {
+    const w = world([{ jobId: 'jB', street: '12 Main Test St Apt B' }]);
+    const t = paidFor();
+    await ensureJobRoof(w.store, ctx(t), 'jB');
+    w.addLookup({ id: 'building', ...at('12 Main Test St, Newark, DE 19711'), confirmed: true });
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'jB'))?.lookupId).toBe('l-1');
+  });
+
+  it('with a unit named on one side only, the lookup shows without its check, and says what it was looked up for', async () => {
+    const w = world([{ jobId: 'j12', street: '12 Main Test St' }]);
+    w.addLookup({ id: 'unitA', ...at(A), confirmed: true });
+    const t = paidFor();
+    const card = cardOf(await ensureJobRoof(w.store, ctx(t), 'j12'));
+    expect(card).toMatchObject({ lookupId: 'unitA', house: { checked: false, found: false } });
+    expect(card?.confidence.reasons[0]).toBe(`This roof was looked up for ${A}. Check on site that it is the right unit.`);
+    expect(t.paid).toEqual([]);
+    // One typed for the address itself comes first, though it is older than another unit's.
+    w.addLookup({ id: 'own', ...at('12 Main Test St, Newark, DE 19711'), confirmed: true });
+    w.addLookup({ id: 'unitC', ...at('12 Main Test St Unit C, Newark, DE 19711'), confirmed: true });
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'j12'))).toMatchObject({ lookupId: 'own', house: { checked: true } });
+  });
+
+  it('an address corrected from Apt A to Apt B drops Apt A’s roof; an estimate’s own one is never the checked house', async () => {
+    const jobs = [{ jobId: 'j1', street: '12 Main Test St Apt A' }];
+    const w = world(jobs);
+    w.addLookup({ id: 'unitA', ...at(A), confirmed: true });
+    const t = paidFor();
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'j1'))?.lookupId).toBe('unitA');
+    jobs[0]!.street = '12 Main Test St Apt B';
+    expect(stateOf(await readJobRoof(w.store, { configured: true }, 'j1'))).toBe('none');
+    expect(cardOf(await ensureJobRoof(w.store, ctx(t), 'j1'))?.lookupId).not.toBe('unitA');
+    expect(t.paid).toEqual([B]);
+    const x = world([{ jobId: 'j1', street: '12 Main Test St Apt B', estimateLookups: ['unitA'] }]);
+    x.addLookup({ id: 'unitA', ...at(A), confirmed: true });
+    const card = cardOf(await ensureJobRoof(x.store, ctx(t), 'j1'));
+    expect(card).toMatchObject({ lookupId: 'unitA', house: { checked: false } });
+    expect(card?.confidence.reasons[0]).toBe(`This roof was looked up for ${A}, not for the address of this job.`);
+  });
+
+  it('the unit of a booking’s second address line is part of the job’s address', () => {
+    const row = (street: string, street2: string | null) => readJobRoofRow({ job_id: 'j', status: 'scheduled', street, street2 })?.street;
+    expect(row('12 Main Test St', 'Apt B')).toBe('12 Main Test St Apt B');
+    expect(row('12 Main Test St', null)).toBe('12 Main Test St');
+  });
+});
+
+describe('"Open in Roof lookup" and back', () => {
+  it('a house Google matched to next door, or to the road, looked up again from the card’s link: the card follows it', async () => {
+    for (const matched of ['6 Gable Test Ln, Newark, DE 19711, USA', 'Gable Test Ln, Newark, DE 19711, USA']) {
+      const w = world([{ jobId: 'j1' }]);
+      const t = takeoff(async () => ({ ...RESULT, address: matched }));
+      const r = await ensureJobRoof(w.store, ctx(t), 'j1');
+      const card = r.status === 200 ? r.body.card! : null;
+      // What the tool looks up: the address in the link.
+      const typed = new URL(roofToolHref(card!), 'http://x').searchParams.get('address')!;
+      expect(typed).toBe(ADDRESS);
+      w.addLookup({ id: 'again', typed, addressKey: addressKey(typed), matched, matchedKey: 'x', confirmed: true });
+      const after = await ensureJobRoof(w.store, ctx(t), 'j1');
+      expect(after.status === 200 && after.body.card).toMatchObject({ lookupId: 'again', house: { checked: true } });
+    }
   });
 });
 

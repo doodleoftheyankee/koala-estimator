@@ -7,6 +7,7 @@
 // shows the roof with no signal. Pure (no network, no DOM).
 import { z } from 'zod';
 import { roofConfidence, type ConfidenceLevel, type ConfidenceReason } from './confidence';
+import { parseUsAddress } from './address';
 import type { LookupCheck, LookupChoices } from './choices';
 import { structureHeights } from './extras';
 import { DEFAULT_OVERHANG_IN, EDGE_TYPES, imageryText, pitchText, roundFt, roundSqft, type RoofResult } from './lookup';
@@ -45,8 +46,12 @@ export const roofCardSchema = z.object({
   lookupId: z.string().max(64),
   /** Changes when the lookup shown, its house check or its saved choices change. */
   stamp: z.string().max(200),
-  /** The address Google matched, else the job's own; null for a roof tapped on the photo with neither. */
+  /** The address Google matched; null when it gave none (a roof picked on the photo). */
   address: z.string().max(300).nullable(),
+  /** The job's own address, for the Roof lookup tool (roofToolHref); null when it is not a full one. */
+  jobAddress: z.string().max(300).nullable().default(null),
+  /** The roof was picked on the photo, not looked up by an address. */
+  picked: z.boolean().default(false),
   /** "Jun 2023": when the photo was taken; null when not known. */
   photoMonth: z.string().max(40).nullable(),
   /** The picture has a photo behind the outline (some lookups have only the outline). */
@@ -184,6 +189,10 @@ export interface RoofCardInput {
   jobAddress: string | null;
   /** The address the lookup was typed for, when that and Google's are both of another house than the job's now. */
   lookedUpFor?: string | null;
+  /** It is the same building, but only one of the two addresses names a unit. */
+  unitOpen?: boolean;
+  /** The roof was picked on the photo. */
+  picked?: boolean;
   now?: Date;
 }
 
@@ -213,7 +222,7 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
     const text = crewReason(x, lowerRoofs);
     return text === null ? [] : [{ text, low: x.severity === 'low' }];
   });
-  if (typed) said.unshift({ text: `This roof was looked up for ${typed}, not for the address of this job.`, low: false });
+  if (typed) said.unshift({ text: `This roof was looked up for ${typed}${input.unitOpen ? '. Check on site that it is the right unit.' : ', not for the address of this job.'}`, low: false });
   // Never a Check or a Low without its reason.
   if (!said.length && confidence.level !== 'high') said.push({ text: PLACED_ROUGHLY, low: false });
   const why = said.slice(0, 2);
@@ -224,7 +233,9 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
     v: ROOF_CARD_VERSION,
     lookupId: input.lookupId,
     stamp: input.stamp,
-    address: r.address ?? input.jobAddress,
+    address: r.address,
+    jobAddress: parseUsAddress(input.jobAddress) ? input.jobAddress : null,
+    picked: input.picked === true,
     photoMonth: imageryText({ imagery: r.photo?.imagery ?? r.imagery }),
     photo: !!r.photo,
     leftOut: faces.excluded.length > 0,
@@ -253,6 +264,15 @@ export function buildRoofCard(google: RoofResult, input: RoofCardInput): { card:
     photo: r.photo ?? null,
   };
   return { card, drawing };
+}
+
+/**
+ * The Roof lookup tool on a lookup (app/field/roof), for the job's own address: what Google matched may
+ * be the road or the house next door, and a roof looked up again there must be the job's.
+ */
+export function roofToolHref(card: Pick<RoofCard, 'lookupId' | 'address' | 'jobAddress'>): string {
+  const address = card.jobAddress ?? card.address;
+  return `/field/roof?${new URLSearchParams({ lookup: card.lookupId, ...(address ? { address } : {}) })}`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -309,9 +329,10 @@ const notSetUp = (office: boolean) => (office ? 'The roof lookup is not set up y
 
 /**
  * What the card says when there is no lookup to show. `unreachable`: the server did not answer when
- * this sheet asked, so what the phone last heard may be old.
+ * this sheet asked, so what the phone last heard may be old. `heard`: "none" is the server's own answer,
+ * not a phone that has nothing yet.
  */
-export function stateLine(state: Exclude<JobRoofState, 'done'>, opts: { online: boolean; closed: boolean; office?: boolean; unreachable?: boolean }): string {
+export function stateLine(state: Exclude<JobRoofState, 'done'>, opts: { online: boolean; closed: boolean; office?: boolean; unreachable?: boolean; heard?: boolean }): string {
   if (opts.unreachable && opts.online && state !== 'looking' && state !== 'failed') return 'The roof could not be loaded. Open this job again to try once more.';
   switch (state) {
     case 'looking':
@@ -325,6 +346,7 @@ export function stateLine(state: Exclude<JobRoofState, 'done'>, opts: { online: 
     case 'failed':
       return 'The roof lookup did not answer.';
     case 'none':
+      if (opts.closed && !opts.online && !opts.heard) return 'No roof on this phone. If one was saved for this job, it shows the next time you open it with signal.';
       if (opts.closed) return 'No roof lookup was saved for this job.';
       return opts.online ? 'No roof lookup for this job yet.' : 'No roof on this phone yet. It is looked up the next time this job is opened with signal.';
   }

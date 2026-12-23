@@ -5,8 +5,8 @@
 //   (b) else the newest finished lookup of the same house by anyone (the address as typed, or as
 //       Google matched it: lib/roof/log reuseKeys), so a house the office looked up again shows the
 //       newer lookup on the job's card. Google's address counts only with a house number in it (a
-//       match to the road alone is every house on it), and a lookup someone confirmed for the house
-//       next door stays next door's (forHouse);
+//       match to the road alone is every house on it), a lookup someone confirmed for the house
+//       next door stays next door's, and two units of one building are two homes (houseMatch);
 //   (c) else none yet: the first time anyone opens the sheet with a signal the job's address is
 //       looked up once, automatically. The address is the job's own (crew_job_roof_view), never one
 //       a request names. The database gives a job one automatic lookup, ever, and never two lookups
@@ -28,11 +28,13 @@ import { finishLookup, lookupExtras, profileNames, reuseKeys, withPhoto } from '
 import type { LookupCheck, LookupChoices } from './choices';
 import { isRoofResult, lookupAddress, LOOKUPS_PER_HOUR, RESULT_FORMAT, type RoofResult } from './lookup';
 import { RoofLookupError } from './takeoff';
+import { streetWithUnit, unitOf } from './unit';
 
 /** One job as crew_job_roof_view gives it to the caller. */
 export interface JobRoofRow {
   jobId: string;
   status: string;
+  /** With the unit of a booking's second address line. */
   street: string | null;
   city: string | null;
   state: string | null;
@@ -70,8 +72,8 @@ export interface FinishedLookup {
 export const houseKey = (address: string): string => reuseKeys(address).at(-1)!;
 
 /**
- * Two addresses that name one house: a house number and a ZIP in both, and the same number, street
- * and ZIP. `whole` is written with commas (the job's, Google's); `typed` may be all on one line.
+ * Two addresses that name one house or building: a house number and a ZIP in both, and the same
+ * number, street and ZIP (whatever unit they name: houseMatch). `whole` is written with commas (the job's, Google's); `typed` may be all on one line.
  */
 function sameNumberedHouse(typed: string | null, whole: string | null): boolean {
   if (!typed || !whole) return false;
@@ -82,25 +84,44 @@ function sameNumberedHouse(typed: string | null, whole: string | null): boolean 
 /** The lookup was typed for this address. */
 const typedFor = (address: string, typed: string | null) => !!typed && (houseKey(typed) === houseKey(address) || sameNumberedHouse(typed, address));
 
+/** The unit a lookup is of: the one typed, else the one Google named (Google often names the building only). */
+const lookupUnit = (l: Pick<FinishedLookup, 'typed' | 'matched'>) => unitOf(l.typed) ?? unitOf(l.matched);
+
 /**
- * Whether a finished lookup is of the house at this address: it was typed for it, or Google matched
- * it to that very house. Never by Google's address when that has no house number (Google found only
- * the road), nor when someone confirmed the lookup for another house than the one Google named (the
- * house is then the one they typed: lib/roof/address startAddresses).
+ * Whether a finished lookup is of the home at this address:
+ *  - 'home': it was typed for it, or Google matched it to that very house, and both name the same unit
+ *    or neither names one;
+ *  - 'building': the same, but only one of the two names a unit, so it may be another unit's: its house
+ *    check does not count for the job, and it never takes the place of a lookup of the home itself;
+ *  - null: another house, or another unit of the building (each unit is a home of its own).
+ * Never by Google's address when that has no house number (Google found only the road), nor when
+ * someone confirmed the lookup for another house than the one Google named (the house is then the one
+ * they typed: lib/roof/address startAddresses).
  */
-export function forHouse(address: string, l: Pick<FinishedLookup, 'typed' | 'matched' | 'confirmed'>): boolean {
-  if (typedFor(address, l.typed)) return true;
-  if (!sameNumberedHouse(address, l.matched)) return false;
-  const m = l.confirmed ? addressMismatch(l.typed, l.matched) : null;
-  return !m || !(m.fields.includes('number') || m.fields.includes('street'));
+export function houseMatch(address: string, l: Pick<FinishedLookup, 'typed' | 'matched' | 'confirmed'>): 'home' | 'building' | null {
+  const unit = unitOf(address);
+  if (typedFor(address, l.typed)) {
+    if (unitOf(l.typed) === unit) return 'home';
+  } else {
+    if (!sameNumberedHouse(address, l.matched)) return null;
+    const m = l.confirmed ? addressMismatch(l.typed, l.matched) : null;
+    if (m && (m.fields.includes('number') || m.fields.includes('street'))) return null;
+  }
+  const theirs = lookupUnit(l);
+  if (theirs === unit) return 'home';
+  return theirs && unit ? null : 'building';
 }
 
 /**
  * Whether a lookup is of another house than the one at this address, as far as the addresses say:
- * neither the typed one nor Google's is it, and one of them names another. Not known for a tapped roof.
+ * another unit, or neither the typed one nor Google's is it and one of them names another. Not known
+ * for a tapped roof.
  */
 function otherHouse(address: string | null, l: Pick<FinishedLookup, 'typed' | 'matched' | 'pinned'>): boolean {
-  if (!address || l.pinned || typedFor(address, l.typed) || sameNumberedHouse(address, l.matched)) return false;
+  if (!address || l.pinned) return false;
+  const [unit, theirs] = [unitOf(address), lookupUnit(l)];
+  if (unit && theirs && unit !== theirs) return true;
+  if (typedFor(address, l.typed) || sameNumberedHouse(address, l.matched)) return false;
   return (!!addressParts(l.typed).number && addressMismatch(l.typed, address) !== null) || addressMismatch(address, l.matched) !== null;
 }
 
@@ -155,13 +176,19 @@ async function cardReply(store: JobRoofStore, row: JobRoofRow, have: string | nu
   if (!lookup) return ok({ state: 'failed', stamp: row.stamp, failure: { code: 'gone', canRetry: (row.retriesLeft ?? 0) > 0 } });
   const address = addressOf(row);
   // An estimate's own lookup of another address than the job's now: "Right house" was said of that one.
-  const other = otherHouse(address, { typed: lookup.typed, matched: lookup.result.address, pinned: lookup.pinned });
+  const of = { typed: lookup.typed, matched: lookup.result.address, pinned: lookup.pinned, confirmed: lookup.check !== null };
+  const other = otherHouse(address, of);
+  // The same building, a unit named on one side only: "Right house" may have been said of another unit.
+  // Not so for the estimate's own lookup, checked for this job.
+  const unitOpen = !other && !!address && !lookup.pinned && !row.estimateLookups.includes(row.lookupId) && houseMatch(address, of) === 'building';
   const { card, drawing } = buildRoofCard(lookup.result, {
     lookupId: row.lookupId,
     stamp: row.stamp,
     choices: lookup.choices,
-    check: other ? null : lookup.check,
-    lookedUpFor: other ? lookup.typed : null,
+    check: other || unitOpen ? null : lookup.check,
+    lookedUpFor: other || unitOpen ? lookup.typed : null,
+    unitOpen,
+    picked: lookup.pinned,
     jobAddress: jobAddressLine(row) || null,
     now,
   });
@@ -178,7 +205,7 @@ function standing(row: JobRoofRow, linked: FinishedLookup | undefined): JobRoofR
   if (row.roofState !== 'done') return row;
   const address = addressOf(row);
   const gone = !linked;
-  const moved = !!linked && !linked.pinned && !row.estimateLookups.includes(linked.id) && !!address && !forHouse(address, linked);
+  const moved = !!linked && !linked.pinned && !row.estimateLookups.includes(linked.id) && !!address && !houseMatch(address, linked);
   if (!gone && !moved) return row;
   return { ...row, roofState: row.autoUsed ? 'failed' : 'none', lookupId: null, failCode: gone ? 'gone' : 'address_changed' };
 }
@@ -232,12 +259,16 @@ export async function ensureJobRoof(
   const keys = address ? reuseKeys(address) : [];
   const google = (used ?? linked)?.matched ?? null;
   if (address && google && sameNumberedHouse(address, google)) keys.push(...reuseKeys(google));
-  /** The newest finished lookup of the job's house. */
-  const sameHouse = async () => (address && keys.length ? ((await store.sameHouse([...new Set(keys)])).find((l) => forHouse(address, l)) ?? null) : null);
+  /** The newest finished lookup of the job's home; with none, the newest of its building that may be another unit's. */
+  const sameHouse = async () => {
+    if (!address) return null;
+    const all = (await store.sameHouse([...new Set(keys)])).map((l) => ({ ...l, match: houseMatch(address, l) }));
+    return all.find((l) => l.match === 'home') ?? all.find((l) => l.match === 'building') ?? null;
+  };
   if (!used?.pinned) {
     const same = await sameHouse();
-    // Newer than the one the estimate used; or that one is of another address than the job's now.
-    if (same && same.id !== used?.id && (!used || Date.parse(same.at) > Date.parse(used.at) || otherHouse(address, used))) found = { id: same.id, source: 'same_house' };
+    // Newer than the one the estimate used, and of the very home; or that one is of another address than the job's now.
+    if (same && same.id !== used?.id && (!used || (same.match === 'home' && Date.parse(same.at) > Date.parse(used.at)) || otherHouse(address, used))) found = { id: same.id, source: 'same_house' };
   }
   if (found) {
     if (saved.lookupId === found.id && saved.roofState === 'done') return cardReply(store, saved, opts.have, ctx.now);
@@ -309,7 +340,7 @@ export async function ensureJobRoof(
 
 type Db = Pick<SupabaseClient, 'from' | 'rpc'>;
 
-const VIEW_COLUMNS = 'job_id, status, street, city, state, zip, estimate_lookups, roof_state, lookup_id, stamp, fail_code, auto_used, retries_left';
+const VIEW_COLUMNS = 'job_id, status, street, street2, city, state, zip, estimate_lookups, roof_state, lookup_id, stamp, fail_code, auto_used, retries_left';
 /** How long a lookup that has not answered counts as running. */
 const RUNNING_MS = 2 * 60 * 1000;
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -323,7 +354,7 @@ export function readJobRoofRow(v: unknown): JobRoofRow | null {
   return {
     jobId: r.job_id,
     status: r.status,
-    street: text(r.street),
+    street: streetWithUnit(text(r.street), text(r.street2)),
     city: text(r.city),
     state: text(r.state),
     zip: text(r.zip),

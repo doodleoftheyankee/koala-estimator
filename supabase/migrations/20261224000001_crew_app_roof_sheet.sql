@@ -685,7 +685,8 @@ grant execute on function job_roof_claim(uuid, text, uuid, boolean, uuid) to ser
 -- -----------------------------------------------------------------------------
 -- crew_job_roof_view: one row per job the reader may open in the crew app, with where its roof
 -- stands. The job's address is the house of its estimate, else of its booking (the earliest still
--- booked; words through the booking stripper, as the crew's job card has them). estimate_lookups: the
+-- booked; words through the booking stripper, as the crew's job card has them; street2: the booking's
+-- second address line, its unit, only with the booking's street). estimate_lookups: the
 -- lookups the job's estimate took a number from (client_doc roofSources), newest first. roof_state:
 -- none, pending (a lookup is running), done (lookup_id, stamp) or failed (fail_code); a claim whose
 -- server never answered reads as failed. stamp changes when the lookup shown, its house check, its
@@ -711,18 +712,19 @@ select j.id as job_id, j.status,
        r.source,
        case when l.id is not null
             then l.id::text || ':' || md5(coalesce(l.choices::text, '') || '|' || coalesce(l.confirmed_at::text, '') || '|' || coalesce(l.confirmed_by::text, '')
-                                         || '|' || concat_ws('|', coalesce(p.street, bk.street), coalesce(p.city, bk.city), coalesce(p.state, bk.state), coalesce(p.zip, bk.zip)))
+                                         || '|' || concat_ws('|', coalesce(p.street, bk.street), case when p.street is null then bk.street2 end, coalesce(p.city, bk.city), coalesce(p.state, bk.state), coalesce(p.zip, bk.zip)))
        end as stamp,
        case when r.state = 'pending' and r.started_at <= now() - job_roof_stale_after() then 'timeout' else r.fail_code end as fail_code,
        r.auto_at is not null as auto_used,
        case when r.auto_at is not null
             then greatest(0, job_roof_retries_a_day() - case when r.retry_day = (now() at time zone 'America/New_York')::date then r.retries else 0 end)
-       end as retries_left
+       end as retries_left,
+       case when p.street is null then bk.street2 end as street2
   from jobs j
   left join estimates e on e.id = j.estimate_id
   left join properties p on p.id = e.property_id
   left join lateral (
-    select nullif(appointment_crew_text(a.street), '') as street, nullif(appointment_crew_text(a.city), '') as city,
+    select nullif(appointment_crew_text(a.street), '') as street, nullif(appointment_crew_text(a.street2), '') as street2, nullif(appointment_crew_text(a.city), '') as city,
            nullif(appointment_crew_text(a.state), '') as state, nullif(appointment_crew_text(a.zip), '') as zip
       from job_bookings b join appointments a on a.id = b.appointment_id
      where b.job_id = j.id

@@ -225,7 +225,7 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     const text = (await roof.innerText()).replace(/\s+/g, ' ');
     check(text.includes('These are satellite estimates. Check sizes on site.'), 'the card says these are satellite estimates');
     check(/Attic floor 1,450 sq ft/.test(text) && /Roof surface [\d,]+ sq ft/.test(text) && /Pitch 6\/12/.test(text) && /Roof faces 5/.test(text), `the figures a crew uses: ${text.slice(0, 220)}`);
-    check(text.includes('12 Elkton Rd, Newark, DE 19711, USA') && text.includes('Photo from Jun 2023.'), "the address Google matched and the photo's month");
+    check(text.includes('Google matched this address: 12 Elkton Rd, Newark, DE 19711, USA') && text.includes('Photo from Jun 2023.'), "the address Google matched and the photo's month");
     check(/Confidence: Check/i.test(text) && text.includes('Sizes may be about 10% off either way.'), "the lookup's own confidence, in its words");
     check(text.includes('Not checked on site: confirm this is the right house.'), 'and that nobody checked the house yet');
     check(!/\$|price|cost/i.test(text), 'no price in it');
@@ -383,13 +383,28 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     check((await link.getAttribute('href')).startsWith(`/field/roof?lookup=${shown}`), 'the link names the lookup the job shows');
     await link.click();
     await pg.locator('[data-dock]').waitFor({ timeout: 30000 });
-    check(new URL(pg.url()).pathname === '/field/roof' && (await pg.getByText('12 Elkton Rd, Newark, DE 19711, USA').count()) >= 1, 'the Roof lookup tool opens on that lookup');
+    check(new URL(pg.url()).pathname === '/field/roof' && (await pg.getByTestId('roof-address').innerText()) === addressOf(1), "the Roof lookup tool opens on that lookup, for the job's own address");
     check(paid().length === was, 'without a new lookup');
     // Looked up again there: the job's card follows the newer lookup.
     const again = await c.request.post(BASE + '/api/roof', { data: { address: '12 Elkton Rd, Newark, DE 19711, USA', fresh: true } });
     const newer = (await again.json()).lookupId;
     const now = await (await crew.c.request.post(`${BASE}/api/crew/jobs/${job[1]}/roof`, { data: {} })).json();
     check(again.ok() && newer !== shown && now.card?.lookupId === newer, "looked up again with the tool, the job's card follows the newer lookup");
+    // Google matched another house than the job's (22 Auto Roof Ct): the tool says so, and New lookup looks the job's own address up.
+    await pg.goto(`${BASE}/crew?j=${job[2]}`);
+    const wrong = pg.getByTestId('sheet-roof').getByRole('link', { name: 'Open in Roof lookup' });
+    await wrong.waitFor({ timeout: 40000 });
+    const wrongId = sql(`select lookup_id from job_roof_lookups where job_id = '${job[2]}'`);
+    await wrong.click();
+    await pg.locator('[data-dock]').waitFor({ timeout: 30000 });
+    check((await pg.getByTestId('roof-address').innerText()) === addressOf(2) && (await pg.getByText('Google found 12 Elkton Rd, not 22 Auto Roof Ct.').count()) >= 1, "opened for the job's own address, the tool warns that Google found another house");
+    const paidHere = paid(/22 Auto Roof Ct/).length;
+    await pg.getByRole('button', { name: 'More actions' }).click();
+    await pg.getByRole('menuitem', { name: 'New lookup' }).click();
+    for (let i = 0; i < 80 && sql(`select count(*) from roof_lookups where status = 'done' and address_key = '22 auto roof ct newark de 19711'`) < '2'; i++) await pg.waitForTimeout(250);
+    check(paid(/22 Auto Roof Ct/).length === paidHere + 1, "New lookup looks the job's own address up, not the one Google found");
+    const followed = await (await crew.c.request.post(`${BASE}/api/crew/jobs/${job[2]}/roof`, { data: {} })).json();
+    check(followed.card?.lookupId && followed.card.lookupId !== wrongId, "and the job's card follows it");
     await c.close();
   }
 
@@ -436,6 +451,51 @@ export async function roofSheetSteps({ browser, BASE, SHOTS, check, step }) {
     await o.pg.goto(`${BASE}/field/roof?lookup=${savedLookup}&address=12+Elkton+Rd`);
     check((await o.pg.getByTestId('roof-link-note').innerText({ timeout: 30000 })) === 'The server is busy. Try again.', "a link that does not open says the server's reason, not that someone else made it");
     await o.c.close();
+  }
+
+  step('roof sheet: Apt B never shows the roof looked up and checked for Apt A of the same building');
+  {
+    sql(`update properties set street = '12 Elkton Rd Apt B' where id = 'c7200000-0000-4000-8000-000000000007'`);
+    const ask = async () => (await crew.c.request.post(`${BASE}/api/crew/jobs/${job[7]}/roof`, { data: { retry: true } })).json();
+    const own = await ask();
+    check(own.state === 'done' && paid(/12 Elkton Rd Apt B/).length === 1, `Apt B is looked up at its own address (${own.state})`);
+    const a = await (await est.c.request.post(`${BASE}/api/roof`, { data: { address: '12 Elkton Rd Apt A, Newark, DE 19711', fresh: true } })).json();
+    sql(`update roof_lookups set confirmed_at = now(), confirmed_by = '${EST.id}' where id = '${a.lookupId}'`);
+    const after = await ask();
+    check(after.card?.lookupId === own.card.lookupId && after.card.house.checked === false, "Apt A looked up and checked later: Apt B's card keeps its own roof, not checked");
+  }
+
+  step('roof sheet: what the card and the list say when the phone cannot know, or an ask got no answer');
+  {
+    // A Try again that never got through.
+    sql(`update job_roof_lookups set retries = 0 where job_id = '${job[3]}'`);
+    let roof = await openJob(3);
+    const again = roof.getByRole('button', { name: 'Try again' });
+    await again.waitFor({ timeout: 30000 });
+    await cpg.waitForTimeout(1500);
+    await cpg.route('**/api/crew/jobs/*/roof*', (r) => r.fulfill({ status: 503, json: { error: 'down' } }));
+    await again.click();
+    await roof.getByText('That try did not go through. Try again in a moment.').waitFor({ timeout: 20000 });
+    check((await again.count()) === 1, 'a Try again with no answer says so, and can be tapped again');
+    await cardShot(cpg, roof, '10-roof-card-try-did-not-go-through.png');
+    await cpg.unroute('**/api/crew/jobs/*/roof*');
+    // An estimator with no signal, on the list and on a finished job whose roof the phone never kept.
+    const e = await open(EST, phone, 'estimator offline');
+    await e.pg.goto(BASE + '/crew');
+    await e.pg.getByRole('button', { name: /Rooftest Saved/ }).first().waitFor({ timeout: 20000 });
+    await e.pg.waitForFunction(() => navigator.serviceWorker?.controller || navigator.serviceWorker?.ready, null, { timeout: 15000 });
+    await e.pg.waitForTimeout(1500);
+    offline = true;
+    await e.c.setOffline(true);
+    await e.pg.getByText('Showing the jobs saved on this phone.').waitFor({ timeout: 20000 });
+    check((await e.pg.getByText('Saving on this phone.').count()) === 0, 'an estimator with no signal is shown the saved jobs, and nothing is said to be saving');
+    await e.pg.screenshot({ path: shots + '11-estimator-no-signal.png' });
+    await e.pg.getByRole('button', { name: /Rooftest Finished/ }).first().click();
+    roof = e.pg.getByTestId('sheet-roof');
+    await roof.getByText('No roof on this phone. If one was saved for this job, it shows the next time you open it with signal.').waitFor({ timeout: 20000 });
+    check(true, 'a finished job with nothing kept, opened with no signal, does not say none was saved');
+    await e.c.close();
+    offline = false;
   }
 
   step('crew app: a crew member on no crew is told so');

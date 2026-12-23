@@ -28,6 +28,7 @@ describe('the Roof card', () => {
     expect(card.figures.pitches[0]).toBe('6/12');
     expect(card.figures.faces).toBe(ELKTON.segments.length);
     expect(card.address).toBe(ELKTON.address);
+    expect(card.jobAddress).toBe('12 Elkton Rd, Newark, DE 19711');
     expect(card.photoMonth).toBe('Jun 2023');
     expect(roofCardSchema.safeParse(card).success).toBe(true);
   });
@@ -124,6 +125,13 @@ describe('the Roof card', () => {
     expect(buildRoofCard(ELKTON, input).drawing.excluded.length).toBeGreaterThan(0);
     // The card says what the stripes on those parts are, and whether the picture has a photo.
     expect(buildRoofCard(ELKTON, input).card).toMatchObject({ leftOut: true, photo: !!ELKTON.photo });
+  });
+
+  it('never gives the job’s address as the one Google matched (a roof picked on the photo)', () => {
+    const { card } = buildRoofCard({ ...ELKTON, address: null }, { ...input, picked: true });
+    expect(card).toMatchObject({ address: null, picked: true, jobAddress: input.jobAddress });
+    // Half an address is nothing to look up in the tool.
+    expect(buildRoofCard(ELKTON, { ...input, jobAddress: 'Newark, DE' }).card.jobAddress).toBeNull();
   });
 
   it('has no price, cost or pay anywhere', () => {

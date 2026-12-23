@@ -352,6 +352,32 @@ begin
   assert s1 = (select stamp from crew_job_roof_view where job_id = current_setting('rs.job3')::uuid), 'and is the same again when it is put back';
 end $$;
 
+select set_config('request.jwt.claim.sub', :'owner', false);
+-- A booked install's second address line (Apt B) is in the view, and in the stamp: two units of one
+-- building are two homes. A job sold on an estimate has its unit in the estimate's own street.
+insert into appointments (id, source, external_id, kind, status, starts_at, service, customer_name, street, street2, city, state, zip, content_hash)
+values ('d9400000-0000-0000-0000-000000000001', 'rs9k', 'rs9k-1', 'install', 'scheduled', now() + interval '1 day', 'Attic Insulation', 'Robin Rooftest', '12 Main Test St', 'Apt B', 'Newark', 'DE', '19711', 'rs9k-1');
+do $$
+declare v record; v_job uuid; s1 text;
+begin
+  select job_id into v_job from job_bookings where appointment_id = 'd9400000-0000-0000-0000-000000000001';
+  if v_job is null then
+    insert into jobs (status) values ('scheduled') returning id into v_job;
+    insert into job_bookings (job_id, appointment_id) values (v_job, 'd9400000-0000-0000-0000-000000000001');
+  end if;
+  insert into job_roof_lookups (job_id, state, lookup_id, source) values (v_job, 'done', 'd9000000-0000-0000-0000-000000000002', 'same_house');
+  select * into v from crew_job_roof_view where job_id = v_job;
+  assert v.street = '12 Main Test St' and v.street2 = 'Apt B' and v.zip = '19711', format('the booking''s unit (%s, %s)', v.street, v.street2);
+  s1 := v.stamp;
+  update appointments set street2 = 'Apt A' where id = 'd9400000-0000-0000-0000-000000000001';
+  assert (select stamp from crew_job_roof_view where job_id = v_job) <> s1, 'the stamp changes when the unit is corrected';
+  assert (select street2 from crew_job_roof_view where job_id = current_setting('rs.job3')::uuid) is null, 'none for a job whose street is its estimate''s';
+  delete from job_bookings where job_id = v_job;
+  delete from jobs where id = v_job;
+  delete from appointments where id = 'd9400000-0000-0000-0000-000000000001';
+end $$;
+select set_config('request.jwt.claim.sub', :'crewa', false);
+
 -- The stamp follows the lookup's house check and choices.
 do $$
 declare s1 text; s2 text; s3 text;

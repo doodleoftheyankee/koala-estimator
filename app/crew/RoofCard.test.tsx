@@ -4,7 +4,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ROOF_CARD_VERSION, type RoofCard } from '@/lib/roof/jobCard';
+import { ROOF_CARD_VERSION, roofToolHref, type RoofCard } from '@/lib/roof/jobCard';
 import type { SavedRoof } from '@/lib/offline/crewRoofCore';
 import { RoofCardView } from './RoofCard';
 
@@ -12,7 +12,9 @@ const CARD: RoofCard = {
   v: ROOF_CARD_VERSION,
   lookupId: '0d000000-0000-4000-8000-000000000001',
   stamp: 's',
-  address: '4 Gable Test Ln, Newark, DE 19711, USA',
+  address: '6 Gable Test Ln, Newark, DE 19711, USA',
+  jobAddress: '4 Gable Test Ln, Newark, DE 19711',
+  picked: false,
   photoMonth: 'Jun 2023',
   photo: true,
   leftOut: false,
@@ -33,7 +35,7 @@ describe('the Roof card', () => {
     expect(html).toContain('src="data:image/jpeg;base64,AAAA"');
     expect(html).toContain('alt="Satellite photo of the house with the roof outline drawn on it"');
     for (const s of ['Roof', 'These are satellite estimates. Check sizes on site.', 'Attic floor 1,450 sq ft', 'Roof surface 2,480 sq ft', 'Pitch 6/12, also 4/12', 'Roof faces 5', 'Eaves 120 ft', 'Ridges 45 ft', 'Rakes 80 ft', 'Stories 2',
-      '4 Gable Test Ln, Newark, DE 19711, USA', 'Photo from Jun 2023.', 'Confidence: Check', 'Sizes may be about 10% off either way.', 'Medium-detail photo: check the pitch on site.',
+      'Google matched this address: 6 Gable Test Ln, Newark, DE 19711, USA', 'Photo from Jun 2023.', 'Confidence: Check', 'Sizes may be about 10% off either way.', 'Medium-detail photo: check the pitch on site.',
       'Not checked on site: confirm this is the right house.']) expect(t).toContain(s);
     expect(t).not.toMatch(/\$|price|cost/i);
   });
@@ -61,8 +63,37 @@ describe('the Roof card', () => {
   it('links to the Roof lookup tool on that lookup for the owner, the office and an estimator; never for a crew', () => {
     expect(view({ canOpenTool: false })).not.toContain('/field/roof');
     const html = view({ canOpenTool: true });
-    expect(html).toContain('href="/field/roof?lookup=0d000000-0000-4000-8000-000000000001&amp;address=4+Gable+Test+Ln%2C+Newark%2C+DE+19711%2C+USA"');
+    expect(html).toContain('href="/field/roof?lookup=0d000000-0000-4000-8000-000000000001&amp;address=4+Gable+Test+Ln%2C+Newark%2C+DE+19711"');
     expect(text(html)).toContain('Open in Roof lookup');
+    // The job has no full address: Google's.
+    expect(roofToolHref({ ...CARD, jobAddress: null })).toContain('address=6+Gable+Test+Ln');
+  });
+
+  it('never shows the job’s address as one Google matched', () => {
+    const at = (picked: boolean) => text(view({ saved: { ...SAVED, card: { ...CARD, address: null, picked } } }));
+    expect(at(true)).toContain('This roof was picked on the photo. Google gave no address for it.');
+    expect(at(false)).toContain('Google gave no address for this roof.');
+    for (const t of [at(true), at(false)]) expect(t).not.toMatch(/Gable Test Ln|Google matched this address/);
+  });
+
+  it('says when a Try again got no answer, not the old reason alone', () => {
+    const failed: SavedRoof = { state: 'failed', stamp: null, picture: null, failure: { code: 'not_found', canRetry: true }, savedAt: SAVED.savedAt };
+    const line = 'That try did not go through. Try again in a moment.';
+    const html = view({ saved: failed, unreachable: true });
+    expect(text(html)).toContain(line);
+    expect(html).toMatch(/role="status"[^>]*>That try did not go through/);
+    expect(html).toContain('<button');
+    expect(text(view({ saved: failed }))).not.toContain(line);
+    expect(text(view({ saved: failed, unreachable: true, online: false }))).not.toContain(line);
+    expect(text(view({ saved: failed, unreachable: true, looking: true }))).not.toContain(line);
+  });
+
+  it('a finished job opened with no signal and nothing kept: never says none was saved', () => {
+    const t = text(view({ saved: null, closed: true, online: false }));
+    expect(t).toContain('No roof on this phone. If one was saved for this job, it shows the next time you open it with signal.');
+    expect(t).not.toContain('No roof lookup was saved');
+    // The server said there is none: that stands with no signal too.
+    expect(text(view({ saved: { state: 'none', stamp: null, picture: null, savedAt: SAVED.savedAt }, closed: true, online: false }))).toContain('No roof lookup was saved for this job.');
   });
 
   it('says a lookup is running, to screen readers too', () => {

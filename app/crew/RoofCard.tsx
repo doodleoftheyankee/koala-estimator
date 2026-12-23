@@ -11,7 +11,7 @@
 // (app/api/crew/jobs/[id]/roof). The owner, the office and an estimator get "Open in Roof lookup",
 // the full tool on that lookup; a crew cannot open that page and gets no link.
 import { useEffect, useSyncExternalStore } from 'react';
-import { bandLine, CONFIDENCE_WORDS, failureLine, houseLine, ROOF_ESTIMATES_LINE, stateLine, type JobRoofState, type RoofCard } from '@/lib/roof/jobCard';
+import { bandLine, CONFIDENCE_WORDS, failureLine, houseLine, roofToolHref, ROOF_ESTIMATES_LINE, stateLine, type JobRoofState, type RoofCard } from '@/lib/roof/jobCard';
 import { getSavedRoof, isRoofLooking, isRoofUnreachable, refreshJobRoof, subscribeRoofLooking } from '@/lib/offline/crewRoof';
 import type { SavedRoof } from '@/lib/offline/crewRoofCore';
 import { num } from '@/lib/format';
@@ -39,11 +39,6 @@ export function JobRoof({ jobId, ownerId, online, closed, canOpenTool, office }:
   return (
     <RoofCardView saved={saved} looking={looking} unreachable={unreachable} online={online} closed={closed} canOpenTool={canOpenTool} office={office} onRetry={() => void refreshJobRoof(ownerId, jobId, { ensure: true, retry: true })} />
   );
-}
-
-/** The Roof lookup tool on a lookup (app/field/roof): the lookup, and its address should it not open for this person. */
-export function roofToolHref(card: Pick<RoofCard, 'lookupId' | 'address'>): string {
-  return `/field/roof?${new URLSearchParams({ lookup: card.lookupId, ...(card.address ? { address: card.address } : {}) })}`;
 }
 
 export function RoofCardView({
@@ -93,6 +88,11 @@ export function RoofCardView({
       ) : waiting === 'failed' ? (
         <div className="mt-2 space-y-2.5" data-testid="roof-failed">
           <p className="text-[16px] leading-snug font-bold text-ink">{failureLine(saved?.failure?.code ?? 'failed', office)}</p>
+          {unreachable && online ? (
+            <p role="status" className="text-[15.5px] leading-snug font-semibold text-ink">
+              That try did not go through. Try again in a moment.
+            </p>
+          ) : null}
           {!saved?.failure?.canRetry ? (
             <p className="text-[15.5px] leading-snug font-medium text-ink-2">You can try again tomorrow.</p>
           ) : online ? (
@@ -105,7 +105,7 @@ export function RoofCardView({
         </div>
       ) : (
         <p className="mt-2 text-[16px] leading-snug font-semibold text-ink-2" data-testid="roof-none">
-          {stateLine(waiting, { online, closed, office, unreachable })}
+          {stateLine(waiting, { online, closed, office, unreachable, heard: saved !== null })}
         </p>
       )}
     </section>
@@ -155,10 +155,15 @@ function RoofFacts({ card, picture, canOpenTool }: { card: RoofCard; picture: st
         {f.stories !== null ? <Fact label="Stories">{num(f.stories)}</Fact> : null}
       </dl>
       {card.address ? (
-        <p className="mt-3 text-[16px] leading-snug font-bold text-ink [overflow-wrap:anywhere]" data-testid="roof-address">
-          {card.address}
+        <p className="mt-3 text-[15px] leading-snug font-medium text-ink-2" data-testid="roof-address">
+          Google matched this address:
+          <span className="block text-[16px] font-bold text-ink [overflow-wrap:anywhere]"> {card.address}</span>
         </p>
-      ) : null}
+      ) : (
+        <p className="mt-3 text-[15px] leading-snug font-semibold text-ink" data-testid="roof-address">
+          {card.picked ? 'This roof was picked on the photo. Google gave no address for it.' : 'Google gave no address for this roof.'}
+        </p>
+      )}
       <p className="text-[15px] leading-snug font-medium text-ink-2">{card.photoMonth ? `Photo from ${card.photoMonth}.` : 'The date of the photo is not known.'}</p>
       <p className="mt-2 text-[15px] leading-snug font-medium text-ink-2">{bandLine(card.confidence.bandPct)}</p>
       {card.confidence.reasons.length ? (

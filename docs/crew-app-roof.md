@@ -29,7 +29,8 @@ no job that jobs come once the office gives the crew one; everyone else that no 
 
 **Offline.** A phone keeps one copy of the crew app (the service worker, `public/sw.js`). An owner, an
 office person or an estimator who looks at the crew app keeps their own field app with no signal: the
-crew app's page says whose it is, and only a crew's own makes the phone "a crew's phone".
+crew app's page says whose it is, and only a crew's own makes the phone "a crew's phone". With no signal an estimator
+reads "Showing the jobs saved on this phone.", never that something is saving.
 
 ## The Roof card
 
@@ -40,7 +41,8 @@ crew too). Read only:
   (parts not counted in the attic floor are striped, and the card says so);
 - the attic floor, the roof surface, the pitch (and a second pitch that covers a tenth of the roof or
   more), the number of roof faces, and the eaves, ridges, rakes and stories when the lookup has them;
-- the address Google matched and the month of the photo;
+- "Google matched this address:" with that address, or that Google gave none (a roof picked on the photo; the
+  job's own address is never shown there), and the month of the photo;
 - the confidence in the lookup's own words (High, Check or Low, always with why) and about how far off
   the sizes may be. What the Roof lookup tool says about its own controls (a question to answer, faces
   to pick, the list of roof parts) is said here as what it means on site: "A lower roof (a garage or
@@ -51,16 +53,19 @@ crew too). Read only:
 
 With no roof to show it says why: looking it up now, the address is missing, not set up, too many
 lookups in the last hour, why the last try failed, or that the server did not answer ("The roof could not
-be loaded. Open this job again to try once more."). The owner and the office are told what to put right;
+be loaded. Open this job again to try once more."). A Try again that got no answer says the try did not go
+through, not just the old reason. A finished job opened with no signal and nothing kept on the phone does not
+say none was saved: the phone cannot know. The owner and the office are told what to put right;
 a crew and an estimator are told to ask the office.
 
 It says "These are satellite estimates. Check sizes on site." There is no price in it.
 
 The owner, the office and an estimator also get **Open in Roof lookup**, which opens the Roof lookup
-tool on that lookup (to look the house up again or correct it). When they look the same house up again,
-the job's card follows the newer lookup. A crew has no such link (a crew cannot open that page). A
+tool on that lookup (to look the house up again or correct it). The link carries the job's own address, so
+the tool warns when Google found another house, and looking it up again looks up the job's house, not the
+road or the neighbour Google matched. The job's card then follows the newer lookup. A crew has no such link (a crew cannot open that page). A
 lookup of a roof tapped on the photo has no address, so the card follows it only once an estimate uses it.
-An estimator opening a lookup someone else made finds its address in the box and taps Look up (a lookup
+An estimator opening a lookup someone else made finds the job's address in the box and taps Look up (a lookup
 from the last day comes back free). A link that does not open for another reason says that reason.
 
 ### Which lookup a job shows
@@ -74,11 +79,16 @@ Decided on the server, each time the sheet is opened with signal (`lib/roof/jobR
    matched it: the same rule the tool uses to give a saved lookup back);
 3. else none yet: the job's address is looked up **once**, automatically.
 
-**Whose house a lookup is** (`forHouse`). A lookup is the job's when it was typed for the job's address, or
-when Google matched it to that address, house number and all. Two things it never is:
+**Whose house a lookup is** (`houseMatch`). A lookup is the job's when it was typed for the job's address, or
+when Google matched it to that address, house number and all. Three things it never is:
 
 - another house on the road: when Google matched only the road ("Elkton Rd, Newark"), that says nothing
   about which house, so only the address as typed counts;
+- another unit: Apt A and Apt B of one building are two homes (`lib/roof/unit.ts`), though Google often answers
+  both with the building's address. When only one of the two addresses names a unit the lookup may be shown,
+  but without its house check, with "Check on site that it is the right unit.", and never in place of one
+  looked up for the very home or used by the job's estimate. A booking's second address line (Address2) is
+  part of the job's address when it is a unit;
 - the house next door: when 12 was typed, Google found 14, and someone tapped Right house, the outline is
   number 12's. A job at 14 does not get it.
 
@@ -153,5 +163,5 @@ the picture and the figures.
 - `job_roof_lookups`, `job_roof_claim()` and `crew_job_roof_view` (above);
 - a crew reads no `roof_lookups` row itself.
 
-Tests: `tests/sql/9k_crew_app_roof_sheet.test.sql`, `lib/roof/jobRoof.test.ts`, `lib/roof/jobCard.test.ts`,
-`lib/offline/crewRoofCore.test.ts`, `app/crew/RoofCard.test.tsx`, and `tests/e2e/roofsheet.mjs`.
+Tests: `tests/sql/9k_crew_app_roof_sheet.test.sql`, `lib/roof/jobRoof.test.ts`, `lib/roof/unit.test.ts`,
+`lib/roof/jobCard.test.ts`, `lib/offline/crewRoofCore.test.ts`, `app/crew/RoofCard.test.tsx`, and `tests/e2e/roofsheet.mjs`.
