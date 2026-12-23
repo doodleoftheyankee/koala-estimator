@@ -180,7 +180,7 @@ const DENSE = /dense[\s-]*pack/i;
 /** A second place joined on after a place or a size: "attic and garage", "900SQFT and the garage", "front, same in back". */
 const A_PLACE = String.raw`(?:attics?|crawl\w*|garages?|basements?|walls?|ceilings?|(?:rim|band)[\s-]*(?:joists?|boards?)?|porch(?:es)?|additions?|dormers?|slopes?|bedrooms?|rooms?|hall(?:way)?s?|closets?|front|back|rear|upstairs|downstairs|cantilevers?|(?:areas?|sections?|portions?|spaces?|sides?|floors?))`;
 const PLACE_WORDS = String.raw`(?:(?:the|a|an|its|same|in|for|on|upper|lower|main|open|floored|unfloored|flat|sloped|small|large|other|another|second|new|front|back|rear|left|right|side|attached|exterior|interior|knee|crawl|attic|garage|basement|bonus|living|bed)\s+)*`;
-const ANOTHER_PLACE = new RegExp(String.raw`(?:\b${A_PLACE}\b|\d${UNIT})[^.;\n]*?(?:\band\b|&|\+|,|\/|\bplus\b)\s*${PLACE_WORDS}${A_PLACE}\b(?!\s*(?:access|hatch|door|soffit|vent|eave|edge|joist|(?:top\s+)?plate))`, 'i');
+const ANOTHER_PLACE = new RegExp(String.raw`(?:\b${A_PLACE}\b|\d${UNIT})[^.;\n]*?(?:\band\b|&|\+|,|\/|\bplus\b|\bthen\b)\s*${PLACE_WORDS}${A_PLACE}\b(?!\s*(?:access|hatch|door|soffit|vent|eave|edge|joist|(?:top\s+)?plate))|\b${A_PLACE}\s+(?:too|as well)\b`, 'i');
 const SPACES = String.raw`attics?|crawl\w*|spaces?|areas?|sections?|sides?|slopes?|dormers?|rooms?|bedrooms?|walls?|floors?|levels?|houses?|units?|buildings?|garages?|additions?|zones?|layers?|joists?`;
 const MANY = new RegExp(
   // "two 600 SQFT attics", "both sides", "(2) attics", "multiple attic spaces"; never "two car garage" or "2x4 walls".
@@ -405,7 +405,7 @@ export function readLine(l: QuoteLine): Reading {
 }
 
 /** Places a length can run along besides the rim joist: Koala does not know how high they are. */
-const BESIDES_RIM = /\bwalls?\b|\bceilings?\b|\broof\b|(?:\band|&|,|\/|\+|\bplus|\bwith)\s+(?:the\s+)?(?:[a-z]+\s+)?(?:attics?|floors?|ducts?|foundation|cantilevers?|garages?|slopes?)\b/i;
+const BESIDES_RIM = /\bwalls?\b|\bceilings?\b|\broof\b|(?:\band|&|,|\/|\+|\bplus|\bwith|\binclud\w*|\bincl\.?)\s+(?:the\s+)?(?:[a-z]+\s+)?(?:attics?|floors?|ducts?|foundation|cantilevers?|garages?|slopes?)\b/i;
 
 /** Openings and framing a length of foam can run along: not a rim joist, whatever stands beside them. */
 const OTHER_LENGTHS = /\bwindows?\b|\bdoors?\b|\bheaders?\b|\bboots?\b|\btop\s+plates?\b|\bpipes?\b|\bchimneys?\b|\bbeams?\b|\bgirders?\b|\boverhangs?\b/i;

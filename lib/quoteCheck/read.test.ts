@@ -290,6 +290,8 @@ describe('a second place or a second size, however it is joined on', () => {
     ['Fiberglass', 'Adding R-30 to 900SQFT attic, garage', 'many_areas'],
     ['Fiberglass', 'Adding R-30 to 900SQFT attic + porch', 'many_areas'],
     ['Fiberglass', 'Adding R-30 600SQFT front and same in back', 'many_areas'],
+    ['Fiberglass', 'Adding R-30 to 900SQFT attic then the porch', 'many_areas'],
+    ['Fiberglass', 'Adding R-30 to 900SQFT attic. Garage as well.', 'many_areas'],
     ['Closed Cell 2" LP', 'Crawl space 500SQFT and rim joist', 'many_areas'],
     ['Closed Cell 2" LP', 'Walls 500SQFT and ceiling', 'many_areas'],
     ['Fiberglass', 'Adding R-30 to 20x20 garage', 'size_not_clear'],
@@ -378,7 +380,7 @@ describe('the R-value it ends at, said after the figure', () => {
 });
 
 describe('linear feet of foam: a rim joist only when the words name nothing else', () => {
-  it.each(['Installed around windows 200LNFT', 'Seal duct boots 40LNFT', 'Installed to headers 40LNFT', 'Seal top plates 200LNFT', 'Rim joist 140LNFT plus headers', 'Rim joist and bay window 140LNFT'])('%s', (words) =>
+  it.each(['Installed around windows 200LNFT', 'Seal duct boots 40LNFT', 'Installed to headers 40LNFT', 'Seal top plates 200LNFT', 'Rim joist 140LNFT plus headers', 'Rim joist and bay window 140LNFT', 'Rim joist 140LNFT, incl. cantilever'])('%s', (words) =>
     expect(code('Closed Cell 2" LP', words)).toBe('no_height'),
   );
   it.each(['70 LnFt', 'Installed closed cell spray foam, approx. 70 LnFt total', 'Applied 2" 70 linear feet', 'High pressure spray foam 70 LNFT', 'Sill plate 70 LNFT', 'Box sill 70 LNFT', 'Joist ends 70 LNFT'])('still a rim joist: %s', (words) =>
