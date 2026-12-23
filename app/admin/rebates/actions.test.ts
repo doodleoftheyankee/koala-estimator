@@ -98,7 +98,7 @@ describe('saving the rebate lines from ServiceMinder', () => {
 
   it('the owner saves the name and each choice; a choice saved before for a part not on the form is kept', async () => {
     const r = await saveRebateLines(null, lines({ 'part:r-30 rebate': 'own' }));
-    expect(r).toMatchObject({ ok: true, message: 'Saved. Job revenue on Jobs and on each job follows these choices from now on.' });
+    expect(r).toMatchObject({ ok: true, message: 'Saved. Every job’s revenue follows these choices now, past and finished jobs too.' });
     expect(state.writes).toBe(1);
     expect(state.written[0]).toMatchObject({
       key: 'rebate_revenue',
@@ -147,7 +147,7 @@ describe('saving the rebate lines from ServiceMinder', () => {
 
   it('the owner types the generic name "The rebate program" over a saved one: it is saved as typed, never "Saved" with the old name kept', async () => {
     const r = await saveRebateLines(null, lines({ payer: 'The rebate program', 'part:r-30 rebate': 'own' }));
-    expect(r).toMatchObject({ ok: true, message: 'Saved. Job revenue on Jobs and on each job follows these choices from now on.' });
+    expect(r).toMatchObject({ ok: true, message: 'Saved. Every job’s revenue follows these choices now, past and finished jobs too.' });
     expect(state.written[0]).toMatchObject({ value: { payer: 'The rebate program', parts: { 'r-30 rebate': 'own' } } });
   });
 

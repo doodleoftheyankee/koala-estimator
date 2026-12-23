@@ -145,7 +145,7 @@ export function RebateLinesCard({
         </h2>
         <p className="mt-1 text-[16px] font-medium text-ink-2">
           The customer pays the proposal’s total after rebates. When the rebate program pays you the rebate later, that money is part of what you earn on the job. A discount of your own is
-          not. Koala adds the rebates the program pays you to each job’s revenue on Jobs and on the job’s page.{whoSays ? ` ${whoSays}` : ''}
+          not. Koala adds the rebates the program pays you to each job’s revenue on Jobs and on the job’s page. A choice you change here changes every job’s revenue, past and finished jobs too.{whoSays ? ` ${whoSays}` : ''}
         </p>
         {rowsSay ? <p className="mt-1 text-[16px] font-medium text-ink-2">{rowsSay}</p> : null}
       </div>
@@ -174,8 +174,8 @@ export function RebateLinesCard({
         )}
       </ActionForm>
       <p className="text-[15px] font-medium text-ink-2">
-        A line with “rebate” in its part’s name starts as paid by the program, and so does a Sales line that says “rebate”, unless the name or the words say it is a fee. Any other Sales line and any other discount start as your own. On a change order, work added or taken off is never
-        counted as a rebate, and a rebate taken back comes off what the program pays. Koala does not track whether the program has paid you yet.
+        A line with “rebate” in its part’s name starts as paid by the program, and so does a Sales line that says “rebate”, unless the name or the words say it is a fee. Any other Sales line and any other discount start as your own. On a change order, work added or taken off is not
+        counted as a rebate, and a rebate taken back comes off what the program pays. A Sales line that says “rebate” can be read as a rebate even when it is work, so leave that word out of a line that is work. Koala does not track whether the program has paid you yet.
       </p>
     </Card>
   );

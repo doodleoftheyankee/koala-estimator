@@ -244,8 +244,14 @@ describe('RebateLinesCard', () => {
     expect(unread).toContain('This card is where you say which lines are which.');
   });
 
-  it('says what a change order does: work added or taken off is never a rebate, a rebate taken back comes off', () => {
-    expect(text(render())).toContain('On a change order, work added or taken off is never counted as a rebate, and a rebate taken back comes off what the program pays.');
+  it('says what a change order does, and what to do about a Sales line that says "rebate": never a promise that work is "never" read as one', () => {
+    const t = text(render());
+    expect(t).toContain('On a change order, work added or taken off is not counted as a rebate, and a rebate taken back comes off what the program pays. A Sales line that says “rebate” can be read as a rebate even when it is work, so leave that word out of a line that is work.');
+    expect(t).not.toContain('is never counted as a rebate');
+  });
+
+  it("says a changed choice changes past and finished jobs' revenue too", () => {
+    expect(text(render())).toContain('A choice you change here changes every job’s revenue, past and finished jobs too.');
   });
 
   it('a list that could not be read is said, never shown as empty', () => {
