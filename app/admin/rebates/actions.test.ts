@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 vi.mock('next/cache', () => ({ revalidatePath: () => undefined }));
-const state = vi.hoisted(() => ({ value: { state: 'ok' } as unknown, writes: 0 }));
+const state = vi.hoisted(() => ({ value: { state: 'ok' } as unknown, writes: 0, saved: null as unknown, written: [] as Array<Record<string, unknown>> }));
 vi.mock('@/lib/server/auth', () => ({
   getSessionState: async () => state.value,
   getSessionProfile: async () => {
@@ -16,15 +16,18 @@ vi.mock('@/lib/server/auth', () => ({
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({
     from: () => ({
-      upsert: () => {
+      // The setting as it is saved now (the rebate lines' save reads it first).
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: state.saved === null ? null : { value: state.saved }, error: null }) }) }),
+      upsert: (row: Record<string, unknown>) => {
         state.writes += 1;
-        return { select: async () => ({ data: [{ key: 'blower_door' }], error: null }) };
+        state.written.push(row);
+        return { select: async () => ({ data: [{ key: row.key }], error: null }) };
       },
     }),
   }),
 }));
 
-import { saveRebatePrograms } from './actions';
+import { saveRebateLines, saveRebatePrograms } from './actions';
 import { SEEDED } from '@/lib/blowerdoor/__fixtures__/settings';
 
 const form = () => {
@@ -58,5 +61,48 @@ describe('saving the rebate programs', () => {
   it('the owner saves', async () => {
     expect(await saveRebatePrograms(null, form())).toMatchObject({ ok: true, message: 'Saved 2 programs. Phones get them the next time they sync.' });
     expect(state.writes).toBe(1);
+  });
+});
+
+// Rebate revenue (the owner's decision, 2026-12-23): which ServiceMinder lines the rebate program pays
+// the business for, and the program's name, saved by the owner only (app_settings rebate_revenue).
+describe('saving the rebate lines from ServiceMinder', () => {
+  const lines = (over: Record<string, string> = {}) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries({ payer: 'Energize Delaware', 'part:air seal rebate': 'program', 'part:sales': 'own', ...over })) fd.set(k, v);
+    return fd;
+  };
+  beforeEach(() => {
+    state.value = { state: 'ok', profile: owner };
+    state.writes = 0;
+    state.written = [];
+    state.saved = { payer: 'Energize Delaware', parts: { 'old incentive': 'program' } };
+  });
+
+  it('the owner saves the name and each choice; a choice saved before for a part not on the form is kept', async () => {
+    const r = await saveRebateLines(null, lines({ 'part:r-30 rebate': 'own' }));
+    expect(r).toMatchObject({ ok: true, message: 'Saved. Job revenue on Jobs and on each job follows these choices from now on.' });
+    expect(state.writes).toBe(1);
+    expect(state.written[0]).toMatchObject({
+      key: 'rebate_revenue',
+      value: { payer: 'Energize Delaware', parts: { 'air seal rebate': 'program', 'old incentive': 'program', 'r-30 rebate': 'own', sales: 'own' } },
+      updated_by: owner.userId,
+    });
+  });
+
+  it('the office, or nobody signed in: refused in plain words, nothing written', async () => {
+    state.value = { state: 'ok', profile: { ...owner, role: 'office' } };
+    expect(await saveRebateLines(null, lines())).toMatchObject({ ok: false, error: 'Only the owner can change which rebate lines the program pays.' });
+    state.value = { state: 'signed_out' };
+    expect(await saveRebateLines(null, lines())).toMatchObject({ ok: false, error: 'Only the owner can change which rebate lines the program pays.' });
+    state.value = { state: 'unreachable' };
+    expect(await saveRebateLines(null, lines())).toMatchObject({ ok: false, error: "Can't reach Koala right now. Nothing was saved." });
+    expect(state.writes).toBe(0);
+  });
+
+  it('a name left empty, or a choice that is neither: said, nothing written', async () => {
+    expect(await saveRebateLines(null, lines({ payer: '  ' }))).toMatchObject({ ok: false, error: 'Type who pays you the rebates, for example Energize Delaware.' });
+    expect(await saveRebateLines(null, lines({ 'part:sales': 'both' }))).toMatchObject({ ok: false, error: 'Choose "The program pays us this" or "Our own discount" for each line.' });
+    expect(state.writes).toBe(0);
   });
 });

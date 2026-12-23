@@ -1,0 +1,100 @@
+// Admin > Rebate programs, "Rebate lines from ServiceMinder" (the owner's decision, 2026-12-23): each
+// rebate or discount part Koala has seen on a ServiceMinder line that takes money off, with one clear
+// choice (The program pays us this / Our own discount) and the name of who pays the rebates. The
+// owner changes it; the office reads it. Made-up data only.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { RebatePart } from '@/lib/proposals/data';
+
+vi.mock('server-only', () => ({}));
+vi.mock('./actions', () => ({ saveRebateLines: async () => null, saveRebatePrograms: async () => null }));
+const { RebateLinesCard } = await import('./RebateLinesCard');
+
+const part = (key: string, name: string, proposals: number, defaultPaidBy: 'program' | 'own', choice: 'program' | 'own' | null = null): RebatePart => ({
+  key,
+  name,
+  proposals,
+  defaultPaidBy,
+  choice,
+  paidBy: choice ?? defaultPaidBy,
+});
+const PARTS = [
+  part('air seal rebate', 'Air Seal Rebate', 3, 'program'),
+  part('r-30 rebate', 'R-30 Rebate', 6, 'program', 'own'),
+  part('veteran discount', 'Veteran Discount', 1, 'own'),
+  part('sales', 'Sales', 4, 'own'),
+];
+const render = (over: { parts?: RebatePart[]; payer?: string; readOnly?: boolean; error?: string | null } = {}) =>
+  renderToStaticMarkup(<RebateLinesCard parts={over.parts ?? PARTS} payer={over.payer ?? 'Energize Delaware'} readOnly={over.readOnly ?? false} error={over.error ?? null} />);
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ');
+/** One part's block (its fieldset). */
+const rowOf = (html: string, key: string) => new RegExp(`<fieldset[^>]*data-rebate-part="${key}"[\\s\\S]*?</fieldset>`).exec(html)?.[0] ?? '';
+const checked = (row: string, value: string) => new RegExp(`<input[^>]*type="radio"[^>]*value="${value}"[^>]*checked=""|<input[^>]*checked=""[^>]*value="${value}"`).test(row);
+
+describe('RebateLinesCard', () => {
+  it('lists each part with how many proposals it is on and one clear choice, the rule\'s answer chosen until the owner says otherwise', () => {
+    const html = render();
+    expect(text(html)).toContain('Rebate lines from ServiceMinder');
+    const air = rowOf(html, 'air seal rebate');
+    expect(text(air)).toContain('Air Seal Rebate');
+    expect(text(air)).toContain('On 3 proposals');
+    expect(text(air)).toContain('The program pays us this');
+    expect(text(air)).toContain('Our own discount');
+    expect(air).toContain('name="part:air seal rebate"');
+    expect(checked(air, 'program')).toBe(true);
+    expect(checked(air, 'own')).toBe(false);
+    // A discount part: our own discount by the rule.
+    expect(checked(rowOf(html, 'veteran discount'), 'own')).toBe(true);
+    expect(text(rowOf(html, 'veteran discount'))).toContain('On 1 proposal');
+  });
+
+  it("shows the owner's own choice, and says it is theirs", () => {
+    const r30 = rowOf(render(), 'r-30 rebate');
+    expect(checked(r30, 'own')).toBe(true);
+    expect(checked(r30, 'program')).toBe(false);
+    expect(text(r30)).toContain('Your choice');
+    expect(text(rowOf(render(), 'air seal rebate'))).not.toContain('Your choice');
+  });
+
+  it('groups the lines under the part named Sales as "Sales lines (your own discounts)"', () => {
+    const sales = rowOf(render(), 'sales');
+    expect(text(sales)).toContain('Sales lines (your own discounts)');
+    expect(text(sales)).toContain('Lines written under the part named Sales that take money off, such as a bonus or a coupon.');
+    expect(checked(sales, 'own')).toBe(true);
+  });
+
+  it('has a short field for who pays the rebates, Energize Delaware until the owner types another', () => {
+    const html = render();
+    expect(html).toMatch(/<input[^>]*name="payer"[^>]*value="Energize Delaware"|<input[^>]*value="Energize Delaware"[^>]*name="payer"/);
+    expect(html).toContain('maxLength="60"');
+    expect(text(html)).toContain('Who pays you the rebates');
+    expect(render({ payer: 'The utility program' })).toContain('value="The utility program"');
+  });
+
+  it('says in plain words what the choice does, and what Koala does not do', () => {
+    const t = text(render());
+    expect(t).toContain('The customer pays the proposal’s total after rebates. When the rebate program pays you the rebate later, that money is part of what you earn on the job.');
+    expect(t).toContain('Koala does not track whether the program has paid you yet.');
+    expect(t).not.toMatch(/program-paid/i);
+  });
+
+  it('the owner gets Save; the office reads the same list with nothing to change', () => {
+    expect(render()).toContain('Save rebate lines');
+    const office = render({ readOnly: true });
+    expect(office).not.toContain('Save rebate lines');
+    expect(office).toMatch(/<fieldset[^>]*disabled=""/);
+    expect(text(rowOf(office, 'air seal rebate'))).toContain('The program pays us this');
+  });
+
+  it('before any proposal with a rebate or a discount is read: says so, and still takes the name', () => {
+    const html = render({ parts: [] });
+    expect(text(html)).toContain('Koala has not read a ServiceMinder proposal with a rebate or a discount line yet. They show here after ServiceMinder’s proposals are read.');
+    expect(html).toContain('name="payer"');
+  });
+
+  it('a list that could not be read is said, never shown as empty', () => {
+    const html = render({ parts: [], error: 'permission denied' });
+    expect(text(html)).toContain('The rebate lines did not load: permission denied');
+    expect(text(html)).not.toContain('has not read a ServiceMinder proposal');
+  });
+});
