@@ -1,4 +1,5 @@
-// GET /api/crew/jobs: the signed-in crew's jobs for the offline crew app. Scheduled and in-progress
+// GET /api/crew/jobs: the signed-in crew's jobs for the offline crew app (the owner and the office:
+// every crew's; an estimator too, to look only: the database's views decide, 20261224000001). Scheduled and in-progress
 // jobs, plus jobs completed in the last 14 days (New York dates), each with its signed scope
 // (quantities and hours), its notes for the crew and the actuals entered so far (no cost columns);
 // and the owner's always-bring list for the load list (app_settings.load_list, the one setting besides
@@ -46,7 +47,7 @@ export const dynamic = 'force-dynamic';
 const RECENT_DAYS = 14;
 
 export async function GET(request: Request) {
-  const { error } = await authorize('crew', 'owner', 'office');
+  const { profile, error } = await authorize('crew', 'owner', 'office', 'estimator');
   if (error) return error;
   const supabase = await createClient();
 
@@ -117,6 +118,23 @@ export async function GET(request: Request) {
 
   const verified = new Set(actuals.filter((a) => a.verified_at !== null).map((a) => a.job_id));
 
+  // Where each job's roof lookup stands (crew_job_roof_view: never a figure of a lookup, only its
+  // stamp), so the phone knows when the roof it keeps for a job is old (lib/offline/crewRoof.ts).
+  // Not being able to read it never costs the crew its jobs.
+  const roofs = new Map<string, { state: string; stamp: string | null }>();
+  if (ids.length) {
+    const rv = await supabase.from('crew_job_roof_view').select('job_id, roof_state, stamp').in('job_id', ids).limit(1000);
+    const rows = z.array(z.object({ job_id: z.string(), roof_state: z.string(), stamp: z.string().nullable() })).safeParse(rv.error ? [] : rv.data);
+    if (rows.success) for (const r of rows.data) roofs.set(r.job_id, { state: r.roof_state, stamp: r.stamp });
+  }
+
+  // A crew member on no crew is told so (the empty list then says why). Their own rows only.
+  let noCrew = false;
+  if (profile.role === 'crew') {
+    const mine = await supabase.from('crew_members').select('crew_id').eq('profile_id', profile.userId).limit(1);
+    noCrew = !mine.error && Array.isArray(mine.data) && mine.data.length === 0;
+  }
+
   // The always-bring list. Not being able to read it never costs the crew its jobs: the phone keeps
   // the copy it has (alwaysBring left out).
   const setting = await supabase.from('app_settings').select('value').eq('key', 'load_list').maybeSingle();
@@ -127,9 +145,11 @@ export async function GET(request: Request) {
       ...j,
       actuals: actuals.filter((a) => a.job_id === j.jobId).map(toServerActual),
       verified: verified.has(j.jobId),
+      ...(roofs.has(j.jobId) ? { roof: roofs.get(j.jobId)! } : {}),
     })),
     fetchedAt: new Date().toISOString(),
     ...(alwaysBring ? { alwaysBring } : {}),
+    ...(noCrew ? { noCrew: true } : {}),
   };
   return NextResponse.json(body, { headers: { 'Cache-Control': 'no-store' } });
 }

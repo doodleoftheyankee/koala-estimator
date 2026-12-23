@@ -1,0 +1,152 @@
+'use client';
+// The crew app's side of the tech sheet's Roof card: asks the server for a job's roof (POST when the
+// sheet is opened with signal: the server shows the saved lookup, or looks the house up once; GET in
+// the background sync, which never causes a lookup), paints the small picture on the phone with the
+// printed report's own painter (lib/roof/draw paintRoofMap) and keeps the card and the picture with
+// the job (lib/offline/crewRoofCore.ts), so the sheet shows the roof with no signal. One request at a
+// time per job; never throws.
+import { mapShapes, paintRoofMap } from '@/lib/roof/draw';
+import { jobRoofAnswerSchema, type JobRoofAnswer, type RoofDrawing } from '@/lib/roof/jobCard';
+import { crewDb, getOwnCachedJob } from './crewDb';
+import { haveStamp, pictureWithin, readSavedRoof, roofKey, roofToKeep, staleRoofKeys, wantsRoof, type SavedRoof } from './crewRoofCore';
+
+/** While a lookup another phone (or this one) started is running, ask again this often, this many times. */
+const POLL_MS = 4000;
+const POLLS = 25;
+/** Roofs the background sync fetches in one round (each brings the lookup's photo once). */
+const PREFETCH_A_ROUND = 3;
+
+const looking = new Set<string>();
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((fn) => fn());
+/** For useSyncExternalStore: the jobs whose roof is being looked up right now. */
+export function subscribeRoofLooking(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+export const isRoofLooking = (jobId: string): boolean => looking.has(jobId);
+
+/** The person's kept roof of a job, or null. A Dexie promise, so a live query (useLive) follows it. */
+export function getSavedRoof(ownerId: string, jobId: string): Promise<SavedRoof | null> {
+  return crewDb()
+    .meta.get(roofKey(ownerId, jobId))
+    .then((r) => readSavedRoof(r?.value));
+}
+
+function loadImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+/**
+ * The card's picture: the lookup's photo (when it has one) with the outline and the face numbers on
+ * it, painted as the printed report paints it, as a JPEG within the bound. Null when there is nothing
+ * to draw or the browser cannot paint it.
+ */
+export async function paintRoofPicture(d: RoofDrawing): Promise<string | null> {
+  if (typeof document === 'undefined' || (!d.photo && !d.outline.length)) return null;
+  try {
+    const photo = d.photo ? await loadImage(d.photo.src) : null;
+    const shapes = mapShapes({ ...d, photo: d.photo }, d.excluded);
+    const font = getComputedStyle(document.body).getPropertyValue('--f-num').trim() || undefined;
+    return pictureWithin((size, quality) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const g = canvas.getContext('2d');
+      if (!g) return null;
+      paintRoofMap(g, size, shapes, null, { edges: false, font, photo });
+      try {
+        return canvas.toDataURL('image/jpeg', quality);
+      } catch {
+        return null;
+      }
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function ask(jobId: string, init: { method: 'GET'; have: string | null } | { method: 'POST'; have: string | null; retry: boolean }): Promise<JobRoofAnswer | null> {
+  const url = `/api/crew/jobs/${encodeURIComponent(jobId)}/roof`;
+  try {
+    const res =
+      init.method === 'GET'
+        ? await fetch(init.have ? `${url}?have=${encodeURIComponent(init.have)}` : url, { cache: 'no-store' })
+        : await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ have: init.have, ...(init.retry ? { retry: true } : {}) }) });
+    if (!res.ok) return null;
+    const parsed = jobRoofAnswerSchema.safeParse(await res.json().catch(() => null));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null; // no signal: the next open tries again
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const inFlight = new Map<string, Promise<void>>();
+
+/**
+ * Brings a job's roof onto the phone. ensure: the sheet is open with signal, so the server may look
+ * the house up (once for the job; `retry`: the person tapped "Try again"); otherwise only what is
+ * saved for the job is read. While a lookup runs, asks again until it is done.
+ */
+export function refreshJobRoof(ownerId: string, jobId: string, opts: { ensure: boolean; retry?: boolean }): Promise<void> {
+  const key = roofKey(ownerId, jobId);
+  const running = inFlight.get(key);
+  if (running) return running;
+  const run = (async () => {
+    if (typeof navigator === 'undefined' || !navigator.onLine) return;
+    const saved = await getSavedRoof(ownerId, jobId);
+    const have = haveStamp(saved);
+    if (opts.ensure && saved?.state !== 'done') {
+      looking.add(jobId);
+      emit();
+    }
+    let answer = await ask(jobId, opts.ensure ? { method: 'POST', have, retry: opts.retry === true } : { method: 'GET', have });
+    for (let i = 0; answer?.state === 'looking' && i < POLLS && navigator.onLine; i++) {
+      if (!looking.has(jobId)) {
+        looking.add(jobId);
+        emit();
+      }
+      await sleep(POLL_MS);
+      answer = await ask(jobId, { method: 'GET', have });
+    }
+    if (!answer) return;
+    const picture = answer.state === 'done' && answer.drawing ? await paintRoofPicture(answer.drawing) : null;
+    const keep = roofToKeep(answer, saved, picture, new Date().toISOString());
+    // Only for a job still on the phone for this person.
+    if (keep && (await getOwnCachedJob(jobId, ownerId))) await crewDb().meta.put({ key, value: keep });
+  })()
+    .catch((e) => console.error('[roof] could not bring the roof of a job onto this phone', e))
+    .finally(() => {
+      inFlight.delete(key);
+      if (looking.delete(jobId)) emit();
+    });
+  inFlight.set(key, run);
+  return run;
+}
+
+/**
+ * The background sync's part: the roofs the server has saved for the person's jobs that the phone
+ * does not keep yet (the job's stamp, from GET /api/crew/jobs), the soonest jobs first, a few a
+ * round, so the sheets show the roof with no signal without each being opened first. Reads only:
+ * never causes a lookup. Drops the kept roofs of jobs no longer on the phone.
+ */
+export async function prefetchRoofs(ownerId: string): Promise<void> {
+  const db = crewDb();
+  const jobs = await db.jobs.where('ownerId').equals(ownerId).toArray();
+  const stale = staleRoofKeys((await db.meta.toCollection().primaryKeys()) as string[], ownerId, jobs.map((j) => j.id));
+  if (stale.length) await db.meta.bulkDelete(stale);
+  const wanted: string[] = [];
+  for (const j of [...jobs].sort((a, b) => (a.job.scheduledStart ?? '9999').localeCompare(b.job.scheduledStart ?? '9999'))) {
+    if (wanted.length >= PREFETCH_A_ROUND) break;
+    if (wantsRoof(j.job, await getSavedRoof(ownerId, j.id))) wanted.push(j.id);
+  }
+  for (const id of wanted) {
+    if (!navigator.onLine) break;
+    await refreshJobRoof(ownerId, id, { ensure: false });
+  }
+}

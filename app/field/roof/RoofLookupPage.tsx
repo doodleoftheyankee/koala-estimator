@@ -73,6 +73,19 @@ function useAddressParam(): string {
   return useMemo(() => (new URLSearchParams(search).get('address') ?? '').replace(/\s+/g, ' ').trim().slice(0, 200), [search]);
 }
 
+/** The lookup from ?lookup= (the tech sheet's "Open in Roof lookup"): a lookup id, or none. */
+function useLookupParam(): string | null {
+  const search = useSyncExternalStore(
+    noSubscribe,
+    () => window.location.search,
+    () => '',
+  );
+  return useMemo(() => {
+    const id = new URLSearchParams(search).get('lookup') ?? '';
+    return /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ? id : null;
+  }, [search]);
+}
+
 /** The house on screen: the store's key for it, what to call it, and its address as typed (none for a spot). */
 type Shown = { key: string; label: string; near: string | null };
 
@@ -225,6 +238,26 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
   const estimates = useLive(() => db().estimates.where('ownerId').equals(profile.userId).toArray(), [profile.userId], []);
   const suggestions = useMemo(() => [...estimateSuggestions(estimates, profile.userId), ...lookupSuggestions(recent?.items ?? [])], [estimates, profile.userId, recent]);
 
+  // ?lookup=<id> (a job's Roof card, "Open in Roof lookup"): that saved lookup opens as a recent one
+  // does, with no new lookup. One this person may not read (an estimator, someone else's lookup)
+  // leaves its address in the box, to look up with a tap.
+  const linked = useLookupParam();
+  const [linkNote, setLinkNote] = useState<string | null>(null);
+  const linkedOnce = useRef(false);
+  useEffect(() => {
+    if (!linked || linkedOnce.current || !online || !navigator.onLine) return;
+    linkedOnce.current = true;
+    fetchSavedLookup(linked).then(
+      (lookup) => {
+        const label = lookup.result.address ?? (prefill || 'The roof of this job');
+        showLookup(null, label, lookup, { label, tapped: false, by: null });
+        setShown({ key: label, label, near: label });
+        setTyped(label);
+      },
+      () => setLinkNote(prefill ? 'This lookup was made by someone else. Tap Look up to see this roof.' : 'That lookup could not be opened.'),
+    );
+  }, [linked, online, prefill]);
+
   // The pencil (and a failed lookup's Edit address) opens the box with the cursor in it.
   const editAddress = () => setEditing(true);
   useEffect(() => {
@@ -310,6 +343,12 @@ export function RoofLookupPage({ profile }: { profile: CachedProfile }) {
           </form>
         </Card>
         )}
+
+        {linkNote && !shown ? (
+          <p role="status" className="text-[15.5px] leading-snug font-bold text-ink" data-testid="roof-link-note">
+            {linkNote}
+          </p>
+        ) : null}
 
         {shown ? <TakeoffBody t={t} mode="page" layout="split" label={shown.label} steps={{ onEditAddress: editAddress, onMeasure: () => void measureByHand() }} /> : null}
         {byHand.busy || byHand.error ? (

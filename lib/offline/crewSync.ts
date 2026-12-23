@@ -12,6 +12,8 @@ import type { JobStatus } from '@/lib/jobs/status';
 import { ALWAYS_BRING_KEY, crewDb, type LocalActuals } from './crewDb';
 import { applyActualsResult, buildActualsBody, mergeServerJobs, withStatus } from './crewSyncCore';
 import { refreshBlowerDoorSettings, syncBlowerDoor } from './blowerDoor';
+import { prefetchRoofs } from './crewRoof';
+import { noCrewKey } from '@/lib/jobs/crewApp';
 
 const uuid = () => crypto.randomUUID();
 let running: Promise<void> | null = null;
@@ -137,6 +139,8 @@ export async function pullJobs(ownerId: string): Promise<boolean> {
   await db.transaction('rw', db.jobs, db.actuals, db.meta, async () => {
     // The owner's always-bring list for the load list; kept as it was when the server left it out.
     if (alwaysBring) await db.meta.put({ key: ALWAYS_BRING_KEY, value: { items: alwaysBring, fetchedAt: parsed.data.fetchedAt } });
+    // Whether the crew member signed in is on no crew (the empty list then says why).
+    await db.meta.put({ key: noCrewKey(ownerId), value: parsed.data.noCrew === true });
     const plan = mergeServerJobs({
       jobs: await db.jobs.toArray(),
       drafts: await db.actuals.toArray(),
@@ -179,7 +183,7 @@ export async function pullAppointments(ownerId: string): Promise<boolean> {
 
 /**
  * Full cycle: push edits, pull jobs and the booked installs, and push again if a conflict or merge
- * left rows to send. The blower door tool's programs are cached and its saved readings (test-outs)
+ * left rows to send, then bring the saved roofs of a few jobs onto the phone. The blower door tool's programs are cached and its saved readings (test-outs)
  * sent here too, so a reading taken with no signal goes out on the crew app's next sync (neither
  * ever throws).
  */
@@ -193,6 +197,8 @@ export function crewSyncAll(ownerId: string): Promise<void> {
     await pullJobs(ownerId);
     await pullAppointments(ownerId);
     if (again) await pushAll(ownerId);
+    // The roofs saved for the jobs (the tech sheet's Roof card), a few a round; never a lookup.
+    await prefetchRoofs(ownerId).catch(() => undefined);
   })().finally(() => {
     running = null;
     emit();

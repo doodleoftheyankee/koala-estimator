@@ -3,7 +3,7 @@
 // draws these shapes as SVG (app/field/measure/roof/RoofMap); the printed report paints them onto
 // a canvas with paintRoofMap. Both take their colours and line widths from ./mapStyle. mapShapes
 // and faceAt are pure; paintRoofMap needs only a 2D canvas context.
-import { FT_PER_M, MAP_SIZE, mapFrame, mapZoom, type EdgeType, type RoofResult } from './lookup';
+import { FT_PER_M, MAP_SIZE, mapFrame, mapZoom, type EdgeType, type OrthoPhoto, type RoofEdge, type RoofResult, type RoofSegment } from './lookup';
 import { EDGE_INFO } from './roofing';
 import { cased, edgeColor, edgeLine, MAP_COLORS, MAP_LINES } from './mapStyle';
 
@@ -109,7 +109,17 @@ export function labelPoint(pts: readonly Pt[]): Pt {
   return best?.at ?? middle;
 }
 
-export function mapShapes(r: RoofResult, excluded: readonly number[]): MapShapes {
+/**
+ * What mapShapes reads of a lookup: a whole RoofResult, or the part of one the tech sheet's Roof card
+ * is sent to paint its picture from (lib/roof/jobCard RoofDrawing).
+ */
+export type MapSource = Pick<RoofResult, 'center' | 'box' | 'point' | 'outline' | 'faces'> & {
+  edges: ReadonlyArray<Pick<RoofEdge, 'type' | 'path' | 'lengthM'>>;
+  segments: ReadonlyArray<Pick<RoofSegment, 'n' | 'center'>>;
+  photo?: Pick<OrthoPhoto, 'bounds'> | null;
+};
+
+export function mapShapes(r: MapSource, excluded: readonly number[]): MapShapes {
   const zoom = mapZoom(r.box);
   const view = mapFrame(r.center, zoom);
   const out = new Set(excluded);

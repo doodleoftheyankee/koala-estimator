@@ -42,6 +42,8 @@ import { blowerDoorKit, jobTruckLoad, sheetJob, type WorkTicks } from '@/lib/job
 import { crewCanUndoStart } from '@/lib/jobs/status';
 import { BookingWords } from './CrewAppointments';
 import { TechSheetView } from './TechSheet';
+import { JobRoof } from './RoofCard';
+import { canWorkJobs, LOOK_ONLY_LINE } from '@/lib/jobs/crewApp';
 import { QuickAction, useFullyShown, type Busy } from './QuickAction';
 
 type Message = { tone: 'red' | 'green' | 'amber'; text: string; blockers?: string[] };
@@ -71,6 +73,8 @@ export function JobDetail({
   const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
   const mainShown = useFullyShown(mainEl, headerEl);
   const owner = profile.userId;
+  // An estimator looks only: no Start, no Complete, no actuals, no ticks (the server refuses them too).
+  const readOnly = !canWorkJobs(profile.role);
   // The person's jobs on the phone (a day's Load list line adds them up), the sheet's ticks, the owner's
   // always-bring list and this job's blower door readings: all from the phone.
   const mine = useLive<LocalJob[]>(() => crewDb().jobs.where('ownerId').equals(owner).toArray(), [owner], []);
@@ -202,7 +206,7 @@ export function JobDetail({
             <p className="truncate font-semibold text-ink">{job.customer.name || 'No name on the booking'}</p>
             <p className="truncate text-[15px] text-ink-2">{job.address.street}</p>
           </div>
-          {(job.status === 'scheduled' || job.status === 'in_progress') && !mainShown ? (
+          {!readOnly && (job.status === 'scheduled' || job.status === 'in_progress') && !mainShown ? (
             <QuickAction status={job.status} online={online} busy={busy} onAct={quick} />
           ) : (
             // Verified once the office has locked this job's actuals, as on the office's job page.
@@ -223,7 +227,16 @@ export function JobDetail({
         blowerDoorTest={readings.length > 0}
         onToggleWork={toggleWork}
         onToggleLoad={toggleLoad}
+        readOnly={readOnly}
+        roof={<JobRoof jobId={id} ownerId={owner} online={online} closed={job.status === 'completed' || job.status === 'cancelled'} canOpenTool={profile.role !== 'crew'} />}
         actions={
+          readOnly ? (
+            <Card aria-label="Look only">
+              <p className="text-[16px] leading-snug font-semibold text-ink" data-testid="look-only">
+                {LOOK_ONLY_LINE}
+              </p>
+            </Card>
+          ) : (
           <>
             <StatusPanel
               job={job}
@@ -248,6 +261,7 @@ export function JobDetail({
               </Alert>
             ) : null}
           </>
+          )
         }
         bookingCard={
           job.booking ? (
@@ -256,11 +270,13 @@ export function JobDetail({
         }
         after={
           <>
-            <BlowerDoorLink
-              context={{ kind: 'job', id, label: [job.customer.name, job.address.street].filter(Boolean).join(', ') || null }}
-              ownerId={profile.userId}
-              hint="Test-out after the air sealing, saved to this job. Works with no signal."
-            />
+            {readOnly ? null : (
+              <BlowerDoorLink
+                context={{ kind: 'job', id, label: [job.customer.name, job.address.street].filter(Boolean).join(', ') || null }}
+                ownerId={profile.userId}
+                hint="Test-out after the air sealing, saved to this job. Works with no signal."
+              />
+            )}
 
             <section aria-labelledby="actuals-title" className="space-y-3">
               <div className="flex items-center justify-between gap-2 px-1 pt-2">
@@ -279,11 +295,13 @@ export function JobDetail({
                   </Alert>
                 ))}
               {draft && values ? (
-                <ActualsForm job={job} draft={draft} values={values} setRow={editor.setRow} />
+                <ActualsForm job={job} draft={draft} values={values} setRow={editor.setRow} readOnly={readOnly} />
               ) : (
                 <p className="px-1 text-[15px] text-ink-2">Loading actuals…</p>
               )}
-              {profile.role !== 'crew' ? <p className="px-1 text-[15px] text-ink-2">Costs and verification are on the office jobs page.</p> : null}
+              {profile.role !== 'crew' ? (
+                <p className="px-1 text-[15px] text-ink-2">{readOnly ? 'Only the crew and the office enter actuals.' : 'Costs and verification are on the office jobs page.'}</p>
+              ) : null}
             </section>
           </>
         }

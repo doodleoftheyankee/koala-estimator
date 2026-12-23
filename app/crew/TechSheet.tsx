@@ -9,7 +9,9 @@
 // parts for the day), the Work order (each line to do numbered like the drawing, with its words, how much
 // and, where the crew sees it, its price, a change order's note under the line it changes, and a "done"
 // box kept on the phone; what a change order took off crossed out once, with no number), Safety (spray
-// foam, the blower door, the hazards), then the blower door test and the actuals. From 1024 px the work
+// foam, the blower door, the hazards), then the blower door test and the actuals. The Roof card (the
+// satellite lookup of the house: RoofCard.tsx) sits right under the Job card, where a tech looks for the
+// house. For someone who looks only (an estimator: readOnly) there is no box to tick. From 1024 px the work
 // order sits on the left beside the job; the page's order (what the keyboard and a screen reader follow)
 // is the order on the screen at each width: the job first on a phone, the work order first beside it.
 // Everything comes from the phone's copy of the job (lib/jobs/techSheet.ts), so it opens with no signal.
@@ -81,6 +83,8 @@ export function TechSheetView({
   actions,
   bookingCard,
   after,
+  roof,
+  readOnly = false,
   wide,
 }: {
   /** The job as the sheet reads it (lib/jobs/techSheet.ts sheetJob). */
@@ -103,6 +107,10 @@ export function TechSheetView({
   bookingCard?: ReactNode;
   /** The blower door test and the actuals (JobDetail). */
   after?: ReactNode;
+  /** The Roof card (JobDetail's, from the phone's copy of the job's roof). */
+  roof?: ReactNode;
+  /** Look only (an estimator): no box to tick on the work order or the truck. */
+  readOnly?: boolean;
   /** The layout beside (from 1024 px) or one above the other; else the screen's. */
   wide?: boolean;
 }) {
@@ -120,16 +128,17 @@ export function TechSheetView({
     <div key="job" className="space-y-3 lg:col-start-2 lg:row-start-1">
       {actions}
       <JobCard job={job} header={header} ask={askOnArrival(job)} />
+      {roof}
       {bookingCard}
       {priced ? <SoldScopeCard lines={job.soldScope ?? []} prices={job.soldPrices} today={today} summary /> : null}
       {!priced && hasSoldScope(job) ? <PricesLater /> : null}
       {job.signedQuote ? <SignedPriceCard quote={job.signedQuote} title={priced ? 'Koala quote' : undefined} /> : null}
-      <TruckCard load={load} dayTicks={dayTicks} equipment={equipment} today={today} onToggle={onToggleLoad} />
+      <TruckCard load={readOnly ? { ...load, tickable: false } : load} dayTicks={dayTicks} equipment={equipment} today={today} onToggle={onToggleLoad} />
     </div>
   );
   const work = (
     <div key="work" className="space-y-3 lg:col-start-1 lg:row-start-1">
-      <WorkOrderCard groups={groups} ticks={ticks} onToggle={onToggleWork} onHot={setHot} drawn={markers.length > 0} />
+      <WorkOrderCard groups={groups} ticks={ticks} onToggle={onToggleWork} onHot={setHot} drawn={markers.length > 0} readOnly={readOnly} />
       <SafetyCard rules={safety} />
       {after}
     </div>
@@ -445,6 +454,7 @@ export function WorkOrderCard({
   onToggle,
   onHot,
   drawn = true,
+  readOnly = false,
 }: {
   groups: readonly WorkGroup[];
   ticks: WorkTicks;
@@ -452,6 +462,8 @@ export function WorkOrderCard({
   onHot?: (n: number | null) => void;
   /** The band shows the house drawing (a line of the job lands on one of its spots): the numbers match it. */
   drawn?: boolean;
+  /** Look only: no box to tick, no count of what is done. */
+  readOnly?: boolean;
 }) {
   const items = groups.flatMap((g) => g.items);
   const { done, total } = workProgress(items, ticks);
@@ -461,14 +473,18 @@ export function WorkOrderCard({
         <h2 id="work-order-title" className="text-[24px] leading-tight font-extrabold text-ink">
           Work order
         </h2>
-        {total ? (
+        {total && !readOnly ? (
           <span className="shrink-0 text-[15px] font-bold text-ink-2" aria-live="polite" data-testid="work-progress">
             {done} of {total} done
           </span>
         ) : null}
       </div>
       <p className="mt-1 text-[15.5px] leading-snug font-medium text-ink-2">
-        {items.length ? `Tick each item as it is done.${drawn ? ' The numbers match the drawing.' : ''}` : 'No work listed for this job yet.'}
+        {!items.length
+          ? 'No work listed for this job yet.'
+          : readOnly
+            ? `Each item of work on this job.${drawn ? ' The numbers match the drawing.' : ''}`
+            : `Tick each item as it is done.${drawn ? ' The numbers match the drawing.' : ''}`}
       </p>
       {groups.map((g, gi) => (
         <div key={g.area?.areaId ?? `g${gi}`} className="mt-3">
@@ -476,7 +492,7 @@ export function WorkOrderCard({
           {g.items.length ? (
             <ol className="divide-y divide-line border-t border-solid border-line" start={g.items.find((i) => i.n !== null)?.n ?? undefined} aria-label={g.area ? `Work in the ${g.area.name}` : 'Work'}>
               {g.items.map((i) => (
-                <WorkRow key={i.key} item={i} level={g.area ? 4 : 3} done={isWorkDone(ticks, i)} onToggle={() => onToggle(i.key)} onHot={onHot} />
+                <WorkRow key={i.key} item={i} level={g.area ? 4 : 3} done={!readOnly && isWorkDone(ticks, i)} onToggle={() => onToggle(i.key)} onHot={onHot} readOnly={readOnly} />
               ))}
             </ol>
           ) : g.area ? (
@@ -540,6 +556,7 @@ function WorkRow({
   done,
   onToggle,
   onHot,
+  readOnly = false,
 }: {
   item: WorkItem;
   /** Its title's heading level: 3 straight under the card's heading, 4 under an area's. */
@@ -547,6 +564,7 @@ function WorkRow({
   done: boolean;
   onToggle: () => void;
   onHot?: (n: number | null) => void;
+  readOnly?: boolean;
 }) {
   // A line taken off is on no spot and has no number: nothing to light.
   const hotOn = () => (item.n !== null ? onHot?.(item.n) : undefined);
@@ -608,7 +626,7 @@ function WorkRow({
           </div>
         ))}
       </div>
-      {item.struck ? null : (
+      {item.struck || readOnly ? null : (
         <button
           type="button"
           role="checkbox"

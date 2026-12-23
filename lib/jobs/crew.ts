@@ -359,6 +359,13 @@ export const crewJobSchema = z.object({
   soldPrices: soldPricesSchema.optional().catch(undefined),
   /** Koala's own signed quote at the customer's prices. Absent as soldPrices is, and on a job with none. */
   signedQuote: signedQuoteSchema.optional().catch(undefined),
+  /**
+   * Where the job's satellite roof lookup stands (crew_job_roof_view): its state and, once a lookup is
+   * saved for the job, a stamp that changes when the lookup, its house check or its choices change, so
+   * the phone knows the roof it keeps for the job is old (lib/offline/crewRoof.ts). Never a figure of
+   * the lookup. Absent from a job cached before the roof card, and when the server could not read it.
+   */
+  roof: z.object({ state: z.string(), stamp: z.string().nullable() }).optional().catch(undefined),
 });
 export type CrewJob = z.output<typeof crewJobSchema>;
 
@@ -370,6 +377,8 @@ export const crewJobsResponseSchema = z.object({
    * server could not read it: the phone keeps the copy it has.
    */
   alwaysBring: z.array(z.string()).optional(),
+  /** The person signed in is a crew member on no crew (the empty list says so). Absent otherwise. */
+  noCrew: z.boolean().optional().catch(undefined),
 });
 export type CrewJobsResponse = z.infer<typeof crewJobsResponseSchema>;
 
