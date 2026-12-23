@@ -118,9 +118,13 @@ proposal when the office added one ("Also accepted").
     change order that adds "Home Air Sealing" at +1,850.00 adds work, and a "Home Air Sealing" line
     at -370.00 written beside it is a rebate the program pays.
 - A **bonus rebate under "Sales"** says what it is in its own words:
-  - One that takes money off counts whatever Sales work the proposal has. Only when its words are
-    exactly those of a line of Sales work on one of those proposals ("Baffles the rebate asks for")
-    is it that work taken off, and counts nothing.
+  - One that takes money off counts whatever Sales work the proposal has, with one exception: Sales
+    work whose own words mention the rebate ("Baffles required by rebate 20 EA" at +200.00), priced on
+    one of those proposals that is no change order. A line that takes that work off is no rebate and
+    counts nothing. Koala knows it by the work's exact words; or, when the line does not say "bonus",
+    by the same words with another size or a word of removal ("Remove baffles required by rebate 10
+    EA" at -100.00), or by exactly the work's amount (-200.00). A line that says "bonus" is a bonus
+    rebate even at the same amount ("bonus room" is read as a room).
   - A Sales line that adds money takes a rebate back when it says "rebate" (and is no fee) and a
     rebate was given among those proposals: "Bonus Rebate" at +700.00, or "Bonus rebate reduced" at
     +300.00. So does one that does not say "rebate" when it is exactly the amount of a bonus rebate
@@ -225,7 +229,8 @@ refused) sits under the button when there is no room for a sentence beside it.
   Each rebate line the program pays carries a quiet tag, "Energize Delaware pays us"; a change
   order's line that takes a rebate back says "Rebate taken back: Energize Delaware pays us less".
   Under the sold price, a small summary: Customer pays / Energize Delaware pays / Job revenue. The
-  summary is hidden when the program pays nothing (revenue is the customer's total).
+  summary is hidden when the program pays nothing and the price carries no sales tax (revenue is then
+  the customer's total).
 - **A job's page, Costs**: Revenue and Gross margin use the job's revenue, with "Includes $3,500 that
   Energize Delaware pays." under them. The revenue shows its cents when it has any ("$6,809.75"), so
   it is the "Job revenue" of the Sold card and the Jobs figures to the cent, and the card's total
@@ -283,6 +288,12 @@ refused) sits under the button when there is no room for a sentence beside it.
   the rebate" at -100.00 counts as a bonus rebate. And on a change order, Sales work whose words
   mention a rebate ("Bath fan vent, needed for the rebate" at +140.00) is read as that much rebate
   taken back when the job has a rebate. Leave the word out of such a line in ServiceMinder.
+- **Work that mentions the rebate, taken off in other words and at another amount.** Such a Sales line
+  on a change order still counts as a rebate the program pays: "Fan not wanted, rebate allows it" at
+  -100.00, where the proposal has "Bath fan vent, needed for the rebate" at +140.00. So does Sales work
+  that never mentioned the rebate, when the line taking it off does. Take work off in the words it was
+  sold in, or leave the word "rebate" out. The other way round, a rebate that does not say "bonus" and
+  is exactly the amount of Sales work that mentions the rebate is read as that work taken off.
 - **A bonus rebate taken back in other words.** A change order's Sales line that says neither "rebate"
   nor "bonus" ("Promotion ended" at +700.00), or that says only "bonus" at another amount than the
   bonus rebate, is read as Sales work added.
@@ -318,6 +329,8 @@ One place reads which lines are rebates the program pays, and adds them up: the 
   - `serviceminder_rebate_line_key(part, words)`: what the owner's choice for a line is kept by. It is
     the part's name in small letters; under "Sales" it is `sales: rebate` for a line that says "rebate"
     and is no fee, and `sales` for any other. The one place those words are read.
+  - `serviceminder_take_off_words(words)`: a line's words without sizes, words of removal and joining
+    words, to match a change order's Sales line to the work it takes off.
   - `serviceminder_job_revenue(jobs)` (owner and office): one row for each job asked for, beside
     `serviceminder_job_summary` and under its rules: `sold_total` (read from the summary itself),
     `program_rebates`, `sales_tax`, `revenue`. What the program pays is added up for everything
