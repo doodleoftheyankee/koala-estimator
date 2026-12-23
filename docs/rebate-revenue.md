@@ -35,13 +35,17 @@ orders included, each counted once, exactly as the sold price counts them):
 
 When the customer's total is not known (a proposal still being read, or never read), there is no
 program amount and no revenue either. When it is only the part Koala knows (ServiceMinder refused to
-send one proposal's lines), the amounts say "known so far" and the revenue says "Not known yet":
-Koala never shows a revenue number built on a total it does not fully know.
+send one proposal's lines), the job's page says the amounts are "known so far" and the revenue "Not
+known yet": Koala never shows a job's revenue built on a total it does not fully know. On Jobs, that
+row keeps the part of the price Koala knows, marked "Part only", as it always has, and no rebate is
+added to it, on the row or in the figures; the note under the figures says so.
 
 A quote signed in Koala is not changed by any of this: its signed price is its revenue, as before
 (Koala's own quotes carry no rebate lines paid to the business). A job that has both a quote signed
 in Koala and a ServiceMinder proposal keeps the signed price as its revenue on Jobs and on the Costs
-card; its "Sold in ServiceMinder" card still marks the rebate lines but shows no revenue of its own.
+card; its "Sold in ServiceMinder" card still marks the rebate lines, shows no revenue of its own, and
+says so in one sentence: "This job's revenue is the price signed in Koala, so the rebates marked
+'Energize Delaware pays us' below are not added to it."
 
 ## Which lines are rebates the program pays
 
@@ -55,12 +59,30 @@ The rule, until the owner says otherwise:
 On a change order:
 
 - A line under a **part of work** is never a rebate, whatever the owner chose for that part. A part
-  of work is one the original proposal prices as work (a line that adds money). So work taken off
-  ("Home Air Sealing" at -1,850.00) and a price cut written under the work's own part ("Home Air
-  Sealing" at -370.00, "20% Reduction") change what the customer pays and nothing else.
+  of work is one whose lines on the original proposal add up to money added: "Fiberglass" at
+  3,000.00 is work, and still is with a -200.00 promotion written under it. So work taken off ("Home
+  Air Sealing" at -1,850.00) and a price cut written under the work's own part ("Home Air Sealing"
+  at -370.00, "20% Reduction") change what the customer pays and nothing else. A rebate part is not
+  a part of work even when the original also has a line adding some of the rebate back under it.
 - A line that **adds money back under a rebate part** (a rebate reversed, "Air Seal Rebate" at
   +900.00) takes that much off what the program pays.
-- What the program pays for a job is never below zero.
+
+On any other proposal, a line that adds money back under a rebate part does the same when that part
+takes money off on the whole there: "R-30 Rebate" at -1,100.00 with "R-30 Rebate" at +100.00 is
+1,000.00 from the program. A part that only adds money is nothing, whatever its name (a "Rebate
+Paperwork Fee" at +50.00 is a fee).
+
+What the program pays is **never below zero for a proposal and its change orders together**: a
+change order that takes back a rebate the proposal never gave takes nothing back.
+
+**A change order counted on another job.** Nearly always a change order is counted on the same job
+as the proposal it changes. When ServiceMinder books an install of its own from the change order, on
+an earlier day, the sold price counts it on that other job. Its rebate taken back then comes off on
+that job too, where its take-off is: that job shows "Rebate taken back: Energize Delaware pays
+less" with an amount below zero (never more than the other job's rebate), and the two jobs together
+give what the same proposals give on one job. Example: the sample on one job (4,510.00 from the
+customer, 2,800.00 from the program) and its change order on another (-950.00 from the customer,
+-900.00 from the program) come to 3,560.00 + 1,900.00 = 5,460.00.
 
 An option the customer did not choose counts nothing, as in the total. A line ServiceMinder marks
 internal counts as it does in the total.
@@ -69,18 +91,25 @@ internal counts as it does in the total.
 
 **Admin > Rebate programs**, the card **Rebate lines from ServiceMinder**. It lists each rebate or
 discount part Koala has seen on a ServiceMinder line that takes money off, with how many proposals it
-is on. The lines under the part named "Sales" are one row: "Sales lines (your own discounts)". Each
-row has one choice:
+is on. The lines under the part named "Sales" are one row: "Sales lines (your own discounts)" (once
+the owner says the program pays them, the row reads "Sales lines" and says that every Sales bonus and
+coupon is then counted as a rebate). Each row has one choice:
 
 - **The program pays us this**: the line is added to the job's revenue.
 - **Our own discount**: it is not.
 
-The rule's answer is chosen until the owner saves another; a saved choice is marked "Your choice".
+The rule's answer is chosen until the owner saves another. A choice that differs from the rule is
+marked "Your choice" for the owner and "The owner's choice" for the office; a choice that is the same
+as the rule carries no mark.
 The same card has a short field for **who pays you the rebates** (it starts as "Energize Delaware"):
-that name shows beside the amounts everywhere.
+that name shows beside the amounts everywhere. It is plain text of 60 characters at most, with at
+least one letter or number; the signs < and > and characters that do not show are refused.
 
 Only the owner can save. The office reads the card. A choice takes effect at once on Jobs and on each
-job's page, for past and future jobs alike.
+job's page, for past and future jobs alike. A choice is saved only for a part on the card (or one
+saved before): nothing else posted to the form is kept. If the saved name cannot be read when the
+page loads, the card says so and offers nothing to save, so a stand-in name never replaces the
+owner's.
 
 ## Where it shows (owner and office only)
 
@@ -93,12 +122,20 @@ job's page, for past and future jobs alike.
   Energize Delaware pays." under them.
 - **Jobs**: the row keeps the customer's price, with "+ $2,800 Energize Delaware" beside it. The
   figures for open jobs count each job at its revenue and say so: "$12,400 signed work, $3,100 of it
-  from Energize Delaware".
+  from Energize Delaware". Sales tax in a price is left out of signed work, and the note under the
+  figures says so whenever a price carries tax. A row marked "Part only" counts the part of its
+  price Koala knows and no rebate.
+- **When what the program pays cannot be read** (a failed read, or the app live before its
+  migration): the job's page keeps every proposal, line and the customer's total and says, where the
+  summary would be, that the revenue could not be read; the Costs card shows "Not read" and no
+  margin; Jobs keeps each ServiceMinder price, counts what the customers pay, and says so under the
+  figures. Nothing a customer or a crew sees depends on it.
 
 ## What does not change
 
 - **Papers a customer sees**: the quote page, the quote PDF and the printed ServiceMinder proposal
-  show the customer's own prices and total, exactly as before.
+  show the customer's own prices and total, exactly as before. The printed proposal does not ask the
+  database for the revenue at all, so it prints whether or not the revenue can be read.
 - **The crew app**: crews see the customer's prices, the rebates as lines that take money off and
   the customer's total, as before. They never see the business's revenue, costs or margins, nor what
   the program pays the business. No crew view or crew route carries any of it.
@@ -136,7 +173,10 @@ One place reads which lines are rebates the program pays, and adds them up: the 
   - `serviceminder_rebate_lines` (owner and office): the lines for the job page's tags.
   - `serviceminder_rebate_parts` (owner and office): the owner's list.
   - `app_settings` key `rebate_revenue`: `{"payer": "Energize Delaware", "parts": {"<part name in
-    small letters>": "program" | "own"}}`. The owner writes it, the office reads it, a crew does not.
+    small letters>": "program" | "own"}}`. The owner writes it and the office reads it. A crew does
+    not read it, and neither does an estimator: the policy `app_settings_rebate_revenue_read`
+    (restrictive, this row only) keeps it to the owner and the office, while an estimator reads every
+    other setting as before.
 - `lib/proposals/rebates.ts`: what the screens work out from those numbers (when a total is known,
   the summary's rows, the Costs card's revenue) and the owner's form.
 - Tests: `tests/sql/9k_rebate_revenue.test.sql` (the rule, the sums and who reads and writes what),
@@ -145,6 +185,17 @@ One place reads which lines are rebates the program pays, and adds them up: the 
   step of `tests/e2e/run.mjs`.
 
 Release order: apply the migration before the app code goes live. The migration only adds (a setting
-row, two functions, five views), so the code on main runs the same with it applied. The new code
-reads the new views; without them the Jobs list shows no ServiceMinder prices and the job page says
-the proposals could not be loaded.
+row, one policy on that row, two functions, five views), so the code on main runs the same with it
+applied. The new code reads the new views. Should the code go live first, nothing breaks: Jobs keeps
+each ServiceMinder price and counts what the customers pay, the job's page keeps its proposals and
+says the revenue could not be read, the Costs card shows "Not read", and the customer's printed
+proposal (`/jobs/[id]/proposal`) prints as before, since it never asks for the revenue.
+
+Speed: `serviceminder_job_revenue` reads every counted line and every live job's proposals to answer
+for one job, since a change order's rebate may be counted on another job. Measured on a scratch
+database with 600 jobs, 720 proposals and about 8,400 lines: one job's row took 0.7 to 0.9 seconds
+with Postgres's `jit` setting on (its default), and about 0.1 seconds with it off. Nearly all of the
+difference is Postgres compiling the large query plan, not reading rows. The job page and Jobs pay
+that; the printed proposal does not. It has not been measured on the production database. If it is
+slow there, the first thing to try is `jit` off for the API's database role; the next is to keep the
+per-proposal amounts in a table of their own, filled when proposals are saved.

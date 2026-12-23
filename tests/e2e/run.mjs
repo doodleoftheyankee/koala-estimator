@@ -6736,6 +6736,69 @@ step("rebate revenue: the job page and Jobs count what Energize Delaware pays on
   const ofLines = of.locator('section[aria-labelledby="rebate-lines-title"]');
   await ofLines.waitFor();
   check((await ofLines.getByRole('button', { name: 'Save rebate lines' }).count()) === 0 && (await ofLines.locator('fieldset[data-rebate-part="r-30 rebate"] input[type=radio]:checked').isDisabled()), 'the office reads the same choices and cannot change them');
+  check(
+    has(await ofLines.locator('fieldset[data-rebate-part="r-30 rebate"]').innerText(), ['The owner’s choice']) && !has(await ofLines.innerText(), ['Your choice']),
+    'and reads the changed choice as "The owner’s choice", never as its own',
+  );
+  // A name with markup signs is refused in plain words; the saved name stays.
+  await lines.getByLabel('Who pays you the rebates').fill('<b>Energize</b> Delaware');
+  await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+  await lines.getByText('Use only letters, numbers, spaces and plain punctuation in the name of who pays the rebates (no < or >).').waitFor({ timeout: 15000 });
+  check(psql("select value->>'payer' from app_settings where key = 'rebate_revenue'") === 'Energize Delaware', 'a name with < or > is refused and the saved name stays');
+  await lines.getByLabel('Who pays you the rebates').fill('Energize Delaware');
+  // The owner says the program pays the Sales lines: the row stops calling them "your own discounts"
+  // and says what that counts; the 700.00 bonus is then in the job's revenue. Then back.
+  await partRow('sales').getByText('The program pays us this', { exact: true }).click();
+  await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+  await waitForDb("select value->'parts'->>'sales' from app_settings where key = 'rebate_revenue'", 'program', 'the owner says the program pays the Sales lines');
+  await ap.reload();
+  await lines.waitFor();
+  const salesRow = (await partRow('sales').innerText()).replace(/\s+/g, ' ');
+  check(
+    has(salesRow, ['Sales lines', 'Your choice', 'They are set as paid by the program, so every Sales bonus and coupon is counted as a rebate it pays you.']) && !has(salesRow, ['your own discounts']),
+    `the Sales row no longer says "your own discounts" once the program pays them: "${salesRow}"`,
+  );
+  check(jobMoneyNow(job) === '4510.00|2400.00|0.00|6910.00', `the bonus counts as the program's while that holds: 1,700.00 + 700.00 (${jobMoneyNow(job)})`);
+  await ap.screenshot({ path: REBATE_SHOTS + 'rebate-programs-sales-program-desktop-light.png', fullPage: true });
+  await partRow('sales').getByText('Our own discount', { exact: true }).click();
+  await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+  await waitForDb("select value->'parts'->>'sales' from app_settings where key = 'rebate_revenue'", 'own', 'and puts the Sales lines back to "Our own discount"');
+  await ap.reload();
+  await lines.waitFor();
+  check(has(await partRow('sales').innerText(), ['Sales lines (your own discounts)']), 'the row says "Sales lines (your own discounts)" again');
+  // A name that is one long unbroken word (a web address, 60 characters): it wraps inside the Jobs
+  // figures and their note on a 390 px phone, never cut off, never wider than the phone.
+  const longName = 'www.' + 'energyprogram'.repeat(4) + '.org';
+  await lines.getByLabel('Who pays you the rebates').fill(longName);
+  await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+  await waitForDb("select value->>'payer' from app_settings where key = 'rebate_revenue'", longName, 'the owner names the payer with one long unbroken word (60 characters)');
+  {
+    const lx = await browser.newContext({ ...phone, colorScheme: 'light' });
+    await lx.addCookies([sessionCookie(OWNER)]);
+    const lp = await lx.newPage();
+    watchErrors(lp, 'OWNER-PHONE');
+    await lp.goto(BASE + '/jobs');
+    await lp.getByRole('heading', { name: 'Jobs', level: 1 }).waitFor();
+    const strip = lp.locator('section[aria-label="Figures for open jobs"]');
+    check(has(await strip.innerText(), [`of it from ${longName}`, `plus the rebates ${longName} pays you`]), 'the Jobs figures and their note carry the long name');
+    const cut = await strip.evaluate((el) => {
+      const dl = el.querySelector('dl');
+      return dl.scrollWidth > dl.clientWidth || [...el.querySelectorAll('dd, p')].some((x) => x.scrollWidth > x.clientWidth + 1);
+    });
+    check(!cut && (await fitsPhone(lp)), 'on a 390 px phone the long name wraps inside the figures and the note: nothing is cut off and the page is no wider than the phone');
+    await lp.screenshot({ path: REBATE_SHOTS + 'rebate-jobs-list-long-name-390-light.png', fullPage: true });
+    await lp.goto(BASE + `/jobs/${job}`);
+    await lp.getByTestId('sold-revenue').waitFor();
+    check(await fitsPhone(lp), 'and the job page fits with that name too');
+    await lx.close();
+  }
+  await ap.reload();
+  await lines.waitFor();
+  await lines.getByLabel('Who pays you the rebates').fill('Energize Delaware');
+  await lines.getByRole('button', { name: 'Save rebate lines' }).click();
+  await waitForDb("select value->>'payer' from app_settings where key = 'rebate_revenue'", 'Energize Delaware', 'the owner puts the name back: Energize Delaware');
+  await ap.reload();
+  await lines.waitFor();
   // Back to the rule's answer.
   await partRow('r-30 rebate').getByText('The program pays us this', { exact: true }).click();
   await lines.getByRole('button', { name: 'Save rebate lines' }).click();
