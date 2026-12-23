@@ -168,6 +168,20 @@ begin
   assert n = 'nothing:2000,program:2000,reversal:2000', 'the bonus taken back, the bonus given and the Sales work, on each: ' || n;
 end $$;
 
+-- Each of the four carries "jit = off" itself. Whether the compile starts depends on Postgres's cost
+-- estimate, which this data may stay under (with 15,500 proposals the list took 6.7 seconds without
+-- the setting and 1.4 with it), so the setting itself is checked too.
+do $$
+declare v_without text;
+begin
+  select string_agg(p.proname, ', ' order by p.proname) into v_without
+    from pg_proc p
+   where p.pronamespace = 'public'::regnamespace
+     and p.proname in ('serviceminder_job_revenue', 'serviceminder_rebate_lines', 'serviceminder_rebate_parts', 'serviceminder_rebate_line_reads')
+     and not coalesce('jit=off' = any (p.proconfig), false);
+  assert v_without is null, 'a read of the rebate lines runs without "jit = off": ' || v_without;
+end $$;
+
 reset jit;
 reset jit_above_cost;
 reset jit_inline_above_cost;
