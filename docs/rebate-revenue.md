@@ -46,6 +46,14 @@ known yet": Koala never shows a job's revenue built on a total it does not fully
 row keeps the part of the price Koala knows, marked "Part only", as it always has, and no rebate is
 added to it, on the row or in the figures; the note under the figures says so.
 
+One more case has a known customer's total and no known revenue. A change order booked on a job of its
+own can take back a rebate given on the proposal it changes, which is counted on another job. While
+Koala does not have that proposal's lines (ServiceMinder refused them, they are not read yet, or Koala
+never read the proposal), it cannot tell how much is taken back. The change order's job then shows what
+its customer pays, says which proposal it waits for, and gives its revenue as "Not known yet"; Jobs
+marks the row "Revenue not known yet" and counts only what the customer pays. A change order with no
+line that could take a rebate back is not affected.
+
 A quote signed in Koala is not changed by any of this: its signed price is its revenue, as before
 (Koala's own quotes carry no rebate lines paid to the business). A job that has both a quote signed
 in Koala and a ServiceMinder proposal keeps the signed price as its revenue on Jobs and on the Costs
@@ -72,7 +80,8 @@ The rule, until the owner says otherwise:
 
 On a change order, each line is read with the other proposals counted with it: the proposal it
 changes, the proposals bundled with that one, their other change orders, and the job's other
-proposal when the office added one ("Also accepted").
+proposal when the office added one ("Also accepted"). Another change order the customer never accepted
+(still open, or declined) is in no sold price, so an accepted one is not read with it.
 
 - First Koala reads what the part is among those proposals. A part **holds money alone**, never
   work, when no proposal there (one that is no change order) prices it as work and one has it taking
@@ -124,11 +133,19 @@ proposal when the office added one ("Also accepted").
     counts nothing. Koala knows it by the work's exact words; or, when the line does not say "bonus",
     by the same words with another size or a word of removal ("Remove baffles required by rebate 10
     EA" at -100.00), or by exactly the work's amount (-200.00). A line that says "bonus" is a bonus
-    rebate even at the same amount ("bonus room" is read as a room).
-  - A Sales line that adds money takes a rebate back when it says "rebate" (and is no fee) and a
-    rebate was given among those proposals: "Bonus Rebate" at +700.00, or "Bonus rebate reduced" at
-    +300.00. So does one that does not say "rebate" when it is exactly the amount of a bonus rebate
-    there and says "bonus" ("Bonus taken back") or nothing at all.
+    rebate even at the same amount ("bonus room" is read as a room). Such work another change order
+    added is told the same way.
+  - A Sales line that **adds money and says "rebate"** (and is no fee) is work or a rebate taken back:
+    - It is **work** when it has the words of such work ("Baffles required by rebate 20 EA" at +200.00,
+      where the proposal or another change order has "Baffles required by rebate"), or when nothing in
+      it says a rebate is taken back.
+    - It is a **rebate taken back**, when a rebate was given among those proposals, if its words say so
+      ("Bonus Rebate" at +700.00, "Air seal rebate reduced" at +300.00, "Reversal of the attic rebate",
+      or a line that names a rebate and nothing else, "Utility rebate"), if it is exactly the amount of
+      a rebate given there, or if it has the words that name one.
+  - A Sales line that adds money and does not say "rebate" takes the bonus back when it is exactly the
+    amount of a bonus rebate there and says "bonus" ("Bonus taken back"; "Bonus room floor" is work) or
+    nothing at all.
 - The **other lines under "Sales"**, where work (the baffles at 60.00) and money (a coupon at -200.00)
   are written side by side, are read with what is under Sales on those proposals:
   - A Sales line that takes money off is **never a rebate when there is Sales work it can be taking
@@ -215,7 +232,8 @@ saved as the owner types it, a generic name too ("The rebate program", for an ow
 than one program).
 
 Only the owner can save. The office reads the card. A choice takes effect at once on Jobs and on each
-job's page, for past and future jobs alike. A choice is saved only for a part on the card (or one
+job's page, for past and future jobs alike, finished and verified ones too; the card says so, and so
+does the answer to Save. A choice is saved only for a part on the card (or one
 saved before): nothing else posted to the form is kept. If the saved name cannot be read when the
 page loads, the card says that in its own sentence ("The name of who pays you the rebates could not
 be read, so nothing can be saved here yet"), still shows the lines it did load, and offers no name
@@ -286,8 +304,12 @@ refused) sits under the button when there is no room for a sentence beside it.
   price cut under Sales too. Write "rebate" in the line's words and it counts.
 - **Sales lines are told apart by the word "rebate", not by what they mean.** "Coupon in place of
   the rebate" at -100.00 counts as a bonus rebate. And on a change order, Sales work whose words
-  mention a rebate ("Bath fan vent, needed for the rebate" at +140.00) is read as that much rebate
-  taken back when the job has a rebate. Leave the word out of such a line in ServiceMinder.
+  mention a rebate is read as a rebate taken back when it is exactly the amount of a rebate given there
+  and no other proposal there has that work ("Bath fan vent, needed for the rebate" at +200.00, where
+  the job has a rebate of 200.00). Leave the word out of a line that is work: the card says so too.
+- **A rebate taken back in words that do not say so.** "Customer went with a smaller rebate plan" at
+  +300.00, where no rebate of 300.00 was given, reads as work added. Say "rebate taken back", or use a
+  part with "rebate" in its name.
 - **Work that mentions the rebate, taken off in other words and at another amount.** Such a Sales line
   on a change order still counts as a rebate the program pays: "Fan not wanted, rebate allows it" at
   -100.00, where the proposal has "Bath fan vent, needed for the rebate" at +140.00. So does Sales work
@@ -331,11 +353,14 @@ One place reads which lines are rebates the program pays, and adds them up: the 
     and is no fee, and `sales` for any other. The one place those words are read.
   - `serviceminder_take_off_words(words)`: a line's words without sizes, words of removal and joining
     words, to match a change order's Sales line to the work it takes off.
+  - `serviceminder_says_rebate_back(words)`: whether a Sales line's words say a rebate is taken back.
   - `serviceminder_job_revenue(jobs)` (owner and office): one row for each job asked for, beside
     `serviceminder_job_summary` and under its rules: `sold_total` (read from the summary itself),
-    `program_rebates`, `sales_tax`, `revenue`. What the program pays is added up for everything
-    counted on a job and never goes below zero for the jobs read together (a job alone, or the jobs
-    tied by a proposal that hangs on one and is counted on the other). The Jobs list and the job
+    `program_rebates`, `sales_tax`, `revenue`, and `waits_for`: the proposal whose lines Koala does not
+    have while the program's amount and the revenue depend on it (both are then null). What the
+    program pays is added up for everything counted on a job and never goes below zero for the jobs
+    read together (a job alone, or the jobs tied by a proposal that hangs on one and is counted on the
+    other). The Jobs list and the job
     page call the same function, so they agree to the cent. It stands beside the summary rather
     than adding columns to it: Postgres lets no older migration take a column back off a view, so
     adding columns there would stop the earlier proposals migration from running again (the release
@@ -354,13 +379,15 @@ One place reads which lines are rebates the program pays, and adds them up: the 
 - `lib/proposals/rebates.ts`: what the screens work out from those numbers (when a total is known,
   the summary's rows, the Costs card's revenue) and the owner's form.
 - Tests: `tests/sql/9k_rebate_revenue.test.sql` (the rule, the sums and who reads and writes what),
+  `tests/sql/9m_rebate_revenue_change_orders.test.sql` (change orders: Sales work that mentions the
+  rebate, one that waits for another proposal, one never accepted),
   `tests/sql/9l_rebate_revenue_speed.test.sql` (every read under 2 seconds with 5,000 proposals),
   `lib/proposals/rebates.test.ts`, `lib/proposals/data.test.ts`, `app/jobs/[id]/SoldCard.test.tsx`, `app/jobs/[id]/CostsCard.test.tsx`,
   `app/jobs/page.test.tsx`, `app/admin/rebates/RebateLinesCard.test.tsx`, and the "rebate revenue"
   step of `tests/e2e/run.mjs`.
 
 Release order: apply the migration before the app code goes live. The migration only adds (a setting
-row, one policy on that row, seven functions), so the code on main runs the same with it applied. The
+row, one policy on that row, nine functions), so the code on main runs the same with it applied. The
 new code calls the new functions. Should the code go live first, nothing breaks: Jobs keeps
 each ServiceMinder price and counts what the customers pay, the job's page keeps its proposals and
 says the revenue could not be read, the Costs card shows "Not read", and the customer's printed
@@ -399,9 +426,9 @@ The owner's list is the one read that still looks at every proposal (it lists ev
 seen); it grows with the number of proposals, about 0.1 second for each 1,000 on that machine.
 `tests/sql/9l_rebate_revenue_speed.test.sql` builds that database and fails if any of the four takes
 2 seconds. It then adds 2,000 more change orders with lines under "Sales" and times the owner's list
-again, held to the same 2: 0.6 seconds there, and 1.5 seconds on a database with 15,500 proposals, 10,000
-of them change orders. The full `npm run test:db` matters here: with the other tests' jobs in the
-database Postgres guesses the size of the lists differently, which is where a slow plan shows.
+again, held to the same 2: about 1 second there, and 1.5 seconds with 4,500 such change
+orders. The full `npm run test:db` matters here: with the other tests' jobs in the database Postgres
+guesses the size of the lists differently, which is where a slow plan shows.
 
 It has not been measured on the production database (nothing here reads production). After the
 migration is applied there, and before the app code goes live, time one call of each as the owner:
