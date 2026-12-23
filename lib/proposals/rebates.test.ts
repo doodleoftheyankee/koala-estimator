@@ -198,9 +198,33 @@ describe("the owner's choices (app_settings rebate_revenue)", () => {
     expect(validateRebateChoices({ payer: '---' }, saved, known)).toEqual(letters);
     expect(validateRebateChoices({ payer: '. .' }, saved, known)).toEqual(letters);
     // Plain names pass: an ampersand, an apostrophe, a web address, letters of any alphabet.
-    for (const payer of ["Energize Delaware & Co.", "O'Brien's Program (DE)", 'www.example.org', 'Programme d\u2019énergie 2']) {
+    for (const payer of ["Energize Delaware & Co.", "O'Brien's Program (DE)", 'www.example.org', 'Programme d\u2019énergie 2', '에너지 프로그램']) {
       expect(validateRebateChoices({ payer }, saved, known)).toMatchObject({ ok: true, value: { payer } });
     }
+  });
+
+  it('refuses the "filler" letters that draw nothing (Unicode counts them as letters), alone or inside a name: never a label like " pays"', () => {
+    const saved = { payer: 'Energize Delaware', parts: {} };
+    const plain = { ok: false, error: 'Use only letters, numbers, spaces and plain punctuation in the name of who pays the rebates (no < or >).' };
+    for (const payer of ['\u3164', '\u115f\u115f\u115f', '\u1160', '\uffa0', 'Energize\u3164Delaware']) {
+      expect(validateRebateChoices({ payer }, saved, known), JSON.stringify(payer)).toEqual(plain);
+    }
+    // Every letter or digit Unicode itself says is never drawn (whatever the list grows to) is refused.
+    const drawsNothing: string[] = [];
+    for (let c = 0; c <= 0x10ffff; c += 1) {
+      if (c >= 0xd800 && c <= 0xdfff) continue;
+      const ch = String.fromCodePoint(c);
+      if (/[\p{L}\p{N}]/u.test(ch) && /\p{Default_Ignorable_Code_Point}/u.test(ch)) drawsNothing.push(ch);
+    }
+    expect(drawsNothing.length).toBeGreaterThanOrEqual(4);
+    for (const payer of drawsNothing) expect(validateRebateChoices({ payer }, saved, known), `U+${payer.codePointAt(0)!.toString(16)}`).toEqual(plain);
+    // A name saved some other way: the fillers are dropped, and a name with nothing left is the fallback.
+    expect(parseRebateSettings({ payer: '\u3164' }).payer).toBe('the rebate program');
+    expect(parseRebateSettings({ payer: '\u115f\u1160\uffa0' }).payer).toBe('the rebate program');
+    expect(parseRebateSettings({ payer: 'Energize\u3164 Delaware' }).payer).toBe('Energize Delaware');
+    // So the summary under the sold price always names who pays.
+    const rows = revenueRows(jobMoney({ sold_total: 4510, program_rebates: 2800, sales_tax: 0, revenue: 7310 }, null), parseRebateSettings({ payer: '\u3164' }).payer);
+    expect(rows?.map((r) => r.label)).toEqual(['Customer pays', 'The rebate program pays', 'Job revenue']);
   });
 
   it('takes a choice only for a part the page lists or one saved before: a made-up part is not saved', () => {

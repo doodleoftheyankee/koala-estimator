@@ -46,10 +46,13 @@ const oneLine = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').
 /**
  * What a payer's name may not hold: the signs markup is written with, and characters that do not show
  * (control characters, the invisible "format" ones such as a zero-width space or a text-direction
- * mark, private-use and unassigned ones). The name is only ever shown as text; this keeps what is saved
- * plain, and a label like " pays" from ever appearing.
+ * mark, private-use and unassigned ones, and the four "filler" letters, U+115F, U+1160, U+3164 and
+ * U+FFA0, which Unicode counts as letters and never draws). The name is only ever shown as text; this
+ * keeps what is saved plain, and a label like " pays" from ever appearing: a name must have a letter
+ * or a digit, so no letter or digit may be one that draws nothing (rebates.test.ts checks the four
+ * against Unicode's own list).
  */
-const NOT_PLAIN = /[<>\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Zl}\p{Zp}]/u;
+const NOT_PLAIN = /[<>\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/u;
 const NOT_PLAIN_ALL = new RegExp(NOT_PLAIN.source, 'gu');
 const HAS_LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
 
