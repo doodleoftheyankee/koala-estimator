@@ -166,9 +166,9 @@ describe('/jobs: what the rebate program pays', () => {
       { ...job(KOALA, 'Lee Pretend', '2026-12-22'), booked: false, noQuote: false, signedTier: 'better', signedPrice: 5200, docOptions: [{ tier: 'better', label: 'Better', price: 5200 }] },
     ];
     state.sold = new Map([
-      // The owner's sample: the customer pays 4,510, the program pays 2,800.
-      [FIRST, summary({ total: 4510, title: 'Attic and crawl space' }, 2800)],
-      // Only a Sales bonus: nothing from the program.
+      // The owner's sample: the customer pays 4,510, the program pays 3,500.
+      [FIRST, summary({ total: 4510, title: 'Attic and crawl space' }, 3500)],
+      // Only a coupon: nothing from the program.
       [SECOND, summary({ total: 1300, title: 'Attic' })],
       // Part only: the part Koala knows, the program's part of it too.
       [PART, summary({ total: 1200, title: 'Attic', linesRefused: 510002 }, 300)],
@@ -177,14 +177,14 @@ describe('/jobs: what the rebate program pays', () => {
   afterEach(() => vi.useRealTimers());
   const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ');
 
-  it("the row keeps the customer's price and adds \"+ $2,800 Energize Delaware\" beside it", async () => {
+  it("the row keeps the customer's price and adds \"+ $3,500 Energize Delaware\" beside it", async () => {
     const html = renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) }));
     const first = text(rowOf(html, FIRST));
     expect(first).toContain('Sold in ServiceMinder for $4,510');
-    expect(first).toContain('+ $2,800 Energize Delaware');
-    expect(rowOf(html, FIRST)).toContain('Energize Delaware pays you $2,800 more for this job.');
+    expect(first).toContain('+ $3,500 Energize Delaware');
+    expect(rowOf(html, FIRST)).toContain('Energize Delaware pays you $3,500 more for this job.');
     // The customer's price is never replaced by the revenue.
-    expect(first).not.toContain('$7,310');
+    expect(first).not.toContain('$8,010');
   });
 
   it('nothing is added where the program pays nothing, nor to a price signed in Koala', async () => {
@@ -197,10 +197,10 @@ describe('/jobs: what the rebate program pays', () => {
 
   it('the figures count each job at its revenue and say how much of it comes from the program', async () => {
     const html = text(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })));
-    // 4,510 + 2,800 + 1,300 + 1,200 + 5,200 = 15,010, of which 2,800 from the program. The part-only
+    // 4,510 + 3,500 + 1,300 + 1,200 + 5,200 = 15,710, of which 3,500 from the program. The part-only
     // job counts the part of its price Koala knows (1,200), as it always has, and no rebate (the 300
     // known so far): its revenue is not known, on the list as on its page.
-    expect(html).toContain('$15,010 signed work, $2,800 of it from Energize Delaware');
+    expect(html).toContain('$15,710 signed work, $3,500 of it from Energize Delaware');
     expect(html).not.toContain('$15,310');
     expect(html).toContain('a job booked in ServiceMinder counts what its customer pays for its ServiceMinder proposal (counted once) plus the rebates Energize Delaware pays you for it, until a quote signed in Koala is on it');
   });
@@ -266,15 +266,15 @@ describe('/jobs: what the rebate program pays', () => {
 
   it("a change order counted on another job than the proposal it changes: its row takes the rebate back (\"− $900 Energize Delaware\"), and the two rows add up", async () => {
     state.sold = new Map([
-      [FIRST, summary({ total: 4510, title: 'Attic and crawl space' }, 2800)],
+      [FIRST, summary({ total: 4510, title: 'Attic and crawl space' }, 3500)],
       [SECOND, summary({ total: -950, title: 'Change order' }, -900)],
     ]);
     state.jobs = state.jobs.slice(0, 2);
     const html = renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) }));
     expect(text(rowOf(html, SECOND))).toContain('− $900 Energize Delaware');
     expect(rowOf(html, SECOND)).toContain('Energize Delaware pays you $900 less for this job: a rebate is taken back.');
-    // 4,510 + 2,800 - 950 - 900 = 5,460, of which 1,900 from the program.
-    expect(text(html)).toContain('$5,460 signed work, $1,900 of it from Energize Delaware');
+    // 4,510 + 3,500 - 950 - 900 = 6,160, of which 2,600 from the program.
+    expect(text(html)).toContain('$6,160 signed work, $2,600 of it from Energize Delaware');
     // A stage where the program only takes back: said in words, never "of it from".
     state.sold = new Map([[SECOND, summary({ total: -950, title: 'Change order' }, -900)]]);
     state.jobs = [state.jobs[1]];
@@ -299,8 +299,8 @@ describe('/jobs: what the rebate program pays', () => {
   it("uses the payer's name the owner typed", async () => {
     state.payer = 'The utility program';
     const html = text(renderToStaticMarkup(await JobsPage({ searchParams: Promise.resolve({}) })));
-    expect(html).toContain('+ $2,800 The utility program');
-    expect(html).toContain('$2,800 of it from The utility program');
+    expect(html).toContain('+ $3,500 The utility program');
+    expect(html).toContain('$3,500 of it from The utility program');
     expect(html).not.toContain('$3,100');
     expect(html).not.toContain('Energize Delaware');
   });

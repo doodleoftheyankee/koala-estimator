@@ -48,7 +48,8 @@ const LINES_NOT_OWNER = 'Only the owner can change which rebate lines the progra
 
 /**
  * Owner-only save of "Rebate lines from ServiceMinder" (app_settings.rebate_revenue): who pays the
- * rebates, and for each rebate or discount part whether the program pays the business for it or it is
+ * rebates, and for each rebate or discount part (the part named "Sales" is two: its lines that say
+ * "rebate", and its others) whether the program pays the business for it or it is
  * the business's own discount (lib/proposals/rebates.ts). The database reads these choices when it adds
  * up a job's revenue (serviceminder_job_revenue), so Jobs and each job's page follow them at once. A
  * choice saved before for a part that is not on the form is kept. A choice is taken only for a part

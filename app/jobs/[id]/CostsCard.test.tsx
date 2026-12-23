@@ -15,12 +15,12 @@ const render = (signed: number | null, m: JobMoney | null, c: Costs = costs, pay
 
 describe('costsRevenue: the revenue the Costs card counts', () => {
   it("a job sold in ServiceMinder: the job's revenue, and how much of it the program pays", () => {
-    expect(costsRevenue(null, money(4510, 2800, 7310))).toEqual({ revenue: 7310, programPays: 2800, salesTax: 0, notKnown: false, unread: null });
+    expect(costsRevenue(null, money(4510, 3500, 8010))).toEqual({ revenue: 8010, programPays: 3500, salesTax: 0, notKnown: false, unread: null });
     expect(costsRevenue(null, money(1300, 0, 1300))).toEqual({ revenue: 1300, programPays: 0, salesTax: 0, notKnown: false, unread: null });
   });
 
   it('a price signed in Koala stays the revenue, whatever ServiceMinder says', () => {
-    expect(costsRevenue(5200, money(4510, 2800, 7310))).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
+    expect(costsRevenue(5200, money(4510, 3500, 8010))).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
     expect(costsRevenue(5200, null)).toEqual({ revenue: 5200, programPays: 0, salesTax: 0, notKnown: false, unread: null });
   });
 
@@ -32,11 +32,11 @@ describe('costsRevenue: the revenue the Costs card counts', () => {
 });
 
 describe('CostsCard', () => {
-  it("the owner's sample: revenue $7,310 and the margin on it, with \"Includes $2,800 that Energize Delaware pays.\"", () => {
-    const t = render(null, money(4510, 2800, 7310));
-    expect(t).toContain('Revenue $7,310');
-    expect(t).toContain('Gross margin $4,310.00 (59.0%)');
-    expect(t).toContain('Includes $2,800 that Energize Delaware pays.');
+  it("the owner's sample: revenue $8,010 and the margin on it, with \"Includes $3,500 that Energize Delaware pays.\"", () => {
+    const t = render(null, money(4510, 3500, 8010));
+    expect(t).toContain('Revenue $8,010');
+    expect(t).toContain('Gross margin $5,010.00 (62.5%)');
+    expect(t).toContain('Includes $3,500 that Energize Delaware pays.');
     // Never the customer's total passed off as the revenue.
     expect(t).not.toContain('Revenue $4,510');
   });
@@ -63,7 +63,7 @@ describe('CostsCard', () => {
   });
 
   it('a quote signed in Koala: its price, as before, and no note', () => {
-    const t = render(5200, money(4510, 2800, 7310));
+    const t = render(5200, money(4510, 3500, 8010));
     expect(t).toContain('Revenue $5,200');
     expect(t).toContain('Gross margin $2,200.00 (42.3%)');
     expect(t).not.toContain('Includes');
@@ -79,10 +79,10 @@ describe('CostsCard', () => {
   });
 
   it('sales tax in the price: the card says the revenue leaves it out, and how much, so the numbers on the page add up', () => {
-    // The Sold card above shows: Customer pays $4,224.50, Energize Delaware pays $2,800.00, sales tax $24.50, Job revenue $7,000.00.
-    const t = render(null, money(4224.5, 2800, 7000, false, 24.5));
-    expect(t).toContain('Revenue $7,000');
-    expect(t).toContain('Includes $2,800 that Energize Delaware pays.');
+    // The Sold card above shows: Customer pays $4,224.50, Energize Delaware pays $3,500.00, sales tax $24.50, Job revenue $7,700.00.
+    const t = render(null, money(4224.5, 3500, 7700, false, 24.5));
+    expect(t).toContain('Revenue $7,700');
+    expect(t).toContain('Includes $3,500 that Energize Delaware pays.');
     expect(t).toContain('Sales tax of $24.50 in the customer’s price is left out: tax is not revenue.');
     // Tax and no rebate: the revenue is less than the sold price, and the card says why.
     const taxOnly = render(null, money(1060, 0, 1000, false, 60));
@@ -97,7 +97,7 @@ describe('CostsCard', () => {
   });
 
   it('no sales tax (Delaware has none): nothing is said about tax; nor for a price signed in Koala, nor for a revenue the card does not show', () => {
-    expect(render(null, money(4510, 2800, 7310))).not.toMatch(/tax/i);
+    expect(render(null, money(4510, 3500, 8010))).not.toMatch(/tax/i);
     expect(render(5200, money(1060, 0, 1000, false, 60))).not.toMatch(/tax/i);
     expect(render(null, money(1060, 300, null, true, 60))).not.toMatch(/sales tax/i);
   });
@@ -120,15 +120,15 @@ describe('CostsCard', () => {
   it('no revenue or no costs yet: a dash, as before', () => {
     expect(render(null, null)).toContain('Revenue —');
     expect(render(null, null)).toContain('Gross margin —');
-    const noCosts = render(null, money(4510, 2800, 7310), { material: null, labor: null, other: null, total: null });
-    expect(noCosts).toContain('Revenue $7,310');
+    const noCosts = render(null, money(4510, 3500, 8010), { material: null, labor: null, other: null, total: null });
+    expect(noCosts).toContain('Revenue $8,010');
     expect(noCosts).toContain('Gross margin —');
     expect(noCosts).toContain('Total —');
   });
 
   it("uses the payer's name the owner typed, and cents when the amount has them", () => {
-    const t = render(null, money(4510.5, 2800.25, 7310.75), costs, 'The utility program');
-    expect(t).toContain('Includes $2,800.25 that The utility program pays.');
+    const t = render(null, money(4510.5, 3500.25, 8010.75), costs, 'The utility program');
+    expect(t).toContain('Includes $3,500.25 that The utility program pays.');
   });
 
   it('keeps saying where the costs come from and who sees them', () => {

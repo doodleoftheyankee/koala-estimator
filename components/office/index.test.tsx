@@ -9,12 +9,12 @@ import { KpiStrip } from './index';
 describe('KpiStrip', () => {
   const word = 'www.' + 'unbroken'.repeat(6) + '.example';
   const html = renderToStaticMarkup(
-    <KpiStrip title="Figures for open jobs" items={[{ key: 'scheduled', label: 'Scheduled', value: '2', detail: `$7,310 signed work, $2,800 of it from ${word}` }]} note={`plus the rebates ${word} pays you`} />,
+    <KpiStrip title="Figures for open jobs" items={[{ key: 'scheduled', label: 'Scheduled', value: '2', detail: `$8,010 signed work, $3,500 of it from ${word}` }]} note={`plus the rebates ${word} pays you`} />,
   );
   const classOf = (tag: string, has: string) => new RegExp(`<${tag} class="([^"]*)">[^<]*${has.replace(/[.$]/g, '\\$&')}`).exec(html)?.[1] ?? '';
 
   it('lets a long unbroken word in a detail wrap inside its tile', () => {
-    expect(classOf('dd', '$7,310 signed work')).toContain('[overflow-wrap:anywhere]');
+    expect(classOf('dd', '$8,010 signed work')).toContain('[overflow-wrap:anywhere]');
   });
 
   it('lets a long unbroken word in the note wrap inside the page', () => {

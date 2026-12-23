@@ -42,7 +42,10 @@ export type PaidBy = 'program' | 'own';
 export interface RebateSettings {
   /** The program's name as the app shows it ("<payer> pays"). */
   payer: string;
-  /** The owner's choices, by part (partKey). A part not here follows the rule. */
+  /**
+   * The owner's choices, by part (partKey; "sales: rebate" for the Sales lines that say "rebate",
+   * "sales" for the other Sales lines). A part not here follows the rule.
+   */
   parts: Record<string, PaidBy>;
 }
 
