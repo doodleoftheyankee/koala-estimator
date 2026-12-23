@@ -99,7 +99,10 @@ export function sortByCompletion<T extends { completedAt: string | null }>(jobs:
   return [...jobs].sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? ''));
 }
 
-/** A stage's figures, and how much of its signed work the rebate program pays (0 when none). */
+/**
+ * A stage's figures, and how much of its signed work the rebate program pays (0 when none): what the
+ * program pays less any rebate taken back, so below zero for a stage where it only takes back.
+ */
 export type JobMoneyGroup = MoneyGroup & { fromProgram: number };
 
 /** What the figures read of a listed job. */
@@ -107,7 +110,12 @@ export interface KpiRow {
   stage: JobStage;
   /** The price the row shows: the price signed in Koala, or what the customer pays for a job sold in ServiceMinder. */
   price: number | null;
-  /** A job sold in ServiceMinder: the rebates the rebate program pays the business for it (the row shows them beside the price). */
+  /**
+   * A job sold in ServiceMinder: the rebates the rebate program pays the business for it (the row
+   * shows them beside the price). Below zero on the job of a change order that takes back a rebate
+   * counted on the customer's other job. The page gives none for a price that is only the part Koala
+   * knows ("Part only"): that job counts the part of its price known, as before, and no rebate.
+   */
   programPays?: number | null;
   /** The sales tax in that price (in what the customer pays, never in signed work). */
   salesTax?: number | null;

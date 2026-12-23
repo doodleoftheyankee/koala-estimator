@@ -126,6 +126,17 @@ describe('jobKpis', () => {
     expect(k.to_schedule).toEqual({ count: 1, total: 1000.5, unpriced: 0, fromProgram: 200.2 });
   });
 
+  it("a change order counted on another job than the proposal it changes takes its rebate back on its own row, so the two rows add up to what one job would give", () => {
+    const k = jobKpis([
+      { stage: 'scheduled', price: 4510, programPays: 2800 },
+      { stage: 'scheduled', price: -950, programPays: -900 },
+      { stage: 'to_schedule', price: -950, programPays: -900 },
+    ]);
+    // 3,560 from the customer and 1,900 from the program: 5,460.
+    expect(k.scheduled).toEqual({ count: 2, total: 5460, unpriced: 0, fromProgram: 1900 });
+    expect(k.to_schedule).toEqual({ count: 1, total: -1850, unpriced: 0, fromProgram: -900 });
+  });
+
   it('a program amount with no price counts nothing (never a figure built on an unknown total)', () => {
     expect(jobKpis([{ stage: 'scheduled', price: null, programPays: 2800 }]).scheduled).toEqual({ count: 1, total: null, unpriced: 1, fromProgram: 0 });
   });
