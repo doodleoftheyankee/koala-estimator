@@ -37,7 +37,8 @@
 // The card keeps every line and the customer's total exactly as they are, marks each rebate line the
 // program pays ("<payer> pays us"; a change order's line that takes a rebate back says so), and adds
 // a small summary under the sold price: Customer pays / <payer> pays / Job revenue (the sales tax on its own line
-// when there is any). No summary when the program pays nothing, or while the total is not known; when
+// when there is any). No summary when the program pays nothing and
+// the price carries no sales tax, or while the total is not known; when
 // it is only the part Koala knows, the amounts say "known so far" and the revenue "Not known yet"; nor
 // on a job with a quote signed in Koala, whose revenue stays that signed price (signedInKoala): there
 // one sentence says the rebates marked on the lines are not added to it. On the job of a change order
