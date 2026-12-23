@@ -68,7 +68,8 @@
 --      coupon, a rebate paperwork fee waived) is the business's own discount, on the same proposal and on
 --      a change order alike. A bonus rebate counts on a change order whatever Sales work there is; one
 --      taken back, whole or in part, comes off; Sales work whose words mention the rebate is still work,
---      added on the proposal or taken off by a change order; and the owner switches the two kinds apart
+--      added on the proposal or taken off by a change order (in its own words, in those words with
+--      "Remove" or another size, or at its own amount); and the owner switches the two kinds apart
 --      (the choices "sales: rebate" and "sales").
 -- Driven through the real paths, as tests 93 to 9j drive them. Made-up customers, streets and 555
 -- numbers. Every id here is new: bookings RV0x on a source of their own (serviceminder.pk9k),
@@ -215,6 +216,10 @@ select pg_temp.book('RV45', 'RV-741', 52, '140 Sample Court');
 select pg_temp.book('RV46', 'RV-742', 53, '142 Sample Court');
 select pg_temp.book('RV47', 'RV-743', 54, '144 Sample Court');
 select pg_temp.book('RV48', 'RV-744', 55, '146 Sample Court');
+select pg_temp.book('RV49', 'RV-745', 56, '148 Sample Court');
+select pg_temp.book('RV50', 'RV-746', 57, '150 Sample Court');
+select pg_temp.book('RV51', 'RV-747', 58, '152 Sample Court');
+select pg_temp.book('RV52', 'RV-748', 59, '154 Sample Court');
 select pg_temp.sync() is not null as booked \gset
 select pg_temp.apply(jsonb_build_array(
   -- A
@@ -396,7 +401,26 @@ select pg_temp.apply(jsonb_build_array(
   pg_temp.pr(679652, 'RV-743', current_date - 1, pg_temp.one('Sales', 250.00, 'Rebate adjustment'), '{"change_order_for": 679651}'),
   -- S: the bonus rebate and a line correcting it, in the same words, on one proposal.
   pg_temp.pr(679661, 'RV-744', current_date - 10,
-             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'Sales', -700.00, 'Bonus Rebate'), pg_temp.ln(2, 'Sales', 200.00, 'Bonus  rebate')))))
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'Sales', -700.00, 'Bonus Rebate'), pg_temp.ln(2, 'Sales', 200.00, 'Bonus  rebate'))),
+  -- S: Sales work that mentions the rebate, taken off in other words at its own amount; a bonus rebate of that very amount beside it.
+  pg_temp.pr(679701, 'RV-745', current_date - 10,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'Sales', 140.00, 'Bath fan vent, needed for the rebate'))),
+  pg_temp.pr(679702, 'RV-745', current_date - 1,
+             jsonb_build_array(pg_temp.ln(0, 'Sales', -140.00, 'Customer has a vent, the rebate allows it'), pg_temp.ln(1, 'Sales', -140.00, 'Bonus Rebate')), '{"change_order_for": 679701}'),
+  -- S: the same work, taken off as "Remove ...", at another amount, on a job with a rebate.
+  pg_temp.pr(679711, 'RV-746', current_date - 10,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00, 'R-30'),
+                               pg_temp.ln(2, 'Sales', 140.00, 'Bath fan vent, needed for the rebate'))),
+  pg_temp.pr(679712, 'RV-746', current_date - 1, pg_temp.one('Sales', -120.00, 'Remove bath fan vent needed for the rebate'), '{"change_order_for": 679711}'),
+  -- S: part of the work taken off, a smaller size in its words; a rebate in words of its own beside it.
+  pg_temp.pr(679721, 'RV-747', current_date - 10,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'Sales', 200.00, 'Baffles required by rebate 20 EA'))),
+  pg_temp.pr(679722, 'RV-747', current_date - 1,
+             jsonb_build_array(pg_temp.ln(0, 'Sales', -100.00, 'Baffles required by rebate 10 EA'), pg_temp.ln(1, 'Sales', -75.00, 'Utility rebate')), '{"change_order_for": 679721}'),
+  -- S: a bonus rebate is one whatever its percentage: a charge worded as a bonus rebate never makes it work.
+  pg_temp.pr(679731, 'RV-748', current_date - 10,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'Sales', 100.00, '10% Bonus Rebate'))),
+  pg_temp.pr(679732, 'RV-748', current_date - 1, pg_temp.one('Sales', -50.00, '5% Bonus Rebate'), '{"change_order_for": 679731}')))
   is not null as saved \gset
 -- F names a proposal Koala has not read.
 select pg_temp.roots('{"RV01": 679001, "RV02": 679011, "RV03": 679021, "RV04": 679031, "RV05": 679041, "RV06": 679051, "RV07": 679061, "RV08": 679071, "RV09": 679081,
@@ -405,7 +429,8 @@ select pg_temp.roots('{"RV01": 679001, "RV02": 679011, "RV03": 679021, "RV04": 6
                        "RV20": 679201, "RV21": 679211, "RV22": 679221, "RV23": 679223, "RV24": 679231, "RV25": 679241, "RV26": 679251,
                        "RV27": 679301, "RV28": 679311, "RV29": 679321, "RV30": 679331, "RV31": 679341, "RV32": 679351, "RV33": 679401, "RV34": 679411,
                        "RV35": 679361, "RV36": 679371, "RV37": 679501, "RV38": 679511, "RV39": 679521, "RV40": 679531, "RV41": 679541,
-                       "RV42": 679601, "RV43": 679611, "RV44": 679621, "RV45": 679631, "RV46": 679641, "RV47": 679651, "RV48": 679661}')
+                       "RV42": 679601, "RV43": 679611, "RV44": 679621, "RV45": 679631, "RV46": 679641, "RV47": 679651, "RV48": 679661,
+                       "RV49": 679701, "RV50": 679711, "RV51": 679721, "RV52": 679731}')
   is not null as r1 \gset
 -- N: the office adds the customer's other accepted proposal to the job.
 select pg_temp.use('RV21', 679212) is not null as added \gset
@@ -567,6 +592,15 @@ begin
     'S: with no rebate given there is nothing to take back: ' || pg_temp.money('RV47', office) || ' / ' || pg_temp.rebate_lines(679652, office);
   assert pg_temp.money('RV48', office) = '2500.00 | 500.00 | 0.00 | 3000.00' and pg_temp.rebate_lines(679661, office) = '1:program:700.00,2:reversal:-200.00',
     'S: a line correcting the bonus rebate on the same proposal, in the same words: ' || pg_temp.money('RV48', office) || ' / ' || pg_temp.rebate_lines(679661, office);
+  -- Sales work that mentions the rebate, taken off in other words: work, never a rebate.
+  assert pg_temp.money('RV49', office) = '2860.00 | 140.00 | 0.00 | 3000.00' and pg_temp.rebate_lines(679702, office) = '1:program:140.00',
+    'S: work taken off at its own amount is work, a bonus rebate of that amount is a rebate: ' || pg_temp.money('RV49', office) || ' / ' || pg_temp.rebate_lines(679702, office);
+  assert pg_temp.money('RV50', office) = '1920.00 | 1100.00 | 0.00 | 3020.00' and pg_temp.rebate_lines(679712, office) = '(none)',
+    'S: work taken off as "Remove ..." is work: ' || pg_temp.money('RV50', office) || ' / ' || pg_temp.rebate_lines(679712, office);
+  assert pg_temp.money('RV51', office) = '3025.00 | 75.00 | 0.00 | 3100.00' and pg_temp.rebate_lines(679722, office) = '1:program:75.00',
+    'S: part of the work taken off is work, a rebate in words of its own is a rebate: ' || pg_temp.money('RV51', office) || ' / ' || pg_temp.rebate_lines(679722, office);
+  assert pg_temp.money('RV52', office) = '3050.00 | 50.00 | 0.00 | 3100.00' and pg_temp.rebate_lines(679732, office) = '0:program:50.00',
+    'S: a bonus rebate at another percentage is still a rebate: ' || pg_temp.money('RV52', office) || ' / ' || pg_temp.rebate_lines(679732, office);
   -- The owner reads the same, to the cent; and what the customer pays is the sold price the Jobs list
   -- has always read (serviceminder_job_summary, untouched), for every job.
   for e in 1..48 loop
