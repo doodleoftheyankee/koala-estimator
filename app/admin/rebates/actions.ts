@@ -66,7 +66,7 @@ export async function saveRebateLines(_prev: ActionResult | null, fd: FormData):
   const db = await createClient();
   const current = await db.from('app_settings').select('value').eq('key', REBATE_SETTINGS_KEY).maybeSingle();
   if (current.error) return failure(`Saving failed: ${current.error.message}`);
-  const listed = await db.from('serviceminder_rebate_parts').select('part_key');
+  const listed = await db.rpc('serviceminder_rebate_parts');
   if (listed.error) return failure(`Saving failed: ${listed.error.message}`);
   const known = ((listed.data ?? []) as Array<{ part_key?: unknown }>).map((p) => p.part_key).filter((k): k is string => typeof k === 'string');
   const r = validateRebateChoices(formToObject(fd), parseRebateSettings((current.data as { value?: unknown } | null)?.value ?? null), known);

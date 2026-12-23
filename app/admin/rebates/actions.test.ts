@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({
   writes: 0,
   saved: null as unknown,
   written: [] as Array<Record<string, unknown>>,
-  /** The parts Koala has seen (serviceminder_rebate_parts), and whether that read fails. */
+  /** The parts Koala has seen (the database function serviceminder_rebate_parts), and whether that read fails. */
   parts: [] as string[],
   partsError: null as string | null,
 }));
@@ -23,12 +23,16 @@ vi.mock('@/lib/server/auth', () => ({
 }));
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({
-    from: (table: string) => ({
-      // The setting as it is saved now (the rebate lines' save reads it first), and the parts the page lists.
-      select: () =>
-        table === 'serviceminder_rebate_parts'
-          ? Promise.resolve(state.partsError ? { data: null, error: { message: state.partsError } } : { data: state.parts.map((part_key) => ({ part_key })), error: null })
-          : { eq: () => ({ maybeSingle: async () => ({ data: state.saved === null ? null : { value: state.saved }, error: null }) }) },
+    // The parts the page lists, read again by the save.
+    rpc: async (name: string) =>
+      name !== 'serviceminder_rebate_parts'
+        ? { data: null, error: { message: `unexpected function ${name}` } }
+        : state.partsError
+          ? { data: null, error: { message: state.partsError } }
+          : { data: state.parts.map((part_key) => ({ part_key, name: part_key, proposals: 1, default_paid_by: 'own', choice: null, paid_by: 'own', adds_only: part_key === 'rebate reversal' })), error: null },
+    from: () => ({
+      // The setting as it is saved now (the rebate lines' save reads it first).
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: state.saved === null ? null : { value: state.saved }, error: null }) }) }),
       upsert: (row: Record<string, unknown>) => {
         state.writes += 1;
         state.written.push(row);
@@ -120,6 +124,13 @@ describe('saving the rebate lines from ServiceMinder', () => {
     expect(Object.keys((state.written[0]?.value as { parts: object }).parts)).not.toContain('made up part');
   });
 
+  it('a part a change order adds money under is on the list too: the owner\'s answer for it is saved like any other (program: it takes a rebate back; own: a fee)', async () => {
+    state.parts = ['air seal rebate', 'rebate reversal', 'sales'];
+    const r = await saveRebateLines(null, lines({ 'part:rebate reversal': 'own' }));
+    expect(r).toMatchObject({ ok: true });
+    expect(state.written[0]).toMatchObject({ value: { parts: { 'air seal rebate': 'program', 'old incentive': 'program', 'rebate reversal': 'own', sales: 'own' } } });
+  });
+
   it('when the parts cannot be read again, nothing is written and the owner is told', async () => {
     state.partsError = 'timeout';
     expect(await saveRebateLines(null, lines())).toMatchObject({ ok: false, error: 'Saving failed: timeout' });
@@ -149,7 +160,7 @@ describe('saving the rebate lines from ServiceMinder', () => {
 
   it('a name left empty, or a choice that is neither: said, nothing written', async () => {
     expect(await saveRebateLines(null, lines({ payer: '  ' }))).toMatchObject({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
-    expect(await saveRebateLines(null, lines({ 'part:sales': 'both' }))).toMatchObject({ ok: false, error: 'Choose "The program pays us this" or "Our own discount" for each line.' });
+    expect(await saveRebateLines(null, lines({ 'part:sales': 'both' }))).toMatchObject({ ok: false, error: 'Choose one of the two answers for each line.' });
     expect(state.writes).toBe(0);
   });
 });

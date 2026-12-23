@@ -10,9 +10,10 @@
 --     rule lives): a counted line that takes money off whose part is paid by the program. A part is
 --     paid by the program when the owner says so (app_settings rebate_revenue, "parts": the part's
 --     name in small letters, every run of space one space, to "program" or "own"), else when its name
---     has "rebate" in it and it is not the part named "Sales" (serviceminder_rebate_default). Every
---     other line that takes money off is the business's own discount: a "Sales" line (a bonus, a
---     coupon), a discount, a reduction.
+--     has "rebate" in it, it is not the part named "Sales" and its name does not say it is a fee (the
+--     word "fee": a "Rebate Paperwork Fee" is a charge of the business's) (serviceminder_rebate_default).
+--     Every other line that takes money off is the business's own discount: a "Sales" line (a bonus,
+--     a coupon), a discount, a reduction, a fee waived.
 --     A change order's lines are read with the proposals it is read with: its family (what it hangs
 --     on, followed up through change orders and bundles, and everything else that hangs on that) and
 --     everything in scope on a job it is listed on (the job's other proposal, the one the office
@@ -28,13 +29,20 @@
 --     those proposals prices as work (one that is no change order) or, unless the part holds money
 --     alone, that another change order adds work under.
 --     A change order's line that adds money is a rebate taken back only when there is a rebate to
---     take back. Under a part with "rebate" in its name: when the part holds money alone among those
---     proposals (else it is a fee or work added: nothing). Under a part the owner chose: when the
---     part holds money alone there (an incentive), or, for a part of work with a utility rebate
---     written under it, when the line fits a line that takes money off under that part on one of
---     those proposals that is no change order (the same amount, or the same words); any other is work
---     added: nothing. So work a change order adds under a part the owner marked is work, and the
---     rebate written beside it is the program's.
+--     take back. Under a part with "rebate" in its name that the program pays (by the rule, or the
+--     owner said so): when the part holds money alone among those proposals; or when a rebate was
+--     given among them under any part the program pays and none of them that is no change order
+--     prices this part as work. So a rebate taken back under another part than the one that gave it
+--     ("Rebate Reversal", "Rebate Adjustment", another rebate's part) comes off too. A part whose
+--     name says it is a fee is not paid by the program until the owner says so: a fee a change order
+--     adds is a fee. The owner's list shows each part with "rebate" in its name that a change order
+--     adds money under this way, with the choice "This takes a rebate back" (the program: "program")
+--     or "This is a fee we charge" (the business's own: "own").
+--     Under any other part the owner chose: when the part holds money alone there (an incentive),
+--     or, for a part of work with a utility rebate written under it, when the line fits a line that
+--     takes money off under that part on one of those proposals that is no change order (the same
+--     amount, or the same words); any other is work added: nothing. So work a change order adds
+--     under a part the owner marked is work, and the rebate written beside it is the program's.
 --     On any other proposal, a line that adds money back under a part the program pays is a rebate
 --     taken back when that part takes money off there on the whole (the rebate, and a line
 --     correcting it); a part that only adds money is nothing.
@@ -54,10 +62,10 @@
 --     other job gives, so the two jobs together are right.
 --     An option the customer did not choose counts nothing (as in the total); a line ServiceMinder
 --     marks internal counts as it does in the total.
---   * serviceminder_job_revenue: one row a live job, beside serviceminder_job_summary and under its
---     rules (the same proposals counted, each once; null whenever the sold price is null: being read,
---     not known, none counted; the part Koala knows when ServiceMinder refused a counted proposal's
---     lines):
+--   * serviceminder_job_revenue(jobs): one row for each live job asked for, beside
+--     serviceminder_job_summary and under its rules (the same proposals counted, each once; null
+--     whenever the sold price is null: being read, not known, none counted; the part Koala knows when
+--     ServiceMinder refused a counted proposal's lines):
 --       sold_total       what the customer pays, read from serviceminder_job_summary itself;
 --       program_rebates  what the program pays the business for the job (below zero only on the job
 --                        of a change order that takes back a rebate counted on another job);
@@ -65,24 +73,33 @@
 --                        change order that takes taxed work off: tax given back);
 --       revenue          sold_total + program_rebates - sales_tax.
 --     serviceminder_job_summary is not touched: sold_total is what the customer pays, as before.
---   * serviceminder_rebate_lines: each proposal line that reads as a rebate the program pays (program),
---     one it takes back (reversal) or the business's own discount (own), for the job page's tags.
---   * serviceminder_rebate_parts: each rebate or discount part Koala has seen on a line that takes
---     money off, on how many proposals, the rule's answer, the owner's choice and what holds: the
---     owner's list on Admin > Rebate programs.
+--   * serviceminder_rebate_lines(proposals): each line of the proposals asked for that reads as a
+--     rebate the program pays (program), one it takes back (reversal) or the business's own discount
+--     (own), for the job page's tags.
+--   * serviceminder_rebate_parts(): each rebate or discount part Koala has seen on a line that takes
+--     money off, and each part with "rebate" in its name that a change order adds money under
+--     (adds_only, when no line of it takes money off), on how many proposals, the rule's answer, the
+--     owner's choice and what holds: the owner's list on Admin > Rebate programs.
+--   * These are functions, never views, for two reasons. Each reads only the proposals it is asked
+--     about and the ones they are read with, so a job's revenue costs the same however many
+--     proposals Koala holds. And each carries "jit = off": Postgres otherwise compiles the plan of a
+--     query this size before running it, once its cost estimate passes a threshold, and that compile
+--     took 13 to 17 seconds where the query itself takes well under one (measured with 4,000
+--     proposals; tests/sql/9l_rebate_revenue_speed.test.sql holds each read to 2 seconds with 5,000).
+--     A view cannot carry a setting; a function can.
 --   * app_settings rebate_revenue: who pays the rebates (shown in the app: "Energize Delaware") and
 --     the owner's choices. The owner writes it, the office reads it; a crew does not (the policies
 --     app_settings has had since 20261020000001), and neither does an estimator: one policy more on
 --     app_settings (app_settings_rebate_revenue_read, restrictive) keeps this one row to the owner and
 --     the office. Every other setting is read as before.
 --
--- Owner and office only, as the sold price is: a crew and an estimator read none of the three views
--- nor the setting, the public nothing. No crew view changes (crew_serviceminder_scope_view, crew_job_view,
+-- Owner and office only, as the sold price is: a crew and an estimator read nothing through the three
+-- functions nor the setting, the public nothing. No crew view changes (crew_serviceminder_scope_view, crew_job_view,
 -- crew_signed_quote_view): crews read the customer's prices, rebates as lines that take money off and
 -- the customer's total, as before, never the business's revenue.
 --
 -- Additive and idempotent: one setting row (only when there is none), one policy on app_settings that
--- touches that row alone, two functions and five new views. Nothing else that exists is made again or
+-- touches that row alone, and six new functions. Nothing else that exists is made again or
 -- altered: no table, no view production has, no row of any proposal, quote, appointment, job or
 -- booking, no trigger. So the code on main works the same with this applied (it reads no such
 -- setting), and every earlier migration still runs again as it did. Running it twice changes nothing.
@@ -113,27 +130,39 @@ revoke all on function serviceminder_part_key(text) from public, anon;
 grant execute on function serviceminder_part_key(text) to authenticated, service_role;
 
 -- The rule, when the owner has not chosen: a part with "rebate" in its name is paid by the program;
--- the part named "Sales" (a bonus, a coupon) and every other part is the business's own discount.
+-- the part named "Sales" (a bonus, a coupon), a part whose name says it is a fee (the word "fee" or
+-- "fees": a "Rebate Paperwork Fee" is a charge of the business's) and every other part is the
+-- business's own.
 create or replace function serviceminder_rebate_default(p_part_key text) returns text
 language sql immutable as $$
-  select case when p_part_key <> 'sales' and p_part_key like '%rebate%' then 'program' else 'own' end
+  select case when p_part_key <> 'sales' and p_part_key like '%rebate%' and p_part_key !~ '\mfees?\M' then 'program' else 'own' end
 $$;
 comment on function serviceminder_rebate_default(text) is
-  'Who pays for a line that takes money off under this part (serviceminder_part_key) when the owner has not chosen: program (its name has "rebate" in it and it is not "Sales") or own (the business''s own discount).';
+  'Who pays for a line under this part (serviceminder_part_key) when the owner has not chosen: program (its name has "rebate" in it, it is not "Sales" and its name does not say it is a fee: the word "fee" or "fees") or own (the business''s own: a discount, a fee).';
 revoke all on function serviceminder_rebate_default(text) from public, anon;
 grant execute on function serviceminder_rebate_default(text) to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
--- How each counted proposal line that moves money reads for revenue: the one place the rule lives.
+-- How each counted line of the proposals asked for (p_proposals; null: every proposal) that moves
+-- money reads for revenue: the one place the rule lives.
 -- reads_as: program (a rebate the program pays the business: amount, positive), reversal (a line that
 -- takes a rebate back: amount, negative), own (the business's own discount: amount, positive), null
--- (work, a fee, a line under a part of work on a change order: nothing). family: what the proposal
--- hangs on, followed up through change orders and bundles (itself when it hangs on nothing).
--- A change order's lines are read with the proposals it is read with: its family, and everything in
--- scope on a job it is listed on (the job's other proposal, its bundles, every change order of them).
--- For the views below and the server only.
+-- (work, a fee, a line under a part of work on a change order: nothing).
+-- asks: a change order's line that adds money under a part with "rebate" in its name that neither
+-- holds money alone nor is priced as work among the proposals it is read with: the owner's choice
+-- for the part says whether it takes a rebate back or is a fee (the owner's list shows such parts).
+-- A change order's lines are read with the proposals it is read with: its family (what it hangs on,
+-- followed up through change orders and bundles, and everything else that hangs on that) and
+-- everything in scope on a job it is listed on (the job's other proposal, its bundles, every change
+-- order of them). Only change orders are read with other proposals: any other proposal's lines read
+-- by themselves. So the lines read are those of the proposals asked for, of what their change orders
+-- are read with, and of what those change orders are read with in turn: never every line Koala holds
+-- to answer for one job.
+-- part_name is the name as ServiceMinder wrote it. For the functions below only.
 -- -----------------------------------------------------------------------------
-create or replace view serviceminder_rebate_line_reads as
+create or replace function serviceminder_rebate_line_reads(p_proposals bigint[])
+returns table (proposal_id bigint, line_no integer, part_key text, part_name text, line_total numeric, paid_by text, reads_as text, amount numeric, asks boolean)
+language sql stable set search_path = public, pg_temp set jit = off as $$
 with recursive up(id, at, depth) as (
   -- What a proposal hangs on, followed up: the proposal a change order changes, the proposal a
   -- bundled one is bundled with (a change order of a change order, a change order of a bundle).
@@ -153,185 +182,260 @@ with recursive up(id, at, depth) as (
   -- Each live job's proposals (serviceminder_job_tree), read once for the two uses below.
   select x.job_id, x.proposal_id, x.in_scope, x.overruled from serviceminder_job_tree x
 ), peer as (
-  -- The proposals a proposal is read with (itself among them): its family, and everything in scope on
-  -- a job it is listed on. A job's two proposals are two families: the office's "Also accepted" one
-  -- and ServiceMinder's own, each with its bundles and change orders.
-  select a.id, b.id as peer from fam a join fam b on b.family = a.family
+  -- The proposals each change order is read with (itself among them): its family, and everything in
+  -- scope on a job it is listed on. A job's two proposals are two families: the office's "Also
+  -- accepted" one and ServiceMinder's own, each with its bundles and change orders.
+  select a.id, b.id as peer from fam a join fam b on b.family = a.family where a.change_order
   union
-  select a.proposal_id, b.proposal_id from tree a join tree b on b.job_id = a.job_id
-   where not a.overruled and b.in_scope
+  select a.proposal_id, b.proposal_id
+    from tree a join fam f on f.id = a.proposal_id join tree b on b.job_id = a.job_id
+   where f.change_order and not a.overruled and b.in_scope
+), want as (
+  select f.id from fam f where p_proposals is null or f.id = any(p_proposals)
+), near as (
+  -- The proposals asked for, and what their change orders are read with.
+  select w.id from want w
+  union
+  select e.peer from peer e join want w on w.id = e.id
+), pe as (
+  -- What each change order among those is read with. ("is true" here and below: Postgres then looks
+  -- each row up in a hash table of the ids, however many rows it expects; without it, it may plan to
+  -- walk the whole list of ids for every row, which takes seconds once there are thousands.)
+  select e.id, e.peer from peer e where (e.id in (select n.id from near n)) is true
+), far as (
+  select n.id from near n
+  union
+  select e.peer from pe e
 ), s as (
   select coalesce((select a.value -> 'parts' from app_settings a where a.key = 'rebate_revenue' and jsonb_typeof(a.value -> 'parts') = 'object'), '{}'::jsonb) as parts
 ), l as (
-  select l.proposal_id, l.line_no, l.line_total, f.family, f.change_order,
-         regexp_replace(btrim(l.part_name), '\s+', ' ', 'g') as part_name,
-         serviceminder_part_key(l.part_name) as part_key,
-         serviceminder_part_key(l.description) as words_key
-    from serviceminder_proposal_lines l
-    join fam f on f.id = l.proposal_id
-   where l.counted and l.line_total is not null and l.line_total <> 0 and serviceminder_part_key(l.part_name) <> ''
+  -- Their counted lines that move money, found by proposal (never a read of every line Koala holds
+  -- to answer for a few), each part's name worked out once.
+  select q.*
+    from (
+      select l.proposal_id, l.line_no, l.line_total, p.change_order_for is not null as change_order, l.part_name, l.description,
+             serviceminder_part_key(l.part_name) as part_key
+        from serviceminder_proposal_lines l
+        join serviceminder_proposals p on p.id = l.proposal_id
+       where l.proposal_id = any (coalesce((select array_agg(x.id) from far x), '{}'::bigint[]))
+         and l.counted and l.line_total is not null and l.line_total <> 0
+      offset 0
+    ) q
+   where q.part_key <> ''
 ), pp as (
-  -- Each part on each proposal: what its lines add up to, and whether any adds money or takes money off.
+  -- Each part on each proposal a change order is read with: what its lines add up to, and whether any
+  -- adds money or takes money off.
   select l.change_order, l.proposal_id, l.part_key,
          sum(l.line_total) as total, bool_or(l.line_total > 0) as adds, bool_or(l.line_total < 0) as takes
-    from l group by l.change_order, l.proposal_id, l.part_key
+    from l
+   where (l.proposal_id in (select e.peer from pe e)) is true
+   group by l.change_order, l.proposal_id, l.part_key
 ), pk as (
-  -- Each part among the proposals a proposal is read with (the proposal itself too):
+  -- Each part among the proposals a change order is read with (the change order itself too):
   --   priced   one that is no change order prices it as work: its lines under the part add up to
   --            money added (work with a promotion under it is still work; a rebate with a line
   --            correcting it is not);
   --   added    one that is no change order has a line that adds money under it (for "Sales", which
   --            holds work and money side by side);
+  --   taken    one that is no change order has a line that takes money off under it;
   --   money    the part holds money alone there, never work (a rebate, an incentive): none that is no
   --            change order prices it as work, and one has it taking money off on the whole (the
   --            rebate, and a line correcting it); or none that is no change order has a line under it
   --            at all, and the change order written first with a line under it (ServiceMinder numbers
   --            proposals as they are written: the lowest Id) has it taking money off on the whole (a
   --            rebate given on a change order; work or a fee a change order adds is no such part).
-  select k.id, k.part_key, k.priced, k.added,
+  select k.id, k.part_key, k.priced, k.added, k.taken,
          not k.priced and (k.rebate_only or coalesce(k.first_change_order_takes, false)) as money
     from (
       select e.id, pp.part_key,
              bool_or(not pp.change_order and pp.total > 0) as priced,
              bool_or(not pp.change_order and pp.adds) as added,
+             bool_or(not pp.change_order and pp.takes) as taken,
              bool_or(not pp.change_order and pp.takes and pp.total <= 0) as rebate_only,
              (array_agg(pp.takes and pp.total <= 0 order by pp.proposal_id) filter (where pp.change_order))[1] as first_change_order_takes
-        from peer e join pp on pp.proposal_id = e.peer
+        from pe e join pp on pp.proposal_id = e.peer
        group by e.id, pp.part_key
     ) k
-), r as (
-  -- named: the rule itself calls the part a rebate (its name says so). Any other part the program
-  -- pays is one the owner chose: a part that can hold work and rebates side by side, as "Sales" does.
+), gv as (
+  -- The change orders read with a rebate given: among the proposals one is read with, a part the
+  -- program pays has a line that takes money off on one that is no change order, or holds money alone.
+  select distinct k.id
+    from pk k cross join s
+   where coalesce(case when s.parts ->> k.part_key in ('program', 'own') then s.parts ->> k.part_key end, serviceminder_rebate_default(k.part_key)) = 'program'
+     and (k.taken or k.money)
+), a as (
+  -- Each line with who pays for its part: the owner's choice, else the rule.
+  -- named: the part's name says it is a rebate ("rebate" in it, and not the part named "Sales").
+  -- Any other part the program pays is one the owner chose: a part that can hold work and rebates
+  -- side by side, as "Sales" does.
   select l.*,
          coalesce(case when s.parts ->> l.part_key in ('program', 'own') then s.parts ->> l.part_key end, serviceminder_rebate_default(l.part_key)) as paid_by,
-         serviceminder_rebate_default(l.part_key) = 'program' as named
+         l.part_key <> 'sales' and l.part_key like '%rebate%' as named
     from l cross join s
+), r as (
+  -- The lines of the change orders: those asked for, and those they are read with.
+  select a.* from a where a.change_order and (a.proposal_id in (select n.id from near n)) is true
 ), fit as (
   -- A change order's line that adds money under a part the owner chose (or "Sales") and fits a line
   -- that takes money off under that part on a proposal it is read with that is no change order: the
   -- same amount, or the same words.
   select distinct r.proposal_id, r.line_no
     from r
-    join peer e on e.id = r.proposal_id
+    join pe e on e.id = r.proposal_id
     join l x on x.proposal_id = e.peer and x.part_key = r.part_key
-   where r.change_order and r.line_total > 0 and r.paid_by = 'program' and not r.named
+   where r.line_total > 0 and r.paid_by = 'program' and not r.named
      and not x.change_order and x.line_total < 0
-     and (x.line_total = -r.line_total or (r.words_key <> '' and x.words_key = r.words_key))
+     and (x.line_total = -r.line_total
+          or (serviceminder_part_key(r.description) <> '' and serviceminder_part_key(x.description) = serviceminder_part_key(r.description)))
 ), v as (
   select r.*, pk.priced, pk.added, pk.money,
-         -- A change order's line that adds money back under a part the program pays: a rebate taken
-         -- back only when there is a rebate to take back.
+         -- A line that adds money back under a part the program pays: a rebate taken back only when
+         -- there is a rebate to take back.
          --   * Under "Sales": it fits a Sales line that takes money off on a proposal it is read with
          --     that is no change order (the same amount, or the same words). Any other is Sales work.
          --   * Under a part named a rebate: the part holds money alone among the proposals it is read
-         --     with (the rebate given, here or there). Else it is a fee or work added.
+         --     with (the rebate given under this part, here or there); or a rebate was given among
+         --     them under any part the program pays, and none that is no change order prices this
+         --     part as work (a rebate taken back under another part than the one that gave it).
          --   * Under a part the owner chose: the part holds money alone there (an incentive), or the
          --     line fits a line that takes money off under that part on one of them that is no change
          --     order (a utility rebate written under a part of work). Any other is work added.
-         r.change_order and r.line_total > 0 and r.paid_by = 'program'
+         coalesce(r.line_total > 0 and r.paid_by = 'program'
            and case when r.part_key = 'sales' then fit.proposal_id is not null
-                    when r.named then pk.money
+                    when r.named then pk.money or (not pk.priced and gv.id is not null)
                     else pk.money or fit.proposal_id is not null
-               end as takes_back
+               end, false) as takes_back,
+         -- The owner's choice for the part decides this line: it adds money on a change order under a
+         -- part named a rebate that neither holds money alone nor is priced as work there.
+         coalesce(r.line_total > 0 and r.named and not pk.priced and not pk.money, false) as asks
     from r
     join pk on pk.id = r.proposal_id and pk.part_key = r.part_key
+    left join gv on gv.id = r.proposal_id
     left join fit on fit.proposal_id = r.proposal_id and fit.line_no = r.line_no
 ), cw as (
   -- The change orders that add work under a part: a line that adds money and takes no rebate back.
-  select distinct v.proposal_id, v.part_key from v where v.change_order and v.line_total > 0 and not v.takes_back
+  select distinct v.proposal_id, v.part_key from v where v.line_total > 0 and not v.takes_back
 ), cwk as (
-  -- Each part another change order read with the proposal adds work under.
-  select distinct e.id, cw.part_key from peer e join cw on cw.proposal_id = e.peer where e.peer <> e.id
+  -- Each part another change order read with the change order adds work under.
+  select distinct e.id, cw.part_key from pe e join cw on cw.proposal_id = e.peer where e.peer <> e.id
 ), w as (
-  select v.*, own.total as own_total, own.takes as own_takes,
-         -- On a change order, under a part of work, whatever the owner chose: among the other
-         -- proposals it is read with, one that is no change order prices the part as work, or, unless
-         -- the part holds money alone there, a change order adds work under it. "Sales", which holds
-         -- work and money side by side: one that is no change order has a Sales line that adds money,
-         -- or a change order adds Sales work.
-         v.change_order and case when v.part_key = 'sales' then v.added or cwk.id is not null
-                                 else v.priced or (not v.money and cwk.id is not null) end as under_work
+  select v.*,
+         -- Under a part of work, whatever the owner chose: among the other proposals it is read with,
+         -- one that is no change order prices the part as work, or, unless the part holds money alone
+         -- there, a change order adds work under it. "Sales", which holds work and money side by
+         -- side: one that is no change order has a Sales line that adds money, or a change order adds
+         -- Sales work.
+         case when v.part_key = 'sales' then v.added or cwk.id is not null
+              else v.priced or (not v.money and cwk.id is not null) end as under_work
     from v
-    join pp own on own.proposal_id = v.proposal_id and own.part_key = v.part_key
     left join cwk on cwk.id = v.proposal_id and cwk.part_key = v.part_key
+   where (v.proposal_id in (select t.id from want t)) is true
+), o as (
+  -- The lines of the proposals asked for that are no change order.
+  select a.* from a where not a.change_order and (a.proposal_id in (select t.id from want t)) is true
+), ob as (
+  -- On a proposal that is no change order, each part the program pays (never "Sales": Sales work)
+  -- that takes money off there on the whole and has a line that adds money back.
+  select o.proposal_id, o.part_key
+    from o
+   where o.paid_by = 'program' and o.part_key <> 'sales'
+   group by o.proposal_id, o.part_key
+  having bool_or(o.line_total > 0) and bool_or(o.line_total < 0) and sum(o.line_total) <= 0
 )
+-- A change order's lines.
 select w.proposal_id, w.line_no, w.part_key, w.part_name, w.line_total, w.paid_by,
-       case -- A change order's line that takes money off: work taken off or a price cut under a part of
-            -- work (nothing); else a rebate or a discount, as the part is paid.
-            when w.change_order and w.line_total < 0 then case when not w.under_work then w.paid_by end
-            -- A change order's line that adds money: a rebate taken back, else work or a fee.
-            when w.change_order then case when w.takes_back then 'reversal' end
-            -- Any other proposal: a line that takes money off is a rebate or a discount, as the part is
-            -- paid; a line that adds money back under a part the program pays is a rebate taken back
-            -- when that part takes money off there on the whole (never under "Sales": Sales work).
-            when w.line_total < 0 then w.paid_by
-            when w.paid_by = 'program' and w.part_key <> 'sales' and w.own_takes and w.own_total <= 0 then 'reversal'
+       case -- A line that takes money off: work taken off or a price cut under a part of work
+            -- (nothing); else a rebate or a discount, as the part is paid.
+            when w.line_total < 0 then case when not w.under_work then w.paid_by end
+            -- A line that adds money: a rebate taken back, else work or a fee.
+            when w.takes_back then 'reversal'
        end as reads_as,
        -w.line_total as amount,
-       w.family
-  from w;
-comment on view serviceminder_rebate_line_reads is
-  'How each counted ServiceMinder proposal line that moves money reads for revenue (the one place the rule lives): program (a rebate the program pays the business: a line that takes money off whose part is one the owner said the program pays, app_settings rebate_revenue, else one with "rebate" in its name that is not "Sales"), reversal (a line that adds money back under such a part: the rebate taken back), own (any other line that takes money off: the business''s own discount), null (nothing: work, a fee). A change order''s lines are read with the proposals it is read with (its family, and everything in scope on a job it is listed on). A part holds money alone among those proposals, never work, when none that is no change order prices it as work (its lines under the part add up to money added) and one has it taking money off on the whole, or, when none that is no change order has a line under it, when the change order written first with a line under it (the lowest Id) has it taking money off on the whole. A change order''s line that takes money off under a part of work is nothing, whatever the owner chose (a take-off or a price cut, never a rebate): a part of work is one that another of those proposals prices as work (one that is no change order; under "Sales": a Sales line that adds money) or, unless the part holds money alone, that another change order adds work under. Its line that adds money is a reversal only when there is a rebate to take back: under a part with "rebate" in its name, when the part holds money alone there; under a part the owner chose, when the part holds money alone there or the line fits a line that takes money off under that part on one of them that is no change order (the same amount or the same words); under "Sales", only when it fits so; any other is work or a fee added. On a proposal that is no change order, a line that adds money back under a part the program pays is a reversal when that part takes money off there on the whole. amount: the line''s total with its sign turned (what the program pays; negative for a reversal). family: what the proposal hangs on, followed up through change orders and bundles; itself when it hangs on nothing. For the views below and the server only.';
-revoke all on table serviceminder_rebate_line_reads from public, anon, authenticated;
+       w.asks
+  from w
+union all
+-- Any other proposal's lines, read by themselves: a line that takes money off is a rebate or a
+-- discount, as the part is paid; a line that adds money back under a part the program pays is a
+-- rebate taken back when that part takes money off there on the whole (never under "Sales").
+select o.proposal_id, o.line_no, o.part_key, o.part_name, o.line_total, o.paid_by,
+       case when o.line_total < 0 then o.paid_by when ob.proposal_id is not null then 'reversal' end as reads_as,
+       -o.line_total as amount,
+       false as asks
+  from o
+  left join ob on ob.proposal_id = o.proposal_id and ob.part_key = o.part_key
+$$;
+comment on function serviceminder_rebate_line_reads(bigint[]) is
+  'How each counted line that moves money, of the ServiceMinder proposals asked for (null: every proposal), reads for revenue (the one place the rule lives): program (a rebate the program pays the business: a line that takes money off whose part is one the owner said the program pays, app_settings rebate_revenue, else one with "rebate" in its name that is not "Sales" and does not say it is a fee), reversal (a line that adds money back under such a part: the rebate taken back), own (any other line that takes money off: the business''s own discount), null (nothing: work, a fee). A change order''s lines are read with the proposals it is read with (its family, and everything in scope on a job it is listed on); any other proposal''s by themselves. A part holds money alone among those proposals, never work, when none that is no change order prices it as work (its lines under the part add up to money added) and one has it taking money off on the whole, or, when none that is no change order has a line under it, when the change order written first with a line under it (the lowest Id) has it taking money off on the whole. A change order''s line that takes money off under a part of work is nothing, whatever the owner chose (a take-off or a price cut, never a rebate): a part of work is one that another of those proposals prices as work (one that is no change order; under "Sales": a Sales line that adds money) or, unless the part holds money alone, that another change order adds work under. Its line that adds money is a reversal only when there is a rebate to take back: under a part with "rebate" in its name that the program pays, when the part holds money alone there, or when a rebate was given among them under any part the program pays and none that is no change order prices this part as work; under any other part the owner chose, when the part holds money alone there or the line fits a line that takes money off under that part on one of them that is no change order (the same amount or the same words); under "Sales", only when it fits so; any other is work or a fee added. On a proposal that is no change order, a line that adds money back under a part the program pays is a reversal when that part takes money off there on the whole. amount: the line''s total with its sign turned (what the program pays; negative for a reversal). asks: a change order''s line that adds money under a part with "rebate" in its name that neither holds money alone nor is priced as work there (the owner''s choice for the part decides it). part_name: as ServiceMinder wrote it. Reads the lines of the proposals asked for and of the proposals their change orders are read with, with jit off (a plan this size otherwise takes many seconds to compile). For the functions below only.';
+revoke all on function serviceminder_rebate_line_reads(bigint[]) from public, anon, authenticated;
+grant execute on function serviceminder_rebate_line_reads(bigint[]) to service_role;
 
--- What the program pays the business for each proposal (a change order with a rebate reversed: negative).
-create or replace view serviceminder_proposal_rebates as
-select r.proposal_id, sum(r.amount) as program
-  from serviceminder_rebate_line_reads r
- where r.reads_as in ('program', 'reversal')
- group by r.proposal_id;
-comment on view serviceminder_proposal_rebates is
-  'What the rebate program pays the business for each ServiceMinder proposal by its own lines: its rebate lines less the rebates it takes back (serviceminder_rebate_line_reads; below zero for a change order that takes a rebate back). Only proposals with such a line. For serviceminder_job_revenue and the server only.';
-revoke all on table serviceminder_proposal_rebates from public, anon, authenticated;
-
--- What the owner and the office read: the lines, for the job page's tags.
-create or replace view serviceminder_rebate_lines with (security_barrier = true) as
-select r.proposal_id, r.line_no, r.reads_as, r.amount
-  from serviceminder_rebate_line_reads r
- where r.reads_as is not null
-   and (current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew')));
-comment on view serviceminder_rebate_lines is
-  'Each ServiceMinder proposal line that reads as a rebate the program pays the business (program), a rebate a change order takes back (reversal) or the business''s own discount (own), with its amount (what the program pays; negative for a reversal). Owner and office only. Read only.';
-revoke all on table serviceminder_rebate_lines from public, anon, authenticated;
-grant select on table serviceminder_rebate_lines to authenticated;
+-- What the owner and the office read: the lines of the proposals asked for, for the job page's tags.
+-- As the owner of the function (the tables under it are the server's), so it says itself who reads:
+-- the owner and the office; anyone else signed in gets no row (current_setting('role') is the role
+-- the API set: anon, authenticated or service_role; 'none' for the server's own connection).
+create or replace function serviceminder_rebate_lines(p_proposals bigint[])
+returns table (proposal_id bigint, line_no integer, reads_as text, amount numeric)
+language sql stable security definer set search_path = public, pg_temp set jit = off as $$
+  select r.proposal_id, r.line_no, r.reads_as, r.amount
+    from serviceminder_rebate_line_reads(
+           case when coalesce(current_setting('role', true), 'none') not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'))
+                then coalesce(p_proposals, '{}'::bigint[]) else '{}'::bigint[] end) r
+   where r.reads_as is not null
+$$;
+comment on function serviceminder_rebate_lines(bigint[]) is
+  'Each line of the ServiceMinder proposals asked for that reads as a rebate the program pays the business (program), a rebate a change order takes back (reversal) or the business''s own discount (own), with its amount (what the program pays; negative for a reversal). Owner and office only: no row for anyone else. Read only.';
+revoke all on function serviceminder_rebate_lines(bigint[]) from public, anon, authenticated;
+grant execute on function serviceminder_rebate_lines(bigint[]) to authenticated, service_role;
 
 -- The owner's list (Admin > Rebate programs): each rebate or discount part seen on a line that takes
 -- money off, once however it is spelled (its most usual spelling), on how many proposals, the rule's
--- answer, the owner's choice (null: none) and what holds.
-create or replace view serviceminder_rebate_parts with (security_barrier = true) as
+-- answer, the owner's choice (null: none) and what holds. And each part with "rebate" in its name
+-- that no line takes money off under but a change order adds money under (adds_only; proposals: how
+-- many change orders): its choice says whether such a line takes a rebate back (program) or is a fee
+-- the business charges (own).
+create or replace function serviceminder_rebate_parts()
+returns table (part_key text, name text, proposals integer, default_paid_by text, choice text, paid_by text, adds_only boolean)
+language sql stable security definer set search_path = public, pg_temp set jit = off as $$
 with s as (
   select coalesce((select a.value -> 'parts' from app_settings a where a.key = 'rebate_revenue' and jsonb_typeof(a.value -> 'parts') = 'object'), '{}'::jsonb) as parts
-), n as (
-  select r.part_key, r.part_name, count(*) as lines
-    from serviceminder_rebate_line_reads r
-   where r.reads_as in ('program', 'own')
-   group by r.part_key, r.part_name
+), x as (
+  select r.part_key, regexp_replace(btrim(r.part_name), '\s+', ' ', 'g') as part_name, r.proposal_id,
+         coalesce(r.reads_as in ('program', 'own'), false) as takes
+    from serviceminder_rebate_line_reads(
+           case when coalesce(current_setting('role', true), 'none') not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'))
+                then null::bigint[] else '{}'::bigint[] end) r
+   where r.reads_as in ('program', 'own') or r.asks
 ), p as (
-  select r.part_key, count(distinct r.proposal_id)::int as proposals
-    from serviceminder_rebate_line_reads r
-   where r.reads_as in ('program', 'own')
-   group by r.part_key
+  select x.part_key, bool_or(x.takes) as takes from x group by x.part_key
+), y as (
+  -- The lines a part is listed for: those that take money off; with none, those a change order adds.
+  select x.part_key, x.part_name, x.proposal_id from x join p on p.part_key = x.part_key where x.takes = p.takes
+), n as (
+  select y.part_key, y.part_name, count(*) as lines from y group by y.part_key, y.part_name
+), c as (
+  select y.part_key, count(distinct y.proposal_id)::int as proposals from y group by y.part_key
 )
 select p.part_key,
        (select (array_agg(n.part_name order by n.lines desc, n.part_name collate "C"))[1] from n where n.part_key = p.part_key) as name,
-       p.proposals,
+       c.proposals,
        serviceminder_rebate_default(p.part_key) as default_paid_by,
        case when s.parts ->> p.part_key in ('program', 'own') then s.parts ->> p.part_key end as choice,
-       coalesce(case when s.parts ->> p.part_key in ('program', 'own') then s.parts ->> p.part_key end, serviceminder_rebate_default(p.part_key)) as paid_by
-  from p cross join s
- where current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'));
-comment on view serviceminder_rebate_parts is
-  'Each rebate or discount part Koala has seen on a ServiceMinder proposal line that takes money off (never a part of work a change order took off or reduced): its name as the choices are kept by (part_key), its most usual spelling, on how many proposals, the rule''s answer (default_paid_by: program or own), the owner''s saved choice (choice, null when none) and what holds (paid_by). Owner and office only. Read only.';
-revoke all on table serviceminder_rebate_parts from public, anon, authenticated;
-grant select on table serviceminder_rebate_parts to authenticated;
+       coalesce(case when s.parts ->> p.part_key in ('program', 'own') then s.parts ->> p.part_key end, serviceminder_rebate_default(p.part_key)) as paid_by,
+       not p.takes as adds_only
+  from p join c on c.part_key = p.part_key cross join s
+$$;
+comment on function serviceminder_rebate_parts() is
+  'Each rebate or discount part Koala has seen on a ServiceMinder proposal line that takes money off (never a part of work a change order took off or reduced), and each part with "rebate" in its name that no line takes money off under but a change order adds money under (adds_only: its choice says whether such a line takes a rebate back, program, or is a fee the business charges, own): its name as the choices are kept by (part_key), its most usual spelling, on how many proposals, the rule''s answer (default_paid_by: program or own), the owner''s saved choice (choice, null when none) and what holds (paid_by). Owner and office only: no row for anyone else. Read only.';
+revoke all on function serviceminder_rebate_parts() from public, anon, authenticated;
+grant execute on function serviceminder_rebate_parts() to authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
--- What each live job sold in ServiceMinder earns, one row a job, for the Jobs list and the job page:
--- the sold price as serviceminder_job_summary has it (sold_total: what the customer pays; read from
--- that view itself, so the two never differ), what the rebate program pays the business for the
--- proposals whose totals make that price (program_rebates), the sales tax in it (sales_tax) and the
--- revenue (sold_total + program_rebates - sales_tax). The three are null exactly when sold_total is:
--- being read, not known, none counted.
+-- What each live job asked for (p_jobs) that is sold in ServiceMinder earns, one row a job, for the
+-- Jobs list and the job page: the sold price as serviceminder_job_summary has it (sold_total: what
+-- the customer pays; read from that view itself, so the two never differ), what the rebate program
+-- pays the business for the proposals whose totals make that price (program_rebates), the sales tax
+-- in it (sales_tax) and the revenue (sold_total + program_rebates - sales_tax). The three are null
+-- exactly when sold_total is: being read, not known, none counted.
 -- What the program pays is never below zero for everything counted on a job together: the proposal,
 -- its bundled proposals, the office's other proposal and all their change orders (a rebate taken back
 -- that was never given takes nothing back; a rebate one of them gives and another takes back comes
@@ -339,34 +443,54 @@ grant select on table serviceminder_rebate_parts to authenticated;
 -- another (a change order ServiceMinder booked an install of its own from, on an earlier day), the
 -- two jobs are read together: the rebate it takes back comes off on its own job, where its take-off
 -- is counted too. That job's amount is below zero, by no more than the other job gives, and the two
--- jobs together give what the same proposals give on one job.
--- A view of its own, beside the summary: no view production has is made again (Postgres lets no
--- older file take a column back off a view, and 20261210000001 stays runnable as it is).
+-- jobs together give what the same proposals give on one job. So the jobs read are those asked for
+-- and the jobs read together with them, never every job.
+-- A function of its own, beside the summary: no view production has is made again (Postgres lets no
+-- older file take a column back off a view, and 20261210000001 stays runnable as it is). Owner and
+-- office only, as serviceminder_rebate_lines above.
 -- -----------------------------------------------------------------------------
-create or replace view serviceminder_job_revenue with (security_barrier = true) as
-with recursive tree as materialized (
+create or replace function serviceminder_job_revenue(p_jobs uuid[])
+returns table (job_id uuid, sold_total numeric, program_rebates numeric, sales_tax numeric, revenue numeric)
+language sql stable security definer set search_path = public, pg_temp set jit = off as $$
+with recursive sm as materialized (
+  -- The jobs asked for, as the summary has them.
+  select s.job_id, s.sold_total
+    from serviceminder_job_summary s
+   where s.job_id = any(p_jobs)
+     and (coalesce(current_setting('role', true), 'none') not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew')))
+), tree as materialized (
   -- Each live job's proposals (serviceminder_job_tree), read once for every use below.
   select x.job_id, x.proposal_id, x.in_total, x.total, x.counted_on from serviceminder_job_tree x
-), c as (
-  -- The proposals whose totals make a sold price: counted on the job, each once, their lines read.
-  select x.job_id, x.proposal_id from tree x where x.in_total and x.total is not null
-), g as (
-  -- What the program pays for everything counted on each job together (below zero: more taken back
-  -- than given there).
-  select c.job_id, sum(pr.program) as part
-    from c join serviceminder_proposal_rebates pr on pr.proposal_id = c.proposal_id
-   group by c.job_id
 ), e as (
   -- Jobs read together: a proposal that hangs on one is counted on the other.
   select x.job_id as a, x.counted_on as b from tree x where x.counted_on is not null
   union
   select x.counted_on, x.job_id from tree x where x.counted_on is not null
 ), reach(job_id, other) as (
-  select g.job_id, g.job_id from g
+  select sm.job_id, sm.job_id from sm
   union
   select reach.job_id, e.b from reach join e on e.a = reach.other
 ), k as (
   select reach.job_id, min(reach.other::text) as together from reach group by reach.job_id
+), kk as (
+  -- Every job read (those asked for and the jobs read together with them), with the jobs it is read with.
+  select distinct reach.other as job_id, k.together from reach join k on k.job_id = reach.job_id
+), c as (
+  -- The proposals whose totals make a sold price: counted on the job, each once, their lines read.
+  select x.job_id, x.proposal_id from tree x join kk on kk.job_id = x.job_id where x.in_total and x.total is not null
+), pr as (
+  -- What the program pays for each of those proposals by its own lines (a change order with a rebate
+  -- reversed: negative).
+  select r.proposal_id, sum(r.amount) as program
+    from serviceminder_rebate_line_reads(coalesce((select array_agg(distinct c.proposal_id) from c), '{}'::bigint[])) r
+   where r.reads_as in ('program', 'reversal')
+   group by r.proposal_id
+), g as (
+  -- What the program pays for everything counted on each job together (below zero: more taken back
+  -- than given there).
+  select c.job_id, sum(pr.program) as part
+    from c join pr on pr.proposal_id = c.proposal_id
+   group by c.job_id
 ), h as (
   -- Never below zero for the jobs read together: what a job takes back is held to what the others
   -- give (job by job, in a fixed order, when more than one takes back). A job read alone: never
@@ -374,12 +498,12 @@ with recursive tree as materialized (
   select g.job_id,
          case when g.part >= 0 then g.part
               else -least(-g.part,
-                          greatest(coalesce(sum(g.part) filter (where g.part > 0) over (partition by k.together), 0)
+                          greatest(coalesce(sum(g.part) filter (where g.part > 0) over (partition by kk.together), 0)
                                    - coalesce(sum(-g.part) filter (where g.part < 0)
-                                                over (partition by k.together order by g.job_id rows between unbounded preceding and 1 preceding), 0),
+                                                over (partition by kk.together order by g.job_id rows between unbounded preceding and 1 preceding), 0),
                                    0))
          end as program
-    from g join k on k.job_id = g.job_id
+    from g join kk on kk.job_id = g.job_id
 ), t as (
   select c.job_id, coalesce(sum(p.tax), 0) as tax
     from c join serviceminder_proposals p on p.id = c.proposal_id
@@ -390,11 +514,11 @@ select s.job_id,
        case when s.sold_total is not null then coalesce(h.program, 0)::numeric(12,2) end as program_rebates,
        case when s.sold_total is not null then coalesce(t.tax, 0)::numeric(12,2) end as sales_tax,
        (s.sold_total + coalesce(h.program, 0) - coalesce(t.tax, 0))::numeric(12,2) as revenue
-  from serviceminder_job_summary s
+  from sm s
   left join h on h.job_id = s.job_id
   left join t on t.job_id = s.job_id
- where current_user not in ('anon', 'authenticated') or (has_role('owner', 'office') and not has_role('crew'));
-comment on view serviceminder_job_revenue is
-  'What each live booked job sold in ServiceMinder earns, one row a job: the sold price, what the customer pays (sold_total, as serviceminder_job_summary has it), the rebates the rebate program pays the business for the proposals whose totals make that price (program_rebates: serviceminder_rebate_line_reads; never below zero for everything counted on the job together, so below zero only on the job of a change order that takes back a rebate counted on another job, and by no more than that job gives), the sales tax in the price (sales_tax) and the revenue (sold_total + program_rebates - sales_tax); the three null exactly when sold_total is. With a counted proposal whose lines ServiceMinder refused (serviceminder_job_summary.lines_refused), each is only the part Koala knows. Owner and office only. Read only.';
-revoke all on table serviceminder_job_revenue from public, anon, authenticated;
-grant select on table serviceminder_job_revenue to authenticated;
+$$;
+comment on function serviceminder_job_revenue(uuid[]) is
+  'What each live booked job asked for that is sold in ServiceMinder earns, one row a job: the sold price, what the customer pays (sold_total, as serviceminder_job_summary has it), the rebates the rebate program pays the business for the proposals whose totals make that price (program_rebates: serviceminder_rebate_line_reads; never below zero for everything counted on the job together, so below zero only on the job of a change order that takes back a rebate counted on another job, and by no more than that job gives), the sales tax in the price (sales_tax) and the revenue (sold_total + program_rebates - sales_tax); the three null exactly when sold_total is. With a counted proposal whose lines ServiceMinder refused (serviceminder_job_summary.lines_refused), each is only the part Koala knows. Reads the proposals of the jobs asked for and of the jobs read together with them, with jit off. Owner and office only: no row for anyone else. Read only.';
+revoke all on function serviceminder_job_revenue(uuid[]) from public, anon, authenticated;
+grant execute on function serviceminder_job_revenue(uuid[]) to authenticated, service_role;

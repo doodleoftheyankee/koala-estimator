@@ -4,10 +4,16 @@
 // what the business earns on the job; a discount of the business's own is not. This card lists each
 // rebate or discount part Koala has seen on a line that takes money off (serviceminder_rebate_parts),
 // with one choice each: "The program pays us this" or "Our own discount". The rule's answer is chosen
-// until the owner says otherwise (a part with "rebate" in its name is paid by the program; the part
-// named "Sales" and every other part is the business's own discount). The owner also names who pays
-// the rebates, as the app shows it. The owner saves; the office reads (and sees a choice that differs
-// from the rule marked as the owner's, not its own). Never shown to a crew.
+// until the owner says otherwise (a part with "rebate" in its name is paid by the program, unless its
+// name says it is a fee; the part named "Sales" and every other part is the business's own discount).
+// The owner also names who pays the rebates, as the app shows it. The owner saves; the office reads
+// (and sees a choice that differs from the rule marked as the owner's, not its own). Never shown to
+// a crew.
+// A part with "rebate" in its name that no line takes money off under, but a change order adds money
+// under, is listed too ("Adds money on 2 change orders"): the line may be a rebate taken back under
+// a part of its own ("Rebate Reversal") or a fee the business charges ("Rebate Paperwork Fee"), and
+// only the owner can tell. Its choice reads "This takes a rebate back" or "This is a fee we charge"
+// (saved as program or own, like every row); a part whose name says it is a fee starts as a fee.
 // Each row is a part with lines that take money off, and says on how many proposals it does: a part
 // of work that once carried a promotion is listed too, and the choice is for those lines only.
 // The lines under the part named "Sales" are one row, "Sales lines (your own discounts)"; once the
@@ -38,7 +44,9 @@ function PartRow({ part, readOnly }: { part: RebatePart; readOnly: boolean }) {
       <legend className="float-left w-full">
         <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <span className="text-[17px] font-extrabold text-ink [overflow-wrap:anywhere]">{sales ? (part.paidBy === 'own' ? 'Sales lines (your own discounts)' : 'Sales lines') : part.name}</span>
-          <span className="text-[15px] font-medium text-ink-2">{`Takes money off on ${plural(part.proposals, 'proposal')}`}</span>
+          <span className="text-[15px] font-medium text-ink-2">
+            {part.addsOnly ? `Adds money on ${plural(part.proposals, 'change order')}` : `Takes money off on ${plural(part.proposals, 'proposal')}`}
+          </span>
           {part.choice !== null && part.choice !== part.defaultPaidBy ? (
             <Tag tone="info" wrap>
               {readOnly ? 'The owner’s choice' : 'Your choice'}
@@ -53,15 +61,20 @@ function PartRow({ part, readOnly }: { part: RebatePart; readOnly: boolean }) {
               : ''}
           </span>
         ) : null}
+        {part.addsOnly ? (
+          <span className="mt-0.5 block text-[15px] font-medium text-ink-2">
+            A change order adds money under this part. A rebate taken back comes off what the program pays you; a fee you charge does not.
+          </span>
+        ) : null}
       </legend>
       <div className="clear-both flex flex-col gap-2 pt-2 @xl:flex-row">
         <label className={CHOICE}>
           <input type="radio" name={field} value="program" defaultChecked={part.paidBy === 'program'} className="size-5 shrink-0 accent-[var(--ink)]" />
-          <span className="min-w-0">The program pays us this</span>
+          <span className="min-w-0">{part.addsOnly ? 'This takes a rebate back' : 'The program pays us this'}</span>
         </label>
         <label className={CHOICE}>
           <input type="radio" name={field} value="own" defaultChecked={part.paidBy === 'own'} className="size-5 shrink-0 accent-[var(--ink)]" />
-          <span className="min-w-0">Our own discount</span>
+          <span className="min-w-0">{part.addsOnly ? 'This is a fee we charge' : 'Our own discount'}</span>
         </label>
       </div>
     </fieldset>
@@ -96,6 +109,18 @@ export function RebateLinesCard({
       : payerKnown
         ? 'Tell it here which lines are which.'
         : 'This card is where you say which lines are which.';
+  // What the rows are, said for the kinds of row the card holds.
+  const takes = parts.some((p) => !p.addsOnly);
+  const adds = parts.some((p) => p.addsOnly);
+  const TAKES_ONLY = 'The choice is for those lines only, never for the work written under the same part.';
+  const ADDS = 'a part a change order adds money under: its choice says whether that line takes a rebate back or is a fee you charge.';
+  const rowsSay = !parts.length
+    ? null
+    : !adds
+      ? `Each row below is a part with lines that take money off. ${TAKES_ONLY}`
+      : takes
+        ? `Each row below that says “Takes money off” is a part with lines that take money off. ${TAKES_ONLY} A row that says “Adds money” is ${ADDS}`
+        : `Each row below is ${ADDS}`;
   return (
     <Card aria-labelledby="rebate-lines-title" className="@container space-y-4">
       <div data-testid="rebate-lines">
@@ -106,11 +131,7 @@ export function RebateLinesCard({
           The customer pays the proposal’s total after rebates. When the rebate program pays you the rebate later, that money is part of what you earn on the job. A discount of your own is
           not. Koala adds the rebates the program pays you to each job’s revenue on Jobs and on the job’s page.{whoSays ? ` ${whoSays}` : ''}
         </p>
-        {parts.length ? (
-          <p className="mt-1 text-[16px] font-medium text-ink-2">
-            Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.
-          </p>
-        ) : null}
+        {rowsSay ? <p className="mt-1 text-[16px] font-medium text-ink-2">{rowsSay}</p> : null}
       </div>
       {error ? <p className="text-[16px] font-semibold text-bad [overflow-wrap:anywhere]">{`The rebate lines did not load: ${error}`}</p> : null}
       {payerError !== null ? (
@@ -137,7 +158,7 @@ export function RebateLinesCard({
         )}
       </ActionForm>
       <p className="text-[15px] font-medium text-ink-2">
-        A line with “rebate” in its part’s name starts as paid by the program; a Sales line and any other discount start as your own. On a change order, work added or taken off is never
+        A line with “rebate” in its part’s name starts as paid by the program, unless the name says it is a fee; a Sales line and any other discount start as your own. On a change order, work added or taken off is never
         counted as a rebate, and a rebate taken back comes off what the program pays. Koala does not track whether the program has paid you yet.
       </p>
     </Card>

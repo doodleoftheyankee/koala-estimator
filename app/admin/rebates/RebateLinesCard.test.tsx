@@ -10,10 +10,11 @@ vi.mock('server-only', () => ({}));
 vi.mock('./actions', () => ({ saveRebateLines: async () => null, saveRebatePrograms: async () => null }));
 const { RebateLinesCard } = await import('./RebateLinesCard');
 
-const part = (key: string, name: string, proposals: number, defaultPaidBy: 'program' | 'own', choice: 'program' | 'own' | null = null): RebatePart => ({
+const part = (key: string, name: string, proposals: number, defaultPaidBy: 'program' | 'own', choice: 'program' | 'own' | null = null, addsOnly = false): RebatePart => ({
   key,
   name,
   proposals,
+  addsOnly,
   defaultPaidBy,
   choice,
   paidBy: choice ?? defaultPaidBy,
@@ -58,6 +59,52 @@ describe('RebateLinesCard', () => {
     expect(row).toContain('Takes money off on 1 proposal');
     expect(row).not.toMatch(/(^| )On 1 proposal/);
     expect(text(html)).toContain('Each row below is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part.');
+  });
+
+  it('a part a change order adds money under, with no line that takes money off: the row asks whether it takes a rebate back or is a fee', () => {
+    // The fourth review: a rebate taken back under "Rebate Reversal" was not counted, and the owner had no row to say so.
+    const html = render({ parts: [...PARTS, part('rebate reversal', 'Rebate Reversal', 2, 'program', null, true), part('rebate paperwork fee', 'Rebate Paperwork Fee', 1, 'own', null, true)] });
+    const reversal = rowOf(html, 'rebate reversal');
+    expect(text(reversal)).toContain('Rebate Reversal');
+    expect(text(reversal)).toContain('Adds money on 2 change orders');
+    expect(text(reversal)).not.toContain('Takes money off');
+    expect(text(reversal)).toContain('This takes a rebate back');
+    expect(text(reversal)).toContain('This is a fee we charge');
+    expect(text(reversal)).not.toContain('The program pays us this');
+    expect(text(reversal)).not.toContain('Our own discount');
+    // The same field and values as every row: "program" takes the rebate back, "own" is the business's own charge.
+    expect(reversal).toContain('name="part:rebate reversal"');
+    expect(checked(reversal, 'program')).toBe(true);
+    expect(checked(reversal, 'own')).toBe(false);
+    expect(text(reversal)).toContain('A change order adds money under this part. A rebate taken back comes off what the program pays you; a fee you charge does not.');
+    // A part whose name says it is a fee starts as a fee.
+    const fee = rowOf(html, 'rebate paperwork fee');
+    expect(text(fee)).toContain('Adds money on 1 change order');
+    expect(checked(fee, 'own')).toBe(true);
+    expect(checked(fee, 'program')).toBe(false);
+    // A row that takes money off reads as before.
+    expect(text(rowOf(html, 'air seal rebate'))).toContain('The program pays us this');
+    expect(text(rowOf(html, 'air seal rebate'))).not.toContain('This takes a rebate back');
+    expect(text(rowOf(html, 'air seal rebate'))).not.toContain('A change order adds money under this part');
+    // The card says rows of both kinds are below, and what each choice is for.
+    expect(text(html)).toContain(
+      'Each row below that says “Takes money off” is a part with lines that take money off. The choice is for those lines only, never for the work written under the same part. ' +
+        'A row that says “Adds money” is a part a change order adds money under: its choice says whether that line takes a rebate back or is a fee you charge.',
+    );
+    // And the rule it starts from.
+    expect(text(html)).toContain('A line with “rebate” in its part’s name starts as paid by the program, unless the name says it is a fee; a Sales line and any other discount start as your own.');
+  });
+
+  it("the owner's choice on such a row is marked as theirs", () => {
+    const html = render({ parts: [part('rebate reversal', 'Rebate Reversal', 2, 'program', 'own', true)] });
+    const row = rowOf(html, 'rebate reversal');
+    expect(checked(row, 'own')).toBe(true);
+    expect(text(row)).toContain('Your choice');
+    // With only such rows, the card says nothing of lines that take money off.
+    expect(text(html)).toContain('Each row below is a part a change order adds money under: its choice says whether that line takes a rebate back or is a fee you charge.');
+    expect(text(html)).not.toContain('is a part with lines that take money off');
+    // The office reads the same row, with the choice marked as the owner's.
+    expect(text(rowOf(render({ parts: [part('rebate reversal', 'Rebate Reversal', 2, 'program', 'own', true)], readOnly: true }), 'rebate reversal'))).toContain('The owner’s choice');
   });
 
   it("shows the owner's own choice, and says it is theirs", () => {

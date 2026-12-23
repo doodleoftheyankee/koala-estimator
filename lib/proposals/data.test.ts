@@ -17,17 +17,29 @@ const B = '00000000-0000-4000-8000-0000000000a2';
 const C = '00000000-0000-4000-8000-0000000000a3';
 const D = '00000000-0000-4000-8000-0000000000a4';
 
+/**
+ * The three database functions the revenue is read through, each with the argument that says what to
+ * read (none for the owner's list) and the column it is matched on.
+ */
+const READS: Record<string, { arg: string; column: string } | null> = {
+  serviceminder_job_revenue: { arg: 'p_jobs', column: 'job_id' },
+  serviceminder_rebate_lines: { arg: 'p_proposals', column: 'proposal_id' },
+  serviceminder_rebate_parts: null,
+};
+
 /** Just what the loaders ask of the database: select, then eq and in filters, one row, and the functions they call. */
 function fakeDb(
   given: Record<string, Array<Record<string, unknown>>>,
   rpcs: Record<string, unknown> = {},
-  /** Tables whose read fails, with the database's message; `asked` records every table read. */
+  /** Tables and functions whose read fails, with the database's message; `asked` records every table and function read. */
   failing: Record<string, string> = {},
   asked: string[] = [],
+  /** Every function call with its arguments. */
+  calls: Array<{ name: string; args: Record<string, unknown> }> = [],
 ) {
-  // serviceminder_job_revenue is a view over the summary (one row a job: the same sold price, what the
-  // rebate program pays, the tax, the revenue). A test that gives only the summary gets the rows the
-  // view would give: nothing from the program and no tax unless the summary row says so.
+  // serviceminder_job_revenue gives one row for each job asked for, beside its summary (the same sold
+  // price, what the rebate program pays, the tax, the revenue). A test that gives only the summary gets
+  // the rows the function would give: nothing from the program and no tax unless the summary row says so.
   const tables: Record<string, Array<Record<string, unknown>>> = {
     ...given,
     serviceminder_job_revenue:
@@ -56,9 +68,22 @@ function fakeDb(
       };
       return q;
     },
-    rpc: async (name: string) => ({ data: rpcs[name] ?? null, error: null }),
+    rpc: async (name: string, args: Record<string, unknown> = {}) => {
+      calls.push({ name, args });
+      if (!(name in READS)) return { data: rpcs[name] ?? null, error: null };
+      // A revenue read: only the rows asked for, as the function gives them.
+      asked.push(name);
+      if (failing[name]) return { data: null, error: { message: failing[name] } };
+      const read = READS[name];
+      const wanted = read ? args[read.arg] : null;
+      if (read && !Array.isArray(wanted)) return { data: null, error: { message: `${name} was called without ${read.arg}` } };
+      return { data: (tables[name] ?? []).filter((r) => !read || (wanted as unknown[]).includes(r[read.column])), error: null };
+    },
   };
 }
+
+/** What PostgREST says of a function the database does not have yet (the app live before its migration). */
+const noFunction = (name: string) => `Could not find the function public.${name} in the schema cache`;
 
 describe('loadJobsSold', () => {
   it("gives each job its sold price (what counts there), and asks the office only where ServiceMinder names no proposal and the customer has accepted ones", async () => {
@@ -183,7 +208,7 @@ describe('loadJobsSold', () => {
 
   it("when what the rebate program pays cannot be read (the app live before its migration, a failed read), each job keeps its ServiceMinder price and says its revenue was not read", async () => {
     const given = { serviceminder_job_summary: [{ job_id: A, sold_total: '4510.00', reading: false, asks: false, no_proposal: null, title: 'Attic' }] };
-    const out = await loadJobsSold(fakeDb(given, {}, { serviceminder_job_revenue: 'relation "public.serviceminder_job_revenue" does not exist' }) as never, [A]);
+    const out = await loadJobsSold(fakeDb(given, {}, { serviceminder_job_revenue: noFunction('serviceminder_job_revenue(p_jobs)') }) as never, [A]);
     expect(out.get(A)).toEqual({
       total: 4510,
       money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false },
@@ -201,6 +226,18 @@ describe('loadJobsSold', () => {
     // Rows the server sends that cannot be used are the same: the price stays.
     const odd = await loadJobsSold(fakeDb({ ...given, serviceminder_job_revenue: [{ job_id: A, sold_total: 'x', program_rebates: 'y', sales_tax: 0, revenue: 0 }] }) as never, [A]);
     expect(odd.get(A)).toMatchObject({ total: 4510, revenueUnread: true, money: { customerPays: 4510, revenue: null } });
+  });
+
+  it('asks the database for the revenue of the jobs listed only, 200 at a time, never for every job', async () => {
+    const ids = Array.from({ length: 450 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const db = fakeDb({ serviceminder_job_summary: ids.map((job_id) => ({ job_id, sold_total: '100.00', reading: false, asks: false, no_proposal: null, title: null })) }, {}, {}, [], calls);
+    const out = await loadJobsSold(db as never, ids);
+    expect(out.size).toBe(450);
+    expect(out.get(ids[449] ?? '')?.money).toEqual(money(100));
+    const asked = calls.filter((c) => c.name === 'serviceminder_job_revenue').map((c) => c.args.p_jobs as string[]);
+    expect(asked.map((a) => a.length)).toEqual([200, 200, 50]);
+    expect(asked.flat()).toEqual(ids);
   });
 
   it('a summary that cannot be read leaves the list as it is', async () => {
@@ -332,7 +369,13 @@ describe('loadJobSold: what the rebate program pays', () => {
   });
 
   it("gives the job's money, who pays the rebates, and which lines of the proposals counted here the program pays or takes back", async () => {
-    const sold = await loadJobSold(fakeDb(tables({ payer: 'Energize Delaware', parts: {} }), { serviceminder_updates_read: true }) as never, JOB);
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const sold = await loadJobSold(fakeDb(tables({ payer: 'Energize Delaware', parts: {} }), { serviceminder_updates_read: true }, {}, [], calls) as never, JOB);
+    // It asks for this job's revenue and for the lines of the proposals counted on it, nothing wider.
+    expect(calls.filter((c) => c.name in READS)).toEqual([
+      { name: 'serviceminder_job_revenue', args: { p_jobs: [JOB] } },
+      { name: 'serviceminder_rebate_lines', args: { p_proposals: [70001, 70002] } },
+    ]);
     expect(sold.error).toBeNull();
     expect(sold.soldTotal).toBe(3560);
     expect(sold.money).toEqual({ customerPays: 3560, programPays: 1900, salesTax: 0, revenue: 5460, partOnly: false });
@@ -345,12 +388,12 @@ describe('loadJobSold: what the rebate program pays', () => {
 
   it("when the revenue cannot be read, the card still loads: every proposal, line and the customer's total, with no revenue number, no tag, and the reason", async () => {
     for (const table of ['serviceminder_job_revenue', 'serviceminder_rebate_lines']) {
-      const sold = await loadJobSold(fakeDb(tables({ payer: 'Energize Delaware', parts: {} }), { serviceminder_updates_read: true }, { [table]: `relation "public.${table}" does not exist` }) as never, JOB);
+      const sold = await loadJobSold(fakeDb(tables({ payer: 'Energize Delaware', parts: {} }), { serviceminder_updates_read: true }, { [table]: noFunction(table) }) as never, JOB);
       expect(sold.error).toBeNull();
       expect(sold.soldTotal).toBe(3560);
       expect(sold.entries.map((e) => e.id)).toEqual([70001, 70002, 70009]);
       expect(sold.money).toEqual({ customerPays: 3560, programPays: null, salesTax: null, revenue: null, partOnly: false });
-      expect(sold.moneyError).toBe(`relation "public.${table}" does not exist`);
+      expect(sold.moneyError).toBe(noFunction(table));
       expect([...sold.rebateLines]).toEqual([]);
     }
     const odd = await loadJobSold(
@@ -415,7 +458,9 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
         { part_key: 'sales', name: 'Sales', proposals: 4, default_paid_by: 'own', choice: null, paid_by: 'own' },
         { part_key: 'veteran discount', name: 'Veteran Discount', proposals: '1', default_paid_by: 'own', choice: null, paid_by: 'own' },
         { part_key: 'air seal rebate', name: 'Air Seal Rebate', proposals: 3, default_paid_by: 'program', choice: null, paid_by: 'program' },
-        { part_key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, default_paid_by: 'program', choice: 'own', paid_by: 'own' },
+        { part_key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, default_paid_by: 'program', choice: 'own', paid_by: 'own', adds_only: false },
+        // A part a change order adds money under, with no line that takes money off (the fourth review).
+        { part_key: 'rebate reversal', name: 'Rebate Reversal', proposals: 2, default_paid_by: 'program', choice: null, paid_by: 'program', adds_only: true },
       ],
       app_settings: [{ key: 'rebate_revenue', value: { payer: 'Energize Delaware', parts: { 'r-30 rebate': 'own' } } }],
     });
@@ -423,10 +468,11 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
       payer: 'Energize Delaware',
       payerError: null,
       parts: [
-        { key: 'air seal rebate', name: 'Air Seal Rebate', proposals: 3, defaultPaidBy: 'program', choice: null, paidBy: 'program' },
-        { key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, defaultPaidBy: 'program', choice: 'own', paidBy: 'own' },
-        { key: 'veteran discount', name: 'Veteran Discount', proposals: 1, defaultPaidBy: 'own', choice: null, paidBy: 'own' },
-        { key: 'sales', name: 'Sales', proposals: 4, defaultPaidBy: 'own', choice: null, paidBy: 'own' },
+        { key: 'air seal rebate', name: 'Air Seal Rebate', proposals: 3, addsOnly: false, defaultPaidBy: 'program', choice: null, paidBy: 'program' },
+        { key: 'r-30 rebate', name: 'R-30 Rebate', proposals: 6, addsOnly: false, defaultPaidBy: 'program', choice: 'own', paidBy: 'own' },
+        { key: 'rebate reversal', name: 'Rebate Reversal', proposals: 2, addsOnly: true, defaultPaidBy: 'program', choice: null, paidBy: 'program' },
+        { key: 'veteran discount', name: 'Veteran Discount', proposals: 1, addsOnly: false, defaultPaidBy: 'own', choice: null, paidBy: 'own' },
+        { key: 'sales', name: 'Sales', proposals: 4, addsOnly: false, defaultPaidBy: 'own', choice: null, paidBy: 'own' },
       ],
       error: null,
     });
@@ -434,7 +480,7 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
 
   it('with nothing read yet: no line, the default payer; a failed read is said', async () => {
     expect(await loadRebateParts(fakeDb({}) as never)).toEqual({ payer: 'the rebate program', payerError: null, parts: [], error: null });
-    const failing = { from: (t: string) => (t === 'app_settings' ? fakeDb({}).from(t) : { select: async () => ({ data: null, error: { message: 'permission denied' } }) }) };
+    const failing = fakeDb({}, {}, { serviceminder_rebate_parts: 'permission denied' });
     expect(await loadRebateParts(failing as never)).toEqual({ payer: 'the rebate program', payerError: null, parts: [], error: 'permission denied' });
   });
 
@@ -447,7 +493,7 @@ describe("loadRebateParts: the owner's list on Admin > Rebate programs", () => {
   });
 
   it('when the name and the list both could not be read, both reasons are kept', async () => {
-    const failing = { from: (t: string) => (t === 'app_settings' ? fakeDb({}, {}, { app_settings: 'timeout' }).from(t) : { select: async () => ({ data: null, error: { message: 'permission denied' } }) }) };
+    const failing = fakeDb({}, {}, { app_settings: 'timeout', serviceminder_rebate_parts: 'permission denied' });
     expect(await loadRebateParts(failing as never)).toEqual({ payer: 'the rebate program', payerError: 'timeout', parts: [], error: 'permission denied' });
   });
 });

@@ -6,9 +6,9 @@
 // sales tax left out.
 //
 // Which lines are rebates the program pays, and what they add up to, is worked out in one place: the
-// database (supabase/migrations/20261223000001_rebate_revenue.sql: serviceminder_rebate_line_reads and
-// serviceminder_job_revenue, one row a job beside its summary), so the Jobs list and a job's page read
-// the same numbers to the cent. This file is the part the screens work out from those numbers: what a job
+// database (supabase/migrations/20261223000001_rebate_revenue.sql: the functions
+// serviceminder_rebate_line_reads and serviceminder_job_revenue, one row a job beside its summary), so
+// the Jobs list and a job's page read the same numbers to the cent. This file is the part the screens work out from those numbers: what a job
 // comes to and when it is known (jobMoney), the small summary under the sold price (revenueRows), a
 // line's tag (programLine), and the owner's choices as they are saved (app_settings rebate_revenue).
 // Pure: no database, works in tests. Owner and office only: nothing here reaches a crew or a customer.
@@ -31,7 +31,12 @@ export const PAYER_MAX = 60;
  */
 export const MAX_CHOICES = 500;
 
-/** Who pays for a line that takes money off: the rebate program, or the business itself (its own discount). */
+/**
+ * Who pays for a line that takes money off: the rebate program, or the business itself (its own
+ * discount). For a part a change order adds money under (a rebate taken back under a part of its
+ * own, or a fee): "program" says the line takes a rebate back, "own" that it is a fee the business
+ * charges.
+ */
 export type PaidBy = 'program' | 'own';
 
 export interface RebateSettings {
@@ -103,7 +108,9 @@ export function validateRebateChoices(form: Record<string, string>, saved: Rebat
     if (!field.startsWith(PART_FIELD)) continue;
     const key = partKey(field.slice(PART_FIELD.length));
     if (!key || !allowed.has(key)) continue;
-    if (!isPaidBy(choice)) return { ok: false, error: 'Choose "The program pays us this" or "Our own discount" for each line.' };
+    // Each row offers two answers ("The program pays us this" or "Our own discount"; for a part a
+    // change order adds money under, "This takes a rebate back" or "This is a fee we charge").
+    if (!isPaidBy(choice)) return { ok: false, error: 'Choose one of the two answers for each line.' };
     parts[key] = choice;
   }
   if (Object.keys(parts).length > MAX_CHOICES) {
@@ -171,7 +178,7 @@ export function jobMoney(row: JobMoneyRow | null | undefined, linesRefused: numb
 }
 
 /**
- * A job's money when what the program pays could not be read (the revenue view, or its lines): what
+ * A job's money when what the program pays could not be read (the job's revenue, or its lines): what
  * the customer pays, as the job's summary has it, and nothing else. Never a revenue: the screens say
  * it could not be read, and the Jobs figures count what the customer pays, as before this was read.
  */

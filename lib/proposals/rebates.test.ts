@@ -181,7 +181,7 @@ describe("the owner's choices (app_settings rebate_revenue)", () => {
     const saved = { payer: 'Energize Delaware', parts: {} };
     expect(validateRebateChoices({ payer: ' ' }, saved, known)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
     expect(validateRebateChoices({ payer: 'x'.repeat(61) }, saved, known)).toEqual({ ok: false, error: 'Keep the name of who pays the rebates to 60 characters or fewer.' });
-    expect(validateRebateChoices({ payer: 'Energize Delaware', 'part:sales': 'maybe' }, saved, known)).toEqual({ ok: false, error: 'Choose "The program pays us this" or "Our own discount" for each line.' });
+    expect(validateRebateChoices({ payer: 'Energize Delaware', 'part:sales': 'maybe' }, saved, known)).toEqual({ ok: false, error: 'Choose one of the two answers for each line.' });
     expect(validateRebateChoices({ 'part:sales': 'own' }, saved, known)).toEqual({ ok: false, error: 'Type who pays you the rebates: the name of the rebate program.' });
   });
 

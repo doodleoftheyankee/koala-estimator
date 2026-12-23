@@ -339,13 +339,18 @@ const SUMMARY_SELECT =
   'job_id, sold_total, reading, asks, no_proposal, title, counted_on, counted_on_day, refused_proposal, lines_refused, links_reading, not_read, customer_links_reading, links_not_read, ' +
   'overruled_proposal, overruled_on, overruled_on_day, customer_links_not_read';
 /**
- * What a job sold in ServiceMinder earns (serviceminder_job_revenue, one row a job beside its summary;
- * owner and office): the sold price again (what the customer pays), the rebates the rebate program
- * pays the business, the sales tax and the revenue.
+ * What a job sold in ServiceMinder earns (the database function serviceminder_job_revenue, one row
+ * for each job asked for, beside its summary; owner and office): the sold price again (what the
+ * customer pays), the rebates the rebate program pays the business, the sales tax and the revenue.
+ * The revenue, the rebate lines and the owner's list are read through functions, never views: each
+ * reads only the jobs or proposals it is asked about, and Postgres never spends seconds compiling its
+ * plan (docs/rebate-revenue.md, "Speed").
  */
 const revenueRow = z.object({ job_id: z.guid(), sold_total: money, program_rebates: money, sales_tax: money, revenue: money });
-const REVENUE_SELECT = 'job_id, sold_total, program_rebates, sales_tax, revenue';
-const rebateLineRow = z.object({ proposal_id: bigId, line_no: z.coerce.number().int(), reads_as: z.enum(['program', 'reversal']) });
+/** A line as serviceminder_rebate_lines reads it: the program's, one taken back, or the business's own discount. */
+const rebateLineRow = z.object({ proposal_id: bigId, line_no: z.coerce.number().int(), reads_as: z.enum(['program', 'reversal', 'own']) });
+/** The revenue of these jobs (owner and office; no row for anyone else). */
+const readJobRevenue = (db: Db, jobIds: readonly string[]) => db.rpc('serviceminder_job_revenue', { p_jobs: [...jobIds] });
 
 /**
  * Who pays the rebates, as the owner named them (app_settings rebate_revenue; the owner and the office
@@ -419,7 +424,7 @@ export async function loadJobSold(db: Db, jobId: string, { revenue: withRevenue 
       db.from('serviceminder_job_summary').select(SUMMARY_SELECT).eq('job_id', jobId).maybeSingle(),
       loadUpdatesRead(db),
       withRevenue ? loadRebatePayer(db) : DEFAULT_PAYER,
-      withRevenue ? db.from('serviceminder_job_revenue').select(REVENUE_SELECT).eq('job_id', jobId).maybeSingle() : null,
+      withRevenue ? readJobRevenue(db, [jobId]) : null,
     ]);
     const bad = [listed, offers, summary].find((r) => r.error);
     if (bad?.error) return { ...empty, error: bad.error.message };
@@ -433,20 +438,22 @@ export async function loadJobSold(db: Db, jobId: string, { revenue: withRevenue 
     const countedIds = l.data.filter((x) => x.is_read && x.in_total).map((x) => x.proposal_id);
     const [got, rebates] = await Promise.all([
       ids.length ? db.from('serviceminder_proposals').select(PROPOSAL_SELECT).in('id', ids) : { data: [], error: null },
-      withRevenue && countedIds.length
-        ? db.from('serviceminder_rebate_lines').select('proposal_id, line_no, reads_as').in('proposal_id', countedIds).in('reads_as', ['program', 'reversal'])
-        : { data: [], error: null },
+      withRevenue && countedIds.length ? db.rpc('serviceminder_rebate_lines', { p_proposals: countedIds }) : { data: [], error: null },
     ]);
     if (got.error) return { ...empty, error: got.error.message };
     const rows = z.array(proposalRow).safeParse(got.data ?? []);
     if (!rows.success) return { ...empty, error: 'Unexpected proposal data from the server.' };
     // What the business earns. A read of it that fails leaves the card as it is and says why.
-    const rv = revenueRow.nullable().safeParse(revenue?.data ?? null);
+    const rv = z.array(revenueRow).safeParse(revenue?.data ?? []);
     const rl = z.array(rebateLineRow).safeParse(rebates.data ?? []);
     const moneyError = !withRevenue
       ? null
       : (revenue?.error?.message ?? rebates.error?.message ?? (rv.success && rl.success ? null : 'Unexpected revenue data from the server.'));
-    const money = !withRevenue ? jobMoney(null, null) : moneyError !== null || !rv.success ? moneyUnread(sm.data?.sold_total ?? null) : jobMoney(rv.data, sm.data?.lines_refused ?? null);
+    const money = !withRevenue
+      ? jobMoney(null, null)
+      : moneyError !== null || !rv.success
+        ? moneyUnread(sm.data?.sold_total ?? null)
+        : jobMoney(rv.data.find((r) => r.job_id === jobId) ?? null, sm.data?.lines_refused ?? null);
     const byId = new Map(rows.data.map((r) => [r.id, toView(r)]));
     // Mains in ServiceMinder's order first, then the office's; each followed by what goes with it.
     const mainRank = new Map(
@@ -495,11 +502,12 @@ export async function loadJobSold(db: Db, jobId: string, { revenue: withRevenue 
       money,
       moneyError,
       payer,
+      // The lines the program's amount is made of (a discount of the business's own gets no tag).
       rebateLines: new Map(
         (moneyError === null && rl.success ? rl.data : [])
           .filter((x) => countedIds.includes(x.proposal_id))
           .sort((a, b) => a.proposal_id - b.proposal_id || a.line_no - b.line_no)
-          .map((x) => [scopeKey(x.proposal_id, x.line_no), x.reads_as]),
+          .flatMap((x) => (x.reads_as === 'own' ? [] : [[scopeKey(x.proposal_id, x.line_no), x.reads_as] as const])),
       ),
       reading: sm.data?.reading ?? false,
       linksReading: sm.data?.links_reading ?? false,
@@ -592,7 +600,7 @@ export async function loadJobsSold(db: Db, jobIds: readonly string[]): Promise<M
       const ids = jobIds.slice(i, i + 200);
       const [res, rev] = await Promise.all([
         db.from('serviceminder_job_summary').select(SUMMARY_SELECT).in('job_id', ids),
-        db.from('serviceminder_job_revenue').select(REVENUE_SELECT).in('job_id', ids),
+        readJobRevenue(db, ids),
       ]);
       const rows = z.array(summaryRow).safeParse(res.data ?? []);
       if (res.error || !rows.success) continue;
@@ -631,9 +639,18 @@ export interface RebatePart {
   key: string;
   /** Its most usual spelling. */
   name: string;
-  /** On how many proposals it takes money off. */
+  /** On how many proposals it takes money off (addsOnly: on how many change orders it adds money). */
   proposals: number;
-  /** The rule's answer: a part with "rebate" in its name (not "Sales") is paid by the program. */
+  /**
+   * No line takes money off under this part: it is listed because a change order adds money under it
+   * and its name has "rebate" in it. Its choice says whether such a line takes a rebate back
+   * ("program") or is a fee the business charges ("own").
+   */
+  addsOnly: boolean;
+  /**
+   * The rule's answer: a part with "rebate" in its name is paid by the program, unless it is the part
+   * named "Sales" or its name says it is a fee.
+   */
   defaultPaidBy: PaidBy;
   /** The owner's saved choice, or null when the rule decides. */
   choice: PaidBy | null;
@@ -649,11 +666,13 @@ const rebatePartRow = z.object({
   default_paid_by: paidBy,
   choice: paidBy.nullable().optional(),
   paid_by: paidBy,
+  adds_only: z.boolean().nullable().optional(),
 });
 
 /**
- * Each rebate or discount part Koala has seen on a ServiceMinder line that takes money off
- * (serviceminder_rebate_parts; the owner and the office), by name with the part named "Sales" last,
+ * Each rebate or discount part Koala has seen on a ServiceMinder line that takes money off, and each
+ * part with "rebate" in its name that a change order adds money under (the database function
+ * serviceminder_rebate_parts; the owner and the office), by name with the part named "Sales" last,
  * and who pays the rebates. A read that fails is said, never shown as an empty list, and the two
  * reads are kept apart: error is why the list did not load; payerError is why the saved name could
  * not be read (null: it was read, or none is saved yet). With a payerError the name here is only the
@@ -664,12 +683,20 @@ export async function loadRebateParts(db: Db): Promise<{ payer: string; payerErr
   const payer = name.payer;
   const payerError = name.error;
   try {
-    const r = await db.from('serviceminder_rebate_parts').select('part_key, name, proposals, default_paid_by, choice, paid_by');
+    const r = await db.rpc('serviceminder_rebate_parts');
     if (r.error) return { payer, payerError, parts: [], error: r.error.message };
     const rows = z.array(rebatePartRow).safeParse(r.data ?? []);
     if (!rows.success) return { payer, payerError, parts: [], error: 'Unexpected rebate data from the server.' };
     const parts = rows.data
-      .map((x) => ({ key: x.part_key, name: x.name ?? x.part_key, proposals: x.proposals, defaultPaidBy: x.default_paid_by, choice: x.choice ?? null, paidBy: x.paid_by }))
+      .map((x) => ({
+        key: x.part_key,
+        name: x.name ?? x.part_key,
+        proposals: x.proposals,
+        addsOnly: x.adds_only === true,
+        defaultPaidBy: x.default_paid_by,
+        choice: x.choice ?? null,
+        paidBy: x.paid_by,
+      }))
       .sort((a, b) => Number(a.key === 'sales') - Number(b.key === 'sales') || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
     return { payer, payerError, parts, error: null };
   } catch (e) {

@@ -2,7 +2,7 @@
 -- program (Energize Delaware) pays the business the rebates a ServiceMinder proposal takes off the
 -- customer's price. So a job's revenue is what the customer pays (the sold total, unchanged) plus the
 -- rebates the program pays, sales tax left out. This test pins the rule and the sums the owner and the
--- office read (serviceminder_job_revenue: sold_total, program_rebates, sales_tax, revenue;
+-- office read (the functions serviceminder_job_revenue: sold_total, program_rebates, sales_tax, revenue;
 -- serviceminder_rebate_lines; serviceminder_rebate_parts), and who reads and writes what:
 --   A. the owner's sample: the customer pays 4,510.00, the program pays 2,800.00 (the four rebate
 --      parts), revenue 7,310.00; the 700.00 "Bonus Rebate" under Sales is the business's own discount;
@@ -56,9 +56,16 @@
 --   Q. work a change order takes off is never a rebate, wherever the work was priced among what is
 --      counted on the job with it and whatever the owner chose: on the job's other proposal (the one
 --      the office added), or added by an earlier change order.
+--   R. a change order that takes a rebate back under another part than the one that gave it (the
+--      fourth review): a line that adds money under a part with "rebate" in its name ("Rebate
+--      Reversal", another rebate's part) takes that much back when a rebate was given among the
+--      proposals read with it; with no rebate given it takes nothing back; a part the proposal itself
+--      prices as a charge is a charge; a part whose name says it is a fee is a fee until the owner
+--      says otherwise; and the owner's list shows each such part with its choice (adds_only), which
+--      decides: "own" makes the line a fee the business charges, "program" a rebate taken back.
 -- Driven through the real paths, as tests 93 to 9j drive them. Made-up customers, streets and 555
 -- numbers. Every id here is new: bookings RV0x on a source of their own (serviceminder.pk9k),
--- customers RV-7xx, proposals 6790xx.
+-- customers RV-7xx, proposals 679xxx.
 
 \set office '00000000-0000-0000-0000-0000000f1401'
 \set owner  '00000000-0000-0000-0000-0000000f1402'
@@ -93,7 +100,7 @@ begin
   set local role authenticated;
   select coalesce(max(coalesce(s.sold_total::text, '-') || ' | ' || coalesce(s.program_rebates::text, '-') || ' | ' || coalesce(s.sales_tax::text, '-')
                       || ' | ' || coalesce(s.revenue::text, '-')), '(no row)') into v
-    from serviceminder_job_revenue s where s.job_id = pg_temp.job_of(p_ext);
+    from serviceminder_job_revenue(array[pg_temp.job_of(p_ext)]) s;
   reset role;
   return v;
 end $$;
@@ -104,7 +111,7 @@ begin
   perform pg_temp.as_user(p_profile);
   set local role authenticated;
   select coalesce(string_agg(l.line_no || ':' || l.reads_as || ':' || l.amount, ',' order by l.line_no), '(none)') into v
-    from serviceminder_rebate_lines l where l.proposal_id = p_proposal;
+    from serviceminder_rebate_lines(array[p_proposal]) l;
   reset role;
   return v;
 end $$;
@@ -117,7 +124,7 @@ begin
   perform pg_temp.as_user(p_profile);
   set local role authenticated;
   select coalesce(string_agg(p.part_key || ':' || p.paid_by, ',' order by p.part_key), '(none)') into v
-    from serviceminder_rebate_parts p
+    from serviceminder_rebate_parts() p
    where exists (select 1 from serviceminder_proposal_lines l where l.proposal_id between 679000 and 679999 and serviceminder_part_key(l.part_name) = p.part_key);
   reset role;
   return v;
@@ -132,6 +139,17 @@ begin
   get diagnostics n = row_count;
   reset role;
   return n;
+end $$;
+-- A part on the owner's list as p_profile reads it: "name|proposals|the rule's answer|choice|what holds|adds_only".
+create function pg_temp.part(p_key text, p_profile text) returns text language plpgsql as $$
+declare v text;
+begin
+  perform pg_temp.as_user(p_profile);
+  set local role authenticated;
+  select coalesce(max(p.name || '|' || p.proposals || '|' || p.default_paid_by || '|' || coalesce(p.choice, '-') || '|' || p.paid_by || '|' || p.adds_only), '(not listed)') into v
+    from serviceminder_rebate_parts() p where p.part_key = p_key;
+  reset role;
+  return v;
 end $$;
 
 select pg_temp.book('RV01', 'RV-701', 5, '60 Sample Court');                          -- A
@@ -176,6 +194,12 @@ select pg_temp.book('RV36', 'RV-732', 36, '122 Sample Court');
 -- Q
 select pg_temp.book('RV33', 'RV-729', 33, '116 Sample Court');
 select pg_temp.book('RV34', 'RV-730', 34, '118 Sample Court');
+-- R
+select pg_temp.book('RV37', 'RV-733', 44, '124 Sample Court');
+select pg_temp.book('RV38', 'RV-734', 45, '126 Sample Court');
+select pg_temp.book('RV39', 'RV-735', 46, '128 Sample Court');
+select pg_temp.book('RV40', 'RV-736', 47, '130 Sample Court');
+select pg_temp.book('RV41', 'RV-737', 48, '132 Sample Court');
 select pg_temp.sync() is not null as booked \gset
 select pg_temp.apply(jsonb_build_array(
   -- A
@@ -306,7 +330,28 @@ select pg_temp.apply(jsonb_build_array(
   -- Q: one change order adds the air sealing, a later one takes it off.
   pg_temp.pr(679411, 'RV-730', current_date - 10, pg_temp.one('Fiberglass', 3000.00, 'Attic 1200SQFT')),
   pg_temp.pr(679412, 'RV-730', current_date - 3, pg_temp.one('Home Air Sealing', 1850.00, 'Air seal the attic floor'), '{"change_order_for": 679411}'),
-  pg_temp.pr(679413, 'RV-730', current_date - 1, pg_temp.one('Home Air Sealing', -1850.00, 'Customer removed the air sealing'), '{"change_order_for": 679411}')))
+  pg_temp.pr(679413, 'RV-730', current_date - 1, pg_temp.one('Home Air Sealing', -1850.00, 'Customer removed the air sealing'), '{"change_order_for": 679411}'),
+  -- R: the sample; the change order takes the air sealing off and its rebate back under a part of its own.
+  pg_temp.pr(679501, 'RV-733', current_date - 10, pg_temp.sample()),
+  pg_temp.pr(679502, 'RV-733', current_date - 1,
+             jsonb_build_array(pg_temp.ln(0, 'Home Air Sealing', -1850.00, 'Customer removed the air sealing'), pg_temp.ln(1, 'Rebate Reversal', 900.00, 'Air seal rebate taken back')),
+             '{"change_order_for": 679501}'),
+  -- R: the change order takes the attic off and its rebate back under another rebate's part.
+  pg_temp.pr(679511, 'RV-734', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00))),
+  pg_temp.pr(679512, 'RV-734', current_date - 1,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', -3000.00, 'Attic removed'), pg_temp.ln(1, 'Attic Rebate', 1100.00, 'Rebate taken back')),
+             '{"change_order_for": 679511}'),
+  -- R: no rebate was given: there is nothing to take back.
+  pg_temp.pr(679521, 'RV-735', current_date - 10, pg_temp.one('Fiberglass', 1500.00, 'Attic 600SQFT')),
+  pg_temp.pr(679522, 'RV-735', current_date - 1, pg_temp.one('Rebate Adjustment', 250.00, 'Adjustment'), '{"change_order_for": 679521}'),
+  -- R: the proposal itself prices the part as a charge; the change order adds more of it.
+  pg_temp.pr(679531, 'RV-736', current_date - 10,
+             jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00), pg_temp.ln(2, 'Rebate Processing', 75.00, 'Filing the forms'))),
+  pg_temp.pr(679532, 'RV-736', current_date - 1, pg_temp.one('Rebate Processing', 25.00, 'A second form'), '{"change_order_for": 679531}'),
+  -- R: a rebate taken back under a part of its own by one change order, and given again by a later one.
+  pg_temp.pr(679541, 'RV-737', current_date - 10, jsonb_build_array(pg_temp.ln(0, 'Fiberglass', 3000.00, 'Attic 1200SQFT'), pg_temp.ln(1, 'R-30 Rebate', -1100.00))),
+  pg_temp.pr(679542, 'RV-737', current_date - 3, pg_temp.one('Rebate Correction', 1100.00, 'Rebate taken back'), '{"change_order_for": 679541}'),
+  pg_temp.pr(679543, 'RV-737', current_date - 1, pg_temp.one('Rebate Correction', -1100.00, 'Rebate given after all'), '{"change_order_for": 679541}')))
   is not null as saved \gset
 -- F names a proposal Koala has not read.
 select pg_temp.roots('{"RV01": 679001, "RV02": 679011, "RV03": 679021, "RV04": 679031, "RV05": 679041, "RV06": 679051, "RV07": 679061, "RV08": 679071, "RV09": 679081,
@@ -314,7 +359,7 @@ select pg_temp.roots('{"RV01": 679001, "RV02": 679011, "RV03": 679021, "RV04": 6
                        "RV16": 679131, "RV17": 679141, "RV18": 679151, "RV19": 679161,
                        "RV20": 679201, "RV21": 679211, "RV22": 679221, "RV23": 679223, "RV24": 679231, "RV25": 679241, "RV26": 679251,
                        "RV27": 679301, "RV28": 679311, "RV29": 679321, "RV30": 679331, "RV31": 679341, "RV32": 679351, "RV33": 679401, "RV34": 679411,
-                       "RV35": 679361, "RV36": 679371}')
+                       "RV35": 679361, "RV36": 679371, "RV37": 679501, "RV38": 679511, "RV39": 679521, "RV40": 679531, "RV41": 679541}')
   is not null as r1 \gset
 -- N: the office adds the customer's other accepted proposal to the job.
 select pg_temp.use('RV21', 679212) is not null as added \gset
@@ -437,9 +482,29 @@ begin
     'Q: work priced on the job''s other proposal and taken off by a change order is neither a rebate nor a discount: ' || pg_temp.money('RV33', office) || ' / ' || pg_temp.rebate_lines(679403, office);
   assert pg_temp.money('RV34', office) = '3000.00 | 0.00 | 0.00 | 3000.00' and pg_temp.rebate_lines(679412, office) = '(none)' and pg_temp.rebate_lines(679413, office) = '(none)',
     'Q: work one change order adds and a later one takes off is neither: ' || pg_temp.money('RV34', office) || ' / ' || pg_temp.rebate_lines(679412, office) || ' / ' || pg_temp.rebate_lines(679413, office);
+  -- R, by the rule alone. A rebate taken back under a part of its own: the take-off is work, the
+  -- line under "Rebate Reversal" takes the air seal rebate back. 3,560 from the customer, 2,800 - 900
+  -- from the program: 5,460, as C.
+  assert pg_temp.listed('RV37') = '679501:root:counted,679502:change_order:counted', 'R: both count on the job: ' || pg_temp.listed('RV37');
+  assert pg_temp.money('RV37', office) = '3560.00 | 1900.00 | 0.00 | 5460.00' and pg_temp.rebate_lines(679502, office) = '1:reversal:-900.00',
+    'R: a rebate taken back under a part of its own comes off what the program pays: ' || pg_temp.money('RV37', office) || ' / ' || pg_temp.rebate_lines(679502, office);
+  -- Under another rebate's part: the attic and its rebate are both off, so the job earns nothing.
+  assert pg_temp.money('RV38', office) = '0.00 | 0.00 | 0.00 | 0.00' and pg_temp.rebate_lines(679512, office) = '1:reversal:-1100.00',
+    'R: a rebate taken back under another rebate''s part comes off: ' || pg_temp.money('RV38', office) || ' / ' || pg_temp.rebate_lines(679512, office);
+  -- No rebate given among the proposals read with it: nothing to take back, the line is a charge.
+  assert pg_temp.money('RV39', office) = '1750.00 | 0.00 | 0.00 | 1750.00' and pg_temp.rebate_lines(679522, office) = '(none)',
+    'R: with no rebate given, a line under a rebate part takes nothing back: ' || pg_temp.money('RV39', office) || ' / ' || pg_temp.rebate_lines(679522, office);
+  -- A part the proposal itself prices as a charge is a charge on the change order too: 3,000 - 1,100 + 75 + 25.
+  assert pg_temp.money('RV40', office) = '2000.00 | 1100.00 | 0.00 | 3100.00' and pg_temp.rebate_lines(679532, office) = '(none)' and pg_temp.rebate_lines(679531, office) = '1:program:1100.00',
+    'R: a part the proposal prices as a charge takes no rebate back: ' || pg_temp.money('RV40', office) || ' / ' || pg_temp.rebate_lines(679532, office);
+  -- Taken back by one change order and given again by a later one: 3,000 - 1,100 + 1,100 - 1,100 from
+  -- the customer, 1,100 - 1,100 + 1,100 from the program.
+  assert pg_temp.listed('RV41') = '679541:root:counted,679542:change_order:counted,679543:change_order:counted', 'R: all three count on the job: ' || pg_temp.listed('RV41');
+  assert pg_temp.money('RV41', office) = '1900.00 | 1100.00 | 0.00 | 3000.00' and pg_temp.rebate_lines(679542, office) = '0:reversal:-1100.00' and pg_temp.rebate_lines(679543, office) = '0:program:1100.00',
+    'R: a rebate taken back and given again under the same part: ' || pg_temp.money('RV41', office) || ' / ' || pg_temp.rebate_lines(679542, office) || ' / ' || pg_temp.rebate_lines(679543, office);
   -- The owner reads the same, to the cent; and what the customer pays is the sold price the Jobs list
   -- has always read (serviceminder_job_summary, untouched), for every job.
-  for e in 1..36 loop
+  for e in 1..41 loop
     x := 'RV' || lpad(e::text, 2, '0');
     assert pg_temp.money(x, owner) = pg_temp.money(x, office), 'the owner reads what the office reads: ' || x;
     assert split_part(pg_temp.money(x, office), ' | ', 1) = split_part(pg_temp.jobs_row(x), ' ', 1)
@@ -450,23 +515,33 @@ begin
     'the summary the Jobs list has always read is as it was: no column added';
 
   -- The owner's list: each rebate or discount part seen on a line that takes money off, the rule's
-  -- answer, and on how many proposals; never a part of work a change order took off or reduced.
+  -- answer, and on how many proposals; never a part of work a change order took off or reduced. And
+  -- each part with "rebate" in its name that a change order adds money under (R, and the fee of P):
+  -- never one the proposal itself prices as a charge (Rebate Processing).
   t := pg_temp.parts(owner);
-  assert t = 'air seal rebate:program,fiberglass:own,foundation wall rebate:program,home air sealing:own,program incentive:own,r-30 rebate:program,rim joist rebate:program,sales:own,utility incentive:own,veteran discount:own,wall rebate:program',
-    'the owner''s list (never Cellulose: a change order took a bundled proposal''s walls off; never the fee a change order added): ' || t;
-  perform pg_temp.as_user(owner);
-  set local role authenticated;
-  select p.proposals::text into x from serviceminder_rebate_parts p where p.part_key = 'home air sealing';
-  reset role;
+  assert t = 'air seal rebate:program,attic rebate:program,fiberglass:own,foundation wall rebate:program,home air sealing:own,program incentive:own,r-30 rebate:program,'
+          || 'rebate adjustment:program,rebate correction:program,rebate paperwork fee:own,rebate reversal:program,rim joist rebate:program,sales:own,utility incentive:own,veteran discount:own,wall rebate:program',
+    'the owner''s list (never Cellulose: a change order took a bundled proposal''s walls off; never Rebate Processing: the proposal prices it as a charge): ' || t;
+  x := split_part(pg_temp.part('home air sealing', owner), '|', 2);
   assert x = '3', 'Home Air Sealing is on the list for the three proposals with a discount written under it, never for the air sealing a change order took off (Q): ' || x;
   assert pg_temp.parts(office) = t, 'the office reads the same list';
-  perform pg_temp.as_user(owner);
-  set local role authenticated;
-  select string_agg(p.part_key || '|' || p.name || '|' || p.proposals || '|' || p.default_paid_by || '|' || coalesce(p.choice, '-'), ',' order by p.part_key) into t
-    from serviceminder_rebate_parts p where p.part_key in ('utility incentive', 'veteran discount');
-  reset role;
-  assert t = 'utility incentive|Utility Incentive|2|own|-,veteran discount|Veteran Discount|1|own|-',
-    'each part once however it is spelled, with how many proposals it is on (an open one too): ' || t;
+  assert pg_temp.part('utility incentive', owner) = 'Utility Incentive|2|own|-|own|false' and pg_temp.part('veteran discount', owner) = 'Veteran Discount|1|own|-|own|false',
+    'each part once however it is spelled, with how many proposals it is on (an open one too): ' || pg_temp.part('utility incentive', owner) || ' / ' || pg_temp.part('veteran discount', owner);
+  -- R. A part a change order adds money under and no line takes money off under: listed for that
+  -- (adds_only), on how many change orders, with the rule's answer: it takes a rebate back (program)
+  -- unless its name says it is a fee (own).
+  assert pg_temp.part('rebate reversal', owner) = 'Rebate Reversal|1|program|-|program|true' and pg_temp.part('attic rebate', owner) = 'Attic Rebate|1|program|-|program|true'
+     and pg_temp.part('rebate adjustment', owner) = 'Rebate Adjustment|1|program|-|program|true',
+    'R: a part a change order adds money under is on the list, by the rule a rebate taken back: ' || pg_temp.part('rebate reversal', owner) || ' / ' || pg_temp.part('attic rebate', owner)
+    || ' / ' || pg_temp.part('rebate adjustment', owner);
+  assert pg_temp.part('rebate paperwork fee', owner) = 'Rebate Paperwork Fee|2|own|-|own|true',
+    'R: a part named a fee is on the list as a fee the business charges: ' || pg_temp.part('rebate paperwork fee', owner);
+  assert pg_temp.part('rebate correction', owner) = 'Rebate Correction|1|program|-|program|false',
+    'R: a part with a line that takes money off is listed for that line: ' || pg_temp.part('rebate correction', owner);
+  assert pg_temp.part('rebate processing', owner) = '(not listed)', 'R: a part the proposal prices as a charge is not on the list: ' || pg_temp.part('rebate processing', owner);
+  assert serviceminder_rebate_default('rebate paperwork fee') = 'own' and serviceminder_rebate_default('rebate fees') = 'own' and serviceminder_rebate_default('r-30 rebate') = 'program'
+     and serviceminder_rebate_default('coffee rebate') = 'program' and serviceminder_rebate_default('sales') = 'own' and serviceminder_rebate_default('veteran discount') = 'own',
+    'the rule: "rebate" in the name, not "Sales", and not a name that says it is a fee (the word, never part of another word)';
 
   -- I. The owner's choices override the rule; the office cannot save them.
   assert pg_temp.choose(office, '{"r-30 rebate": "own"}') = 0, 'the office changes no choice';
@@ -513,6 +588,23 @@ begin
     'Q: work priced on the job''s other proposal, taken off by a change order, is never a rebate, whatever the owner marked: ' || pg_temp.rebate_lines(679403, office) || ' / ' || pg_temp.money('RV33', office);
   assert pg_temp.rebate_lines(679412, office) = '(none)' and pg_temp.rebate_lines(679413, office) = '(none)' and pg_temp.money('RV34', office) = '3000.00 | 0.00 | 0.00 | 3000.00',
     'Q: work one change order adds and a later one takes off is neither a rebate taken back nor a rebate: ' || pg_temp.rebate_lines(679412, office) || ' / ' || pg_temp.rebate_lines(679413, office) || ' / ' || pg_temp.money('RV34', office);
+  -- R. The owner's choice decides a part a change order adds money under. "Rebate Reversal" said to be
+  -- a fee the business charges (own): the line takes nothing back, and the sample's rebates stay whole.
+  assert pg_temp.choose(owner, '{"rebate reversal": "own"}') = 1, 'the owner says Rebate Reversal is a fee';
+  assert pg_temp.money('RV37', office) = '3560.00 | 2800.00 | 0.00 | 6360.00' and pg_temp.rebate_lines(679502, office) = '(none)',
+    'R: a part the owner says is a fee takes no rebate back: ' || pg_temp.money('RV37', office) || ' / ' || pg_temp.rebate_lines(679502, office);
+  assert pg_temp.part('rebate reversal', owner) = 'Rebate Reversal|1|program|own|own|true', 'R: and the list shows the choice: ' || pg_temp.part('rebate reversal', owner);
+  -- "Rebate Paperwork Fee" said to take a rebate back (program): the 50.00 a change order adds comes
+  -- off the R-30 rebate (P: 1,100 - 50); added by one change order and taken off by a later one, it is
+  -- taken back and given again; on a proposal that is no change order it is still a charge (M).
+  assert pg_temp.choose(owner, '{"rebate paperwork fee": "program"}') = 1, 'the owner says the fee''s part takes a rebate back';
+  assert pg_temp.money('RV37', office) = '3560.00 | 1900.00 | 0.00 | 5460.00', 'R: and Rebate Reversal follows the rule again: ' || pg_temp.money('RV37', office);
+  assert pg_temp.money('RV30', office) = '1950.00 | 1050.00 | 0.00 | 3000.00' and pg_temp.rebate_lines(679332, office) = '0:reversal:-50.00',
+    'R: a part named a fee that the owner says takes a rebate back does: ' || pg_temp.money('RV30', office) || ' / ' || pg_temp.rebate_lines(679332, office);
+  assert pg_temp.money('RV36', office) = '1900.00 | 1100.00 | 0.00 | 3000.00' and pg_temp.rebate_lines(679372, office) = '0:reversal:-50.00' and pg_temp.rebate_lines(679373, office) = '0:program:50.00',
+    'R: taken back by one change order and given again by the next: ' || pg_temp.money('RV36', office) || ' / ' || pg_temp.rebate_lines(679372, office) || ' / ' || pg_temp.rebate_lines(679373, office);
+  assert pg_temp.money('RV19', office) = '1050.00 | 0.00 | 0.00 | 1050.00' and pg_temp.rebate_lines(679161, office) = '(none)',
+    'R: a charge on a proposal that is no change order is a charge whatever the owner chose: ' || pg_temp.money('RV19', office);
   -- O. The owner says the program pays the lines under Sales: the sample's bonus is the program's now.
   assert pg_temp.choose(owner, '{"sales": "program"}') = 1, 'the owner says the program pays Sales lines';
   assert pg_temp.money('RV01', office) = '4510.00 | 3500.00 | 0.00 | 8010.00', 'O: the Sales bonus is the program''s: ' || pg_temp.money('RV01', office);
@@ -560,15 +652,35 @@ begin
   reset role;
   assert n = 1, 'the owner reads them';
   assert pg_temp.choose(crew, '{"sales": "program"}') = 0, 'a crew changes no choice';
-  -- The public has nothing; signed-in users only read the three views they are given, and never the server's own.
-  assert not has_table_privilege('anon', 'serviceminder_rebate_lines', 'select') and not has_table_privilege('anon', 'serviceminder_rebate_parts', 'select')
-     and not has_table_privilege('anon', 'serviceminder_job_revenue', 'select'), 'the public reads none of it';
-  assert not has_table_privilege('authenticated', 'serviceminder_rebate_line_reads', 'select') and not has_table_privilege('authenticated', 'serviceminder_proposal_rebates', 'select'),
-    'signed-in users never read the server''s own views';
-  assert not has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'insert') and not has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'update')
-     and not has_table_privilege('authenticated', 'serviceminder_rebate_parts', 'insert') and not has_table_privilege('authenticated', 'serviceminder_rebate_parts', 'delete')
-     and not has_table_privilege('authenticated', 'serviceminder_job_revenue', 'insert') and not has_table_privilege('authenticated', 'serviceminder_job_revenue', 'update'),
-    'and write through none';
+  -- The public has nothing; signed-in users only call the three functions they are given (which give
+  -- a row to the owner and the office alone), and never the server's own.
+  assert not has_function_privilege('anon', 'serviceminder_rebate_lines(bigint[])', 'execute') and not has_function_privilege('anon', 'serviceminder_rebate_parts()', 'execute')
+     and not has_function_privilege('anon', 'serviceminder_job_revenue(uuid[])', 'execute') and not has_function_privilege('anon', 'serviceminder_rebate_line_reads(bigint[])', 'execute'),
+    'the public reads none of it';
+  assert not has_function_privilege('authenticated', 'serviceminder_rebate_line_reads(bigint[])', 'execute'), 'signed-in users never call the server''s own function';
+  assert has_function_privilege('authenticated', 'serviceminder_rebate_lines(bigint[])', 'execute') and has_function_privilege('authenticated', 'serviceminder_rebate_parts()', 'execute')
+     and has_function_privilege('authenticated', 'serviceminder_job_revenue(uuid[])', 'execute'), 'signed-in users call the three they are given';
+  -- They only read (a function marked stable can write nothing), and each carries jit off: Postgres
+  -- never spends seconds compiling the plan of a read this size (9l_rebate_revenue_speed.test.sql).
+  assert (select count(*) from pg_proc f
+           where f.pronamespace = 'public'::regnamespace
+             and f.proname in ('serviceminder_rebate_line_reads', 'serviceminder_rebate_lines', 'serviceminder_rebate_parts', 'serviceminder_job_revenue')
+             and f.provolatile = 's' and 'jit=off' = any(f.proconfig)) = 4, 'the four functions only read, with jit off';
+  -- Nothing asked for, nothing read; a job or a proposal that is not there gives no row.
+  perform pg_temp.as_user(office);
+  set local role authenticated;
+  select (select count(*) from serviceminder_job_revenue(null)) + (select count(*) from serviceminder_job_revenue('{}'))
+       + (select count(*) from serviceminder_job_revenue(array['00000000-0000-4000-8000-00000000dead'::uuid]))
+       + (select count(*) from serviceminder_rebate_lines(null)) + (select count(*) from serviceminder_rebate_lines('{}')) + (select count(*) from serviceminder_rebate_lines(array[1::bigint]))
+    into n;
+  reset role;
+  assert n = 0, 'no job or proposal asked for, or one that is not there, gives no row: ' || n;
+  -- The server's own role (the export, a script) reads through the same functions.
+  set local role service_role;
+  select (select count(*) from serviceminder_job_revenue(array[pg_temp.job_of('RV01')])) + (select count(*) from serviceminder_rebate_lines(array[679001::bigint]))
+       + (select count(*) from serviceminder_rebate_parts() p where p.part_key = 'air seal rebate') into n;
+  reset role;
+  assert n = 1 + 5 + 1, 'the server''s own role reads the job''s row, the proposal''s five lines and the list: ' || n;
   -- The crew's card is as it was: the customer's prices, the rebates as lines that take money off, no new column.
   assert pg_temp.scope('RV01') = current_setting('px.crew_scope'), 'the crew''s scope is as it was';
   assert not exists (select 1 from information_schema.columns where table_name in ('crew_serviceminder_scope_view', 'crew_job_view', 'crew_signed_quote_view')
@@ -595,9 +707,10 @@ begin
   assert pg_temp.money('RV01', current_setting('px.office')) = current_setting('px.money_chosen') and current_setting('px.money_chosen') = '4510.00 | 1700.00 | 0.00 | 6210.00',
     'and every number: ' || pg_temp.money('RV01', current_setting('px.office'));
   assert (select count(*) from audit_log)::text = current_setting('px.audit_before'), 'and writes nothing to the audit log';
-  assert not has_table_privilege('authenticated', 'serviceminder_rebate_line_reads', 'select') and not has_table_privilege('anon', 'serviceminder_rebate_lines', 'select')
-     and has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'select') and not has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'insert')
-     and has_table_privilege('authenticated', 'serviceminder_job_revenue', 'select') and not has_table_privilege('anon', 'serviceminder_job_revenue', 'select'),
+  assert not has_function_privilege('authenticated', 'serviceminder_rebate_line_reads(bigint[])', 'execute') and not has_function_privilege('anon', 'serviceminder_rebate_lines(bigint[])', 'execute')
+     and has_function_privilege('authenticated', 'serviceminder_rebate_lines(bigint[])', 'execute') and has_function_privilege('authenticated', 'serviceminder_rebate_parts()', 'execute')
+     and not has_function_privilege('anon', 'serviceminder_rebate_parts()', 'execute')
+     and has_function_privilege('authenticated', 'serviceminder_job_revenue(uuid[])', 'execute') and not has_function_privilege('anon', 'serviceminder_job_revenue(uuid[])', 'execute'),
     'and the grants are as they were';
 end $$;
 -- As the migration leaves it, for whatever runs after this file.

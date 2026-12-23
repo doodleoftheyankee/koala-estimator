@@ -659,13 +659,13 @@ describe('SoldCard: what the rebate program pays', () => {
 
   it("when what the program pays could not be read: every line and the customer's total as they are, no revenue number, no tag, and the reason", () => {
     const html = render(
-      sold({ money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false }, moneyError: 'relation serviceminder_job_revenue does not exist' }),
+      sold({ money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false }, moneyError: 'Could not find the function public.serviceminder_job_revenue(p_jobs) in the schema cache' }),
     );
     expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
     expect(html).not.toContain('sold-revenue');
     expect(html).not.toContain('pays us');
     expect(html).not.toContain('Could not load the proposals');
-    expect(text(html)).toContain('Koala could not read what Energize Delaware pays for this job, so its revenue is not shown here: relation serviceminder_job_revenue does not exist');
+    expect(text(html)).toContain('Koala could not read what Energize Delaware pays for this job, so its revenue is not shown here: Could not find the function public.serviceminder_job_revenue(p_jobs) in the schema cache');
     // A job with a quote signed in Koala shows no revenue here anyway: nothing to say.
     const signed = renderToStaticMarkup(
       <SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sold({ moneyError: 'does not exist', money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false } })} today="2026-12-08" signedInKoala />,

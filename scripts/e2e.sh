@@ -71,10 +71,9 @@ GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_n
   or has_table_privilege('authenticated', 'crew_actuals_view', 'insert') or has_table_privilege('authenticated', 'crew_actuals_view', 'update')
   or has_table_privilege('authenticated', 'crew_actuals_view', 'delete') or has_table_privilege('anon', 'crew_actuals_view', 'select')
   or has_table_privilege('authenticated', 'crew_job_view', 'update') or has_table_privilege('anon', 'crew_job_view', 'select')
-  or has_table_privilege('authenticated', 'serviceminder_rebate_line_reads', 'select') or has_table_privilege('authenticated', 'serviceminder_proposal_rebates', 'select')
-  or has_table_privilege('anon', 'serviceminder_rebate_lines', 'select') or has_table_privilege('anon', 'serviceminder_rebate_parts', 'select')
-  or has_table_privilege('anon', 'serviceminder_job_revenue', 'select') or has_table_privilege('authenticated', 'serviceminder_job_revenue', 'insert')
-  or has_table_privilege('authenticated', 'serviceminder_rebate_lines', 'insert') or has_table_privilege('authenticated', 'serviceminder_rebate_parts', 'insert')")"
+  or has_function_privilege('authenticated', 'serviceminder_rebate_line_reads(bigint[])', 'execute') or has_function_privilege('anon', 'serviceminder_rebate_line_reads(bigint[])', 'execute')
+  or has_function_privilege('anon', 'serviceminder_rebate_lines(bigint[])', 'execute') or has_function_privilege('anon', 'serviceminder_rebate_parts()', 'execute')
+  or has_function_privilege('anon', 'serviceminder_job_revenue(uuid[])', 'execute')")"
 if [ "$GRANTS" != f ]; then echo "The test database grants signed-in users more than production does" >&2; exit 2; fi
 D -c "do \$\$ begin create role authenticator login noinherit; exception when duplicate_object then null; end \$\$" -c "grant anon, authenticated, service_role to authenticator"
 D -c "insert into auth.users (id, email) select (u->>'id')::uuid, u->>'email' from jsonb_array_elements('$(cat tests/e2e/users.json)'::jsonb) u"
