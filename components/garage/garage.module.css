@@ -202,9 +202,6 @@
 .few {
   grid-template: minmax(0, 1fr) / repeat(3, minmax(0, 1fr));
 }
-.nothing .few {
-  height: calc(322 * var(--u));
-}
 .dots {
   flex: none;
   height: calc(32 * var(--u));
@@ -518,11 +515,11 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: calc(29 * var(--u));
+  font-size: calc(27 * var(--u));
 }
 .loadQty {
   flex: none;
-  font-size: calc(36 * var(--u));
+  font-size: calc(32 * var(--u));
 }
 .loads .more,
 .loadNote {
@@ -609,6 +606,18 @@
 .nothing .cards {
   flex: none;
   height: calc(512 * var(--u));
+}
+/* One row of a few jobs: bigger, with room for a long street and all the work. */
+.nothing .few {
+  height: calc(440 * var(--u));
+}
+.few .place,
+.few .work {
+  white-space: normal;
+  max-height: calc(96 * var(--u));
+}
+.few .work {
+  margin-top: calc(8 * var(--u));
 }
 .wait {
   position: absolute;
