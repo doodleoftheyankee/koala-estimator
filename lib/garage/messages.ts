@@ -27,13 +27,22 @@ const WHEN = [
 const DRESS_CODE = /(dress|zip)\W?codes?(?![a-z])/gi;
 // Counts and years, and doors that open nothing: "150 bags at the side door" is no code.
 const COUNTS = /(^|[^\d])\d[\d,]*\s*(%|(bags?|boards?|sq|sf|sqft|square|feet|foot|ft|cfm|jobs?|installs?|rolls?|houses?|homes?|miles?|people|pcs|pieces|lbs?|pounds|gallons?|sets?|hours?|hrs?|minutes?|mins?|days?|weeks?|years?|reviews?)(?![a-z]))|(^|[^a-z])in\s+20\d\d(?!\d)|blower\W?doors?|doors?\s+(hangers?|prizes?)/gi;
-const CODE = String.raw`(codes?|\bpins?|\bcombos?|\bcombination|\bpass\W?word|\block\W?box|\bkey\W?pad)(?![a-z])`;
+const CODE = String.raw`(codes?|\bpins?|\bcombos?|\bcombination|\bpass\W?word|\block\W?box|\bkey\W?(pad|box))(?![a-z])`;
 const WAY_IN = String.raw`(${CODE}|\b(gates?|alarms?|doors?|entry|entrance|openers?|(pad|dead)?(locks?|bolts?))(?![a-z]))`;
 /** Three digits or more, whatever stands between them: "4451", "4 4 5 1", "4-4-5-1". */
 const DIGITS = String.raw`\d([\W_]{0,3}\d){2,}`;
 /** "Gate code 44", "PIN is now 4 4": right after the word, two digits are enough. */
 const CODE_IS = new RegExp(String.raw`${CODE}(\W+(is|are|was|now|set|changed|to|the|new|still|use))*\W*\d[\W_]{0,3}\d`, 'i');
 const NEAR_WAY_IN = new RegExp(`${WAY_IN}.{0,25}${DIGITS}|${DIGITS}\\W.{0,25}${WAY_IN}`, 'i');
+
+/** What the garage, a safe or a door opens with: "Garage 4451", "Safe is 4451", "Use 4451 to get in". */
+const OPENS_WITH = [
+  String.raw`\b(garage|safe|opens?|unlocks?|enter)(?![a-z])(\W+(is|are|was|now|set|changed|to|the|new|still|uses?|using|with|w|by))*\W*${DIGITS}`,
+  String.raw`\bto\s+(open|unlock|enter|get\s+in(to|side)?)(?![a-z])\W+(\w+\W+){0,2}${DIGITS}`,
+  String.raw`${DIGITS}\W+(opens?|unlocks?)(?![a-z])`,
+  String.raw`${DIGITS}\W+(\w+\W+)?to\s+(open|unlock|enter|get\s+in(to|side)?)(?![a-z])`,
+  String.raw`${DIGITS}\W+((is|for|to)\W+(the\W+)?(garage|safe)(?![a-z])|(garage|safe)\W*$)`,
+].map((r) => new RegExp(r, 'i'));
 
 /** Money, a phone number, an email or a door code (as garage_clean_text's 'message' kind has it). */
 export function saysPrivate(message: string): boolean {
@@ -52,7 +61,7 @@ export function saysPrivate(message: string): boolean {
     /\d{3}[\W_]{1,4}\d{3}[\W_]{1,4}\d{4}/.test(text) ||
     /[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(typed) ||
     CODE_IS.test(typed) ||
-    NEAR_WAY_IN.test(text.replace(COUNTS, ' some '))
+    [NEAR_WAY_IN, ...OPENS_WITH].some((r) => r.test(text.replace(COUNTS, ' some ')))
   );
 }
 

@@ -140,11 +140,17 @@ declare
     '(^|[^\d:])([01]?\d|2[0-3]):[0-5]\d(?!\d|:\d)',
     '((^|[^a-z])(lunch|breakfast|dinner|meeting|training|closed?|closing|leave|leaving|back|here)[^\d.]{0,12}\s(at|by|until|till)\s+)(0?[1-9]|1[0-2])\.[0-5]\d(?!\d|\.\d|\s*(/|each|per|an?\s|dollars?|bucks|usd))',
     '(^|[^\d.])\d\.\d{1,2}(?=[\s-]*stars?(?![a-z]))'];
-  k_code constant text := '(codes?|\mpins?|\mcombos?|\mcombination|\mpass\W?word|\mlock\W?box|\mkey\W?pad)(?![a-z])';
+  k_code constant text := '(codes?|\mpins?|\mcombos?|\mcombination|\mpass\W?word|\mlock\W?box|\mkey\W?(pad|box))(?![a-z])';
   k_way_in constant text := '(' || k_code || '|\m(gates?|alarms?|doors?|entry|entrance|openers?|(pad|dead)?(locks?|bolts?))(?![a-z]))';
   k_door constant text := '\m((garage|side|front|back|rear)\s+)?(doors?|garage|entry|entrance|openers?|access|keys?)(?![a-z]|\s+(rd|road|st|street|dr|drive|ln|lane|ct|court|ave|avenue|way|pl|place|blvd|cir|circle)(?![a-z]))';
   -- Three digits or more, whatever stands between them: "4451", "4 4 5 1", "4-4-5-1".
   k_digits constant text := '\d([\W_]{0,3}\d){2,}';
+  -- What the garage, a safe or a door opens with: "Garage 4451", "Safe is 4451", "Use 4451 to get in".
+  k_opens constant text := '\m(garage|safe|opens?|unlocks?|enter)(?![a-z])(\W+(is|are|was|now|set|changed|to|the|new|still|uses?|using|with|w|by))*\W*' || k_digits
+    || '|' || '\mto\s+(open|unlock|enter|get\s+in(to|side)?)(?![a-z])\W+(\w+\W+){0,2}' || k_digits
+    || '|' || k_digits || '\W+(opens?|unlocks?)(?![a-z])'
+    || '|' || k_digits || '\W+(\w+\W+)?to\s+(open|unlock|enter|get\s+in(to|side)?)(?![a-z])'
+    || '|' || k_digits || '\W+((is|for|to)\W+(the\W+)?(garage|safe)(?![a-z])|(garage|safe)\W*$)';
   k_state constant text := '(de|pa|md|nj|delaware|pennsylvania|maryland|new\s+jersey)';
   k_road constant text[] := '{st,street,rd,road,ave,av,avenue,ln,lane,dr,drive,ct,court,cir,circle,blvd,boulevard,pl,place,pike,ter,terr,terrace,trl,trail,way,hwy,highway,pkwy,parkway,sq,square,aly,alley,loop,row,run,plz,plaza,tpke,turnpike,cv,cove,path,walk,crossing,xing}';
   k_side constant text[] := '{n,s,e,w,ne,nw,se,sw,north,south,east,west,ext,extension}';
@@ -171,10 +177,10 @@ begin
        or typed ~* (k_code || '(\W+(is|are|was|now|set|changed|to|the|new|still|use))*\W*\d[\W_]{0,3}\d') then return null; end if;
     -- Counts and years, and doors that open nothing: "150 bags at the side door" is no code.
     c := regexp_replace(c, '(^|[^\d])\d[\d,]*\s*(%|(bags?|boards?|sq|sf|sqft|square|feet|foot|ft|cfm|jobs?|installs?|rolls?|houses?|homes?|miles?|people|pcs|pieces|lbs?|pounds|gallons?|sets?|hours?|hrs?|minutes?|mins?|days?|weeks?|years?|reviews?)(?![a-z]))|(^|[^a-z])in\s+20\d\d(?!\d)|blower\W?doors?|doors?\s+(hangers?|prizes?)', ' some ', 'gi');
-    if c ~* (k_way_in || '.{0,25}' || k_digits) or c ~* (k_digits || '\W.{0,25}' || k_way_in) then return null; end if;
+    if c ~* (k_way_in || '.{0,25}' || k_digits) or c ~* (k_digits || '\W.{0,25}' || k_way_in) or c ~* k_opens then return null; end if;
     return left(v, 90);
   end if;
-  if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?pad|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M' then return null; end if;
+  if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?(pad|box)|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M' then return null; end if;
   if p_kind = 'place' then
     whole := btrim(c);
     if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)'
