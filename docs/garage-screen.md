@@ -30,7 +30,9 @@ That is all. It keeps itself up to date.
 
 It never shows prices, phone numbers, emails, notes, gate or alarm codes, or first names. A last name Koala
 cannot tell from a first name is left out too, and so is a street with a code or a phone number typed in it,
-or any number Koala cannot place. One thing Koala cannot see: in ServiceMinder, a name typed last name first
+or any number Koala cannot place. Of a street field only the street, the flat and a town with its state show:
+"ask for Pat" or "key on porch" typed after them does not. A company, a family trust or an office tag ("Test
+Homes LLC", "Pat Lee NEW") is no last name either. Without a last name the street is the card's title. One thing Koala cannot see: in ServiceMinder, a name typed last name first
 needs its comma ("Lee, Pat"). Without it, "Lee Pat" reads like a first and a last name, and "Pat" shows.
 An arrival window shows only when it reads as a time ("8-10 AM", "Morning"); anything else typed there does
 not, and the job's start time shows instead.
@@ -42,7 +44,7 @@ on the Garage screen page take those off the TV.
 
 The owner and the office can add up to 10 messages of up to 90 characters, for example "Safety meeting
 Friday 7 AM", with a last day to show if you like. Visitors may read them: messages with a price, a phone
-number, an email or a door code are refused. Write a time as 12:30 PM and a date as 12/24/2026, so neither
+number, an email or a door, garage or safe code are refused. Write a time as 12:30 PM and a date as 12/24/2026, so neither
 reads as a price or a phone number.
 
 ## Good to know
