@@ -71,7 +71,7 @@ export async function longWindows(pg, real, answer, refresh, check, shot) {
 
 /** Three or four jobs with an ordinary long address and two products: all of it shows, whatever the time looks like. */
 export async function wholeWords(pg, real, answer, refresh, check, shot) {
-  const WORDS = ['1907 Old Baltimore Pike, North Sampleton', 'Attic + Crawlspace: Cellulose, Air sealing'];
+  const WORDS = ['1907 Old Brickmore Pike, North Sampleton', 'Attic + Crawlspace: Cellulose, Air sealing'];
   for (const n of [3, 4]) {
     const times = ['8:30 AM', '10:30 AM–12:30 PM', null, '9:00 AM'];
     const cards = Array.from({ length: n }, (_, i) => ({ key: `long-${i}`, status: ['in_progress', 'scheduled', 'done'][i % 3], crew: 'Crew A', title: 'Whitfield', place: WORDS[0], time: times[i], day: null, work: WORDS[1], note: null }));
@@ -95,7 +95,7 @@ export async function wholeWords(pg, real, answer, refresh, check, shot) {
 
 /** A street that leads the card (last names off, or none known) shows whole, on the cards of any number of jobs and in the next day's panel. */
 export async function streetTitles(pg, real, answer, refresh, check, shot) {
-  const STREETS = ['1907 Old Baltimore Pike', '14 Kirkwood Highway', '77 West Fourth Street', '2290 Wellington Heights Blvd', '1204 Elm Rd Unit B-302', '620 Kestrel Way'];
+  const STREETS = ['1907 Old Brickmore Pike', '14 Kirkwood Highway', '77 West Fourth Street', '2290 Wellington Heights Blvd', '1204 Elm Rd Unit B-302', '620 Kestrel Way'];
   for (const [today, tomorrow] of [[1, 2], [2, 3], [3, 4], [4, 5], [5, 5], [6, 5], [12, 5], [0, 3], [0, 6]]) {
     const card = (day) => (_, i) => ({ key: `${day}-${i}`, status: ['scheduled', 'in_progress', 'done'][(day ? 0 : i) % 3], crew: 'Crew A', title: STREETS[i % STREETS.length], place: 'North Sampleton', time: ['8:30 AM', '10:30 AM–12:30 PM', null][i % 3], day: i === 1 ? 'Day 2 of 3' : null, work: 'Attic + Crawlspace: Cellulose, Air sealing', note: null });
     const cards = Array.from({ length: today }, card(0));

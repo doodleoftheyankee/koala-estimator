@@ -161,7 +161,7 @@ describe('the picture', () => {
   it('a street as the title is drawn small enough to show whole; a last name stays large where it fits', () => {
     const long = (title: string, time: string | null = null) => (['one', 'two', 'four', 'six', 'few', 'wide', 'row'] as const).filter((where) => longTitle(title, where, time));
     const everywhere = ['one', 'two', 'four', 'six', 'few', 'wide', 'row'];
-    for (const t of ['1907 Old Baltimore Pike', '14 Kirkwood Highway']) expect(long(t)).toEqual(everywhere);
+    for (const t of ['1907 Old Brickmore Pike', '14 Kirkwood Highway']) expect(long(t)).toEqual(everywhere);
     for (const t of ['12 Test St', 'Whitfield', 'van der Berg', 'Install', 'Wolfeschlegelsteinhausen']) expect(long(t, '10:30 AM–12:30 PM')).toEqual([]);
     expect([long('Smith-Johnson'), long('Smith-Johnson', '8:30 AM'), long('Smith-Johnson', '10:30 AM–12:30 PM')]).toEqual([[], ['one', 'four', 'few', 'wide'], ['one', 'four', 'six', 'few', 'wide']]);
     expect(long('Castellanos-Rodriguez')).toEqual(['one', 'four', 'few', 'wide', 'row']);

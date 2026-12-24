@@ -184,7 +184,7 @@ export function MessagesCard({ messages, today }: { messages: GarageMessage[]; t
                   </p>
                 ) : m.hidden ? (
                   <p className="mt-0.5 text-ink-2">
-                    <Tag tone="warn">Not showing on the TV</Tag> {MESSAGE_HIDDEN}
+                    <Tag tone="warn" wrap>Not showing on the TV</Tag> {MESSAGE_HIDDEN}
                   </p>
                 ) : (
                   <p className="text-ink-2">{m.lastDay ? `Shows until the end of ${m.lastDay}` : 'Shows until you remove it'}</p>

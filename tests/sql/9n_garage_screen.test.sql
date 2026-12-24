@@ -357,7 +357,7 @@ begin
     assert garage_clean_text(r.t, 'place') is null, format('a street shows: %s', garage_clean_text(r.t, 'place'));
   end loop;
   for r in select t from unnest(array[
-      '1907 Old Baltimore Pike', '12-14 Elm St', '12A Elm St', '12 1/2 Elm St', '1204 Elm Rd Unit B-302', '1204 Elm Rd, Apt. 3B', '12 Elm St 2nd Floor', '12 W 38th St', '4711 Rt. 896', '4 Gate Lane Apt 2', '12 Pin Oak Ln #3', '12 Elm Rd, Lot 4', '100 DE-52', '12 Elm Rd, Testville, Delaware 19801', '100 Garage Rd', '1204 Key Dr', '300 Access Rd', '4451 Elm St Bldg C Apt 210', 'PO Box 302', 'Testville', '12 Elm St 2']) t loop
+      '1907 Old Brickmore Pike', '12-14 Elm St', '12A Elm St', '12 1/2 Elm St', '1204 Elm Rd Unit B-302', '1204 Elm Rd, Apt. 3B', '12 Elm St 2nd Floor', '12 W 38th St', '4711 Rt. 896', '4 Gate Lane Apt 2', '12 Pin Oak Ln #3', '12 Elm Rd, Lot 4', '100 DE-52', '12 Elm Rd, Testville, Delaware 19801', '100 Garage Rd', '1204 Key Dr', '300 Access Rd', '4451 Elm St Bldg C Apt 210', 'PO Box 302', 'Testville', '12 Elm St 2']) t loop
     assert garage_clean_text(r.t, 'place') = r.t, format('a street is left out: %s', r.t);
   end loop;
   -- And only the street itself: a note, a person or how to get in, typed after it, is cut off; before it, nothing shows.

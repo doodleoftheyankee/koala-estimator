@@ -56,13 +56,13 @@ export const ORDINARY = [
   String.raw`(?<!\d)24/7(/365)?(?!\d)`,
   // Counts: 1,200 bags, 104 open jobs, 150 door sweeps, "knocked on 1,000 doors", 4.9 stars.
   String.raw`(?<![\d.])\d\.\d{1,2}[\s-]*stars?(?![a-z])`,
-  String.raw`(?<!\d)\d[\d,]*\s*(%|((open|new|more|full|empty|garage|attic)\s+)?(bags?|boards?|sq|sf|sqft|square|feet|foot|ft|cfm|jobs?|installs?|rolls?|batts?|houses?|homes?|ceilings?|miles?|people|pcs|pieces|lbs?|pounds|gallons?|hours?|hrs?|minutes?|mins?|days?|weeks?|years?|reviews?)(?![a-z]))`,
+  String.raw`(?<!\d)\d[\d,]*\s*(%|((open|new|more|full|empty|garage|attic|cellulose|fiberglass|foam|vent)\s+)?(bags?|boards?|box(es)?|baffles?|bales?|chutes?|cans?|tubes?|sq|sf|sqft|square|feet|foot|ft|cfm|jobs?|installs?|rolls?|batts?|houses?|homes?|ceilings?|miles?|people|pcs|pieces|lbs?|pounds|gallons?|hours?|hrs?|minutes?|mins?|days?|weeks?|years?|reviews?)(?![a-z]))`,
   String.raw`(?<!\d)(\d{1,3},\d{3}|\d[05]00|\d{1,3})\s+((attic|garage|side|front|back|access|new|old|more)\s+)?doors(?![a-z])`,
   String.raw`(?<!\d)(\d[\d,]*\s+)?doors?\s+(sweeps?|hangers?|prizes?|counts?|knocking)|blower\W?doors?|\mknock\w*\s+(on\s+)?([\w,]+\s+)?doors(?![a-z])|\mdoors\s+knocked(?![a-z])|\mopen\s+jobs(?![a-z])`,
   // Years, numbers with a name of their own, and a house in its street.
   String.raw`\m(in|since|year|we\s+open|christmas|thanksgiving|easter|spring|summer|fall|winter|season)\s+20\d\d<end>|(?<!\d)20\d\d\s+(building|energy|residential|fire|iecc|season|calendars?|goals?)(?![a-z])`,
   String.raw`\m((trucks?|van|route|rte?|room|rm|form|osha|rack|bay|us|i|de|sr)\W{0,2}\d{1,4}|trailer\W{0,2}\d{1,3})<end>|\m401\s?k(?![a-z])|\m(call|dial)\s+911<end>`,
-  String.raw`(?<!\d)(?<!\d[\W_]{1,3})\d{1,5}(\s+(?!(is|are|was|for|at|to|the|on|in|by|and|opens?|unlocks?|gets?|lets?|works?|side|front|back|rear|main|doors?|gates?|garage|alarm|shed|shop|lock|codes?|safe)\M)([a-z][a-z.]*|\d+(st|nd|rd|th))){1,3}\s+(street|st|road|rd|avenue|ave|lane|ln|drive|dr|court|ct|circle|cir|terrace|trail|trl|boulevard|blvd|pike|highway|hwy|parkway|pkwy)(?![a-z])`,
+  String.raw`(?<!\d)(?<!\d[\W_]{1,3})(?<!\m(gates?|alarms?|doors?|locks?|bolts?|safe|shed|entry|entrance|keypad|openers?)[\W_]{0,3}(is[\W_]{1,3})?)\d{1,5}(\s+(?!(is|are|was|for|at|to|the|on|in|by|and|opens?|unlocks?|gets?|lets?|works?|side|front|back|rear|main|doors?|gates?|garage|alarm|shed|shop|lock|codes?|safe)\M)([a-z][a-z.]*|\d+(st|nd|rd|th))){1,3}\s+(street|st|road|rd|avenue|ave|lane|ln|drive|dr|court|ct|circle|cir|terrace|trail|trl|boulevard|blvd|pike|highway|hwy|parkway|pkwy)(?![a-z])`,
 ];
 /** Refused in what is left. */
 export const REFUSED = [

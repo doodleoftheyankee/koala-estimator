@@ -27,7 +27,7 @@ export function timeLines(time: string): string[] {
 /** How many letters of a last name fit on one line at full size: with no time beside it, a short one, a long window. */
 const NAME_FITS = { one: [17, 12, 12], two: [29, 22, 22], four: [15, 12, 12], six: [21, 13, 12], few: [15, 12, 12], wide: [19, 12, 12], row: [14, 14, 14] } as const;
 /**
- * A title that is drawn smaller, on two lines: a street ("1907 Old Baltimore Pike", when no last name leads),
+ * A title that is drawn smaller, on two lines: a street ("1907 Old Brickmore Pike", when no last name leads),
  * and a last name of several parts where it does not fit on one. (One long word cannot take two lines.)
  */
 export function longTitle(title: string, where: keyof typeof NAME_FITS, time: string | null): boolean {
