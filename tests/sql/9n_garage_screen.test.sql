@@ -314,6 +314,12 @@ begin
     ('Pat Lee bookkeeper Sam', true, null), ('Pat Lee Bookkeeper Sam', true, null), ('Lee. Pat', true, null),
     -- Which word is the last name cannot be told: nothing shows.
     ('Pat, Sam Lee', true, null), ('Pat, Sam, Kim Lee', true, null), ('Pat, Sam & Kim Lee', true, null), ('Lee - Pat', true, null), ('Sam c/o Pat Lee', true, null), ('Pat & Kim, Sam', true, null),
+    -- A company, a household or a tag is nobody's last name: the street leads instead.
+    ('Lee Family Trust', true, null), ('Pat Lee Trust', true, null), ('The Lee Family', true, null), ('Lee Family', true, null), ('Pat Lee Estate', true, null), ('Pat Lee Residence', true, null), ('Pat Lee Living Trust', true, null), ('Pat Lee NEW', true, null), ('Pat Lee VIP', true, null), ('Pat Lee Rental', true, null), ('Pat Lee Deposit', true, null),
+    ('Test Homes LLC', true, null), ('Test Homes, L.L.C.', true, null), ('Testerly LLC', false, null), ('Test Property Management', true, null), ('The Test Group', true, null), ('Koala Test Church', true, null), ('Test Plumbers Inc. - Pat', true, null), ('Lee Family Trust', false, null), ('The Test Homes', false, null),
+    ('Pat Lee - VIP', true, 'Lee'), ('Pat Lee, Trust', true, 'Lee'), ('Pat Theodore', true, 'Theodore'), ('Pat Newton', true, 'Newton'),
+    -- "n" and "y" for "and"; a middle initial is none.
+    ('Pat Lee n Sam', true, 'Lee'), ('Pat Lee ''n'' Sam', true, 'Lee'), ('Pat n Sam Lee', true, 'Lee'), ('Pat Lee y Sam', true, 'Lee'), ('Pat Lee N Sam', true, null), ('Pat N Lee', true, 'Lee'), ('Pat N. Lee', true, 'Lee'), ('Pat n Sam', true, null),
     ('Pat & Sam Lee', false, 'Lee'), ('Lee - Pat', false, 'Lee'), ('Lee c/o Pat', false, 'Lee'), ('Lee [Pat]', false, 'Lee'), ('Pat, Sam Lee', false, null), ('van der Berg & Lee', false, 'van der Berg')) x(n, f, want) loop
     assert garage_last_name(r.n, r.f) is not distinct from r.want, format('%s: %s, not %s', r.n, garage_last_name(r.n, r.f), r.want);
   end loop;

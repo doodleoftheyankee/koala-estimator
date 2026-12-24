@@ -238,7 +238,8 @@ revoke all on function garage_clean_text(text, text) from public, anon, authenti
 -- last name field. (The app's splitName says "& Sam Lee" for a couple, which would show a first name.)
 -- What follows a comma, a dash, a colon, "c/o", "son" and the like is somebody else or a note: the name is
 -- what stands before it. Null when that is one word and what follows may be a whole name ("Pat, Sam Lee").
--- A title is no first name: "Mrs. Pat" is one word.
+-- A title is no first name: "Mrs. Pat" is one word. A company or a household ("Test Homes LLC", "Lee Family
+-- Trust") has no last name: null, and the street leads.
 create or replace function garage_last_name(p_name text, p_full boolean) returns text
 language plpgsql immutable set search_path = public, pg_temp as $$
 declare
@@ -247,9 +248,18 @@ declare
     || '|realtor|broker|manager|girlfriend|boyfriend|fianc[eé]e?|friend|neighbou?r|roommate|cousin|nephew|niece|uncle|aunt|grand(son|daughter|ma|pa|mother|father)|trustee|executor|poa|buyer|seller|renter|builder|contractor|caretaker|assistant)(?![[:alpha:]]))';
   k_title constant text := '(^|[&+/;,]\s*|\m(and|or)\s+)(mr|mrs|ms|miss|mx|dr|rev|prof)\M\.?\s*';
   k_particle constant text := '^(van|von|de|del|della|di|da|dos|du|la|le|los|las|st\.?|mac|mc|den|der|ten|ter|bin|ibn|el|al)$';
+  -- Last words that name a company, a household or an office's tag ("Pat Lee NEW"), not a person.
+  k_no_name constant text[] := '{family,families,household,residence,estate,estates,trust,trusts,trustees,uad,new,vip,repeat,returning,referral,warranty,callback,pending,hold,cancelled,canceled,rescheduled,estimate,quote,job,install,lead,prospect,customer,client,commercial,residential,rental,rentals,tenants,'
+    || 'deposit,balance,paid,unpaid,owes,due,rebate,refund,credit,financed,invoice,discount,home,homes,house,houses,housing,builders,building,buildings,construction,contracting,contractors,development,developers,developments,management,mgmt,property,properties,realty,investments,holdings,'
+    || 'group,partners,partnership,associates,association,hoa,condo,condos,condominium,condominiums,apartments,apts,company,companies,enterprises,industries,services,service,solutions,systems,insulation,roofing,remodeling,renovations,restoration,plumbing,electric,electrical,heating,hvac,landscaping,design,designs,'
+    || 'church,temple,chapel,ministries,ministry,parish,school,academy,college,university,center,centre,clinic,hospital,office,offices,store,shop,restaurant,cafe,hotel,inn,farm,farms,warehouse,bank,club,society,foundation,fund,city,county,township,borough,department}';
   v text; seg text; rest text; w text[]; i int; n int; out text; comma boolean; full_name boolean := p_full;
 begin
-  v := regexp_replace(coalesce(p_name, ''), '[\n\r\t]+', ' | ', 'g');
+  -- A company: its last word is nobody's name, and it may hold a first one.
+  if p_name ~* '^\s*the\s|[\s,](l\.?l\.?[cp]|pllc|inc|corp|co|ltd)\M' then return null; end if;
+  -- "Pat Lee n Sam", "Pat 'n' Sam Lee" ("Pat N Lee" is a middle initial)
+  v := regexp_replace(coalesce(p_name, ''), '\s([''‘’][nN][''’]?|[nN][''’]|[ny])\s+', ' & ', 'g');
+  v := regexp_replace(v, '[\n\r\t]+', ' | ', 'g');
   v := btrim(regexp_replace(v, '\([^)]*\)?|\[[^\]]*\]?|\{[^}]*\}?|"[^"]*"?|“[^”]*”?|(^|\s)[''‘][^''’]*[''’]?(?=\s|$)', ' ', 'g'));
   v := garage_clean_text(v, 'name');
   if v is null then return null; end if;
@@ -296,7 +306,7 @@ begin
         out := w[i] || ' ' || out;
         i := i - 1;
       end loop;
-      if out ~ '\d' or out !~ '[[:alpha:]]{2}' then return null; end if;
+      if out ~ '\d' or out !~ '[[:alpha:]]{2}' or lower(out) = any (k_no_name) or (n >= 4 and w[n-1] = 'N') then return null; end if;
       return left(out, 40);
     end if;
   end loop;
