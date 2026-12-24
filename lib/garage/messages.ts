@@ -8,14 +8,19 @@ export const MESSAGE_MAX_COUNT = 10;
 export const MESSAGE_PRIVATE = 'Visitors can see this screen, so please leave out prices, phone numbers and emails.';
 
 /** Money, a phone number, an email or a door code (as garage_clean_text's 'message' kind has it). */
-export function saysPrivate(text: string): boolean {
+export function saysPrivate(message: string): boolean {
+  // Every dash a phone or Word puts in is "-", and nothing invisible is between.
+  const text = message.replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '').replace(/[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]/g, '-').replace(/\s+/g, ' ');
   return (
     /[$€£]/.test(text) ||
     /\d[\d,]*\.\d{2}(?!\d)/.test(text) ||
     /\b\d[\d,]*\s*(dollars?|bucks|usd)\b/i.test(text) ||
-    /\d([ ().-]{0,2}\d){6,}/.test(text) ||
+    /\d([ ().-]{0,4}\d){6,}/.test(text) ||
+    /\d{3}[\W_]{1,4}\d{3}[\W_]{1,4}\d{4}/.test(text) ||
     /[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(text) ||
-    /\b(codes?|pin|combo|combination|passcode|password|lock\s?box|key\s?pad)\b\W{0,3}(is\W{0,3})?\d{3,}/i.test(text)
+    /(codes?|\bpin|\bcombo|\bcombination|\bpass\W?word|\block\W?box|\bkey\W?pad)(?![a-z]).{0,25}\d{3}/i.test(text) ||
+    /\d{3,}\W+is\b\D{0,20}(codes?|\bpin|\bcombo|\bcombination|\bpass\W?word)\b/i.test(text) ||
+    /\b(gate|alarm)\W{0,3}(is\W{0,3})?\d{3}/i.test(text)
   );
 }
 

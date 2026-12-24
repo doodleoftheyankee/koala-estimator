@@ -119,22 +119,33 @@ grant execute on function garage_screen_set_link(text), garage_screen_save(boole
 -- -----------------------------------------------------------------------------
 create or replace function garage_clean_text(t text, p_kind text default 'words') returns text
 language plpgsql immutable set search_path = public, pg_temp as $$
-declare v text := btrim(regexp_replace(coalesce(appointment_crew_text(t), ''), '\s+', ' ', 'g'));
+declare
+  v text := btrim(regexp_replace(coalesce(appointment_crew_text(t), ''), '\s+', ' ', 'g'));
+  -- What is checked: every dash a phone or Word puts in is "-", and nothing invisible is between.
+  c text := regexp_replace(regexp_replace(v, E'[\\u00ad\\u200b-\\u200d\\u2060]', '', 'g'), E'[\\u2010-\\u2015\\u2212\\ufe58\\ufe63\\uff0d]', '-', 'g');
 begin
   if v = '' then return null; end if;
-  if v ~ '[$€£]' or v ~ '\d[\d,]*\.\d{2}(?!\d)' or v ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M'
-     or v ~ '\d([ ().-]{0,2}\d){6,}'
-     or v ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}' then return null; end if;
+  if c ~ '[$€£]' or c ~ '\d[\d,]*\.\d{2}(?!\d)' or c ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M'
+     or c ~ '\d([ ().-]{0,4}\d){6,}' or c ~ '\d{3}[\W_]{1,4}\d{3}[\W_]{1,4}\d{4}'
+     or c ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}' then return null; end if;
   if p_kind = 'message' then
-    if v ~* '\m(codes?|pin|combo|combination|passcode|password|lock\s?box|key\s?pad)\M\W{0,3}(is\W{0,3})?\d{3,}' then return null; end if;
+    if c ~* '(codes?|\mpin|\mcombo|\mcombination|\mpass\W?word|\mlock\W?box|\mkey\W?pad)(?![a-z]).{0,25}\d{3}'
+       or c ~* '\d{3,}\W+is\M\D{0,20}(codes?|\mpin|\mcombo|\mcombination|\mpass\W?word)\M'
+       or c ~* '\m(gate|alarm)\W{0,3}(is\W{0,3})?\d{3}' then return null; end if;
     return left(v, 90);
   end if;
-  if v ~* '\m(alarm|codes?|lock\s?box|key\s?pad|passcode|password|combo)\M' or v ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M' then return null; end if;
+  if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?pad|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M'
+     or c ~ '[*]\s*\d{3}' then return null; end if;
   if p_kind = 'place' then
-    if v ~* '\mgate\s*(#|:|=|no\.?\M|number|pin|combo|is\M|\d)' then return null; end if;
-  elsif v ~* '\m(gate|pin|combination)\M' then return null;
+    if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)' then return null; end if;
+    -- A number of three digits or more after a word is a code, unless the word says a flat, a road or a
+    -- state, or it is a ZIP: "Apt 302", "#302" and "Route 100" are a place, "side door 4451" is not.
+    if exists (select 1 from regexp_matches(regexp_replace(c, '#\s*\d{3}(?!\d)', '', 'g'), '((?:(?:county|state|township|twp|p\.?\s?o\.?)\s+)?[[:alpha:]]+)[^[:alnum:]]{0,3}(\d{3,})', 'gi') m
+                where length(m[2]) <> 5
+                  and m[1] !~* '^([a-z]|apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|rt|rte|route|hwy|highway|sr|cr|us|de|pa|md|nj|(county|state|township|twp)\s+(road|rd|route|rt|hwy|highway)|p.{0,3}o\.?\s+box)$') then return null; end if;
+  elsif c ~* '\m(gate|pin)(?![a-z])' then return null;
   end if;
-  if p_kind = 'words' and v ~* '\m(rebates?|discounts?|deposits?|financ\w*|payments?|invoices?|refunds?|coupons?|credits?|pric(e|es|ing)|costs?|fees?|tax(es)?|paid|pay|margins?|commissions?)\M' then return null; end if;
+  if p_kind = 'words' and c ~* '\m(rebates?|discounts?|deposits?|financ\w*|payments?|invoices?|refunds?|coupons?|credits?|pric(e|es|ing)|costs?|fees?|tax(es)?|paid|pay|margins?|commissions?)\M' then return null; end if;
   return left(v, 80);
 end $$;
 revoke all on function garage_clean_text(text, text) from public, anon, authenticated;
@@ -142,20 +153,40 @@ revoke all on function garage_clean_text(text, text) from public, anon, authenti
 -- A customer's last name, never a first name. p_full: a whole name as a booking has it ("Pat Lee", "Lee,
 -- Pat", "Pat & Sam Lee" are all Lee; one word alone may be a first name, so it is null); not p_full: a
 -- last name field. (The app's splitName says "& Sam Lee" for a couple, which would show a first name.)
+-- What follows a comma, a dash, a colon, "c/o", "son" and the like is somebody else or a note: the name is
+-- what stands before it. Null when that is one word and what follows may be a whole name ("Pat, Sam Lee").
 create or replace function garage_last_name(p_name text, p_full boolean) returns text
 language plpgsql immutable set search_path = public, pg_temp as $$
-declare v text; seg text; w text[]; i int; n int; out text; full_name boolean := p_full;
+declare
+  k_suffix constant text := '[\s,]+(jr|sr|ii|iii|iv|llc|inc|corp|co|ltd|esq|md|dds|phd)\.?$';
+  k_cut constant text := '\s*([,:|*<>=~!?_•·…\]\)}"”]|[–—]|--|\s-|-\s|\m(c/o|care of|attn|aka|a/k/a|w/|with|for|via|contact|ask|call|wife|husband|spouse|partner|son|daughter|mom|mother|dad|father|brother|sister|tenant|owner|landlord|agent)(?![[:alpha:]]))';
+  v text; seg text; rest text; w text[]; i int; n int; out text; comma boolean; full_name boolean := p_full;
 begin
-  v := btrim(regexp_replace(coalesce(p_name, ''), '\([^)]*\)?|"[^"]*"?', ' ', 'g'));
+  v := regexp_replace(coalesce(p_name, ''), '[\n\r\t]+', ' | ', 'g');
+  v := btrim(regexp_replace(v, '\([^)]*\)?|\[[^\]]*\]?|\{[^}]*\}?|"[^"]*"?|“[^”]*”?|(^|\s)[''‘][^''’]*[''’]?(?=\s|$)', ' ', 'g'));
   v := garage_clean_text(v, 'name');
   if v is null then return null; end if;
-  for i in 1..3 loop
-    v := btrim(regexp_replace(v, '[\s,]+(jr|sr|ii|iii|iv|llc|inc|corp|co|ltd|esq|md|dds|phd)\.?$', '', 'i'));
-  end loop;
-  if v ~ '^[^,]+,\s*[^,]+$' then v := split_part(v, ',', 1); full_name := false; end if;
+  for i in 1..3 loop v := btrim(regexp_replace(v, k_suffix, '', 'i')); end loop;
+  if v ~* k_cut then
+    rest := substr(v, length(regexp_replace(v, k_cut || '.*$', '', 'i')) + 1);
+    v := btrim(left(v, length(v) - length(rest)), ' ,.');
+    comma := rest ~ '^\s*,';
+    rest := btrim(regexp_replace(rest, '^' || k_cut, '', 'i'), ' ,.');
+    for i in 1..3 loop v := btrim(regexp_replace(v, k_suffix, '', 'i')); end loop;
+    if v !~ '\s' then
+      -- "Lee, Pat", or a last name field with a note after it. (Ann: a second first name, not a last name.)
+      if (full_name and not comma) or rest ~ ','
+         or exists (select 1 from regexp_split_to_table(rest, '\s*(&|\+|/|;|\m(and|or)\M)\s*', 'i') x(s)
+                     where x.s ~ '\S\s+\S' and x.s !~* '\s([a-z]\.?|ann|anne|beth|ellen|jane|jean|jo|joe|john|kay|lou|louise|lynn|lynne|marie|paul|rose|sue)$') then return null; end if;
+      full_name := false;
+    elsif comma and v !~* '[&+/;]|\m(and|or)\M' then full_name := false;
+    end if;
+  end if;
   -- Of two people, the last one with a whole name ("Pat & Sam Lee"); of two last names, the first.
-  for seg in select x.s from regexp_split_to_table(v, '\s*(&|\+|/|;|\mand\M)\s*', 'i') with ordinality x(s, i)
-              order by case when full_name then -x.i else x.i end loop
+  for seg in select x.s from regexp_split_to_table(v, '\s*(&|\+|/|;|\m(and|or)\M)\s*', 'i') with ordinality x(s, i)
+              order by x.s ~ '\S\s+\S' desc, case when x.s ~ '\S\s+\S' then -x.i else x.i end loop
+    seg := ' ' || btrim(seg, ' ,.');
+    for i in 1..3 loop seg := regexp_replace(seg, k_suffix, '', 'i'); end loop;
     w := array_remove(regexp_split_to_array(btrim(seg, ' ,.'), '\s+'), '');
     n := coalesce(cardinality(w), 0);
     if n >= 2 or (n = 1 and not full_name) then

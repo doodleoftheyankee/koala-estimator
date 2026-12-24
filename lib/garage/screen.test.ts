@@ -105,7 +105,12 @@ describe('messages', () => {
       expect([t, saysPrivate(t)]).toEqual([t, true]);
       expect(readMessage({ body: t }, today)).toEqual({ ok: false, field: 'body', error: MESSAGE_PRIVATE });
     }
-    for (const t of ['Safety meeting Friday 7 AM', 'Dress code Friday', '100% on time in 2026', 'Truck 12 back by 3:30 PM', 'R-49 bags on rack 4']) expect([t, saysPrivate(t)]).toEqual([t, false]);
+    for (const t of ['Safety meeting Friday 7 AM', 'Dress code Friday', '100% on time in 2026', 'Truck 12 back by 3:30 PM', 'R-49 bags on rack 4', 'Closed 12/24/2026', 'Pick up 1200 bags Monday']) expect([t, saysPrivate(t)]).toEqual([t, false]);
+  });
+  it('nor a phone number or a code however it is written (the same list as in the SQL test)', () => {
+    const phones = ['302 - 555 - 0142', '302–555–0142', '(302) 555–0142', '302 — 555 — 0142', '302\u2011555\u20110142', '302\u00a0555\u00a00142', '302\u200b-\u200b555-0142', '302.555.0142', '302/555/0142', '302 • 555 • 0142', '555 - 0142'];
+    const codes = ['pin 4451', 'pin4451', 'PIN# 4451', 'gatecode 4451', 'gate-code 4451', 'lock-box 4451', 'lockbox – 4451', 'keycode 4451', 'key-pad 4451', 'pass-code 4451', 'combination 4451', 'Gate 4451'];
+    for (const t of [...phones, ...codes, ...phones.map((p) => `Call the office ${p}`), 'The gate code for 12 Elm is 4451', '4451 is the door code']) expect([t, readMessage({ body: t }, today).ok]).toEqual([t, false]);
   });
 });
 

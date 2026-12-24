@@ -29,7 +29,9 @@ That is all. It keeps itself up to date.
   installs, and your messages.
 
 It never shows prices, phone numbers, emails, notes, gate or alarm codes, or first names. A last name Koala
-cannot tell from a first name is left out too.
+cannot tell from a first name is left out too, and so is a street with a code or a phone number typed in it.
+An arrival window shows only when it reads as a time ("8-10 AM", "Morning"); anything else typed there does
+not, and the job's start time shows instead.
 
 Anyone with the link can see it, from anywhere. **Show customer last names** and **Show street addresses**
 on the Garage screen page take those off the TV.
@@ -38,7 +40,7 @@ on the Garage screen page take those off the TV.
 
 The owner and the office can add up to 10 messages of up to 90 characters, for example "Safety meeting
 Friday 7 AM", with a last day to show if you like. Visitors may read them: messages with a price, a phone
-number or an email are refused.
+number, an email or a door code are refused.
 
 ## Good to know
 
@@ -47,6 +49,7 @@ number or an email are refused.
 - The kind of work can lag up to 15 minutes behind a change order. Days and statuses do not.
 - **"Last updated 2:15 PM"** under the clock means the TV has not reached Koala since then. The jobs on it
   are from that time. It catches up by itself.
+- A job a crew starts before its day, or that is moved later after the start, is on today's screen too.
 - A job a crew started and nobody completed stays on the screen, marked with the day it started, as it
   stays under In progress in the crew app. Complete it there.
 - **Turn off the screen**: the TV says "This screen is off" within a minute (5 at night). Turned on again,

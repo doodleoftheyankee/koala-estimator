@@ -297,7 +297,15 @@ begin
     ('Pat Lee', true, 'Lee'), ('Lee, Pat', true, 'Lee'), ('Pat & Sam Lee', true, 'Lee'), ('Pat and Sam Lee', true, 'Lee'), ('Pat Lee & Sam', true, 'Lee'), ('Pat', true, null),
     ('Mary Ann Smith', true, 'Smith'), ('Pat van der Berg', true, 'van der Berg'), ('Pat Lee Jr.', true, 'Lee'), ('Lee, Mary Ann', true, 'Lee'), ('Pat Lee (gate 1234)', true, 'Lee'),
     ('Pat Lee 555-010-7705', true, null), ('Pat Price', true, 'Price'), ('', true, null), (null, true, null), ('Pat & Sam', true, null),
-    ('Lee', false, 'Lee'), ('van der Berg', false, 'van der Berg'), ('Lee & Cho', false, 'Lee'), ('Sam Lee', false, 'Lee'), ('Lee, Pat', false, 'Lee')) x(n, f, want) loop
+    ('Lee', false, 'Lee'), ('van der Berg', false, 'van der Berg'), ('Lee & Cho', false, 'Lee'), ('Sam Lee', false, 'Lee'), ('Lee, Pat', false, 'Lee'),
+    -- A second person or a note after the name, however it is set apart.
+    ('Pat Lee - Sam', true, 'Lee'), ('Pat Lee – Sam', true, 'Lee'), ('Pat Lee: Sam', true, 'Lee'), ('Pat Lee [wife Sam]', true, 'Lee'), ('Pat Lee ''Sam''', true, 'Lee'), ('Pat Lee “Sam”', true, 'Lee'),
+    ('Pat Lee c/o Sam', true, 'Lee'), ('Pat Lee care of Sam', true, 'Lee'), ('Pat Lee and son Sam', true, 'Lee'), ('Pat Lee wife Sam', true, 'Lee'), ('Pat Lee or Sam', true, 'Lee'), ('Pat Lee w/ Sam', true, 'Lee'),
+    ('Pat Lee, Sam, Kim', true, 'Lee'), ('Pat Lee | Sam', true, 'Lee'), (E'Pat Lee\nSam', true, 'Lee'), ('Pat Lee, Jr. - Sam', true, 'Lee'), ('Pat [Sam] Lee', true, 'Lee'), ('van der Berg, Pat', true, 'van der Berg'),
+    ('Pat Lee-Cho', true, 'Lee-Cho'), ('Pat O''Lee', true, 'O''Lee'), ('Lee, Mary A.', true, 'Lee'), ('Lee, Pat & Sam', true, 'Lee'),
+    -- Which word is the last name cannot be told: nothing shows.
+    ('Pat, Sam Lee', true, null), ('Pat, Sam, Kim Lee', true, null), ('Pat, Sam & Kim Lee', true, null), ('Lee - Pat', true, null), ('Sam c/o Pat Lee', true, null), ('Pat & Kim, Sam', true, null),
+    ('Pat & Sam Lee', false, 'Lee'), ('Lee - Pat', false, 'Lee'), ('Lee c/o Pat', false, 'Lee'), ('Lee [Pat]', false, 'Lee'), ('Pat, Sam Lee', false, null), ('van der Berg & Lee', false, 'van der Berg')) x(n, f, want) loop
     assert garage_last_name(r.n, r.f) is not distinct from r.want, format('%s: %s, not %s', r.n, garage_last_name(r.n, r.f), r.want);
   end loop;
   for r in select * from (values
@@ -305,8 +313,17 @@ begin
     ('Air Seal Rebate', 'words', null), ('Gate 12', 'words', null), ('Call 555-010-7706', 'words', null), ('555 010 7706', 'words', null), ('(555) 010-7706', 'words', null), ('a@example.com', 'words', null),
     ('2700.00', 'words', null), ('450 dollars', 'words', null), ('Key under mat', 'words', null),
     ('12 Gate Lane', 'place', '12 Gate Lane'), ('Gateway Ct', 'place', 'Gateway Ct'), ('12 Elm Rd gate code 12', 'place', null), ('12 Elm Rd gate #12', 'place', null), ('12 Elm Rd, alarm 9911', 'place', null),
-    ('Safety meeting Friday 7 AM', 'message', 'Safety meeting Friday 7 AM'), ('Dress code Friday', 'message', 'Dress code Friday'), ('Alarm code 4411', 'message', null), ('Call 555-010-7706', 'message', null)) x(t, k, want) loop
+    ('Safety meeting Friday 7 AM', 'message', 'Safety meeting Friday 7 AM'), ('Dress code Friday', 'message', 'Dress code Friday'), ('Alarm code 4411', 'message', null), ('Call 555-010-7706', 'message', null),
+    ('12 Pin Oak Ln', 'place', '12 Pin Oak Ln'), ('1204 Elm Rd Apt 302', 'place', '1204 Elm Rd Apt 302'), ('12 Elm Rd, Testville, PA 19001', 'place', '12 Elm Rd, Testville, PA 19001'), ('1200 US-202', 'place', '1200 US-202'), ('12 Elm St #302', 'place', '12 Elm St #302'), ('412 County Road 412', 'place', '412 County Road 412'), ('4711 Route 100', 'place', '4711 Route 100'),
+    ('12 Elm Rd, 4451 side door', 'place', null), ('12 Elm Rd lb 4451', 'place', null), ('12 Elm Rd pin: 44', 'place', null), ('12 Elm Rd *4451', 'place', null),
+    ('Trucks washed by noon', 'message', 'Trucks washed by noon'), ('Closed 12/24/2026', 'message', 'Closed 12/24/2026'), ('The gate code for 12 Elm is 4451', 'message', null), ('4451 is the door code', 'message', null), ('Gate 4451', 'message', null)) x(t, k, want) loop
     assert garage_clean_text(r.t, r.k) is not distinct from r.want, format('%s: %s, not %s', r.t, garage_clean_text(r.t, r.k), r.want);
+  end loop;
+  -- A code to get in and a phone number, however they are written, on every kind of text.
+  for r in select p || c as t, k from unnest(array['', '12 Elm Rd, ', 'Call ']) p, unnest(array['words', 'place', 'message']) k,
+      unnest(array['pin 4451', 'PIN# 4451', 'pin4451', 'pin is 4451', 'gatecode 4451', 'gate-code 4451', 'lock-box 4451', 'lock box: 4451', 'lockbox – 4451', 'keycode 4451', 'key-pad 4451', 'passcode 4451', 'pass-code 4451', 'combination 4451', 'combo-4451',
+                   '302 - 555 - 0142', '302–555–0142', '(302) 555–0142', '302 — 555 — 0142', '302‑555‑0142', '302.555.0142', '302 / 555 / 0142', '302/555/0142', '302 • 555 • 0142', '+1 302 555 0142', '555 - 0142', '3025550142']) c loop
+    assert garage_clean_text(r.t, r.k) is null, format('%s as %s: %s', r.t, r.k, garage_clean_text(r.t, r.k));
   end loop;
 end $$;
 
