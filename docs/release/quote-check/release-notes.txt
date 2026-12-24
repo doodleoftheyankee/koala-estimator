@@ -1,0 +1,114 @@
+RELEASE NOTES: supabase/migrations/20261225000001_quote_check.sql
+
+It goes after the crew app release (20261224000001_crew_app_roof_sheet.sql, docs/release/crew-app-roof-sheet)
+and the rebate release before it (20261223000001_rebate_revenue.sql, docs/release/rebate-revenue):
+production must have both and every migration before them. Run only this file.
+
+  File      supabase/migrations/20261225000001_quote_check.sql
+  Size      14,219 bytes, 194 lines, 16 statements
+  md5       b2bcaea271affdfe3ec3847b960d062c
+  sha256    0d5390a3b68dd7655ca4a0747bc655a710f26a108beee91f02cbde56518d7ae2
+
+The files next to this one:
+  fingerprint.sql   read only: the before and after fingerprint (steps 1 and 4)
+  post-checks.sql   read only: the checks after the migration, every line must say ok (step 3)
+  undo.sql          takes away what the migration added (section 6)
+
+
+1. WHAT IT CHANGES
+------------------
+Quote check, a page for the owner alone: every quote that comes in from ServiceMinder next to what the
+same work costs the business (docs/quote-check.md).
+
+It adds, and changes nothing that is there:
+  - quote_check_settings: one row with Quote check's own numbers. Pricing, quotes and job costs never
+    read it.
+  - quote_check_lines: the sizes the owner types. Empty.
+  - quote_check_quotes: the owner's notes and "Leave out" marks with their reasons. Empty.
+  - tg_quote_check_touch(): marks who changed a row and when. The three tables also write to the audit log.
+  - quote_check_read(): reads the ServiceMinder quotes for the page. It writes nothing.
+
+It rewrites no existing data: no proposal, quote, estimate, job, appointment, price or setting. It writes
+one row (its own settings) and the audit log notes that row. Running it again changes nothing.
+
+It really needs the rebate migration: it reads what the program pays from that migration's function
+serviceminder_rebate_line_reads. Without it this one stops with "function
+serviceminder_rebate_line_reads(bigint[]) does not exist" and leaves nothing behind. It uses nothing of the
+crew app release; that one goes first only because its file comes first.
+
+
+2. THE ORDER: MIGRATION FIRST, THEN THE APP
+-------------------------------------------
+The app that is live now does not know the new tables, so it works the same with them there. The other
+way round nothing breaks for anyone else, but the owner's Quote check page says "The quotes did not
+load." until the migration is in.
+
+Each release's post-checks.sql belongs right after its own migration. The rebate release's, run again after
+this one, says FAIL on lines 13, 14 and 15, "NOT SWEPT", and names only what came later: Quote check's three
+tables, its crew_hourly column and quote_check_read (and crew_job_roof_view of the crew app release).
+Nothing is wrong: its lists know nothing newer than the rebate release. The crew app release's checks all
+still say ok (its line 15 only until that release's app is live).
+
+
+3. THE STEPS ON PRODUCTION (Supabase, SQL Editor)
+-------------------------------------------------
+  Before the day, on a computer with the repository: git fetch, then bash scripts/release-migrations.sh.
+  It must end with "done".
+
+  Step 1. Run fingerprint.sql. Keep the result as "before". The two functions and the three tables of this
+          release must say "none".
+
+  Step 2. Run the whole migration file at once: it is one part (the SQL Editor takes about 24,000 bytes
+          at once). Wait for "Success". On an error, stop and send it; the file is safe to run again.
+
+  Step 3. Run post-checks.sql: 16 lines, every one must say ok. It shows counts, never a customer.
+          Lines 7 to 9 say ok only until the owner has saved something on Quote check.
+
+  Step 4. Run fingerprint.sql again. "everything this release leaves as it is" must be the same; the two
+          functions and the three tables go from "none" to a definition; the "rows" lines are the same
+          unless someone used Koala in between.
+
+  Step 5. Time the read (about a second or less):
+            select quote_check_read(current_date - 90, current_date) ->> 'total' as quotes_in_90_days;
+          Speed on production is not known before this step: it was measured only on made-up data.
+
+  Step 6. Merge the code (the production deploy).
+
+  Step 7. The owner signs in, opens Quote check (More, on a phone) and confirms the numbers listed by the
+          totals.
+
+
+4. ENVIRONMENT VARIABLES (nothing new to add)
+---------------------------------------------
+Quote check reads only Koala's own database, with the Supabase settings the app already has. It never asks
+the roof service for anything, so ROOF_TAKEOFF_KEY does not matter to it. It adds no request to
+ServiceMinder: new quotes appear when the existing automatic update brings them.
+
+
+5. WHO SEES WHAT
+----------------
+Only the owner reads or writes any of it. The office, an estimator and a crew who ask get no row and can
+save nothing (row security), and the read gives them nothing. The public has no right on the tables and
+cannot call the read. Nobody signed in, the owner included, adds or deletes the settings row.
+
+
+6. HOW TO UNDO IT
+-----------------
+Put the app back to the version before first (Vercel, Instant Rollback), then run undo.sql. The owner's
+typed sizes, notes, "Leave out" marks and Quote check numbers are lost; copy them first if they have used the
+page. The audit log keeps its lines. Nothing else changes, and fingerprint.sql gives the "before" result
+again. Undo this one before the rebate migration. Safe to run twice.
+
+
+7. REHEARSAL (local database, made-up data only)
+------------------------------------------------
+scripts/release-migrations.sh builds a database shaped like production and does the steps above on it:
+each release that origin/main does not have yet, in order, with its own checks right after its own
+parts, this one last:
+  - the migration twice: no error, the second run changed nothing;
+  - as production gets it: the same schema, grants and policies as the whole file, every post-check ok;
+  - the fingerprint of everything it leaves as it is, and every row of the other tables, the same.
+
+On another database (every migration on origin/main, then the two releases before this one, and also with
+the rebate release only): run before the rebate migration it was refused and left nothing behind; undo.sql
+run twice gave the "before" fingerprint again; applying it again gave the same as the first time.

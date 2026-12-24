@@ -162,3 +162,6 @@ that one of them is the quote's author, so the page says the quotes are the whol
   `supabase/migrations/20261225000001_quote_check.sql`.
 - Tests: `lib/quoteCheck/*.test.ts`, `app/admin/quote-check/*.test.ts(x)`,
   `tests/sql/9m_quote_check.test.sql`, and the "quote check" step in `tests/e2e/run.mjs`.
+
+The steps on production, the checks and how to undo it:
+[docs/release/quote-check/release-notes.txt](release/quote-check/release-notes.txt).
