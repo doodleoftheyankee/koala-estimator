@@ -122,7 +122,7 @@ language plpgsql immutable set search_path = public, pg_temp as $$
 declare
   v text := btrim(regexp_replace(coalesce(appointment_crew_text(t), ''), '\s+', ' ', 'g'));
   -- What is checked: every dash a phone or Word puts in is "-", and nothing invisible is between.
-  c text := regexp_replace(regexp_replace(v, E'[\\u00ad\\u200b-\\u200d\\u2060]', '', 'g'), E'[\\u2010-\\u2015\\u2212\\ufe58\\ufe63\\uff0d]', '-', 'g');
+  c text := translate(v, E'\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d\u00ad\u200b\u200c\u200d\u2060', '----------');
   typed text;
   rx text;
   k_day constant text := '(0?[1-9]|[12]\d|3[01])';
@@ -151,9 +151,11 @@ begin
     c := typed;
     foreach rx in array k_when loop c := regexp_replace(c, rx, '\1 then ', 'gi'); end loop;
   end if;
-  if c ~ '[$€£]' or c ~ '\d[\d,]*\.\d{2}(?!\d)' or c ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M'
-     or c ~ '\d([ ().-]{0,4}\d){6,}' or c ~ '\d{3}[\W_]{1,4}\d{3}[\W_]{1,4}\d{4}'
-     or c ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}' then return null; end if;
+  -- (Postgres keeps the last 32 patterns ready and makes any other again, slowly: so most texts, with no
+  -- number or none but the house's, are asked few of them.)
+  if c <> translate(c, '$€£', '') or (position('@' in c) > 0 and c ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}')
+     or (c ~ '\d' and (c ~ '\d[\d,]*\.\d{2}(?!\d)' or c ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M'
+                       or c ~ '\d([ ().-]{0,4}\d){6,}' or c ~ '\d{3}[\W_]{1,4}\d{3}[\W_]{1,4}\d{4}' or (p_kind <> 'message' and c ~ '[*]\s*\d{3}'))) then return null; end if;
   if p_kind = 'message' then
     if typed ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M' or typed ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}'
        or typed ~* (k_code || '(\W+(is|are|was|now|set|changed|to|the|new|still|use))*\W*\d[\W_]{0,3}\d') then return null; end if;
@@ -162,20 +164,21 @@ begin
     if c ~* (k_way_in || '.{0,25}' || k_digits) or c ~* (k_digits || '\W.{0,25}' || k_way_in) then return null; end if;
     return left(v, 90);
   end if;
-  if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?pad|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M'
-     or c ~ '[*]\s*\d{3}' then return null; end if;
+  if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?pad|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M' then return null; end if;
   if p_kind = 'place' then
-    if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)' or c ~* (k_door || '\D{0,15}\d')
-       or c ~* ('\d{3,}\W+((side|front|back|rear|main)\W+)?' || k_door) then return null; end if;
+    if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)'
+       or (c ~* k_door and (c ~* (k_door || '\D{0,15}\d') or c ~* ('\d{3,}\W+((side|front|back|rear|main)\W+)?' || k_door))) then return null; end if;
     -- Every number in a street must be known for what it is, or it may be a code: the house, a flat, a road, a
     -- floor, a ZIP after its state. One more of two digits may stay ("12 Elm St 2"), not after "gate" or "pin".
     c := regexp_replace(c, '^\W*\d+[a-z]?(\s*-\s*\d+[a-z]?|\s+1/2)?\M', '', 'i');
-    c := regexp_replace(c, '#\s*\d{1,3}(?!\d)', '', 'g');
-    c := regexp_replace(c, '\m(de|pa|md|nj|delaware|pennsylvania|maryland|new\s+jersey)\W{0,3}\d{5}(?!\d)', '', 'gi');
-    c := regexp_replace(c, '\m(apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|rt|rte|route|hwy|highway|sr|cr|us|i|de|pa|md|nj|(county|state|township|twp)\s+(road|rd)|p.{0,3}o\.?\s+box)\W{0,3}([a-z]-?)?\d{1,4}(?!\d)[a-z]?', '', 'gi');
-    c := regexp_replace(c, '\d+(st|nd|rd|th)\M', '', 'gi');
-    if c ~ '^\W*\d' or c ~ '\d\D*\d\D*\d' or c ~* '\m(gate|pin)(?![a-z])\D*\d' then return null; end if;
-  elsif c ~* '\m(gate|pin)(?![a-z])' or c ~* (k_door || '\D{0,15}\d([\W_]{0,3}\d){3,}') then return null;
+    if c ~ '\d' then
+      c := regexp_replace(c, '#\s*\d{1,3}(?!\d)', '', 'g');
+      c := regexp_replace(c, '\m(de|pa|md|nj|delaware|pennsylvania|maryland|new\s+jersey)\W{0,3}\d{5}(?!\d)', '', 'gi');
+      c := regexp_replace(c, '\m(apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|rt|rte|route|hwy|highway|sr|cr|us|i|de|pa|md|nj|(county|state|township|twp)\s+(road|rd)|p.{0,3}o\.?\s+box)\W{0,3}([a-z]-?)?\d{1,4}(?!\d)[a-z]?', '', 'gi');
+      c := regexp_replace(c, '\d+(st|nd|rd|th)\M', '', 'gi');
+      if c ~ '^\W*\d' or c ~ '\d\D*\d\D*\d' or c ~* '\m(gate|pin)(?![a-z])\D*\d' then return null; end if;
+    end if;
+  elsif c ~* '\m(gate|pin)(?![a-z])' or (c ~ '\d' and c ~* (k_door || '\D{0,15}\d([\W_]{0,3}\d){3,}')) then return null;
   end if;
   if p_kind = 'words' and (c ~ '\d\s*%'
      or c ~* '\m(rebates?|discounts?|deposits?|financ\w*|payments?|invoices?|refunds?|coupons?|credits?|pric(e|es|ing)|costs?|fees?|tax(es)?|paid|pays?|margins?|commissions?|incentives?|promos?|promotion(s|al)?|bonus(es)?|reductions?|reduced|savings?|adjustments?|courtesy|goodwill|complimentary|allowances?|gifts?|percent|(sur)?charges?|interest|loans?|bill(ed|ing)|offers?|totals?|subtotals?|balances?|amounts?|amt|ow(e|es|ed|ing)|due|(half|money|cash)\s+(off|back))\M'
@@ -188,14 +191,14 @@ revoke all on function garage_clean_text(text, text) from public, anon, authenti
 -- Pat", "Pat & Sam Lee" are all Lee; one word alone may be a first name, so it is null); not p_full: a
 -- last name field. (The app's splitName says "& Sam Lee" for a couple, which would show a first name.)
 -- What follows a comma, a dash, a colon, "c/o", "son" and the like is somebody else or a note: the name is
--- what stands before it. A title ("Mrs. Pat") is no first name. Null when that is one word and what follows may be a whole name ("Pat, Sam Lee").
+-- what stands before it. Null when that is one word and what follows may be a whole name ("Pat, Sam Lee").
+-- A title is no first name: "Mrs. Pat" is one word.
 create or replace function garage_last_name(p_name text, p_full boolean) returns text
 language plpgsql immutable set search_path = public, pg_temp as $$
 declare
   k_suffix constant text := '[\s,]+(jr|sr|ii|iii|iv|llc|inc|corp|co|ltd|esq|md|dds|phd)\.?$';
-  k_cut constant text := '\s*([,:|*<>=~!?_•·…\]\)}"”]|[–—]|--|\s-|-\s|\m(c/o|care of|attn|aka|a/k/a|w/|with|for|via|contact|ask|call|wife|husband|spouse|partner|son|daughter|mom|mother|dad|father|brother|sister|tenant|owner|landlord|agent'
-    || '|realtor|broker|manager|girlfriend|boyfriend|fianc[eé]e?|friend|neighbou?r|roommate|cousin|nephew|niece|uncle|aunt|grand(son|daughter|ma|pa|mother|father)|trustee|executor|poa|buyer|seller|renter|builder|contractor|caretaker|assistant)(?![[:alpha:]])'
-    || '|[@\\]|(?<=[[:alpha:]]{3})\.\s+(?=[[:alpha:]])|(?<=\s(jr|sr|ii|iv|iii|esq))\.?\s+(?=[[:alpha:]]))';
+  k_cut constant text := '\s*([@\\,:|*<>=~!?_•·…\]\)}"”]|[–—]|--|\s-|-\s|\m(c/o|care of|attn|aka|a/k/a|w/|with|for|via|contact|ask|call|wife|husband|spouse|partner|son|daughter|mom|mother|dad|father|brother|sister|tenant|owner|landlord|agent'
+    || '|realtor|broker|manager|girlfriend|boyfriend|fianc[eé]e?|friend|neighbou?r|roommate|cousin|nephew|niece|uncle|aunt|grand(son|daughter|ma|pa|mother|father)|trustee|executor|poa|buyer|seller|renter|builder|contractor|caretaker|assistant)(?![[:alpha:]]))';
   k_title constant text := '(^|[&+/;,]\s*|\m(and|or)\s+)(mr|mrs|ms|miss|mx|dr|rev|prof)\M\.?\s*';
   k_particle constant text := '^(van|von|de|del|della|di|da|dos|du|la|le|los|las|st\.?|mac|mc|den|der|ten|ter|bin|ibn|el|al)$';
   v text; seg text; rest text; w text[]; i int; n int; out text; comma boolean; full_name boolean := p_full;
@@ -204,10 +207,16 @@ begin
   v := btrim(regexp_replace(v, '\([^)]*\)?|\[[^\]]*\]?|\{[^}]*\}?|"[^"]*"?|“[^”]*”?|(^|\s)[''‘][^''’]*[''’]?(?=\s|$)', ' ', 'g'));
   v := garage_clean_text(v, 'name');
   if v is null then return null; end if;
-  v := regexp_replace(regexp_replace(v, E'[\\u00ad\\u200b-\\u200d\\u2060]', '', 'g'), E'[\\u2010\\u2011\\u2212\\ufe63\\uff0d]', '-', 'g');
+  v := translate(v, E'\u2010\u2011\u2212\ufe63\uff0d\u00ad\u200b\u200c\u200d\u2060', '-----');
   -- "Mrs. Pat" is one word, and it may be a first name; "Mr. & Mrs. Lee" is a last name.
-  if v ~* '^mr\.?\s*(&|\+|/|and)\s*mrs\.?\s+\S+$' then full_name := false; end if;
-  v := btrim(regexp_replace(regexp_replace(v, '^mr\.?\s*(&|\+|/|and)\s*(?=mrs\M)', '', 'i'), k_title, '\1', 'gi'));
+  if lower(v) like 'mr%' then
+    if v ~* '^mr\.?\s*(&|\+|/|and)\s*mrs\.?\s+\S+$' then full_name := false; end if;
+    v := regexp_replace(v, '^mr\.?\s*(&|\+|/|and)\s*(?=mrs\M)', '', 'i');
+  end if;
+  v := btrim(regexp_replace(v, k_title, '\1', 'gi'));
+  -- "Pat Lee. Sam", "Pat Lee Jr. Sam"
+  if position('. ' in v) > 0 then v := regexp_replace(v, '([[:alpha:]]{3})\.\s+', '\1 | ', 'g'); end if;
+  v := regexp_replace(v, '(\s(jr|sr|ii|iii|iv|esq))\M\.?\s+(?=[[:alpha:]])', '\1 | ', 'gi');
   for i in 1..3 loop v := btrim(regexp_replace(v, k_suffix, '', 'i')); end loop;
   if v ~* k_cut then
     rest := substr(v, length(regexp_replace(v, k_cut || '.*$', '', 'i')) + 1);
@@ -233,8 +242,8 @@ begin
     n := coalesce(cardinality(w), 0);
     if n >= 2 or (n = 1 and not full_name) then
       -- "Pat Lee bookkeeper Sam": a word in small letters between the names, or four names, is a note.
-      if (seg ~ '[[:upper:]]' and exists (select 1 from unnest(w[2:n-1]) x(t) where x.t ~ '^[[:lower:]]{2}' and x.t !~* k_particle))
-         or (select count(*) from unnest(w) x(t) where x.t ~ '[[:alpha:]]{2}' and x.t !~* k_particle) >= 4 then return null; end if;
+      if n >= 3 and ((seg ~ '[[:upper:]]' and exists (select 1 from unnest(w[2:n-1]) x(t) where x.t ~ '^[[:lower:]]{2}' and x.t !~* k_particle))
+         or (select count(*) from unnest(w) x(t) where x.t ~ '[[:alpha:]]{2}' and x.t !~* k_particle) >= 4) then return null; end if;
       out := w[n];
       i := n - 1;
       while i >= (case when full_name then 2 else 1 end) and w[i] ~* k_particle loop
@@ -333,7 +342,7 @@ begin
      group by v.job_id
   ), booked as (
     select * from crew_booked_job_view v where v.job_id = any (v_jobs)
-  ), one as (
+  ), one as materialized ( -- (every name in one go: see garage_clean_text on patterns)
     -- A signed job's days are its booking's when it has one, as on the crew's phone (lib/jobs/crewBooked.ts withBookedJobs).
     select coalesce(g.job_id, b.job_id) as job_id, g.job_id is not null as is_signed, b.job_id is not null as is_booked,
            coalesce(b.status::text, g.status) as status,
