@@ -43,7 +43,9 @@ D -f tests/sql/01_grants.sql
 # never read the server's own rebate views and write through none, and the public reads none
 # (20261223000001_rebate_revenue.sql). Satellite
 # lookups: the public has nothing, and signed-in users never insert or delete one and update only the
-# house check and the choices (20261202000001_roof_lookup_choices.sql).
+# house check and the choices (20261202000001_roof_lookup_choices.sql). Which roof lookup a job's tech
+# sheet shows: nobody signed in reads or writes job_roof_lookups or claims a paid lookup, and the public
+# reads nothing of crew_job_roof_view (20261224000001_crew_app_roof_sheet.sql).
 GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_number(int)', 'execute') or has_table_privilege('authenticated', 'quote_number_counters', 'select') or has_table_privilege('authenticated', 'price_approvals', 'insert')
   or has_table_privilege('anon', 'roof_lookups', 'select') or has_any_column_privilege('anon', 'roof_lookups', 'update') or has_table_privilege('authenticated', 'roof_lookups', 'insert')
   or has_table_privilege('authenticated', 'roof_lookups', 'delete') or has_column_privilege('authenticated', 'roof_lookups', 'result', 'update') or has_column_privilege('authenticated', 'roof_lookups', 'status', 'update')
@@ -71,6 +73,10 @@ GRANTS="$(D -tA -c "select has_function_privilege('authenticated', 'next_quote_n
   or has_table_privilege('authenticated', 'crew_actuals_view', 'insert') or has_table_privilege('authenticated', 'crew_actuals_view', 'update')
   or has_table_privilege('authenticated', 'crew_actuals_view', 'delete') or has_table_privilege('anon', 'crew_actuals_view', 'select')
   or has_table_privilege('authenticated', 'crew_job_view', 'update') or has_table_privilege('anon', 'crew_job_view', 'select')
+  or has_table_privilege('authenticated', 'job_roof_lookups', 'select') or has_table_privilege('authenticated', 'job_roof_lookups', 'insert')
+  or has_table_privilege('authenticated', 'job_roof_lookups', 'update') or has_table_privilege('anon', 'job_roof_lookups', 'select')
+  or has_function_privilege('authenticated', 'job_roof_claim(uuid, text, uuid, boolean, uuid)', 'execute')
+  or has_table_privilege('anon', 'crew_job_roof_view', 'select') or has_table_privilege('authenticated', 'crew_job_roof_view', 'update')
   or has_function_privilege('authenticated', 'serviceminder_rebate_line_reads(bigint[])', 'execute') or has_function_privilege('anon', 'serviceminder_rebate_line_reads(bigint[])', 'execute')
   or has_function_privilege('anon', 'serviceminder_rebate_lines(bigint[])', 'execute') or has_function_privilege('anon', 'serviceminder_rebate_parts()', 'execute')
   or has_function_privilege('anon', 'serviceminder_job_revenue(uuid[])', 'execute')

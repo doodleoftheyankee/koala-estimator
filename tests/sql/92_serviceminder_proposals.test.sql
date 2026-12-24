@@ -340,7 +340,10 @@ do $$ begin
   exception when insufficient_privilege then null; end;
   begin perform 1 from serviceminder_job_choices; assert false, 'an estimator read the office''s choices';
   exception when insufficient_privilege then null; end;
-  assert (select count(*) from crew_serviceminder_scope_view) = 0, 'nor a crew''s scope';
+  -- The crew app is open to an estimator, to look only (20261224000001): the scope sold on every job at
+  -- the customer's prices, as a crew reads its own (never a line ServiceMinder marks internal:
+  -- tests/sql/9k_crew_app_roof_sheet.test.sql). The proposals themselves stay as above.
+  assert (select count(*) from crew_serviceminder_scope_view) > 0, 'the crew app''s scope of every job, as a crew reads its own';
   assert (select count(*) from serviceminder_proposal_sync) = 0, 'nor the status';
 end $$;
 select set_config('request.jwt.claim.sub', :'est2', false);
@@ -511,6 +514,8 @@ create function pg_temp.pr_state() returns text language sql as $$
 $$;
 select set_config('pr.before', pg_temp.pr_state(), false);
 \ir ../../supabase/migrations/20261210000001_serviceminder_proposals_fixes.sql
+-- The crew views are the crew app migration's now (an estimator reads them): a release runs it after the fixes.
+\ir ../../supabase/migrations/20261224000001_crew_app_roof_sheet.sql
 do $$ begin
   assert pg_temp.pr_state() = current_setting('pr.before'), 'running the migration again changes nothing (columns, grants, RLS, policies, functions, rows, audit log)';
   assert pg_temp.rows_md5() = current_setting('pr.rows'), 'no quote, appointment, job or booking changed (md5 of every row)';

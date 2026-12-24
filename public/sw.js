@@ -23,13 +23,14 @@
  *    and offline a /field launch opens the /crew shell when /crew was the last role shell loaded,
  *    so a crew member never gets someone else's /field shell (Koala's costs). Only the role shells (/field
  *    and /crew) count as "last": the tools every role opens (/field/blower-door) say nothing about
- *    whose phone it is.
+ *    whose phone it is. Nor does the crew app opened by an owner, an office person or an estimator
+ *    (its page says the role: data-koala-role): they have the field app too, and keep it offline.
  *  - Koala's database or sign-in service not answering is not a sign-out (L36): the server sends a
  *    page to /unreachable (or answers 503). For a shell, the phone's cached copy opens instead and
  *    says "Can't reach Koala right now"; the cached copy is kept, never deleted for that.
  * Bump VERSION to force clients onto a new cache.
  */
-const VERSION = 'v22';
+const VERSION = 'v23';
 const LAST_SHELL = '/__last-shell';
 const SHELL_CACHE = `koala-shell-${VERSION}`;
 const STATIC_CACHE = `koala-static-${VERSION}`;
@@ -170,7 +171,7 @@ async function shellNavigation(req, shell) {
       return res.redirected ? Response.redirect(res.url, 302) : res;
     } else if (res.ok) {
       cache.put(shell, res.clone());
-      if (ROLE_SHELLS.includes(shell)) cache.put(LAST_SHELL, new Response(shell));
+      if (ROLE_SHELLS.includes(shell)) noteRoleShell(cache, shell, res.clone());
       // Keep the shell's assets cached as deployments change them.
       res
         .clone()
@@ -188,6 +189,24 @@ async function shellNavigation(req, shell) {
         '<p>Open the Koala Estimator once with signal so it can work offline.</p></body>',
       { headers: { 'Content-Type': 'text/html; charset=utf-8' }, status: 503 },
     );
+  }
+}
+
+/** The crew app's page for someone who may open the field app too (app/crew/page.tsx says the role). */
+const STAFF_ON_CREW = /data-koala-role="(owner|office|estimator)"/;
+
+/**
+ * Remembers the role shell loaded last (LAST_SHELL), which decides what an offline launch at /field
+ * opens. The crew app looked at by an owner, an office person or an estimator is left out: it is not
+ * their own app, so their field app still opens with no signal. A page that does not say (a crew's,
+ * or one from before the page said) counts as a crew's: the safe way round.
+ */
+async function noteRoleShell(cache, shell, res) {
+  try {
+    if (shell === '/crew' && STAFF_ON_CREW.test(await res.text())) return;
+    await cache.put(LAST_SHELL, new Response(shell));
+  } catch {
+    // Keep what it has.
   }
 }
 

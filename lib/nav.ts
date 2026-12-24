@@ -20,6 +20,7 @@ export type NavIcon =
   | 'roof'
   | 'blowerDoor'
   | 'jobs'
+  | 'crew'
   | 'appointments'
   | 'pricing'
   | 'rebates'
@@ -68,6 +69,12 @@ const ROOF_LOOKUP: NavItem = { href: '/field/roof', label: 'Roof lookup', icon: 
 // no prices: the rebate amounts are the programs', and a crew never types the air sealing price.
 const BLOWER_DOOR: NavItem = { href: '/field/blower-door', label: 'Blower door', icon: 'blowerDoor', phone: 'more', group: 'work', hint: 'Test-in, test-out, rebate tier and ventilation check', offline: true };
 const JOBS: NavItem = { href: '/jobs', label: 'Jobs', icon: 'jobs', phone: 'tab', group: 'work', hint: 'Schedule crews and check their actuals' };
+// The crew app for the people who do not work on a crew (the owner's request, Dec 2026: a button for
+// it for everyone): every crew's jobs and tech sheets as the crews' phones show them. The owner and
+// the office can start, complete and enter actuals there as before; an estimator looks only. Beside
+// Jobs in the sidebar, under More on a phone (a phone fits four tabs). A crew's own entry is "Jobs"
+// (below): the same page, their own crew's jobs.
+const CREW_APP: NavItem = { href: '/crew', label: 'Crew app', icon: 'crew', phone: 'more', group: 'work', hint: 'Every crew’s jobs and tech sheets, as the crew sees them', offline: true };
 // Booked estimate visits and installs, imported from the scheduling system's download: the page
 // the owner calls the schedule (its address stays /appointments, so saved links still open). A
 // phone tab for owner and office, who read it every day; it needs a signal (not an app shell).
@@ -89,13 +96,13 @@ const DESIGN: NavItem = { href: '/design', label: 'Design', icon: 'design', phon
 const MENUS: Record<Role, RoleMenu> = {
   owner: {
     roleLabel: ROLE_LABELS.owner,
-    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, SCHEDULE, PRICING, REBATES, QUOTE_CHECK, BUSINESS, INSIGHTS, TEAM],
+    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, CREW_APP, SCHEDULE, PRICING, REBATES, QUOTE_CHECK, BUSINESS, INSIGHTS, TEAM],
     account: [DESIGN],
     moreLabel: 'More',
   },
   office: {
     roleLabel: ROLE_LABELS.office,
-    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, SCHEDULE, PRICING, REBATES, BUSINESS, INSIGHTS],
+    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, CREW_APP, SCHEDULE, PRICING, REBATES, BUSINESS, INSIGHTS],
     account: [DESIGN],
     moreLabel: 'More',
   },
@@ -105,6 +112,7 @@ const MENUS: Record<Role, RoleMenu> = {
       { href: '/field', label: 'Estimates', icon: 'estimates', phone: 'tab', group: 'work', hint: 'Estimates on this phone, with or without signal', offline: true },
       { ...ROOF_LOOKUP, phone: 'tab' },
       BLOWER_DOOR,
+      { ...CREW_APP, hint: 'Every crew’s jobs and tech sheets. Look only.' },
       { href: '/estimates', label: 'All my estimates', icon: 'allEstimates', phone: 'more', group: 'work', hint: 'Every estimate you have synced, with quote PDFs' },
       { ...SCHEDULE, phone: 'more', hint: 'Your booked estimate visits' },
     ],
@@ -154,7 +162,7 @@ export function isWithin(pathname: string, href: string): boolean {
 
 /**
  * The menu entry for the page on screen: the most specific match, so /field/roof is Roof lookup,
- * not Field app. Null when the page is not in the role's menu (an owner on /crew).
+ * not Field app. Null when the page is not in the role's menu.
  */
 export function activeHref(pathname: string, items: readonly NavItem[]): string | null {
   let best: string | null = null;

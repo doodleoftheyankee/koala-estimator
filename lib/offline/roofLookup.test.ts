@@ -5,7 +5,7 @@ import fixture from '@/lib/roof/__fixtures__/takeoff.json';
 import { compactTakeoff, takeoffSchema } from '@/lib/roof/lookup';
 import type { LookupChoices } from '@/lib/roof/choices';
 import { NO_CHECKS } from '@/lib/roof/insulation';
-import { confirmHouse, houseLookup, seedHouse, selectChecks, selectRake, setLookupChecks, setLookupFaces, setLookupOverhang, setLookupRake, setLookupRoles, setLookupViewer, showLookup, startRoofLookup, stopRoofLookup } from './roofLookup';
+import { confirmHouse, houseLookup, LookupFailed, linkedLookupNote, seedHouse, selectChecks, selectRake, setLookupChecks, setLookupFaces, setLookupOverhang, setLookupRake, setLookupRoles, setLookupViewer, showLookup, startRoofLookup, stopRoofLookup } from './roofLookup';
 
 const result = compactTakeoff(takeoffSchema.parse(structuredClone(fixture)));
 
@@ -257,5 +257,20 @@ describe('a face toggle (P1-G)', () => {
     setLookupRoles(null, address, { garage: 'living' });
     expect(houseLookup(null, address).roles).toEqual({ garage: 'living' });
     expect(houseLookup(null, address).roles).not.toBe(answers);
+  });
+});
+
+describe('a lookup opened from a link (a job’s Roof card) that does not open', () => {
+  it('is someone else’s only when the server refuses it to an estimator; else it says its own reason', () => {
+    const missing = new LookupFailed('That lookup could not be found.', 'not_found');
+    expect(linkedLookupNote(missing, 'estimator', true)).toBe('This lookup was made by someone else. Tap Look up to see this roof.');
+    expect(linkedLookupNote(missing, 'owner', true)).toBe('That lookup could not be found.');
+    const down = new LookupFailed("Couldn't reach the server. Try again.", 'unreachable');
+    const broken = new LookupFailed('Could not read the lookup: x', 'failed');
+    for (const role of ['owner', 'office', 'estimator']) {
+      expect(linkedLookupNote(down, role, true)).toBe("Couldn't reach the server. Try again.");
+      expect(linkedLookupNote(broken, role, true)).not.toMatch(/someone else|Look up/);
+      expect(linkedLookupNote(new Error('x'), role, true)).toBe('That lookup could not be opened. Try again.');
+    }
   });
 });

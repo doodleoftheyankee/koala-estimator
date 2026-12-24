@@ -6,8 +6,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
+/** The roles the route lets in, as it asks the session for them. */
+const asked = vi.hoisted(() => ({ roles: [] as string[] }));
 vi.mock('@/lib/server/auth', () => ({
-  authorize: async () => ({ profile: { userId: '00000000-0000-4000-8000-0000000007a5', role: 'crew' }, error: null }),
+  authorize: async (...roles: string[]) => ((asked.roles = roles), { profile: { userId: '00000000-0000-4000-8000-0000000007a5', role: 'crew' }, error: null }),
 }));
 
 const APPLIED = { status: 'applied', rows: 2, saved: [], conflicts: [], skipped: [] };
@@ -129,5 +131,12 @@ describe('POST /api/crew/actuals', () => {
       // The same answer would leave an old phone sending the attic again for ever.
       expect(onOldPhone(answer).syncState).toBe('pending');
     });
+  });
+
+  // The crew app is open to an estimator to look only (Dec 2026): actuals stay the crew's, the
+  // owner's and the office's (the route asks for those roles; sync_job_actuals refuses the rest too).
+  it('is never for an estimator', async () => {
+    await post();
+    expect(asked.roles).toEqual(['crew', 'owner', 'office']);
   });
 });

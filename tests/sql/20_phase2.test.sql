@@ -639,7 +639,10 @@ reset role;
 update profiles set active = true, role = 'estimator' where id = :'crewa';
 set role authenticated;
 do $$ begin
-  assert (select count(*) from crew_job_view) = 0, 'a crew member moved to estimator no longer sees the crew''s jobs';
+  -- An estimator looks at the crew app (20261224000001): every crew's jobs, to look only. Before that
+  -- an estimator read none. Still nothing to write (below: sync_job_actuals and crew_set_job_status).
+  assert (select count(distinct job_id) from crew_job_view where job_id in (current_setting('p2.job1')::uuid, current_setting('p2.job2')::uuid)) = 2,
+    'a crew member moved to estimator reads every crew''s jobs, as the office does';
 end $$;
 reset role;
 update profiles set role = 'crew' where id = :'crewa';
