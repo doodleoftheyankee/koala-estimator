@@ -5,9 +5,9 @@ and Quote check (20261225000001_quote_check.sql, docs/release/quote-check): prod
 every migration before them. Run only this file.
 
   File      supabase/migrations/20261226000001_garage_screen.sql
-  Size      23,246 bytes, 329 lines
-  md5       b5ee249f8a82f33a7cd07b450bd6a4ac
-  sha256    08fb39d899c2f192188293bcdea4e6d1fe83b29e76ed36c87bc1bd1a760a46ed
+  Size      23,997 bytes, 339 lines
+  md5       a2e8c7c93cf9cac89adc7123770bff35
+  sha256    8adb3523969278f9730bda1cf80fff85d79481a111d8233aff2bb36547beda9e
 
 The files next to this one:
   fingerprint.sql   read only: the before and after fingerprint (steps 1 and 4)
@@ -66,7 +66,8 @@ after this one, may name these tables as not swept. Nothing is wrong: their list
 
   Step 7. With the screen open for a few minutes, look at Supabase, Query Performance, for
           garage_screen_read. On made-up data (300 jobs, 7,150 proposals) it took about 0.2 s, and about
-          1 s once in 15 minutes when it reads the parts again. Production was not measured before this step.
+          1 s once in 15 minutes when it reads the parts again; in a shop with 20 installs a day, 0.6 s and
+          1.7 s. Production was not measured before this step.
 
 
 4. ENVIRONMENT VARIABLES (nothing new to add)

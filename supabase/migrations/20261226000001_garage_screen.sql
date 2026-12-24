@@ -6,8 +6,7 @@
 --                     whether last names and streets show. The owner reads all of it but the hash.
 --   garage_messages   Up to 10 short messages for the ticker. The owner and the office.
 --   garage_work       The names of the parts sold in ServiceMinder for the jobs on the screen, kept 15
---                     minutes: working them out reads every proposal, too much to do every minute.
---                     Only the server's function uses it.
+--                     minutes: working them out reads every proposal. Only the server's function uses it.
 --   garage_screen_read      All the TV gets, for the hash of its link. Only the server's own key may call it.
 --   garage_screen_set_link, garage_screen_save      The owner's buttons.
 --
@@ -194,7 +193,8 @@ declare
   v_claim text := coalesce(current_setting('request.jwt.claim.sub', true), '');
   v_today date := booking_today();
   v_from timestamptz := (booking_today() - 31)::timestamp at time zone business_time_zone();
-  v_to timestamptz := (booking_today() + 15)::timestamp at time zone business_time_zone();
+  v_last date;
+  v_to timestamptz;
   v_jobs uuid[];
   v_loose uuid[];
   v_rows jsonb;
@@ -205,11 +205,21 @@ begin
   select p.id into v_owner from profiles p where p.role = 'owner' and p.active order by p.id limit 1;
   if v_owner is null then raise exception 'garage screen: no active owner to read as'; end if;
 
+  -- How far ahead: two weeks, or in a busy shop this week and the 40th install to come (about 5 ms a job).
+  select least(v_today + 14, greatest(date_trunc('week', v_today)::date + 6, coalesce(min(x.d) filter (where x.n >= 40), v_today + 14))) into v_last
+    from (select d.d, sum(count(*)) over (order by d.d) as n
+            from (select (a.starts_at at time zone business_time_zone())::date as d from appointments a where a.kind = 'install' and a.status = 'scheduled' and a.starts_at >= now()
+                  union all
+                  select j.scheduled_start from jobs j where j.status = 'scheduled' and j.quote_id is not null and not exists (select 1 from job_bookings b where b.job_id = j.id)) d
+           where d.d between v_today + 1 and v_today + 14
+           group by d.d) x;
+  v_to := (v_last + 1)::timestamp at time zone business_time_zone();
+
   select coalesce(array_agg(j.id), '{}') into v_jobs from jobs j
    where j.status = 'in_progress'
       or (j.status = 'completed' and j.completed_at >= now() - interval '9 days')
       or (j.status = 'scheduled'
-          and (j.scheduled_start between v_today - 31 and v_today + 14
+          and (j.scheduled_start between v_today - 31 and v_last
                or exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
                            where b.job_id = j.id and a.kind = 'install' and a.status = 'scheduled' and a.starts_at >= v_from and a.starts_at < v_to)));
   select coalesce(array_agg(a.id), '{}') into v_loose from appointments a

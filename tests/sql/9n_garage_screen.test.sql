@@ -53,6 +53,12 @@ select set_config('px.source', 'serviceminder.pk9g', false), set_config('px.offi
        set_config('px.crew_a_id', 'f1900000-0000-0000-0000-00000000000a', false), set_config('px.crew_b_id', 'f1900000-0000-0000-0000-00000000000b', false) \gset
 \ir proposal_links_helpers.psql
 
+-- A quiet shop until the last step: the installs the suite left in the database wait far away.
+create temp table gs_away as select id, starts_at from appointments where kind = 'install' and starts_at > now() - interval '1 day';
+set session_replication_role = replica;
+update appointments a set starts_at = a.starts_at + interval '90 days' from gs_away w where w.id = a.id;
+set session_replication_role = origin;
+
 -- The bookings: GS01 crew A today, every typed field full of what must never show. GS02 the two-crew
 -- job: crew A today, crew B tomorrow. GS03 crew B, three days from yesterday, started. GS04 crew A today,
 -- done. GS05 no crew, tomorrow. GS06 crew B, moved from today to next week. GS07 cancelled. GS08 crew A,
@@ -302,6 +308,35 @@ begin
     ('Safety meeting Friday 7 AM', 'message', 'Safety meeting Friday 7 AM'), ('Dress code Friday', 'message', 'Dress code Friday'), ('Alarm code 4411', 'message', null), ('Call 555-010-7706', 'message', null)) x(t, k, want) loop
     assert garage_clean_text(r.t, r.k) is not distinct from r.want, format('%s: %s, not %s', r.t, garage_clean_text(r.t, r.k), r.want);
   end loop;
+end $$;
+
+-- 7. A busy shop: the suite's installs are back, and 60 more, a week and more from now. Every job of this
+-- week is still read, and the next day's; past them and 40 installs nothing is.
+set session_replication_role = replica;
+update appointments a set starts_at = w.starts_at from gs_away w where w.id = a.id;
+set session_replication_role = origin;
+do $$
+declare v jsonb; missing int; last date := booking_today() + 7; a64 text := repeat('a', 64); far uuid := pg_temp.job_of('GS06');
+begin
+  v := pg_temp.screen(a64);
+  assert (pg_temp.job(v, 'GS06')->>'scheduled_start')::date = last
+      or (select count(*) from appointments where kind = 'install' and status = 'scheduled' and starts_at > now() and starts_at < last::timestamp at time zone business_time_zone()) >= 40,
+    'left out only past 40 installs';
+  set local session_replication_role = replica;
+  insert into appointments select (jsonb_populate_record(a, jsonb_build_object('id', gen_random_uuid(), 'external_id', 'GS-F' || n))).* from appointments a, generate_series(1, 60) n
+   where a.id = (select b.appointment_id from job_bookings b join appointments x on x.id = b.appointment_id where b.job_id = far and x.status = 'scheduled' limit 1);
+  update appointments set starts_at = starts_at - interval '1 day' where external_id like 'GS-F%';
+  update appointments set starts_at = starts_at + interval '6 days' where id in (select appointment_id from job_bookings where job_id = far);
+  set local session_replication_role = origin;
+  v := pg_temp.screen(a64);
+  assert not exists (select 1 from jsonb_array_elements(v->'jobs') j where j->>'key' = pg_temp.key(far, a64)), 'past this week and 40 installs nothing is read';
+  select count(*) into missing from jobs j join job_bookings b on b.job_id = j.id join appointments a on a.id = b.appointment_id
+   where j.status = 'scheduled' and a.kind = 'install' and a.status = 'scheduled'
+     and (a.starts_at at time zone business_time_zone())::date between booking_today() and greatest(date_trunc('week', booking_today())::date + 6, booking_today() + 1)
+     and not exists (select 1 from jsonb_array_elements(v->'jobs') x where x->>'key' = pg_temp.key(j.id, a64));
+  assert missing = 0, 'every job of this week and tomorrow: ' || missing || ' missing';
+  raise exception 'undo' using errcode = 'P0099';
+exception when sqlstate 'P0099' then null;
 end $$;
 
 -- Quick, whatever the suite left in the database (9l's 5,000 proposals), with jit on as Postgres ships it.
