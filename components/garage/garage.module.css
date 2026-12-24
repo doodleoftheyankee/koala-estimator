@@ -291,6 +291,11 @@
   letter-spacing: 0.03em;
   text-transform: uppercase;
 }
+/* Two crews, or a long name: narrower letters, so both still fit. */
+.crewLong {
+  font-stretch: 84%;
+  letter-spacing: 0;
+}
 .dayOf {
   flex: none;
   font-size: calc((5 + 21 * var(--k)) * var(--u));

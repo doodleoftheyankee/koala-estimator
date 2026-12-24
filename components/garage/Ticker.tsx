@@ -115,9 +115,14 @@ export function Ticker({ items, resetKey, reduced }: { items: readonly TickerIte
       <p className={s.tickerLabel}>
         <span>Koala</span> <span>Garage</span>
       </p>
-      <div ref={view} className={s.line} aria-hidden="true" data-testid="garage-line">
-        {reduced ? <Fading key={resetKey} items={items} /> : null}
-      </div>
+      {reduced ? (
+        <div key="calm" className={s.line} aria-hidden="true" data-testid="garage-line">
+          <Fading key={resetKey} items={items} />
+        </div>
+      ) : (
+        // The moving items are put here by hand (above), so React draws nothing of its own inside.
+        <div key="moving" ref={view} className={s.line} aria-hidden="true" data-testid="garage-line" />
+      )}
     </footer>
   );
 }

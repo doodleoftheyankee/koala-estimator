@@ -215,7 +215,7 @@ export function GarageScreen({ token, initial, build, startedAt }: { token: stri
   const nothing = board !== null && cards.length === 0;
   return (
     <main className={`${s.root} ${idle ? s.idle : ''}`} data-testid="garage-screen">
-      <div className={s.stage} style={{ transform: `translate(${dx}px, ${dy}px)` }}>
+      <div className={s.stage} style={{ transform: `translate(calc(${dx} * var(--u)), calc(${dy} * var(--u)))` }}>
         <header className={s.header}>
           <span className={s.plate}>
             {/* eslint-disable-next-line @next/next/no-img-element -- one small file, on a page kept simple for a TV's browser */}

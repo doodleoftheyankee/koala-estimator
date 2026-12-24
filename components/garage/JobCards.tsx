@@ -9,18 +9,18 @@ function Card({ card }: { card: GarageCard }) {
   return (
     <article className={`${s.card} ${TONE[card.status]}`} data-testid="garage-card" data-status={card.status}>
       <header className={s.strip}>
-        <span className={s.crew}>{card.crew ?? 'No crew yet'}</span>
+        <span className={`${s.crew} ${(card.crew?.length ?? 0) > 18 ? s.crewLong : ''}`}>{card.crew ?? 'No crew yet'}</span>
         {card.day ? <span className={s.dayOf}>{card.day}</span> : null}
       </header>
       <div className={s.cardBody}>
         <div className={s.headline}>
           <h3 className={s.name}>{card.title}</h3>
-          {card.time ? <p className={s.time}>{card.time}</p> : null}
+          {card.time ? <p className={s.time} data-testid="garage-time">{card.time}</p> : null}
         </div>
         {card.place ? <p className={s.place}>{card.place}</p> : null}
         <p className={s.work}>{card.work}</p>
         <div className={s.foot}>
-          <p className={s.chip}>
+          <p className={s.chip} data-testid="garage-status">
             <StatusMark status={card.status} className={s.mark} />
             {STATUS_WORDS[card.status]}
           </p>

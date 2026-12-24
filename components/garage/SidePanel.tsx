@@ -48,7 +48,7 @@ export function SidePanel({ next, load, week }: Pick<GarageBoard, 'next' | 'load
                 <span className={s.rowTime}>{c.time ?? c.day?.replace(/ of .*/, '') ?? '–'}</span>
                 <span className={s.rowWords}>
                   <span className={s.rowName}>{c.title}</span>
-                  <span className={s.rowCrew}>{[c.crew ?? 'No crew yet', c.day].filter(Boolean).join(' · ')}</span>
+                  <span className={s.rowCrew}>{[c.crew ?? 'No crew yet', c.time ? c.day : null].filter(Boolean).join(' · ')}</span>
                 </span>
               </li>
             ))}
