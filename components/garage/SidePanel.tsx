@@ -1,4 +1,6 @@
 import type { GarageBoard } from '@/lib/garage/board';
+import { LOAD_LINES, nextRows } from '@/lib/garage/screen';
+import { Time } from './marks';
 import s from './garage.module.css';
 
 /** Monday to Sunday: how many installs, how many done. A block for each, so it reads without counting. */
@@ -29,11 +31,9 @@ export function Week({ week }: Pick<GarageBoard, 'week'>) {
 
 /** Beside today's cards: the next day's jobs, and what to load today when signed quotes say it. */
 export function SidePanel({ next, load, week }: Pick<GarageBoard, 'next' | 'load' | 'week'>) {
-  const rows = load ? 4 : week.installs ? 5 : 7;
   const jobs = next?.cards ?? [];
-  // One line is worth more as a job than as "+1 more".
-  const shown = jobs.length <= rows ? jobs : jobs.slice(0, rows - 1);
-  const lines = load ? (load.lines.length <= 5 ? load.lines : load.lines.slice(0, 4)) : [];
+  const shown = jobs.slice(0, nextRows(jobs.length, load, week.installs > 0));
+  const lines = load ? (load.lines.length <= LOAD_LINES ? load.lines : load.lines.slice(0, LOAD_LINES - 1)) : [];
   return (
     <aside className={s.rail}>
       <section className={`${s.panel} ${s.grow}`} data-testid="garage-next">
@@ -45,9 +45,9 @@ export function SidePanel({ next, load, week }: Pick<GarageBoard, 'next' | 'load
           <ul className={s.rows}>
             {shown.map((c) => (
               <li key={c.key} className={s.row}>
-                <span className={s.rowTime}>{c.time ?? c.day?.replace(/ of .*/, '') ?? '–'}</span>
+                <Time className={s.rowTime} long={s.rowTimeLong} time={c.time ?? c.day?.replace(/ of .*/, '') ?? '–'} testId="garage-next-time" />
                 <span className={s.rowWords}>
-                  <span className={s.rowName}>{c.title}</span>
+                  <span className={s.rowName} data-testid="garage-next-name">{c.title}</span>
                   <span className={s.rowCrew}>{[c.crew ?? 'No crew yet', c.time ? c.day : null].filter(Boolean).join(' · ')}</span>
                 </span>
               </li>

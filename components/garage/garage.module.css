@@ -327,6 +327,25 @@
   font-size: calc(52 * var(--k) * var(--u));
   line-height: 1;
 }
+/* A long window ("10:30 AM–12:30 PM"): two smaller lines on a large card, one on a small card, which has
+   no height to spare; either way the name keeps its room. */
+.timeLine {
+  display: block;
+  white-space: nowrap;
+}
+.headline .timeLong {
+  font-size: calc(33 * var(--k) * var(--u));
+  text-align: right;
+}
+.six .timeLine,
+.wide .timeLine {
+  display: inline;
+}
+.six .headline .timeLong,
+.wide .headline .timeLong {
+  font-size: calc(36 * var(--u));
+  white-space: nowrap;
+}
 .place,
 .work {
   overflow: hidden;
@@ -371,6 +390,10 @@
   text-overflow: ellipsis;
   font-size: calc((6 + 22 * var(--k)) * var(--u));
   color: var(--ink2);
+}
+/* Beside the large "In progress" of three or four jobs, "Started Wed, Dec 30" still whole. */
+.four .note {
+  font-size: calc(26 * var(--u));
 }
 .scheduled .chip {
   color: #8db0ff;
@@ -470,6 +493,9 @@
   font-size: calc(38 * var(--u));
   line-height: 1;
   color: #ffffff;
+}
+.row .rowTimeLong {
+  font-size: calc(33 * var(--u));
 }
 .rowWords {
   min-width: 0;

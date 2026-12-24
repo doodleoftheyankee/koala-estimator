@@ -1,6 +1,6 @@
 import { STATUS_WORDS, type GarageCard } from '@/lib/garage/board';
 import type { Layout } from '@/lib/garage/screen';
-import { StatusMark } from './marks';
+import { StatusMark, Time } from './marks';
 import s from './garage.module.css';
 
 const TONE = { scheduled: s.scheduled, in_progress: s.progress, done: s.done } as const;
@@ -14,8 +14,8 @@ function Card({ card }: { card: GarageCard }) {
       </header>
       <div className={s.cardBody}>
         <div className={s.headline}>
-          <h3 className={s.name}>{card.title}</h3>
-          {card.time ? <p className={s.time} data-testid="garage-time">{card.time}</p> : null}
+          <h3 className={s.name} data-testid="garage-name">{card.title}</h3>
+          {card.time ? <Time className={s.time} long={s.timeLong} time={card.time} testId="garage-time" /> : null}
         </div>
         {card.place ? <p className={s.place}>{card.place}</p> : null}
         <p className={s.work}>{card.work}</p>
@@ -24,7 +24,7 @@ function Card({ card }: { card: GarageCard }) {
             <StatusMark status={card.status} className={s.mark} />
             {STATUS_WORDS[card.status]}
           </p>
-          {card.note ? <p className={s.note}>{card.note}</p> : !card.time && !card.day && card.status === 'scheduled' ? <p className={s.note}>Time not set</p> : null}
+          {card.note ? <p className={s.note} data-testid="garage-note">{card.note}</p> : !card.time && !card.day && card.status === 'scheduled' ? <p className={s.note}>Time not set</p> : null}
         </div>
       </div>
     </article>

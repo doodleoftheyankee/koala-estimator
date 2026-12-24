@@ -35,6 +35,40 @@ const nyDay = (at, plus = 0) => {
 const longDay = (ymd) => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric' }).format(new Date(`${ymd}T12:00:00Z`));
 const TV = { viewport: { width: 1920, height: 1080 } };
 
+/** Long arrival windows, 9-letter names, "Started ..." and a full load list: nothing is cut or printed over. */
+export async function longWindows(pg, real, answer, refresh, check, shot) {
+  const WINDOWS = ['8:30–10:30 AM', '10:30 AM–12:30 PM', '11 AM–1 PM', '8–10 AM', '10:30 AM'];
+  const NOTES = ['Started 12:40 PM', 'Started Wed, Dec 30', 'Started 8:10 AM'];
+  const made = (n, over) => Array.from({ length: n }, (_, i) => ({ key: `made-${i}`, status: 'in_progress', crew: 'Crew A', title: ['Whitfield', 'Marchetti'][i % 2], place: '12 Example Road, Testville', time: WINDOWS[i % WINDOWS.length], day: null, work: 'Fiberglass, Home Air Sealing', note: NOTES[i % 3], ...over }));
+  const load = (n, signedOnly) => ({ lines: Array.from({ length: n }, (_, i) => ({ name: `Material ${i + 1}`, qty: '63 bags' })), signedOnly });
+  for (const [today, tomorrow, loads] of [[1, 5, null], [2, 9, load(1, false)], [3, 4, load(4, true)], [4, 6, load(5, true)], [6, 5, load(7, true)], [12, 2, null], [0, 3, null], [0, 6, null]]) {
+    const next = { day: real.day, label: 'Tomorrow', tomorrow: true, cards: made(tomorrow, { status: 'scheduled', note: null }) };
+    await answer({ ...real, cards: made(today), done: 0, next, load: loads });
+    await refresh(pg);
+    await pg.waitForFunction((n) => document.querySelectorAll('[data-testid=garage-card]').length === n, today === 0 ? Math.min(6, tomorrow) : Math.min(6, today));
+    const wrong = await pg.evaluate(() => {
+      const box = (x) => x.getBoundingClientRect();
+      const out = [];
+      for (const x of document.querySelectorAll('[data-testid=garage-name], [data-testid=garage-time], [data-testid=garage-note], [data-testid=garage-status], [data-testid=garage-next-time], [data-testid=garage-next-name]')) {
+        if (x.scrollWidth > x.clientWidth + 1) out.push(`cut: ${x.textContent}`);
+        const holder = box(x.closest('article, section'));
+        if (box(x).bottom > holder.bottom || box(x).right > holder.right) out.push(`outside: ${x.textContent}`);
+      }
+      for (const card of document.querySelectorAll('article')) {
+        const parts = [...card.lastElementChild.children].map(box);
+        parts.forEach((r, i) => i && r.top < parts[i - 1].bottom - 1 && out.push(`on top of each other: ${card.textContent}`));
+        if (parts.at(-1).bottom > box(card).bottom) out.push(`too high: ${card.textContent}`);
+        for (const x of card.querySelectorAll('p')) if (x.scrollHeight > x.clientHeight * 1.15) out.push(`squeezed: ${x.textContent}`);
+      }
+      for (const li of document.querySelectorAll('[data-testid=garage-next] li, [data-testid=garage-load] li, [data-testid=garage-load] p')) if (box(li).bottom > box(li.closest('section')).bottom) out.push(`below the edge: ${li.textContent}`);
+      return out;
+    });
+    const what = `${today} jobs today, ${tomorrow} tomorrow, ${loads?.lines.length ?? 0} lines to load`;
+    if (shot) await pg.screenshot({ path: `${shot}${today}-${tomorrow}-${pg.viewportSize().width}.png` });
+    check(wrong.length === 0, `${what}, long windows at ${pg.viewportSize().width}: ${wrong.join(' ; ') || 'nothing cut'}`);
+  }
+}
+
 export async function garageScreenSteps({ browser, BASE, SHOTS, check, step }) {
   const DB = process.env.E2E_DB_URL;
   const STORE = process.env.E2E_STORAGE;
@@ -324,6 +358,10 @@ export async function garageScreenSteps({ browser, BASE, SHOTS, check, step }) {
         check(fit.w === fit.iw && fit.h === fit.ih && fit.bodyH <= fit.ih && fit.cut.length === 0, `${n} jobs at ${width}x${height}: ${fit.w}x${fit.h}, cut: ${fit.cut.join(', ') || 'nothing'}`);
         await pg.screenshot({ path: `${shots}tv-${n}-jobs-${width}.png` });
       }
+      await longWindows(pg, real, (b) => pg.route(api, (r) => r.fulfill({ json: { state: 'on', board: b } })), refresh, check, `${shots}tv-windows-`);
+      await pg.unroute(api);
+      await pg.route(api, (r) => r.fulfill({ json: { state: 'on', board: { ...real, cards } } }));
+      await refresh(pg);
       if (width === 1366) {
         const first = await pg.getByTestId('garage-pages').innerText();
         await pg.waitForFunction((t) => document.querySelector('[data-testid=garage-pages]').innerText !== t, first, { timeout: 15000 });

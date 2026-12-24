@@ -3,7 +3,7 @@ import type { GarageCard } from './board';
 import { at } from './fixtures';
 import { MESSAGE_PRIVATE, readMessage, saysPrivate } from './messages';
 import { buildId, isBehind, nextDelay, shouldReload, untilMidnight, untilNightlyReload } from './refresh';
-import { boardTitle, keepPlaces, layoutFor, readAnswer, shiftAt } from './screen';
+import { boardTitle, keepPlaces, layoutFor, nextRows, readAnswer, shiftAt, timeLines } from './screen';
 import { needsNext, nextItem, placeNext, positionAfter, tickerRound, type Placed, type TickerItem } from './ticker';
 
 const item = (id: string, kind: TickerItem['kind'] = 'job'): TickerItem => ({ id, kind, text: id });
@@ -122,6 +122,24 @@ describe('the picture', () => {
   });
   it('few jobs get big cards', () => {
     expect([0, 1, 2, 3, 4, 5, 6].map(layoutFor)).toEqual(['one', 'one', 'two', 'four', 'four', 'six', 'six']);
+  });
+  it('beside "Load today" only as many of tomorrow\'s jobs as fit under it, and never a cut "+3 more"', () => {
+    // The panel's height in the picture's units: its title and border, a row for each job, "+n more".
+    const height = (jobs: number, shown: number) => 64 + shown * 97 + (shown < jobs ? 62 : 0);
+    for (let lines = 1; lines <= 7; lines++) {
+      for (const signedOnly of [false, true]) {
+        const load = { lines: Array.from({ length: lines }, () => ({ name: 'x', qty: '1' })), signedOnly };
+        const left = 786 - 22 - (80 + Math.min(lines, 5) * 52 + (lines > 5 ? -11 : 0) + (signedOnly ? 42 : 0));
+        for (let jobs = 1; jobs <= 12; jobs++) {
+          const shown = nextRows(jobs, load, true);
+          expect([lines, signedOnly, jobs, height(jobs, shown) <= left, shown > 0]).toEqual([lines, signedOnly, jobs, true, true]);
+        }
+      }
+    }
+    expect([nextRows(5, null, true), nextRows(6, null, true), nextRows(7, null, false), nextRows(9, null, false)]).toEqual([5, 4, 7, 6]);
+  });
+  it('a long arrival window takes two lines, a short one or a time one', () => {
+    expect(['8–10 AM', '10:30 AM', '8:30–10:30 AM', '11 AM–1 PM', '10:30 AM–12:30 PM'].map(timeLines)).toEqual([['8–10 AM'], ['10:30 AM'], ['8:30–', '10:30 AM'], ['11 AM–', '1 PM'], ['10:30 AM–', '12:30 PM']]);
   });
   it('a board of a day that is over is never called today’s', () => {
     expect(boardTitle('2026-12-24', '2026-12-24')).toBe('Today’s jobs');

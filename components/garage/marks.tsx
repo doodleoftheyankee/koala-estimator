@@ -1,5 +1,21 @@
 // The garage screen's own small drawings: a status is a word, a shape and a colour, never colour alone.
 import type { CardStatus } from '@/lib/garage/board';
+import { timeLines } from '@/lib/garage/screen';
+import s from './garage.module.css';
+
+/** A start time or an arrival window; a long window in two smaller lines (`long`). */
+export function Time({ time, className, long, testId }: { time: string; className?: string; long?: string; testId: string }) {
+  const lines = timeLines(time);
+  return (
+    <span className={`${className} ${lines.length > 1 ? long : ''}`} data-testid={testId}>
+      {lines.map((l) => (
+        <span key={l} className={s.timeLine}>
+          {l}
+        </span>
+      ))}
+    </span>
+  );
+}
 
 export function StatusMark({ status, className }: { status: CardStatus; className?: string }) {
   return (

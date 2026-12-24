@@ -1,5 +1,5 @@
 // Small rules of the garage screen's picture, apart from React so they can be tested. Pure.
-import { weekday, type GarageCard } from './board';
+import { weekday, type GarageBoard, type GarageCard } from './board';
 
 /**
  * The cards in the places they have now: a job that changed stays where it is while its page is up, one
@@ -16,6 +16,29 @@ export function keepPlaces(shown: readonly string[], cards: readonly GarageCard[
 export type Layout = 'one' | 'two' | 'four' | 'six';
 export function layoutFor(cards: number): Layout {
   return cards <= 1 ? 'one' : cards === 2 ? 'two' : cards <= 4 ? 'four' : 'six';
+}
+
+/** A time as it is drawn: a long window ("8:30–10:30 AM") in two lines, so the name beside it has room. */
+export function timeLines(time: string): string[] {
+  const dash = time.indexOf('–') + 1;
+  return time.length > 8 && dash > 0 ? [time.slice(0, dash), time.slice(dash)] : [time];
+}
+
+/** What to load: five lines at most, the last one "+n more" when there are more. */
+export const LOAD_LINES = 5;
+/**
+ * How many of the next day's jobs the panel beside the cards names; the rest are its "+n more" line (one
+ * line is worth more as a job than as "+1 more"). The heights are garage.module.css's, in the picture's units.
+ */
+export function nextRows(jobs: number, load: GarageBoard['load'], week: boolean): number {
+  const [row, more] = [97, 62];
+  let space = (week ? 5 : 7) * row;
+  if (load) {
+    const lines = load.lines.length > LOAD_LINES ? (LOAD_LINES - 1) * 52 + 42 : load.lines.length * 52;
+    // The rail, less the gap, this panel's title and border, and the load panel.
+    space = 786 - 22 - 64 - (80 + lines + (load.signedOnly ? 42 : 0));
+  }
+  return jobs * row <= space ? jobs : Math.floor((space - more) / row);
 }
 
 /** "Today's jobs"; with a board of a day that is over (no internet past midnight), "Thursday's jobs". */
