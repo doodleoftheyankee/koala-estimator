@@ -1,0 +1,108 @@
+RELEASE NOTES: supabase/migrations/20261226000001_garage_screen.sql
+
+It goes after the crew app release (20261224000001_crew_app_roof_sheet.sql, docs/release/crew-app-roof-sheet)
+and Quote check (20261225000001_quote_check.sql, docs/release/quote-check): production must have both and
+every migration before them. Run only this file.
+
+  File      supabase/migrations/20261226000001_garage_screen.sql
+  Size      23,246 bytes, 329 lines
+  md5       b5ee249f8a82f33a7cd07b450bd6a4ac
+  sha256    08fb39d899c2f192188293bcdea4e6d1fe83b29e76ed36c87bc1bd1a760a46ed
+
+The files next to this one:
+  fingerprint.sql   read only: the before and after fingerprint (steps 1 and 4)
+  post-checks.sql   read only: the checks after the migration, every line must say ok (step 3)
+  undo.sql          takes away what the migration added (section 6)
+
+
+1. WHAT IT CHANGES
+------------------
+The garage screen: today's jobs on a TV in the garage, opened by a private link (docs/garage-screen.md).
+
+It adds, and changes nothing that is there:
+  - garage_screen: one row at most: the link's hash (never the link), on or off, and whether last names and
+    streets show. Empty until the owner makes the link.
+  - garage_messages: the short messages of the ticker, ten at most. Empty.
+  - garage_work: the names of the parts sold for the jobs on the screen, read at most every 15 minutes, so
+    the screen stays cheap. No amounts. Empty until the screen is first opened.
+  - garage_screen_set_link(), garage_screen_save(): the owner's button and switches.
+  - garage_screen_read(): what the TV gets, by the link's hash. Only the server's own key can call it.
+  - garage_clean_text(), garage_last_name(), tg_garage_messages(): its helpers.
+
+It rewrites no existing data and writes no row. Running it again changes nothing.
+
+
+2. THE ORDER: MIGRATION FIRST, THEN THE APP
+-------------------------------------------
+The app that is live now does not know the new tables, so it works the same with them there. The other way
+round nothing breaks for anyone else, but the owner's Garage screen page says its settings did not load.
+
+Each release's post-checks.sql belongs right after its own migration: an earlier release's checks, run again
+after this one, may name these tables as not swept. Nothing is wrong: their lists know nothing newer.
+
+
+3. THE STEPS ON PRODUCTION (Supabase, SQL Editor)
+-------------------------------------------------
+  Before the day, on a computer with the repository: git fetch, then bash scripts/release-migrations.sh.
+  It must end with "done".
+
+  Step 1. Run fingerprint.sql. Keep the result as "before". The six functions and the three tables of this
+          release must say "none".
+
+  Step 2. Run the whole migration file at once: it is one part (the SQL Editor takes about 24,000 bytes
+          at once). Wait for "Success". On an error, stop and send it; the file is safe to run again.
+
+  Step 3. Run post-checks.sql: 20 lines, every one must say ok. It shows counts, never a customer.
+          Lines 16 to 18 say ok only until the owner has made the link or a message is saved.
+
+  Step 4. Run fingerprint.sql again. "everything this release leaves as it is" must be the same; the six
+          functions and the three tables go from "none" to a definition; the "rows" lines are the same
+          unless someone used Koala in between.
+
+  Step 5. Merge the code (the production deploy).
+
+  Step 6. The owner signs in, opens Garage screen (More, on a phone), makes the link and opens it. Compare
+          it with the Crew app for the same day: the same jobs, crews and days.
+
+  Step 7. With the screen open for a few minutes, look at Supabase, Query Performance, for
+          garage_screen_read. On made-up data (300 jobs, 7,150 proposals) it took about 0.2 s, and about
+          1 s once in 15 minutes when it reads the parts again. Production was not measured before this step.
+
+
+4. ENVIRONMENT VARIABLES (nothing new to add)
+---------------------------------------------
+The screen uses the Supabase settings the app already has. It asks ServiceMinder and the roof service for
+nothing. It reloads itself for a new version by Vercel's own deployment or commit id
+(VERCEL_DEPLOYMENT_ID, VERCEL_GIT_COMMIT_SHA: "Automatically expose System Environment Variables" in the
+project's settings). Without them it picks a new version up at its nightly reload, about 3:30 AM.
+
+
+5. WHO SEES WHAT
+----------------
+Anyone with the link sees the screen, from anywhere, until the owner turns it off or makes a new link: last
+names, streets and towns (the owner can switch names and streets off), crews, times, the kind of work and
+the status. Never prices, phone numbers, emails, notes, codes or first names. The owner alone makes the
+link and changes the switches; the owner and the office change the messages; an estimator and a crew
+neither. Nobody signed in, the owner included, can read the link's hash. The public has no right on the
+tables and cannot call the read.
+
+The read works as the owner for the moment it runs, inside the database, because the crew app's own views
+answer only to staff. It puts that back before it ends, also after an error (tests/sql/9n_garage_screen.test.sql).
+
+
+6. HOW TO UNDO IT
+-----------------
+To stop only the TV: Garage screen, "Turn off the screen". Nothing needs undoing.
+
+To take it all away: put the app back to the version before first (Vercel, Instant Rollback), then run
+undo.sql. The TV's link and the messages are lost; nothing else changes. The audit log keeps its lines.
+Undo this one before Quote check. Safe to run twice.
+
+
+7. REHEARSAL (local database, made-up data only)
+------------------------------------------------
+scripts/release-migrations.sh builds a database shaped like production and does the steps above on it: each
+release that origin/main does not have yet, in order, with its own checks right after its own parts, this
+one last: the migration twice, every post-check ok, and the fingerprint of everything it leaves as it is
+the same. On another local database undo.sql, run twice, took away the six functions and the three tables
+and left the rest as it was.
