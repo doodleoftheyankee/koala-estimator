@@ -165,7 +165,7 @@ begin
   return md5(every);
 end $$;
 do $$
-declare a64 text := repeat('a', 64); b64 text := repeat('b', 64); v jsonb; j jsonb; n jsonb; w text; before text := pg_temp.rest(); o text := current_setting('px.owner');
+declare a64 text := repeat('a', 64); b64 text := repeat('b', 64); v jsonb; j jsonb; n jsonb; w text; sweep text; before text := pg_temp.rest(); o text := current_setting('px.owner');
 begin
   assert pg_temp.screen(b64) = '{"on": false}' and pg_temp.screen(null) = '{"on": false}' and pg_temp.screen('') = '{"on": false}', 'an unknown link says nothing';
   v := pg_temp.screen(a64);
@@ -177,8 +177,10 @@ begin
     for n in select * from jsonb_array_elements(j->'visits') loop assert pg_temp.keys(n) = 'crew,days,parts,starts_at,street,timeframe,town', 'a visit''s keys: ' || pg_temp.keys(n); end loop;
     for n in select * from jsonb_array_elements(j->'materials') loop assert pg_temp.keys(n) = 'name,product,qty,unit', 'a material''s keys: ' || pg_temp.keys(n); end loop;
   end loop;
+  -- (The made-up keys and the times of day are digits by chance: looked at above, left out of the sweep.)
+  sweep := regexp_replace(v::text, '"(key|started_at|completed_at|starts_at)": "[^"]*"', '', 'g');
   foreach w in array array['firstname', 'secretnote', 'secretservice', '555', '@', '$', '7788', '9911', 'lockbox', 'alarm', 'rebate', 'code', '4321', '654.32', '98.76', '321.09', '765', '2700', '4510', '222.22', '11.11', 'LNFT'] loop
-    assert position(lower(w) in lower(v::text)) = 0, format('%s is on the screen: %s', w, substr(v::text, greatest(1, position(lower(w) in lower(v::text)) - 80), 200));
+    assert position(lower(w) in lower(sweep)) = 0, format('%s is on the screen: %s', w, substr(sweep, greatest(1, position(lower(w) in lower(sweep)) - 80), 200));
   end loop;
   assert not exists (select 1 from jobs x where position(x.id::text in v::text) > 0), 'no real id leaves';
 

@@ -5,7 +5,11 @@ import { authErrorState, PATH_HEADER, UNREACHABLE_BODY } from '@/lib/server/sess
 // Paths that work without a session: login, auth callbacks, the customer's quote/sign pages,
 // the "can't reach Koala" page and PWA assets. Everything else requires a signed-in user.
 // /api/cron/* authenticates itself with CRON_SECRET (Vercel Cron sends no session cookie).
-const PUBLIC = [/^\/login/, /^\/auth\//, /^\/q\//, /^\/api\/public\//, /^\/api\/cron\//, /^\/api\/export\//, /^\/api\/photos\/read\/check$/, /^\/api\/roof\/check$/, /^\/sw\.js$/, /^\/manifest\.webmanifest$/, /^\/offline/, /^\/unreachable$/];
+const PUBLIC = [/^\/login/, /^\/auth\//, /^\/q\//, /^\/api\/public\//, /^\/garage\//, /^\/api\/cron\//, /^\/api\/export\//, /^\/api\/photos\/read\/check$/, /^\/api\/roof\/check$/, /^\/sw\.js$/, /^\/manifest\.webmanifest$/, /^\/offline/, /^\/unreachable$/];
+
+// The garage TV (docs/garage-screen.md) has no session, ever: its link's code is checked by the page
+// itself, and asking who is signed in every minute, all day, would be for nothing.
+const GARAGE = /^\/(garage|api\/public\/garage)\//;
 
 export async function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname;
@@ -17,6 +21,7 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next({ request: { headers } });
   };
   let response = forward();
+  if (GARAGE.test(path)) return response;
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !key) return response; // misconfigured env: let the page render its own error

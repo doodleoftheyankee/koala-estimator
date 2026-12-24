@@ -1,0 +1,44 @@
+import { STATUS_WORDS, type GarageCard } from '@/lib/garage/board';
+import type { Layout } from '@/lib/garage/screen';
+import { StatusMark } from './marks';
+import s from './garage.module.css';
+
+const TONE = { scheduled: s.scheduled, in_progress: s.progress, done: s.done } as const;
+
+function Card({ card }: { card: GarageCard }) {
+  return (
+    <article className={`${s.card} ${TONE[card.status]}`} data-testid="garage-card" data-status={card.status}>
+      <header className={s.strip}>
+        <span className={s.crew}>{card.crew ?? 'No crew yet'}</span>
+        {card.day ? <span className={s.dayOf}>{card.day}</span> : null}
+      </header>
+      <div className={s.cardBody}>
+        <div className={s.headline}>
+          <h3 className={s.name}>{card.title}</h3>
+          {card.time ? <p className={s.time}>{card.time}</p> : null}
+        </div>
+        {card.place ? <p className={s.place}>{card.place}</p> : null}
+        <p className={s.work}>{card.work}</p>
+        <div className={s.foot}>
+          <p className={s.chip}>
+            <StatusMark status={card.status} className={s.mark} />
+            {STATUS_WORDS[card.status]}
+          </p>
+          {card.note ? <p className={s.note}>{card.note}</p> : !card.time && !card.day && card.status === 'scheduled' ? <p className={s.note}>Time not set</p> : null}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+const LAYOUT: Record<Layout, string> = { one: s.one!, two: s.two!, four: s.four!, six: s.six! };
+
+export function JobCards({ cards, layout, wide = false }: { cards: readonly GarageCard[]; layout: Layout; wide?: boolean }) {
+  return (
+    <div className={`${s.cards} ${wide ? (cards.length <= 3 ? s.few : s.wide) : LAYOUT[layout]}`}>
+      {cards.map((c) => (
+        <Card key={c.key} card={c} />
+      ))}
+    </div>
+  );
+}
