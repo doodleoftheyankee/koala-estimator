@@ -50,6 +50,7 @@ describe('the app menu', () => {
       'Pricing /admin/pricing',
       'Rebate programs /admin/rebates',
       'Quote check /admin/quote-check',
+      'Garage screen /admin/garage-screen',
       'Business profile /admin/business',
       'Insights /admin/learning',
       'Team /admin/team',
@@ -59,6 +60,9 @@ describe('the app menu', () => {
     // Quote check shows costs and the quotes of the whole business: the owner's alone.
     for (const role of ROLES.filter((r) => r !== 'owner')) expect(allItems(menuFor(role)).map((i) => i.href), role).not.toContain('/admin/quote-check');
     expect(pageRoles('/admin/quote-check')).toEqual(['owner']);
+    // The garage TV's page: the owner, and the office for its messages; not on an estimator's or a crew's menu.
+    expect(pageRoles('/admin/garage-screen')).toEqual(['owner', 'office']);
+    for (const role of ROLES) expect(allItems(menuFor(role)).some((i) => i.href === '/admin/garage-screen'), role).toBe(role === 'owner' || role === 'office');
     expect(menuFor('owner').account.map((i) => i.label)).toEqual(['Design']);
     expect(allItems(menuFor('estimator')).map((i) => `${i.label} ${i.href}`)).toEqual([
       'Estimates /field',

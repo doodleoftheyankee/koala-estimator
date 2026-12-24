@@ -124,6 +124,7 @@ export {
   TrendingUp,
   TriangleAlert,
   Truck,
+  Tv,
   Undo2,
   User,
   Users,

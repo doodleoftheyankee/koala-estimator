@@ -3,33 +3,10 @@
 // one-page report, named after the house), Copy summary (confirmed with a toast) and New lookup
 // (a fresh, paid lookup of the same house; a saved lookup comes back free otherwise).
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { copyText } from '@/lib/copyText';
 import { reportFileTitle, summaryText, type TakeoffData } from '@/lib/roof/roofing';
 import { Copy, cx, Ellipsis, Icon, IconButton, Printer, RefreshCw, useToast, type LucideIcon } from '@/components/daymark';
 import { readyForPaper } from '../RoofReport';
-
-/** Copies text, with a fallback for browsers that don't allow the clipboard here. */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    let ok = false;
-    try {
-      ok = document.execCommand('copy');
-    } catch {
-      ok = false;
-    }
-    ta.remove();
-    return ok;
-  }
-}
 
 let titleBeforePrint: string | null = null;
 /**
