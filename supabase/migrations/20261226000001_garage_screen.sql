@@ -1,0 +1,329 @@
+-- Garage screen (docs/garage-screen.md): the day's jobs on a TV in the garage, opened by a private link
+-- that needs no sign-in. Visitors may see the TV, so what leaves the database for it is decided here,
+-- in one function: never an amount, a phone, an email, a note, a code or a first name.
+--
+--   garage_screen     The one screen's settings: the hash of its link (never the link), on or off, and
+--                     whether last names and streets show. The owner reads all of it but the hash.
+--   garage_messages   Up to 10 short messages for the ticker. The owner and the office.
+--   garage_work       The names of the parts sold in ServiceMinder for the jobs on the screen, kept 15
+--                     minutes: working them out reads every proposal, too much to do every minute.
+--                     Only the server's function uses it.
+--   garage_screen_read      All the TV gets, for the hash of its link. Only the server's own key may call it.
+--   garage_screen_set_link, garage_screen_save      The owner's buttons.
+--
+-- Which jobs there are, their days and their words come from the crew app's own views (crew_job_view,
+-- crew_booked_job_view, crew_appointment_view, crew_serviceminder_scope_view), read as the owner reads
+-- them (every crew's), so the TV and the crews' phones never disagree. Nothing here changes a job, a
+-- booking or a proposal, or asks ServiceMinder for anything. Running this file twice changes nothing.
+
+create table if not exists garage_screen (
+  id             boolean primary key default true check (id),
+  token_hash     text unique check (token_hash ~ '^[0-9a-f]{64}$'),
+  is_on          boolean not null default false,
+  show_last_name boolean not null default true,
+  show_street    boolean not null default true,
+  link_made_at   timestamptz,
+  updated_at     timestamptz not null default now(),
+  updated_by     uuid references profiles(id),
+  constraint garage_screen_on_has_link check (not is_on or token_hash is not null)
+);
+comment on table garage_screen is
+  'The garage TV''s settings (at most one row, made by the owner''s first save). token_hash is the sha256 of the link''s code: the link itself is never kept, and no signed-in user reads the hash.';
+
+create table if not exists garage_messages (
+  id         uuid primary key default gen_random_uuid(),
+  body       text not null check (char_length(body) between 1 and 90 and body !~ '[\r\n]' and btrim(body) = body),
+  last_day   date,
+  created_at timestamptz not null default now(),
+  created_by uuid references profiles(id)
+);
+comment on table garage_messages is 'Short messages for the garage TV''s ticker (at most 10): the owner and the office. last_day: the last day it shows; null, until it is removed.';
+
+create table if not exists garage_work (
+  job_id  uuid primary key references jobs(id) on delete cascade,
+  parts   text[] not null default '{}',
+  read_at timestamptz not null default now()
+);
+comment on table garage_work is 'The part names sold in ServiceMinder for the jobs on the garage TV, refreshed at most every 15 minutes by garage_screen_read. No amounts and no other words.';
+
+alter table garage_screen enable row level security;
+alter table garage_messages enable row level security;
+alter table garage_work enable row level security;
+revoke all on garage_screen, garage_messages, garage_work from public, anon, authenticated;
+
+drop policy if exists garage_screen_owner on garage_screen;
+create policy garage_screen_owner on garage_screen for select to authenticated using (has_role('owner'));
+grant select (id, is_on, show_last_name, show_street, link_made_at, updated_at) on garage_screen to authenticated;
+
+drop policy if exists garage_messages_staff on garage_messages;
+create policy garage_messages_staff on garage_messages for all to authenticated
+  using (has_role('owner', 'office')) with check (has_role('owner', 'office'));
+grant select, delete on garage_messages to authenticated;
+grant insert (body, last_day) on garage_messages to authenticated;
+
+-- At most 10 messages, also when two people add one at the same moment; and who wrote it.
+create or replace function tg_garage_messages() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('garage_messages'));
+  if (select count(*) from garage_messages) >= 10 then
+    raise exception 'There are 10 messages already. Remove one first.' using errcode = 'P0001', hint = 'garage_messages_full';
+  end if;
+  new.created_at := clock_timestamp();
+  new.created_by := auth.uid();
+  return new;
+end $$;
+revoke all on function tg_garage_messages() from public, anon, authenticated;
+drop trigger if exists garage_messages_limit on garage_messages;
+create trigger garage_messages_limit before insert on garage_messages for each row execute function tg_garage_messages();
+drop trigger if exists garage_messages_audit on garage_messages;
+create trigger garage_messages_audit after insert or delete on garage_messages for each row execute function tg_audit();
+
+-- -----------------------------------------------------------------------------
+-- The owner's buttons. The hash is never written to the audit log.
+-- -----------------------------------------------------------------------------
+create or replace function garage_screen_set_link(p_hash text) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not has_role('owner') then raise exception 'Only the owner can make the garage screen''s link.' using errcode = '42501'; end if;
+  if p_hash is null or p_hash !~ '^[0-9a-f]{64}$' then raise exception 'Not a link code.' using errcode = '22023'; end if;
+  insert into garage_screen (id, token_hash, is_on, link_made_at, updated_at, updated_by) values (true, p_hash, true, now(), now(), auth.uid())
+  on conflict (id) do update set token_hash = excluded.token_hash, is_on = true, link_made_at = now(), updated_at = now(), updated_by = auth.uid();
+  perform log_event('garage_screen.new_link', 'garage_screen', 'garage');
+end $$;
+
+create or replace function garage_screen_save(p_on boolean, p_last_name boolean, p_street boolean) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not has_role('owner') then raise exception 'Only the owner can change the garage screen.' using errcode = '42501'; end if;
+  if p_on is null or p_last_name is null or p_street is null then raise exception 'Not a setting.' using errcode = '22023'; end if;
+  if p_on and not exists (select 1 from garage_screen where token_hash is not null) then
+    raise exception 'Make the link first.' using errcode = '22023';
+  end if;
+  insert into garage_screen (id) values (true) on conflict (id) do nothing;
+  update garage_screen set is_on = p_on, show_last_name = p_last_name, show_street = p_street, updated_at = now(), updated_by = auth.uid() where id;
+  perform log_event('garage_screen.settings', 'garage_screen', 'garage', jsonb_build_object('on', p_on, 'last_names', p_last_name, 'streets', p_street));
+end $$;
+revoke all on function garage_screen_set_link(text) from public, anon;
+revoke all on function garage_screen_save(boolean, boolean, boolean) from public, anon;
+grant execute on function garage_screen_set_link(text), garage_screen_save(boolean, boolean, boolean) to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- Words a visitor may read. The crew's own cleaner first (appointment_crew_text: no $ amounts), then:
+-- nothing at all of a text that still says an amount, a phone number or an email, or how to get in (a
+-- gate, alarm or lockbox code). ServiceMinder's fields are typed by hand and can hold anything, so
+-- a text that looks wrong is left out whole, and the card falls back to plainer words.
+--   words    a part, a crew, an arrival window: nothing about money either (a rebate, a discount, a fee)
+--   name     a person: Price and Cost are names
+--   place    a street or a town: "Gate Lane" is one, "gate code 12" is not
+--   message  what the owner or the office typed for the ticker ("Dress code Friday" is fine)
+-- -----------------------------------------------------------------------------
+create or replace function garage_clean_text(t text, p_kind text default 'words') returns text
+language plpgsql immutable set search_path = public, pg_temp as $$
+declare v text := btrim(regexp_replace(coalesce(appointment_crew_text(t), ''), '\s+', ' ', 'g'));
+begin
+  if v = '' then return null; end if;
+  if v ~ '[$€£]' or v ~ '\d[\d,]*\.\d{2}(?!\d)' or v ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M'
+     or v ~ '\d([ ().-]{0,2}\d){6,}'
+     or v ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}' then return null; end if;
+  if p_kind = 'message' then
+    if v ~* '\m(codes?|pin|combo|combination|passcode|password|lock\s?box|key\s?pad)\M\W{0,3}(is\W{0,3})?\d{3,}' then return null; end if;
+    return left(v, 90);
+  end if;
+  if v ~* '\m(alarm|codes?|lock\s?box|key\s?pad|passcode|password|combo)\M' or v ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M' then return null; end if;
+  if p_kind = 'place' then
+    if v ~* '\mgate\s*(#|:|=|no\.?\M|number|pin|combo|is\M|\d)' then return null; end if;
+  elsif v ~* '\m(gate|pin|combination)\M' then return null;
+  end if;
+  if p_kind = 'words' and v ~* '\m(rebates?|discounts?|deposits?|financ\w*|payments?|invoices?|refunds?|coupons?|credits?|pric(e|es|ing)|costs?|fees?|tax(es)?|paid|pay|margins?|commissions?)\M' then return null; end if;
+  return left(v, 80);
+end $$;
+revoke all on function garage_clean_text(text, text) from public, anon, authenticated;
+
+-- A customer's last name, never a first name. p_full: a whole name as a booking has it ("Pat Lee", "Lee,
+-- Pat", "Pat & Sam Lee" are all Lee; one word alone may be a first name, so it is null); not p_full: a
+-- last name field. (The app's splitName says "& Sam Lee" for a couple, which would show a first name.)
+create or replace function garage_last_name(p_name text, p_full boolean) returns text
+language plpgsql immutable set search_path = public, pg_temp as $$
+declare v text; seg text; w text[]; i int; n int; out text; full_name boolean := p_full;
+begin
+  v := btrim(regexp_replace(coalesce(p_name, ''), '\([^)]*\)?|"[^"]*"?', ' ', 'g'));
+  v := garage_clean_text(v, 'name');
+  if v is null then return null; end if;
+  for i in 1..3 loop
+    v := btrim(regexp_replace(v, '[\s,]+(jr|sr|ii|iii|iv|llc|inc|corp|co|ltd|esq|md|dds|phd)\.?$', '', 'i'));
+  end loop;
+  if v ~ '^[^,]+,\s*[^,]+$' then v := split_part(v, ',', 1); full_name := false; end if;
+  -- Of two people, the last one with a whole name ("Pat & Sam Lee"); of two last names, the first.
+  for seg in select x.s from regexp_split_to_table(v, '\s*(&|\+|/|;|\mand\M)\s*', 'i') with ordinality x(s, i)
+              order by case when full_name then -x.i else x.i end loop
+    w := array_remove(regexp_split_to_array(btrim(seg, ' ,.'), '\s+'), '');
+    n := coalesce(cardinality(w), 0);
+    if n >= 2 or (n = 1 and not full_name) then
+      out := w[n];
+      i := n - 1;
+      while i >= (case when full_name then 2 else 1 end) and w[i] ~* '^(van|von|de|del|della|di|da|dos|la|le|st\.?|mac|mc|den|der|ten|ter|bin|ibn|el|al)$' loop
+        out := w[i] || ' ' || out;
+        i := i - 1;
+      end loop;
+      if out ~ '\d' or out !~ '[[:alpha:]]{2}' then return null; end if;
+      return left(out, 40);
+    end if;
+  end loop;
+  return null;
+end $$;
+revoke all on function garage_last_name(text, boolean) from public, anon, authenticated;
+
+-- -----------------------------------------------------------------------------
+-- Everything the garage TV gets, for the sha256 of its link's code; {"on": false} for any other, or
+-- when the owner turned the screen off. The keys below are all there is.
+--
+-- The crew views give rows only to a signed-in person, so for this one read the function reads them as
+-- an active owner and puts the caller back after (an error puts it back too: the transaction is
+-- undone). The TV is never signed in, and only the server's key may call this.
+-- The candidates are picked from the tables first, on purpose too many (the views and lib/jobs decide
+-- which count), because the views are quick for a few jobs and slow for all of them.
+-- statement_timeout: the API reads a function's own and applies it to the call.
+-- -----------------------------------------------------------------------------
+create or replace function garage_screen_read(p_token_hash text) returns jsonb
+language plpgsql volatile security definer
+set search_path = public, pg_temp set jit = off set statement_timeout = '6s' as $$
+declare
+  s garage_screen;
+  v_owner uuid;
+  v_claim text := coalesce(current_setting('request.jwt.claim.sub', true), '');
+  v_today date := booking_today();
+  v_from timestamptz := (booking_today() - 31)::timestamp at time zone business_time_zone();
+  v_to timestamptz := (booking_today() + 15)::timestamp at time zone business_time_zone();
+  v_jobs uuid[];
+  v_loose uuid[];
+  v_rows jsonb;
+  v_loose_rows jsonb;
+begin
+  select * into s from garage_screen where token_hash = p_token_hash and is_on;
+  if not found then return jsonb_build_object('on', false); end if;
+  select p.id into v_owner from profiles p where p.role = 'owner' and p.active order by p.id limit 1;
+  if v_owner is null then raise exception 'garage screen: no active owner to read as'; end if;
+
+  select coalesce(array_agg(j.id), '{}') into v_jobs from jobs j
+   where j.status = 'in_progress'
+      or (j.status = 'completed' and j.completed_at >= now() - interval '9 days')
+      or (j.status = 'scheduled'
+          and (j.scheduled_start between v_today - 31 and v_today + 14
+               or exists (select 1 from job_bookings b join appointments a on a.id = b.appointment_id
+                           where b.job_id = j.id and a.kind = 'install' and a.status = 'scheduled' and a.starts_at >= v_from and a.starts_at < v_to)));
+  select coalesce(array_agg(a.id), '{}') into v_loose from appointments a
+   where a.kind = 'install' and a.status = 'scheduled' and a.starts_at >= v_from + interval '24 days' and a.starts_at < v_to
+     and not exists (select 1 from job_bookings b join jobs j on j.id = b.job_id where b.appointment_id = a.id and j.status <> 'completed');
+
+  perform set_config('request.jwt.claim.sub', v_owner::text, true);
+
+  -- The parts sold, at most every 15 minutes or when a job is new here; one reader at a time does it.
+  if exists (select 1 from unnest(v_jobs) x(id) where not exists (select 1 from garage_work w where w.job_id = x.id and w.read_at > now() - interval '15 minutes'))
+     and pg_try_advisory_xact_lock(hashtext('garage_work')) then
+    insert into garage_work (job_id, parts, read_at)
+    select x.id, coalesce(p.parts, '{}'), now()
+      from unnest(v_jobs) x(id)
+      left join (select l.job_id, array_agg(l.part order by l.first) as parts
+                   from (select v.job_id, garage_clean_text(v.part) as part, min(row_number) as first
+                           from (select c.job_id, c.part, row_number() over (order by c.sort, c.proposal_id, c.line_no)
+                                   from crew_serviceminder_scope_view c
+                                  where c.job_id = any (v_jobs) and c.kind = 'work' and c.part is not null and c.taken_off is not true and c.changed is not true) v
+                          group by 1, 2) l
+                  where l.part is not null
+                  group by l.job_id) p on p.job_id = x.id
+    on conflict (job_id) do update set parts = excluded.parts, read_at = excluded.read_at;
+    delete from garage_work w where w.job_id <> all (v_jobs);
+  end if;
+
+  with signed as (
+    select v.job_id, min(v.status::text) as status, min(v.scheduled_start) as scheduled_start, min(v.scheduled_days) as scheduled_days,
+           min(v.started_at) as started_at, min(v.completed_at) as completed_at, (array_agg(v.crew_id))[1] as crew_id,
+           min(v.last_name) as last_name, min(v.street) as street, min(v.city) as city,
+           array_agg(v.job_type::text order by v.area_sort, v.area_id) as job_types,
+           jsonb_agg(coalesce(v.scope, '[]'::jsonb) order by v.area_sort, v.area_id) as scopes
+      from crew_job_view v
+     where v.job_id = any (v_jobs)
+     group by v.job_id
+  ), booked as (
+    select * from crew_booked_job_view v where v.job_id = any (v_jobs)
+  ), one as (
+    -- A signed job's days are its booking's when it has one, as on the crew's phone (lib/jobs/crewBooked.ts withBookedJobs).
+    select coalesce(g.job_id, b.job_id) as job_id, g.job_id is not null as is_signed, b.job_id is not null as is_booked,
+           coalesce(b.status::text, g.status) as status,
+           case when b.job_id is not null then b.scheduled_start else g.scheduled_start end as scheduled_start,
+           case when b.job_id is not null then b.scheduled_days else g.scheduled_days end as scheduled_days,
+           coalesce(b.started_at, g.started_at) as started_at, coalesce(b.completed_at, g.completed_at) as completed_at,
+           coalesce(b.crew_id, g.crew_id) as crew_id,
+           case when g.job_id is not null then garage_last_name(g.last_name, false) else garage_last_name(b.customer_name, true) end as last_name,
+           case when g.job_id is not null then g.street else b.street end as street,
+           case when g.job_id is not null then g.city else b.city end as city,
+           g.job_types, g.scopes, coalesce(b.bookings, '[]'::jsonb) as bookings
+      from signed g full join booked b on b.job_id = g.job_id
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'key', left(md5(o.job_id || s.token_hash), 12),
+           'kind', case when o.is_signed then 'signed' else 'booked' end,
+           'booked', o.is_booked,
+           'status', o.status,
+           'scheduled_start', o.scheduled_start,
+           'scheduled_days', o.scheduled_days,
+           'started_at', o.started_at,
+           'completed_at', o.completed_at,
+           'last_name', case when s.show_last_name then o.last_name end,
+           'street', case when s.show_street then garage_clean_text(o.street, 'place') end,
+           'town', garage_clean_text(o.city, 'place'),
+           'crew', (select garage_clean_text(c.name) from crews c where c.id = o.crew_id),
+           'job_types', coalesce((select jsonb_agg(x.t order by x.i) from (select t, min(i) as i from unnest(o.job_types) with ordinality u(t, i) group by t) x), '[]'),
+           'products', coalesce((select jsonb_agg(x.p order by x.i)
+                                   from (select l.v ->> 'product' as p, min(l.i) as i
+                                           from jsonb_path_query(o.scopes, '$[*][*]') with ordinality l(v, i)
+                                          where l.v ->> 'kind' in ('material', 'removal') and l.v ->> 'product' is not null group by 1) x), '[]'),
+           'work', coalesce((select to_jsonb(w.parts) from garage_work w where w.job_id = o.job_id), '[]'),
+           'materials', coalesce((select jsonb_agg(jsonb_build_object('product', l.v ->> 'product', 'name', garage_clean_text(l.v ->> 'description'),
+                                                                      'qty', (l.v ->> 'qty')::numeric, 'unit', l.v ->> 'unit') order by l.i)
+                                    from jsonb_path_query(o.scopes, '$[*][*]') with ordinality l(v, i)
+                                   where o.status in ('scheduled', 'in_progress') and l.v ->> 'kind' = 'material' and l.v ->> 'product' is not null), '[]'),
+           'visits', coalesce((select jsonb_agg(jsonb_build_object(
+                                        'days', b.v -> 'days',
+                                        'starts_at', b.v ->> 'starts_at',
+                                        'timeframe', garage_clean_text(b.v ->> 'timeframe'),
+                                        'street', case when s.show_street then garage_clean_text(b.v ->> 'street', 'place') end,
+                                        'town', garage_clean_text(a.city, 'place'),
+                                        'crew', (select garage_clean_text(c.name) from crews c where c.id = a.crew_id),
+                                        'parts', coalesce((select jsonb_agg(q.part order by q.i) from (select garage_clean_text(p.t) as part, p.i from jsonb_array_elements_text(b.v -> 'crew_parts') with ordinality p(t, i)) q where q.part is not null), '[]'))
+                                      order by b.i)
+                                 from jsonb_array_elements(o.bookings) with ordinality b(v, i)
+                                 left join appointments a on a.id = (b.v ->> 'appointment_id')::uuid), '[]')
+         ) order by o.job_id), '[]')
+    into v_rows from one o;
+
+  -- The booked installs that are on no job, which the crew app lists too.
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'key', left(md5(v.appointment_id || s.token_hash), 12), 'kind', 'loose', 'booked', true, 'status', 'scheduled',
+           'scheduled_start', (v.starts_at at time zone business_time_zone())::date, 'scheduled_days', 1, 'started_at', null, 'completed_at', null,
+           'last_name', case when s.show_last_name then garage_last_name(v.customer_name, true) end,
+           'street', case when s.show_street then garage_clean_text(v.street, 'place') end,
+           'town', garage_clean_text(v.city, 'place'),
+           'crew', (select garage_clean_text(c.name) from crews c where c.id = v.crew_id),
+           'job_types', '[]'::jsonb, 'products', '[]'::jsonb, 'work', '[]'::jsonb, 'materials', '[]'::jsonb,
+           'visits', jsonb_build_array(jsonb_build_object(
+             'days', jsonb_build_array((v.starts_at at time zone business_time_zone())::date), 'starts_at', v.starts_at, 'timeframe', garage_clean_text(v.timeframe),
+             'street', null, 'town', null, 'crew', (select garage_clean_text(c.name) from crews c where c.id = v.crew_id),
+             'parts', coalesce((select jsonb_agg(q.part order by q.i) from (select garage_clean_text(p.t) as part, p.i from unnest(v.crew_parts) with ordinality p(t, i)) q where q.part is not null), '[]')))
+         ) order by v.starts_at, v.appointment_id), '[]')
+    into v_loose_rows from crew_appointment_view v where v.appointment_id = any (v_loose) and v.job_id is null;
+
+  perform set_config('request.jwt.claim.sub', v_claim, true);
+  return jsonb_build_object(
+    'on', true,
+    'show', jsonb_build_object('last_name', s.show_last_name, 'street', s.show_street),
+    'messages', coalesce((select jsonb_agg(m.body order by m.created_at, m.id)
+                            from (select garage_clean_text(g.body, 'message') as body, g.created_at, g.id from garage_messages g where g.last_day is null or g.last_day >= v_today) m
+                           where m.body is not null), '[]'),
+    'jobs', v_rows || v_loose_rows);
+end $$;
+comment on function garage_screen_read(text) is
+  'All the garage TV gets, for the sha256 of its link''s code ({"on": false} for any other). Called by the server''s own key only; no amount, phone, email, note, code or first name.';
+revoke all on function garage_screen_read(text) from public, anon, authenticated;
+grant execute on function garage_screen_read(text) to service_role;
