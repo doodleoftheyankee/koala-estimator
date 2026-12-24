@@ -114,7 +114,8 @@ grant execute on function garage_screen_set_link(text), garage_screen_save(boole
 -- a text that looks wrong is left out whole, and the card falls back to plainer words.
 --   words    a part, a crew, an arrival window: nothing about money either (a rebate, a discount, a fee)
 --   name     a person: Price and Cost are names
---   place    a street or a town: "Gate Lane" is one, "gate code 12" is not
+--   place    a street or a town: "Gate Lane" is one, "gate code 12" is not; only the street, its flat and a
+--            town with its state, never what is typed after them ("ask for Pat", "back door unlocked")
 --   message  what the owner or the office typed for the ticker ("Dress code Friday" is fine)
 -- -----------------------------------------------------------------------------
 create or replace function garage_clean_text(t text, p_kind text default 'words') returns text
@@ -144,6 +145,15 @@ declare
   k_door constant text := '\m((garage|side|front|back|rear)\s+)?(doors?|garage|entry|entrance|openers?|access|keys?)(?![a-z]|\s+(rd|road|st|street|dr|drive|ln|lane|ct|court|ave|avenue|way|pl|place|blvd|cir|circle)(?![a-z]))';
   -- Three digits or more, whatever stands between them: "4451", "4 4 5 1", "4-4-5-1".
   k_digits constant text := '\d([\W_]{0,3}\d){2,}';
+  k_state constant text := '(de|pa|md|nj|delaware|pennsylvania|maryland|new\s+jersey)';
+  k_road constant text[] := '{st,street,rd,road,ave,av,avenue,ln,lane,dr,drive,ct,court,cir,circle,blvd,boulevard,pl,place,pike,ter,terr,terrace,trl,trail,way,hwy,highway,pkwy,parkway,sq,square,aly,alley,loop,row,run,plz,plaza,tpke,turnpike,cv,cove,path,walk,crossing,xing}';
+  k_side constant text[] := '{n,s,e,w,ne,nw,se,sw,north,south,east,west,ext,extension}';
+  k_note constant text := '(c/o|w/|care of|(attn|attention|ask|asks|call|text|see|contact|leave|knock|ring|enter|use|using|with|for|under|behind|beware|please|notes?|hidden|spare|((side|front|back|rear|main)\s+)?(doors?|gates?|porch|deck|entry|entrance)|(un)?locked|keys?|dogs?|owner|tenant|renter|wife|husband|son|daughter|balance|due|owes?|paid|unpaid)(?![[:alnum:]]))';
+  w text[];
+  n int;
+  whole text;
+  house text;
+  rest text;
 begin
   if v = '' then return null; end if;
   if p_kind = 'message' then
@@ -166,6 +176,7 @@ begin
   end if;
   if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?pad|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M' then return null; end if;
   if p_kind = 'place' then
+    whole := btrim(c);
     if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)'
        or (c ~* k_door and (c ~* (k_door || '\D{0,15}\d') or c ~* ('\d{3,}\W+((side|front|back|rear|main)\W+)?' || k_door))) then return null; end if;
     -- Every number in a street must be known for what it is, or it may be a code: the house, a flat, a road, a
@@ -173,11 +184,46 @@ begin
     c := regexp_replace(c, '^\W*\d+[a-z]?(\s*-\s*\d+[a-z]?|\s+1/2)?\M', '', 'i');
     if c ~ '\d' then
       c := regexp_replace(c, '#\s*\d{1,3}(?!\d)', '', 'g');
-      c := regexp_replace(c, '\m(de|pa|md|nj|delaware|pennsylvania|maryland|new\s+jersey)\W{0,3}\d{5}(?!\d)', '', 'gi');
+      c := regexp_replace(c, '\m' || k_state || '\W{0,3}\d{5}(?!\d)', '', 'gi');
       c := regexp_replace(c, '\m(apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|rt|rte|route|hwy|highway|sr|cr|us|i|de|pa|md|nj|(county|state|township|twp)\s+(road|rd)|p.{0,3}o\.?\s+box)\W{0,3}([a-z]-?)?\d{1,4}(?!\d)[a-z]?', '', 'gi');
       c := regexp_replace(c, '\d+(st|nd|rd|th)\M', '', 'gi');
       if c ~ '^\W*\d' or c ~ '\d\D*\d\D*\d' or c ~* '\m(gate|pin)(?![a-z])\D*\d' then return null; end if;
     end if;
+    -- Then the street alone. After its house number: a road's number ("Route 52"), or the words up to "St", "Rd"
+    -- and the like (the last of them within three words: "Old St Georges Rd"), or up to a comma, a dash or a note.
+    house := coalesce(substring(whole from '^\W*\d+[A-Za-z]?(?:\s*(?:-|&|/|and)\s*\d+[A-Za-z]?|\s+1/2)?\M,?\s*'), '');
+    if house = '' and (c ~ '\d' or whole ~* '^(c/o|care of|attn|ask|call|text|see|contact)(?![[:alpha:]])') then return null; end if;
+    rest := substr(whole, length(house) + 1);
+    v := substring(rest from '(?i)^(?:(?:old|new|[nsew]|north|south|east|west|county|state|township|twp|us)\W+)*(?:road|rd|rt|rte|route|hwy|highway|us|i|sr|cr|de|pa|md|nj)\W{0,3}\d{1,4}[a-z]?(?![[:alnum:]])');
+    if v is null then
+      v := regexp_replace(rest, '\s*([,;:|()\[\]{}<>*!?=~"@_•·…]|--|\s-|-\s|\s(c/o|w/)).*$', '', 'i');
+      w := string_to_array(v, ' ');
+      n := null;
+      if house <> '' then
+        for i in 2 + (lower(rtrim(w[1], '.')) = any (k_side))::int .. cardinality(w) loop
+          if lower(rtrim(w[i], '.')) = any (k_road) and (n is null or (i - n <= 4 and array_to_string(w[n+1:i-1], ' ') !~* ('(^|[\s.])' || k_note))) then n := i; end if;
+        end loop;
+      end if;
+      if n is not null then v := array_to_string(w[1:n], ' ');
+      else v := regexp_replace(v, '(' || case when house = '' then '[\s.]' else '(^|[\s.])' end || ')' || k_note || '.*$', '', 'i');
+      end if;
+      if v = '' then return null; end if;
+    end if;
+    -- "Pat Lee, Test St"
+    rest := substr(rest, length(v) + 1);
+    if house = '' and rest ~* '^\W.*\m(st|street|rd|road|ave|avenue|ln|lane|dr|drive|ct|court|blvd|pike|hwy)\M' then return null; end if;
+    if lower(rtrim(split_part(ltrim(rest), ' ', 1), '.,;')) = any (k_side) then
+      v := v || substring(rest from '^\s*[[:alpha:]]+\.?');
+      rest := substr(whole, length(house || v) + 1);
+    end if;
+    -- Its flat, and a town with its state.
+    v := v || coalesce(substring(rest from '(?i)^\.?(?:[\s,.-]*(?:(?:apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm)[\s.#:-]{0,3}(?:[a-z]?-?\d{1,4}(?:-?[a-z])?|[a-z])(?![[:alnum:]])|#\s*[a-z]?-?\d{1,4}[a-z]?(?![[:alnum:]])|(?:\d+(?:st|nd|rd|th)|ground|first|second|third|top)\s+(?:floor|fl)(?![[:alnum:]])|(?:\d{1,2}|rear|upper|lower|basement)(?=\W*(?:$|,))))+'), '');
+    rest := substr(whole, length(house || v) + 1);
+    if rest !~* ('[\s,]' || k_note) then
+      v := v || coalesce(substring(rest from '(?i)^\.?,\s*(?:[[:alpha:]][[:alpha:] .''-]{1,30}[\s,]\s*)?' || replace(k_state, '(', '(?:') || '\W{0,3}(?:\d{5}(?:-\d{4})?)?$'), '');
+    end if;
+    v := house || v;
+    if length(v) < length(whole) and substr(whole, length(v) + 1) !~ '^\.?$' then v := rtrim(v, ' ,.;:-'); else v := whole; end if;
   elsif c ~* '\m(gate|pin)(?![a-z])' or (c ~ '\d' and c ~* (k_door || '\D{0,15}\d([\W_]{0,3}\d){3,}')) then return null;
   end if;
   if p_kind = 'words' and (c ~ '\d\s*%'

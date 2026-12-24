@@ -64,7 +64,7 @@ set session_replication_role = origin;
 -- done. GS05 no crew, tomorrow. GS06 crew B, moved from today to next week. GS07 cancelled. GS08 crew A,
 -- far off. GS09 crew B, done two days ago.
 select pg_temp.book('GS01', 'GS-801', 0, '1 Made Up Lane'), pg_temp.book('GS02A', 'GS-802', 0, '2 Made Up Lane'), pg_temp.book('GS02B', 'GS-802', 1, '2 Made Up Lane', 'B'),
-       pg_temp.book('GS03', 'GS-803', -1, '3 Made Up Lane', 'B', 'Residential Retrofit', 4320), pg_temp.book('GS04', 'GS-804', 0, '4 Made Up Lane'),
+       pg_temp.book('GS03', 'GS-803', -1, '3 Made Up Lane', 'B', 'Residential Retrofit', 4320), pg_temp.book('GS04', 'GS-804', 0, '4 Made Up Lane, ask for Firstnamed, spare key on porch'),
        pg_temp.book('GS05', 'GS-805', 1, '5 Made Up Lane', '-'), pg_temp.book('GS06', 'GS-806', 0, '6 Made Up Lane', 'B'), pg_temp.book('GS07', 'GS-807', 0, '7 Made Up Lane'),
        pg_temp.book('GS08', 'GS-808', 60, '8 Made Up Lane'), pg_temp.book('GS09', 'GS-809', -2, '9 Made Up Lane', 'B') \gset
 update px_file set r = r || jsonb_build_object(
@@ -185,7 +185,7 @@ begin
   end loop;
   -- (The made-up keys and the times of day are digits by chance: looked at above, left out of the sweep.)
   sweep := regexp_replace(v::text, '"(key|started_at|completed_at|starts_at)": "[^"]*"', '', 'g');
-  foreach w in array array['firstname', 'secretnote', 'secretservice', '555', '@', '$', '7788', '9911', 'lockbox', 'alarm', 'rebate', 'code', '4321', '654.32', '98.76', '321.09', '765', '2700', '4510', '222.22', '11.11', 'LNFT'] loop
+  foreach w in array array['firstname', 'spare key', 'secretnote', 'secretservice', '555', '@', '$', '7788', '9911', 'lockbox', 'alarm', 'rebate', 'code', '4321', '654.32', '98.76', '321.09', '765', '2700', '4510', '222.22', '11.11', 'LNFT'] loop
     assert position(lower(w) in lower(sweep)) = 0, format('%s is on the screen: %s', w, substr(sweep, greatest(1, position(lower(w) in lower(sweep)) - 80), 200));
   end loop;
   assert not exists (select 1 from jobs x where position(x.id::text in v::text) > 0), 'no real id leaves';
@@ -202,6 +202,7 @@ begin
   assert pg_temp.job(v, 'GS02A') = pg_temp.job(v, 'GS02B') and jsonb_array_length(pg_temp.job(v, 'GS02A')->'visits') = 2, 'two crews, one job';
   assert (select string_agg(x->>'crew', '+' order by x->>'crew') from jsonb_array_elements(pg_temp.job(v, 'GS02A')->'visits') x) = 'Crew PK9G-A+Crew PK9G-B';
   assert pg_temp.job(v, 'GS03')->>'status' = 'in_progress' and jsonb_array_length(pg_temp.job(v, 'GS03')->'visits'->0->'days') = 3;
+  assert pg_temp.job(v, 'GS04')->>'street' = '4 Made Up Lane' and pg_temp.job(v, 'GS04')->'visits'->0->>'street' = '4 Made Up Lane', 'the street without what was typed after it: ' || pg_temp.job(v, 'GS04')::text;
   assert pg_temp.job(v, 'GS04')->>'status' = 'completed' and pg_temp.job(v, 'GS09')->>'status' = 'completed' and pg_temp.job(v, 'GS05')->>'crew' is null;
   assert (pg_temp.job(v, 'GS06')->>'scheduled_start')::date >= booking_today() + 6, 'moved';
   assert pg_temp.job(v, 'GS07') is null and pg_temp.job(v, 'GS08') is null, 'cancelled, and far off, are not there';
@@ -350,6 +351,21 @@ begin
   for r in select t from unnest(array[
       '1907 Old Baltimore Pike', '12-14 Elm St', '12A Elm St', '12 1/2 Elm St', '1204 Elm Rd Unit B-302', '1204 Elm Rd, Apt. 3B', '12 Elm St 2nd Floor', '12 W 38th St', '4711 Rt. 896', '4 Gate Lane Apt 2', '12 Pin Oak Ln #3', '12 Elm Rd, Lot 4', '100 DE-52', '12 Elm Rd, Testville, Delaware 19801', '100 Garage Rd', '1204 Key Dr', '300 Access Rd', '4451 Elm St Bldg C Apt 210', 'PO Box 302', 'Testville', '12 Elm St 2']) t loop
     assert garage_clean_text(r.t, 'place') = r.t, format('a street is left out: %s', r.t);
+  end loop;
+  -- And only the street itself: a note, a person or how to get in, typed after it, is cut off; before it, nothing shows.
+  for r in select * from (values
+    ('12 Test St, ask for Pat, spare key on porch', '12 Test St'), ('12 Test St, back door unlocked', '12 Test St'), ('12 Test St, hidden key left of door', '12 Test St'), ('12 Test St - key on back porch', '12 Test St'),
+    ('12 Test St c/o Pat', '12 Test St'), ('12 Test St Attn Pat', '12 Test St'), ('12 Test St - call Pat first', '12 Test St'), ('12 Test St, beware of dog, ask for Pat', '12 Test St'), ('12 Test St, balance due', '12 Test St'),
+    ('12 Test St, Pat', '12 Test St'), ('12 Test St. Pat', '12 Test St'), ('12 Test St (Pat)', '12 Test St'), ('12 test st spare key on porch', '12 test st'), ('12 Test St; Pat, DE', '12 Test St'), ('12 Test St Apt 3B, ask for Pat', '12 Test St Apt 3B'), ('12 Test St #3 Pat', '12 Test St #3'),
+    ('12 Test St N, back door unlocked', '12 Test St N'), ('4711 Route 100 ask for Pat', '4711 Route 100'), ('12 Broadway, ask for Pat', '12 Broadway'), ('12 Broadway ask for Pat', '12 Broadway'), ('12 Broadway. Ask for Pat', '12 Broadway'), ('12 Broadway key on porch', '12 Broadway'), ('12 Broadway back door unlocked', '12 Broadway'), ('12 Broadway c/o Pat', '12 Broadway'), ('12 Broadway w/ Pat', '12 Broadway'),
+    ('12 Old Mill Rd, no dogs', '12 Old Mill Rd'), ('Testville, ask for Pat', 'Testville'), ('Testville c/o Pat', 'Testville'), ('Test Ct, back door unlocked', 'Test Ct'),
+    ('Pat Lee, 12 Test St', null), ('Pat Lee 12 Test St', null), ('Pat Lee - 1204 Test St', null), ('Pat Lee, Test St', null), ('c/o Pat', null), ('Ask for Pat', null), ('Call Pat', null), ('12 ask for Pat', null)) x(t, want) loop
+    assert garage_clean_text(r.t, 'place') is not distinct from r.want, format('%s: %s, not %s', r.t, garage_clean_text(r.t, 'place'), r.want);
+  end loop;
+  for r in select t from unnest(array[
+      '12 Broadway', '1 Fox Run', '12 Old St Georges Rd', '12 St James Pl', '12 Court House Rd', '12 Mill Lane Farm Rd', '12 Dr Martin Luther King Blvd', '12 Key Largo Ct', '12 Red Door Ln', '12 Dog Leg Dr', '12 Avenue C', '12 & 14 Test St', '12 Test St SW', '12 N Test Ave Ext', '12 Test St Rear', '12 Test St Suite 4-A', '12 Test St., Apt. B',
+      '12 State Rd 52 North', '12 Lancaster Hwy 30', 'Key West', 'King of Prussia', 'St. Georges', 'Wilkes-Barre', 'Testville, DE', 'New Test City', '12 Overlook at Test Creek']) t loop
+    assert garage_clean_text(r.t, 'place') = r.t, format('a street is cut: %s: %s', r.t, garage_clean_text(r.t, 'place'));
   end loop;
   -- Messages: the same lists as in lib/garage/screen.test.ts.
   for r in select t from unnest(array[
