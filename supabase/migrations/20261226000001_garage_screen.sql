@@ -114,8 +114,7 @@ grant execute on function garage_screen_set_link(text), garage_screen_save(boole
 -- a text that looks wrong is left out whole, and the card falls back to plainer words.
 --   words    a part, a crew, an arrival window: nothing about money either (a rebate, a discount, a fee)
 --   name     a person: Price and Cost are names
---   place    a street or a town: "Gate Lane" is one, "gate code 12" is not; only the street, its flat and a
---            town with its state, never what is typed after them ("ask for Pat", "back door unlocked")
+--   place    a street or a town: "Gate Lane" is one, "gate code 12" is not
 --   message  what the owner or the office typed for the ticker ("Dress code Friday" is fine)
 -- -----------------------------------------------------------------------------
 create or replace function garage_clean_text(t text, p_kind text default 'words') returns text
@@ -123,118 +122,30 @@ language plpgsql immutable set search_path = public, pg_temp as $$
 declare
   v text := btrim(regexp_replace(coalesce(appointment_crew_text(t), ''), '\s+', ' ', 'g'));
   -- What is checked: every dash a phone or Word puts in is "-", and nothing invisible is between.
-  c text := translate(v, E'\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d\u00ad\u200b\u200c\u200d\u2060', '----------');
-  typed text;
-  rx text;
-  k_day constant text := '(0?[1-9]|[12]\d|3[01])';
-  k_month constant text := '(0?[1-9]|1[0-2])';
-  k_named constant text := '(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?)\.?';
-  k_hour constant text := '(0?[1-9]|1[0-2])([:.][0-5]\d)?';
-  -- Days and times in a message, which are no price, phone number or code (the list in lib/garage/messages.ts).
-  k_when constant text[] := array[
-    '(^|[^\d./-])20\d\d[-/.]' || k_month || '[-/.]' || k_day || '(?!\d|[-/.]\d)',
-    '(^|[^\d./-])' || k_month || '[-.]' || k_day || '[-.]20\d\d(?!\d|[-/.]\d)',
-    '(^|[^\d/])' || k_month || '/' || k_day || '(/(20)?\d\d)?(?!\d|/\d)',
-    '(^|[^a-z])' || k_named || '\s*' || k_day || '(st|nd|rd|th)?(\s*(-|to|and|&|through)\s*(' || k_named || '\s*)?' || k_day || '(st|nd|rd|th)?)?(,?\s*20\d\d)?(?!\d)',
-    '(^|[^\d:.])' || k_hour || '(\s*(-|to)\s*' || k_hour || ')?\s*([ap]\.?m(?![a-z])|o.?clock)',
-    '(^|[^\d:])([01]?\d|2[0-3]):[0-5]\d(?!\d|:\d)',
-    '((^|[^a-z])(lunch|breakfast|dinner|meeting|training|closed?|closing|leave|leaving|back|here)[^\d.]{0,12}\s(at|by|until|till)\s+)(0?[1-9]|1[0-2])\.[0-5]\d(?!\d|\.\d|\s*(/|each|per|an?\s|dollars?|bucks|usd))',
-    '(^|[^\d.])\d\.\d{1,2}(?=[\s-]*stars?(?![a-z]))'];
-  k_code constant text := '(codes?|\mpins?|\mcombos?|\mcombination|\mpass\W?word|\mlock\W?box|\mkey\W?(pad|box))(?![a-z])';
-  k_way_in constant text := '(' || k_code || '|\m(gates?|alarms?|doors?|entry|entrance|openers?|(pad|dead)?(locks?|bolts?))(?![a-z]))';
-  k_door constant text := '\m((garage|side|front|back|rear)\s+)?(doors?|garage|entry|entrance|openers?|access|keys?)(?![a-z]|\s+(rd|road|st|street|dr|drive|ln|lane|ct|court|ave|avenue|way|pl|place|blvd|cir|circle)(?![a-z]))';
-  -- Three digits or more, whatever stands between them: "4451", "4 4 5 1", "4-4-5-1".
-  k_digits constant text := '\d([\W_]{0,3}\d){2,}';
-  -- What the garage, a safe or a door opens with: "Garage 4451", "Safe is 4451", "Use 4451 to get in".
-  k_opens constant text := '\m(garage|safe|opens?|unlocks?|enter)(?![a-z])(\W+(is|are|was|now|set|changed|to|the|new|still|uses?|using|with|w|by))*\W*' || k_digits
-    || '|' || '\mto\s+(open|unlock|enter|get\s+in(to|side)?)(?![a-z])\W+(\w+\W+){0,2}' || k_digits
-    || '|' || k_digits || '\W+(opens?|unlocks?)(?![a-z])'
-    || '|' || k_digits || '\W+(\w+\W+)?to\s+(open|unlock|enter|get\s+in(to|side)?)(?![a-z])'
-    || '|' || k_digits || '\W+((is|for|to)\W+(the\W+)?(garage|safe)(?![a-z])|(garage|safe)\W*$)';
-  k_state constant text := '(de|pa|md|nj|delaware|pennsylvania|maryland|new\s+jersey)';
-  k_road constant text[] := '{st,street,rd,road,ave,av,avenue,ln,lane,dr,drive,ct,court,cir,circle,blvd,boulevard,pl,place,pike,ter,terr,terrace,trl,trail,way,hwy,highway,pkwy,parkway,sq,square,aly,alley,loop,row,run,plz,plaza,tpke,turnpike,cv,cove,path,walk,crossing,xing}';
-  k_side constant text[] := '{n,s,e,w,ne,nw,se,sw,north,south,east,west,ext,extension}';
-  k_note constant text := '(c/o|w/|care of|(attn|attention|ask|asks|call|text|see|contact|leave|knock|ring|enter|use|using|with|for|under|behind|beware|please|notes?|hidden|spare|((side|front|back|rear|main)\s+)?(doors?|gates?|porch|deck|entry|entrance)|(un)?locked|keys?|dogs?|owner|tenant|renter|wife|husband|son|daughter|balance|due|owes?|paid|unpaid)(?![[:alnum:]]))';
-  w text[];
-  n int;
-  whole text;
-  house text;
-  rest text;
+  c text := regexp_replace(regexp_replace(v, E'[\\u00ad\\u200b-\\u200d\\u2060]', '', 'g'), E'[\\u2010-\\u2015\\u2212\\ufe58\\ufe63\\uff0d]', '-', 'g');
 begin
   if v = '' then return null; end if;
+  if c ~ '[$€£]' or c ~ '\d[\d,]*\.\d{2}(?!\d)' or c ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M'
+     or c ~ '\d([ ().-]{0,4}\d){6,}' or c ~ '\d{3}[\W_]{1,4}\d{3}[\W_]{1,4}\d{4}'
+     or c ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}' then return null; end if;
   if p_kind = 'message' then
-    typed := regexp_replace(c, '(dress|zip)\W?codes?(?![a-z])', 'dress', 'gi');
-    c := typed;
-    foreach rx in array k_when loop c := regexp_replace(c, rx, '\1 then ', 'gi'); end loop;
-  end if;
-  -- (Postgres keeps the last 32 patterns ready and makes any other again, slowly: so most texts, with no
-  -- number or none but the house's, are asked few of them.)
-  if c <> translate(c, '$€£', '') or (position('@' in c) > 0 and c ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}')
-     or (c ~ '\d' and (c ~ '\d[\d,]*\.\d{2}(?!\d)' or c ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M'
-                       or c ~ '\d([ ().-]{0,4}\d){6,}' or c ~ '\d{3}[\W_]{1,4}\d{3}[\W_]{1,4}\d{4}' or (p_kind <> 'message' and c ~ '[*]\s*\d{3}'))) then return null; end if;
-  if p_kind = 'message' then
-    if typed ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M' or typed ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}'
-       or typed ~* (k_code || '(\W+(is|are|was|now|set|changed|to|the|new|still|use))*\W*\d[\W_]{0,3}\d') then return null; end if;
-    -- Counts and years, and doors that open nothing: "150 bags at the side door" is no code.
-    c := regexp_replace(c, '(^|[^\d])\d[\d,]*\s*(%|(bags?|boards?|sq|sf|sqft|square|feet|foot|ft|cfm|jobs?|installs?|rolls?|houses?|homes?|miles?|people|pcs|pieces|lbs?|pounds|gallons?|sets?|hours?|hrs?|minutes?|mins?|days?|weeks?|years?|reviews?)(?![a-z]))|(^|[^a-z])in\s+20\d\d(?!\d)|blower\W?doors?|doors?\s+(hangers?|prizes?)', ' some ', 'gi');
-    if c ~* (k_way_in || '.{0,25}' || k_digits) or c ~* (k_digits || '\W.{0,25}' || k_way_in) or c ~* k_opens then return null; end if;
+    if c ~* '(codes?|\mpin|\mcombo|\mcombination|\mpass\W?word|\mlock\W?box|\mkey\W?pad)(?![a-z]).{0,25}\d{3}'
+       or c ~* '\d{3,}\W+is\M\D{0,20}(codes?|\mpin|\mcombo|\mcombination|\mpass\W?word)\M'
+       or c ~* '\m(gate|alarm)\W{0,3}(is\W{0,3})?\d{3}' then return null; end if;
     return left(v, 90);
   end if;
-  if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?(pad|box)|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M' then return null; end if;
+  if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?pad|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M'
+     or c ~ '[*]\s*\d{3}' then return null; end if;
   if p_kind = 'place' then
-    whole := btrim(c);
-    if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)'
-       or (c ~* k_door and (c ~* (k_door || '\D{0,15}\d') or c ~* ('\d{3,}\W+((side|front|back|rear|main)\W+)?' || k_door))) then return null; end if;
-    -- Every number in a street must be known for what it is, or it may be a code: the house, a flat, a road, a
-    -- floor, a ZIP after its state. One more of two digits may stay ("12 Elm St 2"), not after "gate" or "pin".
-    c := regexp_replace(c, '^\W*\d+[a-z]?(\s*-\s*\d+[a-z]?|\s+1/2)?\M', '', 'i');
-    if c ~ '\d' then
-      c := regexp_replace(c, '#\s*\d{1,3}(?!\d)', '', 'g');
-      c := regexp_replace(c, '\m' || k_state || '\W{0,3}\d{5}(?!\d)', '', 'gi');
-      c := regexp_replace(c, '\m(apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|rt|rte|route|hwy|highway|sr|cr|us|i|de|pa|md|nj|(county|state|township|twp)\s+(road|rd)|p.{0,3}o\.?\s+box)\W{0,3}([a-z]-?)?\d{1,4}(?!\d)[a-z]?', '', 'gi');
-      c := regexp_replace(c, '\d+(st|nd|rd|th)\M', '', 'gi');
-      if c ~ '^\W*\d' or c ~ '\d\D*\d\D*\d' or c ~* '\m(gate|pin)(?![a-z])\D*\d' then return null; end if;
-    end if;
-    -- Then the street alone. After its house number: a road's number ("Route 52"), or the words up to "St", "Rd"
-    -- and the like (the last of them within three words: "Old St Georges Rd"), or up to a comma, a dash or a note.
-    house := coalesce(substring(whole from '^\W*\d+[A-Za-z]?(?:\s*-\s*\d+[A-Za-z]?|\s+1/2)?\M,?\s*'), '');
-    if house = '' and (c ~ '\d' or whole ~* '^(c/o|care of|attn|ask|call|text|see|contact)(?![[:alpha:]])') then return null; end if;
-    rest := substr(whole, length(house) + 1);
-    v := substring(rest from '(?i)^(?:(?:old|new|[nsew]|north|south|east|west|county|state|township|twp|us)\W+)*(?:road|rd|rt|rte|route|hwy|highway|us|i|sr|cr|de|pa|md|nj)\W{0,3}\d{1,4}[a-z]?(?![[:alnum:]])');
-    if v is null then
-      v := regexp_replace(rest, '\s*([,;:|()\[\]{}<>*!?=~"@_•·…]|--|\s-|-\s|\s(c/o|w/)).*$', '', 'i');
-      w := string_to_array(v, ' ');
-      n := null;
-      if house <> '' then
-        for i in 2 + (lower(rtrim(w[1], '.')) = any (k_side))::int .. cardinality(w) loop
-          if lower(rtrim(w[i], '.')) = any (k_road) and (n is null or (i - n <= 4 and array_to_string(w[n+1:i-1], ' ') !~* ('(^|[\s.])' || k_note))) then n := i; end if;
-        end loop;
-      end if;
-      if n is not null then v := array_to_string(w[1:n], ' ');
-      else v := regexp_replace(v, '(' || case when house = '' then '[\s.]' else '(^|[\s.])' end || ')' || k_note || '.*$', '', 'i');
-      end if;
-      if v = '' then return null; end if;
-    end if;
-    -- "Pat Lee, Test St"
-    rest := substr(rest, length(v) + 1);
-    if house = '' and rest ~* '^\W.*\m(st|street|rd|road|ave|avenue|ln|lane|dr|drive|ct|court|blvd|pike|hwy)\M' then return null; end if;
-    if lower(rtrim(split_part(ltrim(rest), ' ', 1), '.,;')) = any (k_side) then
-      v := v || substring(rest from '^\s*[[:alpha:]]+\.?');
-      rest := substr(whole, length(house || v) + 1);
-    end if;
-    -- Its flat, and a town with its state.
-    v := v || coalesce(substring(rest from '(?i)^\.?(?:[\s,.-]*(?:(?:apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm)[\s.#:-]{0,3}(?:[a-z]?-?\d{1,4}(?:-?[a-z])?|[a-z])(?![[:alnum:]])|#\s*[a-z]?-?\d{1,4}[a-z]?(?![[:alnum:]])|(?:\d+(?:st|nd|rd|th)|ground|first|second|third|top)\s+(?:floor|fl)(?![[:alnum:]])|(?:\d{1,2}|rear|upper|lower|basement)(?=\W*(?:$|,))))+'), '');
-    rest := substr(whole, length(house || v) + 1);
-    if rest !~* ('[\s,]' || k_note) then
-      v := v || coalesce(substring(rest from '(?i)^\.?,\s*(?:[[:alpha:]][[:alpha:] .''-]{1,30}[\s,]\s*)?' || replace(k_state, '(', '(?:') || '\W{0,3}(?:\d{5}(?:-\d{4})?)?$'), '');
-    end if;
-    v := house || v;
-    if length(v) < length(whole) and substr(whole, length(v) + 1) !~ '^\.?$' then v := rtrim(v, ' ,.;:-'); else v := whole; end if;
-  elsif c ~* '\m(gate|pin)(?![a-z])' or (c ~ '\d' and c ~* (k_door || '\D{0,15}\d([\W_]{0,3}\d){3,}')) then return null;
+    if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)' then return null; end if;
+    -- A number of three digits or more after a word is a code, unless the word says a flat, a road or a
+    -- state, or it is a ZIP: "Apt 302", "#302" and "Route 100" are a place, "side door 4451" is not.
+    if exists (select 1 from regexp_matches(regexp_replace(c, '#\s*\d{3}(?!\d)', '', 'g'), '((?:(?:county|state|township|twp|p\.?\s?o\.?)\s+)?[[:alpha:]]+)[^[:alnum:]]{0,3}(\d{3,})', 'gi') m
+                where length(m[2]) <> 5
+                  and m[1] !~* '^([a-z]|apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|rt|rte|route|hwy|highway|sr|cr|us|de|pa|md|nj|(county|state|township|twp)\s+(road|rd|route|rt|hwy|highway)|p.{0,3}o\.?\s+box)$') then return null; end if;
+  elsif c ~* '\m(gate|pin)(?![a-z])' then return null;
   end if;
-  if p_kind = 'words' and (c ~ '\d\s*%'
-     or c ~* '\m(rebates?|discounts?|deposits?|financ\w*|payments?|invoices?|refunds?|coupons?|credits?|pric(e|es|ing)|costs?|fees?|tax(es)?|paid|pays?|margins?|commissions?|incentives?|promos?|promotion(s|al)?|bonus(es)?|reductions?|reduced|savings?|adjustments?|courtesy|goodwill|complimentary|allowances?|gifts?|percent|(sur)?charges?|interest|loans?|bill(ed|ing)|offers?|totals?|subtotals?|balances?|amounts?|amt|ow(e|es|ed|ing)|due|(half|money|cash)\s+(off|back))\M'
-  ) then return null; end if;
+  if p_kind = 'words' and c ~* '\m(rebates?|discounts?|deposits?|financ\w*|payments?|invoices?|refunds?|coupons?|credits?|pric(e|es|ing)|costs?|fees?|tax(es)?|paid|pay|margins?|commissions?)\M' then return null; end if;
   return left(v, 80);
 end $$;
 revoke all on function garage_clean_text(text, text) from public, anon, authenticated;
@@ -244,41 +155,17 @@ revoke all on function garage_clean_text(text, text) from public, anon, authenti
 -- last name field. (The app's splitName says "& Sam Lee" for a couple, which would show a first name.)
 -- What follows a comma, a dash, a colon, "c/o", "son" and the like is somebody else or a note: the name is
 -- what stands before it. Null when that is one word and what follows may be a whole name ("Pat, Sam Lee").
--- A title is no first name: "Mrs. Pat" is one word. A company or a household ("Test Homes LLC", "Lee Family
--- Trust") has no last name: null, and the street leads.
 create or replace function garage_last_name(p_name text, p_full boolean) returns text
 language plpgsql immutable set search_path = public, pg_temp as $$
 declare
   k_suffix constant text := '[\s,]+(jr|sr|ii|iii|iv|llc|inc|corp|co|ltd|esq|md|dds|phd)\.?$';
-  k_cut constant text := '\s*([@\\,:|*<>=~!?_•·…\]\)}"”]|[–—]|--|\s-|-\s|\m(c/o|care of|attn|aka|a/k/a|w/|with|for|via|contact|ask|call|wife|husband|spouse|partner|son|daughter|mom|mother|dad|father|brother|sister|tenant|owner|landlord|agent'
-    || '|realtor|broker|manager|girlfriend|boyfriend|fianc[eé]e?|friend|neighbou?r|roommate|cousin|nephew|niece|uncle|aunt|grand(son|daughter|ma|pa|mother|father)|trustee|executor|poa|buyer|seller|renter|builder|contractor|caretaker|assistant)(?![[:alpha:]]))';
-  k_title constant text := '(^|[&+/;,]\s*|\m(and|or)\s+)(mr|mrs|ms|miss|mx|dr|rev|prof)\M\.?\s*';
-  k_particle constant text := '^(van|von|de|del|della|di|da|dos|du|la|le|los|las|st\.?|mac|mc|den|der|ten|ter|bin|ibn|el|al)$';
-  -- Last words that name a company, a household or an office's tag ("Pat Lee NEW"), not a person.
-  k_no_name constant text[] := '{family,families,household,residence,estate,estates,trust,trusts,trustees,uad,new,vip,repeat,returning,referral,warranty,callback,pending,hold,cancelled,canceled,rescheduled,estimate,quote,job,install,lead,prospect,customer,client,commercial,residential,rental,rentals,tenants,'
-    || 'deposit,balance,paid,unpaid,owes,due,rebate,refund,credit,financed,invoice,discount,home,homes,house,houses,housing,builders,building,buildings,construction,contracting,contractors,development,developers,developments,management,mgmt,property,properties,realty,investments,holdings,'
-    || 'group,partners,partnership,associates,association,hoa,condo,condos,condominium,condominiums,apartments,apts,company,companies,enterprises,industries,services,service,solutions,systems,insulation,roofing,remodeling,renovations,restoration,plumbing,electric,electrical,heating,hvac,landscaping,design,designs,'
-    || 'church,temple,chapel,ministries,ministry,parish,school,academy,college,university,center,centre,clinic,hospital,office,offices,store,shop,restaurant,cafe,hotel,inn,farm,farms,warehouse,bank,club,society,foundation,fund,city,county,township,borough,department}';
+  k_cut constant text := '\s*([,:|*<>=~!?_•·…\]\)}"”]|[–—]|--|\s-|-\s|\m(c/o|care of|attn|aka|a/k/a|w/|with|for|via|contact|ask|call|wife|husband|spouse|partner|son|daughter|mom|mother|dad|father|brother|sister|tenant|owner|landlord|agent)(?![[:alpha:]]))';
   v text; seg text; rest text; w text[]; i int; n int; out text; comma boolean; full_name boolean := p_full;
 begin
-  -- A company: its last word is nobody's name, and it may hold a first one.
-  if p_name ~* '^\s*the\s|[\s,](l\.?l\.?[cp]|pllc|inc|corp|co|ltd)\M' then return null; end if;
-  -- "Pat Lee n Sam", "Pat 'n' Sam Lee" ("Pat N Lee" is a middle initial)
-  v := regexp_replace(coalesce(p_name, ''), '\s([''‘’][nN][''’]?|[nN][''’]|[ny])\s+', ' & ', 'g');
-  v := regexp_replace(v, '[\n\r\t]+', ' | ', 'g');
+  v := regexp_replace(coalesce(p_name, ''), '[\n\r\t]+', ' | ', 'g');
   v := btrim(regexp_replace(v, '\([^)]*\)?|\[[^\]]*\]?|\{[^}]*\}?|"[^"]*"?|“[^”]*”?|(^|\s)[''‘][^''’]*[''’]?(?=\s|$)', ' ', 'g'));
   v := garage_clean_text(v, 'name');
   if v is null then return null; end if;
-  v := translate(v, E'\u2010\u2011\u2212\ufe63\uff0d\u00ad\u200b\u200c\u200d\u2060', '-----');
-  -- "Mrs. Pat" is one word, and it may be a first name; "Mr. & Mrs. Lee" is a last name.
-  if lower(v) like 'mr%' then
-    if v ~* '^mr\.?\s*(&|\+|/|and)\s*mrs\.?\s+\S+$' then full_name := false; end if;
-    v := regexp_replace(v, '^mr\.?\s*(&|\+|/|and)\s*(?=mrs\M)', '', 'i');
-  end if;
-  v := btrim(regexp_replace(v, k_title, '\1', 'gi'));
-  -- "Pat Lee. Sam", "Pat Lee Jr. Sam"
-  if position('. ' in v) > 0 then v := regexp_replace(v, '([[:alpha:]]{3})\.\s+', '\1 | ', 'g'); end if;
-  v := regexp_replace(v, '(\s(jr|sr|ii|iii|iv|esq))\M\.?\s+(?=[[:alpha:]])', '\1 | ', 'gi');
   for i in 1..3 loop v := btrim(regexp_replace(v, k_suffix, '', 'i')); end loop;
   if v ~* k_cut then
     rest := substr(v, length(regexp_replace(v, k_cut || '.*$', '', 'i')) + 1);
@@ -303,16 +190,13 @@ begin
     w := array_remove(regexp_split_to_array(btrim(seg, ' ,.'), '\s+'), '');
     n := coalesce(cardinality(w), 0);
     if n >= 2 or (n = 1 and not full_name) then
-      -- "Pat Lee bookkeeper Sam": a word in small letters between the names, or four names, is a note.
-      if n >= 3 and ((seg ~ '[[:upper:]]' and exists (select 1 from unnest(w[2:n-1]) x(t) where x.t ~ '^[[:lower:]]{2}' and x.t !~* k_particle))
-         or (select count(*) from unnest(w) x(t) where x.t ~ '[[:alpha:]]{2}' and x.t !~* k_particle) >= 4) then return null; end if;
       out := w[n];
       i := n - 1;
-      while i >= (case when full_name then 2 else 1 end) and w[i] ~* k_particle loop
+      while i >= (case when full_name then 2 else 1 end) and w[i] ~* '^(van|von|de|del|della|di|da|dos|la|le|st\.?|mac|mc|den|der|ten|ter|bin|ibn|el|al)$' loop
         out := w[i] || ' ' || out;
         i := i - 1;
       end loop;
-      if out ~ '\d' or out !~ '[[:alpha:]]{2}' or lower(out) = any (k_no_name) or (n >= 4 and w[n-1] = 'N') then return null; end if;
+      if out ~ '\d' or out !~ '[[:alpha:]]{2}' then return null; end if;
       return left(out, 40);
     end if;
   end loop;
@@ -404,7 +288,7 @@ begin
      group by v.job_id
   ), booked as (
     select * from crew_booked_job_view v where v.job_id = any (v_jobs)
-  ), one as materialized ( -- (every name in one go: see garage_clean_text on patterns)
+  ), one as (
     -- A signed job's days are its booking's when it has one, as on the crew's phone (lib/jobs/crewBooked.ts withBookedJobs).
     select coalesce(g.job_id, b.job_id) as job_id, g.job_id is not null as is_signed, b.job_id is not null as is_booked,
            coalesce(b.status::text, g.status) as status,

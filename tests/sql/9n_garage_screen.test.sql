@@ -1,4 +1,4 @@
--- Garage screen (20261226000001_garage_screen.sql, docs/garage-screen.md): the day's jobs on a TV,
+-- Garage screen (20261226000001_garage_screen.sql, 20261227000001_garage_screen_privacy.sql, docs/garage-screen.md): the day's jobs on a TV,
 -- by a private link and no sign-in. What this holds:
 --   1. Only the server's key runs garage_screen_read. Nobody signed in reads the link's hash; the owner
 --      alone changes the link and the settings; the owner and the office alone read and write messages.
@@ -419,6 +419,7 @@ end $$;
 
 -- Quick, whatever the suite left in the database (9l's 5,000 proposals), with jit on as Postgres ships it.
 \ir ../../supabase/migrations/20261226000001_garage_screen.sql
+\ir ../../supabase/migrations/20261227000001_garage_screen_privacy.sql
 set jit = on;
 set jit_above_cost = 100000;
 analyze;

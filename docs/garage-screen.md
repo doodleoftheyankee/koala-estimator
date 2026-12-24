@@ -71,7 +71,7 @@ reads as a price or a phone number.
 - `app/garage/[token]` is the page and `GET /api/public/garage/<token>` its answer. Only the token's sha256 is
   kept (`lib/quotes/token.ts`). Unknown, replaced, turned off and malformed all get the same 404; a database
   that does not answer gets 503, and the TV keeps its picture.
-- `garage_screen_read` (`20261226000001_garage_screen.sql`) is the one read. It takes the crew app's own views
+- `garage_screen_read` (`20261226000001_garage_screen.sql`, last replaced in `20261227000001_garage_screen_privacy.sql`) is the one read. It takes the crew app's own views
   as the owner sees them, returns only the listed columns, and cleans every text. `lib/garage/wire.ts` refuses
   an answer with any other key. `lib/garage/board.ts` makes the words, with the crew app's day rules
   (`lib/jobs/loadList.ts`, `dates.ts`).
