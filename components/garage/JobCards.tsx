@@ -1,5 +1,5 @@
 import { STATUS_WORDS, type GarageCard } from '@/lib/garage/board';
-import { timeLines, type Layout } from '@/lib/garage/screen';
+import { longTitle, timeLines, type Layout } from '@/lib/garage/screen';
 import { StatusMark, Time } from './marks';
 import s from './garage.module.css';
 
@@ -14,7 +14,7 @@ function Card({ card }: { card: GarageCard }) {
       </header>
       <div className={`${s.cardBody} ${card.time && timeLines(card.time).length > 1 ? s.beside : ''}`}>
         <div className={s.headline}>
-          <h3 className={s.name} data-testid="garage-name">{card.title}</h3>
+          <h3 className={`${s.name} ${longTitle(card.title) ? s.nameLong : ''}`} data-testid="garage-name">{card.title}</h3>
           {card.time ? <Time className={s.time} long={s.timeLong} time={card.time} testId="garage-time" /> : null}
         </div>
         {card.place ? <p className={s.place}>{card.place}</p> : null}

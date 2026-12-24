@@ -93,6 +93,29 @@ export async function wholeWords(pg, real, answer, refresh, check, shot) {
   }
 }
 
+/** A street that leads the card (last names off, or none known) shows whole, on the cards of any number of jobs and in the next day's panel. */
+export async function streetTitles(pg, real, answer, refresh, check, shot) {
+  const STREETS = ['1907 Old Baltimore Pike', '14 Kirkwood Highway', '77 West Fourth Street', '2290 Wellington Heights Blvd', '1204 Elm Rd Unit B-302', '620 Kestrel Way'];
+  for (const [today, tomorrow] of [[1, 2], [2, 3], [3, 4], [4, 5], [5, 5], [6, 5], [12, 5], [0, 3], [0, 6]]) {
+    const card = (day) => (_, i) => ({ key: `${day}-${i}`, status: ['scheduled', 'in_progress', 'done'][(day ? 0 : i) % 3], crew: 'Crew A', title: STREETS[i % STREETS.length], place: 'North Sampleton', time: ['8:30 AM', '10:30 AM–12:30 PM', null][i % 3], day: i === 1 ? 'Day 2 of 3' : null, work: 'Attic + Crawlspace: Cellulose, Air sealing', note: null });
+    const cards = Array.from({ length: today }, card(0));
+    await answer({ ...real, cards, done: 0, next: { ...real.next, cards: Array.from({ length: tomorrow }, card(1)) }, load: null });
+    await refresh(pg);
+    await pg.waitForFunction((k) => document.querySelectorAll('[data-testid=garage-card]').length === k && document.body.innerText.includes('North Sampleton'), Math.min(6, today || tomorrow));
+    const wrong = await pg.evaluate(() => {
+      const box = (x) => x.getBoundingClientRect();
+      const names = [...document.querySelectorAll('[data-testid=garage-name], [data-testid=garage-next-name]')];
+      return [
+        ...names.filter((x) => x.scrollWidth > x.clientWidth + 1 || x.scrollHeight > x.clientHeight * 1.3).map((x) => `cut: ${x.textContent} ${x.scrollWidth}/${x.clientWidth} ${x.scrollHeight}/${x.clientHeight}`),
+        ...[...document.querySelectorAll('article')].filter((c) => [...c.lastElementChild.children].some((x, i, all) => i && box(x).top < box(all[i - 1]).bottom - 1) || box(c.lastElementChild.lastElementChild).bottom > box(c).bottom || [...c.querySelectorAll('p')].some((x) => x.clientHeight < 1.1 * parseFloat(getComputedStyle(x).fontSize) && !x.closest('[data-testid=garage-status]'))).map((c) => `no room: ${c.textContent}`),
+        ...[...document.querySelectorAll('[data-testid=garage-next] li')].filter((li) => box(li.lastElementChild ?? li).bottom > box(li).bottom + 1 || box(li.lastElementChild ?? li).top < box(li).top - 1 || box(li).bottom > box(li.closest('section')).bottom).map((li) => `past its row: ${li.textContent}`),
+      ];
+    });
+    if (shot) await pg.screenshot({ path: `${shot}${today}-${tomorrow}-${pg.viewportSize().width}.png` });
+    check(wrong.length === 0, `${today} jobs today, ${tomorrow} next, streets as titles at ${pg.viewportSize().width}: ${wrong.join(' ; ') || 'every street shows whole'}`);
+  }
+}
+
 export async function garageScreenSteps({ browser, BASE, SHOTS, check, step }) {
   const DB = process.env.E2E_DB_URL;
   const STORE = process.env.E2E_STORAGE;
@@ -384,6 +407,7 @@ export async function garageScreenSteps({ browser, BASE, SHOTS, check, step }) {
       }
       await longWindows(pg, real, (b) => pg.route(api, (r) => r.fulfill({ json: { state: 'on', board: b } })), refresh, check, `${shots}tv-windows-`);
       await wholeWords(pg, real, (b) => pg.route(api, (r) => r.fulfill({ json: { state: 'on', board: b } })), refresh, check, `${shots}tv-words-`);
+      await streetTitles(pg, real, (b) => pg.route(api, (r) => r.fulfill({ json: { state: 'on', board: b } })), refresh, check, `${shots}tv-streets-`);
       await pg.unroute(api);
       await pg.route(api, (r) => r.fulfill({ json: { state: 'on', board: { ...real, cards } } }));
       await refresh(pg);

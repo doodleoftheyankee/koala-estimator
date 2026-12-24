@@ -322,6 +322,25 @@
   font-weight: 800;
   letter-spacing: -0.01em;
 }
+/* A street as the title, or a long name: whole, on two smaller lines. */
+.nameLong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  font-size: calc(33 * var(--k) * var(--u));
+  line-height: 1.04;
+  align-self: flex-start;
+  margin-top: calc(3 * var(--u)) !important;
+}
+.four .nameLong {
+  font-size: calc(40 * var(--u));
+}
+.six .nameLong,
+.wide .nameLong {
+  font-size: calc(28 * var(--u));
+  line-height: 1;
+}
 .time {
   flex: none;
   font-size: calc(52 * var(--k) * var(--u));
@@ -532,6 +551,14 @@
   font-size: calc(34 * var(--u));
   line-height: 1.15;
   font-weight: 700;
+}
+.rowNameLong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  font-size: calc(28 * var(--u));
+  line-height: 1.04;
 }
 .rowCrew {
   font-size: calc(27 * var(--u));

@@ -1,5 +1,5 @@
 import type { GarageBoard } from '@/lib/garage/board';
-import { LOAD_LINES, nextRows } from '@/lib/garage/screen';
+import { LOAD_LINES, longTitle, nextRows } from '@/lib/garage/screen';
 import { Time } from './marks';
 import s from './garage.module.css';
 
@@ -47,7 +47,7 @@ export function SidePanel({ next, load, week }: Pick<GarageBoard, 'next' | 'load
               <li key={c.key} className={s.row}>
                 <Time className={s.rowTime} long={s.rowTimeLong} time={c.time ?? c.day?.replace(/ of .*/, '') ?? '–'} testId="garage-next-time" />
                 <span className={s.rowWords}>
-                  <span className={s.rowName} data-testid="garage-next-name">{c.title}</span>
+                  <span className={`${s.rowName} ${longTitle(c.title) ? s.rowNameLong : ''}`} data-testid="garage-next-name">{c.title}</span>
                   <span className={s.rowCrew}>{[c.crew ?? 'No crew yet', c.time ? c.day : null].filter(Boolean).join(' · ')}</span>
                 </span>
               </li>

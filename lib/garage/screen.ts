@@ -24,6 +24,9 @@ export function timeLines(time: string): string[] {
   return time.length > 8 && dash > 0 ? [time.slice(0, dash), time.slice(dash)] : [time];
 }
 
+/** A title of several words ("1907 Old Baltimore Pike", when no last name leads) is drawn smaller, on two lines. */
+export const longTitle = (title: string): boolean => title.length > 12 && /[\s-]/.test(title);
+
 /** What to load: five lines at most, the last one "+n more" when there are more. */
 export const LOAD_LINES = 5;
 /**

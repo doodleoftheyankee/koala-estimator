@@ -3,7 +3,7 @@ import type { GarageCard } from './board';
 import { at } from './fixtures';
 import { MESSAGE_REFUSED, readMessage, saysPrivate } from './messages';
 import { buildId, isBehind, nextDelay, shouldReload, untilMidnight, untilNightlyReload } from './refresh';
-import { boardTitle, keepPlaces, layoutFor, nextRows, readAnswer, shiftAt, timeLines } from './screen';
+import { boardTitle, keepPlaces, layoutFor, longTitle, nextRows, readAnswer, shiftAt, timeLines } from './screen';
 import { needsNext, nextItem, placeNext, positionAfter, tickerRound, type Placed, type TickerItem } from './ticker';
 
 const item = (id: string, kind: TickerItem['kind'] = 'job'): TickerItem => ({ id, kind, text: id });
@@ -157,6 +157,9 @@ describe('the picture', () => {
   });
   it('a long arrival window takes two lines, a short one or a time one', () => {
     expect(['8–10 AM', '10:30 AM', '8:30–10:30 AM', '11 AM–1 PM', '10:30 AM–12:30 PM'].map(timeLines)).toEqual([['8–10 AM'], ['10:30 AM'], ['8:30–', '10:30 AM'], ['11 AM–', '1 PM'], ['10:30 AM–', '12:30 PM']]);
+  });
+  it('a street as the title is drawn small enough to show whole; a last name stays large', () => {
+    expect(['1907 Old Baltimore Pike', '14 Kirkwood Highway', '12 Test St', 'Whitfield', 'van der Berg', 'Install'].map(longTitle)).toEqual([true, true, false, false, false, false]);
   });
   it('a board of a day that is over is never called today’s', () => {
     expect(boardTitle('2026-12-24', '2026-12-24')).toBe('Today’s jobs');
