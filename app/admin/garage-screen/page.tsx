@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Banner } from '@/components/daymark';
 import { PageHeader } from '@/components/shell';
 import { formatYmd, nyDate } from '@/lib/jobs/dates';
+import { saysPrivate } from '@/lib/garage/messages';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
 import { MessagesCard, ScreenCard, type GarageMessage, type ScreenState } from './GarageScreenForm';
@@ -32,6 +33,7 @@ export default async function GarageScreenPage() {
     body: m.body,
     lastDay: m.last_day ? formatYmd(m.last_day, today) : null,
     ended: m.last_day !== null && m.last_day < today,
+    hidden: saysPrivate(m.body),
   }));
 
   return (

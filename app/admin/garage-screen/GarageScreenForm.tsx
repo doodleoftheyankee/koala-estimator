@@ -4,7 +4,7 @@ import { useState, useSyncExternalStore, useTransition } from 'react';
 import { Banner, Button, Card, Copy, ExternalLink, Field, Icon, Input, Plus, SwitchRow, Tag, Trash2, buttonClass, useToast } from '@/components/daymark';
 import type { ActionResult } from '@/lib/admin/forms';
 import { copyText } from '@/lib/copyText';
-import { MESSAGE_MAX_COUNT, MESSAGE_MAX_LENGTH, MESSAGE_PRIVATE } from '@/lib/garage/messages';
+import { MESSAGE_HIDDEN, MESSAGE_MAX_COUNT, MESSAGE_MAX_LENGTH, MESSAGE_PRIVATE } from '@/lib/garage/messages';
 import { addGarageMessage, makeGarageLink, removeGarageMessage, saveGarageScreen } from './actions';
 
 export interface ScreenState {
@@ -19,6 +19,8 @@ export interface GarageMessage {
   body: string;
   lastDay: string | null;
   ended: boolean;
+  /** The TV leaves it out: it reads like something private (saved under an older rule). */
+  hidden: boolean;
 }
 
 const UNREACHABLE = 'Koala could not be reached. Check the internet and try again.';
@@ -179,6 +181,10 @@ export function MessagesCard({ messages, today }: { messages: GarageMessage[]; t
                 {m.ended ? (
                   <p className="mt-0.5 flex flex-wrap items-center gap-2 text-ink-2">
                     <Tag tone="draft">Ended</Tag> Its last day was {m.lastDay}.
+                  </p>
+                ) : m.hidden ? (
+                  <p className="mt-0.5 text-ink-2">
+                    <Tag tone="warn">Not showing on the TV</Tag> {MESSAGE_HIDDEN}
                   </p>
                 ) : (
                   <p className="text-ink-2">{m.lastDay ? `Shows until the end of ${m.lastDay}` : 'Shows until you remove it'}</p>

@@ -17,6 +17,14 @@ with c(k, what, got, want) as (
   union all select 14, 'the owner''s two functions are still there for signed-in users', (select count(*) where has_function_privilege('authenticated', 'public.garage_screen_set_link(text)', 'execute') and has_function_privilege('authenticated', 'public.garage_screen_save(boolean, boolean, boolean)', 'execute')), 1
   union all select 15, 'nobody signed in can read the link''s hash', (select count(*) where has_column_privilege('authenticated', 'public.garage_screen', 'token_hash', 'select')), 0
   union all select 16, 'one link at most, ten messages at most', (select count(*) where (select count(*) from garage_screen) <= 1 and (select count(*) from garage_messages) <= 10), 1
+  union all select 17, 'a street keeps the last word of its name', (select count(*) where garage_clean_text('18 Fox Run Ridge', 'place') = '18 Fox Run Ridge' and garage_clean_text('4 Mill Run Estates, ask for Pat', 'place') = '4 Mill Run Estates'), 1
+  union all select 18, 'a ZIP without its state does not hide the street or the town', (select count(*) where garage_clean_text('12 Test St 19711', 'place') = '12 Test St' and garage_clean_text('Wilmington 19803', 'place') = 'Wilmington'), 1
+  union all select 19, 'a street field with only a number stops nothing', (select count(*) where garage_clean_text('12', 'place') is null), 1
+  union all select 20, 'ordinary parts show', (select count(*) where garage_clean_text('Bonus Room') = 'Bonus Room' and garage_clean_text('Garage Ceiling 1,200 sq ft') = 'Garage Ceiling 1,200 sq ft' and garage_clean_text('Sound Reduction Batts') = 'Sound Reduction Batts'), 1
+  union all select 21, 'ordinary numbers in a message show', (select count(*) where garage_clean_text('Truck 205 door is broken', 'message') is not null and garage_clean_text('Open 24/7', 'message') is not null and garage_clean_text('Front door is at 1412 Main St', 'message') is not null), 1
+  union all select 22, 'a code far after the word code, and other ways to get in, are left out', (select count(*) where garage_clean_text('New gate code starting Monday 12/28 is 4451', 'message') is null and garage_clean_text('4451 gets you in', 'message') is null and garage_clean_text('Key is under the mat', 'message') is null), 1
+  union all select 23, 'a last name of two parts stays whole after a title', (select count(*) where garage_last_name('Mr. Van Dyke', true) = 'Van Dyke' and garage_last_name('Dr. & Mrs. Lee', true) = 'Lee'), 1
+  union all select 24, 'a person called Church has a name, a church has none', (select count(*) where garage_last_name('Pat Church', true) = 'Church' and garage_last_name('Church', false) = 'Church' and garage_last_name('Grace Church', true) is null and garage_last_name('Pastor Pat', true) is null), 1
 )
 select k as n, what as "check", got || ' (must be ' || want || ')' as result,
        case when got = want then 'ok' else 'FAIL' end as status
