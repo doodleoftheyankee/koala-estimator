@@ -303,6 +303,14 @@ begin
     ('Pat Lee c/o Sam', true, 'Lee'), ('Pat Lee care of Sam', true, 'Lee'), ('Pat Lee and son Sam', true, 'Lee'), ('Pat Lee wife Sam', true, 'Lee'), ('Pat Lee or Sam', true, 'Lee'), ('Pat Lee w/ Sam', true, 'Lee'),
     ('Pat Lee, Sam, Kim', true, 'Lee'), ('Pat Lee | Sam', true, 'Lee'), (E'Pat Lee\nSam', true, 'Lee'), ('Pat Lee, Jr. - Sam', true, 'Lee'), ('Pat [Sam] Lee', true, 'Lee'), ('van der Berg, Pat', true, 'van der Berg'),
     ('Pat Lee-Cho', true, 'Lee-Cho'), ('Pat O''Lee', true, 'O''Lee'), ('Lee, Mary A.', true, 'Lee'), ('Lee, Pat & Sam', true, 'Lee'),
+    ('Pat Lee. Sam', true, 'Lee'), ('Pat Lee @ Sam', true, 'Lee'), ('Pat Lee \ Sam', true, 'Lee'), ('Pat Lee ‐ Sam', true, 'Lee'), ('Pat Lee − Sam', true, 'Lee'), ('Pat Lee Jr. Sam', true, 'Lee'), ('Pat Lee realtor Sam', true, 'Lee'),
+    ('Pat Lee girlfriend Sam', true, 'Lee'), ('Pat Lee manager Sam', true, 'Lee'), ('Pat Lee Realtor Sam', true, 'Lee'), ('Lee realtor Sam', false, 'Lee'), ('Pat Lee‐Cho', true, 'Lee-Cho'), ('Pat St. John', true, 'St. John'), ('Wm. Lee', true, 'Lee'),
+    -- A title is no first name.
+    ('Mrs. Pat Lee', true, 'Lee'), ('Dr. Pat Lee', true, 'Lee'), ('Mr. & Mrs. Lee', true, 'Lee'), ('Mr and Mrs Pat Lee', true, 'Lee'), ('Lee, Dr. Pat', true, 'Lee'), ('Pat & Dr. Sam Lee', true, 'Lee'), ('Dr. Lee', false, 'Lee'),
+    ('Mrs. Pat', true, null), ('Dr. Pat', true, null), ('Ms Pat', true, null), ('Mrs. Pat & Sam', true, null),
+    ('Maria de los Santos', true, 'de los Santos'), ('pat lee', true, 'lee'), ('Mary Ann smith', true, 'smith'),
+    -- Another word between the names, or too many: whose name comes last cannot be told.
+    ('Pat Lee bookkeeper Sam', true, null), ('Pat Lee Bookkeeper Sam', true, null), ('Lee. Pat', true, null),
     -- Which word is the last name cannot be told: nothing shows.
     ('Pat, Sam Lee', true, null), ('Pat, Sam, Kim Lee', true, null), ('Pat, Sam & Kim Lee', true, null), ('Lee - Pat', true, null), ('Sam c/o Pat Lee', true, null), ('Pat & Kim, Sam', true, null),
     ('Pat & Sam Lee', false, 'Lee'), ('Lee - Pat', false, 'Lee'), ('Lee c/o Pat', false, 'Lee'), ('Lee [Pat]', false, 'Lee'), ('Pat, Sam Lee', false, null), ('van der Berg & Lee', false, 'van der Berg')) x(n, f, want) loop

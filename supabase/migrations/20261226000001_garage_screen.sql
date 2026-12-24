@@ -188,18 +188,26 @@ revoke all on function garage_clean_text(text, text) from public, anon, authenti
 -- Pat", "Pat & Sam Lee" are all Lee; one word alone may be a first name, so it is null); not p_full: a
 -- last name field. (The app's splitName says "& Sam Lee" for a couple, which would show a first name.)
 -- What follows a comma, a dash, a colon, "c/o", "son" and the like is somebody else or a note: the name is
--- what stands before it. Null when that is one word and what follows may be a whole name ("Pat, Sam Lee").
+-- what stands before it. A title ("Mrs. Pat") is no first name. Null when that is one word and what follows may be a whole name ("Pat, Sam Lee").
 create or replace function garage_last_name(p_name text, p_full boolean) returns text
 language plpgsql immutable set search_path = public, pg_temp as $$
 declare
   k_suffix constant text := '[\s,]+(jr|sr|ii|iii|iv|llc|inc|corp|co|ltd|esq|md|dds|phd)\.?$';
-  k_cut constant text := '\s*([,:|*<>=~!?_•·…\]\)}"”]|[–—]|--|\s-|-\s|\m(c/o|care of|attn|aka|a/k/a|w/|with|for|via|contact|ask|call|wife|husband|spouse|partner|son|daughter|mom|mother|dad|father|brother|sister|tenant|owner|landlord|agent)(?![[:alpha:]]))';
+  k_cut constant text := '\s*([,:|*<>=~!?_•·…\]\)}"”]|[–—]|--|\s-|-\s|\m(c/o|care of|attn|aka|a/k/a|w/|with|for|via|contact|ask|call|wife|husband|spouse|partner|son|daughter|mom|mother|dad|father|brother|sister|tenant|owner|landlord|agent'
+    || '|realtor|broker|manager|girlfriend|boyfriend|fianc[eé]e?|friend|neighbou?r|roommate|cousin|nephew|niece|uncle|aunt|grand(son|daughter|ma|pa|mother|father)|trustee|executor|poa|buyer|seller|renter|builder|contractor|caretaker|assistant)(?![[:alpha:]])'
+    || '|[@\\]|(?<=[[:alpha:]]{3})\.\s+(?=[[:alpha:]])|(?<=\s(jr|sr|ii|iv|iii|esq))\.?\s+(?=[[:alpha:]]))';
+  k_title constant text := '(^|[&+/;,]\s*|\m(and|or)\s+)(mr|mrs|ms|miss|mx|dr|rev|prof)\M\.?\s*';
+  k_particle constant text := '^(van|von|de|del|della|di|da|dos|du|la|le|los|las|st\.?|mac|mc|den|der|ten|ter|bin|ibn|el|al)$';
   v text; seg text; rest text; w text[]; i int; n int; out text; comma boolean; full_name boolean := p_full;
 begin
   v := regexp_replace(coalesce(p_name, ''), '[\n\r\t]+', ' | ', 'g');
   v := btrim(regexp_replace(v, '\([^)]*\)?|\[[^\]]*\]?|\{[^}]*\}?|"[^"]*"?|“[^”]*”?|(^|\s)[''‘][^''’]*[''’]?(?=\s|$)', ' ', 'g'));
   v := garage_clean_text(v, 'name');
   if v is null then return null; end if;
+  v := regexp_replace(regexp_replace(v, E'[\\u00ad\\u200b-\\u200d\\u2060]', '', 'g'), E'[\\u2010\\u2011\\u2212\\ufe63\\uff0d]', '-', 'g');
+  -- "Mrs. Pat" is one word, and it may be a first name; "Mr. & Mrs. Lee" is a last name.
+  if v ~* '^mr\.?\s*(&|\+|/|and)\s*mrs\.?\s+\S+$' then full_name := false; end if;
+  v := btrim(regexp_replace(regexp_replace(v, '^mr\.?\s*(&|\+|/|and)\s*(?=mrs\M)', '', 'i'), k_title, '\1', 'gi'));
   for i in 1..3 loop v := btrim(regexp_replace(v, k_suffix, '', 'i')); end loop;
   if v ~* k_cut then
     rest := substr(v, length(regexp_replace(v, k_cut || '.*$', '', 'i')) + 1);
@@ -224,9 +232,12 @@ begin
     w := array_remove(regexp_split_to_array(btrim(seg, ' ,.'), '\s+'), '');
     n := coalesce(cardinality(w), 0);
     if n >= 2 or (n = 1 and not full_name) then
+      -- "Pat Lee bookkeeper Sam": a word in small letters between the names, or four names, is a note.
+      if (seg ~ '[[:upper:]]' and exists (select 1 from unnest(w[2:n-1]) x(t) where x.t ~ '^[[:lower:]]{2}' and x.t !~* k_particle))
+         or (select count(*) from unnest(w) x(t) where x.t ~ '[[:alpha:]]{2}' and x.t !~* k_particle) >= 4 then return null; end if;
       out := w[n];
       i := n - 1;
-      while i >= (case when full_name then 2 else 1 end) and w[i] ~* '^(van|von|de|del|della|di|da|dos|la|le|st\.?|mac|mc|den|der|ten|ter|bin|ibn|el|al)$' loop
+      while i >= (case when full_name then 2 else 1 end) and w[i] ~* k_particle loop
         out := w[i] || ' ' || out;
         i := i - 1;
       end loop;

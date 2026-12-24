@@ -132,7 +132,7 @@ export function ScreenCard({ state }: { state: ScreenState }) {
         </h2>
         <p className="mt-1 text-ink-2">Each job’s time, crew, town, kind of work and status. Visitors may see it, so you can leave these out.</p>
         <div className="mt-3 space-y-3">
-          <SwitchRow label="Show customer last names" hint="First names never show." checked={state.lastName} disabled={busy} onChange={(v) => save({ lastName: v })} />
+          <SwitchRow label="Show customer last names" hint="First names are left out. A name typed last name first needs its comma: “Lee, Pat”." checked={state.lastName} disabled={busy} onChange={(v) => save({ lastName: v })} />
           <SwitchRow label="Show street addresses" hint="Off, only the town shows." checked={state.street} disabled={busy} onChange={(v) => save({ street: v })} />
         </div>
       </Card>
