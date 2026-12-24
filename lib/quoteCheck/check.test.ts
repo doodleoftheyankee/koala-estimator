@@ -693,3 +693,40 @@ it('a flat air sealing line still finds the attic\'s size when foam at the rim j
   const c = check(quote([line(0, 'Fiberglass', 'Adding R-30 to attic 1320SQFT. Foam rim joist', 3100), line(1, 'Home Air Sealing', 'Seal the attic bypasses', 900)]));
   expect([c.reasons.map((r) => r.code), c.lines[1]!.cost?.sqft]).toEqual([['two_jobs'], 1320]);
 });
+
+describe('more words that make the job smaller', () => {
+  const off = (part: string, words: string, changeOrder: boolean, total = -1500) => line(1, part, words, total, { changeOrder, ...(changeOrder ? { proposalId: 70002 } : {}) });
+  const asked = (c: ReturnType<typeof check>) => [c.result, c.reasons.map((r) => r.code), c.lines[1]!.correctable];
+  describe.each(['Sales', 'Fiberglass'])('under %s', (part) => {
+    it.each([
+      'Square footage was wrong', 'Difference in square footage', 'Actual size difference', 'Attic measured 900', 'Price reduced, attic is 900', 'Credit, attic is 900', 'Credit: attic was only 1,100', 'Measurement error', 'Credit for measurement error',
+      'Skipped back section', 'Back section already insulated', 'Credit for section already insulated', 'Inaccessible area', 'Credit for the porch', 'Credit porch attic', 'Refund, garage ceiling', 'Less insulation', 'Reduced insulation', 'Credit, less insulation used',
+      'Lowered R-value', 'Reduced R-value', 'Credit for lower R-value', 'R-value reduced', 'Reduced depth', 'Credit for unused material',
+    ])('a change order is asked about, and can be answered: %s', (words) => {
+      expect(asked(check(quote([ATTIC, off(part, words, true)])))).toEqual(['unknown', ['take_off'], true]);
+      const only = check(quote([ATTIC, off(part, words, true)], { corrections: [fix(off(part, words, true), { size: 0 })] }));
+      expect([only.reasons, only.lines[1]!.role]).toEqual([[], 'money']);
+    });
+    it.each(['Reduction in square footage', 'Credit for smaller area', 'Half the attic', 'Attic came out smaller', 'Skip the back half', 'Less work than quoted', 'Square footage was wrong', 'Reduced R-value'])('a line of the quote itself is asked about too: %s', (words) => {
+      const c = check(quote([ATTIC, off(part, words, false)]));
+      expect(asked(c)).toEqual(['unknown', ['take_off'], true]);
+      expect(c.reasons[0]!.text).toMatch(/^A line of this quote takes/);
+      const only = check(quote([ATTIC, off(part, words, false)], { corrections: [fix(off(part, words, false), { size: 0 })] }));
+      expect([only.reasons, only.lines[1]!.role]).toEqual([[], 'money']);
+    });
+    it.each([
+      'Goodwill credit', 'Courtesy credit', 'Price match', 'Credit for late arrival', 'Reduced price for insulation', 'Reduced insulation price', 'Credit for the garage door', 'Insulation credit', 'Credit for the attic', 'Customer credit', 'Half price promo', '10% discount, local area special', 'Less 10% insulation promo', 'Refund half of deposit',
+    ])('a lower price is still only money: %s', (words) => {
+      for (const co of [true, false]) expect(check(quote([ATTIC, off(part, words, co)])).lines[1]!.role).toBe('money');
+    });
+    it.each(['Attic 1320 sq ft, $500 off', '1320 sq ft at 10% off', 'Summer special', 'Loyalty discount, thank you', 'Neighbor savings', 'Credit for the porch'])('any other money off on the quote itself is money: %s', (words) =>
+      expect(check(quote([ATTIC, off(part, words, false)])).lines[1]!.role).toBe('money'));
+  });
+  it('money off under "Sales" on a change order that says nothing of a price is not taken for a lower price', () => {
+    for (const words of ['900 instead of 1320', 'Owner did the far end', 'Shallower fill']) expect(asked(check(quote([ATTIC, off('Sales', words, true)])))).toEqual(['unknown', ['take_off'], true]);
+    for (const words of ['Goodwill', 'Neighbor special', 'Half off air sealing', 'Senior savings']) expect(check(quote([ATTIC, off('Sales', words, true)])).lines[1]!.role).toBe('money');
+  });
+  it('a rebate line on the quote itself is still money', () => {
+    expect(check(quote([ATTIC, off('Sales', 'Rebate, less than quoted for this area', false)])).lines[1]!.role).toBe('money');
+  });
+});

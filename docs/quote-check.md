@@ -60,7 +60,7 @@ the words each number was read from.
 - **R-value added**: from "adding ... R-30", with only words such as "on average" or "blown-in
   insulation" between the two. "To existing R-19" is what is there now and "to R-49" is where it ends:
   neither is what is added. Nor is "R-49 total R-value", "R-49 including existing", "R-49 in total", "R-49 to
-  code", "R-49 (existing R-19)" or "R-49 (R-19 existing)". The same goes for
+  code", "R-49 (existing R-19)", "R-49 (R-19 existing)", "R-49 (6 inches existing)" or "R-49 (attic has R-19)". The same goes for
   inches. A batt's R-value and a foam's inches come from
   the part's name, unless the words give another one: then the line is not read. "10 inches (R-30)" and
   "R-30 (10 inches)" are both R-30 added. Inches and an R-value on one line are held against each other at Pricing's R per inch: when they are
@@ -74,13 +74,14 @@ the words each number was read from.
   of the attic", dense pack (in the words or the part's name), "multiple attic spaces", a second place
   joined on ("900SQFT and the garage", "900SQFT attic and 20x20 garage", "attic and" anything that is not a
   thing or a task that goes with the work, "kneewalls and rafters", "Attic A ... Attic B"), done the same ("same on other
-  side", "ditto rear") or named in a sentence of its own ("attic 1200SQFT. Garage: R-30") unless the size is
+  side", "ditto rear") or named in a sentence of its own ("attic 1200SQFT. Garage: R-30", or beside an attic "Insulate walls", "Batts on slopes", "Rim joist included") unless the size is
   said to be the total (a "repeat for the garage" or a place with its own R-value after that total still stops the line), only some of the size ("partial", "spot removal", "as needed"), walls for blown-in, no size, no depth, or words that name another product than the part.
 - **Two kinds of work on one line** ("Remove existing insulation and adding R-49", "Air seal and adding R-30"):
   Koala prices the part's own work only, so another line on the quote, in the same place, must hold the other
   one. If none does, Koala can't tell. That holds for foam named on a blown-in or batts line too, which any foam
   line on the quote answers, also when it is only called foam ("foam rim joist"). Old insulation comes out also
-  when it is cleaned, cleared or hauled out or replaced. What the customer or others do is no work of ours, but only
+  when it is cleaned, cleared or hauled out or replaced ("clear attic of old insulation"), and when it is named after
+  something else ("remove flooring and old insulation"). What the customer or others do is no work of ours, but only
   that part of the sentence: "customer to empty the attic before we remove old insulation" is our removal. The owner's size settles it, and the missing cost is then said at the top of the
   quote, beside its money, on the list, on paper, in the download, and counted by the totals.
 - **A part named after a rebate program or a promotion** that names real work and adds money is work,
@@ -122,11 +123,14 @@ can't tell.
   the amount, and asks when nothing fits. Under "Sales" a size or an R-value is about work, also with no
   material named, unless it is a discount at the quote's own figures. A credit that gives another R-value or
   other inches is asked about, and so are words that make the job smaller with no figure ("reduction in square
-  footage", "attic came out smaller", "half the attic"), also beside a credit or a lower price. Words that take named work off count also when they mention the rebate. The database reads such a line as the business's own money ("own");
+  footage", "attic came out smaller", "half the attic"), that the size was wrong or measured again ("attic is 900"), that a part was
+  skipped or done already, that less insulation or a lower R-value went in, or that credit one part of the house ("credit for the
+  porch"), also beside a credit or a lower price. Under "Sales" a change order with no extra on the quote is only money when its words
+  name a price or a gesture ("goodwill", "special"). Words that take named work off count also when they mention the rebate. The database reads such a line as the business's own money ("own");
   the amount is counted the same either way.
 - A line of the quote itself does the same: it takes another line off when it gives back that line's whole
-  price and its words say the work goes. Whole price and no such words, or words that take off part of the work,
-  are asked about. Any other money off is money.
+  price and its words say the work goes. Whole price and no such words, or words that take off part of the work
+  or make the job smaller, are asked about. Any other money off is money.
 - A change order's line that **adds** money beside work of the same kind and place counts as added work only
   when its words say so ("additional attic", "300SQFT more"). "Now 1500SQFT total", "upgrade to R-49", the
   same size again or nothing said may be the new whole in place of the first line, so the owner says which:

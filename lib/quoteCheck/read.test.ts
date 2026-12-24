@@ -537,3 +537,39 @@ it('rafters joined on to a place are a second place; rafters as framing are not'
   for (const words of ['Kneewalls 200SQFT and rafters', 'Kneewalls 200SQFT, rafters', 'Rafters and kneewalls 200SQFT', 'Kneewalls 200SQFT and rafter bays']) expect(code('Fiberglass Batt R19', words)).toBe('many_areas');
   for (const words of ['Kneewalls and rafters 200SQFT total', 'Rafters 200SQFT', 'Attic 200SQFT, between rafters', 'Attic 200SQFT, 2x10 rafters', 'Attic 200SQFT, rafters 16" on center']) expect(size('Fiberglass Batt R19', words)).toEqual([null, 200]);
 });
+
+describe('old insulation named after other things, or cleared out of the attic', () => {
+  const also = (words: string) => work(line('Fiberglass', `${words}. Adding R-49 1320SQFT`)).also;
+  it.each([
+    'Remove flooring and old insulation', 'Remove storage, old insulation and debris', 'Remove nails and old insulation', 'Remove customer storage and old insulation', 'Remove flooring & insulation', 'Clear attic of old insulation', 'Clean attic of old insulation', 'Clear the attic of all existing insulation',
+    'Clean up old insulation', 'Clear old insulation', 'Old insulation out, new in', 'Remove old insulation and haul to separate dumpster', 'Remove old insulation, separate from recycling', 'Remove old insulation and bag it separately',
+  ])('removal: %s', (words) => expect(also(words)).toEqual(['removal']));
+  it.each([
+    'Remove flooring', 'Remove flooring, existing insulation stays', 'Remove flooring and existing insulation to remain', 'Remove flooring and insulation baffles', 'Remove storage and install new insulation', 'Clear attic of storage', 'Clean up debris', 'Clear old insulation from the soffits', 'Clear old insulation away from eaves',
+    'Removal of old insulation quoted separately', 'Remove old insulation on separate quote', 'Removal of old insulation is separate', 'Customer to clear attic of old insulation', 'Attic already cleared of old insulation',
+  ])('none: %s', (words) => expect(also(words)).toEqual([]));
+});
+
+describe('what is there now, in brackets, in inches or after "has"', () => {
+  it.each([
+    'Adding 14 inches (6 inches existing). 1320SQFT', 'Adding 14 inches (6" existing). 1320SQFT', 'Adding 14 inches (6 existing). 1320SQFT', 'Adding 14 inches (6 inches of old insulation) 1320SQFT', 'Adding R-49 (6 inches existing). 1320SQFT', 'Adding R-49 (approx 6" of existing). 1320SQFT',
+    'Adding R-49 (attic has R-19). 1320SQFT', 'Adding R-49 (there is 6 inches). 1320SQFT', 'Adding R-49 (from R-19). 1320SQFT', 'Adding R-49 [R-19 existing]. 1320SQFT', 'Adding R-49 [existing R-19]. 1320SQFT',
+  ])('%s', (words) => expect([code('Fiberglass', words), work(line('Fiberglass', words)).addedR, work(line('Fiberglass', words)).inches]).toEqual(['no_depth', null, null]));
+  it.each(['Adding R-30 (10 inches) 1320SQFT', 'Adding R-30 [10 inches] 1320SQFT', 'Adding 10 inches (R-30) 1320SQFT', 'Adding 10 inches (= R-30) 1320SQFT'])('still added: %s', (words) =>
+    expect([code('Fiberglass', words), work(line('Fiberglass', words)).addedR?.value]).toEqual([null, 30]));
+});
+
+describe('walls, slopes, rafters and rim joists in a sentence of their own', () => {
+  it.each(['Insulate slopes', 'Insulate walls', 'Fill walls', 'Insulate all of the walls', 'Insulate rim joist', 'Rim joist included', 'Batts on slopes', 'R-30 batts on slopes', 'Batt the rim joists', 'Insulate rafters', 'Slopes', 'Insulate band joist'])('a second place: %s', (words) => {
+    expect(code('Fiberglass', `Adding R-30 to attic 1320SQFT. ${words}`)).toBe('many_areas');
+    expect(code('Fiberglass', `${words}. Adding R-30 to attic 1320SQFT`)).toBe('many_areas');
+  });
+  it('also when the size names no place: blown-in insulation is the attic\'s', () => {
+    for (const words of ['Insulate rim joist', 'Batts on slopes']) expect(code('Fiberglass', `Adding R-30 1320SQFT. ${words}`)).toBe('many_areas');
+  });
+  it.each(['Install baffles between rafters', 'Walls already insulated', 'Blow out to the exterior walls', 'No work on walls', 'Insulation is kept level along the walls', 'Rafters are 2x10', 'Install rulers on rafters', 'Insulate over interior walls'])('no second place: %s', (words) =>
+    expect(code('Fiberglass', `Adding R-30 to attic 1320SQFT. ${words}`)).toBeNull());
+  it('a crawl space\'s or a basement\'s walls are that place', () => {
+    for (const words of ['Crawl space 400SQFT. Insulate walls', 'Basement walls 400SQFT. Batts on walls']) expect(size('Fiberglass Batt R19', words)).toEqual([null, 400]);
+  });
+});

@@ -248,9 +248,24 @@ const OWN_PLACES: ReadonlyArray<[string, RegExp]> = [
 const NO_WORK_THERE = /\baccess|\bhatch|\bdoor|\bpark|\bstor(?:e|ed|age)\b|\bhoses?\b|\bthrough\b|\bvia\b|\b(?:over|above|below|under|beneath|behind)\s+(?:the\s+|an?\s+)?(?:[\w-]+\s+)?(?:garage|porch|basement|crawl|addition|attic|bonus|second|2nd|third|3rd|upper|lower|floor)|\bclear|\bcustomer|\bhomeowner|\bpower\b|\boutlet|\bequipment|\btruck|\bbaffles?|\bvents?\b|\bsoffit|\bno\b|\bnot\b/i;
 const NARROW = String.raw`(?:the\s+|an?\s+|attached\s+|rear\s+|back\s+|front\s+|small\s+)*(?:${ROOMS}|garage|porch|crawl|basement|addition|dormer|bonus|closet|(?:second|2nd|other|lower|upper)\s)`;
 const WITH_A_PLACE = new RegExp(String.raw`(?:\b(?:with|w\/)\s*|\d${UNIT}\s*[-–—(]\s*)${NARROW}`, 'i');
-function placeOfItsOwn(words: string): boolean {
+/** Walls, slopes, rafters and rim joists are a place of their own beside the attic when the sentence works on them, or names nothing else: framing and edges are named for many reasons. */
+const BESIDE_THE_ATTIC = String.raw`(?:(?<!\bknee[\s-]?)walls?|slopes?|rafters?|(?:rim|band)(?:[\s-]*(?:joists?|boards?))?)`;
+const WORKED_ON = new RegExp(String.raw`(?<!\b(?:between|over|above|below|under|behind|against|along|around|near|from|past|by|(?<!\ball\s)of|out\s+to)\s+(?:(?:the|all|any|interior|exterior|outside|roof)\s+)*)\b${BESIDE_THE_ATTIC}\b`, 'i');
+const WORK_WORDS = /\binsulat(?:e|es|ing)\b|\bfill|\bbatts?\b|\bblow|\bspray|\bpack|\bR[\s-]?\d|\bfiberglass\b|\bcellulose\b|\badd(?:ing|s|ed)?\b|\binclud|\bdo\b|\btoo\b/i;
+const PLACE_ALONE = new RegExp(String.raw`^\W*(?:(?:the|all|both|and|attic|roof)\s+)*${BESIDE_THE_ATTIC}\W*$`, 'i');
+/** Air sealing and foam there are read as work of their own (otherWork); what is there already is none. */
+const OTHERWISE_READ = /\bseal|\bfoam|\b(?:closed|open)[\s-]*cell\b|\b(?:existing|already|old)\b/i;
+function besideTheAttic(kind: WorkKind, sentences: readonly string[]): boolean {
+  if (kind !== 'blown' && kind !== 'batts') return false;
+  const sized = sentences.find((t) => new RegExp(SIZE, 'i').test(t));
+  // Blown-in insulation is the attic's, named or not.
+  if (!sized || new RegExp(String.raw`\b${BESIDE_THE_ATTIC}\b`, 'i').test(sized) || !(/\battics?\b/i.test(sized) || (kind === 'blown' && placeOf(sized) === null))) return false;
+  return sentences.some((t) => t !== sized && !NO_WORK_THERE.test(t) && !OTHERWISE_READ.test(t) && WORKED_ON.test(t) && (WORK_WORDS.test(t) || PLACE_ALONE.test(t)));
+}
+function placeOfItsOwn(kind: WorkKind, words: string): boolean {
   if (WITH_A_PLACE.test(words)) return true;
   const sentences = plainWords(words).split(/[;\n]|\.(?=\s|$)/);
+  if (besideTheAttic(kind, sentences)) return true;
   const placesIn = (t: string) => OWN_PLACES.filter(([, re]) => re.test(t)).map(([name]) => name);
   const sized = sentences.find((t) => new RegExp(SIZE, 'i').test(t) && !NO_WORK_THERE.test(t) && placesIn(t).length);
   const first = sized ?? sentences.find((t) => placesIn(t).length);
@@ -304,7 +319,7 @@ function readSize(l: QuoteLine, kind: WorkKind): { size: Size | null; problem: P
     if (given.length > 1 && !read.unclear) return none(problem('more_than_one_size', `The words give more than one size: ${given.map((s) => `“${s.words}”`).join(' and ')}.`));
     if (many) return none(many);
     // "900SQFT and the garage": one size, a second place, and no word that the size is the total.
-    const elsewhere = () => (read.total ? moreAfterTotal(all, read.sizes[0]!.words) : ANOTHER_PLACE.test(all) || SAME_AGAIN.test(all) || lettered(all).size > 1 || placeOfItsOwn(all) || joinsAPlace(all));
+    const elsewhere = () => (read.total ? moreAfterTotal(all, read.sizes[0]!.words) : ANOTHER_PLACE.test(all) || SAME_AGAIN.test(all) || lettered(all).size > 1 || placeOfItsOwn(kind, all) || joinsAPlace(all));
     if (read.sizes[0]!.unit === 'sqft' && !read.unclear && !read.bare && elsewhere()) return none(problem('many_areas', 'The words name more than one space, and Koala cannot tell what the size covers.'));
     if (partly) return none(partly);
     if (read.unclear) return none(problem('size_not_clear', `“${read.unclear}” may not be the whole size of the work.`));
@@ -351,9 +366,13 @@ const anotherR = (text: string, value: number): string | null =>
 
 /** After an added figure: it is where the attic ends, the old insulation in it ("R-49 including existing", "R-49 total R-value"). */
 const FILL = String.raw`(?:(?:of|fiberglass|cellulose|blown|blown-in|loose|fill|insulation|in|to|the|attic|average|r[\s-]?value|value)\b[\s,-]*)*`;
+const ABOUT = String.raw`(?:(?:approx\w*|about|around|avg|average)\.?\s+)?`;
 const IT_ENDS_AT = new RegExp(
   String.raw`^[\s,(:-]*(?:(?:with|w\/)\s*(?:the\s+|what(?:['’]s|\s+is)\s+)?(?:existing|current|old|already|there)\b|(?<=^\s*)(?:in\s+total|combined|all\s+together)\b|(?:to|per|for|meets?)\s+(?:\w+\s+)?code\b|${FILL}(?:total\b(?!\s*(?:of\s+|area\s+|size\s+)?(?:\d|sq))|overall\b|altogether\b|final\b|finish(?:ed)?\b(?!\s+(?:attic|space|area|room))` +
-    String.raw`|(?:when|once|upon|after|at)\s+(?:it\s+is\s+|we\s+are\s+)?(?:complet|done|finish)|(?:(?:which|that)\s+)?(?:incl\w*\.?|counting|combined|together)\s+(?:of\s+|with\s+)?(?:the\s+|what\s+|all\s+|any\s+)?(?:existing|current|old|already|is\b|R[\s-]?\d)))|^\s*\(\s*(?:has\s+|now\s+)?(?:existing|current\w*|already|now|has)\b|^\s*\(\s*(?:(?:approx\w*|about|avg|average)\.?\s+)?R[\s-]?\d{1,2}(?:\.\d)?\s+(?:is\s+|of\s+)?(?:existing|current\w*|already|now|there|in\s+place)\b`,
+    String.raw`|(?:when|once|upon|after|at)\s+(?:it\s+is\s+|we\s+are\s+)?(?:complet|done|finish)|(?:(?:which|that)\s+)?(?:incl\w*\.?|counting|combined|together)\s+(?:of\s+|with\s+)?(?:the\s+|what\s+|all\s+|any\s+)?(?:existing|current|old|already|is\b|R[\s-]?\d)))|^\s*[([]\s*(?:has\s+|now\s+)?(?:existing|current\w*|already|now|has)\b` +
+    // In brackets, what is there now in either order: "(R-19 existing)", "(6 inches existing)", "(attic has R-19)", "(from R-19)".
+    String.raw`|^\s*[([]\s*${ABOUT}(?:R[\s-]?)?\d{1,2}(?:\.\d+)?(?:[\s-]*${INCH})?\s*(?:is\s+|of\s+)?(?:existing|current\w*|already|now|there|old|in\s+place)\b` +
+    String.raw`|^\s*[([]\s*(?:(?:the\s+)?(?:attic|it|space|there)\s+(?:currently\s+|already\s+|now\s+)?(?:has|had|is|was)|from)\s+(?:at\s+)?${ABOUT}(?:R[\s-]?\d|\d{1,2}(?:\.\d+)?[\s-]*${INCH})`,
   'i',
 );
 const endsAt = (words: string): ReadDepth => ({ depth: null, problem: problem('no_depth', `“${words}” may be where the insulation ends, with what is there now, and the words do not say how much was added.`) });
@@ -480,17 +499,24 @@ function anotherProduct(words: string, product: ProductCode): string | null {
 const INSULATES: ReadonlyArray<WorkKind> = ['blown', 'batts', 'foam'];
 const NOT_DONE = /(?:\b(?:no|not|without|already|previously|was|were|been)|n[’']t)\b[^.,;\n]{0,25}$/i;
 /** Someone else's, or sold apart. */
-const NOT_OURS = /\bby\s+(?:the\s+)?(?:others?|owner|customer|homeowner|client)\b|\b(?:customer|homeowner|owner|client|others)\s+(?:will|to|is|has|did|does|remov|already)(?!\s+(?:also\s+)?(?:request|ask|approv|agree|aware|want|chos|elect|opt))|\bseparate|\bnot\s+(?:included|needed)/i;
+const NOT_OURS = /\bby\s+(?:the\s+)?(?:others?|owner|customer|homeowner|client)\b|\b(?:customer|homeowner|owner|client|others)\s+(?:will|to|is|has|did|does|remov|already)(?!\s+(?:also\s+)?(?:request|ask|approv|agree|aware|want|chos|elect|opt))|\bnot\s+(?:included|needed)/i;
+/** Quoted or billed apart: never old insulation hauled "to a separate dumpster" or bagged separately. */
+const SOLD_APART =
+  /\bseparate(?=\s*(?:$|[,:)]|and\b|(?:\w+\s+)?(?:quote|proposal|estimate|invoice|bid|price|line|item|contract|job|project|visit|trip|phase|company|contractor|crew|charge|cost|fee|service|order)s?\b|from\s+(?:this|the)\s+(?:quote|proposal|estimate|price|line|job)\b))|(?<!\b(?:bag|haul|dispos|load|stack|pil|kept|keep)\w*\s+(?:[\w-]+\s+){0,3})\bseparately\b/i;
 /** Where the sentence turns to another task, or to the business: "Customer to empty attic before we remove old insulation". */
 const TURNS = /\b(?:before|after|once|when|until|while|then|so|we|crew|koala)\b/i;
 /** "the old insulation", "existing batts". */
 const OLD_ONES = String.raw`(?:(?:the|all|any|of|old|existing|current|attic|damaged|wet|dirty|loose|blown|blown-in)\s+)*(?:insulation|batts?|fiberglass|cellulose)`;
+/** The same, said to be old: "clear insulation" alone may only move it. */
+const SAID_OLD = String.raw`(?:(?:the|all|any|of)\s+)*(?:old|existing|current|damaged|wet|dirty)\s+(?:(?:attic|loose|blown|blown-in)\s+)*(?:insulation|batts?|fiberglass|cellulose)`;
 /** "Clear insulation away from the soffits" only moves it. */
 const FROM_AN_EDGE = String.raw`(?!\s+from\s+(?:the\s+|all\s+|any\s+)?(?:soffit|eave|vent|light|can|flue|chimney|hatch|edge|fan))`;
 const TAKES_OUT = new RegExp(
   String.raw`\b(?:remov(?:e|es|ed|ing|al)|dispos(?:e|es|al|ing)|extract(?:s|ed|ing|ion)?|demo(?:s|ed|ing|lish\w*|lition)?(?!\s+(?:day|unit))|haul(?:ed|ing)?\s+(?:away|off)|get(?:ting)?\s+rid\s+of` +
     String.raw`|(?:tear(?:ing)?|torn|tore|rip(?:s|ped|ping)?|suck(?:s|ed|ing)?|vacuum(?:s|ed|ing)?|pull(?:s|ed|ing)?|strip(?:s|ped|ping)?|tak(?:e|es|en|ing)|took)[\s-]*out|(?<=\b(?:insulation|batts?|fiberglass|cellulose)\s+)(?:(?:comes?|coming)\s+out|(?:to\s+be\s+|is\s+|gets?\s+)?(?:(?:clean|clear|haul)ed\s+(?:out|away|off)${FROM_AN_EDGE}|taken\s+(?:up|down|away|off)|replaced))` +
     String.raw`|(?:clean|clear|scoop|shovel)(?:s|ed|ing)?\s+out\s+${OLD_ONES}|replac(?:e|es|ed|ing)\s+${OLD_ONES}|(?:tak(?:e|es|ing)|pull(?:s|ed|ing)?)\s+(?:up|down)\s+${OLD_ONES}|(?:haul|clean|clear|tak|tear|pull|rip|vacuum|suck)(?:e|s|es|ed|ing)?\s+${OLD_ONES}\s+(?:out|away|off|up|down)${FROM_AN_EDGE}` +
+    // "Clear attic of old insulation", "clean up old insulation", "clear old insulation", "old insulation out, new in".
+    String.raw`|(?:clean|clear|empt|gut|strip)(?:s|y|ies|ied|p?ed|p?ing)?\s+(?:out\s+)?(?:(?:the|entire|whole|attics?|crawl|space|crawlspace|area)\s+)+of\s+${OLD_ONES}(?!\s+(?:debris|dust|scraps))|clean(?:s|ed|ing)?\s+up\s+${OLD_ONES}(?!\s+(?:debris|dust|scraps))|clear(?:s|ed|ing)?\s+${SAID_OLD}(?!\s+(?:away|back|from|around|at|near|off|debris))|(?<=\b(?:old|existing)\s+(?:insulation|batts?)\s+)out(?=\s*(?:[,;.&+\n]|and\b|$))` +
     String.raw`|(?:vacuum|pull|strip|tear|gut|bag|suck)(?:s|p?ed|p?ing)?\s+(?:up\s+)?(?:the\s+|all\s+|of\s+)*(?:existing|old|current))\b`,
   'gi',
 );
@@ -498,6 +524,9 @@ const TAKES_OUT = new RegExp(
 const REMOVED_SPACE = /^removed\s+(?:attics?|crawl\s?space|areas?|spaces?|sections?|floor)\b\s*(?:space|area|section|floor)?\b(?!\s*(?:insulat|batts?|fiberglass|cellulose|foam))/i;
 /** Removing these is not the insulation's removal. */
 const NOT_INSULATION = /^\S+\s+(?:(?:out|away|off|rid)\s+)?(?:and\s+(?:replace|reinstall|reset|dispose\s+of)\s+)?(?:(?:of|the|all|any|old|existing|some|stored|customer\S*|homeowner\S*)\s+)*(?:storage|items?|belongings|boxes|contents|floor(?:ing|s|boards?)?|deck(?:ing)?|plywood|hatch\w*|lights?|fans?|vents?|doors?|covers?|trim|nails?|shelv\w*|debris|trash)\b/i;
+/** ... unless old insulation is named after them: "remove flooring and old insulation", "remove storage, old insulation and debris". */
+const NOT_LEFT = String.raw`(?!\s+(?:stay|remain|is|are|will|can|to\b|in\s+place|left|not|baffle|dam|guard|cover|ruler|marker|stop|hatch))`;
+const AND_INSULATION = new RegExp(String.raw`^(?:(?!\b(?:add|install|blow|put|lay|leav|keep|stay|remain)\w*)[^.;\n])*?(?:(?:,|\/|\bplus\b|\band\b|&|\+)\s*(?:and\s+)?${SAID_OLD}|(?:\band\b|&|\+)\s*(?:the\s+|all\s+)*insulation)\b${NOT_LEFT}`, 'i');
 const SEALS_AIR = /\bair[\s-]*seal(?:s|ing)?\b|\bair[\s-]*sealed\b(?!\s+(?:attic|space|area)\b)|\bseal(?:s|ed|ing)?\s+(?:(?:all|the|attic|air)\s+)*(?:top\s+plates|by-?pass(?:es)?|penetrations?|air\s+leaks?|leaks?|gaps?)\b/gi;
 /** Foam named beside blown-in insulation or batts: work of its own, unless it is there already. */
 const FOAMS = /\b(?:closed[\s-]*cell|open[\s-]*cell|spray(?:ed)?[\s-]*foam(?:ed|ing)?)\b/gi;
@@ -519,10 +548,10 @@ function otherWork(kind: WorkKind, raw: string): WorkKind[] {
       const [start, rest] = [before.split(/[.;\n]/).pop()!, from.split(/[.;\n]/)[0]!];
       const sentence = `${start}${rest}`;
       const clause = `${start.split(TURNS).pop()}${rest.split(TURNS)[0]}`;
-      return !NOT_DONE.test(before) && !NOT_OURS.test(clause) && !skip(before, from, m[0], sentence);
+      return !NOT_DONE.test(before) && !NOT_OURS.test(clause) && !SOLD_APART.test(clause) && !skip(before, from, m[0], sentence);
     });
   const also: WorkKind[] = [];
-  if (kind !== 'removal' && said(TAKES_OUT, (_b, from) => REMOVED_SPACE.test(from) || NOT_INSULATION.test(from))) also.push('removal');
+  if (kind !== 'removal' && said(TAKES_OUT, (_b, from) => REMOVED_SPACE.test(from) || (NOT_INSULATION.test(from) && !AND_INSULATION.test(from)))) also.push('removal');
   // Closed cell foam seals the air by itself.
   if (kind !== 'air_sealing' && kind !== 'foam' && said(SEALS_AIR, () => false)) also.push('air_sealing');
   // Top plates sealed with spray foam are air sealing.
