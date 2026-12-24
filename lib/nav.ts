@@ -27,6 +27,7 @@ export type NavIcon =
   | 'quoteCheck'
   | 'business'
   | 'insights'
+  | 'garage'
   | 'team'
   | 'design';
 
@@ -89,6 +90,8 @@ const REBATES: NavItem = { href: '/admin/rebates', label: 'Rebate programs', ico
 // Every ServiceMinder quote next to its job cost: the owner's alone (docs/quote-check.md).
 const QUOTE_CHECK: NavItem = { href: '/admin/quote-check', label: 'Quote check', icon: 'quoteCheck', phone: 'more', group: 'admin', hint: 'What each ServiceMinder quote leaves you after job costs' };
 const BUSINESS: NavItem = { href: '/admin/business', label: 'Business profile', icon: 'business', phone: 'more', group: 'admin', hint: 'Optional: office phone, license, warranty and terms on quotes' };
+// The TV in the garage: the owner makes its link, the office may change its messages (docs/garage-screen.md).
+const GARAGE_SCREEN: NavItem = { href: '/admin/garage-screen', label: 'Garage screen', icon: 'garage', phone: 'more', group: 'admin', hint: 'Today’s jobs on a TV in the garage, with your messages' };
 const INSIGHTS: NavItem = { href: '/admin/learning', label: 'Insights', icon: 'insights', phone: 'more', group: 'admin', hint: 'How finished jobs compare with their estimates' };
 const TEAM: NavItem = { href: '/admin/team', label: 'Team', icon: 'team', phone: 'more', group: 'admin', hint: 'Invite people and set their crews' };
 const DESIGN: NavItem = { href: '/design', label: 'Design', icon: 'design', phone: 'more', group: 'admin', hint: 'Every colour, size and part of the app' };
@@ -96,13 +99,13 @@ const DESIGN: NavItem = { href: '/design', label: 'Design', icon: 'design', phon
 const MENUS: Record<Role, RoleMenu> = {
   owner: {
     roleLabel: ROLE_LABELS.owner,
-    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, CREW_APP, SCHEDULE, PRICING, REBATES, QUOTE_CHECK, BUSINESS, INSIGHTS, TEAM],
+    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, CREW_APP, SCHEDULE, PRICING, REBATES, QUOTE_CHECK, GARAGE_SCREEN, BUSINESS, INSIGHTS, TEAM],
     account: [DESIGN],
     moreLabel: 'More',
   },
   office: {
     roleLabel: ROLE_LABELS.office,
-    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, CREW_APP, SCHEDULE, PRICING, REBATES, BUSINESS, INSIGHTS],
+    main: [OFFICE_ESTIMATES, OFFICE_FIELD_APP, ROOF_LOOKUP, BLOWER_DOOR, JOBS, CREW_APP, SCHEDULE, PRICING, REBATES, GARAGE_SCREEN, BUSINESS, INSIGHTS],
     account: [DESIGN],
     moreLabel: 'More',
   },
