@@ -235,7 +235,8 @@ function validateArea(a: AreaInput): void {
     throw new RangeError(`area ${a.name}: depth must be > 0`);
 }
 
-function pickCrew(s: PricingSnapshot, crewId: string | null): CrewConfig {
+/** The crew a job is priced with: the one asked for, else the default crew, else the first. */
+export function pickCrew(s: PricingSnapshot, crewId: string | null): CrewConfig {
   const crew =
     s.crews.find((c) => c.id === crewId) ?? s.crews.find((c) => c.id === s.defaultCrewId) ?? s.crews[0];
   if (!crew) throw new PricingConfigError('no active crews configured');
@@ -320,6 +321,29 @@ interface AreaWork {
   airSealingPartial: boolean;
   /** The estimator set a product's quantity to 0 here: nothing of it is installed (F4). */
   zeroed: boolean;
+}
+
+/** A job's crew days and what getting there costs: one trip a crew day, the whole crew, there and back. */
+export interface JobTravel {
+  crewDays: number;
+  trips: number;
+  driveMinutes: number;
+  personHours: number;
+  cost: number;
+}
+
+/**
+ * The travel of a whole job from its labor hours, counted once a job however many areas it has. Quote
+ * check (lib/quoteCheck) calls it for the work of a ServiceMinder quote, so both count it alike.
+ */
+export function jobTravel(laborHours: number, crew: CrewConfig, driveMinutesOneWay: number | null, st: PricingSnapshot['settings'], k: CoefficientSet): JobTravel {
+  const crewDays = Math.max(0.5, ceilHalf(laborHours / (crew.size * st.productiveHoursPerDay)));
+  const trips = Math.ceil(crewDays);
+  const driveMinutes = Math.max(0, driveMinutesOneWay ?? 0);
+  const driveFactor = coeff(k, 'drive_time_factor', {});
+  const personHours = (driveMinutes * 2 * trips * crew.size * driveFactor) / 60;
+  const cost = money(personHours * crew.blendedHourlyCost + trips * st.vehicleCostPerTrip);
+  return { crewDays, trips, driveMinutes, personHours, cost };
 }
 
 function priceTier(
@@ -440,12 +464,8 @@ function priceTier(
   const laborHours = sum(lines.map((l) => l.hours ?? 0));
   const laborCost = sum(lines.filter((l) => l.kind === 'labor' || l.kind === 'removal').map((l) => l.cost));
 
-  const crewDays = Math.max(0.5, ceilHalf(laborHours / (crew.size * st.productiveHoursPerDay)));
-  const trips = Math.ceil(crewDays);
-  const driveMinutes = Math.max(0, input.driveMinutesOneWay ?? 0);
-  const driveFactor = coeff(k, 'drive_time_factor', {});
-  const drivePersonHours = (driveMinutes * 2 * trips * crew.size * driveFactor) / 60;
-  const driveCost = money(drivePersonHours * crew.blendedHourlyCost + trips * st.vehicleCostPerTrip);
+  const travel = jobTravel(laborHours, crew, input.driveMinutesOneWay, st, k);
+  const { crewDays, trips, driveMinutes, personHours: drivePersonHours, cost: driveCost } = travel;
   lines.push({
     key: null,
     areaId: null,

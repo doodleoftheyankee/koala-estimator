@@ -49,12 +49,16 @@ describe('the app menu', () => {
       'Schedule /appointments',
       'Pricing /admin/pricing',
       'Rebate programs /admin/rebates',
+      'Quote check /admin/quote-check',
       'Business profile /admin/business',
       'Insights /admin/learning',
       'Team /admin/team',
       'Design /design',
     ]);
     expect(allItems(menuFor('office')).map((i) => i.label)).not.toContain('Team');
+    // Quote check shows costs and the quotes of the whole business: the owner's alone.
+    for (const role of ROLES.filter((r) => r !== 'owner')) expect(allItems(menuFor(role)).map((i) => i.href), role).not.toContain('/admin/quote-check');
+    expect(pageRoles('/admin/quote-check')).toEqual(['owner']);
     expect(menuFor('owner').account.map((i) => i.label)).toEqual(['Design']);
     expect(allItems(menuFor('estimator')).map((i) => `${i.label} ${i.href}`)).toEqual([
       'Estimates /field',

@@ -8,7 +8,7 @@ import { initials, type NavIcon, type NavItem } from '@/lib/nav';
 import { cx } from '../daymark/cx';
 import { useToast } from '../daymark/Toast';
 import { armMenuFallback, clearMenuFallback } from './menuNav';
-import { Briefcase, CalendarCheck, ChartColumn, FileText, Files, Hammer, HardHat, ListChecks, Palette, Satellite, Settings, Smartphone, Users, Wind, type LucideIcon } from '../daymark/icons';
+import { Briefcase, CalendarCheck, ChartColumn, FileText, Files, Hammer, HardHat, ListChecks, Palette, Satellite, Search, Settings, Smartphone, Users, Wind, type LucideIcon } from '../daymark/icons';
 
 export interface ShellProfile {
   fullName: string;
@@ -35,6 +35,7 @@ export const NAV_ICONS: Record<NavIcon, LucideIcon> = {
   appointments: CalendarCheck,
   pricing: Settings,
   rebates: ListChecks,
+  quoteCheck: Search,
   business: Briefcase,
   insights: ChartColumn,
   team: Users,

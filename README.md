@@ -36,6 +36,7 @@ weekly report.
 | Learning dashboard: coefficients with sample size and confidence, candidate diff, approve, reject, restore, changelog, accuracy, win rates | `app/admin/learning/` |
 | Crew app: today's jobs with the customer's prices (never Koala's costs or margins), start/complete, actuals entry that works offline. Every staff role has a button for it: a crew its own jobs; the owner and the office every crew's; an estimator every crew's, to look only. Each job's tech sheet has a Roof card: the satellite lookup of the house, looked up once by itself when the job has none (`docs/crew-app-roof.md`) | `app/crew/`, `lib/offline/crew*`, `app/api/crew/`, `lib/roof/jobRoof.ts` |
 | Office jobs: schedule and assign crews, actuals vs estimate, costs, verify, exclude from learning | `app/jobs/`, `lib/jobs/` |
+| Quote check, for the owner only: every ServiceMinder quote next to what the same work costs, and what is left ([docs/quote-check.md](docs/quote-check.md)) | `app/admin/quote-check/`, `lib/quoteCheck/` |
 | Estimator line changes (quantity or hours, with a reason) and deviation flags that must be explained before sending | `app/field/OptionLines.tsx`, `lib/field/` |
 | Win chance and a recommended price on each option (once there are enough decided quotes) | `app/field/OptionsStep.tsx`, `lib/field/priceAdvice.ts` |
 | Migration: jobs from signed quotes, crew access through functions, actuals sync, flags | `supabase/migrations/20261021000001_phase2.sql` |
