@@ -65,6 +65,32 @@ describe('which jobs are on the screen', () => {
     expect(next(b)).toEqual(['Thursday, December 31', 'Sample1']);
   });
 
+  it('started before its booked day, or moved later after the start: on the screen while the crew works', () => {
+    const early: JobSketch = { n: 1, status: 'in_progress', started: at(THU, '08:10'), visits: [{ days: [FRI] }] };
+    const moved: JobSketch = { n: 2, status: 'in_progress', started: at(THU, '08:20'), visits: [{ days: ['2026-12-30'] }] };
+    const b = board([early, moved], THU, '09:00');
+    expect(b.cards.map((c) => [c.title, c.status, c.note, c.day, c.time])).toEqual([
+      ['Sample1', 'in_progress', 'Started 8:10 AM', null, null],
+      ['Sample2', 'in_progress', 'Started 8:20 AM', null, null],
+    ]);
+    expect(b.ticker.map((t) => t.text)).toContain('Crew A started Sample1 at 8:10 AM');
+    // The next days it stays under In progress, as on the phone, until its booked day.
+    expect(board([moved], SAT).cards[0]).toMatchObject({ title: 'Sample2', note: 'Started Thu, Dec 24' });
+    // Between its days, but started today all the same.
+    expect(titles(board([{ n: 3, status: 'in_progress', started: at(SAT, '09:00'), visits: [{ days: [FRI] }, { days: [MON] }] }], SAT))).toEqual(['Sample3']);
+  });
+
+  it('the next day\'s street and work are sent only when they are drawn: on a day with no jobs', () => {
+    const tomorrow = Array.from({ length: 8 }, (_, i): JobSketch => ({ n: 10 + i, visits: [{ days: [FRI], street: `${10 + i} Private Rd`, parts: ['Cellulose'] }] }));
+    const busy = board([{ n: 1, visits: [{ days: [THU] }] }, ...tomorrow]);
+    expect(busy.next!.cards).toHaveLength(8);
+    expect(JSON.stringify(busy)).not.toMatch(/Private Rd|Cellulose/);
+    const quiet = board(tomorrow).next!.cards;
+    expect(quiet[0]).toMatchObject({ place: '10 Private Rd, Testville', work: 'Cellulose' });
+    // Six big cards are drawn; the rest are "+2 more".
+    expect(quiet.map((c) => [c.place !== null, c.work !== ''].join())).toEqual([...Array(6).fill('true,true'), ...Array(2).fill('false,false')]);
+  });
+
   it('started and never completed: it stays, marked with the day it started', () => {
     const b = board([{ n: 1, status: 'in_progress', started: at('2026-12-22', '09:00'), visits: [{ days: ['2026-12-22'] }] }]);
     expect(b.cards[0]).toMatchObject({ note: 'Started Tue, Dec 22', day: null, time: null });
@@ -124,6 +150,7 @@ describe('the crews\' phones and the screen', () => {
     { n: 7, visits: [{ days: ['2026-12-21'] }] },
     { n: 8, status: 'completed', completed: at('2026-12-22', '11:00'), visits: [{ days: ['2026-12-22'], crew: 'Crew B' }] },
     { n: 9, visits: [{ days: [THU], crew: 'Crew A' }, { days: [THU], crew: 'Crew B' }] },
+    { n: 10, status: 'in_progress', started: at('2026-12-19', '09:00'), visits: [{ days: ['2026-12-30'] }] },
   ];
 
   it('for each day, the screen has the jobs of crew A\'s phone and crew B\'s, and no other', () => {
@@ -136,8 +163,9 @@ describe('the crews\' phones and the screen', () => {
         return [...load.jobs.map((j) => j.jobId), ...load.continuing.map((j) => j.jobId), ...recent.map((j) => j.jobId)].map(phoneKey);
       });
       const screen = buildBoard(garageData(jobs.map(garageJob)), new Date(at(day, '12:00')), 'dev').cards;
-      // Job 3 was started and is past its days from the 26th on: the phone keeps it under "In progress".
-      const left = i > 1 ? ['000000000003'] : [];
+      // Started jobs on none of their days, but not between two of them: the phone keeps them under "In
+      // progress". Job 3 is on site the 23rd to the 25th, job 10 the 30th only, and both are started here all along.
+      const left = [...(i < -1 || i > 1 ? ['000000000003'] : []), ...(i !== 6 ? ['00000000000a'] : [])];
       expect([day, ...screen.map((c) => c.key).sort()]).toEqual([day, ...new Set([...phones, ...left])].sort((a, b) => (a === day ? -1 : b === day ? 1 : a < b ? -1 : 1)));
     }
   });
@@ -146,7 +174,17 @@ describe('the crews\' phones and the screen', () => {
 describe('the words', () => {
   it('arrival windows, short', () => {
     expect(['8:00 AM - 10:00 AM', '11:30 AM – 1 PM', '8am to 10am', 'Morning', 'Sometime in the afternoon, call first', null].map(windowText)).toEqual(['8–10 AM', '11:30 AM–1 PM', '8–10 AM', 'Morning', null, null]);
+    expect(['8-10 AM', '10-2 PM', '8:00 - 10:00', '9:00 am', '9 a.m.', 'afternoon'].map(windowText)).toEqual(['8–10 AM', '10–2 PM', '8:00–10:00', '9:00 AM', '9:00 AM', 'Afternoon']);
     expect(board([{ n: 1, visits: [{ days: [THU], timeframe: '8:00 AM - 10:00 AM' }] }]).cards[0]!.time).toBe('8–10 AM');
+  });
+
+  it('anything else typed as the arrival window is not a time: the start time shows', () => {
+    for (const timeframe of ['Call Pat 1st', 'owes 1200', 'Pat', 'pin 4451', '1200', '9', '25-30', '8:75 AM', '14 AM', 'Morning Pat']) {
+      expect([timeframe, windowText(timeframe)]).toEqual([timeframe, null]);
+      const b = board([{ n: 1, visits: [{ days: [THU], timeframe }] }, { n: 2, visits: [{ days: [FRI], timeframe }] }]);
+      expect([b.cards[0]!.time, b.next!.cards[0]!.time]).toEqual(['9:00 AM', '9:00 AM']);
+      expect(JSON.stringify(b)).not.toContain(timeframe === '9' ? '"time":"9"' : timeframe);
+    }
   });
 
   it('names and streets switched off: the street leads, then "Install"', () => {

@@ -3,8 +3,10 @@
 // crew app's own rules (lib/jobs/loadList.ts, dates.ts), so the TV and the crews' phones agree. Pure.
 //
 // On the screen today: the jobs the crew app has on site today (starting or continuing), a job
-// finished today, a booked install that is on no job yet, and a started job with no day left (nobody
-// has completed it): it stays, marked with the day it started. Not a job whose day passed and that
+// finished today, a booked install that is on no job yet, and a started job that the crew's phone has
+// under "In progress" on none of its days: started today, or before its first day (started early, or
+// moved later since), or with no day left (nobody has completed it): it stays, marked with when it
+// started. Between two of its days nobody is on site, so then it is not there. Not a job whose day passed and that
 // nobody started: the crew app keeps it under its old day too.
 import { addDays, formatYmd, nyDate, daysBetween } from '@/lib/jobs/dates';
 import { dayLoadList, dayOfJob, dayText, jobDays, otherAddress, qtyText, siteDays, type LoadSourceJob } from '@/lib/jobs/loadList';
@@ -46,7 +48,7 @@ export interface GarageBoard {
   dateText: string;
   cards: GarageCard[];
   done: number;
-  /** Tomorrow's jobs, or the next day's that has any (within two weeks). */
+  /** Tomorrow's jobs, or the next day's that has any (within two weeks); place and work only when a card draws them. */
   next: { day: string; label: string; tomorrow: boolean; cards: GarageCard[] } | null;
   load: { lines: Array<{ name: string; qty: string }>; signedOnly: boolean } | null;
   week: { installs: number; done: number };
@@ -56,6 +58,8 @@ export interface GarageBoard {
 }
 
 export const NEXT_WITHIN_DAYS = 14;
+/** On a day with no jobs, how many of the next day's are drawn as whole cards. */
+export const NEXT_CARDS = 6;
 export const NEWS_MS = 90 * 60_000;
 export const WORK_PARTS = 3;
 
@@ -142,17 +146,27 @@ function toSource(j: GarageJob): LoadSourceJob {
 
 const isProduct = (p: string): p is ProductCode => (PRODUCTS as readonly string[]).includes(p);
 
-/** An arrival window short enough to read across a garage: "8:00 AM - 10:00 AM" is "8–10 AM". */
+const TIME = String.raw`(\d{1,2})(?::([0-5]\d))?\s*(?:([ap])\.?m?\.?)?`;
+const WINDOW = new RegExp(`^${TIME}\\s*(?:-|–|—|to|until)\\s*${TIME}$`, 'i');
+const ONE_TIME = new RegExp(`^${TIME}$`, 'i');
+const onClock = (h: string) => Number(h) >= 1 && Number(h) <= 12;
+
+/**
+ * An arrival window short enough to read across a garage: "8:00 AM - 10:00 AM" is "8–10 AM". The field is
+ * typed by hand, so whatever is not a window, a time or a part of the day is null (the start time shows).
+ */
 export function windowText(timeframe: string | null): string | null {
   const t = words(timeframe);
-  if (!t) return null;
-  const m = /^(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m?\.?\s*(?:-|–|—|to|until)\s*(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m?\.?$/i.exec(t);
-  if (m) {
-    const at = (h: string, min: string | undefined) => `${Number(h)}${min && min !== '00' ? `:${min}` : ''}`;
-    const [a, b] = [m[3]!.toUpperCase(), m[6]!.toUpperCase()];
-    return `${at(m[1]!, m[2])}${a === b ? '' : ` ${a}M`}–${at(m[4]!, m[5])} ${b}M`;
+  const half = (h: string | undefined) => (h ? ` ${h.toUpperCase()}M` : '');
+  const m = WINDOW.exec(t);
+  if (m && onClock(m[1]!) && onClock(m[4]!)) {
+    const [a, b] = [half(m[3]), half(m[6])];
+    const minutes = (min: string | undefined) => (min && (min !== '00' || !(a || b)) ? `:${min}` : '');
+    return `${Number(m[1])}${minutes(m[2])}${a === b ? '' : a}–${Number(m[4])}${minutes(m[5])}${b}`;
   }
-  return t.length <= 14 ? t : null;
+  const one = ONE_TIME.exec(t);
+  if (one && onClock(one[1]!) && (one[2] || one[3])) return `${Number(one[1])}:${one[2] ?? '00'}${half(one[3])}`;
+  return /^(morning|afternoon|evening|all day)$/i.test(t) ? t[0]!.toUpperCase() + t.slice(1).toLowerCase() : null;
 }
 
 /** What kind of work, in plain words, never what somebody typed about it. */
@@ -243,7 +257,9 @@ export function jobsToday<T extends OnDay>(all: readonly T[], today: string): T[
   return all.filter(({ job, source }) => {
     if (job.status === 'completed') return job.completed_at !== null && nyDate(job.completed_at) === today;
     if (onSite.has(job.key)) return true;
-    return job.status === 'in_progress' && !siteDays(source).some((d) => d >= today);
+    if (job.status !== 'in_progress') return false;
+    const days = siteDays(source);
+    return !days.some((d) => d >= today) || days.every((d) => d > today) || (job.started_at !== null && nyDate(job.started_at) === today);
   });
 }
 
@@ -313,6 +329,8 @@ export function buildBoard(data: GarageData, now: Date, build: string): GarageBo
     // A job started today and on site again that day is still to come: "In progress" is today's word.
     if (on.length) next = { day, tomorrow: i === 1, label: i === 1 ? 'Tomorrow' : longDay(day), cards: inOrder(on.map((x) => ({ ...toCard(x, day, today), status: 'scheduled' as const }))) };
   }
+  // The page gets only what it draws: the next day's streets and work on whole cards only.
+  if (next) next.cards = next.cards.map((c, i) => (cards.length === 0 && i < NEXT_CARDS ? c : { ...c, place: null, work: '' }));
 
   const loading = dayLoadList(all.map((x) => x.source), today);
   const load = loading.lines.length

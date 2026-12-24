@@ -4,7 +4,7 @@
 // keeps the last good one when the internet drops; and stops every timer it starts. It keeps nothing on
 // the TV but, for one tab, which version it last reloaded for.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { boardFingerprint, CARDS_PER_PAGE, longDay, PAGE_MS, pageCount, type GarageBoard } from '@/lib/garage/board';
+import { boardFingerprint, CARDS_PER_PAGE, longDay, NEXT_CARDS, PAGE_MS, pageCount, type GarageBoard } from '@/lib/garage/board';
 import { isBehind, isNight, nextDelay, REQUEST_TIMEOUT_MS, shouldReload, untilMidnight, untilNightlyReload, type ReloadMemory } from '@/lib/garage/refresh';
 import { boardTitle, keepPlaces, layoutFor, readAnswer, SHIFT_MS, shiftAt } from '@/lib/garage/screen';
 import { nyDate } from '@/lib/jobs/dates';
@@ -273,7 +273,7 @@ export function GarageScreen({ token, initial, build, startedAt }: { token: stri
 
 function NoJobs({ board }: { board: GarageBoard }) {
   const next = board.next;
-  const shown = next?.cards.slice(0, 6) ?? [];
+  const shown = next?.cards.slice(0, NEXT_CARDS) ?? [];
   return (
     <div className={s.nothing} data-testid="garage-nothing">
       <div className={s.nothingTop}>
