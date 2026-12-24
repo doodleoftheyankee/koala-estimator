@@ -170,3 +170,6 @@ the picture and the figures.
 
 Tests: `tests/sql/9k_crew_app_roof_sheet.test.sql`, `lib/roof/jobRoof.test.ts`, `lib/roof/unit.test.ts`,
 `lib/roof/jobCard.test.ts`, `lib/offline/crewRoofCore.test.ts`, `app/crew/RoofCard.test.tsx`, and `tests/e2e/roofsheet.mjs`.
+
+The steps on production, the checks and how to undo it:
+[docs/release/crew-app-roof-sheet/release-notes.txt](release/crew-app-roof-sheet/release-notes.txt).
