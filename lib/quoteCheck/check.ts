@@ -123,6 +123,15 @@ const lineName = (l: CheckedLine) => `“${l.line.part.trim()}” line for ${usd
 const DISCOUNT = /\d\s*%|discount|promo|coupon|price/i;
 const PRICE_CUT = new RegExp(`${DISCOUNT.source}|reduc|credit|refund`, 'i');
 const TAKES_WORK_OFF = /remov|tak(e|en|ing)\s+(\w+\s+)?off|delet|cancel|declin|omit|no longer|without|\bnot\b/i;
+/** The words say that the job got smaller, with or without how much. */
+const JOB_SMALLER = new RegExp(
+  String.raw`\bsmaller\b(?!\s+(?:price|cost|total|bill|amount|invoice|payment|deposit)\b)|\bshorter\b|\bdownsiz|\bshr[aiu]nk|\b(?:re|over|mis)-?\s?measur|\buninsulated\b|\bpart(?:ly|ially)\b|\b(?:part|portion|section)\s+of\s+(?:the\s+)?(?:attic|crawl|area|job|work|house|basement|garage)|\bonly\b[^.;\n]{0,30}\b(?:done|insulated|completed)\b` +
+    String.raw`|\b(?:reduc|decreas|lower|less|fewer|cut|credit|refund|adjust|correct)\w*\b[^.,;\n]{0,25}\b(?:area|scope|footage|size|work|square\s+f(?:ee|oo)t|sq\.?\s*ft|sqft)\b` +
+    String.raw`|\b(?:area|scope|footage|size|square\s+f(?:ee|oo)t|sq\.?\s*ft|sqft)\b[^.,;\n]{0,25}\b(?:reduc|decreas|lower|less|cut|adjust|correct)`,
+  'i',
+);
+const HALF_OF_IT = /\bhalf\b(?!\s+(?:of\s+)?(?:the\s+)?(?:off|deposit|payment|cost|fees?|tax|balance|refund)\b)/i;
+const jobSmaller = (words: string): boolean => JOB_SMALLER.test(words) || (HALF_OF_IT.test(words) && !DISCOUNT.test(words));
 /** Before or after a size on a line that takes money off: that much came off ... */
 const COMES_OFF_BEFORE = /\b(?:remov\w*|take|taken|taking|took|less|minus|reduc\w*\s+(?:[\w-]+\s+){0,3}(?:by|of)|deduct\w*|subtract\w*|skip\w*|delet\w*|cancel\w*|credit\w*|refund\w*|omit\w*|declin\w*|drop\w*|cut|without|not|no longer)\b[^.;\n]*$/i;
 const COMES_OFF_AFTER = /^[^.;\n]{0,25}\b(?:removed|taken off|off|less|deleted|cancell?ed|omitted|declined|dropped|not (?:needed|wanted|done))\b/i;
@@ -326,7 +335,7 @@ function takeOffs(lines: CheckedLine[]): Map<CheckedLine, number> {
     if (free && !same.some((l) => cents(l.line.total) === -cents(t.line.total))) same = still.filter((l) => free.of.includes(l));
     const whole = t.correction === 'used' ? [] : same.filter((l) => cents(l.line.total) === -cents(t.line.total));
     // A lower price only: no size, and not the whole of a line ("Credit for the attic", all of it, is the work gone).
-    const lower = t.correction !== 'used' && PRICE_CUT.test(words) && !TAKES_WORK_OFF.test(words);
+    const lower = t.correction !== 'used' && PRICE_CUT.test(words) && !TAKES_WORK_OFF.test(words) && !jobSmaller(words);
     const figures = /\brebates?\b/i.test(words) ? figuresIn(words).sizes.length > 0 : givesFigures(words, lines) || figuresIn(words).sizes.length > 0;
     if ((t.correction === 'used' && size?.value === 0) || (lower && ((r.type === 'extra' && !free) || (!whole.length && !figures)))) {
       t.role = 'money';
@@ -388,7 +397,8 @@ const KIND_WORDS: ReadonlyArray<[RegExp, readonly WorkKind[]]> = [
  */
 function workItNames(t: CheckedLine, words: string, lines: CheckedLine[]): { of: CheckedLine[]; size: Size | null; insulation: boolean } | null {
   const figures = givesFigures(words, lines);
-  if (t.correction !== 'used' && ((DISCOUNT.test(words) && !figures) || (/\brebates?\b/i.test(words) && !removesWork(words)))) return null;
+  const smaller = jobSmaller(words);
+  if (t.correction !== 'used' && ((DISCOUNT.test(words) && !figures && !smaller) || (/\brebates?\b/i.test(words) && !removesWork(words)))) return null;
   const extras = lines.filter((l) => l.role === 'left_out' && sameKind(l.line, t.line));
   if (partKey(t.line.part) !== 'sales' || extras.some((l) => names(t.line, l.line))) return null;
   const kinds = KIND_WORDS.find(([re]) => re.test(words))?.[1] ?? null;
@@ -398,7 +408,9 @@ function workItNames(t: CheckedLine, words: string, lines: CheckedLine[]): { of:
     return l.role === 'work' && r.type === 'work' && (!kinds || kinds.includes(r.kind)) && (!place || !(r.placeNamed || r.kind === 'blown') || r.place === place);
   });
   const whole = kinds !== null && of.some((l) => cents(l.line.total) === -cents(t.line.total));
-  const takes = figures || (TAKES_WORK_OFF.test(words) ? kinds !== null || place !== null || !extras.length : whole);
+  // "Smaller shelving" is the extra's; a smaller job with no word of the extra is the work's.
+  const ofExtra = extras.some((l) => { const own = namesOf(l.line); return [...namesOf(t.line)].some((w) => own.has(w)); });
+  const takes = figures || (TAKES_WORK_OFF.test(words) || smaller ? kinds !== null || place !== null || !extras.length || (smaller && !ofExtra) : whole);
   if (t.correction !== 'used' && !takes) return null;
   const as = of[0] ? readLine({ ...t.line, part: of[0].line.part, reads: null }) : null;
   return { of, size: as?.type === 'work' ? as.size : null, insulation: kinds !== null };

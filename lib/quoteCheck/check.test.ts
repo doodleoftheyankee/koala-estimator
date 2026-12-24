@@ -665,3 +665,31 @@ describe('a reason away from its line', () => {
     expect([high.why!.includes('Type'), high.lines[0]!.problem?.how]).toEqual([false, 'Type the size in square feet.']);
   });
 });
+
+describe('a change order that makes the job smaller, with no figure', () => {
+  const SMALLER = [
+    'Reduction in square footage', 'Credit for smaller area', 'Reduced scope, smaller attic', 'Attic came out smaller', 'Half the attic', 'Smaller area than measured', 'Only front half done', 'Refund for uninsulated area', 'Remeasured',
+    'Price reduced, smaller attic', 'Area was less than quoted', 'Square footage reduced', 'Credit, attic only partly done',
+  ];
+  const off = (part: string, words: string, total = -1500) => line(1, part, words, total, { proposalId: 70002, changeOrder: true });
+  describe.each(['Sales', 'Fiberglass'])('under %s', (part) => {
+    it.each(SMALLER)('is asked about, and can be answered: %s', (words) => {
+      const c = check(quote([ATTIC, off(part, words)]));
+      expect([c.result, c.reasons.map((r) => r.code), c.lines[1]!.correctable]).toEqual(['unknown', ['take_off'], true]);
+      const only = check(quote([ATTIC, off(part, words)], { corrections: [fix(off(part, words), { size: 0 })] }));
+      expect([only.reasons, only.lines[1]!.role]).toEqual([[], 'money']);
+    });
+    it.each(['Price reduction', 'Customer credit', 'Half price promo', '10% discount, local area special', 'Partial refund', 'Refund half of deposit', 'Credit, smaller deposit'])('a lower price is still only money: %s', (words) =>
+      expect(check(quote([ATTIC, off(part, words)])).lines[1]!.role).toBe('money'));
+  });
+  it('is not taken off an extra it does not name', () => {
+    const shelving = line(2, 'Sales', 'Garage shelving', 5000);
+    for (const words of ['Attic came out smaller', 'Job came out smaller', 'Reduced scope']) expect(check(quote([ATTIC, shelving, off('Sales', words)])).reasons.map((r) => r.code)).toEqual(['take_off']);
+    expect(check(quote([ATTIC, shelving, off('Sales', 'Smaller shelving')])).lines[2]!.role).toBe('extra_off');
+  });
+});
+
+it('a flat air sealing line still finds the attic\'s size when foam at the rim joist is named beside it', () => {
+  const c = check(quote([line(0, 'Fiberglass', 'Adding R-30 to attic 1320SQFT. Foam rim joist', 3100), line(1, 'Home Air Sealing', 'Seal the attic bypasses', 900)]));
+  expect([c.reasons.map((r) => r.code), c.lines[1]!.cost?.sqft]).toEqual([['two_jobs'], 1320]);
+});
