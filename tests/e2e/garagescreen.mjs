@@ -223,7 +223,7 @@ export async function garageScreenSteps({ browser, BASE, SHOTS, check, step }) {
     const box = office.pg.getByLabel('New message');
     await box.fill('Bonus of $50 for the first crew back');
     await office.pg.getByRole('button', { name: 'Add the message' }).click();
-    await office.pg.getByRole('alert').or(office.pg.locator('form')).getByText('please leave out prices, phone numbers and emails.').first().waitFor();
+    await office.pg.getByRole('alert').or(office.pg.locator('form')).getByText('please leave out prices, phone numbers, emails and door codes.').first().waitFor();
     check(sql(`select count(*) from garage_messages`) === '0', 'a message with a price is refused, in plain words');
     await box.fill('Safety meeting Friday 7 AM');
     await office.pg.getByRole('button', { name: 'Add the message' }).click();

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GarageCard } from './board';
 import { at } from './fixtures';
-import { MESSAGE_PRIVATE, readMessage, saysPrivate } from './messages';
+import { MESSAGE_REFUSED, readMessage, saysPrivate } from './messages';
 import { buildId, isBehind, nextDelay, shouldReload, untilMidnight, untilNightlyReload } from './refresh';
 import { boardTitle, keepPlaces, layoutFor, nextRows, readAnswer, shiftAt, timeLines } from './screen';
 import { needsNext, nextItem, placeNext, positionAfter, tickerRound, type Placed, type TickerItem } from './ticker';
@@ -103,7 +103,7 @@ describe('messages', () => {
   it('no price, phone number, email or code', () => {
     for (const t of ['Bonus $50', '1200.00 left', '50 dollars each', 'Call 555-010-7706', 'Call (555) 010 7706', 'Write a@example.com', 'Alarm code 4411', 'Gate PIN is 9911']) {
       expect([t, saysPrivate(t)]).toEqual([t, true]);
-      expect(readMessage({ body: t }, today)).toEqual({ ok: false, field: 'body', error: MESSAGE_PRIVATE });
+      expect(readMessage({ body: t }, today)).toEqual({ ok: false, field: 'body', error: MESSAGE_REFUSED });
     }
     for (const t of ['Safety meeting Friday 7 AM', 'Dress code Friday', '100% on time in 2026', 'Truck 12 back by 3:30 PM', 'R-49 bags on rack 4', 'Closed 12/24/2026', 'Pick up 1200 bags Monday']) expect([t, saysPrivate(t)]).toEqual([t, false]);
   });
@@ -111,6 +111,21 @@ describe('messages', () => {
     const phones = ['302 - 555 - 0142', '302–555–0142', '(302) 555–0142', '302 — 555 — 0142', '302\u2011555\u20110142', '302\u00a0555\u00a00142', '302\u200b-\u200b555-0142', '302.555.0142', '302/555/0142', '302 • 555 • 0142', '555 - 0142'];
     const codes = ['pin 4451', 'pin4451', 'PIN# 4451', 'gatecode 4451', 'gate-code 4451', 'lock-box 4451', 'lockbox – 4451', 'keycode 4451', 'key-pad 4451', 'pass-code 4451', 'combination 4451', 'Gate 4451'];
     for (const t of [...phones, ...codes, ...phones.map((p) => `Call the office ${p}`), 'The gate code for 12 Elm is 4451', '4451 is the door code']) expect([t, readMessage({ body: t }, today).ok]).toEqual([t, false]);
+  });
+  it('a code in any plain spelling, a price or a phone beside a date; dates, times and counts are fine (the same lists as in the SQL test)', () => {
+    const refused = [
+      'Alarm is now 4451', 'Alarm set to 4451', 'PIN: 4 4 5 1', 'Pin 4-4-5-1', 'Side gate - use 4451', 'gate code 44', 'Gate code 12/24', 'Pin is now 44', '4451 opens the side gate', 'Use 4451 for the alarm', '4 4 5 1 is the door code', 'Garage door 4451', 'Lock combo on shed 12-24-26', 'Padlock: 445', 'Dress code Friday, gate code 4451', 'Alarm 4451 from 7 AM', 'Gate opens w/ 4451 on 12/24/2026',
+      '12.30 each', 'Cellulose at 12.30', 'Lunch at 12.30 each', 'Bags from 5.00', 'Owed 1,200.50 by Friday',
+      'Closed 12/24/2026, call 302-555-0142', 'Dec 24 302 555 0142', '2026-12-24 302.555.0142', 'at 7 AM 3025550142', '12-24-302-5550',
+    ];
+    const fine = [
+      'Closed 12-24-2026', 'Closed 12.24.2026', 'Closed 2026-12-24 to 2026-12-26', 'Closed Dec 24-26 2026', 'Closed December 24 to January 2, 2027', 'Closed 12/24-12/26', 'Closed 12/24/26 - 1/2/27', 'Lunch at 12.30 today', 'Lunch 12.30 PM', 'Trucks back by 3.30', '5.00 stars', 'Alarm test Friday 7 AM', 'Gate closes at 5:30 PM', 'Side gate stays shut until 12/28/2026', 'Side gate shut Dec 24-26 2026', 'Dress code Friday 12/24', 'Blower door training Monday 7:30', 'Garage: 1200 bags to unload', '150 bags at the side door', 'Gate 2 is stuck', 'New gate code Monday, ask Greta', '4.9 stars, 212 reviews',
+    ];
+    expect(refused.filter((t) => !saysPrivate(t))).toEqual([]);
+    expect(fine.filter(saysPrivate)).toEqual([]);
+  });
+  it('a refusal says what to change, for a message with none of them', () => {
+    expect(MESSAGE_REFUSED).toMatch(/door codes.*12:30 PM.*12\/24\/2026/);
   });
 });
 

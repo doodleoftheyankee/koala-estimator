@@ -325,6 +325,17 @@ begin
                    '302 - 555 - 0142', '302–555–0142', '(302) 555–0142', '302 — 555 — 0142', '302‑555‑0142', '302.555.0142', '302 / 555 / 0142', '302/555/0142', '302 • 555 • 0142', '+1 302 555 0142', '555 - 0142', '3025550142']) c loop
     assert garage_clean_text(r.t, r.k) is null, format('%s as %s: %s', r.t, r.k, garage_clean_text(r.t, r.k));
   end loop;
+  -- Messages: the same lists as in lib/garage/screen.test.ts.
+  for r in select t from unnest(array[
+      'Alarm is now 4451', 'Alarm set to 4451', 'PIN: 4 4 5 1', 'Pin 4-4-5-1', 'Side gate - use 4451', 'gate code 44', 'Gate code 12/24', 'Pin is now 44', '4451 opens the side gate', 'Use 4451 for the alarm', '4 4 5 1 is the door code', 'Garage door 4451', 'Lock combo on shed 12-24-26', 'Padlock: 445', 'Dress code Friday, gate code 4451', 'Alarm 4451 from 7 AM', 'Gate opens w/ 4451 on 12/24/2026',
+      '12.30 each', 'Cellulose at 12.30', 'Lunch at 12.30 each', 'Bags from 5.00', 'Owed 1,200.50 by Friday',
+      'Closed 12/24/2026, call 302-555-0142', 'Dec 24 302 555 0142', '2026-12-24 302.555.0142', 'at 7 AM 3025550142', '12-24-302-5550']) t loop
+    assert garage_clean_text(r.t, 'message') is null, format('a message shows: %s', garage_clean_text(r.t, 'message'));
+  end loop;
+  for r in select t from unnest(array[
+      'Closed 12-24-2026', 'Closed 12.24.2026', 'Closed 2026-12-24 to 2026-12-26', 'Closed Dec 24-26 2026', 'Closed December 24 to January 2, 2027', 'Closed 12/24-12/26', 'Closed 12/24/26 - 1/2/27', 'Lunch at 12.30 today', 'Lunch 12.30 PM', 'Trucks back by 3.30', '5.00 stars', 'Alarm test Friday 7 AM', 'Gate closes at 5:30 PM', 'Side gate stays shut until 12/28/2026', 'Side gate shut Dec 24-26 2026', 'Dress code Friday 12/24', 'Blower door training Monday 7:30', 'Garage: 1200 bags to unload', '150 bags at the side door', 'Gate 2 is stuck', 'New gate code Monday, ask Greta', '4.9 stars, 212 reviews']) t loop
+    assert garage_clean_text(r.t, 'message') = r.t, format('a plain message is left out: %s', r.t);
+  end loop;
 end $$;
 
 -- 7. A busy shop: the suite's installs are back, and 60 more, a week and more from now. Every job of this

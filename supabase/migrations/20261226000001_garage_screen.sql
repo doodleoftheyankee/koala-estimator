@@ -123,15 +123,42 @@ declare
   v text := btrim(regexp_replace(coalesce(appointment_crew_text(t), ''), '\s+', ' ', 'g'));
   -- What is checked: every dash a phone or Word puts in is "-", and nothing invisible is between.
   c text := regexp_replace(regexp_replace(v, E'[\\u00ad\\u200b-\\u200d\\u2060]', '', 'g'), E'[\\u2010-\\u2015\\u2212\\ufe58\\ufe63\\uff0d]', '-', 'g');
+  typed text;
+  rx text;
+  k_day constant text := '(0?[1-9]|[12]\d|3[01])';
+  k_month constant text := '(0?[1-9]|1[0-2])';
+  k_named constant text := '(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?)\.?';
+  k_hour constant text := '(0?[1-9]|1[0-2])([:.][0-5]\d)?';
+  -- Days and times in a message, which are no price, phone number or code (the list in lib/garage/messages.ts).
+  k_when constant text[] := array[
+    '(^|[^\d./-])20\d\d[-/.]' || k_month || '[-/.]' || k_day || '(?!\d|[-/.]\d)',
+    '(^|[^\d./-])' || k_month || '[-.]' || k_day || '[-.]20\d\d(?!\d|[-/.]\d)',
+    '(^|[^\d/])' || k_month || '/' || k_day || '(/(20)?\d\d)?(?!\d|/\d)',
+    '(^|[^a-z])' || k_named || '\s*' || k_day || '(st|nd|rd|th)?(\s*(-|to|and|&|through)\s*(' || k_named || '\s*)?' || k_day || '(st|nd|rd|th)?)?(,?\s*20\d\d)?(?!\d)',
+    '(^|[^\d:.])' || k_hour || '(\s*(-|to)\s*' || k_hour || ')?\s*([ap]\.?m(?![a-z])|o.?clock)',
+    '(^|[^\d:])([01]?\d|2[0-3]):[0-5]\d(?!\d|:\d)',
+    '((^|[^a-z])(lunch|breakfast|dinner|meeting|training|closed?|closing|leave|leaving|back|here)[^\d.]{0,12}\s(at|by|until|till)\s+)(0?[1-9]|1[0-2])\.[0-5]\d(?!\d|\.\d|\s*(/|each|per|an?\s|dollars?|bucks|usd))',
+    '(^|[^\d.])\d\.\d{1,2}(?=[\s-]*stars?(?![a-z]))'];
+  k_code constant text := '(codes?|\mpins?|\mcombos?|\mcombination|\mpass\W?word|\mlock\W?box|\mkey\W?pad)(?![a-z])';
+  k_way_in constant text := '(' || k_code || '|\m(gates?|alarms?|doors?|entry|entrance|openers?|(pad|dead)?(locks?|bolts?))(?![a-z]))';
+  -- Three digits or more, whatever stands between them: "4451", "4 4 5 1", "4-4-5-1".
+  k_digits constant text := '\d([\W_]{0,3}\d){2,}';
 begin
   if v = '' then return null; end if;
+  if p_kind = 'message' then
+    typed := regexp_replace(c, '(dress|zip)\W?codes?(?![a-z])', 'dress', 'gi');
+    c := typed;
+    foreach rx in array k_when loop c := regexp_replace(c, rx, '\1 then ', 'gi'); end loop;
+  end if;
   if c ~ '[$€£]' or c ~ '\d[\d,]*\.\d{2}(?!\d)' or c ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M'
      or c ~ '\d([ ().-]{0,4}\d){6,}' or c ~ '\d{3}[\W_]{1,4}\d{3}[\W_]{1,4}\d{4}'
      or c ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}' then return null; end if;
   if p_kind = 'message' then
-    if c ~* '(codes?|\mpin|\mcombo|\mcombination|\mpass\W?word|\mlock\W?box|\mkey\W?pad)(?![a-z]).{0,25}\d{3}'
-       or c ~* '\d{3,}\W+is\M\D{0,20}(codes?|\mpin|\mcombo|\mcombination|\mpass\W?word)\M'
-       or c ~* '\m(gate|alarm)\W{0,3}(is\W{0,3})?\d{3}' then return null; end if;
+    if typed ~* '\m\d[\d,]*\s*(dollars?|bucks|usd)\M' or typed ~* '[^\s@]+@[^\s@]+\.[a-z]{2,}'
+       or typed ~* (k_code || '(\W+(is|are|was|now|set|changed|to|the|new|still|use))*\W*\d[\W_]{0,3}\d') then return null; end if;
+    -- Counts and years, and doors that open nothing: "150 bags at the side door" is no code.
+    c := regexp_replace(c, '(^|[^\d])\d[\d,]*\s*(%|(bags?|boards?|sq|sf|sqft|square|feet|foot|ft|cfm|jobs?|installs?|rolls?|houses?|homes?|miles?|people|pcs|pieces|lbs?|pounds|gallons?|sets?|hours?|hrs?|minutes?|mins?|days?|weeks?|years?|reviews?)(?![a-z]))|(^|[^a-z])in\s+20\d\d(?!\d)|blower\W?doors?|doors?\s+(hangers?|prizes?)', ' some ', 'gi');
+    if c ~* (k_way_in || '.{0,25}' || k_digits) or c ~* (k_digits || '\W.{0,25}' || k_way_in) then return null; end if;
     return left(v, 90);
   end if;
   if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?pad|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M'
