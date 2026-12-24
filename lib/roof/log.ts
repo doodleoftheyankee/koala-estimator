@@ -77,14 +77,15 @@ export async function withPhoto(db: LookupDb, lookupId: string, result: RoofResu
  * Marks a paid lookup done with its result, then adds Google's own photo, the key of the address
  * Google matched and the numbers the recent list shows (lib/roof/recent recentSummary) on their own,
  * so the lookup is still saved (and used again) if those columns aren't there yet; when that fails,
- * each is tried alone, so one missing column doesn't lose the other.
+ * each is tried alone, so one missing column doesn't lose the other. False when the result itself
+ * could not be saved.
  */
-export async function finishLookup(db: LookupDb, lookupId: string, result: RoofResult): Promise<void> {
+export async function finishLookup(db: LookupDb, lookupId: string, result: RoofResult): Promise<boolean> {
   const { photo, ...kept } = result;
   const { error } = await db.from('roof_lookups').update({ status: 'done', result: kept }).eq('id', lookupId);
   if (error) {
     console.error('[roof] could not log the lookup', error.message);
-    return;
+    return false;
   }
   // On its own, so the lookup is still saved (without its photo) if that column isn't there yet.
   if (photo) {
@@ -97,13 +98,14 @@ export async function finishLookup(db: LookupDb, lookupId: string, result: RoofR
     .from('roof_lookups')
     .update({ summary, ...(key === null ? {} : { matched_key: key }) })
     .eq('id', lookupId);
-  if (!bothError) return;
+  if (!bothError) return true;
   if (key !== null) {
     const { error: keyError } = await db.from('roof_lookups').update({ matched_key: key }).eq('id', lookupId);
     if (keyError) console.error('[roof] could not save the matched address (is migration 20261118000001 applied?)', keyError.message);
   }
   const { error: summaryError } = await db.from('roof_lookups').update({ summary }).eq('id', lookupId);
   if (summaryError) console.error('[roof] could not save the recent-list summary (is migration 20261201000042 applied?)', summaryError.message);
+  return true;
 }
 
 /** A person's full name by user id (profiles, read by the server), or null. */

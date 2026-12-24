@@ -66,6 +66,20 @@ export class LookupFailed extends Error {
   }
 }
 
+/**
+ * What the Roof lookup page says when the lookup a link names (a job's Roof card) did not open. Only an
+ * estimator can be refused one, and the server then says it is not there: it is someone else's.
+ * Anything else (no answer, an older lookup, one deleted) says its own reason, never someone else's
+ * and never a new lookup, which is paid for.
+ */
+export function linkedLookupNote(e: unknown, role: string, hasAddress: boolean): string {
+  if (e instanceof LookupFailed) {
+    if (e.code === 'not_found' && role === 'estimator') return hasAddress ? 'This lookup was made by someone else. Tap Look up to see this roof.' : 'This lookup was made by someone else, so it cannot be opened here.';
+    return e.message;
+  }
+  return 'That lookup could not be opened. Try again.';
+}
+
 export type FaceChoices = Pick<RoofChoices, 'excluded' | 'unmatchedOut'>;
 /** The roles the estimator gave the roof's parts, by structure id. */
 export type StructureAnswers = Readonly<Record<string, StructureRole>>;

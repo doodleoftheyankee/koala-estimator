@@ -8,6 +8,7 @@ import type { CrewJob } from '@/lib/jobs/crew';
 import { crewAppointmentKeysToPurge, crewAppointmentsKey, readCachedCrewAppointments, type CachedCrewAppointments } from '@/lib/jobs/crewAppointments';
 import { CREW_DB_NAME, FIELD_DB_NAME, purgeAppointmentCopies } from './appointmentCopies';
 import { purgeRoofLookupCopies } from './roofLookupCopies';
+import { roofKeysOfOthers } from './crewRoofCore';
 import type { CachedProfile } from './db';
 
 export type ActualsSyncState =
@@ -77,6 +78,8 @@ export interface LocalJob {
 /**
  * meta rows: 'profile' (who last used the crew app here), ALWAYS_BRING_KEY (the owner's
  * always-bring list, from GET /api/crew/jobs), one row per person and day of load list ticks
+ * the roof kept for each job (lib/offline/crewRoofCore.ts roofKey: the tech sheet's Roof card), whether a
+ * crew member is on no crew (lib/jobs/crewApp.ts noCrewKey),
  * (lib/jobs/loadList.ts ticksKey: line key -> its tick, a material's at its amount), so ticking works with no signal and a new day
  * starts empty, and one row per person of booked installs (crewAppointmentsKey: {items, fetchedAt},
  * from GET /api/crew/appointments; no new Dexie version).
@@ -156,7 +159,9 @@ export async function switchCrewUser(profile: CachedProfile): Promise<void> {
       await crewDb().jobs.where('ownerId').equals(prev.userId).and((j) => !keep.has(j.id)).delete();
     });
   }
-  const others = crewAppointmentKeysToPurge((await crewDb().meta.toCollection().primaryKeys()) as string[], profile.userId);
+  // And the roofs kept for other people's jobs (a customer's house and its address: lib/offline/crewRoofCore.ts).
+  const metaKeys = (await crewDb().meta.toCollection().primaryKeys()) as string[];
+  const others = [...crewAppointmentKeysToPurge(metaKeys, profile.userId), ...roofKeysOfOthers(metaKeys, profile.userId)];
   if (others.length) await crewDb().meta.bulkDelete(others);
   await purgeAppointmentCopies(profile.userId, { databases: [FIELD_DB_NAME] });
   await purgeRoofLookupCopies(profile.userId);

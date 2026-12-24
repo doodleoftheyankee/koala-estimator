@@ -21,11 +21,14 @@
 # first automatic update from ServiceMinder over those bookings, as the server runs it
 # (rolled back): the same bookings change no appointment and no job; and its first read of the
 # proposals (rolled back): the proposal ServiceMinder says the first install was booked from is on that
-# job, at its total, and no appointment, quote or job changes. Then the release exactly as production
-# gets it (docs/release/rebate-revenue/release-notes.txt), on a second copy: the fingerprint, the
-# migration in parts (scripts/split-migration.mjs), the post-checks (every line ok), the fingerprint
-# again (nothing else changed, no row), the same schema as the whole file's, and the parts again
-# changing nothing. Then every SQL test on the first database (the made-up bookings taken out first).
+# job, at its total, and no appointment, quote or job changes. Then the releases exactly as production
+# gets them, on a second copy, one after the other in the migrations' order: each new migration has a
+# folder in docs/release whose release-notes.txt starts with "RELEASE NOTES: <the migration>". For each:
+# its fingerprint.sql if it has one, the migration in parts (scripts/split-migration.mjs), its own
+# post-checks.sql right after its own parts, before the next migration (every line ok), nothing else
+# changed (its fingerprint; without one, every row of every table there before), and the parts again
+# changing nothing. At the end the same schema as the whole files'. Then every SQL test on the first
+# database (the made-up bookings taken out first).
 # Every database made here is dropped.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -451,52 +454,78 @@ SQL
   echo "  and the crew reads every line at the customer's price (the rebates and the Bonus Rebate as negative lines) and the 4,510.00 total the office reads"
 fi
 
-# The release as production gets it (docs/release/rebate-revenue/release-notes.txt), on a second
-# production-shaped copy (B): the fingerprint; each new migration in parts of at most 24,000 bytes cut
-# only between statements (scripts/split-migration.mjs: the SQL Editor takes no more at once), each part
-# run on its own in one transaction, as the SQL Editor runs it; the post-checks (every line ok); the
-# fingerprint again: what the release leaves as it is the same, every row the same, and the schema,
-# grants and policies the same as the whole file's (A, first run). Then the parts again: nothing
-# changes. B is dropped.
-FP=docs/release/rebate-revenue/fingerprint.sql
-PC=docs/release/rebate-revenue/post-checks.sql
-if [ -f "$FP" ] && [ -f "$PC" ]; then
-  echo "== B: the release as production gets it: fingerprint, the parts in order, post-checks, fingerprint"
-  make_copy $B >/dev/null
-  fp() { psql "$(url $B)" -qAt -F ' | ' -v ON_ERROR_STOP=1 -f "$FP"; }
-  apply_parts() {
-    for f in $NEW; do
-      d="$OUT/parts/$(basename "$f" .sql)"
-      node scripts/split-migration.mjs "$f" "$d" > "$d.txt"
-      for p in $(ls "$d"/part_*.sql | sort -V); do psql "$(url $B)" -q -1 -v ON_ERROR_STOP=1 -f "$p" >/dev/null 2>"$d.err" || { cat "$d.err"; echo "  $p FAILED"; exit 1; }; done
+# The releases as production gets them, on a second production-shaped copy (B), one after the other in
+# the migrations' order. Each new migration has its own folder in docs/release: the one whose
+# release-notes.txt starts with "RELEASE NOTES: <the migration>". Its parts of at most 24,000 bytes are
+# cut only between statements (scripts/split-migration.mjs: the SQL Editor takes no more at once), each
+# run on its own in one transaction, as the SQL Editor runs it. Its own post-checks.sql runs right after
+# them and before the next migration, as on production: a release's checks list what signed-in users can
+# read at that moment, so a later release's view is no failure of an earlier release's list. What the
+# release leaves as it is stays the same: by its fingerprint.sql when it has one, else every row of every
+# table that was there (and a new table starts empty). Then its parts again: nothing changes. After the
+# last one the schema, grants and policies are the whole files' (A, first run). B is dropped.
+release_dir() {
+  local n
+  for n in docs/release/*/release-notes.txt; do
+    if [ "$(head -1 "$n")" = "RELEASE NOTES: $1" ]; then dirname "$n"; return; fi
+  done
+}
+echo "== B: the releases as production gets them, in order: the parts, then the release's own post-checks"
+make_copy $B >/dev/null
+fp() { psql "$(url $B)" -qAt -F ' | ' -v ON_ERROR_STOP=1 -f "$1"; }
+apply_parts() {
+  for p in $(ls "$1"/part_*.sql | sort -V); do psql "$(url $B)" -q -1 -v ON_ERROR_STOP=1 -f "$p" >/dev/null 2>"$1.err" || { cat "$1.err"; echo "  $p FAILED"; exit 1; }; done
+}
+mkdir -p "$OUT/parts"
+for f in $NEW; do
+  m=$(basename "$f" .sql); d="$OUT/parts/$m"; o="$OUT/B-$m"
+  REL=$(release_dir "$f")
+  if [ -z "$REL" ] || [ ! -f "$REL/post-checks.sql" ]; then echo "  NO RELEASE FOLDER FOR $f (docs/release/<name>/ with release-notes.txt, first line \"RELEASE NOTES: $f\", and post-checks.sql)"; exit 1; fi
+  echo "  -- $f ($REL)"
+  FP="$REL/fingerprint.sql"; if [ ! -f "$FP" ]; then FP=; fi
+  snapshot $B "B-$m-before"
+  if [ -n "$FP" ]; then fp "$FP" > "$o-before.fp"; fi
+  node scripts/split-migration.mjs "$f" "$d" > "$d.txt"
+  sed 's/^/  /' "$d.txt"
+  apply_parts "$d"
+  psql "$(url $B)" -qAt -F ' | ' -v ON_ERROR_STOP=1 -f "$REL/post-checks.sql" > "$o-post-checks.txt"
+  sed 's/^/  post-check /' "$o-post-checks.txt" | cut -c1-220
+  if grep -qv ' | ok$' "$o-post-checks.txt" || [ "$(wc -l < "$o-post-checks.txt")" -lt 15 ]; then echo "  A POST-CHECK DOES NOT SAY ok"; exit 1; fi
+  snapshot $B "B-$m-after"
+  if [ -n "$FP" ]; then
+    fp "$FP" > "$o-after.fp"
+    for line in 'schema | everything this release leaves as it is' 'rows | all tables'; do
+      if [ "$(grep -F "$line |" "$o-before.fp")" != "$(grep -F "$line |" "$o-after.fp")" ]; then
+        echo "  THE FINGERPRINT CHANGED: $line"; diff "$o-before.fp" "$o-after.fp" | head -40; exit 1
+      fi
+      echo "  fingerprint before and after the same: $(grep -F "$line |" "$o-after.fp")"
     done
-  }
-  fp > "$OUT/B-before.fp"
-  mkdir -p "$OUT/parts"
-  apply_parts
-  for f in $NEW; do sed 's/^/  /' "$OUT/parts/$(basename "$f" .sql).txt"; done
-  psql "$(url $B)" -qAt -F ' | ' -v ON_ERROR_STOP=1 -f "$PC" > "$OUT/B-post-checks.txt"
-  sed 's/^/  post-check /' "$OUT/B-post-checks.txt" | cut -c1-220
-  if grep -qv ' | ok$' "$OUT/B-post-checks.txt" || [ "$(wc -l < "$OUT/B-post-checks.txt")" -lt 15 ]; then echo "  A POST-CHECK DOES NOT SAY ok"; exit 1; fi
-  fp > "$OUT/B-after.fp"
-  for line in 'schema | everything this release leaves as it is' 'rows | all tables'; do
-    if [ "$(grep -F "$line |" "$OUT/B-before.fp")" != "$(grep -F "$line |" "$OUT/B-after.fp")" ]; then
-      echo "  THE FINGERPRINT CHANGED: $line"; diff "$OUT/B-before.fp" "$OUT/B-after.fp" | head -40; exit 1
+    echo "  fingerprint lines the release changes (before, then after):"
+    diff "$o-before.fp" "$o-after.fp" | grep '^[<>]' | cut -c1-240 | sed 's/^/    /' || true
+    if [ -n "$({ diff "$o-before.fp" "$o-after.fp" || true; } | grep '^[<>]' | grep -v '^. schema | ')" ]; then echo "  A ROW CHANGED"; exit 1; fi
+  else
+    # Only the header of a new table may differ: no row of a table there before, and none in a new one.
+    if [ -n "$({ diff "$OUT/B-$m-before.data.txt" "$OUT/B-$m-after.data.txt" || true; } | grep '^[<>]' | grep -v '^> == ')" ]; then
+      echo "  A ROW CHANGED"; diff "$OUT/B-$m-before.data.txt" "$OUT/B-$m-after.data.txt" | cut -c1-200 | head -40; exit 1
     fi
-    echo "  fingerprint before and after the same: $(grep -F "$line |" "$OUT/B-after.fp")"
+    echo "  every row of the $(grep -c '^== ' "$OUT/B-$m-before.data.txt") tables there before the same; new and empty: $(diff "$OUT/B-$m-before.data.txt" "$OUT/B-$m-after.data.txt" | sed -n 's/^> == //p' | tr '\n' ' ')"
+  fi
+  apply_parts "$d"
+  snapshot $B "B-$m-again"
+  for k in schema.sql data.txt grants.txt; do
+    if ! cmp -s "$OUT/B-$m-after.$k" "$OUT/B-$m-again.$k"; then echo "  THE PARTS AGAIN CHANGED SOMETHING: $k"; diff "$OUT/B-$m-after.$k" "$OUT/B-$m-again.$k" | cut -c1-200 | head -20; exit 1; fi
   done
-  echo "  fingerprint lines the release changes (before, then after):"
-  diff "$OUT/B-before.fp" "$OUT/B-after.fp" | grep '^[<>]' | cut -c1-240 | sed 's/^/    /' || true
-  if diff "$OUT/B-before.fp" "$OUT/B-after.fp" | grep '^[<>]' | grep -qv '^. schema | '; then echo "  A ROW CHANGED"; exit 1; fi
-  snapshot $B B-parts
-  for k in schema.sql grants.txt; do
-    if cmp -s "$OUT/1-first.$k" "$OUT/B-parts.$k"; then echo "  in parts the same as the whole file: $k identical"; else echo "  THE PARTS DIFFER FROM THE WHOLE FILE: $k"; diff "$OUT/1-first.$k" "$OUT/B-parts.$k" | head -40; exit 1; fi
-  done
-  apply_parts
-  fp > "$OUT/B-again.fp"
-  if cmp -s "$OUT/B-after.fp" "$OUT/B-again.fp"; then echo "  the parts again change nothing: the fingerprint identical ($(wc -l < "$OUT/B-again.fp") lines)"; else echo "  THE PARTS AGAIN CHANGED SOMETHING"; diff "$OUT/B-after.fp" "$OUT/B-again.fp" | head -20; exit 1; fi
-  psql "$PG" -qtc "drop database if exists $B" >/dev/null
-fi
+  if [ -n "$FP" ]; then
+    fp "$FP" > "$o-again.fp"
+    if ! cmp -s "$o-after.fp" "$o-again.fp"; then echo "  THE PARTS AGAIN CHANGED SOMETHING"; diff "$o-after.fp" "$o-again.fp" | head -20; exit 1; fi
+  fi
+  echo "  the parts again change nothing: schema, grants and rows identical${FP:+, and the fingerprint}"
+  LAST="B-$m-after"
+done
+for k in schema.sql grants.txt; do
+  if cmp -s "$OUT/1-first.$k" "$OUT/$LAST.$k"; then echo "  in parts the same as the whole files: $k identical"; else echo "  THE PARTS DIFFER FROM THE WHOLE FILES: $k"; diff "$OUT/1-first.$k" "$OUT/$LAST.$k" | head -40; exit 1; fi
+done
+psql "$PG" -qtc "drop database if exists $B" >/dev/null
 
 # The made-up bookings out again (the SQL tests import December bookings of their own), and the
 # setting the migration turned on for them: the SQL tests start where a fresh database starts.

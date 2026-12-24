@@ -12,6 +12,8 @@ import type { JobStatus } from '@/lib/jobs/status';
 import { ALWAYS_BRING_KEY, crewDb, type LocalActuals } from './crewDb';
 import { applyActualsResult, buildActualsBody, mergeServerJobs, withStatus } from './crewSyncCore';
 import { refreshBlowerDoorSettings, syncBlowerDoor } from './blowerDoor';
+import { prefetchRoofs } from './crewRoof';
+import { noCrewKey } from '@/lib/jobs/crewApp';
 
 const uuid = () => crypto.randomUUID();
 let running: Promise<void> | null = null;
@@ -137,6 +139,8 @@ export async function pullJobs(ownerId: string): Promise<boolean> {
   await db.transaction('rw', db.jobs, db.actuals, db.meta, async () => {
     // The owner's always-bring list for the load list; kept as it was when the server left it out.
     if (alwaysBring) await db.meta.put({ key: ALWAYS_BRING_KEY, value: { items: alwaysBring, fetchedAt: parsed.data.fetchedAt } });
+    // Whether the crew member signed in is on no crew (the empty list then says why).
+    await db.meta.put({ key: noCrewKey(ownerId), value: parsed.data.noCrew === true });
     const plan = mergeServerJobs({
       jobs: await db.jobs.toArray(),
       drafts: await db.actuals.toArray(),
@@ -179,13 +183,14 @@ export async function pullAppointments(ownerId: string): Promise<boolean> {
 
 /**
  * Full cycle: push edits, pull jobs and the booked installs, and push again if a conflict or merge
- * left rows to send. The blower door tool's programs are cached and its saved readings (test-outs)
+ * left rows to send. Once it has ended, the saved roofs of a few jobs are brought onto the phone beside
+ * it (their photos are large: no actuals and no Sync now wait for them). The blower door tool's programs are cached and its saved readings (test-outs)
  * sent here too, so a reading taken with no signal goes out on the crew app's next sync (neither
  * ever throws).
  */
 export function crewSyncAll(ownerId: string): Promise<void> {
   if (running) return running;
-  running = (async () => {
+  const cycle = (async () => {
     if (!navigator.onLine) return;
     const again = await pushAll(ownerId);
     await refreshBlowerDoorSettings();
@@ -197,8 +202,15 @@ export function crewSyncAll(ownerId: string): Promise<void> {
     running = null;
     emit();
   });
+  running = cycle;
   emit();
-  return running;
+  // The roofs saved for the jobs (the tech sheet's Roof card), a few a round; never a lookup, and not
+  // after a cycle that failed (signed out).
+  cycle.then(
+    () => (navigator.onLine ? prefetchRoofs(ownerId) : undefined),
+    () => undefined,
+  );
+  return cycle;
 }
 
 const statusResponse = z.object({

@@ -1,0 +1,136 @@
+RELEASE NOTES: supabase/migrations/20261224000001_crew_app_roof_sheet.sql
+
+It goes after the rebate release (20261223000001_rebate_revenue.sql, docs/release/rebate-revenue):
+production must have that one and every migration before it. Run only this file.
+
+  File      supabase/migrations/20261224000001_crew_app_roof_sheet.sql
+  Size      56,034 bytes, 750 lines, 44 statements
+  md5       ea2b87397ae975035002c816cf2b5c84
+  sha256    bb223c6dd85d282581c9ef7702bbba075384a3db241e0d83573da9d1ee95eb40
+
+The files next to this one:
+  post-checks.sql   read only: the checks after the migration, every line must say ok (step 2)
+  undo-1.sql        takes an estimator's reading away again; deletes no data (section 6)
+  undo-2.sql        takes away the rest, with the record of used lookups (section 6)
+
+
+1. WHAT IT CHANGES
+------------------
+The Crew app button for every role, and a Roof card (the satellite lookup of the house) on every job's
+tech sheet (docs/crew-app-roof.md).
+
+  - An estimator can read the six crew views (jobs, bookings, scope at the customer's prices, signed
+    quote, actuals), to look only. Each view is the one production has, with the estimator added where
+    the owner and the office read every job. An estimator never reads a line ServiceMinder marks
+    internal, nor a total that counts one. No view gains or loses a column. What a crew, the office and
+    the owner read does not change.
+  - An estimator can read the always-bring list setting, as a crew does.
+  - New table job_roof_lookups: which roof lookup a job shows, and whether its one automatic lookup was
+    used. Only the server reads or writes it.
+  - New function job_roof_claim (server only): one automatic paid lookup per job ever, one at a time per
+    job and per house, Try again at most twice a day. Two small functions hold the limits.
+  - New view crew_job_roof_view: each job's address and where its roof lookup stands. No figure, photo or
+    price.
+  - New rule on roof_lookups: a crew member reads no lookup row directly.
+
+It rewrites no existing data, and the new table starts empty. Running it again changes nothing.
+
+
+2. THE ORDER: MIGRATION FIRST, THEN THE APP
+-------------------------------------------
+The app that is live now works the same with the migration applied: it turns an estimator away from the
+crew app itself, and uses none of the new objects. The other way round is worse: the new app without the
+migration shows an estimator an empty crew app, and every Roof card says the roof could not be loaded. It
+would not pay for a lookup in that state, because it reads the job from the new view first.
+
+The rebate release's post-checks.sql belongs right after the rebate migration, before this one. Run again
+after this one, its line 13 says FAIL, "NOT SWEPT: crew_job_roof_view": that is this release's new view,
+which the rebate list does not know, and nothing is wrong (section 5). Every other line stays ok.
+
+
+3. THE STEPS ON PRODUCTION (Supabase, SQL Editor)
+-------------------------------------------------
+  Before the day, on a computer with the repository: git fetch, then bash scripts/release-migrations.sh.
+  It must end with "done".
+
+  Step 1. The migration, in three parts (the SQL Editor takes about 24,000 bytes at once):
+            node scripts/split-migration.mjs supabase/migrations/20261224000001_crew_app_roof_sheet.sql /tmp/parts
+          Their md5s must be:
+            part_1.sql  lines   1-243  18,162 bytes  124ff59794314399b9ec4ad91b63d70b
+            part_2.sql  lines 244-531  22,186 bytes  a6cc78fe2d2a651db59b9e285fe719e3
+            part_3.sql  lines 532-750  15,686 bytes  3be23a4eab15147b96e818ed53593139
+          Run them in order, each on its own, waiting for "Success". On an error, stop and send it;
+          every part is safe to run again. The live app keeps working between the parts.
+
+  Step 2. Run post-checks.sql: 16 lines, every one must say ok. It shows counts and names of database
+          objects, never a customer. Before the migration it stops with an error. Line 15 says ok only
+          until the new app is live: after that it counts the jobs whose automatic lookup was used.
+
+  Step 3. Check the environment variables (section 4), then merge the code (the production deploy).
+
+  Step 4. Open one tech sheet of a job with a full address. THIS MAY CAUSE ONE PAID LOOKUP. Open it
+          again: the same roof, nothing new paid.
+
+
+4. ENVIRONMENT VARIABLES (nothing new to add)
+---------------------------------------------
+  ROOF_TAKEOFF_KEY            needed for lookups; the Roof lookup tool already uses the same key. Without
+                              it no lookup is made and nothing is counted: a job with a saved lookup still
+                              shows its roof, a job with none says the roof lookup is not set up, and the
+                              rest of the crew app works. Once it is set, the next open looks the roof up.
+  ROOF_TAKEOFF_URL            not needed: the app has a built-in address.
+  SUPABASE_SERVICE_ROLE_KEY   needed, already in use. Without it the Roof card cannot load.
+
+Whether ROOF_TAKEOFF_KEY is set in production was not checked. To stop automatic lookups in a hurry,
+remove ROOF_TAKEOFF_KEY and redeploy; that also turns off the Roof lookup tool.
+
+
+5. WHO SEES WHAT
+----------------
+The public reads none of the seven crew views and can call none of the three functions. Nobody signed in
+reads or writes job_roof_lookups, claims a lookup, or writes through a view.
+
+  Who          crew_job_roof_view and the six crew views
+  crew         their own crew's jobs only; a crew member on no crew reads none
+  estimator    every job, as the office does, less the internal lines and the totals that count one
+  office       every job, as before (crew_job_roof_view: every job)
+  owner        every job, as before (crew_job_roof_view: every job)
+
+crew_job_roof_view has 15 columns: the job and its status, its address, the ids of the lookups its
+estimate used, and where its own lookup stands. An estimator still reads only their own roof_lookups
+rows, and nothing of the rebate release: no revenue, no list of rebate parts, not its setting.
+
+How it was checked: a local database with every migration (this one after the rebate release) and what
+the SQL tests leave in it (made up). Every crew member (73) and every estimator (38), signed in as that
+person, read every table and view signed-in users may read (docs/release/proposals-fixes/crew-sweep.sql):
+69, the rebate release's 68 and crew_job_roof_view. A crew read no value in any of the 27 columns named
+for a cost, margin, pay or revenue, and customer prices only in the two crew price views. Each row a crew
+read in the crew views was of a job its own crew holds.
+
+
+6. HOW TO UNDO IT
+-----------------
+  1. Put the app back to the version before first (Vercel, Instant Rollback). Usually that is enough: the
+     old app works with the migration in place.
+  2. To take an estimator's reading away in the database too, run undo-1.sql. It puts the six views back
+     exactly as they were and drops the setting rule. It deletes no data.
+  3. Only if the feature will never come back, run undo-2.sql after it. It drops the new table, view,
+     functions and rule. IT DELETES THE RECORD OF WHICH JOBS ALREADY USED THEIR AUTOMATIC LOOKUP, so
+     putting the feature back later could pay once more for a job, and a crew member could again read
+     lookups logged under their own name.
+
+Both are safe to run twice, and neither touches what the rebate release added.
+
+
+7. REHEARSAL (local database, made-up data only)
+------------------------------------------------
+scripts/release-migrations.sh builds a database shaped like production and does the steps above on it:
+the rebate release first when origin/main does not have it yet, with its own checks right after its own
+parts, then this one. It was run both ways, with the rebate migration on origin/main and without:
+  - the migration twice: no error, the second run changed nothing;
+  - in three parts: the same schema, grants and policies as the whole file, every post-check ok;
+  - every row of the 66 tables there before the same; the new table empty; the parts again: no change.
+
+On another database (102 jobs, 149 appointments, made up): undo-1.sql and undo-2.sql, each run twice,
+gave the schema, grants and rows from before the migration; applying it again gave the same as the first
+time. 20 sessions claimed one job's lookup at the same moment: 1 got it, 19 did not.

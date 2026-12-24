@@ -53,6 +53,7 @@ export function LoadList({
   today,
   online,
   onOpen,
+  readOnly = false,
 }: {
   ownerId: string;
   jobs: readonly LocalJob[];
@@ -61,6 +62,8 @@ export function LoadList({
   today: string;
   online: boolean;
   onOpen: (id: string) => void;
+  /** Look only (an estimator): the list with no box to tick. */
+  readOnly?: boolean;
 }) {
   const [tab, setTab] = useState<Day>('today');
   const dates = loadDates(today);
@@ -118,7 +121,7 @@ export function LoadList({
         <h2 id="load-list-title" className="min-w-0 flex-1 text-[22px] leading-tight font-extrabold text-ink">
           Load list
         </h2>
-        {total ? (
+        {total && !readOnly ? (
           <span className="shrink-0 text-[15px] font-bold text-ink-2" aria-live="polite" data-testid="load-progress">
             {done} of {total} loaded
           </span>
@@ -138,7 +141,7 @@ export function LoadList({
         <p className="text-[16px] font-semibold text-ink-2">
           {formatYmd(date, today)} · {dayCounts(day.jobs.length, booked.length, tab)}
         </p>
-        <DayBody day={day} booked={booked} equipment={equipment} ticks={ticks} onToggle={toggle} onOpen={onOpen} when={tab} />
+        <DayBody day={day} booked={booked} equipment={equipment} ticks={readOnly ? {} : ticks} onToggle={readOnly ? undefined : toggle} onOpen={onOpen} when={tab} />
       </div>
     </section>
   );
@@ -165,7 +168,8 @@ export function DayBody({
   booked?: readonly CrewAppointment[];
   equipment: EquipmentLine[];
   ticks: Ticks;
-  onToggle: (line: LoadLine | EquipmentLine) => void;
+  /** None for someone who looks only: no boxes. */
+  onToggle?: (line: LoadLine | EquipmentLine) => void;
   onOpen: (id: string) => void;
   when: Day;
 }) {
@@ -176,7 +180,7 @@ export function DayBody({
       {day.lines.length ? (
         <Group title="Materials" hint="What the estimate calculated, added up and rounded up to whole units.">
           {day.lines.map((l) => (
-            <MaterialRow key={l.key} line={l} jobs={day.jobs.length} ticks={ticks} onToggle={() => onToggle(l)} />
+            <MaterialRow key={l.key} line={l} jobs={day.jobs.length} ticks={ticks} onToggle={onToggle && (() => onToggle(l))} />
           ))}
         </Group>
       ) : day.jobs.length ? (
@@ -190,7 +194,7 @@ export function DayBody({
       {equipment.length ? (
         <Group title="Always bring">
           {equipment.map((e) => (
-            <CheckRow key={e.key} checked={isTicked(ticks, e)} onToggle={() => onToggle(e)}>
+            <CheckRow key={e.key} checked={isTicked(ticks, e)} onToggle={onToggle && (() => onToggle(e))}>
               {/* A long word ("Respirators/goggles/gloves/Tyvek/booties", a long street) wraps, never cut off by the list's rounded edge. */}
               <span className="block min-w-0 text-[17px] leading-snug font-bold text-ink [overflow-wrap:anywhere]" data-equipment>
                 {e.text}
@@ -250,7 +254,9 @@ function Group({ title, hint, children }: { title: string; hint?: string; childr
 }
 
 /** A line to tick off: a 56 px row, the whole row is the target (gloves). Also the tech sheet's Load the truck. */
-export function CheckRow({ checked, onToggle, children }: { checked: boolean; onToggle: () => void; children: ReactNode }) {
+export function CheckRow({ checked, onToggle, children }: { checked: boolean; onToggle?: () => void; children: ReactNode }) {
+  // Look only (an estimator in the crew app): the line, with no box.
+  if (!onToggle) return <li className="flex min-h-14 items-center gap-3 px-3 py-2">{children}</li>;
   return (
     <li>
       <button
@@ -282,7 +288,7 @@ export function CheckRow({ checked, onToggle, children }: { checked: boolean; on
  * A material to tick off. Ticked at another amount than it says now (a job moved onto or off the
  * day after the tick), it shows unticked with what changed, so the truck is checked again.
  */
-function MaterialRow({ line, jobs, ticks, onToggle }: { line: LoadLine; jobs: number; ticks: Ticks; onToggle: () => void }) {
+function MaterialRow({ line, jobs, ticks, onToggle }: { line: LoadLine; jobs: number; ticks: Ticks; onToggle?: () => void }) {
   const was = tickedBefore(ticks, line);
   return (
     <CheckRow checked={isTicked(ticks, line)} onToggle={onToggle}>

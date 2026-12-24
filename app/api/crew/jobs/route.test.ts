@@ -239,3 +239,41 @@ describe('GET /api/crew/jobs, a busy crew (more lines than one read brings)', ()
     expect(body.jobs.filter((j) => j.soldScope || j.soldPrices)).toEqual([]);
   });
 });
+
+// The crew app for every role and the tech sheet's Roof card (Dec 2026).
+describe('GET /api/crew/jobs, the roof and the crew', () => {
+  beforeEach(() => {
+    db.read = [];
+    db.reads = [];
+    db.data = { crew_job_view: { data: [jobRow], error: null } };
+    auth.profile.role = 'crew';
+  });
+
+  it('gives each job where its roof lookup stands, never a figure of it; not being able to read it never costs the jobs', async () => {
+    db.data.crew_job_roof_view = { data: [{ job_id: jobRow.job_id, roof_state: 'done', stamp: 'l-1:abc' }], error: null };
+    const res = await get(NEW_APP);
+    const raw = (await res.json()) as { jobs: Array<Record<string, unknown>> };
+    expect(raw.jobs[0]!.roof).toEqual({ state: 'done', stamp: 'l-1:abc' });
+    expect(crewJobsResponseSchema.parse(raw).jobs[0]!.roof).toEqual({ state: 'done', stamp: 'l-1:abc' });
+    expect(db.reads.find((r) => r.table === 'crew_job_roof_view')!.filters).toContainEqual(['in', 'job_id', [jobRow.job_id]]);
+    db.data.crew_job_roof_view = { data: null, error: { message: 'boom' } };
+    const body = crewJobsResponseSchema.parse(await (await get(NEW_APP)).json());
+    expect(body.jobs).toHaveLength(1);
+    expect(body.jobs[0]!.roof).toBeUndefined();
+  });
+
+  it('tells a crew member on no crew so, and nobody else', async () => {
+    expect(crewJobsResponseSchema.parse(await (await get(NEW_APP)).json()).noCrew).toBe(true);
+    expect(db.reads.find((r) => r.table === 'crew_members')!.filters).toContainEqual(['eq', 'profile_id', auth.profile.userId]);
+    db.data.crew_members = { data: [{ crew_id: 'c-1' }], error: null };
+    expect(crewJobsResponseSchema.parse(await (await get(NEW_APP)).json()).noCrew).toBeUndefined();
+    // An estimator looking at the crew app: every crew's jobs come (the views decide), and no crew is asked for.
+    db.read = [];
+    auth.profile.role = 'estimator';
+    const body = crewJobsResponseSchema.parse(await (await get(NEW_APP)).json());
+    expect(body.jobs).toHaveLength(1);
+    expect(body.noCrew).toBeUndefined();
+    expect(db.read).not.toContain('crew_members');
+    auth.profile.role = 'crew';
+  });
+});

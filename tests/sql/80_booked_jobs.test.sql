@@ -302,6 +302,8 @@ end $$;
 select set_config('bj.jobs_run1', pg_temp.jobs_md5(), false);
 select set_config('bj.audit_run1', (select count(*)::text from audit_log), false);
 \ir ../../supabase/migrations/20261205000001_booked_jobs.sql
+-- The crew views are the crew app migration's now (an estimator reads them): it runs after this one.
+\ir ../../supabase/migrations/20261224000001_crew_app_roof_sheet.sql
 do $$ begin
   assert pg_temp.jobs_md5() = current_setting('bj.jobs_run1'), 'running the migration again changes no job and no link';
   assert (select count(*) from audit_log) = current_setting('bj.audit_run1')::int, 'and writes nothing to the audit log';
@@ -485,9 +487,11 @@ do $$ declare ok boolean := false; begin
   end;
   assert ok, 'and cannot start another crew''s job';
 end $$;
+-- The crew app is open to an estimator, to look only (20261224000001): every booked job, as the office.
 select set_config('request.jwt.claim.sub', :'est', false);
 do $$ begin
-  assert (select count(*) from crew_booked_job_view) = 0, 'an estimator reads no crew job';
+  assert (select count(*) from crew_booked_job_view where job_id in (pg_temp.job_of('BJ-1'), pg_temp.job_of('BJ-7'))) = 2,
+    'an estimator reads every crew''s booked jobs in the crew app (crew A''s and crew B''s), as the office';
   assert (select count(*) from job_bookings) = 0, 'nor the links';
 end $$;
 select set_config('request.jwt.claim.sub', :'office', false);
@@ -799,6 +803,8 @@ select pg_temp.mark('end');
 select set_config('bj.jobs_end', pg_temp.jobs_md5(), false);
 select set_config('bj.audit_end', (select count(*)::text from audit_log), false);
 \ir ../../supabase/migrations/20261205000001_booked_jobs.sql
+-- The crew views are the crew app migration's now (an estimator reads them): it runs after this one.
+\ir ../../supabase/migrations/20261224000001_crew_app_roof_sheet.sql
 do $$ begin
   assert pg_temp.same('end') and pg_temp.jobs_md5() = current_setting('bj.jobs_end')
      and (select count(*) from audit_log) = current_setting('bj.audit_end')::int,

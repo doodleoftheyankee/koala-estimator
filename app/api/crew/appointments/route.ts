@@ -8,7 +8,7 @@
 // that job (GET /api/crew/jobs), one card per house.
 //
 // Only through crew_appointment_view (security_barrier): installs still in the download, of crews
-// the caller belongs to (owner and office see every crew's), with $ amounts taken out of every text
+// the caller belongs to (owner, office and an estimator looking at the crew app see every crew's), with $ amounts taken out of every text
 // in SQL. Every text goes through the app's stripper again here (crewAppointmentRowSchema), the view
 // never gives the crew its crew id, and no key of the answer names a price, cost, revenue or margin.
 // The crew app asks for this every minute in the background, so it never starts an automatic update
@@ -25,7 +25,7 @@ export const dynamic = 'force-dynamic';
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
 export async function GET() {
-  const { error } = await authorize('crew', 'owner', 'office');
+  const { error } = await authorize('crew', 'owner', 'office', 'estimator');
   if (error) return error;
   const supabase = await createClient();
   const now = new Date();

@@ -11,6 +11,7 @@ import { nyDate } from '@/lib/jobs/dates';
 import { jobCardWhen } from '@/lib/jobs/loadList';
 import { arrivalLine, crewListParts, unlinkedCrewAppointments, upcomingCrewAppointments, type CachedCrewAppointments } from '@/lib/jobs/crewAppointments';
 import { CREW_SECTION_LABELS, CREW_SECTIONS, groupForCrew } from '@/lib/jobs/status';
+import { canWorkJobs, crewAppTitle, crewEmptyState, crewOfflineLine, LOOK_ONLY_LINE, noCrewKey } from '@/lib/jobs/crewApp';
 import type { BookingFlag, CrewJob } from '@/lib/jobs/crew';
 import { scopeParts } from '@/lib/proposals/scope';
 import {
@@ -31,7 +32,7 @@ import {
   type LucideIcon,
   type TagTone,
 } from '@/components/daymark';
-import { num, plural } from '@/lib/format';
+import { num } from '@/lib/format';
 import { useLive } from '@/app/field/hooks';
 import { CrewAppointments } from './CrewAppointments';
 import { LoadList } from './LoadList';
@@ -93,6 +94,10 @@ export function JobList({
   const today = nyDate(now);
   const booked = upcomingCrewAppointments(appointments?.items ?? [], today);
   const show = crewListParts(jobs.length, booked, today);
+  // A crew member on no crew is told so (the server said it with the jobs); an estimator looks only.
+  const noCrew = useLive(() => crewDb().meta.get(noCrewKey(profile.userId)).then((r) => r?.value === true), [profile.userId], false);
+  const works = canWorkJobs(profile.role);
+  const empty = crewEmptyState({ role: profile.role, online, noCrew });
 
   return (
     <div className="pb-10">
@@ -100,7 +105,7 @@ export function JobList({
       <header className="flex items-start gap-3 px-4 pt-4 lg:pt-8">
         <Monogram size={48} label="" className="mt-0.5 lg:hidden" />
         <div className="min-w-0 flex-1">
-          <h1 className="text-[30px] leading-[1.07] font-extrabold tracking-[-0.02em] text-ink">{profile.role === 'crew' ? 'Jobs' : 'Crew app'}</h1>
+          <h1 className="text-[30px] leading-[1.07] font-extrabold tracking-[-0.02em] text-ink">{crewAppTitle(profile.role)}</h1>
           <SyncIndicator
             state={syncing ? 'syncing' : !online ? 'offline' : unsynced ? 'pending' : 'synced'}
             pending={unsynced}
@@ -110,10 +115,16 @@ export function JobList({
         <SyncNowButton online={online} syncing={syncing} onSync={onSync} />
       </header>
 
+      {!works ? (
+        <p className="px-4 pt-3 text-[15.5px] leading-snug font-semibold text-ink-2" data-testid="look-only">
+          {LOOK_ONLY_LINE}
+        </p>
+      ) : null}
+
       {!online ? (
         <div className="px-4 pt-4">
           <Banner tone="hazard" icon={CloudOff} title="Offline." live={false}>
-            Saving on this phone.{unsynced ? ` ${plural(unsynced, 'job')} will sync when you have signal.` : ''}
+            {crewOfflineLine(profile.role, unsynced)}
           </Banner>
         </div>
       ) : null}
@@ -121,7 +132,7 @@ export function JobList({
       {/* What to load at the shop for today's and tomorrow's jobs and booked installs, at the top (works with no signal). */}
       {show.loadList ? (
         <div className="px-3 pt-4">
-          <LoadList ownerId={profile.userId} jobs={jobs} appointments={booked} today={today} online={online} onOpen={onOpen} />
+          <LoadList ownerId={profile.userId} jobs={jobs} appointments={booked} today={today} online={online} onOpen={onOpen} readOnly={!works} />
         </div>
       ) : null}
 
@@ -132,8 +143,8 @@ export function JobList({
         <EmptyState
           className="px-4"
           icon={Hammer}
-          title={online ? 'No jobs for your crew right now' : 'No jobs on this phone yet'}
-          hint={online ? 'Ask the office to add you to a crew, or to give your crew a job.' : 'Open this screen once with signal to load your jobs.'}
+          title={empty.title}
+          hint={empty.hint}
         />
       ) : null}
 

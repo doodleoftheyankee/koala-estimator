@@ -141,11 +141,12 @@ begin
   assert (select count(*) from crew_job_view where job_id = current_setting('ll.job1')::uuid) = 0, 'and never crew A''s job or its notes';
 end $$;
 
--- An estimator reads no crew job; the office reads every one, with the notes.
+-- An estimator reads every crew job, to look only (the crew app for every role, 20261224000001; before
+-- that an estimator read none); the office reads every one, with the notes.
 select set_config('request.jwt.claim.sub', :'est', false);
 do $$ begin
-  assert (select count(*) from crew_job_view where job_id in (current_setting('ll.job1')::uuid, current_setting('ll.job2')::uuid)) = 0,
-    'an estimator reads no crew job';
+  assert (select count(distinct job_id) from crew_job_view where job_id in (current_setting('ll.job1')::uuid, current_setting('ll.job2')::uuid)) = 2,
+    'an estimator reads every crew job';
 end $$;
 select set_config('request.jwt.claim.sub', :'office', false);
 do $$ begin
@@ -201,7 +202,11 @@ end $$;
 select set_config('request.jwt.claim.sub', '', false);
 set role anon;
 do $$ begin
-  assert (select count(*) from crew_job_view) = 0, 'the public reads no crew job, no notes';
+  -- No row, or no right on the view at all (20261210000001 took the public's, and 20261224000001 keeps it so).
+  begin
+    assert (select count(*) from crew_job_view) = 0, 'the public reads no crew job, no notes';
+  exception when insufficient_privilege then null;
+  end;
   assert (select count(*) from app_settings) = 0, 'and no setting, the load list included';
   assert (select count(*) from jobs) = 0, 'and no job';
 end $$;

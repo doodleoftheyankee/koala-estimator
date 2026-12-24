@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { getOwnCachedJob, switchCrewUser } from '@/lib/offline/crewDb';
 import { CrewAuthRequiredError, crewSyncAll, isCrewSyncing, pullJobs, subscribeCrewSync } from '@/lib/offline/crewSync';
+import { crewSignedOutWords } from '@/lib/jobs/crewApp';
 import type { CachedProfile } from '@/lib/offline/db';
 import { Alert } from '@/components/ui';
 import { useOnline } from '@/app/field/hooks';
@@ -79,11 +80,11 @@ export function CrewApp({ profile }: { profile: CachedProfile }) {
       {signedOut ? (
         <div className="p-3">
           <Alert tone="red">
-            Your session expired. Your actuals are saved on this phone.{' '}
+            {crewSignedOutWords(profile.role).before}{' '}
             <a className="font-semibold underline" href="/login?next=/crew">
               Sign in again
             </a>{' '}
-            to sync them.
+            {crewSignedOutWords(profile.role).after}
           </Alert>
         </div>
       ) : null}

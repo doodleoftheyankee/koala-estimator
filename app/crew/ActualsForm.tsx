@@ -15,13 +15,16 @@ export function ActualsForm({
   draft,
   values,
   setRow,
+  readOnly = false,
 }: {
   job: CrewJob;
   draft: LocalActuals;
   values: Record<string, RowValues>;
   setRow: (key: string, patch: Partial<RowValues>) => void;
+  /** Look only (an estimator in the crew app): what was entered, shut, with nothing asked for; one line when nothing was. */
+  readOnly?: boolean;
 }) {
-  const locked = draft.syncState === 'locked';
+  const locked = draft.syncState === 'locked' || readOnly;
   const expected = expectedRows(job);
   const known = new Set(expected.map((e) => e.key));
   // Rows of an area the job no longer has (the office took its quote off): kept here, never sent.
@@ -48,7 +51,8 @@ export function ActualsForm({
   // (entered before the office linked it), for the crew to move to the areas and clear.
   const jobHours = jobHoursShown(jobRow, values[jobRow.key], draft.rows.find((r) => naturalKey(r.areaId, r.product) === jobRow.key));
 
-  return (
+  const entered = !readOnly || draft.rows.some((r) => rowHasValue(values[naturalKey(r.areaId, r.product)] ?? r));
+  const form = (
     <fieldset disabled={locked} className="m-0 min-w-0 space-y-3 border-0 p-0">
       <legend className="sr-only">Job actuals</legend>
       {areaIds.map((areaId) => (
@@ -58,7 +62,7 @@ export function ActualsForm({
             {areaRows
               .filter((e) => e.areaId === areaId)
               .map((e) => (
-                <ScopeRow key={e.key} row={e} value={values[e.key] ?? EMPTY} onChange={(patch) => setRow(e.key, patch)} />
+                <ScopeRow key={e.key} row={e} readOnly={readOnly} value={values[e.key] ?? EMPTY} onChange={(patch) => setRow(e.key, patch)} />
               ))}
           </div>
         </Card>
@@ -70,7 +74,7 @@ export function ActualsForm({
             Not part of this job any more
           </h3>
           <p className="mb-3 text-sm text-slate-600">
-            The office took the quote these areas came from off this job, so these numbers are not sent. Put the person-hours where they belong below, then clear these.
+            The office took the quote these areas came from off this job, so these numbers are not sent.{readOnly ? '' : ' Put the person-hours where they belong below, then clear these.'}
           </p>
           <ul className="mb-3 space-y-1 text-sm text-slate-800">
             {gone.map((r) => {
@@ -87,9 +91,11 @@ export function ActualsForm({
               );
             })}
           </ul>
-          <Button variant="secondary" size="sm" onClick={() => gone.forEach((r) => setRow(naturalKey(r.areaId, r.product), EMPTY))}>
-            Clear these
-          </Button>
+          {readOnly ? null : (
+            <Button variant="secondary" size="sm" onClick={() => gone.forEach((r) => setRow(naturalKey(r.areaId, r.product), EMPTY))}>
+              Clear these
+            </Button>
+          )}
         </Card>
       ) : null}
 
@@ -101,15 +107,23 @@ export function ActualsForm({
         <JobRow
           value={values[jobRow.key] ?? EMPTY}
           hours={jobHours ? (jobRow.hoursOnJob ? 'job' : 'held') : null}
-          missing={missingFor(jobRow, values[jobRow.key])}
+          missing={readOnly ? [] : missingFor(jobRow, values[jobRow.key])}
+          readOnly={readOnly}
           onChange={(patch) => setRow(jobRow.key, patch)}
         />
       </Card>
     </fieldset>
   );
+  if (!readOnly) return form;
+  return (
+    <div className="space-y-3">
+      <p className="px-1 text-[15px] text-ink-2">Only the crew and the office enter actuals.</p>
+      {entered ? form : <p className="px-1 text-[16px] font-semibold text-ink" data-testid="no-actuals">No actuals entered yet.</p>}
+    </div>
+  );
 }
 
-function ScopeRow({ row, value, onChange }: { row: ExpectedRow; value: RowValues; onChange: (patch: Partial<RowValues>) => void }) {
+function ScopeRow({ row, value, readOnly, onChange }: { row: ExpectedRow; value: RowValues; readOnly: boolean; onChange: (patch: Partial<RowValues>) => void }) {
   const unit = row.unit ? UNIT_LABELS[row.unit] : 'units';
   const missing = missingFor(row, value);
   return (
@@ -121,7 +135,7 @@ function ScopeRow({ row, value, onChange }: { row: ExpectedRow; value: RowValues
       <div className="grid grid-cols-2 gap-3">
         {row.needsQty ? (
           <Field label={`${capitalize(unit)} used`} hint={row.estQty !== null ? `Estimate ${num(row.estQty, 1)}` : undefined}>
-            <NumberInput value={value.materialQty} onValue={(n) => onChange({ materialQty: n })} placeholder={row.estQty !== null ? num(row.estQty, 1) : undefined} />
+            <NumberInput value={value.materialQty} onValue={(n) => onChange({ materialQty: n })} placeholder={row.estQty !== null && !readOnly ? num(row.estQty, 1) : undefined} />
           </Field>
         ) : null}
         <Field
@@ -129,11 +143,11 @@ function ScopeRow({ row, value, onChange }: { row: ExpectedRow; value: RowValues
           hint={row.estHours !== null ? `Estimate ${num(row.estHours, 1)} (all people)` : 'All people combined'}
           className={row.needsQty ? undefined : 'col-span-2 sm:col-span-1'}
         >
-          <NumberInput value={value.hours} onValue={(n) => onChange({ hours: n })} placeholder={row.estHours !== null ? num(row.estHours, 1) : undefined} />
+          <NumberInput value={value.hours} onValue={(n) => onChange({ hours: n })} placeholder={row.estHours !== null && !readOnly ? num(row.estHours, 1) : undefined} />
         </Field>
       </div>
       <Field label="Note (optional)">
-        <Input value={value.notes ?? ''} onChange={(e) => onChange({ notes: e.target.value || null })} placeholder="e.g. two extra bags for the knee walls" maxLength={2000} />
+        <Input value={value.notes ?? ''} onChange={(e) => onChange({ notes: e.target.value || null })} placeholder={readOnly ? undefined : 'e.g. two extra bags for the knee walls'} maxLength={2000} />
       </Field>
     </div>
   );
@@ -143,6 +157,7 @@ function JobRow({
   value,
   hours,
   missing,
+  readOnly,
   onChange,
 }: {
   value: RowValues;
@@ -152,6 +167,7 @@ function JobRow({
    */
   hours: 'job' | 'held' | null;
   missing: string[];
+  readOnly: boolean;
   onChange: (patch: Partial<RowValues>) => void;
 }) {
   return (
@@ -180,7 +196,7 @@ function JobRow({
         </Field>
       </div>
       <Field label="Notes for the office (optional)">
-        <Textarea rows={3} value={value.notes ?? ''} onChange={(e) => onChange({ notes: e.target.value || null })} placeholder="Anything that made this job harder or easier than planned" maxLength={2000} />
+        <Textarea rows={3} value={value.notes ?? ''} onChange={(e) => onChange({ notes: e.target.value || null })} placeholder={readOnly ? undefined : 'Anything that made this job harder or easier than planned'} maxLength={2000} />
       </Field>
       {missing.length ? <p className="text-xs text-slate-500">Needed to complete the job: {missing.join(', ')}.</p> : null}
     </div>
