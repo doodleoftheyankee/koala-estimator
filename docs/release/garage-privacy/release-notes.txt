@@ -8,7 +8,7 @@ row or permission. The answer to the TV keeps its shape, so either order works; 
 because it holds the privacy fixes.
 
   1. Apply the migration in parts (node scripts/split-migration.mjs <the file> /tmp/parts), in order.
-  2. Run post-checks.sql: 8 lines, every one must say ok.
+  2. Run post-checks.sql: 16 lines, every one must say ok.
   3. Merge the code. A TV that is open picks the new version up by itself, at the latest about 3:30 AM.
 
 To undo: run undo.sql (the three functions as they were), and roll the app back.
