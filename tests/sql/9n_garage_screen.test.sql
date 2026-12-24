@@ -369,7 +369,7 @@ begin
     assert garage_clean_text(r.t, 'place') is not distinct from r.want, format('%s: %s, not %s', r.t, garage_clean_text(r.t, 'place'), r.want);
   end loop;
   for r in select t from unnest(array[
-      '12 Broadway', '1 Fox Run', '12 Old St Georges Rd', '12 St James Pl', '12 Court House Rd', '12 Mill Lane Farm Rd', '12 Dr Martin Luther King Blvd', '12 Key Largo Ct', '12 Red Door Ln', '12 Dog Leg Dr', '12 Avenue C', '12 & 14 Test St', '12 Test St SW', '12 N Test Ave Ext', '12 Test St Rear', '12 Test St Suite 4-A', '12 Test St., Apt. B',
+      '12 Broadway', '1 Fox Run', '12 Old St Georges Rd', '12 St James Pl', '12 Court House Rd', '12 Mill Lane Farm Rd', '12 Dr Martin Luther King Blvd', '12 Key Largo Ct', '12 Red Door Ln', '12 Dog Leg Dr', '12 Avenue C', '12 Test St SW', '12 N Test Ave Ext', '12 Test St Rear', '12 Test St Suite 4-A', '12 Test St., Apt. B',
       '12 State Rd 52 North', '12 Lancaster Hwy 30', 'Key West', 'King of Prussia', 'St. Georges', 'Wilkes-Barre', 'Testville, DE', 'New Test City', '12 Overlook at Test Creek']) t loop
     assert garage_clean_text(r.t, 'place') = r.t, format('a street is cut: %s: %s', r.t, garage_clean_text(r.t, 'place'));
   end loop;

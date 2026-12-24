@@ -197,7 +197,7 @@ begin
     end if;
     -- Then the street alone. After its house number: a road's number ("Route 52"), or the words up to "St", "Rd"
     -- and the like (the last of them within three words: "Old St Georges Rd"), or up to a comma, a dash or a note.
-    house := coalesce(substring(whole from '^\W*\d+[A-Za-z]?(?:\s*(?:-|&|/|and)\s*\d+[A-Za-z]?|\s+1/2)?\M,?\s*'), '');
+    house := coalesce(substring(whole from '^\W*\d+[A-Za-z]?(?:\s*-\s*\d+[A-Za-z]?|\s+1/2)?\M,?\s*'), '');
     if house = '' and (c ~ '\d' or whole ~* '^(c/o|care of|attn|ask|call|text|see|contact)(?![[:alpha:]])') then return null; end if;
     rest := substr(whole, length(house) + 1);
     v := substring(rest from '(?i)^(?:(?:old|new|[nsew]|north|south|east|west|county|state|township|twp|us)\W+)*(?:road|rd|rt|rte|route|hwy|highway|us|i|sr|cr|de|pa|md|nj)\W{0,3}\d{1,4}[a-z]?(?![[:alnum:]])');

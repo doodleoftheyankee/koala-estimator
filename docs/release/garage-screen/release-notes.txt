@@ -5,9 +5,9 @@ and Quote check (20261225000001_quote_check.sql, docs/release/quote-check): prod
 every migration before them. Run only this file.
 
   File      supabase/migrations/20261226000001_garage_screen.sql
-  Size      38,342 bytes, 486 lines
-  md5       fa96a68c2366cca396d3ae128b498010
-  sha256    45609e466b94ed208e4d699bb028ee696b0e778e48f2ae65fda16e109d4f7a88
+  Size      38,330 bytes, 486 lines
+  md5       0a91fcb090e82650adcd839123ca7c74
+  sha256    c40d4a06cdf383b36fc7d90dc37b5d5aec6ededccc883c6ef497568f5ba5ddbf
 
 The files next to this one:
   fingerprint.sql   read only: the before and after fingerprint (steps 1 and 4)
@@ -52,7 +52,7 @@ after this one, may name these tables as not swept. Nothing is wrong: their list
   Step 2. The migration, in two parts (the SQL Editor takes about 24,000 bytes at once):
             node scripts/split-migration.mjs supabase/migrations/20261226000001_garage_screen.sql /tmp/parts
           Their md5s must be:
-            part_1.sql  lines   1-240  18,878 bytes  c6ea9f16443ee81d4f14b1a423e2807c
+            part_1.sql  lines   1-240  18,866 bytes  ed9f2532cedbc936bfefc1b2dae8517e
             part_2.sql  lines 241-486  19,464 bytes  1c7caf23ea98b054dbf9283ee88501ca
           Run them in order, each on its own, waiting for "Success". On an error, stop and send it;
           both parts are safe to run again. The live app keeps working between them.
