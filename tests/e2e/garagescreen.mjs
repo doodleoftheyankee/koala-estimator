@@ -69,6 +69,30 @@ export async function longWindows(pg, real, answer, refresh, check, shot) {
   }
 }
 
+/** Three or four jobs with an ordinary long address and two products: all of it shows, whatever the time looks like. */
+export async function wholeWords(pg, real, answer, refresh, check, shot) {
+  const WORDS = ['1907 Old Baltimore Pike, North Sampleton', 'Attic + Crawlspace: Cellulose, Air sealing'];
+  for (const n of [3, 4]) {
+    const times = ['8:30 AM', '10:30 AM–12:30 PM', null, '9:00 AM'];
+    const cards = Array.from({ length: n }, (_, i) => ({ key: `long-${i}`, status: ['in_progress', 'scheduled', 'done'][i % 3], crew: 'Crew A', title: 'Whitfield', place: WORDS[0], time: times[i], day: null, work: WORDS[1], note: null }));
+    await answer({ ...real, cards, done: 1 });
+    await refresh(pg);
+    await pg.waitForFunction((k) => document.querySelectorAll('[data-testid=garage-card]').length === k && document.body.innerText.includes('North Sampleton'), n);
+    const wrong = await pg.evaluate(() =>
+      [...document.querySelectorAll('article')].flatMap((card) => {
+        const [head, place, work, foot] = [...card.lastElementChild.children];
+        const box = (x) => x.getBoundingClientRect();
+        return [
+          ...[place, work].filter((x) => x.scrollWidth > x.clientWidth + 1 || x.scrollHeight > x.clientHeight * 1.1).map((x) => `cut: ${x.textContent}`),
+          ...([head, place, work, foot].some((x, i, all) => i && box(x).top < box(all[i - 1]).bottom - 1) || box(foot).bottom > box(card).bottom ? ['on top of each other'] : []),
+        ];
+      }),
+    );
+    if (shot) await pg.screenshot({ path: `${shot}${n}-${pg.viewportSize().width}.png` });
+    check(wrong.length === 0, `${n} jobs with long addresses and work at ${pg.viewportSize().width}: ${wrong.join(' ; ') || 'all of it shows'}`);
+  }
+}
+
 export async function garageScreenSteps({ browser, BASE, SHOTS, check, step }) {
   const DB = process.env.E2E_DB_URL;
   const STORE = process.env.E2E_STORAGE;
@@ -359,6 +383,7 @@ export async function garageScreenSteps({ browser, BASE, SHOTS, check, step }) {
         await pg.screenshot({ path: `${shots}tv-${n}-jobs-${width}.png` });
       }
       await longWindows(pg, real, (b) => pg.route(api, (r) => r.fulfill({ json: { state: 'on', board: b } })), refresh, check, `${shots}tv-windows-`);
+      await wholeWords(pg, real, (b) => pg.route(api, (r) => r.fulfill({ json: { state: 'on', board: b } })), refresh, check, `${shots}tv-words-`);
       await pg.unroute(api);
       await pg.route(api, (r) => r.fulfill({ json: { state: 'on', board: { ...real, cards } } }));
       await refresh(pg);

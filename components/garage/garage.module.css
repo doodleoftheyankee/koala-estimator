@@ -360,6 +360,26 @@
   font-size: calc((6 + 22 * var(--k)) * var(--u));
   color: var(--ink2);
 }
+/* Three or four jobs: two lines each, so an ordinary address and two products show whole; beside a
+   two-line time the size of the small cards, for the height it takes. */
+.four .place,
+.four .work {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  line-height: 1.12;
+}
+.four .place {
+  font-size: calc(35 * var(--u));
+}
+.four .work {
+  font-size: calc(33 * var(--u));
+}
+.four .beside .place,
+.four .beside .work {
+  font-size: calc(28 * var(--u));
+}
 .foot {
   margin-top: auto;
   display: flex;
