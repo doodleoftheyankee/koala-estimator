@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobSold, SoldEntry, SoldLine } from '@/lib/proposals/data';
+import { jobMoney } from '@/lib/proposals/rebates';
 import { printMoney, printProposal, scopeKey, type ScopeKinds } from '@/lib/proposals/print';
 import type { Branding } from '@/lib/quotes/model';
 
@@ -85,6 +86,10 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   also: [],
   noProposal: null,
   soldTotal: 4510,
+  money: jobMoney({ sold_total: over.soldTotal === undefined ? 4510 : over.soldTotal }, over.linesRefused ?? null),
+  moneyError: null,
+  payer: 'Energize Delaware',
+  rebateLines: new Map(),
   reading: false,
   linksReading: false,
   customerLinksReading: false,

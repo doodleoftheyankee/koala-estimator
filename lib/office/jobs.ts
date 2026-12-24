@@ -10,7 +10,7 @@
 // jobs unless the office asks for all of one (?all=verified, ?all=cancelled).
 import { officeGroup, type JobStatus } from '@/lib/jobs/status';
 import { isHistoryGroup, type HistoryGroup } from '@/lib/jobs/officeList';
-import { moneyGroup, type MoneyGroup } from './figures';
+import { moneyGroup, sumMoney, type MoneyGroup } from './figures';
 
 export const JOB_STAGES = ['to_schedule', 'needs_check', 'in_progress', 'scheduled', 'verified', 'cancelled'] as const;
 export type JobStage = (typeof JOB_STAGES)[number];
@@ -99,9 +99,42 @@ export function sortByCompletion<T extends { completedAt: string | null }>(jobs:
   return [...jobs].sort((a, b) => (b.completedAt ?? '').localeCompare(a.completedAt ?? ''));
 }
 
-/** The figures over the list: count and signed work for each open stage, from the listed jobs. */
-export function jobKpis(rows: ReadonlyArray<{ stage: JobStage; price: number | null; pricedElsewhere?: boolean }>): Record<OpenStage, MoneyGroup> {
-  const of = (s: OpenStage) => moneyGroup(rows.filter((r) => r.stage === s));
+/**
+ * A stage's figures, and how much of its signed work the rebate program pays (0 when none): what the
+ * program pays less any rebate taken back, so below zero for a stage where it only takes back.
+ */
+export type JobMoneyGroup = MoneyGroup & { fromProgram: number };
+
+/** What the figures read of a listed job. */
+export interface KpiRow {
+  stage: JobStage;
+  /** The price the row shows: the price signed in Koala, or what the customer pays for a job sold in ServiceMinder. */
+  price: number | null;
+  /**
+   * A job sold in ServiceMinder: the rebates the rebate program pays the business for it (the row
+   * shows them beside the price). Below zero on the job of a change order that takes back a rebate
+   * counted on the customer's other job. The page gives none for a price that is only the part Koala
+   * knows ("Part only"): that job counts the part of its price known, as before, and no rebate.
+   */
+  programPays?: number | null;
+  /** The sales tax in that price (in what the customer pays, never in signed work; below zero: tax given back). */
+  salesTax?: number | null;
+  pricedElsewhere?: boolean;
+}
+
+/**
+ * The figures over the list: count and signed work for each open stage, from the listed jobs. Signed
+ * work is what the business earns: a job's price, plus, for a job sold in ServiceMinder, the rebates
+ * the rebate program pays the business for it, less the sales tax in the price (the owner's decision,
+ * 2026-12-23; lib/proposals/rebates.ts). A job with no price counts nothing, whatever else is known.
+ */
+export function jobKpis(rows: ReadonlyArray<KpiRow>): Record<OpenStage, JobMoneyGroup> {
+  const of = (s: OpenStage): JobMoneyGroup => {
+    const mine = rows.filter((r) => r.stage === s);
+    const priced = mine.filter((r) => r.price !== null);
+    const g = moneyGroup(mine.map((r) => ({ price: r.price === null ? null : sumMoney([r.price, r.programPays ?? 0, -(r.salesTax ?? 0)]), pricedElsewhere: r.pricedElsewhere })));
+    return { ...g, fromProgram: sumMoney(priced.map((r) => r.programPays ?? 0)) };
+  };
   return { to_schedule: of('to_schedule'), needs_check: of('needs_check'), in_progress: of('in_progress'), scheduled: of('scheduled') };
 }
 

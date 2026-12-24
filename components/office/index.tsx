@@ -38,11 +38,12 @@ export function KpiStrip({ title, items, note, className }: { title: string; ite
           <div key={k.key} className="flex min-w-0 flex-col gap-2 bg-surface px-4 py-3.5">
             <dt className="sign-label text-ink-2 [--sign-size:11.5px]">{k.label}</dt>
             <dd className="gauge text-[34px] text-ink @3xl:text-[38px]">{k.value}</dd>
-            <dd className="text-[15px] leading-snug font-semibold text-ink-2">{k.detail}</dd>
+            {/* A detail may carry a name someone typed: a long unbroken word wraps inside its tile. */}
+            <dd className="text-[15px] leading-snug font-semibold text-ink-2 [overflow-wrap:anywhere]">{k.detail}</dd>
           </div>
         ))}
       </dl>
-      {note ? <p className="text-[15px] font-medium text-ink-3">{note}</p> : null}
+      {note ? <p className="text-[15px] font-medium text-ink-3 [overflow-wrap:anywhere]">{note}</p> : null}
     </section>
   );
 }

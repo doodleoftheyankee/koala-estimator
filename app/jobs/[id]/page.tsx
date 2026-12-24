@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { Alert, Badge, Card, Field, Input, Select, Textarea } from '@/components/ui';
 import { requireRole } from '@/lib/server/auth';
 import { createClient } from '@/lib/supabase/server';
-import { formatDateTime, formatMoney, formatPhone, formatTime, num, pct } from '@/lib/format';
+import { formatDateTime, formatMoney, formatPhone, formatTime, num } from '@/lib/format';
 import { Ban, Banner, ButtonLink, CalendarCheck, CircleDashed, Download, Icon, jobBadgeStatus, Mail, PencilLine, Phone, ShieldCheck, StatusBadge, Tag } from '@/components/daymark';
 import { PageHeader } from '@/components/shell';
 import { FactStrip } from '@/components/office';
@@ -25,14 +25,13 @@ import { CREW_NOTES_MAX } from '@/lib/jobs/forms';
 import { dayText, isBookedOnly, jobDays, jobLoadList, qtyText } from '@/lib/jobs/loadList';
 import type { CrewJob } from '@/lib/jobs/crew';
 import { BlowerDoorCard } from './BlowerDoorCard';
+import { CostsCard } from './CostsCard';
 import { SoldCard, SoldFact } from './SoldCard';
 import { loadJobSold } from '@/lib/proposals/data';
+import { costsRevenue, DEFAULT_PAYER } from '@/lib/proposals/rebates';
 import { SourceTag } from '../../field/measure/roof/SourceTag';
 
 export const metadata: Metadata = { title: 'Job' };
-
-/** Costs and revenue with cents, as the actuals were entered. */
-const usdCents = { format: (n: number) => formatMoney(n, { cents: 'always' }) };
 
 const ACTION_LABEL: Record<JobStatus, string> = {
   scheduled: 'Back to scheduled',
@@ -94,9 +93,10 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   // A booking ServiceMinder moved after the crew started: one button follows it (its date and crew).
   const flagAction = bookingFlagAction(job.bookingFlag, transitions);
   const badge = jobBadgeStatus({ status: job.status, scheduledStart: job.scheduledStart, actualsCount: job.actuals.length, verifiedCount });
-  // A booked job with no quote in Koala: what was sold in ServiceMinder.
-  const soldInServiceMinder = !job.quote ? (sold?.soldTotal ?? null) : null;
-  const revenue = option?.price ?? job.revenue ?? soldInServiceMinder;
+  // The revenue the Costs card counts: the price signed in Koala, else, for a booked job with no quote
+  // in Koala, what was sold in ServiceMinder: what the customer pays plus the rebates the rebate
+  // program pays the business (lib/proposals/rebates.ts).
+  const revenue = costsRevenue(option?.price ?? job.revenue, !job.quote ? sold?.money : null, !job.quote ? (sold?.moneyError ?? null) : null);
   const crewOptions = crews.filter((c) => c.active || c.id === job.crewId);
   const phoneHref = job.customer.phone ? `tel:${job.customer.phone.replace(/[^\d+]/g, '')}` : null;
   const crewName = crews.find((c) => c.id === job.crewId)?.name ?? null;
@@ -214,7 +214,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           ]}
         />
 
-        {sold ? <SoldCard jobId={job.id} sold={sold} today={today} /> : null}
+        {sold ? <SoldCard jobId={job.id} sold={sold} today={today} signedInKoala={job.quote !== null} /> : null}
 
         <SatelliteSources areas={job.areas} />
 
@@ -462,20 +462,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
             </div>
           </Card>
 
-          <Card>
-            <h2 className="mb-2 text-lg font-semibold text-slate-900">Costs</h2>
-            <dl className="grid grid-cols-2 gap-3 text-sm">
-              <Item label="Material">{costs.material !== null ? usdCents.format(costs.material) : '—'}</Item>
-              <Item label="Labor">{costs.labor !== null ? usdCents.format(costs.labor) : '—'}</Item>
-              <Item label="Other">{costs.other !== null ? usdCents.format(costs.other) : '—'}</Item>
-              <Item label="Total">{costs.total !== null ? usdCents.format(costs.total) : '—'}</Item>
-              <Item label="Revenue">{revenue != null ? formatMoney(revenue, { cents: 'never' }) : '—'}</Item>
-              <Item label="Gross margin">
-                {costs.total !== null && revenue != null && revenue > 0 ? `${usdCents.format(revenue - costs.total)} (${pct((revenue - costs.total) / revenue, 1)})` : '—'}
-              </Item>
-            </dl>
-            <p className="mt-2 text-xs text-slate-500">From invoices and payroll, entered per row below. Office and owner only.</p>
-          </Card>
+          <CostsCard costs={costs} revenue={revenue} payer={sold?.payer ?? DEFAULT_PAYER} />
         </div>
 
         <section className="space-y-3" aria-labelledby="enter-actuals">

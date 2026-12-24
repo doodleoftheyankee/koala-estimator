@@ -96,10 +96,10 @@ describe('jobKpis', () => {
       { stage: 'verified', price: 9999 },
       { stage: 'cancelled', price: 9999 },
     ]);
-    expect(k.to_schedule).toEqual({ count: 2, total: 3350, unpriced: 1 });
-    expect(k.scheduled).toEqual({ count: 2, total: 5780.5, unpriced: 0 });
-    expect(k.needs_check).toEqual({ count: 1, total: 5060, unpriced: 0 });
-    expect(k.in_progress).toEqual({ count: 0, total: null, unpriced: 0 });
+    expect(k.to_schedule).toEqual({ count: 2, total: 3350, unpriced: 1, fromProgram: 0 });
+    expect(k.scheduled).toEqual({ count: 2, total: 5780.5, unpriced: 0, fromProgram: 0 });
+    expect(k.needs_check).toEqual({ count: 1, total: 5060, unpriced: 0, fromProgram: 0 });
+    expect(k.in_progress).toEqual({ count: 0, total: null, unpriced: 0, fromProgram: 0 });
   });
 
   it('leaves out of "without a price" a job whose ServiceMinder proposal is counted on another job (it is sold, not missing a price)', () => {
@@ -108,7 +108,37 @@ describe('jobKpis', () => {
       { stage: 'scheduled', price: null, pricedElsewhere: true },
       { stage: 'scheduled', price: null },
     ]);
-    expect(k.scheduled).toEqual({ count: 3, total: 4510, unpriced: 1 });
+    expect(k.scheduled).toEqual({ count: 3, total: 4510, unpriced: 1, fromProgram: 0 });
+  });
+
+  it("counts a job sold in ServiceMinder at its revenue: the customer's price plus the rebates the rebate program pays, and says how much of the total that is", () => {
+    const k = jobKpis([
+      // The owner's sample: the customer pays 4,510, the program pays 3,500.
+      { stage: 'scheduled', price: 4510, programPays: 3500 },
+      // A quote signed in Koala, and a ServiceMinder job the program pays nothing for: as before.
+      { stage: 'scheduled', price: 5200 },
+      { stage: 'scheduled', price: 1300, programPays: 0 },
+      { stage: 'scheduled', price: null, programPays: null },
+      { stage: 'to_schedule', price: 860.4, programPays: 200.2, salesTax: 60.1 },
+    ]);
+    expect(k.scheduled).toEqual({ count: 4, total: 14510, unpriced: 1, fromProgram: 3500 });
+    // Sales tax is in the customer's price and never in signed work: 860.40 + 200.20 - 60.10.
+    expect(k.to_schedule).toEqual({ count: 1, total: 1000.5, unpriced: 0, fromProgram: 200.2 });
+  });
+
+  it("a change order counted on another job than the proposal it changes takes its rebate back on its own row, so the two rows add up to what one job would give", () => {
+    const k = jobKpis([
+      { stage: 'scheduled', price: 4510, programPays: 3500 },
+      { stage: 'scheduled', price: -950, programPays: -900 },
+      { stage: 'to_schedule', price: -950, programPays: -900 },
+    ]);
+    // 3,560 from the customer and 2,600 from the program: 6,160.
+    expect(k.scheduled).toEqual({ count: 2, total: 6160, unpriced: 0, fromProgram: 2600 });
+    expect(k.to_schedule).toEqual({ count: 1, total: -1850, unpriced: 0, fromProgram: -900 });
+  });
+
+  it('a program amount with no price counts nothing (never a figure built on an unknown total)', () => {
+    expect(jobKpis([{ stage: 'scheduled', price: null, programPays: 3500 }]).scheduled).toEqual({ count: 1, total: null, unpriced: 1, fromProgram: 0 });
   });
 });
 

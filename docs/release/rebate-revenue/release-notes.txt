@@ -1,0 +1,85 @@
+RELEASE NOTES: supabase/migrations/20261223000001_rebate_revenue.sql
+
+Production has every migration before this one (20261210000001_serviceminder_proposals_fixes.sql is
+the last one there). Run only this file.
+
+  File      supabase/migrations/20261223000001_rebate_revenue.sql
+  Size      66,561 bytes, 790 lines, 39 statements
+  md5       ef7c2e70f2ce3ac9494e24421159d0d1
+  sha256    030eb2d559ea177f9020bdc412b3cdfb1eede5399739001759716ca7c918a935
+
+The files next to this one:
+  fingerprint.sql   read only: the before and after fingerprint (steps 1 and 4)
+  post-checks.sql   read only: the checks after the migration, every line must say ok (step 3)
+  undo.sql          takes away what the migration added (section 5)
+
+
+1. WHAT IT CHANGES
+------------------
+Energize Delaware pays the business the rebates on a ServiceMinder proposal. The database learns to add
+them up, so that Jobs, a job's page and its Costs card can show the job's revenue: what the customer
+pays, plus the rebates the program pays, less any sales tax.
+
+It adds, and changes nothing that is there:
+  - nine functions that read (they write nothing). Three answer the owner and the office only: a job's
+    revenue, which lines are rebates, the owner's list on Rebate programs;
+  - one setting, app_settings rebate_revenue: who pays ("Energize Delaware") and the owner's choices
+    (none yet);
+  - one rule on that setting, so that only the owner and the office read it.
+
+It rewrites no existing data: no proposal, quote, appointment, job, booking or other setting. It writes
+one row (the setting) and the audit log notes that row. Running it again changes nothing.
+
+
+2. THE ORDER: MIGRATION FIRST, THEN THE APP
+-------------------------------------------
+The app that is live now works the same with the migration applied: it calls none of the new functions.
+The other way round is safe too, only incomplete: without the migration the new app keeps every price
+and shows revenue as "Not read" until the migration is in.
+
+
+3. THE STEPS ON PRODUCTION (Supabase, SQL Editor)
+-------------------------------------------------
+  Before the day, on a computer with the repository: git fetch, then bash scripts/release-migrations.sh.
+  It must end with "done".
+
+  Step 1. Run fingerprint.sql. Keep the result as "before".
+
+  Step 2. The migration, in four parts (the SQL Editor takes about 24,000 bytes at once):
+            node scripts/split-migration.mjs supabase/migrations/20261223000001_rebate_revenue.sql /tmp/parts
+          Their md5s must be:
+            part_1.sql  lines   1-215  19,659 bytes  f7a3a662a53967c9ff4f1bcd754a0c2f
+            part_2.sql  lines 216-280   5,497 bytes  d19a31d7facc78b2b1936e208c093736
+            part_3.sql  lines 281-613  23,906 bytes  e70d505fc4e226748414f979720d7ebf
+            part_4.sql  lines 614-790  17,499 bytes  b3f4814c3f28439360b91b0741e2a275
+          Run them in order, each on its own, waiting for "Success". On an error, stop and send it;
+          every part is safe to run again. The live app keeps working between the parts.
+
+  Step 3. Run post-checks.sql: 18 lines, every one must say ok. It shows counts and names of database
+          objects, never a customer. Lines 16 to 18 count real jobs and lines: each must say "0 wrong".
+          Line 2 says ok only before the owner has saved a choice.
+
+  Step 4. Run fingerprint.sql again. "everything this release leaves as it is" must be the same; the
+          nine functions and the policy go from "none" to a definition; the "rows" lines are the same
+          unless someone used Koala in between.
+
+  Step 5. Time the two reads (each about a second or less):
+            select count(*) from serviceminder_job_revenue((select array_agg(job_id) from serviceminder_job_summary));
+            select count(*) from serviceminder_rebate_parts();
+          Speed on production is not known before this step: it was measured only on made-up data
+          (5,000 proposals: each under 2 seconds).
+
+  Step 6. Merge the code (the production deploy).
+
+
+4. WHO SEES WHAT
+----------------
+The public can call none of the functions. A crew or an estimator who calls the three gets no row, and
+cannot read the setting. No crew view and no customer document changes.
+
+
+5. HOW TO UNDO IT
+-----------------
+Put the app back to the version before first (Vercel, Instant Rollback), then run undo.sql. It removes
+the nine functions, the setting and its rule, so the owner's rebate choices are lost; nothing else
+changes. After it, fingerprint.sql gives the "before" result again (a rehearsal checked this).

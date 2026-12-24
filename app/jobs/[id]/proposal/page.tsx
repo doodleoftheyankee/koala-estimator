@@ -47,7 +47,9 @@ export default async function ProposalPrintPage({ params }: { params: Promise<{ 
     );
   }
   const [sold, takenOff, branding] = await Promise.all([
-    job.bookings.length ? loadJobSold(db, job.id) : Promise.resolve(null),
+    // The customer's paper shows the customer's own lines and total and nothing of what the business
+    // earns, so it asks for none of it: it prints whether or not the revenue can be read.
+    job.bookings.length ? loadJobSold(db, job.id, { revenue: false }) : Promise.resolve(null),
     // What change orders took off, as the crew's scope view reads it: the paper crosses out exactly that.
     job.bookings.length ? loadJobTakenOff(db, job.id) : Promise.resolve(null),
     // The franchise's name, logo and contact details for the header and the footer; left off when unreadable.
