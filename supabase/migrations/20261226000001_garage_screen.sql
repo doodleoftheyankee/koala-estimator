@@ -141,6 +141,7 @@ declare
     '(^|[^\d.])\d\.\d{1,2}(?=[\s-]*stars?(?![a-z]))'];
   k_code constant text := '(codes?|\mpins?|\mcombos?|\mcombination|\mpass\W?word|\mlock\W?box|\mkey\W?pad)(?![a-z])';
   k_way_in constant text := '(' || k_code || '|\m(gates?|alarms?|doors?|entry|entrance|openers?|(pad|dead)?(locks?|bolts?))(?![a-z]))';
+  k_door constant text := '\m((garage|side|front|back|rear)\s+)?(doors?|garage|entry|entrance|openers?|access|keys?)(?![a-z]|\s+(rd|road|st|street|dr|drive|ln|lane|ct|court|ave|avenue|way|pl|place|blvd|cir|circle)(?![a-z]))';
   -- Three digits or more, whatever stands between them: "4451", "4 4 5 1", "4-4-5-1".
   k_digits constant text := '\d([\W_]{0,3}\d){2,}';
 begin
@@ -164,13 +165,17 @@ begin
   if c ~* '(codes?|\malarm|\mlock\W?box|\mkey\W?pad|\mpass\W?word|\mcombo|\mcombination)(?![a-z])' or c ~* '\mkeys?\s+((is|are)\s+)?(under|in|behind|above|inside|with)\M'
      or c ~ '[*]\s*\d{3}' then return null; end if;
   if p_kind = 'place' then
-    if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)' then return null; end if;
-    -- A number of three digits or more after a word is a code, unless the word says a flat, a road or a
-    -- state, or it is a ZIP: "Apt 302", "#302" and "Route 100" are a place, "side door 4451" is not.
-    if exists (select 1 from regexp_matches(regexp_replace(c, '#\s*\d{3}(?!\d)', '', 'g'), '((?:(?:county|state|township|twp|p\.?\s?o\.?)\s+)?[[:alpha:]]+)[^[:alnum:]]{0,3}(\d{3,})', 'gi') m
-                where length(m[2]) <> 5
-                  and m[1] !~* '^([a-z]|apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|rt|rte|route|hwy|highway|sr|cr|us|de|pa|md|nj|(county|state|township|twp)\s+(road|rd|route|rt|hwy|highway)|p.{0,3}o\.?\s+box)$') then return null; end if;
-  elsif c ~* '\m(gate|pin)(?![a-z])' then return null;
+    if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)' or c ~* (k_door || '\D{0,15}\d')
+       or c ~* ('\d{3,}\W+((side|front|back|rear|main)\W+)?' || k_door) then return null; end if;
+    -- Every number in a street must be known for what it is, or it may be a code: the house, a flat, a road, a
+    -- floor, a ZIP after its state. One more of two digits may stay ("12 Elm St 2"), not after "gate" or "pin".
+    c := regexp_replace(c, '^\W*\d+[a-z]?(\s*-\s*\d+[a-z]?|\s+1/2)?\M', '', 'i');
+    c := regexp_replace(c, '#\s*\d{1,3}(?!\d)', '', 'g');
+    c := regexp_replace(c, '\m(de|pa|md|nj|delaware|pennsylvania|maryland|new\s+jersey)\W{0,3}\d{5}(?!\d)', '', 'gi');
+    c := regexp_replace(c, '\m(apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|rt|rte|route|hwy|highway|sr|cr|us|i|de|pa|md|nj|(county|state|township|twp)\s+(road|rd)|p.{0,3}o\.?\s+box)\W{0,3}([a-z]-?)?\d{1,4}(?!\d)[a-z]?', '', 'gi');
+    c := regexp_replace(c, '\d+(st|nd|rd|th)\M', '', 'gi');
+    if c ~ '^\W*\d' or c ~ '\d\D*\d\D*\d' or c ~* '\m(gate|pin)(?![a-z])\D*\d' then return null; end if;
+  elsif c ~* '\m(gate|pin)(?![a-z])' or c ~* (k_door || '\D{0,15}\d([\W_]{0,3}\d){3,}') then return null;
   end if;
   if p_kind = 'words' and c ~* '\m(rebates?|discounts?|deposits?|financ\w*|payments?|invoices?|refunds?|coupons?|credits?|pric(e|es|ing)|costs?|fees?|tax(es)?|paid|pay|margins?|commissions?)\M' then return null; end if;
   return left(v, 80);

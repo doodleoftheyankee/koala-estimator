@@ -325,6 +325,15 @@ begin
                    '302 - 555 - 0142', '302–555–0142', '(302) 555–0142', '302 — 555 — 0142', '302‑555‑0142', '302.555.0142', '302 / 555 / 0142', '302/555/0142', '302 • 555 • 0142', '+1 302 555 0142', '555 - 0142', '3025550142']) c loop
     assert garage_clean_text(r.t, r.k) is null, format('%s as %s: %s', r.t, r.k, garage_clean_text(r.t, r.k));
   end loop;
+  -- A street shows only when every number in it is a house's, a flat's, a road's or a ZIP after its state.
+  for r in select t from unnest(array[
+      '14 Test St gate opens w/ 4451', '12 Test St, garage 44512', '12 Test St; 4-4-5-1', '12 Test St door 4 4 5 1', '12 Test St gate 44', '12 Test St opens at 4451', '12 Test St (4451)', '12 Test St Apt 3 4451', '4451 side door, 12 Test St', '12 Test St, garage door: 44', '12 Test St 4451#', '12 Test St - 4.4.5.1', '12 Test St w/4451', '12 Test St Testville 44512', '12 Test St 1st floor, entry 4 4', '12 Gate Lane 4451', '4451, 12 Test St', '4-4-5-1 12 Test St', '12 Test St Apt 4-4-5-1']) t loop
+    assert garage_clean_text(r.t, 'place') is null, format('a street shows: %s', garage_clean_text(r.t, 'place'));
+  end loop;
+  for r in select t from unnest(array[
+      '1907 Old Baltimore Pike', '12-14 Elm St', '12A Elm St', '12 1/2 Elm St', '1204 Elm Rd Unit B-302', '1204 Elm Rd, Apt. 3B', '12 Elm St 2nd Floor', '12 W 38th St', '4711 Rt. 896', '4 Gate Lane Apt 2', '12 Pin Oak Ln #3', '12 Elm Rd, Lot 4', '100 DE-52', '12 Elm Rd, Testville, Delaware 19801', '100 Garage Rd', '1204 Key Dr', '300 Access Rd', '4451 Elm St Bldg C Apt 210', 'PO Box 302', 'Testville', '12 Elm St 2']) t loop
+    assert garage_clean_text(r.t, 'place') = r.t, format('a street is left out: %s', r.t);
+  end loop;
   -- Messages: the same lists as in lib/garage/screen.test.ts.
   for r in select t from unnest(array[
       'Alarm is now 4451', 'Alarm set to 4451', 'PIN: 4 4 5 1', 'Pin 4-4-5-1', 'Side gate - use 4451', 'gate code 44', 'Gate code 12/24', 'Pin is now 44', '4451 opens the side gate', 'Use 4451 for the alarm', '4 4 5 1 is the door code', 'Garage door 4451', 'Lock combo on shed 12-24-26', 'Padlock: 445', 'Dress code Friday, gate code 4451', 'Alarm 4451 from 7 AM', 'Gate opens w/ 4451 on 12/24/2026',
