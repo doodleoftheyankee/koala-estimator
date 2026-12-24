@@ -202,7 +202,13 @@
       "Crew A at 77 West Fourth Street, side door",
       "Bring 2 keys back",
       "Truck 1204 parked behind the shop",
-      "Warehouse open 6-4"
+      "Warehouse open 6-4",
+      "Scan the QR code by 10 AM",
+      "Scan the QR code by 12/31",
+      "Use the QR code 24/7",
+      "Door knocking goal: 500",
+      "Door count 340",
+      "Wifi login is down until 12/28"
     ],
     "hide": [
       "1200.00 left",
@@ -397,7 +403,18 @@
       "Safe combo 5-15-25",
       "Gate # 4451",
       "door 4451 enter",
-      "Wifi: Koala2026"
+      "Wifi: Koala2026",
+      "QR code for the gate is 4451",
+      "Scan the QR code, gate code 4451",
+      "Wifi pass koala2026",
+      "Wifi pass is koala2026",
+      "WiFi pw: koala2026",
+      "Guest wifi login koala2026",
+      "Wifi guest koala2026",
+      "QR code 4451",
+      "QR code is 4451",
+      "WiFi password is Attic123",
+      "Wifi pass is koala"
     ]
   },
   "place": {
@@ -434,7 +451,31 @@
       "Hockessin",
       "12 Fox Hill Rd",
       "7 Bay View Ct",
-      "3 Commons Blvd"
+      "3 Commons Blvd",
+      "5 Kings Gate",
+      "5 The Gate",
+      "5 Village Gate",
+      "5 Canterbury Gate",
+      "5 Golden Key",
+      "5 Golden Key, Newark, DE 19711",
+      "5 Canterbury Entrance, Newark, DE 19711",
+      "5 Canterbury Entrance",
+      "5 Diamond Ring",
+      "5 Swing Porch",
+      "5 Stone Gate Apt 3",
+      "5 Hunters Gate, Newark, DE 19711",
+      "5 Iron Gate Village",
+      "5 Golden Gate Estates",
+      "5 Kings Gate North",
+      "Kings Gate",
+      "Unit 4, 5 Kings Gate",
+      "4 Carousel Cir D12",
+      "4 Carousel Cir D-12",
+      "14 High St Units 1-4",
+      "14 High St West",
+      "14 High St West Apt 3",
+      "14 High St West D12",
+      "14 High St West, Newark, DE"
     ],
     "cut": [
       ["12 Elm St 19711", "12 Elm St"],
@@ -455,7 +496,30 @@
       ["1200 Key West Dr, call Pat", "1200 Key West Dr"],
       ["Newark (Pat Hill)", "Newark"],
       ["Unit 4, Pat Lee", "Unit 4"],
-      ["2 Rockland Rd 4B, spare key on porch", "2 Rockland Rd 4B"]
+      ["2 Rockland Rd 4B, spare key on porch", "2 Rockland Rd 4B"],
+      ["5 Kings Gate 19711", "5 Kings Gate"],
+      ["5 Kings Gate Newark DE", "5 Kings Gate"],
+      ["5 Kings Gate, ask for Pat", "5 Kings Gate"],
+      ["5 Kings Gate ask for Pat", "5 Kings Gate"],
+      ["5 Kings Gate, key on porch", "5 Kings Gate"],
+      ["12 Broadway key on porch", "12 Broadway"],
+      ["5 Kings Gate Pat Lee DE", "5 Kings Gate"],
+      ["5 Kings Gate Newark, DE 19711", "5 Kings Gate"],
+      ["5 Kings Gate Newark", "5 Kings Gate"],
+      ["5 Kings Gate Pat", "5 Kings Gate"],
+      ["12 Broadway gate opens in", "12 Broadway"],
+      ["14 High St West gate", "14 High St West"],
+      ["12 Broadway gate unlocked", "12 Broadway"],
+      ["12 Broadway side gate", "12 Broadway"],
+      ["12 Broadway by the gate", "12 Broadway"],
+      ["12 Broadway spare key", "12 Broadway"],
+      ["12 Broadway ring bell", "12 Broadway"],
+      ["14 High St West Chester PA", "14 High St"],
+      ["14 High St West Chester, PA 19380", "14 High St"],
+      ["14 High St North East, MD", "14 High St"],
+      ["14 High St North Wilmington", "14 High St"],
+      ["14 High St Village of Test", "14 High St"],
+      ["14 High St West ask for Pat", "14 High St West"]
     ],
     "hide": [
       "12",
@@ -476,7 +540,19 @@
       "4451, 1200 Key West Dr",
       "Pat Lee, Test St",
       "12 Elm St 12-24-36",
-      "12 Elm St side door 19711 4451"
+      "12 Elm St side door 19711 4451",
+      "4451 gate",
+      "4451 key",
+      "4451 side gate",
+      "4451 opens gate",
+      "5 Kings Gates 44",
+      "12 Broadway ring 44",
+      "12 Elm St garage door 4451, Newark, DE 19711",
+      "12 Broadway key under mat",
+      "5 Kings Gate 4451",
+      "5 Kings Gate, gate code 4451",
+      "5 Kings Gate pin 44",
+      "5 Kings Gate code"
     ]
   },
   "words": {
@@ -501,7 +577,15 @@
       "Total Fill Cellulose",
       "Fiberglass",
       "Attic Insulation",
-      "Side Door Weatherstrip"
+      "Side Door Weatherstrip",
+      "Garage Ceiling 1024 s.f.",
+      "Garage Ceiling 1024 bd ft",
+      "Garage Ceiling 1024 board feet",
+      "Air Leakage Reduction",
+      "Moisture Reduction",
+      "85% Recycled Cellulose",
+      "Reduced Depth Baffles",
+      "Bonus Area"
     ],
     "hide": [
       "Bonus Rebate",
@@ -526,7 +610,12 @@
       "450 dollars",
       "2700.00",
       "Discount 1200 sq ft",
-      "Garage 1200 sq ft, side door 4451"
+      "Garage 1200 sq ft, side door 4451",
+      "Bonus Area Rebate",
+      "Reduced Price",
+      "Garage 4451 board",
+      "85% Recycled Rebate",
+      "Side door 4451, 1024 board feet"
     ]
   },
   "name": {
@@ -579,7 +668,10 @@
       ["Pat Lee POA Sam", "Lee"],
       ["Pat Lee caregiver Sam", null],
       ["Smith-Johnson, Pat", "Smith-Johnson"],
-      ["Pat Smith-Johnson", "Smith-Johnson"]
+      ["Pat Smith-Johnson", "Smith-Johnson"],
+      ["Mr. Al Becker", "Becker"],
+      ["Dr. Al Becker", "Becker"],
+      ["Pat El Amin", "El Amin"]
     ],
     "field": [
       ["Church", "Church"],

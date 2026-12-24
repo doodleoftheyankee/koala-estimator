@@ -8,7 +8,7 @@ row or permission. The answer to the TV keeps its shape, so either order works; 
 because it holds the privacy fixes.
 
   1. Apply the migration in parts (node scripts/split-migration.mjs <the file> /tmp/parts), in order.
-  2. Run post-checks.sql: 24 lines, every one must say ok.
+  2. Run post-checks.sql: 25 lines, every one must say ok.
   3. Merge the code. A TV that is open picks the new version up by itself, at the latest about 3:30 AM.
 
 To undo: run undo.sql (the three functions as they were), and roll the app back.
@@ -24,3 +24,13 @@ What still shows: a bare first name typed right after a street with no "St", "Rd
 Pat"), or alone in the street field. "Lee Pat" without its comma shows Pat. In a message, a code in a wording
 Koala does not know. What is left out though it is harmless: the name of a customer whose booking reads like a
 building ("Grace Church"), and a street with a number Koala cannot place.
+
+Small limits, none of them private. Streets: two house numbers with "/", "&" or a comma ("14/16 High St") hide
+the street ("14-16 High St" shows), as do "#3" after a name ending in Gate and a flat after one ending in Key,
+Door or Entrance; "Unit A & B" shows Unit A; a note right after a street with no road word can leave its first
+word ("12 Broadway gate"). A town typed after the street can leave a word ("14 High St Kennett Square"), and
+"14 High St West Newark" loses West, because "West Chester" is a town. Messages: a number with no unit near a door,
+gate or lock ("Doors: 500 this week", "Order 4451 by the garage door", "Set up your new PIN by 1/15") is
+refused, and the page says why. Work: "Garage Wall 1200" without its unit, "Access Hatch 22 1/2 x 54" and "Bath
+Fan Allowance" are left out. Names: a title before the first names Di, Del, Van or Mac shows them ("Mrs. Di
+Harper"), as it does now, because "Mrs. Di Pietro" is a last name.

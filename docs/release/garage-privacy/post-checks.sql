@@ -25,6 +25,7 @@ with c(k, what, got, want) as (
   union all select 22, 'a code far after the word code, and other ways to get in, are left out', (select count(*) where garage_clean_text('New gate code starting Monday 12/28 is 4451', 'message') is null and garage_clean_text('4451 gets you in', 'message') is null and garage_clean_text('Key is under the mat', 'message') is null), 1
   union all select 23, 'a last name of two parts stays whole after a title', (select count(*) where garage_last_name('Mr. Van Dyke', true) = 'Van Dyke' and garage_last_name('Dr. & Mrs. Lee', true) = 'Lee'), 1
   union all select 24, 'a person called Church has a name, a church has none', (select count(*) where garage_last_name('Pat Church', true) = 'Church' and garage_last_name('Church', false) = 'Church' and garage_last_name('Grace Church', true) is null and garage_last_name('Pastor Pat', true) is null), 1
+  union all select 25, 'a street called Gate or Key keeps its name, a gate''s note does not show', (select count(*) where garage_clean_text('5 Kings Gate', 'place') = '5 Kings Gate' and garage_clean_text('5 Golden Key, Newark, DE 19711', 'place') = '5 Golden Key, Newark, DE 19711' and garage_clean_text('12 Broadway key on porch', 'place') = '12 Broadway' and garage_clean_text('5 Kings Gate 4451', 'place') is null), 1
 )
 select k as n, what as "check", got || ' (must be ' || want || ')' as result,
        case when got = want then 'ok' else 'FAIL' end as status

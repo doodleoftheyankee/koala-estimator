@@ -29,7 +29,7 @@ export const PARTS: ReadonlyArray<readonly [name: string, pattern: string]> = [
   ['<is>', String.raw`(\W+(is|are|was|will\s+be|now|set|changed\s+to|to|the|new|still|uses?|using|with|w|by|at))*\W*`],
 ];
 /** No code to get in: these words go first. */
-export const NO_CODE = String.raw`(dress|zip|energy|iecc)\W?codes?(?![a-z])`;
+export const NO_CODE = String.raw`(dress|zip|energy|iecc)\W?codes?(?![a-z])|\mqr\W?codes?(?![a-z]|\W+(is\W+)?\d{3})`;
 /** Refused as it is typed: right after "code" or "PIN" two digits are enough, and a date may be a combination. */
 export const REFUSED_TYPED = [
   String.raw`<code><is>\d[\W_]{0,3}\d`,
@@ -58,7 +58,7 @@ export const ORDINARY = [
   String.raw`(?<![\d.])\d\.\d{1,2}[\s-]*stars?(?![a-z])`,
   String.raw`(?<!\d)\d[\d,]*\s*(%|((open|new|more|full|empty|garage|attic)\s+)?(bags?|boards?|sq|sf|sqft|square|feet|foot|ft|cfm|jobs?|installs?|rolls?|batts?|houses?|homes?|ceilings?|miles?|people|pcs|pieces|lbs?|pounds|gallons?|hours?|hrs?|minutes?|mins?|days?|weeks?|years?|reviews?)(?![a-z]))`,
   String.raw`(?<!\d)(\d{1,3},\d{3}|\d[05]00|\d{1,3})\s+((attic|garage|side|front|back|access|new|old|more)\s+)?doors(?![a-z])`,
-  String.raw`(?<!\d)(\d[\d,]*\s+)?doors?\s+(sweeps?|hangers?|prizes?)|blower\W?doors?|\mknock\w*\s+(on\s+)?([\w,]+\s+)?doors(?![a-z])|\mdoors\s+knocked(?![a-z])|\mopen\s+jobs(?![a-z])`,
+  String.raw`(?<!\d)(\d[\d,]*\s+)?doors?\s+(sweeps?|hangers?|prizes?|counts?|knocking)|blower\W?doors?|\mknock\w*\s+(on\s+)?([\w,]+\s+)?doors(?![a-z])|\mdoors\s+knocked(?![a-z])|\mopen\s+jobs(?![a-z])`,
   // Years, numbers with a name of their own, and a house in its street.
   String.raw`\m(in|since|year|we\s+open|christmas|thanksgiving|easter|spring|summer|fall|winter|season)\s+20\d\d<end>|(?<!\d)20\d\d\s+(building|energy|residential|fire|iecc|season|calendars?|goals?)(?![a-z])`,
   String.raw`\m((trucks?|van|route|rte?|room|rm|form|osha|rack|bay|us|i|de|sr)\W{0,2}\d{1,4}|trailer\W{0,2}\d{1,3})<end>|\m401\s?k(?![a-z])|\m(call|dial)\s+911<end>`,
@@ -78,7 +78,7 @@ export const REFUSED = [
   String.raw`\m(to\s+(open|unlock|enter)|disarm|unlock|(get|let)(s|ting)?\s+([a-z]+\s+){0,2}in(to|side)?)(?![a-z]).{0,25}<digits>`,
   String.raw`<digits>\W+(\w+\W+)?(to\W+)?<opens>|<digits>\W+((is|for|to)\W+(the\W+)?(garage|safe|shed|trailer|container)(?![a-z])|(garage|safe)\W*$)`,
   String.raw`\mkeys?\s+((is|are|kept|left|hidden|stays?)\s+)*(under|behind|beneath)(?![a-z])`,
-  String.raw`\m(pass\W?word|wi\W?fi)(\W+(is|now))*\W*\S*\d|\mpass\W?word\s*(is\M|:|=)\W*(?!(on|in|at|with|by|down|new|not|now|changed|changing|expired|needed|required|the)\M)[a-z\d]`,
+  String.raw`\m(pass\W?word|wi\W?fi)(\W+(is|now|guest|pass|pwd?|login))*\W*\S*\d|\m(pass\W?word|wi\W?fi\W+(pass|pwd?))\s*(is\M|:|=)\W*(?!(on|in|at|with|by|down|new|not|now|changed|changing|expired|needed|required|the)\M)[a-z\d]`,
 ];
 
 const whole = (pattern: string) => PARTS.reduceRight((p, [name, part]) => p.replaceAll(name, part), pattern).replace(/\\[mM]/g, String.raw`\b`);

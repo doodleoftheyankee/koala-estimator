@@ -46,7 +46,7 @@ begin
         ['<wayin>', '\m(gates?|alarms?|doors?|entry|entrance|openers?|(pad|dead)?(locks?|bolts?))(?![a-z])'],
         ['<opens>', '(opens?|unlocks?|disarms?|enter|(get|let)(s|ting)?\s+([a-z]+\s+){0,2}in(to|side)?)(?![a-z])'],
         ['<is>', '(\W+(is|are|was|will\s+be|now|set|changed\s+to|to|the|new|still|uses?|using|with|w|by|at))*\W*']];
-      k_no_code constant text := '(dress|zip|energy|iecc)\W?codes?(?![a-z])';
+      k_no_code constant text := '(dress|zip|energy|iecc)\W?codes?(?![a-z])|\mqr\W?codes?(?![a-z]|\W+(is\W+)?\d{3})';
       k_refused_typed constant text[] := array[
         '<code><is>\d[\W_]{0,3}\d',
         '\m(safe|(pad)?lock)\s*(is|:|=)\W*\d\d?\W\d\d?\W\d\d?(?!\d)',
@@ -73,7 +73,7 @@ begin
         '(?<![\d.])\d\.\d{1,2}[\s-]*stars?(?![a-z])',
         '(?<!\d)\d[\d,]*\s*(%|((open|new|more|full|empty|garage|attic)\s+)?(bags?|boards?|sq|sf|sqft|square|feet|foot|ft|cfm|jobs?|installs?|rolls?|batts?|houses?|homes?|ceilings?|miles?|people|pcs|pieces|lbs?|pounds|gallons?|hours?|hrs?|minutes?|mins?|days?|weeks?|years?|reviews?)(?![a-z]))',
         '(?<!\d)(\d{1,3},\d{3}|\d[05]00|\d{1,3})\s+((attic|garage|side|front|back|access|new|old|more)\s+)?doors(?![a-z])',
-        '(?<!\d)(\d[\d,]*\s+)?doors?\s+(sweeps?|hangers?|prizes?)|blower\W?doors?|\mknock\w*\s+(on\s+)?([\w,]+\s+)?doors(?![a-z])|\mdoors\s+knocked(?![a-z])|\mopen\s+jobs(?![a-z])',
+        '(?<!\d)(\d[\d,]*\s+)?doors?\s+(sweeps?|hangers?|prizes?|counts?|knocking)|blower\W?doors?|\mknock\w*\s+(on\s+)?([\w,]+\s+)?doors(?![a-z])|\mdoors\s+knocked(?![a-z])|\mopen\s+jobs(?![a-z])',
         -- Years, numbers with a name of their own, and a house in its street.
         '\m(in|since|year|we\s+open|christmas|thanksgiving|easter|spring|summer|fall|winter|season)\s+20\d\d<end>|(?<!\d)20\d\d\s+(building|energy|residential|fire|iecc|season|calendars?|goals?)(?![a-z])',
         '\m((trucks?|van|route|rte?|room|rm|form|osha|rack|bay|us|i|de|sr)\W{0,2}\d{1,4}|trailer\W{0,2}\d{1,3})<end>|\m401\s?k(?![a-z])|\m(call|dial)\s+911<end>',
@@ -91,7 +91,7 @@ begin
         '\m(to\s+(open|unlock|enter)|disarm|unlock|(get|let)(s|ting)?\s+([a-z]+\s+){0,2}in(to|side)?)(?![a-z]).{0,25}<digits>',
         '<digits>\W+(\w+\W+)?(to\W+)?<opens>|<digits>\W+((is|for|to)\W+(the\W+)?(garage|safe|shed|trailer|container)(?![a-z])|(garage|safe)\W*$)',
         '\mkeys?\s+((is|are|kept|left|hidden|stays?)\s+)*(under|behind|beneath)(?![a-z])',
-        '\m(pass\W?word|wi\W?fi)(\W+(is|now))*\W*\S*\d|\mpass\W?word\s*(is\M|:|=)\W*(?!(on|in|at|with|by|down|new|not|now|changed|changing|expired|needed|required|the)\M)[a-z\d]'];
+        '\m(pass\W?word|wi\W?fi)(\W+(is|now|guest|pass|pwd?|login))*\W*\S*\d|\m(pass\W?word|wi\W?fi\W+(pass|pwd?))\s*(is\M|:|=)\W*(?!(on|in|at|with|by|down|new|not|now|changed|changing|expired|needed|required|the)\M)[a-z\d]'];
       rx text[] := array[array_to_string(k_refused_typed, '|'), array_to_string(k_ordinary, '|'), array_to_string(k_refused, '|')];
     begin
       for i in 1..array_length(k_parts, 1) loop
@@ -115,7 +115,11 @@ begin
       -- Words that end a street's name after its road word: "Fox Run Ridge", "Mill Run Estates".
       k_area constant text[] := '{ridge,rdg,trace,trce,bend,bnd,commons,cmns,estates,ests,village,vlg,hill,hills,hl,hls,view,vw,vista,manor,mnr,landing,lndg,park,green,grn,pointe,heights,hts,meadow,meadows,mdws,woods,gardens,gdns,creek,crk,knoll,knolls,chase,hollow,holw,grove,valley,vly,station,mews,corner,corners,acres,falls,springs,summit,shores,overlook,extension,center,crest,farm,farms,mill,mills,gate,pass}';
       k_side constant text[] := '{n,s,e,w,ne,nw,se,sw,north,south,east,west,ext,extension}';
-      k_note constant text := '(c/o|w/|care of|(attn|attention|ask|asks|call|text|see|contact|leave|knock|ring|enter|use|using|with|for|under|behind|beware|please|notes?|hidden|spare|((side|front|back|rear|main)\s+)?(doors?|gates?|porch|deck|entry|entrance)|(un)?locked|keys?|dogs?|owner|tenant|renter|wife|husband|son|daughter|balance|due|owes?|paid|unpaid)(?![[:alnum:]]))';
+      k_flat constant text := '(apt|apartment|units?|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|trailer|trlr|ph)(?![[:alpha:]])';
+      -- Notes. A gate, a key or a porch is one after "side" or "on" and before "on", "opens" or "unlocked"; else it
+      -- ends a street's name ("5 Kings Gate", "5 Stone Gate Apt 3", "5 Kings Gate Newark"), and what follows is cut.
+      k_thing constant text := '(doors?|gates?|porch|deck|entry|entrance|keys?|ring)(?![[:alnum:]])';
+      k_note constant text := '((side|front|back|rear|main|on|by|at|in|near)\s+(the\s+)?' || k_thing || '|' || k_thing || '\s+(on|in|at|by|to|from|is|are|was|has|and|or|not|no|opens?|(un)?locked|locks?|closed|left|right|near|inside|outside|under|behind|around|works?|sticks?|stuck|broken|needs?|bell|twice|access|codes?|doors?|gates?|keys?)(?![[:alnum:]])|(c/o|w/|care of|attn|attention|ask|asks|call|text|see|contact|leave|knock|enter|use|using|with|for|under|behind|beware|please|notes?|hidden|spare|(un)?locked|dogs?|owner|tenant|renter|wife|husband|son|daughter|balance|due|owes?|paid|unpaid)(?![[:alnum:]]))';
       w text[];
       n int;
       whole text := btrim(c);
@@ -141,10 +145,11 @@ begin
       c := rest;
       if c ~* '\m(gate|pin)\s*(#|:|=|no\.?\M|number|pin|is\M|\d)' then return null; end if;
       if c ~ '\d' then
+        c := regexp_replace(c, '\m' || k_state || '\W{0,3}\d{5}\W*$', '', 'i');
         if c ~* (k_door || '\D{0,15}\d|\d{3,}\W+((side|front|back|rear|main)\W+)?' || k_door) then return null; end if;
         c := regexp_replace(c, '#\s*\d{1,3}(?!\d)|\m' || k_state || '\W{0,3}\d{5}(?!\d)|\d+(st|nd|rd|th)\M'
-          || '|\m(apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|trailer|trlr|ph|rt|rte|route|hwy|highway|sr|cr|us|i|de|pa|md|nj|(county|state|township|twp)\s+(road|rd)|p.{0,3}o\.?\s+box)\W{0,3}([a-z]-?)?(\d{1,4}-)?\d{1,4}[a-z]?(?![\d-])', '', 'gi');
-        if c ~* '^\W*\d|\d\D*\d\D*\d|\m(gate|pin)(?![a-z])\D*\d' then return null; end if;
+          || '|\m(apt|apartment|units?|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|trailer|trlr|ph|rt|rte|route|hwy|highway|sr|cr|us|i|de|pa|md|nj|(county|state|township|twp)\s+(road|rd)|p.{0,3}o\.?\s+box)\W{0,3}([a-z]-?)?(\d{1,4}-)?\d{1,4}[a-z]?(?![\d-])', '', 'gi');
+        if c ~* '^\W*\d|\d\D*\d\D*\d|\m(gates?|pin)(?![a-z])\D*\d|\m(porch|deck|ring)\W*\d' then return null; end if;
       end if;
       -- Then the street alone. After its house number: a road's number ("Route 52"), or the words up to "St", "Rd"
       -- and the like (the last of them within three words: "Old St Georges Rd"), with what its name ends in
@@ -158,13 +163,15 @@ begin
           for i in 2 + coalesce((lower(rtrim(w[1], '.')) = any (k_side))::int, 0) .. cardinality(w) loop
             if lower(rtrim(w[i], '.')) = any (k_road) then
               if n is null or (i - n <= 4 and array_to_string(w[n+1:i-1], ' ') !~* ('(^|[\s.])' || k_note)) then n := i; end if;
-            elsif i = n + 1 and w[n] !~ '\.$' and lower(rtrim(w[i], '.')) = any (k_area) then n := i;
+            elsif i = n + 1 and w[n] !~ '\.$' and lower(rtrim(w[i], '.')) = any (k_area) and lower(coalesce(w[i+1], '')) <> 'of' then n := i;
             end if;
           end loop;
         end if;
         if n is not null then v := array_to_string(w[1:n], ' ');
-        elsif house <> '' and v ~* ('^' || k_door) then return null;
+        elsif house <> '' and v ~* ('^(' || k_door || '|' || k_thing || '|(is|opens?|unlocks?)\M)') then return null;
         else v := regexp_replace(v, '(' || case when house = '' then '[\s.]' else '(^|[\s.])' end || ')' || k_note || '.*$', '', 'i');
+          -- (A flat or a town after the gate is looked at below.)
+          v := regexp_replace(v, '(\S\s' || k_thing || '(\s(' || array_to_string(k_area, '|') || ')(?![[:alnum:]]))?).*$', '\1', 'i');
         end if;
         if v = '' then return null; end if;
       end if;
@@ -174,12 +181,14 @@ begin
         if house = '' and rest ~ '^\s*\(' and string_to_array(lower(btrim(rest, ' ().')), ' ') <@ (k_road || k_area || k_side) then v := v || rest;
         elsif house = '' and rest ~* '^\W.*\m(st|street|rd|road|ave|avenue|ln|lane|dr|drive|ct|court|blvd|pike|hwy)\M' then return null;
         end if;
-        if lower(rtrim(split_part(ltrim(rest), ' ', 1), '.,;')) = any (k_side) then
+        -- "14 High St West"; in "14 High St West Chester PA" the word is the town's.
+        if lower(rtrim(split_part(ltrim(rest), ' ', 1), '.,;')) = any (k_side)
+           and (rest !~* '^\s*(north|south|east|west)\s+[[:alpha:]]{2}' or rest ~* ('^\s*[[:alpha:]]+\s+(' || k_note || '|' || k_thing || '|' || k_flat || ')')) then
           v := v || substring(rest from '^\s*[[:alpha:]]+\.?');
           rest := substr(whole, length(house || v) + 1);
         end if;
         -- Its flat, and a town with its state.
-        v := v || coalesce(substring(rest from '(?i)^\.?(?:[\s,.-]*(?:(?:apt|apartment|unit|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|trailer|trlr|ph)[\s.#:-]{0,3}(?:[a-z]?-?(?:\d{1,4}-)?\d{1,4}(?:-?[a-z])?|[a-z])(?![[:alnum:]])|#\s*[a-z]?-?\d{1,4}[a-z]?(?![[:alnum:]])|(?:\d+(?:st|nd|rd|th)|ground|first|second|third|top)\s+(?:floor|fl)(?![[:alnum:]])|(?:\d{1,2}[a-z]?|rear|upper|lower|basement)(?=\W*(?:$|,))))+'), '');
+        v := v || coalesce(substring(rest from '(?i)^\.?(?:[\s,.-]*(?:(?:apt|apartment|units?|ste|suite|no|num|lot|bldg|building|floor|fl|room|rm|trailer|trlr|ph)[\s.#:-]{0,3}(?:[a-z]?-?(?:\d{1,4}-)?\d{1,4}(?:-?[a-z])?|[a-z])(?![[:alnum:]])|#\s*[a-z]?-?\d{1,4}[a-z]?(?![[:alnum:]])|(?:\d+(?:st|nd|rd|th)|ground|first|second|third|top)\s+(?:floor|fl)(?![[:alnum:]])|(?:\d{1,2}[a-z]?|[a-z]-?\d{1,2}|rear|upper|lower|basement)(?=\W*(?:$|,))))+'), '');
         rest := substr(whole, length(house || v) + 1);
         if position(',' in rest) > 0 and rest !~* ('[\s,]' || k_note) then
           v := v || coalesce(substring(rest from '(?i)^\.?,\s*(?:[[:alpha:]][[:alpha:] .''-]{1,30}[\s,]\s*)?' || replace(k_state, '(', '(?:') || '\W{0,3}(?:\d{5}(?:-\d{4})?)?$'), '');
@@ -195,7 +204,7 @@ begin
   if c ~* '\m(gate|pin)(?![a-z])' then return null; end if;
   if (p_kind = 'words' and c ~* k_money) or (digits and c ~* (k_door || '\D{0,15}\d([\W_]{0,3}\d){3,}')) then
     -- Work and sizes that only read like money or a door's code: "Bonus Room", "Garage Ceiling 1,200 sq ft".
-    c := regexp_replace(c, '\mbonus\s+(rooms?|rm)\M|\m(sound|noise|heat\s+loss)\s+reductions?\M|\m(damper|door|hatch|duct|vent)\s+adjustments?\M|(\m100|\mdense\s+pack\s[^%]*)\s*%(?!\s*off)|\d[\d,]*\s*(sq|sf|sqft|square|ft|feet|lf)\M|\mattic\s+(doors?|hatch|access)\M|\m\d{1,2}:\d\d\M', ' some ', 'gi');
+    c := regexp_replace(c, '\mbonus\s+(rooms?|rm|area)\M|\m(sound|noise|heat\s+loss|air\s+leakage|moisture)\s+reductions?\M|\mreduced\s+depth\M|\d\s*%\s+recycled\M|\m(damper|door|hatch|duct|vent)\s+adjustments?\M|(\m100|\mdense\s+pack\s[^%]*)\s*%(?!\s*off)|\d[\d,]*\s*(sq|sf|s\.f|sqft|square|ft|feet|lf|(bd|board)\s+(ft|feet))\M|\mattic\s+(doors?|hatch|access)\M|\m\d{1,2}:\d\d\M', ' some ', 'gi');
     if (p_kind = 'words' and c ~* k_money) or c ~* (k_door || '\D{0,15}\d([\W_]{0,3}\d){3,}') then return null; end if;
   end if;
   return left(v, 80);
@@ -291,7 +300,8 @@ begin
          or ((select count(*) from unnest(w) x(t) where x.t ~ '[[:alpha:]]{2}' and x.t !~* k_particle) >= 4 and (n > 4 or lower(w[n]) = any (k_first)))) then return null; end if;
       out := w[n];
       i := n - 1;
-      while i >= (case when full_name and not titled then 2 else 1 end) and w[i] ~* k_particle loop
+      -- ("Mr. Al Becker": a first name.)
+      while i >= (case when full_name and not titled then 2 else 1 end) and w[i] ~* k_particle and not (titled and i = 1 and lower(w[i]) = 'al') loop
         out := w[i] || ' ' || out;
         i := i - 1;
       end loop;
