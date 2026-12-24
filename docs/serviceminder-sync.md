@@ -584,6 +584,18 @@ and price. Nothing to set up: once automatic updates are on, the proposals come 
   its unit price times its quantity (0.00 in the owner's sample); a line's total is ServiceMinder's
   ExtendedTotal. If a total looks wrong against ServiceMinder's own, tell us with the proposal number.
 
+### What a job earns: the rebates the program pays
+
+A proposal's total is what the customer pays: its rebates are lines that take money off. The rebate
+program (Energize Delaware) pays the business those rebates later (the owner's decision, 2026-12-23),
+so a job's revenue is the customer's total plus the rebates the program pays, sales tax left out. The
+job page and Jobs show both for the owner and the office; crews and customers see the customer's
+prices as before. By default a line whose part name contains "rebate", or a "Sales" line whose words say
+"rebate" (a "Bonus Rebate"), is paid by the program, unless it is named a fee; any other line that takes
+money off (a coupon) is the business's own discount. The owner changes that part by part on Admin >
+Rebate programs, the bonus rebates apart from the other Sales lines. Koala does not track whether the program has
+paid. The whole of it: [rebate-revenue.md](rebate-revenue.md).
+
 ## What the messages mean
 
 | Message | What to do |

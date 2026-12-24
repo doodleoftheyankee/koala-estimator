@@ -200,6 +200,10 @@ what each message means and the settings: [docs/serviceminder-sync.md](docs/serv
    Details: [docs/serviceminder-sync.md](docs/serviceminder-sync.md) (Proposals); code in
    `lib/proposals/`, `supabase/migrations/20261207000001_serviceminder_proposals.sql` and the fixes on
    top of it, `supabase/migrations/20261210000001_serviceminder_proposals_fixes.sql`.
+   What a job sold in ServiceMinder earns: the rebate program (Energize Delaware) pays the business
+   the rebates, so the job's revenue is what the customer pays plus those rebates. The job page and
+   Jobs show both, for the owner and the office only; the owner says which lines the program pays on
+   Admin > Rebate programs. Details: [docs/rebate-revenue.md](docs/rebate-revenue.md).
 
 ### How learning works
 1. A signed quote becomes a job. The office assigns a crew and a start date on **Jobs**. (When

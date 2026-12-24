@@ -4,6 +4,8 @@ import { createClient } from '@/lib/supabase/server';
 import { parseBlowerDoorSettings, SETTINGS_KEY, toStored } from '@/lib/blowerdoor';
 import { Banner, Tag } from '@/components/daymark';
 import { PageHeader } from '@/components/shell';
+import { loadRebateParts } from '@/lib/proposals/data';
+import { RebateLinesCard } from './RebateLinesCard';
 import { RebatesEditor } from './RebatesEditor';
 
 export const metadata: Metadata = { title: 'Rebate programs' };
@@ -12,11 +14,17 @@ export const metadata: Metadata = { title: 'Rebate programs' };
 // tiers (reduction and rebate), cost cap, ventilation rebate, source and effective date and the
 // test-out paperwork, plus the gauge and the default flow exponent and N-factor. The owner edits
 // them; the office reads them. Every phone caches them for offline use.
+// Below them, "Rebate lines from ServiceMinder" (RebateLinesCard): which lines of a ServiceMinder
+// proposal the rebate program pays the business for, so a job's revenue counts them
+// (docs/rebate-revenue.md). Owner and office only: never on a phone's cache, never to a crew.
 export default async function RebatesPage() {
   const profile = await requireRole('owner', 'office');
   const readOnly = profile.role !== 'owner';
   const db = await createClient();
-  const { data, error } = await db.from('app_settings').select('value, updated_at').eq('key', SETTINGS_KEY).maybeSingle();
+  const [{ data, error }, lines] = await Promise.all([
+    db.from('app_settings').select('value, updated_at').eq('key', SETTINGS_KEY).maybeSingle(),
+    loadRebateParts(db),
+  ]);
   const { settings, problems } = parseBlowerDoorSettings(data?.value ?? null);
 
   return (
@@ -46,6 +54,7 @@ export default async function RebatesPage() {
         </Banner>
       ) : null}
       {!error ? <RebatesEditor initial={toStored(settings)} readOnly={readOnly} /> : null}
+      <RebateLinesCard parts={lines.parts} payer={lines.payer} payerError={lines.payerError} readOnly={readOnly} error={lines.error} />
     </main>
   );
 }

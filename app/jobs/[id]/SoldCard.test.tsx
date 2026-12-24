@@ -11,6 +11,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { JobSold, SoldEntry } from '@/lib/proposals/data';
+import { jobMoney } from '@/lib/proposals/rebates';
 
 vi.mock('server-only', () => ({}));
 vi.mock('../actions', () => ({ useProposal: async () => null, removeProposalChoice: async () => null }));
@@ -69,6 +70,10 @@ const sold = (over: Partial<JobSold> = {}): JobSold => ({
   also: [],
   noProposal: null,
   soldTotal: 4510,
+  money: jobMoney({ sold_total: over.soldTotal === undefined ? 4510 : over.soldTotal }, over.linesRefused ?? null),
+  moneyError: null,
+  payer: 'Energize Delaware',
+  rebateLines: new Map(),
   reading: false,
   linksReading: false,
   customerLinksReading: false,
@@ -520,5 +525,176 @@ describe('SoldCard while no update reads ServiceMinder (before it is connected, 
     expect(notRead).toContain('Total not known');
     expect(notRead).not.toMatch(/being read/i);
     expect(fact(idle({ entries: [entry()], soldTotal: 4510 }))).toContain('$4,510.00');
+  });
+});
+
+// Rebate revenue (the owner's decision, 2026-12-23): Energize Delaware pays the business the rebates.
+// The card keeps every line and the customer's total as they were, and adds what the business earns:
+// Customer pays / Energize Delaware pays / Job revenue, with a quiet tag on each rebate line the
+// program pays. Nothing is added when the program pays nothing.
+describe('SoldCard: what the rebate program pays', () => {
+  const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ');
+  const summaryOf = (html: string) => text(/<dl[^>]*data-testid="sold-revenue"[\s\S]*?<\/dl>/.exec(html)?.[0] ?? '');
+  /** The row of one line of a proposal. */
+  const lineOf = (html: string, lineNo: number) => /<tr[^>]*data-line="l(\d+)"[\s\S]*?<\/tr>/g[Symbol.matchAll](html).find((m) => m[1] === String(lineNo))?.[0] ?? '';
+  const sample = (over: Partial<JobSold> = {}) =>
+    sold({
+      money: { customerPays: 4510, programPays: 3500, salesTax: 0, revenue: 8010, partOnly: false },
+      rebateLines: new Map([
+        ['70001:6', 'program'],
+        ['70001:7', 'program'],
+        ['70001:8', 'program'],
+        ['70001:9', 'program'],
+        // The "Bonus Rebate" under Sales: the program pays it too (the owner's answer).
+        ['70001:10', 'program'],
+      ]),
+      ...over,
+    });
+
+  it("the owner's sample: the customer pays $4,510.00, Energize Delaware pays $3,500.00, the job's revenue is $8,010.00; the lines and the customer's total are as they were", () => {
+    const html = render(sample());
+    expect(summaryOf(html)).toBe(' Customer pays $4,510.00 Energize Delaware pays $3,500.00 Job revenue $8,010.00 ');
+    expect(text(html)).toContain('The customer pays the total after rebates. Energize Delaware pays you the rebates later, so they are part of what you earn on this job.');
+    // Every line and the customer's total, unchanged.
+    for (const p of ['$2,700.00', '-$900.00', '-$1,100.00', '-$200.00', '-$600.00', '-$700.00']) expect(html, p).toContain(p);
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    expect(html.replace(/<dl[^>]*data-testid="sold-revenue"[\s\S]*?<\/dl>/, '')).not.toContain('$8,010.00');
+  });
+
+  it('marks each rebate line the program pays "Energize Delaware pays us", the "Bonus Rebate" under Sales too, and never a line of work', () => {
+    const html = render(sample());
+    for (const n of [6, 7, 8, 9, 10]) expect(lineOf(html, n), `line ${n}`).toContain('Energize Delaware pays us');
+    expect(lineOf(html, 10)).toContain('Bonus Rebate');
+    // The Sales line that is work (the baffles).
+    expect(lineOf(html, 3)).toContain('Baffle');
+    expect(lineOf(html, 3)).not.toContain('pays us');
+    expect(lineOf(html, 0)).not.toContain('pays us');
+    expect((html.match(/Energize Delaware pays us/g) ?? []).length).toBe(5);
+  });
+
+  it('with no rebate the program pays: no summary and no tag; the card is as it was', () => {
+    const html = render(sold());
+    expect(html).not.toContain('sold-revenue');
+    expect(html).not.toContain('Job revenue');
+    expect(html).not.toContain('pays us');
+    expect(html).not.toContain('Customer pays');
+  });
+
+  it('a change order that takes a rebate back: its line says so, and the summary is the job\'s, all told', () => {
+    const changeOrder = entry({
+      id: 70002,
+      via: 'change_order',
+      parentId: 70001,
+      title: 'Change order',
+      total: -950,
+      changeOrderFor: 70001,
+      lines: [
+        { lineNo: 0, part: 'Home Air Sealing', description: 'Customer removed the air sealing', notes: null, quantity: 1, unitPrice: -1850, total: -1850, internal: false, option: null, counted: true },
+        { lineNo: 1, part: 'Air Seal Rebate', description: 'Rebate reversed', notes: null, quantity: 1, unitPrice: 900, total: 900, internal: false, option: null, counted: true },
+      ],
+    });
+    const html = render(
+      sample({
+        entries: [entry(), changeOrder],
+        soldTotal: 3560,
+        money: { customerPays: 3560, programPays: 1900, salesTax: 0, revenue: 5460, partOnly: false },
+        rebateLines: new Map([
+          ['70001:6', 'program'],
+          ['70002:1', 'reversal'],
+        ]),
+      }),
+    );
+    expect(html).toContain('Sold price, all told: $3,560.00');
+    expect(summaryOf(html)).toBe(' Customer pays $3,560.00 Energize Delaware pays $1,900.00 Job revenue $5,460.00 ');
+    const co = /<article[^>]*data-proposal="70002"[\s\S]*?<\/article>/.exec(html)?.[0] ?? '';
+    expect(/<tr[^>]*data-line="l1"[\s\S]*?<\/tr>/.exec(co)?.[0]).toContain('Rebate taken back: Energize Delaware pays us less');
+    expect(/<tr[^>]*data-line="l0"[\s\S]*?<\/tr>/.exec(co)?.[0]).not.toContain('Energize Delaware');
+  });
+
+  it('sales tax on its own line, said not to be revenue', () => {
+    const html = render(sold({ soldTotal: 860, money: { customerPays: 860, programPays: 200, salesTax: 60, revenue: 1000, partOnly: false } }));
+    expect(summaryOf(html)).toBe(' Customer pays $860.00 Energize Delaware pays $200.00 Sales tax collected (not revenue) $60.00 Job revenue $1,000.00 ');
+  });
+
+  it('sales tax given back (the job of a change order that takes taxed work off): its own line, so the summary adds up', () => {
+    const html = render(sold({ soldTotal: -424, money: { customerPays: -424, programPays: -100, salesTax: -24, revenue: -500, partOnly: false } }));
+    expect(summaryOf(html)).toBe(' Customer pays -$424.00 Rebate taken back: Energize Delaware pays less -$100.00 Sales tax given back (not revenue) -$24.00 Job revenue -$500.00 ');
+  });
+
+  it("part only (ServiceMinder refused a proposal's lines): what is known so far, and never a revenue number", () => {
+    const html = render(sold({ soldTotal: 1200, linesRefused: 70002, money: { customerPays: 1200, programPays: 300, salesTax: 0, revenue: null, partOnly: true } }));
+    expect(summaryOf(html)).toBe(' Customer pays, known so far $1,200.00 Energize Delaware pays, known so far $300.00 Job revenue Not known yet ');
+    expect(html).not.toContain('$1,500.00');
+  });
+
+  it('a total being read: no summary at all', () => {
+    expect(render(sold({ soldTotal: null, reading: true, money: { customerPays: null, programPays: null, salesTax: null, revenue: null, partOnly: false } }))).not.toContain('sold-revenue');
+  });
+
+  it("a job with a quote signed in Koala: its revenue is the signed price (the Costs card says it), so no second revenue is shown here; the lines keep their tags", () => {
+    const html = renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sample()} today="2026-12-08" signedInKoala />);
+    expect(html).not.toContain('sold-revenue');
+    expect(html).not.toContain('Job revenue');
+    expect(lineOf(html, 6)).toContain('Energize Delaware pays us');
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+  });
+
+  it('a job with a quote signed in Koala says its tagged rebates are not in its revenue; nothing is said when it has no such line', () => {
+    const html = text(renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sample()} today="2026-12-08" signedInKoala />));
+    expect(html).toContain("This job’s revenue is the price signed in Koala, so the rebates marked “Energize Delaware pays us” below are not added to it.");
+    const none = renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sold()} today="2026-12-08" signedInKoala />);
+    expect(none).not.toContain('price signed in Koala');
+    // And never on a job sold only in ServiceMinder.
+    expect(render(sample())).not.toContain('price signed in Koala');
+  });
+
+  it("the job of a change order that takes back a rebate counted on the customer's other job: the program pays less, said in words", () => {
+    const html = render(
+      sold({
+        soldTotal: -950,
+        money: { customerPays: -950, programPays: -900, salesTax: 0, revenue: -1850, partOnly: false },
+        rebateLines: new Map([['70001:6', 'reversal']]),
+      }),
+    );
+    expect(summaryOf(html)).toBe(' Customer pays -$950.00 Rebate taken back: Energize Delaware pays less -$900.00 Job revenue -$1,850.00 ');
+    expect(text(html)).toContain('A rebate counted on this customer’s other job is taken back here, so Energize Delaware pays you that much less.');
+    expect(text(html)).not.toContain('pays you the rebates later');
+  });
+
+  it("a change order that may take back a rebate given on a proposal Koala has not the lines of: the revenue is said not to be known, and which proposal; no number", () => {
+    const money = { customerPays: 4510, programPays: null, salesTax: 0, revenue: null, partOnly: false, waitsFor: 681151 };
+    const html = render(sold({ money }));
+    expect(html).not.toContain('sold-revenue');
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    expect(text(html)).toContain(
+      'A change order on this job may take back a rebate given on proposal #681151, and Koala does not have that proposal’s lines yet. What Energize Delaware pays for this job, and its revenue, are not known until it does.',
+    );
+    // The price signed in Koala is the revenue of a job that has one: nothing waits.
+    const signed = renderToStaticMarkup(<SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sold({ money })} today="2026-12-08" signedInKoala />);
+    expect(signed).not.toContain('revenue-waits');
+    expect(render(sold({}))).not.toContain('revenue-waits');
+  });
+
+  it("when what the program pays could not be read: every line and the customer's total as they are, no revenue number, no tag, and the reason", () => {
+    const html = render(
+      sold({ money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false }, moneyError: 'Could not find the function public.serviceminder_job_revenue(p_jobs) in the schema cache' }),
+    );
+    expect(html).toMatch(/data-testid="proposal-total"[^>]*>\$4,510\.00</);
+    expect(html).not.toContain('sold-revenue');
+    expect(html).not.toContain('pays us');
+    expect(html).not.toContain('Could not load the proposals');
+    expect(text(html)).toContain('Koala could not read what Energize Delaware pays for this job, so its revenue is not shown here: Could not find the function public.serviceminder_job_revenue(p_jobs) in the schema cache');
+    // A job with a quote signed in Koala shows no revenue here anyway: nothing to say.
+    const signed = renderToStaticMarkup(
+      <SoldCard jobId="00000000-0000-4000-8000-0000000000a1" sold={sold({ moneyError: 'does not exist', money: { customerPays: 4510, programPays: null, salesTax: null, revenue: null, partOnly: false } })} today="2026-12-08" signedInKoala />,
+    );
+    expect(signed).not.toContain('could not read');
+  });
+
+  it("uses the payer's name the owner typed", () => {
+    const html = render(sample({ payer: 'The utility program' }));
+    expect(summaryOf(html)).toContain('The utility program pays $3,500.00');
+    expect(lineOf(html, 6)).toContain('The utility program pays us');
+    expect(html).not.toContain('Energize Delaware');
   });
 });

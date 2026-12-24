@@ -25,11 +25,12 @@ import {
   stageBadge,
   STAGE_HINTS,
   STAGE_LABELS,
+  type JobMoneyGroup,
   type JobStage,
   type OpenStage,
 } from '@/lib/office/jobs';
-import type { MoneyGroup } from '@/lib/office/figures';
-import { loadJobsSold, type JobSoldSummary } from '@/lib/proposals/data';
+import { loadJobsSold, loadRebatePayer, type JobSoldSummary } from '@/lib/proposals/data';
+import { sentenceStart } from '@/lib/proposals/rebates';
 import { loadJobList, loadWaiting, type JobListItem } from './data';
 import { WaitingSection } from './Waiting';
 
@@ -49,6 +50,27 @@ interface Row {
   noQuote: boolean;
   /** Its price is what the customer accepted in ServiceMinder (no quote in Koala). */
   soldInServiceMinder: boolean;
+  /**
+   * Sold in ServiceMinder: the rebates the rebate program pays the business for it, on top of the
+   * customer's price (lib/proposals/rebates.ts); below zero when a change order on this job takes
+   * back a rebate counted on the customer's other job. Null when it pays nothing, or when the price
+   * is only the part Koala knows: the row adds nothing.
+   */
+  programPays: number | null;
+  /**
+   * The sales tax in a ServiceMinder price (what the customer pays has it; signed work does not).
+   * Below zero on the job of a change order that takes taxed work off (tax given back). Null with none.
+   */
+  salesTax: number | null;
+  /** The ServiceMinder price is only the part Koala knows ("Part only"): the figures count that part, as before, and no rebate. */
+  partOnly: boolean;
+  /** What the rebate program pays could not be read: the figures count the customer's price, and the page says so. */
+  revenueUnread: boolean;
+  /**
+   * What the program pays depends on a proposal whose lines Koala has not (a change order here may take
+   * its rebate back): the row says the revenue is not known, the figures count the customer's price.
+   */
+  revenueWaits: boolean;
   /** Sold in ServiceMinder, its total still being read (no quote in Koala). */
   totalBeingRead: boolean;
   /** ServiceMinder names no proposal for this job and the customer has accepted ones: the office chooses on the job. */
@@ -105,6 +127,15 @@ function toRow(j: JobListItem, today: string, sold: JobSoldSummary | undefined):
     booked: j.booked,
     noQuote: j.noQuote,
     soldInServiceMinder: smPrice !== null,
+    // Never beside a price that is only the part Koala knows: that job's revenue is not known (its page
+    // says so), so the row and the figures add no rebate to the part of the price they show.
+    programPays: smPrice !== null && !sold?.money.partOnly && (sold?.money.programPays ?? 0) !== 0 ? (sold?.money.programPays ?? null) : null,
+    // Any tax the database took out of the job's revenue, above or below zero, so the figures are the
+    // sum of the revenues the job pages show.
+    salesTax: smPrice !== null && (sold?.money.salesTax ?? 0) !== 0 ? (sold?.money.salesTax ?? null) : null,
+    partOnly: smPrice !== null && !!sold?.money.partOnly,
+    revenueUnread: smPrice !== null && !!sold?.revenueUnread,
+    revenueWaits: smPrice !== null && sold?.money.waitsFor !== undefined,
     totalBeingRead: !option && j.noQuote && !!sold?.reading,
     proposalToChoose: j.noQuote && !!sold?.toChoose,
     countedOn: countedOn ? (countedOn.day ? formatYmd(countedOn.day, today) : 'another day') : null,
@@ -136,10 +167,14 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   const sm = waiting.followsServiceMinder;
   const today = nyDate(new Date());
   // What each booked job with no quote in Koala was sold for in ServiceMinder (lib/proposals).
-  const sold = await loadJobsSold(
-    db,
-    jobs.filter((j) => j.booked && j.noQuote).map((j) => j.id),
-  );
+  const [sold, payer] = await Promise.all([
+    loadJobsSold(
+      db,
+      jobs.filter((j) => j.booked && j.noQuote).map((j) => j.id),
+    ),
+    // Who pays the rebates, as the owner named them (Admin > Rebate programs).
+    loadRebatePayer(db),
+  ]);
   const rows = jobs.map((j) => toRow(j, today, sold.get(j.id)));
   const groups = byStage(rows);
   groups.needs_check = sortByCompletion(groups.needs_check);
@@ -158,6 +193,23 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
       r.totalNotKnown ||
       r.proposalElsewhere !== null,
   );
+  // What the note under the figures says of the open jobs sold in ServiceMinder, each only when it is so:
+  // the rebate program pays the business for one (or takes a rebate back); a price carries sales tax
+  // (left out of signed work); a price is only the part Koala knows (the figures count that part, as
+  // they always have, and add no rebate to it); what the program pays could not be read (the figures
+  // count what the customers pay).
+  const open = rows.filter((r) => (OPEN_STAGES as readonly string[]).includes(r.stage) && r.soldInServiceMinder);
+  const programPays = open.some((r) => r.programPays !== null);
+  const taxLeftOut = open.some((r) => r.salesTax !== null) ? ', with sales tax left out' : '';
+  const partOnlyNote = open.some((r) => r.partOnly)
+    ? ` A job marked Part only counts only the part of its price Koala knows so far${programPays ? ', with no rebate added' : ''}: its revenue is not known until ServiceMinder sends the rest.`
+    : '';
+  const unreadNote = open.some((r) => r.revenueUnread)
+    ? ` Koala could not read what ${payer} pays for the jobs booked in ServiceMinder just now, so these figures count only what their customers pay.`
+    : '';
+  const waitsNote = open.some((r) => r.revenueWaits)
+    ? ` A job marked Revenue not known yet counts only what its customer pays: a change order on it may take a rebate back, and Koala does not have the lines of the proposal it changes yet.`
+    : '';
   const shown = (stage ? [stage] : JOB_STAGES).filter((s) => groups[s].length > 0);
   const openCount = OPEN_STAGES.reduce((n, s) => n + kpis[s].count, 0);
 
@@ -180,8 +232,8 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
       {!error && jobs.length > 0 ? (
         <KpiStrip
           title="Figures for open jobs"
-          items={OPEN_STAGES.map((s) => kpiItem(s, kpis[s]))}
-          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? (smSales ? '; a job booked in ServiceMinder counts the price of its ServiceMinder proposal (counted once), until a quote signed in Koala is on it' : '; a job booked in ServiceMinder has none until its signed quote is on it') : ''}.`}
+          items={OPEN_STAGES.map((s) => kpiItem(s, kpis[s], payer))}
+          note={`These figures count every open job${stage && !(OPEN_STAGES as readonly string[]).includes(stage) ? ', not only the ones shown' : ''}: ${plural(openCount, 'job')} not yet verified or cancelled. Signed work is the total of their known prices${sm ? (smSales ? (programPays ? `; a job booked in ServiceMinder counts what its customer pays for its ServiceMinder proposal (counted once) plus the rebates ${payer} pays you for it${taxLeftOut}, until a quote signed in Koala is on it` : `; a job booked in ServiceMinder counts the price of its ServiceMinder proposal (counted once)${taxLeftOut}, until a quote signed in Koala is on it`) : '; a job booked in ServiceMinder has none until its signed quote is on it') : ''}.${partOnlyNote}${waitsNote}${unreadNote}`}
         />
       ) : null}
 
@@ -240,7 +292,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
       ) : null}
 
       {shown.map((s) => (
-        <StageSection key={s} stage={s} rows={groups[s]} partial={historyPartial(s, partial)} filterStage={stage} />
+        <StageSection key={s} stage={s} rows={groups[s]} partial={historyPartial(s, partial)} filterStage={stage} payer={payer} />
       ))}
     </main>
   );
@@ -258,8 +310,17 @@ const KPI_DETAIL: Record<OpenStage, (n: number) => string> = {
   scheduled: (n) => `${n === 1 ? 'job has' : 'jobs have'} a start date`,
 };
 
-function kpiItem(s: OpenStage, g: MoneyGroup): KpiItem {
-  const work = g.total !== null ? `${formatMoney(g.total)} signed work` : null;
+function kpiItem(s: OpenStage, g: JobMoneyGroup, payer: string): KpiItem {
+  // "... signed work, ... of it from <payer>": the rebates the program pays the business. A stage where
+  // the program only takes a rebate back (a change order counted apart from the proposal it changes)
+  // says that instead.
+  const from =
+    g.fromProgram > 0
+      ? `, ${formatMoney(g.fromProgram)} of it from ${payer}`
+      : g.fromProgram < 0
+        ? `, after taking off ${formatMoney(-g.fromProgram)} of rebates that ${payer} no longer pays`
+        : '';
+  const work = g.total !== null ? `${formatMoney(g.total)} signed work${from}` : null;
   const missing = g.unpriced ? `${g.unpriced} without a price not in the total` : null;
   return {
     key: s,
@@ -274,11 +335,14 @@ function StageSection({
   rows,
   partial,
   filterStage,
+  payer,
 }: {
   stage: JobStage;
   rows: Row[];
   partial: { shown: number; total: number } | null;
   filterStage: JobStage | null;
+  /** Who pays the rebates, as the owner named them (Admin > Rebate programs). */
+  payer: string;
 }) {
   const id = `stage-${stage}`;
   const g = historyGroupOf(stage);
@@ -320,7 +384,7 @@ function StageSection({
                 <Schedule row={r} inline />
                 {r.actuals ? <Finished row={r} /> : null}
               </div>
-              <Price row={r} />
+              <Price row={r} payer={payer} />
             </div>
           </li>
         ))}
@@ -336,7 +400,8 @@ function StageSection({
             <col />
             <col className="w-44" />
             <col className="w-56" />
-            <col className="w-32" />
+            {/* Wide enough for "+ $2,800" and the payer's name under a ServiceMinder price. */}
+            <col className="w-40" />
           </colgroup>
           <thead>
             <tr className={TABLE.headRow}>
@@ -382,7 +447,7 @@ function StageSection({
                   ) : null}
                 </td>
                 <td className={`${TABLE.td} ${TABLE.tdNum}`}>
-                  <Price row={r} />
+                  <Price row={r} payer={payer} />
                 </td>
               </tr>
             ))}
@@ -472,7 +537,7 @@ function Finished({ row: r }: { row: Row }) {
   );
 }
 
-function Price({ row: r }: { row: Row }) {
+function Price({ row: r, payer }: { row: Row; payer: string }) {
   const price = r.price;
   if (price === null && r.countedOn) {
     // Sold, its price counted once on the customer's other job: said, never "No quote yet". Narrow (it
@@ -511,6 +576,29 @@ function Price({ row: r }: { row: Row }) {
       <span aria-hidden="true" className="sign-label text-ink-2 [--sign-size:11px]">
         {r.linesRefused !== null ? 'Part only' : 'ServiceMinder'}
       </span>
+      {/* What the rebate program pays the business on top of the customer's price (owner and office only). */}
+      {r.programPays !== null ? (
+        <span className="max-w-32 text-right text-[14px] leading-snug font-semibold whitespace-normal text-ink-2 [overflow-wrap:anywhere]" data-testid="program-pays">
+          <span className="sr-only">
+            {r.programPays > 0
+              ? `${sentenceStart(payer)} pays you ${formatMoney(r.programPays)} more for this job.`
+              : `${sentenceStart(payer)} pays you ${formatMoney(-r.programPays)} less for this job: a rebate is taken back.`}
+          </span>
+          <span aria-hidden="true">
+            <span className="whitespace-nowrap">{r.programPays > 0 ? `+ ${formatMoney(r.programPays)}` : `− ${formatMoney(-r.programPays)}`}</span> {payer}
+          </span>
+        </span>
+      ) : null}
+      {r.revenueWaits ? (
+        <span className="max-w-32 text-right text-[14px] leading-snug font-semibold whitespace-normal text-ink-2" data-testid="revenue-waits">
+          Revenue not known yet
+        </span>
+      ) : null}
+      {r.salesTax !== null ? (
+        <span className="max-w-32 text-right text-[14px] leading-snug font-semibold whitespace-normal text-ink-2 [overflow-wrap:anywhere]" data-testid="sales-tax-in-price">
+          {r.salesTax > 0 ? `${formatMoney(r.salesTax)} of the price is sales tax` : `${formatMoney(-r.salesTax)} of sales tax is given back`}
+        </span>
+      ) : null}
     </span>
   );
 }
