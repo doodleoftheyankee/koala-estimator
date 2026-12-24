@@ -177,7 +177,9 @@ begin
     if c ~ '^\W*\d' or c ~ '\d\D*\d\D*\d' or c ~* '\m(gate|pin)(?![a-z])\D*\d' then return null; end if;
   elsif c ~* '\m(gate|pin)(?![a-z])' or c ~* (k_door || '\D{0,15}\d([\W_]{0,3}\d){3,}') then return null;
   end if;
-  if p_kind = 'words' and c ~* '\m(rebates?|discounts?|deposits?|financ\w*|payments?|invoices?|refunds?|coupons?|credits?|pric(e|es|ing)|costs?|fees?|tax(es)?|paid|pay|margins?|commissions?)\M' then return null; end if;
+  if p_kind = 'words' and (c ~ '\d\s*%'
+     or c ~* '\m(rebates?|discounts?|deposits?|financ\w*|payments?|invoices?|refunds?|coupons?|credits?|pric(e|es|ing)|costs?|fees?|tax(es)?|paid|pays?|margins?|commissions?|incentives?|promos?|promotion(s|al)?|bonus(es)?|reductions?|reduced|savings?|adjustments?|courtesy|goodwill|complimentary|allowances?|gifts?|percent|(sur)?charges?|interest|loans?|bill(ed|ing)|offers?|totals?|subtotals?|balances?|amounts?|amt|ow(e|es|ed|ing)|due|(half|money|cash)\s+(off|back))\M'
+  ) then return null; end if;
   return left(v, 80);
 end $$;
 revoke all on function garage_clean_text(text, text) from public, anon, authenticated;

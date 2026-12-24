@@ -325,6 +325,15 @@ begin
                    '302 - 555 - 0142', '302–555–0142', '(302) 555–0142', '302 — 555 — 0142', '302‑555‑0142', '302.555.0142', '302 / 555 / 0142', '302/555/0142', '302 • 555 • 0142', '+1 302 555 0142', '555 - 0142', '3025550142']) c loop
     assert garage_clean_text(r.t, r.k) is null, format('%s as %s: %s', r.t, r.k, garage_clean_text(r.t, r.k));
   end loop;
+  -- A part about money under any name (no proposal need be connected), and parts that are work.
+  for r in select t from unnest(array[
+      'Energize Delaware Incentive', '20% Reduction', 'Owes 1200', 'Spring Promo', 'Promotion', 'Referral Bonus', 'Instant Savings', 'Total 1200', 'Balance 1200', 'Balance Due', 'Amount 1200', '10 % off', 'Half off', 'Adjustment', 'Courtesy', 'Allowance', 'Extra charge', 'Loan 1200', 'Free of charge', 'Gift card', 'Commission', 'Side door 4451']) t loop
+    assert garage_clean_text(r.t) is null, format('a part shows: %s', garage_clean_text(r.t));
+  end loop;
+  for r in select t from unnest(array[
+      'Attic Insulation', 'Blown Cellulose R-60', 'Crawl Space Encapsulation', 'Air Sealing 1,200 sq ft', 'DC 315', 'Garage Ceiling R-19', 'Attic Door', 'Crew 12', 'Rim Joist 2x10', 'Knee Wall', 'Offcuts removal']) t loop
+    assert garage_clean_text(r.t) = r.t, format('a part is left out: %s', r.t);
+  end loop;
   -- A street shows only when every number in it is a house's, a flat's, a road's or a ZIP after its state.
   for r in select t from unnest(array[
       '14 Test St gate opens w/ 4451', '12 Test St, garage 44512', '12 Test St; 4-4-5-1', '12 Test St door 4 4 5 1', '12 Test St gate 44', '12 Test St opens at 4451', '12 Test St (4451)', '12 Test St Apt 3 4451', '4451 side door, 12 Test St', '12 Test St, garage door: 44', '12 Test St 4451#', '12 Test St - 4.4.5.1', '12 Test St w/4451', '12 Test St Testville 44512', '12 Test St 1st floor, entry 4 4', '12 Gate Lane 4451', '4451, 12 Test St', '4-4-5-1 12 Test St', '12 Test St Apt 4-4-5-1']) t loop
