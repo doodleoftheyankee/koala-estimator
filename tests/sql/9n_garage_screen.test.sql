@@ -1,4 +1,4 @@
--- Garage screen (20261226000001_garage_screen.sql, docs/garage-screen.md): the day's jobs on a TV,
+-- Garage screen (20261226000001_garage_screen.sql, 20261227000001_garage_screen_privacy.sql, docs/garage-screen.md): the day's jobs on a TV,
 -- by a private link and no sign-in. What this holds:
 --   1. Only the server's key runs garage_screen_read. Nobody signed in reads the link's hash; the owner
 --      alone changes the link and the settings; the owner and the office alone read and write messages.
@@ -64,7 +64,7 @@ set session_replication_role = origin;
 -- done. GS05 no crew, tomorrow. GS06 crew B, moved from today to next week. GS07 cancelled. GS08 crew A,
 -- far off. GS09 crew B, done two days ago.
 select pg_temp.book('GS01', 'GS-801', 0, '1 Made Up Lane'), pg_temp.book('GS02A', 'GS-802', 0, '2 Made Up Lane'), pg_temp.book('GS02B', 'GS-802', 1, '2 Made Up Lane', 'B'),
-       pg_temp.book('GS03', 'GS-803', -1, '3 Made Up Lane', 'B', 'Residential Retrofit', 4320), pg_temp.book('GS04', 'GS-804', 0, '4 Made Up Lane'),
+       pg_temp.book('GS03', 'GS-803', -1, '3 Made Up Lane', 'B', 'Residential Retrofit', 4320), pg_temp.book('GS04', 'GS-804', 0, '4 Made Up Lane, ask for Firstnamed, spare key on porch'),
        pg_temp.book('GS05', 'GS-805', 1, '5 Made Up Lane', '-'), pg_temp.book('GS06', 'GS-806', 0, '6 Made Up Lane', 'B'), pg_temp.book('GS07', 'GS-807', 0, '7 Made Up Lane'),
        pg_temp.book('GS08', 'GS-808', 60, '8 Made Up Lane'), pg_temp.book('GS09', 'GS-809', -2, '9 Made Up Lane', 'B') \gset
 update px_file set r = r || jsonb_build_object(
@@ -185,7 +185,7 @@ begin
   end loop;
   -- (The made-up keys and the times of day are digits by chance: looked at above, left out of the sweep.)
   sweep := regexp_replace(v::text, '"(key|started_at|completed_at|starts_at)": "[^"]*"', '', 'g');
-  foreach w in array array['firstname', 'secretnote', 'secretservice', '555', '@', '$', '7788', '9911', 'lockbox', 'alarm', 'rebate', 'code', '4321', '654.32', '98.76', '321.09', '765', '2700', '4510', '222.22', '11.11', 'LNFT'] loop
+  foreach w in array array['firstname', 'spare key', 'secretnote', 'secretservice', '555', '@', '$', '7788', '9911', 'lockbox', 'alarm', 'rebate', 'code', '4321', '654.32', '98.76', '321.09', '765', '2700', '4510', '222.22', '11.11', 'LNFT'] loop
     assert position(lower(w) in lower(sweep)) = 0, format('%s is on the screen: %s', w, substr(sweep, greatest(1, position(lower(w) in lower(sweep)) - 80), 200));
   end loop;
   assert not exists (select 1 from jobs x where position(x.id::text in v::text) > 0), 'no real id leaves';
@@ -202,6 +202,7 @@ begin
   assert pg_temp.job(v, 'GS02A') = pg_temp.job(v, 'GS02B') and jsonb_array_length(pg_temp.job(v, 'GS02A')->'visits') = 2, 'two crews, one job';
   assert (select string_agg(x->>'crew', '+' order by x->>'crew') from jsonb_array_elements(pg_temp.job(v, 'GS02A')->'visits') x) = 'Crew PK9G-A+Crew PK9G-B';
   assert pg_temp.job(v, 'GS03')->>'status' = 'in_progress' and jsonb_array_length(pg_temp.job(v, 'GS03')->'visits'->0->'days') = 3;
+  assert pg_temp.job(v, 'GS04')->>'street' = '4 Made Up Lane' and pg_temp.job(v, 'GS04')->'visits'->0->>'street' = '4 Made Up Lane', 'the street without what was typed after it: ' || pg_temp.job(v, 'GS04')::text;
   assert pg_temp.job(v, 'GS04')->>'status' = 'completed' and pg_temp.job(v, 'GS09')->>'status' = 'completed' and pg_temp.job(v, 'GS05')->>'crew' is null;
   assert (pg_temp.job(v, 'GS06')->>'scheduled_start')::date >= booking_today() + 6, 'moved';
   assert pg_temp.job(v, 'GS07') is null and pg_temp.job(v, 'GS08') is null, 'cancelled, and far off, are not there';
@@ -290,8 +291,10 @@ begin
 end $$;
 
 -- Customers' last names, and the words a visitor may read
+\set corpus `cat lib/garage/corpus.json`
+select set_config('px.corpus', :'corpus', false) is not null as read \gset
 do $$
-declare r record;
+declare r record; corpus jsonb := current_setting('px.corpus')::jsonb;
 begin
   for r in select * from (values
     ('Pat Lee', true, 'Lee'), ('Lee, Pat', true, 'Lee'), ('Pat & Sam Lee', true, 'Lee'), ('Pat and Sam Lee', true, 'Lee'), ('Pat Lee & Sam', true, 'Lee'), ('Pat', true, null),
@@ -303,8 +306,22 @@ begin
     ('Pat Lee c/o Sam', true, 'Lee'), ('Pat Lee care of Sam', true, 'Lee'), ('Pat Lee and son Sam', true, 'Lee'), ('Pat Lee wife Sam', true, 'Lee'), ('Pat Lee or Sam', true, 'Lee'), ('Pat Lee w/ Sam', true, 'Lee'),
     ('Pat Lee, Sam, Kim', true, 'Lee'), ('Pat Lee | Sam', true, 'Lee'), (E'Pat Lee\nSam', true, 'Lee'), ('Pat Lee, Jr. - Sam', true, 'Lee'), ('Pat [Sam] Lee', true, 'Lee'), ('van der Berg, Pat', true, 'van der Berg'),
     ('Pat Lee-Cho', true, 'Lee-Cho'), ('Pat O''Lee', true, 'O''Lee'), ('Lee, Mary A.', true, 'Lee'), ('Lee, Pat & Sam', true, 'Lee'),
+    ('Pat Lee. Sam', true, 'Lee'), ('Pat Lee @ Sam', true, 'Lee'), ('Pat Lee \ Sam', true, 'Lee'), ('Pat Lee ‐ Sam', true, 'Lee'), ('Pat Lee − Sam', true, 'Lee'), ('Pat Lee Jr. Sam', true, 'Lee'), ('Pat Lee realtor Sam', true, 'Lee'),
+    ('Pat Lee girlfriend Sam', true, 'Lee'), ('Pat Lee manager Sam', true, 'Lee'), ('Pat Lee Realtor Sam', true, 'Lee'), ('Lee realtor Sam', false, 'Lee'), ('Pat Lee‐Cho', true, 'Lee-Cho'), ('Pat St. John', true, 'St. John'), ('Wm. Lee', true, 'Lee'),
+    -- A title is no first name.
+    ('Mrs. Pat Lee', true, 'Lee'), ('Dr. Pat Lee', true, 'Lee'), ('Mr. & Mrs. Lee', true, 'Lee'), ('Mr and Mrs Pat Lee', true, 'Lee'), ('Lee, Dr. Pat', true, 'Lee'), ('Pat & Dr. Sam Lee', true, 'Lee'), ('Dr. Lee', false, 'Lee'),
+    ('Mrs. Pat', true, null), ('Dr. Pat', true, null), ('Ms Pat', true, null), ('Mrs. Pat & Sam', true, null),
+    ('Maria de los Santos', true, 'de los Santos'), ('pat lee', true, 'lee'), ('Mary Ann smith', true, 'smith'),
+    -- Another word between the names, or too many: whose name comes last cannot be told.
+    ('Pat Lee bookkeeper Sam', true, null), ('Pat Lee Bookkeeper Sam', true, null), ('Lee. Pat', true, null),
     -- Which word is the last name cannot be told: nothing shows.
     ('Pat, Sam Lee', true, null), ('Pat, Sam, Kim Lee', true, null), ('Pat, Sam & Kim Lee', true, null), ('Lee - Pat', true, null), ('Sam c/o Pat Lee', true, null), ('Pat & Kim, Sam', true, null),
+    -- A company, a household or a tag is nobody's last name: the street leads instead.
+    ('Lee Family Trust', true, null), ('Pat Lee Trust', true, null), ('The Lee Family', true, null), ('Lee Family', true, null), ('Pat Lee Estate', true, null), ('Pat Lee Residence', true, null), ('Pat Lee Living Trust', true, null), ('Pat Lee NEW', true, null), ('Pat Lee VIP', true, null), ('Pat Lee Rental', true, null), ('Pat Lee Deposit', true, null),
+    ('Test Homes LLC', true, null), ('Test Homes, L.L.C.', true, null), ('Testerly LLC', false, null), ('Test Property Management', true, null), ('The Test Group', true, null), ('Koala Test Church', true, null), ('Test Plumbers Inc. - Pat', true, null), ('Lee Family Trust', false, null), ('The Test Homes', false, null),
+    ('Pat Lee - VIP', true, 'Lee'), ('Pat Lee, Trust', true, 'Lee'), ('Pat Theodore', true, 'Theodore'), ('Pat Newton', true, 'Newton'),
+    -- "n" and "y" for "and"; a middle initial is none.
+    ('Pat Lee n Sam', true, 'Lee'), ('Pat Lee ''n'' Sam', true, 'Lee'), ('Pat n Sam Lee', true, 'Lee'), ('Pat Lee y Sam', true, 'Lee'), ('Pat Lee N Sam', true, null), ('Pat N Lee', true, 'Lee'), ('Pat N. Lee', true, 'Lee'), ('Pat n Sam', true, null),
     ('Pat & Sam Lee', false, 'Lee'), ('Lee - Pat', false, 'Lee'), ('Lee c/o Pat', false, 'Lee'), ('Lee [Pat]', false, 'Lee'), ('Pat, Sam Lee', false, null), ('van der Berg & Lee', false, 'van der Berg')) x(n, f, want) loop
     assert garage_last_name(r.n, r.f) is not distinct from r.want, format('%s: %s, not %s', r.n, garage_last_name(r.n, r.f), r.want);
   end loop;
@@ -324,6 +341,50 @@ begin
       unnest(array['pin 4451', 'PIN# 4451', 'pin4451', 'pin is 4451', 'gatecode 4451', 'gate-code 4451', 'lock-box 4451', 'lock box: 4451', 'lockbox – 4451', 'keycode 4451', 'key-pad 4451', 'passcode 4451', 'pass-code 4451', 'combination 4451', 'combo-4451',
                    '302 - 555 - 0142', '302–555–0142', '(302) 555–0142', '302 — 555 — 0142', '302‑555‑0142', '302.555.0142', '302 / 555 / 0142', '302/555/0142', '302 • 555 • 0142', '+1 302 555 0142', '555 - 0142', '3025550142']) c loop
     assert garage_clean_text(r.t, r.k) is null, format('%s as %s: %s', r.t, r.k, garage_clean_text(r.t, r.k));
+  end loop;
+  -- A part about money under any name (no proposal need be connected), and parts that are work.
+  for r in select t from unnest(array[
+      'Energize Delaware Incentive', '20% Reduction', 'Owes 1200', 'Spring Promo', 'Promotion', 'Referral Bonus', 'Instant Savings', 'Total 1200', 'Balance 1200', 'Balance Due', 'Amount 1200', '10 % off', 'Half off', 'Adjustment', 'Courtesy', 'Allowance', 'Extra charge', 'Loan 1200', 'Free of charge', 'Gift card', 'Commission', 'Side door 4451']) t loop
+    assert garage_clean_text(r.t) is null, format('a part shows: %s', garage_clean_text(r.t));
+  end loop;
+  for r in select t from unnest(array[
+      'Attic Insulation', 'Blown Cellulose R-60', 'Crawl Space Encapsulation', 'Air Sealing 1,200 sq ft', 'DC 315', 'Garage Ceiling R-19', 'Attic Door', 'Crew 12', 'Rim Joist 2x10', 'Knee Wall', 'Offcuts removal']) t loop
+    assert garage_clean_text(r.t) = r.t, format('a part is left out: %s', r.t);
+  end loop;
+  -- A street shows only when every number in it is a house's, a flat's, a road's or a ZIP after its state.
+  for r in select t from unnest(array[
+      '14 Test St gate opens w/ 4451', '12 Test St, garage 44512', '12 Test St; 4-4-5-1', '12 Test St door 4 4 5 1', '12 Test St gate 44', '12 Test St opens at 4451', '12 Test St (4451)', '12 Test St Apt 3 4451', '4451 side door, 12 Test St', '12 Test St, garage door: 44', '12 Test St 4451#', '12 Test St - 4.4.5.1', '12 Test St w/4451', '12 Test St Testville 44512', '12 Test St 1st floor, entry 4 4', '12 Gate Lane 4451', '4451, 12 Test St', '4-4-5-1 12 Test St', '12 Test St Apt 4-4-5-1']) t loop
+    assert garage_clean_text(r.t, 'place') is null, format('a street shows: %s', garage_clean_text(r.t, 'place'));
+  end loop;
+  for r in select t from unnest(array[
+      '1907 Old Brickmore Pike', '12-14 Elm St', '12A Elm St', '12 1/2 Elm St', '1204 Elm Rd Unit B-302', '1204 Elm Rd, Apt. 3B', '12 Elm St 2nd Floor', '12 W 38th St', '4711 Rt. 896', '4 Gate Lane Apt 2', '12 Pin Oak Ln #3', '12 Elm Rd, Lot 4', '100 DE-52', '12 Elm Rd, Testville, Delaware 19801', '100 Garage Rd', '1204 Key Dr', '300 Access Rd', '4451 Elm St Bldg C Apt 210', 'PO Box 302', 'Testville', '12 Elm St 2']) t loop
+    assert garage_clean_text(r.t, 'place') = r.t, format('a street is left out: %s', r.t);
+  end loop;
+  -- And only the street itself: a note, a person or how to get in, typed after it, is cut off; before it, nothing shows.
+  for r in select * from (values
+    ('12 Test St, ask for Pat, spare key on porch', '12 Test St'), ('12 Test St, back door unlocked', '12 Test St'), ('12 Test St, hidden key left of door', '12 Test St'), ('12 Test St - key on back porch', '12 Test St'),
+    ('12 Test St c/o Pat', '12 Test St'), ('12 Test St Attn Pat', '12 Test St'), ('12 Test St - call Pat first', '12 Test St'), ('12 Test St, beware of dog, ask for Pat', '12 Test St'), ('12 Test St, balance due', '12 Test St'),
+    ('12 Test St, Pat', '12 Test St'), ('12 Test St. Pat', '12 Test St'), ('12 Test St (Pat)', '12 Test St'), ('12 test st spare key on porch', '12 test st'), ('12 Test St; Pat, DE', '12 Test St'), ('12 Test St Apt 3B, ask for Pat', '12 Test St Apt 3B'), ('12 Test St #3 Pat', '12 Test St #3'),
+    ('12 Test St N, back door unlocked', '12 Test St N'), ('4711 Route 100 ask for Pat', '4711 Route 100'), ('12 Broadway, ask for Pat', '12 Broadway'), ('12 Broadway ask for Pat', '12 Broadway'), ('12 Broadway. Ask for Pat', '12 Broadway'), ('12 Broadway key on porch', '12 Broadway'), ('12 Broadway back door unlocked', '12 Broadway'), ('12 Broadway c/o Pat', '12 Broadway'), ('12 Broadway w/ Pat', '12 Broadway'),
+    ('12 Old Mill Rd, no dogs', '12 Old Mill Rd'), ('Testville, ask for Pat', 'Testville'), ('Testville c/o Pat', 'Testville'), ('Test Ct, back door unlocked', 'Test Ct'),
+    ('Pat Lee, 12 Test St', null), ('Pat Lee 12 Test St', null), ('Pat Lee - 1204 Test St', null), ('Pat Lee, Test St', null), ('c/o Pat', null), ('Ask for Pat', null), ('Call Pat', null), ('12 ask for Pat', null)) x(t, want) loop
+    assert garage_clean_text(r.t, 'place') is not distinct from r.want, format('%s: %s, not %s', r.t, garage_clean_text(r.t, 'place'), r.want);
+  end loop;
+  for r in select t from unnest(array[
+      '12 Broadway', '1 Fox Run', '12 Old St Georges Rd', '12 St James Pl', '12 Court House Rd', '12 Mill Lane Farm Rd', '12 Dr Martin Luther King Blvd', '12 Key Largo Ct', '12 Red Door Ln', '12 Dog Leg Dr', '12 Avenue C', '12 Test St SW', '12 N Test Ave Ext', '12 Test St Rear', '12 Test St Suite 4-A', '12 Test St., Apt. B',
+      '12 State Rd 52 North', '12 Lancaster Hwy 30', 'Key West', 'King of Prussia', 'St. Georges', 'Wilkes-Barre', 'Testville, DE', 'New Test City', '12 Overlook at Test Creek']) t loop
+    assert garage_clean_text(r.t, 'place') = r.t, format('a street is cut: %s: %s', r.t, garage_clean_text(r.t, 'place'));
+  end loop;
+  -- lib/garage/corpus.json: what shows whole, what is cut and what never shows, of every kind. Its messages are
+  -- what lib/garage/screen.test.ts holds the page to.
+  assert jsonb_array_length(corpus->'message'->'show') > 150 and jsonb_array_length(corpus->'message'->'hide') > 150, 'the list is there';
+  for r in select k, t, t as want from unnest(array['message', 'place', 'words']) k, jsonb_array_elements_text(corpus->k->'show') t
+           union all select k, t, null from unnest(array['message', 'place', 'words']) k, jsonb_array_elements_text(corpus->k->'hide') t
+           union all select 'place', p->>0, p->>1 from jsonb_array_elements(corpus->'place'->'cut') p loop
+    assert garage_clean_text(r.t, r.k) is not distinct from r.want, format('%s "%s": %s, not %s', r.k, r.t, garage_clean_text(r.t, r.k), r.want);
+  end loop;
+  for r in select k = 'full' as f, p->>0 as n, p->>1 as want from unnest(array['full', 'field']) k, jsonb_array_elements(corpus->'name'->k) p loop
+    assert garage_last_name(r.n, r.f) is not distinct from r.want, format('%s (%s): %s, not %s', r.n, r.f, garage_last_name(r.n, r.f), r.want);
   end loop;
 end $$;
 
@@ -358,6 +419,7 @@ end $$;
 
 -- Quick, whatever the suite left in the database (9l's 5,000 proposals), with jit on as Postgres ships it.
 \ir ../../supabase/migrations/20261226000001_garage_screen.sql
+\ir ../../supabase/migrations/20261227000001_garage_screen_privacy.sql
 set jit = on;
 set jit_above_cost = 100000;
 analyze;

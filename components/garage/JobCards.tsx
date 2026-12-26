@@ -1,20 +1,20 @@
 import { STATUS_WORDS, type GarageCard } from '@/lib/garage/board';
-import type { Layout } from '@/lib/garage/screen';
+import { longTitle, timeLines, type Layout } from '@/lib/garage/screen';
 import { StatusMark, Time } from './marks';
 import s from './garage.module.css';
 
 const TONE = { scheduled: s.scheduled, in_progress: s.progress, done: s.done } as const;
 
-function Card({ card }: { card: GarageCard }) {
+function Card({ card, where }: { card: GarageCard; where: Layout | 'few' | 'wide' }) {
   return (
     <article className={`${s.card} ${TONE[card.status]}`} data-testid="garage-card" data-status={card.status}>
       <header className={s.strip}>
         <span className={`${s.crew} ${(card.crew?.length ?? 0) > 18 ? s.crewLong : ''}`}>{card.crew ?? 'No crew yet'}</span>
         {card.day ? <span className={s.dayOf}>{card.day}</span> : null}
       </header>
-      <div className={s.cardBody}>
+      <div className={`${s.cardBody} ${card.time && timeLines(card.time).length > 1 ? s.beside : ''}`}>
         <div className={s.headline}>
-          <h3 className={s.name} data-testid="garage-name">{card.title}</h3>
+          <h3 className={`${s.name} ${longTitle(card.title, where, card.time) ? s.nameLong : ''}`} data-testid="garage-name">{card.title}</h3>
           {card.time ? <Time className={s.time} long={s.timeLong} time={card.time} testId="garage-time" /> : null}
         </div>
         {card.place ? <p className={s.place}>{card.place}</p> : null}
@@ -31,13 +31,14 @@ function Card({ card }: { card: GarageCard }) {
   );
 }
 
-const LAYOUT: Record<Layout, string> = { one: s.one!, two: s.two!, four: s.four!, six: s.six! };
+const LAYOUT: Record<Layout | 'few' | 'wide', string> = { one: s.one!, two: s.two!, four: s.four!, six: s.six!, few: s.few!, wide: s.wide! };
 
 export function JobCards({ cards, layout, wide = false }: { cards: readonly GarageCard[]; layout: Layout; wide?: boolean }) {
+  const where = wide ? (cards.length <= 3 ? 'few' : 'wide') : layout;
   return (
-    <div className={`${s.cards} ${wide ? (cards.length <= 3 ? s.few : s.wide) : LAYOUT[layout]}`}>
+    <div className={`${s.cards} ${LAYOUT[where]}`}>
       {cards.map((c) => (
-        <Card key={c.key} card={c} />
+        <Card key={c.key} card={c} where={where} />
       ))}
     </div>
   );

@@ -231,6 +231,16 @@ describe('the words', () => {
     expect(b.week).toEqual({ installs: 3, done: 1 });
   });
 
+  it('this week counts a job its crew started this week, whatever days it is booked for', () => {
+    const early: JobSketch = { n: 1, status: 'in_progress', started: at(THU, '08:10'), visits: [{ days: ['2026-12-30'] }] };
+    const b = board([early, { n: 2, visits: [{ days: [THU] }] }]);
+    expect([b.cards.length, b.week]).toEqual([2, { installs: 2, done: 0 }]);
+    expect(board([early]).ticker.map((t) => t.text)).toContain('This week: 1 install, 0 done');
+    expect(board([{ ...early, status: 'completed', completed: at(THU, '15:00') }], THU, '16:00').week).toEqual({ installs: 1, done: 1 });
+    // Started a week ago and booked for a later one: not an install of this week.
+    expect(board([{ ...early, started: at('2026-12-17', '08:10') }]).week).toEqual({ installs: 0, done: 0 });
+  });
+
   it('the ticker: news, today\'s jobs, tomorrow\'s first start, the week, and the messages between', () => {
     const b = board(
       [

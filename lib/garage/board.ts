@@ -270,13 +270,14 @@ function jobsOn<T extends OnDay>(all: readonly T[], day: string): T[] {
   return all.filter((x) => onSite.has(x.job.key));
 }
 
-/** Monday to Sunday: each job once, done or not. */
+/** Monday to Sunday: each job once, done or not, by its days and by when it was started or finished. */
 export function weekCount(all: readonly OnDay[], today: string): { installs: number; done: number } {
   const from = mondayOf(today);
   const inWeek = (d: string) => daysBetween(from, d) >= 0 && daysBetween(from, d) < 7;
-  const mine = all.filter(({ job, source }) =>
-    job.status === 'completed' && job.completed_at ? inWeek(nyDate(job.completed_at)) || siteDays(source).some(inWeek) : siteDays(source).some(inWeek),
-  );
+  const mine = all.filter(({ job, source }) => {
+    const at = job.status === 'completed' ? job.completed_at : job.status === 'in_progress' ? job.started_at : null;
+    return siteDays(source).some(inWeek) || (at !== null && inWeek(nyDate(at)));
+  });
   return { installs: mine.length, done: mine.filter((x) => x.job.status === 'completed').length };
 }
 

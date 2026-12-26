@@ -322,6 +322,25 @@
   font-weight: 800;
   letter-spacing: -0.01em;
 }
+/* A street as the title, or a long name: whole, on two smaller lines. */
+.nameLong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  font-size: calc(33 * var(--k) * var(--u));
+  line-height: 1.04;
+  align-self: flex-start;
+  margin-top: calc(3 * var(--u)) !important;
+}
+.four .nameLong {
+  font-size: calc(40 * var(--u));
+}
+.six .nameLong,
+.wide .nameLong {
+  font-size: calc(28 * var(--u));
+  line-height: 1;
+}
 .time {
   flex: none;
   font-size: calc(52 * var(--k) * var(--u));
@@ -359,6 +378,26 @@
 .work {
   font-size: calc((6 + 22 * var(--k)) * var(--u));
   color: var(--ink2);
+}
+/* Three or four jobs: two lines each, so an ordinary address and two products show whole; beside a
+   two-line time the size of the small cards, for the height it takes. */
+.four .place,
+.four .work {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  line-height: 1.12;
+}
+.four .place {
+  font-size: calc(35 * var(--u));
+}
+.four .work {
+  font-size: calc(33 * var(--u));
+}
+.four .beside .place,
+.four .beside .work {
+  font-size: calc(28 * var(--u));
 }
 .foot {
   margin-top: auto;
@@ -512,6 +551,14 @@
   font-size: calc(34 * var(--u));
   line-height: 1.15;
   font-weight: 700;
+}
+.rowNameLong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  font-size: calc(28 * var(--u));
+  line-height: 1.04;
 }
 .rowCrew {
   font-size: calc(27 * var(--u));

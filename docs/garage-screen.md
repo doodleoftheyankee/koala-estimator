@@ -29,7 +29,13 @@ That is all. It keeps itself up to date.
   installs, and your messages.
 
 It never shows prices, phone numbers, emails, notes, gate or alarm codes, or first names. A last name Koala
-cannot tell from a first name is left out too, and so is a street with a code or a phone number typed in it.
+cannot tell from a first name is left out too, and so is a street with a code or a phone number typed in it,
+or any number Koala cannot place. Of a street field only the street, the flat and a town with its state show:
+"ask for Pat" or "key on porch" typed after them does not. A ZIP typed without its state is left off. A
+company, a family trust or an office tag ("Test Homes LLC", "Pat Lee NEW") is no last name either, and a title
+with one word ("Pastor Pat") gives none. "Pat Church" shows Church, because Pat is an ordinary first name;
+"Grace Church" may be a church, so it shows no name. Without a last name the street is the card's title. One thing Koala cannot see: in ServiceMinder, a name typed last name first
+needs its comma ("Lee, Pat"). Without it, "Lee Pat" reads like a first and a last name, and "Pat" shows.
 An arrival window shows only when it reads as a time ("8-10 AM", "Morning"); anything else typed there does
 not, and the job's start time shows instead.
 
@@ -40,7 +46,13 @@ on the Garage screen page take those off the TV.
 
 The owner and the office can add up to 10 messages of up to 90 characters, for example "Safety meeting
 Friday 7 AM", with a last day to show if you like. Visitors may read them: messages with a price, a phone
-number, an email or a door code are refused.
+number, an email or a way to get in are refused: a door, gate, alarm, garage, safe or shed code, a wifi password,
+or where the key is. Ordinary numbers are fine: 12:30 PM, 9-11, 24/7, 12/24/2026, truck 205, 1,000 doors, 1412
+Main St. If a plain message is refused, say what its number is, or leave the number out. Koala reads words, not
+meaning, so a code written in an unusual way can get through: never type one here.
+
+A saved message marked **Not showing on the TV** reads like one of those, and the TV leaves it out. Remove it
+and add it again in other words.
 
 ## Good to know
 
@@ -66,10 +78,14 @@ number, an email or a door code are refused.
 - `app/garage/[token]` is the page and `GET /api/public/garage/<token>` its answer. Only the token's sha256 is
   kept (`lib/quotes/token.ts`). Unknown, replaced, turned off and malformed all get the same 404; a database
   that does not answer gets 503, and the TV keeps its picture.
-- `garage_screen_read` (`20261226000001_garage_screen.sql`) is the one read. It takes the crew app's own views
+- `garage_screen_read` (`20261226000001_garage_screen.sql`, last replaced in `20261227000001_garage_screen_privacy.sql`) is the one read. It takes the crew app's own views
   as the owner sees them, returns only the listed columns, and cleans every text. `lib/garage/wire.ts` refuses
   an answer with any other key. `lib/garage/board.ts` makes the words, with the crew app's day rules
   (`lib/jobs/loadList.ts`, `dates.ts`).
+- What may show is one list, `lib/garage/corpus.json`: ordinary texts that show whole, and private ones that do
+  not. The unit tests hold `lib/garage/messages.ts` to it and the SQL test holds the database. To change a rule,
+  add its examples there first. The message patterns are the same, word for word, in `messages.ts` and in
+  `garage_clean_text`; `screen.test.ts` compares them.
 - The ticker is `lib/garage/ticker.ts` (order and places) and `components/garage/Ticker.tsx` (Web Animations).
 - When it asks, says it is behind and reloads: `lib/garage/refresh.ts`. It reloads for a new version by
   Vercel's deployment or commit id, and every night about 3:30 AM.

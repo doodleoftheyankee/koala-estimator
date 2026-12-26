@@ -1,9 +1,12 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { GarageCard } from './board';
 import { at } from './fixtures';
-import { MESSAGE_PRIVATE, readMessage, saysPrivate } from './messages';
+import corpus from './corpus.json';
+import { MESSAGE_REFUSED, NO_CODE, ORDINARY, PARTS, readMessage, REFUSED, REFUSED_TYPED, saysPrivate } from './messages';
 import { buildId, isBehind, nextDelay, shouldReload, untilMidnight, untilNightlyReload } from './refresh';
-import { boardTitle, keepPlaces, layoutFor, nextRows, readAnswer, shiftAt, timeLines } from './screen';
+import { boardTitle, keepPlaces, layoutFor, longTitle, nextRows, readAnswer, shiftAt, timeLines } from './screen';
 import { needsNext, nextItem, placeNext, positionAfter, tickerRound, type Placed, type TickerItem } from './ticker';
 
 const item = (id: string, kind: TickerItem['kind'] = 'job'): TickerItem => ({ id, kind, text: id });
@@ -103,14 +106,28 @@ describe('messages', () => {
   it('no price, phone number, email or code', () => {
     for (const t of ['Bonus $50', '1200.00 left', '50 dollars each', 'Call 555-010-7706', 'Call (555) 010 7706', 'Write a@example.com', 'Alarm code 4411', 'Gate PIN is 9911']) {
       expect([t, saysPrivate(t)]).toEqual([t, true]);
-      expect(readMessage({ body: t }, today)).toEqual({ ok: false, field: 'body', error: MESSAGE_PRIVATE });
+      expect(readMessage({ body: t }, today)).toEqual({ ok: false, field: 'body', error: MESSAGE_REFUSED });
     }
     for (const t of ['Safety meeting Friday 7 AM', 'Dress code Friday', '100% on time in 2026', 'Truck 12 back by 3:30 PM', 'R-49 bags on rack 4', 'Closed 12/24/2026', 'Pick up 1200 bags Monday']) expect([t, saysPrivate(t)]).toEqual([t, false]);
   });
-  it('nor a phone number or a code however it is written (the same list as in the SQL test)', () => {
-    const phones = ['302 - 555 - 0142', '302–555–0142', '(302) 555–0142', '302 — 555 — 0142', '302\u2011555\u20110142', '302\u00a0555\u00a00142', '302\u200b-\u200b555-0142', '302.555.0142', '302/555/0142', '302 • 555 • 0142', '555 - 0142'];
-    const codes = ['pin 4451', 'pin4451', 'PIN# 4451', 'gatecode 4451', 'gate-code 4451', 'lock-box 4451', 'lockbox – 4451', 'keycode 4451', 'key-pad 4451', 'pass-code 4451', 'combination 4451', 'Gate 4451'];
-    for (const t of [...phones, ...codes, ...phones.map((p) => `Call the office ${p}`), 'The gate code for 12 Elm is 4451', '4451 is the door code']) expect([t, readMessage({ body: t }, today).ok]).toEqual([t, false]);
+  it('every message of the list shows or is refused as it should (the SQL test holds the database to the same file)', () => {
+    expect([corpus.message.show.length > 150, corpus.message.hide.length > 150]).toEqual([true, true]);
+    expect(corpus.message.show.filter(saysPrivate)).toEqual([]);
+    expect(corpus.message.hide.filter((t) => !saysPrivate(t))).toEqual([]);
+  });
+  it('the database has these patterns, word for word and in this order', () => {
+    const folder = join(process.cwd(), 'supabase/migrations');
+    const last = readdirSync(folder).sort().map((f) => readFileSync(join(folder, f), 'utf8')).filter((sql) => /function garage_clean_text\(/.test(sql)).at(-1)!;
+    const list = (name: string) => new RegExp(`${name} constant text\\[\\] := array\\[\\n([\\s\\S]*?)\\n?\\];`).exec(last)![1]!.split('\n').map((l) => l.trim()).filter((l) => !l.startsWith('--'));
+    const strings = (name: string) => list(name).map((l) => /^'(.*)',?$/.exec(l)![1]);
+    expect(list('k_parts').map((l) => /^\['(<\w+>)', '(.*)'\],?$/.exec(l)!.slice(1, 3))).toEqual(PARTS);
+    expect(strings('k_refused_typed')).toEqual(REFUSED_TYPED);
+    expect(strings('k_ordinary')).toEqual(ORDINARY);
+    expect(strings('k_refused')).toEqual(REFUSED);
+    expect(last).toContain(`k_no_code constant text := '${NO_CODE}';`);
+  });
+  it('a refusal says what to change, for a message with none of them', () => {
+    expect(MESSAGE_REFUSED).toMatch(/door codes.*12:30 PM.*12\/24\/2026.*truck 205/);
   });
 });
 
@@ -140,6 +157,14 @@ describe('the picture', () => {
   });
   it('a long arrival window takes two lines, a short one or a time one', () => {
     expect(['8–10 AM', '10:30 AM', '8:30–10:30 AM', '11 AM–1 PM', '10:30 AM–12:30 PM'].map(timeLines)).toEqual([['8–10 AM'], ['10:30 AM'], ['8:30–', '10:30 AM'], ['11 AM–', '1 PM'], ['10:30 AM–', '12:30 PM']]);
+  });
+  it('a street as the title is drawn small enough to show whole; a last name stays large where it fits', () => {
+    const long = (title: string, time: string | null = null) => (['one', 'two', 'four', 'six', 'few', 'wide', 'row'] as const).filter((where) => longTitle(title, where, time));
+    const everywhere = ['one', 'two', 'four', 'six', 'few', 'wide', 'row'];
+    for (const t of ['1907 Old Brickmore Pike', '14 Kirkwood Highway']) expect(long(t)).toEqual(everywhere);
+    for (const t of ['12 Test St', 'Whitfield', 'van der Berg', 'Install', 'Wolfeschlegelsteinhausen']) expect(long(t, '10:30 AM–12:30 PM')).toEqual([]);
+    expect([long('Smith-Johnson'), long('Smith-Johnson', '8:30 AM'), long('Smith-Johnson', '10:30 AM–12:30 PM')]).toEqual([[], ['one', 'four', 'few', 'wide'], ['one', 'four', 'six', 'few', 'wide']]);
+    expect(long('Castellanos-Rodriguez')).toEqual(['one', 'four', 'few', 'wide', 'row']);
   });
   it('a board of a day that is over is never called today’s', () => {
     expect(boardTitle('2026-12-24', '2026-12-24')).toBe('Today’s jobs');

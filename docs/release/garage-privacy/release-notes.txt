@@ -1,0 +1,37 @@
+RELEASE NOTES: supabase/migrations/20261227000001_garage_screen_privacy.sql
+
+The garage screen, stricter about what is typed by hand (docs/garage-screen.md). It goes on top of
+20261226000001_garage_screen.sql, which production has.
+
+It replaces three functions (garage_clean_text, garage_last_name, garage_screen_read) and changes no table,
+row or permission. The answer to the TV keeps its shape, so either order works; the migration goes first,
+because it holds the privacy fixes.
+
+  1. Apply the migration in parts (node scripts/split-migration.mjs <the file> /tmp/parts), in order.
+  2. Run post-checks.sql: 25 lines, every one must say ok.
+  3. Merge the code. A TV that is open picks the new version up by itself, at the latest about 3:30 AM.
+
+To undo: run undo.sql (the three functions as they were), and roll the app back.
+
+Saved messages: the TV leaves out one that reads like a code, a price, a phone number or an email. Until the
+code is merged, the Garage screen page still says it shows; after that it says "Not showing on the TV". Look at
+that page once after the release. A message typed on the old page between the two steps can be left out too.
+
+It also mends the read: a street field with only a number in it ("12") no longer stops it. (Only the unreleased
+version of these functions did that; the live one does not.)
+
+What still shows: a bare first name typed right after a street with no "St", "Rd" or the like ("12 Broadway
+Pat"), or alone in the street field. "Lee Pat" without its comma shows Pat. In a message, a code in a wording
+Koala does not know. What is left out though it is harmless: the name of a customer whose booking reads like a
+building ("Grace Church"), and a street with a number Koala cannot place.
+
+Small limits, none of them private. Streets: two house numbers with "/", "&" or a comma ("14/16 High St") hide
+the street ("14-16 High St" shows), as do "#3" after a name ending in Gate and a flat after one ending in Key,
+Door or Entrance; "Unit A & B" shows Unit A; a note right after a street with no road word can leave its first
+word ("12 Broadway gate"). A town typed after the street can leave a word ("14 High St Kennett Square"), and
+"14 High St West Newark" loses West, because "West Chester" is a town. Messages: a number with no unit near a door,
+gate or lock ("Doors: 500 this week", "Order 4451 by the garage door", "Set up your new PIN by 1/15") is
+refused, and the page says why. Work: "Garage Wall 1200" without its unit, "Access Hatch 22 1/2 x 54" and "Bath
+Fan Allowance" are left out. Names: a title with one word ("Mr. Becker") shows no name, because
+"Mrs. Pat" may be a first name; the street leads instead. A title before the first names Di, Del, Van or Mac shows them ("Mrs. Di
+Harper"), as it does now, because "Mrs. Di Pietro" is a last name.
