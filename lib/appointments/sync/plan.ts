@@ -43,6 +43,7 @@ import {
   type ProfileLite,
 } from '../plan';
 import {
+  columnKey,
   headerKey,
   isStatusHeader,
   nameKey,
@@ -285,8 +286,9 @@ export function planSync(input: SyncPlanInput): SyncPlan {
   }
   // The columns the update was turned on with are the download's: the list's are another matter.
   if (input.expectedColumns && input.via === 'download') {
-    const present = new Set(columnsReliedOn(all).map(headerKey));
-    const missing = input.expectedColumns.filter((c) => !NOT_USED.has(headerKey(c)) && !present.has(headerKey(c)));
+    // By columnKey: a column recorded as the business's own question before Koala read it ("Postal Code") is still there as "Zip".
+    const present = new Set(columnsReliedOn(all).map(columnKey));
+    const missing = input.expectedColumns.filter((c) => !NOT_USED.has(headerKey(c)) && !present.has(columnKey(c)));
     if (missing.length) {
       const status = missing.filter((c) => isStatusHeader(headerKey(c)));
       const cleared = missing.filter((c) => !isStatusHeader(headerKey(c)));

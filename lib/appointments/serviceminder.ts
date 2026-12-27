@@ -162,6 +162,24 @@ export function nameKey(name: string): string {
 }
 
 const STANDARD_BY_KEY = new Map<string, StandardColumn>(STANDARD_COLUMNS.map((c) => [headerKey(c), c]));
+/**
+ * Other names a download gives a standard column, by headerKey: the API's download writes "Postal
+ * Code" where the office's CSV writes "Zip". Read only when the file has no column of the standard name.
+ */
+const OTHER_NAMES = new Map<string, StandardColumn>([
+  ['postalcode', 'Zip'],
+  ['zipcode', 'Zip'],
+]);
+
+/**
+ * A column's key whichever of its names is used ("Postal Code" = "Zip"): what tells whether a
+ * download still has a column that was recorded under its other name.
+ */
+export function columnKey(header: string): string {
+  const key = headerKey(header);
+  const std = OTHER_NAMES.get(key);
+  return std ? headerKey(std) : key;
+}
 const STATE_CODES = new Map<string, string>(Object.entries(STATE_NAMES).map(([code, name]) => [nameKey(name), code]));
 
 const oneLine = (v: string): string | null => {
@@ -245,17 +263,20 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
   const header = records[0];
   if (!header) return fatal('The file is empty.');
 
-  // Where each column is: the first column with a standard name wins; the rest are custom fields.
+  // Where each column is: the first column with a standard name wins, else the first with another
+  // name of it (OTHER_NAMES); the rest are custom fields.
   const at = new Map<StandardColumn, number>();
   const custom: Array<{ index: number; label: string }> = [];
   const labels = new Set<string>();
   const statusAt: number[] = [];
   const flagAt: number[] = [];
   const statusColumns: string[] = [];
+  const named = new Set(header.fields.map(headerKey));
   header.fields.forEach((raw, index) => {
     const name = raw.replace(/\s+/g, ' ').trim();
     const key = headerKey(name);
-    const std = STANDARD_BY_KEY.get(key);
+    const other = OTHER_NAMES.get(key);
+    const std = STANDARD_BY_KEY.get(key) ?? (other && !named.has(headerKey(other)) ? other : undefined);
     if (std && !at.has(std)) {
       at.set(std, index);
       return;

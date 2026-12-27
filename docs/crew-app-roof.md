@@ -124,6 +124,8 @@ Each lookup is a paid request to the Roof Takeoff service. The rules are the ser
   loaded, and the next open asks again (when it was the very last check, the card offers Try again).
 - A job with no full address (street, town, state and ZIP) is not looked up: the card says the address is
   missing.
+  A booked job's ZIP comes from ServiceMinder's "Zip" column, or "Postal Code" as its automatic download
+  names it (`lib/appointments/serviceminder.ts` OTHER_NAMES).
 - A job completed or cancelled is never looked up: it shows a saved lookup if there is one, else a plain line.
 - With the lookup switched off (no `ROOF_TAKEOFF_KEY`) the card says the roof lookup is not set up.
 - It is logged under the person who opened the sheet and counts toward their hourly limit (30), like a

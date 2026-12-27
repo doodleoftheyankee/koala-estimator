@@ -304,6 +304,22 @@ describe('planSync: what is never written', () => {
     expect(plan({ csv: file(header.replace(',Status,', ',Slot Status,')), expectedColumns: ['Id', 'Service', 'ScheduledStart', 'Name', 'Notes'] }).ok).toBe(true);
   });
 
+  // Production turned updates on while Koala read "Postal Code" as a question, so the recorded columns
+  // name it. Reading it as the ZIP must not look like a column that went away and stop every update.
+  it('goes on when a column recorded as a question is now read as a standard one ("Postal Code", the ZIP)', () => {
+    const csv = SAMPLE.replace(',Zip,', ',Postal Code,');
+    const recorded = [...STANDARD_COLUMNS.filter((c) => c !== 'Zip'), 'Postal Code'];
+    const s = plan({ csv, expectedColumns: recorded });
+    if (!s.ok) throw new Error(s.message);
+    expect(s.rows.length).toBeGreaterThan(0);
+    expect(s.rows.every((r) => /^\d{5}/.test(r.zip ?? '') && !('Postal Code' in r.custom_fields))).toBe(true);
+    // Recorded since as Zip, or ServiceMinder writing Zip again: the same column.
+    expect(plan({ csv, expectedColumns: [...STANDARD_COLUMNS] }).ok).toBe(true);
+    expect(plan({ expectedColumns: recorded }).ok).toBe(true);
+    // Gone under both names: nothing is written, as for any column.
+    expect(plan({ csv: SAMPLE.replace(',Zip,', ',Region code,'), expectedColumns: recorded })).toMatchObject({ ok: false, kind: 'columns_changed' });
+  });
+
   it('the download carries every column: nothing is kept from what is stored', () => {
     const s = plan();
     if (!s.ok) throw new Error(s.message);

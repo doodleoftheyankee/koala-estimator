@@ -196,6 +196,26 @@ describe('parseServiceMinderExport: headers', () => {
     expect(r.rows[0]!.notes).toBe('first');
     expect(r.rows[0]!.customFields).toEqual({ Notes: 'second' });
   });
+
+  // The API's download names the column "Postal Code": read as a question, no booking had a ZIP and no
+  // job's roof could be looked up.
+  it('reads the ZIP from a "Postal Code" column, never as a custom answer', () => {
+    for (const name of ['Postal Code', 'PostalCode', 'Zip Code']) {
+      const r = parse(`Id,Service,ScheduledStart,State,${name}\n1,Evaluation,12/1/2026 8:15:00 AM,DE,19711\n2,Evaluation,12/1/2026 9:15:00 AM,NJ,7030\n3,Evaluation,12/1/2026 9:45:00 AM,DE,\n`);
+      expect(r.rows.map((x) => x.zip), name).toEqual(['19711', '07030', null]);
+      expect(r.rows.map((x) => x.customFields), name).toEqual([{}, {}, {}]);
+      expect(r.columns).toContain('Zip');
+      expect(r.customColumns).toEqual([]);
+    }
+  });
+
+  it('a column named Zip wins over "Postal Code", whichever comes first; the other stays a custom field', () => {
+    for (const [header, cells] of [['Postal Code,Zip', '11111,19711'], ['Zip,Postal Code', '19711,11111']]) {
+      const r = parse(`Id,Service,ScheduledStart,${header}\n1,Evaluation,12/1/2026 8:15:00 AM,${cells}\n`);
+      expect(r.rows[0]!.zip).toBe('19711');
+      expect(r.rows[0]!.customFields).toEqual({ 'Postal Code': '11111' });
+    }
+  });
 });
 
 describe('parseServiceMinderExport: rows', () => {

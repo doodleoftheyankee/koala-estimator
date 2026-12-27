@@ -1,0 +1,14 @@
+RELEASE NOTES: supabase/migrations/20261228000001_booking_zip.sql
+
+The Roof card on every job (docs/crew-app-roof.md). ServiceMinder's automatic download names the ZIP
+"Postal Code"; Koala read only "Zip", so no booking had a ZIP and no job's roof was looked up.
+
+  1. Merge the code (the production deploy). The next automatic update puts the ZIP on the bookings from 14
+     days back to 180 days ahead. Not the other way round: the app before this one would clear the ZIPs of
+     those bookings again on its next update (and the update after the deploy puts them back).
+  2. Apply the migration: it does the same for the older bookings, which no update reaches any more.
+  3. Run post-checks.sql: 2 lines, every one must say ok.
+
+Then each open job's roof is looked up the first time its sheet is opened with signal: one paid lookup a
+job. It changes only bookings with no ZIP and a real one under "Postal Code" or "Zip Code". Running it again
+changes nothing. There is nothing to undo: the ZIP is ServiceMinder's own.

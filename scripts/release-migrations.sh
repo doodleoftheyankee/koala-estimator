@@ -490,7 +490,11 @@ for f in $NEW; do
   apply_parts "$d"
   psql "$(url $B)" -qAt -F ' | ' -v ON_ERROR_STOP=1 -f "$REL/post-checks.sql" > "$o-post-checks.txt"
   sed 's/^/  post-check /' "$o-post-checks.txt" | cut -c1-220
-  if grep -qv ' | ok$' "$o-post-checks.txt" || [ "$(wc -l < "$o-post-checks.txt")" -lt 15 ]; then echo "  A POST-CHECK DOES NOT SAY ok"; exit 1; fi
+  # As many lines as its release notes say ("post-checks.sql: 25 lines"), else at least 15: a list cut short is no pass.
+  SAID=$(sed -nE 's/.*post-checks\.sql: ([0-9]+) lines.*/\1/p' "$REL/release-notes.txt" | head -1)
+  GOT=$(wc -l < "$o-post-checks.txt")
+  if [ -n "$SAID" ]; then SHORT=$([ "$GOT" -ne "$SAID" ] && echo 1 || true); else SHORT=$([ "$GOT" -lt 15 ] && echo 1 || true); fi
+  if grep -qv ' | ok$' "$o-post-checks.txt" || [ -n "$SHORT" ]; then echo "  A POST-CHECK DOES NOT SAY ok"; exit 1; fi
   snapshot $B "B-$m-after"
   if [ -n "$FP" ]; then
     fp "$FP" > "$o-after.fp"
