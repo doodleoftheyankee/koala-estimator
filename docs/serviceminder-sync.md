@@ -789,6 +789,8 @@ Koala reads them defensively; the owner's first **Test connection** shows what a
 
 - Whether the API's appointment download has the same columns as the office's CSV (Id, ContactId,
   Service, Parts, ScheduledStart, …, Notes). The test lists any column Koala uses that did not come.
+  The live download names the ZIP "Postal Code"; Koala reads it as Zip (serviceminder.ts OTHER_NAMES),
+  and the check of the columns updates were turned on with takes the two names as one.
 - How a cancelled appointment appears. Koala asks the download without cancelled appointments
   (`Canceled` off: the office's CSV has no status column, so one in the file would read as booked), so
   a cancelled appointment drops out of the download, which a complete update marks removed. If the

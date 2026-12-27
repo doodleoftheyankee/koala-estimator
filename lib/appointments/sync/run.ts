@@ -34,7 +34,7 @@ import { addDays, nyStartOfDay } from '@/lib/jobs/dates';
 import { buildPreview, type ImportPreview } from '@/lib/office/appointmentImport';
 import { loadExisting, loadImportContext, loadRemovedByImport, type ImportContext } from '../importData';
 import { diffAgainstExisting, type AppointmentImportHeader, type AppointmentImportRow, type ExistingAppointment, type ImportWindow } from '../plan';
-import { headerKey, parseServiceMinderExport, SOURCE, SOURCE_LABEL, type StandardColumn } from '../serviceminder';
+import { headerKey, otherNameOf, parseServiceMinderExport, SOURCE, SOURCE_LABEL, type ServiceMinderParse, type StandardColumn } from '../serviceminder';
 import { CLAIM, type SyncTrigger } from './claim';
 import { addRecords, cleanMessage, fetchServiceMinderAppointments, fetchServiceMinderList, type IdRange, type PendingDownload, type ServiceMinderErrorKind } from './api';
 import { COLUMNS_USED, columnsReliedOn, downloadDays, fieldsOf, planSync, SYNC_FILENAME, SYNC_LOOK_PAST_DAYS, syncWindow, withStoredFields, type HeldField, type NeedsChoice, type SyncPlan } from './plan';
@@ -219,14 +219,16 @@ async function credentials(deps: RunDeps): Promise<Credentials> {
 
 /**
  * The business's own questions (custom_fields' labels) the stored appointments have answers to that
- * the data has no column for, by name in first-seen order.
+ * the data has no column for, by name in first-seen order. An answer kept under another name of a
+ * standard column the data has ("Postal Code", now read as the ZIP) is not a lost question.
  */
-function questionsNotSent(sent: readonly string[], existing: readonly ExistingAppointment[]): string[] {
-  const has = new Set(sent.map(headerKey));
+function questionsNotSent(sent: Pick<ServiceMinderParse, 'columns' | 'customColumns'>, existing: readonly ExistingAppointment[]): string[] {
+  const has = new Set(sent.customColumns.map(headerKey));
+  const standard = new Set<string | null>(sent.columns);
   const out = new Map<string, string>();
   for (const e of existing) {
     if (e.source !== SOURCE) continue;
-    for (const label of Object.keys(e.custom_fields)) if (!has.has(headerKey(label)) && !out.has(headerKey(label))) out.set(headerKey(label), label);
+    for (const label of Object.keys(e.custom_fields)) if (!has.has(headerKey(label)) && !standard.has(otherNameOf(label)) && !out.has(headerKey(label))) out.set(headerKey(label), label);
   }
   return [...out.values()];
 }
@@ -501,7 +503,7 @@ async function update(
   const updates = new Set(plan.rows.map((r) => r.external_id));
   const updated = planned.existing.filter((e) => updates.has(e.external_id));
   const columnsKept = plan.columnsKept;
-  const questionsKept = unchecked ? questionsNotSent(plan.parse.customColumns, updated) : [];
+  const questionsKept = unchecked ? questionsNotSent(plan.parse, updated) : [];
   const kept = [...columnsKept, ...questionsKept];
   const held: HeldField[] = [...new Set<HeldField>([...plan.notCarried.fields, ...fieldsOf(columnsKept), ...(questionsKept.length ? (['custom_fields'] as const) : [])])];
   const learned = unchecked && !kept.length ? { download_columns: columnsReliedOn(plan.parse) } : {};
@@ -769,7 +771,7 @@ export async function testServiceMinderConnection(deps: RunDeps): Promise<TestOu
       downloadProblem: got.downloadProblem?.message ?? null,
       downloadProblemKind: got.downloadProblem?.kind ?? null,
       missingColumns: COLUMNS_USED.filter((col) => !plan.parse.columns.includes(col)),
-      missingQuestions: questionsNotSent(plan.parse.customColumns, existing),
+      missingQuestions: questionsNotSent(plan.parse, existing),
       needsChoice: plan.needsChoice,
       empty,
       proposals,

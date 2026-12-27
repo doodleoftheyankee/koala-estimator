@@ -279,6 +279,21 @@ describe('planSync: what is never written', () => {
     expect(plan({ csv: noNotes, expectedColumns: STANDARD_COLUMNS.filter((c) => c !== 'Notes') }).ok).toBe(true);
   });
 
+  // The live download names the ZIP "Postal Code", which the test recorded as a question before Koala
+  // knew the name: updates go on, whichever name either side has, and stop only when it is gone.
+  it('Postal Code and Zip are one column to the check', () => {
+    const file = (zip: string) => `Id,Service,ScheduledStart,Name,${zip}\r\n1,Evaluation,12/1/2026 8:15:00 AM,Alex Sample,19001\r\n`;
+    const turnedOnWith = (zip: string) => ['Id', 'Service', 'ScheduledStart', 'Name', zip];
+    for (const had of ['Postal Code', 'Zip']) {
+      for (const has of ['Postal Code', 'Zip']) {
+        const s = plan({ csv: file(has), expectedColumns: turnedOnWith(had) });
+        expect(s.ok).toBe(true);
+        if (s.ok) expect(s.rows[0]).toMatchObject({ zip: '19001', custom_fields: {} });
+      }
+      expect(plan({ csv: file('Other'), expectedColumns: turnedOnWith(had) })).toMatchObject({ ok: false, kind: 'columns_changed' });
+    }
+  });
+
   // The status column (without it a cancelled appointment the download still lists is booked again)
   // and the business's own questions (without one, its answers are cleared) are columns the update
   // relies on too.
