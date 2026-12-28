@@ -162,6 +162,24 @@ export function nameKey(name: string): string {
 }
 
 const STANDARD_BY_KEY = new Map<string, StandardColumn>(STANDARD_COLUMNS.map((c) => [headerKey(c), c]));
+/**
+ * Other names a download gives a standard column, by headerKey: the API's download calls the ZIP
+ * "Postal Code", the office's CSV "Zip". A column with the standard name itself always wins.
+ */
+const OTHER_NAMES = new Map<string, StandardColumn>([
+  ['postalcode', 'Zip'],
+  ['zipcode', 'Zip'],
+]);
+
+/** The standard column a header is another name of ("Postal Code": Zip), or null. */
+export function otherNameOf(header: string): StandardColumn | null {
+  return OTHER_NAMES.get(headerKey(header)) ?? null;
+}
+
+/** A column as downloads are compared: headerKey, with another name of a standard column as that column. */
+export function columnKey(header: string): string {
+  return headerKey(otherNameOf(header) ?? header);
+}
 const STATE_CODES = new Map<string, string>(Object.entries(STATE_NAMES).map(([code, name]) => [nameKey(name), code]));
 
 const oneLine = (v: string): string | null => {
@@ -252,10 +270,12 @@ export function parseServiceMinderExport(text: string, opts: { timeZone: string 
   const statusAt: number[] = [];
   const flagAt: number[] = [];
   const statusColumns: string[] = [];
+  const named = new Set(header.fields.map(headerKey));
   header.fields.forEach((raw, index) => {
     const name = raw.replace(/\s+/g, ' ').trim();
     const key = headerKey(name);
-    const std = STANDARD_BY_KEY.get(key);
+    const other = otherNameOf(name);
+    const std = STANDARD_BY_KEY.get(key) ?? (other && !named.has(headerKey(other)) ? other : undefined);
     if (std && !at.has(std)) {
       at.set(std, index);
       return;

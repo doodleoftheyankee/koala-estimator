@@ -196,6 +196,22 @@ describe('parseServiceMinderExport: headers', () => {
     expect(r.rows[0]!.notes).toBe('first');
     expect(r.rows[0]!.customFields).toEqual({ Notes: 'second' });
   });
+
+  it("reads the API download's Postal Code as the ZIP, not as a question", () => {
+    for (const name of ['Postal Code', 'PostalCode', 'Zip Code']) {
+      const r = parse(`Id,Service,ScheduledStart,City,${name},Gate\n1,Evaluation,12/1/2026 8:15:00 AM,Testville,7030,left\n`);
+      expect(r.rows[0]).toMatchObject({ city: 'Testville', zip: '07030', customFields: { Gate: 'left' } });
+      expect(r.columns).toContain('Zip');
+      expect(r.customColumns).toEqual(['Gate']);
+    }
+  });
+
+  it('a column named Zip wins over Postal Code wherever it is; the other stays a custom field', () => {
+    for (const [head, row] of [['Postal Code,Zip', '19002,19001'], ['Zip,Postal Code', '19001,19002']] as const) {
+      const r = parse(`Id,Service,ScheduledStart,${head}\n1,Evaluation,12/1/2026 8:15:00 AM,${row}\n`);
+      expect(r.rows[0]).toMatchObject({ zip: '19001', customFields: { 'Postal Code': '19002' } });
+    }
+  });
 });
 
 describe('parseServiceMinderExport: rows', () => {

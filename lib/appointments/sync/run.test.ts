@@ -634,6 +634,29 @@ describe('runServiceMinderSync', () => {
     expect(last().error).toMatch(/test the connection again and, if its preview is right, tap Turn on again with this test/);
   });
 
+  it('a download that names the ZIP "Postal Code": the next update fills it in and nothing is held', async () => {
+    const named = SAMPLE.replace(',Zip,', ',Postal Code,');
+    expect(named).not.toBe(SAMPLE);
+    mock.set({ csv: named });
+    // As stored before Koala knew the name: no ZIP, and the answer to a question "Postal Code".
+    store.existing = (await storedAsSample()).map((e) => ({ ...e, zip: null, custom_fields: { ...e.custom_fields, 'Postal Code': e.zip ?? '19001' } }));
+    const r = await testServiceMinderConnection(deps());
+    if (!r.ok) throw new Error(r.error);
+    expect(r).toMatchObject({ missingColumns: [], missingQuestions: [] });
+    for (const expected of [STANDARD_COLUMNS.map((c) => (c === 'Zip' ? 'Postal Code' : c)), null]) {
+      store.state.expected_columns = expected;
+      store.applied = [];
+      await runServiceMinderSync('now', deps());
+      expect(last()).toMatchObject({ status: 'ok' });
+      expect(store.applied).toHaveLength(1);
+      expect(store.applied[0]!.hold.fields).toEqual([]);
+      for (const row of store.applied[0]!.rows) {
+        expect(row.zip).toMatch(/^\d{5}/);
+        expect(row.custom_fields).not.toHaveProperty('Postal Code');
+      }
+    }
+  });
+
   it('the status column and the questions the test saw: an update stops when the download loses one', async () => {
     // The API's download has a status column (which the office's CSV does not).
     mock.set({ scenario: { addColumns: { Status: { '90002': 'Cancelled', '90001': 'Scheduled' } } } });
