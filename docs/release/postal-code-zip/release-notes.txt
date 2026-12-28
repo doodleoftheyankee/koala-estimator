@@ -1,0 +1,15 @@
+RELEASE NOTES: supabase/migrations/20261228000001_postal_code_zip.sql
+
+ServiceMinder's download names the ZIP "Postal Code"; Koala looked for "Zip" and kept it as an answer to a
+question, so no booking had a ZIP and the crew's Roof card could not look a roof up. The code now reads it.
+An update rewrites only the days from 14 back, so this migration fills the ZIP of the bookings already there.
+
+It writes appointments.zip (and updated_at) where the ZIP is empty and the answer kept with the same booking is
+a ZIP. No schema, permission, job or link changes: it stops, and changes nothing, if a job would.
+
+  1. Merge the code and wait for the deploy: the old code's updates empty the ZIP of the days they rewrite.
+  2. Apply the migration (one part).
+  3. Run post-checks.sql: 15 lines, every one must say ok.
+  4. After the next ServiceMinder update, look that it finished and the ZIPs are still there.
+
+To undo: roll the app back. The filled ZIPs are right, and can stay.
